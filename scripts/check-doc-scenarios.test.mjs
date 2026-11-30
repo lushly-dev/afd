@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { discoverDocScenarios } from './check-doc-scenarios.mjs';
+import { discoverDocScenarios, validateScenarioYaml } from './check-doc-scenarios.mjs';
 
 const temps = [];
 after(() => {
@@ -239,4 +239,33 @@ test('real repository doc scenarios validate cleanly and include Ideas scenarios
 	const result = run(repoRoot);
 	assert.equal(result.status, 0, result.stderr);
 	assert.match(result.stdout, /scenario files validated/);
+});
+
+test("a step's meta and an expectation's metadata are checked like the runner checks them (#3198)", () => {
+	const scenario = (step) =>
+		`name: Keyed\ndescription: A keyed repeat\njob: keyed\nsteps:\n  - command: todo-create\n${step}`;
+	assert.deepEqual(
+		validateScenarioYaml(
+			scenario(
+				'    meta: { dev.afd/idempotencyKey: k1 }\n    expect:\n      success: true\n      metadata: { idempotentReplay: true }\n'
+			)
+		),
+		{ valid: true, stepCount: 1 }
+	);
+	assert.match(
+		validateScenarioYaml(scenario('    meta: k1\n    expect: { success: true }\n')).error,
+		/Step 1 'meta' must be an object/
+	);
+	assert.match(
+		validateScenarioYaml(scenario('    expect: { success: true, metadata: yes }\n')).error,
+		/Step 1 'expect.metadata' must be an object/
+	);
+	assert.match(
+		validateScenarioYaml(scenario('    meta: null\n    expect: { success: true }\n')).error,
+		/Step 1 'meta' must be an object/
+	);
+	assert.match(
+		validateScenarioYaml(scenario('    expect: { success: true, metadata: null }\n')).error,
+		/Step 1 'expect.metadata' must be an object/
+	);
 });

@@ -156,17 +156,21 @@ all three seats is enough.
 
 ## What a scenario cannot express
 
-The allowed keys are the `*_KEYS` lists in `packages/testing/src/parsers/yaml.ts`. Three limits
-shape what a job can show:
+The allowed keys are the `*_KEYS` lists in `packages/testing/src/parsers/yaml.ts`, and
+`spec/scenarios.md` gives their rules. What they reach, and where they stop:
 
-- `expect` reaches `success`, `data`, `error` (`code`, `message`, `suggestion`, `recovery`),
-  `reasoning` and `confidence`. It cannot assert `warnings`, `alternatives`, `sources` or an
-  error's `details`. A refusal step can `follow` its structured recovery: the runner takes the
-  step and fails unless it gets further (`packages/testing/README.md`).
-- Every step runs as `actor: { kind: 'test' }`, so one scenario cannot show an agent refused
-  and a person allowed.
-- The clock cannot move between steps. A job about time passing needs the design to offer a
-  read as of a date, or it stays unshown.
+- `expect` reaches `success`, `data`, `metadata` (such as `idempotentReplay`), `error` (`code`,
+  `message`, `suggestion`, `recovery`, `details`), `reasoning`, `confidence`, `alternatives`,
+  `warnings` and `sources`. A refusal step can `follow` its structured recovery: the runner
+  takes the step and fails unless it gets further (`packages/testing/README.md`).
+- A step's `meta` sends `_meta` with its call, such as `dev.afd/idempotencyKey` for a keyed
+  repeat. Over HTTP, a server that cannot tell its callers apart refuses a keyed call, so such a
+  job runs in-process.
+- A step's `actor` and `scope`, and a scenario's `clock` with a step's `advanceClockMs`, apply
+  only in process: `afd scenario run` and the subprocess CLI refuse them, so a job that needs
+  them runs in the unit's tests.
+- Python's runner does not read `meta` or `expect.metadata`, or resolve step references in
+  `expect`, yet (#3398).
 
 When a job needs one of these, write the steps that can be written, say what is missing in a
 comment at the top of the file, and list it in the proposal. Don't drop the job.

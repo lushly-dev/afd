@@ -628,6 +628,30 @@ steps:
       success: true
 ```
 
+A step's `meta` is the `_meta` its call carries, keyed by `_meta` key, and
+`expect.metadata` checks `result.metadata` the way `data` checks `result.data`, on a
+success or a failure. Together they show a keyed repeat
+([`spec/scenarios.md`](../../spec/scenarios.md#step-meta-and-expectmetadata)):
+
+```yaml
+  - description: The same call with the same key gets the first call's result
+    command: todo-create
+    input: { title: Buy groceries }
+    meta: { dev.afd/idempotencyKey: buy-groceries-1 }
+    expect:
+      success: true
+      data: { id: "${{ steps[0].data.id }}" }
+      metadata: { idempotentReplay: true }
+```
+
+`afd scenario run` sends `meta` as the request's `_meta`. `InProcessExecutor` passes it
+to the handler as a fourth argument and sets `context.idempotencyKey` from
+`dev.afd/idempotencyKey`. A `retry` or `thenRetry` follow-up sends it again, and
+`ScenarioExecutor` (the subprocess CLI) refuses a step that has it. Over HTTP, a server
+that cannot tell its callers apart refuses a keyed call with `UNAUTHORIZED`
+([`spec/idempotency.md`](../../spec/idempotency.md), S3), so run such a job in-process
+or against a server that identifies its callers.
+
 The parser is strict: an unknown field at any level (a typo such as `fixtures:` or
 `date:`) is a parse error rather than something silently ignored. `verify`,
 `isolation` and `dependsOn` are not implemented, so they are rejected with a

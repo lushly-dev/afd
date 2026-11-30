@@ -430,3 +430,38 @@ describe('Evaluator', () => {
 		});
 	});
 });
+
+describe('metadata expectations (#3198)', () => {
+	const replay: CommandResult<unknown> = {
+		success: true,
+		data: { id: 't1' },
+		metadata: { idempotentReplay: true, traceId: 'abc' },
+	};
+
+	it('checks the named metadata fields and ignores the rest', () => {
+		expect(
+			evaluateResult(replay, { success: true, metadata: { idempotentReplay: true } }).passed
+		).toBe(true);
+		const miss = evaluateResult(
+			{ success: true, data: {} },
+			{ success: true, metadata: { idempotentReplay: true } }
+		);
+		expect(miss.passed).toBe(false);
+		expect(miss.assertions.find((a) => a.path === 'metadata.idempotentReplay')?.passed).toBe(false);
+	});
+
+	it('checks metadata on a failure too, with matchers', () => {
+		const refused: CommandResult<unknown> = {
+			success: false,
+			error: { code: 'BUSY', message: 'Busy' },
+			metadata: { traceId: 'abc' },
+		};
+		expect(
+			evaluateResult(refused, { success: false, metadata: { traceId: { exists: true } } }).passed
+		).toBe(true);
+		expect(
+			evaluateResult(refused, { success: false, metadata: { idempotentReplay: { exists: true } } })
+				.passed
+		).toBe(false);
+	});
+});

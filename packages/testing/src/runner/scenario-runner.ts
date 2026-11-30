@@ -122,6 +122,12 @@ export interface RunConfig extends ScenarioHooks {
 	 * this to `false` so scenarios declaring them fail closed before dispatch.
 	 */
 	supportsActorAndClock?: boolean;
+	/**
+	 * Whether this executor can send a step's `meta` as the call's `_meta` (default: `true`).
+	 * A transport that cannot (the subprocess CLI) sets this to `false`, so a scenario declaring
+	 * it fails closed before dispatch.
+	 */
+	supportsMeta?: boolean;
 	setup?: (signal: AbortSignal, context?: StepExecutionContext) => Promise<SetupOutcome>;
 	runStep: (
 		step: Step,
@@ -420,6 +426,9 @@ async function followRecovery(
 		...(step.actor !== undefined ? { actor: step.actor } : {}),
 		...(step.scope !== undefined ? { scope: step.scope } : {}),
 	};
+	// Only a repeat of the refused call, unchanged, carries its `_meta` (an idempotency key is
+	// bound to one command and input).
+	const repeatMeta = step.meta !== undefined ? { meta: step.meta } : {};
 	const calls: Step[] = [];
 	if (recovery.kind === 'call') {
 		calls.push({
@@ -432,6 +441,7 @@ async function followRecovery(
 			calls.push({
 				command: step.command,
 				input: step.input,
+				...repeatMeta,
 				...inheritedContext,
 				expect: follow.retry ?? SUCCEEDS,
 			});
@@ -447,6 +457,7 @@ async function followRecovery(
 		calls.push({
 			command: step.command,
 			input: step.input,
+			...repeatMeta,
 			...inheritedContext,
 			expect: follow.expect ?? SUCCEEDS,
 		});
@@ -593,7 +604,7 @@ function runWithAbort<T>(fn: () => Promise<T> | T, signal: AbortSignal): Promise
  */
 function configurationError(
 	scenario: Scenario,
-	options: { supportsActorAndClock?: boolean } = {}
+	options: { supportsActorAndClock?: boolean; supportsMeta?: boolean } = {}
 ): ScenarioError | undefined {
 	const declared: Record<string, unknown> = {
 		verify: scenario.verify,
@@ -649,6 +660,21 @@ function configurationError(
 			return {
 				type: 'unsupported',
 				message: `Step ${stepNum} declares 'scope', which this transport cannot apply; run with an in-process executor instead`,
+			};
+		}
+		if (
+			step.meta !== undefined &&
+			(typeof step.meta !== 'object' || step.meta === null || Array.isArray(step.meta))
+		) {
+			return {
+				type: 'unsupported',
+				message: `Step ${stepNum} 'meta' must be an object`,
+			};
+		}
+		if (options.supportsMeta === false && step.meta !== undefined) {
+			return {
+				type: 'unsupported',
+				message: `Step ${stepNum} declares 'meta', which this transport cannot send; run with an in-process or MCP executor instead`,
 			};
 		}
 		if (
@@ -716,8 +742,10 @@ async function executeStep(
 	let follow: FollowExpectation | undefined;
 	let resolvedActor = step.actor;
 	let resolvedScope = step.scope;
+	let meta: Record<string, unknown> | undefined;
 	try {
 		input = resolveStepReferences(step.input, stepOutputs);
+		meta = resolveStepReferences(step.meta, stepOutputs);
 		expect = resolveExpectationReferences(step.expect, stepOutputs);
 		if (step.follow) {
 			const followInput = resolveStepReferences(step.follow.input, stepOutputs);
@@ -774,6 +802,7 @@ async function executeStep(
 	const resolvedStep: Step = {
 		...step,
 		...(input !== undefined ? { input } : {}),
+		...(meta !== undefined ? { meta } : {}),
 		...(resolvedActor !== undefined ? { actor: resolvedActor } : {}),
 		...(resolvedScope !== undefined ? { scope: resolvedScope } : {}),
 		expect,
@@ -899,6 +928,7 @@ export async function runScenario(scenario: Scenario, config: RunConfig): Promis
 	let skippedSteps = 0;
 	let scenarioError = configurationError(scenario, {
 		supportsActorAndClock: config.supportsActorAndClock,
+		supportsMeta: config.supportsMeta,
 	});
 	let skipReason = scenarioError?.message;
 	let warnings: string[] | undefined;

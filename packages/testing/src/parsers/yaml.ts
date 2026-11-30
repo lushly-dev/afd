@@ -61,6 +61,7 @@ const SCENARIO_KEYS = [
 const STEP_KEYS = [
 	'command',
 	'input',
+	'meta',
 	'description',
 	'actor',
 	'scope',
@@ -74,6 +75,7 @@ const FOLLOW_KEYS = ['input', 'expect', 'retry'] as const;
 const EXPECT_KEYS = [
 	'success',
 	'data',
+	'metadata',
 	'error',
 	'reasoning',
 	'confidence',
@@ -250,10 +252,14 @@ function parseStep(raw: unknown, stepNum: number): Step {
 	}
 	const actor = 'actor' in raw ? parseStepActor(raw.actor, stepNum) : undefined;
 	const scope = 'scope' in raw ? parseStepScope(raw.scope, stepNum) : undefined;
+	// Present means an object: `meta: null` (or a bare `meta:`) is refused, not dropped
+	if ('meta' in raw && !isRecord(raw.meta)) fail(`Step ${stepNum} 'meta' must be an object`);
+	const meta = raw.meta as Record<string, unknown> | undefined;
 
 	return {
 		command,
 		input: optionalRecord(raw.input, `Step ${stepNum} 'input'`),
+		...(meta !== undefined ? { meta } : {}),
 		description: optionalString(raw.description, `Step ${stepNum} 'description'`),
 		...(actor !== undefined ? { actor } : {}),
 		...(scope !== undefined ? { scope } : {}),
@@ -400,9 +406,14 @@ function parseExpectation(raw: unknown, stepNum: number, field = 'expect'): Expe
 			? (raw.data as unknown as Record<string, unknown>)
 			: optionalRecord(raw.data, `Step ${stepNum} '${field}.data'`);
 
+	// Passed through as written, null included, so findExpectationProblems refuses a non-object
+	const rawMetadata = raw.metadata as Record<string, unknown> | undefined;
+
 	const expectation: Expectation = {
 		success: raw.success,
 		data: rawData,
+		// Checked with the other assertions by findExpectationProblems below
+		...('metadata' in raw ? { metadata: rawMetadata } : {}),
 		error,
 		reasoning: optionalString(raw.reasoning, `Step ${stepNum} '${field}.reasoning'`),
 		confidence,

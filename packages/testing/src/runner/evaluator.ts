@@ -73,6 +73,21 @@ export function evaluateResult(
 		}
 	}
 
+	// Metadata is checked on a success or a failure
+	if (expected.metadata) {
+		const metadataAssertions = evaluateDataAssertions(
+			(actual as unknown as Record<string, unknown>).metadata,
+			expected.metadata,
+			'metadata'
+		);
+		for (const assertion of metadataAssertions) {
+			assertions.push(assertion);
+			if (!assertion.passed) {
+				allPassed = false;
+			}
+		}
+	}
+
 	// If expecting failure, check error assertions
 	if (!expected.success && expected.error) {
 		if (expected.error.code !== undefined) {

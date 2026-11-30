@@ -693,3 +693,39 @@ describe('McpClient.call() error mapping', () => {
 		await assertion;
 	});
 });
+
+describe('McpClient.call() _meta', () => {
+	/** Answer every tools/call with an empty success, recording the request's params. */
+	function recordParams(): Array<Record<string, unknown>> {
+		const params: Array<Record<string, unknown>> = [];
+		mockServer(async (request) => {
+			params.push(request.params as Record<string, unknown>);
+			return jsonResponse({
+				jsonrpc: '2.0',
+				id: request.id,
+				result: { content: [{ type: 'text', text: JSON.stringify({ success: true, data: {} }) }] },
+			});
+		});
+		return params;
+	}
+
+	it('sends meta as the call _meta, beside the idempotency key option', async () => {
+		const params = recordParams();
+		const client = await connect();
+		await client.call('item-create', { title: 'a' }, { meta: { 'x.test/trace': 't1' } });
+		await client.call(
+			'item-create',
+			{ title: 'a' },
+			{
+				meta: { 'x.test/trace': 't1', 'dev.afd/idempotencyKey': 'from-meta' },
+				idempotencyKey: 'k1',
+			}
+		);
+		await client.call('item-create', { title: 'a' });
+		expect(params.map((p) => p._meta)).toEqual([
+			{ 'x.test/trace': 't1' },
+			{ 'x.test/trace': 't1', 'dev.afd/idempotencyKey': 'k1' },
+			undefined,
+		]);
+	});
+});

@@ -254,15 +254,20 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 
 		// Create in-process executor that uses the client. It always skips the
 		// rest of a scenario after a failed step; --no-stop-on-failure only
-		// decides whether later scenarios still run.
+		// decides whether later scenarios still run. A step's `meta` goes out as
+		// the call's `_meta`.
 		const executor = new InProcessExecutor({
 			supportsActorAndClock: false,
 			handler: async (
 				command: string,
-				input?: Record<string, unknown>
+				input?: Record<string, unknown>,
+				_context?: unknown,
+				meta?: Record<string, unknown>
 			): Promise<CommandResult<unknown>> => {
 				try {
-					return await client.call(command, input ?? {});
+					return meta
+						? await client.call(command, input ?? {}, { meta })
+						: await client.call(command, input ?? {});
 				} catch (err) {
 					return {
 						success: false,

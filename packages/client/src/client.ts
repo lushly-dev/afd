@@ -103,6 +103,11 @@ export interface RequestOptions {
 	 * when you repeat a call whose outcome you do not know.
 	 */
 	idempotencyKey?: string;
+	/**
+	 * Other `_meta` values for `tools/call`, keyed by `_meta` key, such as a scenario step's
+	 * `meta`. `idempotencyKey`, when given, wins over a `dev.afd/idempotencyKey` entry here.
+	 */
+	meta?: Record<string, unknown>;
 }
 
 const SUPPORTED_TRANSPORTS: ReadonlySet<string> = new Set<McpTransportType>([
@@ -363,12 +368,16 @@ export class McpClient extends McpClientEventEmitter {
 	): Promise<McpToolCallResult> {
 		const totalTimeoutMs = options?.timeout ?? this.config.timeout;
 		const deadline = Date.now() + totalTimeoutMs;
+		const meta = {
+			...options?.meta,
+			...(options?.idempotencyKey !== undefined && {
+				[AFD_IDEMPOTENCY_KEY_META_KEY]: options.idempotencyKey,
+			}),
+		};
 		const params = {
 			name,
 			arguments: args,
-			...(options?.idempotencyKey !== undefined && {
-				_meta: { [AFD_IDEMPOTENCY_KEY_META_KEY]: options.idempotencyKey },
-			}),
+			...(Object.keys(meta).length > 0 && { _meta: meta }),
 		};
 
 		const raw = await this.request<McpToolCallResult | (TaskInfo & { resultType: 'task' })>(

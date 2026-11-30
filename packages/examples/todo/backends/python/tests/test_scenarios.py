@@ -27,7 +27,12 @@ NOT_HERE = {
     ),
 }
 
-NOT_YET: dict[str, str] = {}
+NOT_YET: dict[str, str] = {
+    "12-send-it-again-safely.scenario.yaml": (
+        "Job 1 sends an idempotency key in a step's meta, checks expect.metadata and puts step "
+        "references in expect, none of which Python's scenario runner handles yet (#3398)"
+    ),
+}
 """Jobs expected to fail here until Python implements what they check; strict, so each fails
 once it passes and the entry must go."""
 

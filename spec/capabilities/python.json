@@ -851,7 +851,8 @@
 			]
 		},
 		"tooling.testing": {
-			"status": "yes",
+			"status": "partial",
+			"note": "no scenario step `meta`, `expect.metadata` or step references in `expect` ([#3398](https://github.com/lushly-dev/afd/issues/3398))",
 			"evidence": ["python/tests/test_scenarios.py", "python/tests/test_surface_rules.py"]
 		},
 		"tooling.skill-limits": {

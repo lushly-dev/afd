@@ -134,6 +134,17 @@ export interface Step {
 	/** Input parameters for the command */
 	input?: Record<string, unknown>;
 
+	/**
+	 * `_meta` values sent with the call, keyed by `_meta` key (#3198), such as
+	 * `{ "dev.afd/idempotencyKey": "create-1" }`. Step references resolve here as in `input`.
+	 * An MCP executor sends them as the request's `_meta`; `InProcessExecutor` passes them to its
+	 * handler as the fourth argument and sets `context.idempotencyKey` from
+	 * `dev.afd/idempotencyKey`. A `follow` that repeats the refused call unchanged (`retry`, or a
+	 * `call` with `thenRetry`) sends them again; the recovery's own call and a `fix-input` repeat,
+	 * whose input differs, send none. A transport that cannot send them refuses the step.
+	 */
+	meta?: Record<string, unknown>;
+
 	/** Optional description explaining this step */
 	description?: string;
 
@@ -239,6 +250,12 @@ export interface Expectation {
 
 	/** Assertions on the data field (JSONPath-like keys) */
 	data?: Record<string, unknown>;
+
+	/**
+	 * Assertions on `result.metadata`, checked like `data` on a success or a failure: each named
+	 * field must match, and others are ignored. `{ idempotentReplay: true }`.
+	 */
+	metadata?: Record<string, unknown>;
 
 	/** Expected error details (for failure tests) */
 	error?: {
