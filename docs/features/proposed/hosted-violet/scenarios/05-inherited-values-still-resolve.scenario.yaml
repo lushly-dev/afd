@@ -1,0 +1,72 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented. A step's `scope` is what the service derives from the caller's key:
+# its id, the node it is bound to and its scopes.
+
+name: Inherited values still resolve for a bound key
+description: >-
+  When a bound key reads its own node, inherited values resolve as for any caller, so that
+  binding a key changes what it can address and never what its tokens are.
+job: inherited-values-still-resolve
+tags: [slice, b2]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: The first client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: The second client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-b, type: custom }
+    expect: { success: true }
+  - description: The base sets the brand colour
+    command: violet-token-add
+    input: { node: base, token: color.brand.primary, value: "#3355ff" }
+    expect: { success: true }
+  - description: The base sets a focus colour
+    command: violet-token-add
+    input: { node: base, token: color.focus.ring, value: "#ffaa00" }
+    expect: { success: true }
+  - description: Client B has a colour of its own
+    command: violet-token-add
+    input: { node: client-b, token: color.accent, value: "#00aa55" }
+    expect: { success: true }
+  - description: Client A borrows it with a copy
+    command: violet-token-copy
+    input: { node: client-a, token: color.accent, from: client-b }
+    expect: { success: true }
+  - description: Client A's key resolves the inherited value, and its source is named
+    command: violet-token-lineage
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: { node: client-a, token: color.brand.primary }
+    expect:
+      success: true
+      data:
+        value: "#3355ff"
+        from: { node: base }
+  - description: The borrowed value resolves too, and its source is outside the key's scope with no id
+    command: violet-token-lineage
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: { node: client-a, token: color.accent }
+    expect:
+      success: true
+      data:
+        value: "#00aa55"
+        from: { outsideScope: true, node: { notExists: true } }
+  - description: The full resolved set is the same one an unbound key gets
+    command: violet-token-resolve
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: { node: client-a }
+    expect:
+      success: true
+      data:
+        tokens:
+          minLength: 3
+          maxLength: 3
+          containsAll:
+            - { id: color.brand.primary, value: "#3355ff" }
+            - { id: color.focus.ring, value: "#ffaa00" }
+            - { id: color.accent, value: "#00aa55" }

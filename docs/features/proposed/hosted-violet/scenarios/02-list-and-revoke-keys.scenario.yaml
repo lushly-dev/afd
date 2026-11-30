@@ -1,0 +1,124 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented. Steps with no `scope` run as the root key, unbound with the `*` scope.
+# A step's `scope` is what the service derives from the caller's key.
+#
+# Not expressible here: that a call made with the revoked key is refused. A step's `scope` is
+# what the service derives from a key, so the lookup that refuses a revoked key is the service's
+# own. Phase B1's test of the service holds it.
+
+name: Replace a key, then revoke the old one
+description: >-
+  When a key leaks or a contract ends, I want to list keys, put a new one beside the old and
+  revoke the old, so that access stops at once and I can see that it did.
+job: list-and-revoke-keys
+tags: [slice, b1]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: A client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: The key that leaked
+    command: violet-key-create
+    input: { id: client-a-build, name: Client A build, node: client-a, scopes: [read] }
+    expect: { success: true }
+  - description: A key for something else
+    command: violet-key-create
+    input: { id: base-audit, name: Auditor, node: base, scopes: ["audit:read"] }
+    expect: { success: true }
+  - description: Its replacement, on the same node, while the old one still works
+    command: violet-key-create
+    input: { id: client-a-build-2, name: Client A build, node: client-a, scopes: [read] }
+    expect: { success: true }
+  - description: The keys on that branch are listed without the others
+    command: violet-key-list
+    input: { node: client-a }
+    expect:
+      success: true
+      data:
+        keys:
+          minLength: 2
+          maxLength: 2
+          containsAll: [{ id: client-a-build }, { id: client-a-build-2 }]
+          notContainsMatch: { id: base-audit }
+  - description: The old key is revoked
+    command: violet-key-revoke
+    input: { id: client-a-build }
+    expect:
+      success: true
+      data:
+        id: client-a-build
+        revokedAt: { exists: true }
+  - description: The list shows it revoked, and the new one not
+    command: violet-key-list
+    input: { node: client-a }
+    expect:
+      success: true
+      data:
+        keys:
+          containsAll:
+            - { id: client-a-build, revokedAt: { exists: true } }
+            - { id: client-a-build-2, revokedAt: { notExists: true } }
+  - description: A revoked key's id cannot be used again
+    command: violet-key-create
+    input: { id: client-a-build, name: Again, node: client-a, scopes: [read] }
+    expect:
+      success: false
+      error:
+        code: ALREADY_EXISTS
+        suggestion: { contains: violet-key-list }
+  - description: Revoking a key that does not exist says where to look
+    command: violet-key-revoke
+    input: { id: key-does-not-exist }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        suggestion: { contains: violet-key-list }
+  - description: A bound key cannot make keys, whatever its scopes
+    command: violet-key-create
+    scope: { key: client-a-agent, node: client-a, scopes: [read, write] }
+    input: { id: sneaky, name: Sneaky, node: client-a, scopes: [read] }
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: root key }
+  - description: Nor list them
+    command: violet-key-list
+    scope: { key: client-a-agent, node: client-a, scopes: [read, write] }
+    input: {}
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: root key }
+  - description: Nor revoke one
+    command: violet-key-revoke
+    scope: { key: client-a-agent, node: client-a, scopes: [read, write] }
+    input: { id: client-a-build-2 }
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: root key }
+  - description: An unbound key that is not the root key cannot make keys either
+    command: violet-key-create
+    scope: { key: author-agent, scopes: [read, write] }
+    input: { id: self-made, name: Self made, scopes: [read] }
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: root key }
+  - description: And the root key cannot make a second root key
+    command: violet-key-create
+    input: { id: second-root, name: Second root, scopes: ["*"] }
+    expect:
+      success: false
+      error:
+        code: VALIDATION_ERROR

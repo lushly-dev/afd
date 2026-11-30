@@ -1,0 +1,194 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented. A step's `scope` is what the service derives from the caller's key: its
+# id, the node it is bound to, if any, and its scopes. Steps with no `scope` run as the root
+# key, unbound with the `*` scope.
+#
+# Not expressible here: that the approver is a person. Access is by key, so what the commands
+# can hold is that the approver's key is not the proposer's, carries `changes:approve` and
+# cannot write.
+
+name: A change to a protected node waits for a second key
+description: >-
+  When a change to a shared node is proposed, I want it to wait until someone other than its
+  author approves it, so that no consumer receives a change only its author looked at.
+job: approve-a-shared-change
+tags: [e2]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: A client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: The base sets the brand colour
+    command: violet-token-add
+    input: { node: base, token: color.brand.primary, value: "#3355ff" }
+    expect: { success: true }
+  - description: The base is marked protected
+    command: violet-node-update
+    input: { node: base, protected: true }
+    expect:
+      success: true
+      data:
+        protected: true
+  - description: A direct write to it is refused, with the way forward
+    command: violet-token-override
+    scope: { key: author-agent, scopes: [read, write] }
+    input: { node: base, token: color.brand.primary, value: "#2244ee" }
+    expect:
+      success: false
+      error:
+        code: OPERATION_NOT_ALLOWED
+        suggestion: { contains: violet-proposal-create }
+  - description: The author cannot take the protection off either
+    command: violet-node-update
+    scope: { key: author-agent, scopes: [read, write] }
+    input: { node: base, protected: false }
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: "changes:approve" }
+  - description: The change is proposed instead, and its effect is stored with it
+    command: violet-proposal-create
+    scope: { key: author-agent, scopes: [read, write] }
+    input:
+      node: base
+      reason: Darker brand blue for contrast
+      changes:
+        - { operation: override, token: color.brand.primary, value: "#2244ee" }
+    expect:
+      success: true
+      data:
+        id: { exists: true }
+        status: open
+        proposedBy: author-agent
+        impact:
+          summary:
+            effects: { changes: 2 }
+  - description: The reviewer finds it among the open proposals for that node
+    command: violet-proposal-list
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { status: open, node: base }
+    expect:
+      success: true
+      data:
+        proposals:
+          containsMatch: { id: "${{ steps[6].data.id }}", node: base, status: open }
+  - description: And reads its effect on each node, a page at a time
+    command: violet-proposal-get
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[6].data.id }}", nodes: { limit: 50 } }
+    expect:
+      success: true
+      data:
+        reason: Darker brand blue for contrast
+        impact:
+          nodes:
+            containsAll: [{ id: base }, { id: client-a }]
+  - description: Nothing has changed for the client yet
+    command: violet-token-lineage
+    input: { node: client-a, token: color.brand.primary }
+    expect:
+      success: true
+      data:
+        value: "#3355ff"
+  - description: The author cannot apply it
+    command: violet-proposal-apply
+    scope: { key: author-agent, scopes: [read, write] }
+    input: { id: "${{ steps[6].data.id }}" }
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: "changes:approve" }
+  - description: The reviewer applies it
+    command: violet-proposal-apply
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[6].data.id }}" }
+    expect:
+      success: true
+      data:
+        status: applied
+        applied: 1
+  - description: The client now has the new value
+    command: violet-token-lineage
+    input: { node: client-a, token: color.brand.primary }
+    expect:
+      success: true
+      data:
+        value: "#2244ee"
+  - description: The proposal records who proposed and who approved
+    command: violet-proposal-get
+    input: { id: "${{ steps[6].data.id }}" }
+    expect:
+      success: true
+      data:
+        status: applied
+        proposedBy: author-agent
+        approvedBy: design-lead
+  - description: The root key, which has every scope, proposes a change of its own
+    command: violet-proposal-create
+    input:
+      node: base
+      changes:
+        - { operation: override, token: color.brand.primary, value: "#1133dd" }
+    expect: { success: true }
+  - description: And cannot approve it, although it has the scope
+    command: violet-proposal-apply
+    input: { id: "${{ steps[14].data.id }}" }
+    expect:
+      success: false
+      error:
+        code: FORBIDDEN
+        suggestion: { contains: another key }
+  - description: No other key may both write and approve
+    command: violet-key-create
+    input: { id: does-both, name: Does both, scopes: [write, "changes:approve"] }
+    expect:
+      success: false
+      error:
+        code: VALIDATION_ERROR
+        suggestion: { contains: "changes:approve" }
+  - description: A product under the client
+    command: violet-node-create
+    input: { parent: client-a, id: client-a-web, type: product }
+    expect: { success: true }
+  - description: The reviewer protects the product, which needs no write scope; the client above it is not protected
+    command: violet-node-update
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { node: client-a-web, protected: true }
+    expect:
+      success: true
+      data:
+        protected: true
+  - description: But cannot change anything else about a node
+    command: violet-node-update
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { node: client-a-web, description: Web product }
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: "nodes:write" }
+  - description: A direct write above it that would change what it resolves is refused too
+    command: violet-token-override
+    scope: { key: author-agent, scopes: [read, write] }
+    input: { node: client-a, token: color.brand.primary, value: "#00aa55" }
+    expect:
+      success: false
+      error:
+        code: OPERATION_NOT_ALLOWED
+        suggestion: { contains: violet-proposal-create }
+  - description: Nor can the client be removed with its protected product under it
+    command: violet-node-delete
+    scope: { key: author-agent, scopes: [read, write] }
+    input: { node: client-a, force: true }
+    expect:
+      success: false
+      error:
+        code: OPERATION_NOT_ALLOWED
+        suggestion: { contains: "changes:approve" }

@@ -1,0 +1,106 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented. A step's `scope` is what the service derives from the caller's key: its
+# id, the node it is bound to and its scopes. The runtime asks for a node's resolved tokens, so
+# a page's key carries `theme:read`, a scope for that one read, and nothing else.
+#
+# Not expressible here: that a request from another origin is refused, and how a key every
+# visitor shares is rate limited. Both are properties of the HTTP request, which the service
+# checks before any command runs.
+
+name: A key that is safe to put in a page
+description: >-
+  When a page needs a theme, I want a key that reads the resolved values of its node and the
+  nodes under it and nothing else, so that publishing it in the page gives away nothing more.
+job: a-key-for-a-page
+tags: [b3]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: The first client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: A dark theme under the client
+    command: violet-node-create
+    input: { parent: client-a, id: client-a-dark, type: theme }
+    expect: { success: true }
+  - description: The base sets the brand colour
+    command: violet-token-add
+    input: { node: base, token: color.brand.primary, value: "#3355ff" }
+    expect: { success: true }
+  - description: The dark theme sets its own shade
+    command: violet-token-override
+    input: { node: client-a-dark, token: color.brand.primary, value: "#99aaff" }
+    expect: { success: true }
+  - description: A page key is made for client A's site
+    command: violet-key-create
+    input:
+      id: client-a-site
+      name: Client A site
+      node: client-a
+      scopes: ["theme:read"]
+      origins: ["https://client-a.example"]
+    expect:
+      success: true
+      data:
+        node: client-a
+        scopes: ["theme:read"]
+        origins: ["https://client-a.example"]
+  - description: It reads the resolved tokens of its node, as the runtime does
+    command: violet-token-resolve
+    scope: { key: client-a-site, node: client-a, scopes: ["theme:read"] }
+    input: { node: client-a }
+    expect:
+      success: true
+      data:
+        tokens:
+          minLength: 1
+          maxLength: 1
+          containsMatch: { id: color.brand.primary, value: "#3355ff" }
+  - description: And of the theme under it, which is how the page switches theme
+    command: violet-token-resolve
+    scope: { key: client-a-site, node: client-a, scopes: ["theme:read"] }
+    input: { node: client-a-dark }
+    expect:
+      success: true
+      data:
+        tokens:
+          containsMatch: { id: color.brand.primary, value: "#99aaff" }
+  - description: But not of a node above its own
+    command: violet-token-resolve
+    scope: { key: client-a-site, node: client-a, scopes: ["theme:read"] }
+    input: { node: base }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND
+  - description: It cannot list nodes, even its own, and the refusal names the scope it lacks
+    command: violet-node-list
+    scope: { key: client-a-site, node: client-a, scopes: ["theme:read"] }
+    input: {}
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: "nodes:read" }
+  - description: It cannot ask where a value comes from, which would name its ancestors
+    command: violet-token-lineage
+    scope: { key: client-a-site, node: client-a, scopes: ["theme:read"] }
+    input: { node: client-a, token: color.brand.primary }
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: "tokens:read" }
+  - description: It cannot write
+    command: violet-token-override
+    scope: { key: client-a-site, node: client-a, scopes: ["theme:read"] }
+    input: { node: client-a, token: color.brand.primary, value: "#000000" }
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: "tokens:write" }

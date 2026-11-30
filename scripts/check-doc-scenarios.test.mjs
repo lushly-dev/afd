@@ -269,3 +269,39 @@ test("a step's meta and an expectation's metadata are checked like the runner ch
 		/Step 1 'expect.metadata' must be an object/
 	);
 });
+
+test("a step's scope is checked like the runner checks it, and its references too", () => {
+	const scenario = (steps) =>
+		`name: Scoped\ndescription: Two callers\njob: scoped\nsteps:\n  - command: note-create\n    expect: { success: true }\n${steps}`;
+	const second = (fields) => `  - command: note-get\n${fields}    expect: { success: true }\n`;
+	assert.deepEqual(validateScenarioYaml(scenario(second('    scope: workspace:personal\n'))), {
+		valid: true,
+		stepCount: 2,
+	});
+	assert.deepEqual(
+		validateScenarioYaml(
+			scenario(second('    scope: { key: "${{ steps[0].data.id }}", scopes: [read] }\n'))
+		),
+		{ valid: true, stepCount: 2 }
+	);
+	for (const bad of [
+		'    scope: ""\n',
+		'    scope: 3\n',
+		'    scope: [read]\n',
+		'    scope: null\n',
+	]) {
+		assert.match(
+			validateScenarioYaml(scenario(second(bad))).error,
+			/Step 2 'scope' must be a non-empty string or an object/
+		);
+	}
+	assert.match(
+		validateScenarioYaml(scenario(second('    scope: { key: "${{ steps[1].data.id }}" }\n'))).error,
+		/Step 2: Invalid reference to step 1 \(can only reference earlier steps\)/
+	);
+	// The misspelling is still refused, so the allowed key did not loosen the check.
+	assert.match(
+		validateScenarioYaml(scenario(second('    scopes: workspace:personal\n'))).error,
+		/Unknown field 'scopes' in step 2/
+	);
+});

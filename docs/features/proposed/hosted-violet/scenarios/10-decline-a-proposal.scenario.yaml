@@ -1,0 +1,190 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented. A step's `scope` is what the service derives from the caller's key.
+
+name: Decline a proposed change
+description: >-
+  When a proposed change to a shared node is wrong, I want to decline it with a reason, so that
+  it can never be applied and its author learns why.
+job: decline-a-proposal
+tags: [e2]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: The base sets the brand colour
+    command: violet-token-add
+    input: { node: base, token: color.brand.primary, value: "#3355ff" }
+    expect: { success: true }
+  - description: A change is proposed
+    command: violet-proposal-create
+    scope: { key: author-agent, scopes: [read, write] }
+    input:
+      node: base
+      changes:
+        - { operation: override, token: color.brand.primary, value: "#ff00ff" }
+    expect:
+      success: true
+      data:
+        status: open
+  - description: Another author cannot decline it
+    command: violet-proposal-decline
+    scope: { key: other-agent, scopes: [read, write] }
+    input: { id: "${{ steps[2].data.id }}", reason: Mine is better }
+    expect:
+      success: false
+      error:
+        code: INSUFFICIENT_SCOPE
+        suggestion: { contains: "changes:approve" }
+  - description: The reviewer declines it
+    command: violet-proposal-decline
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[2].data.id }}", reason: Off brand }
+    expect:
+      success: true
+      data:
+        status: declined
+        declinedBy: design-lead
+        reason: Off brand
+  - description: It cannot be declined twice
+    command: violet-proposal-decline
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[2].data.id }}", reason: Still off brand }
+    expect:
+      success: false
+      error:
+        code: CONFLICT
+        suggestion: { contains: violet-proposal-get }
+  - description: The author, asking after its own proposals, learns why
+    command: violet-proposal-list
+    scope: { key: author-agent, scopes: [read, write] }
+    input: { proposedBy: author-agent }
+    expect:
+      success: true
+      data:
+        proposals:
+          containsMatch:
+            id: "${{ steps[2].data.id }}"
+            status: declined
+            declineReason: Off brand
+  - description: A declined proposal cannot be applied
+    command: violet-proposal-apply
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[2].data.id }}" }
+    expect:
+      success: false
+      error:
+        code: CONFLICT
+        suggestion: { contains: violet-proposal-get }
+  - description: The author proposes again
+    command: violet-proposal-create
+    scope: { key: author-agent, scopes: [read, write] }
+    input:
+      node: base
+      changes:
+        - { operation: override, token: color.brand.primary, value: "#ee00ee" }
+    expect: { success: true }
+  - description: And withdraws it, which an author may do to its own proposal
+    command: violet-proposal-decline
+    scope: { key: author-agent, scopes: [read, write] }
+    input: { id: "${{ steps[8].data.id }}", reason: Wrong shade }
+    expect:
+      success: true
+      data:
+        status: declined
+        declinedBy: author-agent
+  - description: A change cannot be proposed for a node that does not exist
+    command: violet-proposal-create
+    scope: { key: author-agent, scopes: [read, write] }
+    input:
+      node: base-typo
+      changes:
+        - { operation: override, token: color.brand.primary, value: "#ee00ee" }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND
+        suggestion: { contains: violet-node-list }
+  - description: A client's branch, with an approving key of its own
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: The author proposes a third change to the base
+    command: violet-proposal-create
+    scope: { key: author-agent, scopes: [read, write] }
+    input:
+      node: base
+      changes:
+        - { operation: override, token: color.brand.primary, value: "#dd00dd" }
+    expect: { success: true }
+  - description: The client's approving key cannot read a proposal on a node outside its branch
+    command: violet-proposal-get
+    scope: { key: client-a-lead, node: client-a, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[12].data.id }}" }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        suggestion: { contains: violet-proposal-list }
+  - description: Nor decline it
+    command: violet-proposal-decline
+    scope: { key: client-a-lead, node: client-a, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[12].data.id }}", reason: Not ours }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+  - description: Nor see it in a list
+    command: violet-proposal-list
+    scope: { key: client-a-lead, node: client-a, scopes: [read, "changes:approve"] }
+    input: {}
+    expect:
+      success: true
+      data:
+        proposals: { length: 0 }
+  - description: An unknown proposal says where to look
+    command: violet-proposal-get
+    input: { id: proposal-does-not-exist }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        suggestion: { contains: violet-proposal-list }
+  - description: Another client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-b, type: custom }
+    expect: { success: true }
+  - description: Client A has an accent of its own
+    command: violet-token-add
+    input: { node: client-a, token: color.accent, value: "#00aa55" }
+    expect: { success: true }
+  - description: Client B borrows it with a copy
+    command: violet-token-copy
+    input: { node: client-b, token: color.accent, from: client-a }
+    expect: { success: true }
+  - description: A change to the accent is proposed on client A
+    command: violet-proposal-create
+    scope: { key: client-a-agent, node: client-a, scopes: [read, write] }
+    input:
+      node: client-a
+      changes:
+        - { operation: override, token: color.accent, value: "#008844" }
+    expect: { success: true }
+  - description: Client A's approving key cannot apply it, since the change reaches outside its branch
+    command: violet-proposal-apply
+    scope: { key: client-a-lead, node: client-a, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[20].data.id }}" }
+    expect:
+      success: false
+      error:
+        code: FORBIDDEN
+        suggestion: { contains: an approving key whose branch covers }
+  - description: An approving key that covers the whole tree can
+    command: violet-proposal-apply
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[20].data.id }}" }
+    expect:
+      success: true
+      data:
+        status: applied

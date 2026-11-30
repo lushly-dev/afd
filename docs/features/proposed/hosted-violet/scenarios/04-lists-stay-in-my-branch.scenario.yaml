@@ -1,0 +1,58 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented. A step's `scope` is what the service derives from the caller's key:
+# its id, the node it is bound to and its scopes.
+
+name: Lists and counts stay in my branch
+description: >-
+  When a key bound to a branch lists, counts or searches, it gets only its own branch, so that a
+  count does not reveal a sibling.
+job: lists-stay-in-my-branch
+tags: [slice, b2]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: The first client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: A product under the first client
+    command: violet-node-create
+    input: { parent: client-a, id: client-a-web, type: product }
+    expect: { success: true }
+  - description: The second client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-b, type: custom }
+    expect: { success: true }
+  - description: An unbound key sees all four nodes
+    command: violet-node-list
+    input: {}
+    expect:
+      success: true
+      data:
+        total: 4
+  - description: Client A's key sees its two, and the total says two
+    command: violet-node-list
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: {}
+    expect:
+      success: true
+      data:
+        total: 2
+        nodes:
+          minLength: 2
+          maxLength: 2
+          containsAll: [{ id: client-a }, { id: client-a-web }]
+          notContainsMatch: { id: client-b }
+  - description: Its history holds its own branch's events and no other's
+    command: violet-change-list
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: {}
+    expect:
+      success: true
+      data:
+        total: 2
+        events:
+          every: { targetNode: { matches: '^client-a' } }

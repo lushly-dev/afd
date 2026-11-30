@@ -1,0 +1,91 @@
+# Draft JTBD scenario for the Hosted Violet proposal. `violet-change-preview` is today's
+# `changes.impact`, drafted under the name and input shape Loam's Violet app uses for its own
+# preview; its result is today's. What is new is the cut to a bound key's branch. The data is
+# invented. A step's `scope` is what the service derives from the caller's key.
+
+name: See what a change to a shared node does first
+description: >-
+  When I change a shared node, I want to see the effect on every descendant before anything
+  changes, so that I do not break a brand I was not looking at.
+job: see-a-shared-change-first
+tags: [slice, b2]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: The first client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: The second client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-b, type: custom }
+    expect: { success: true }
+  - description: The base sets the brand colour
+    command: violet-token-add
+    input: { node: base, token: color.brand.primary, value: "#3355ff" }
+    expect: { success: true }
+  - description: Client B overrides it
+    command: violet-token-override
+    input: { node: client-b, token: color.brand.primary, value: "#aa0033" }
+    expect: { success: true }
+  - description: The preview shows client A changing and client B shielded by its override
+    command: violet-change-preview
+    input:
+      node: base
+      changes:
+        - { operation: override, token: color.brand.primary, value: "#2244ee" }
+    expect:
+      success: true
+      data:
+        summary:
+          effects: { changes: 2, shielded: 1 }
+        nodes:
+          containsAll:
+            - { id: base }
+            - { id: client-a }
+            - { id: client-b }
+  - description: Nothing was written by the preview
+    command: violet-token-lineage
+    input: { node: client-a, token: color.brand.primary }
+    expect:
+      success: true
+      data:
+        value: "#3355ff"
+  - description: Client A has an accent of its own
+    command: violet-token-add
+    input: { node: client-a, token: color.accent, value: "#00aa55" }
+    expect: { success: true }
+  - description: Client B borrows it with a copy, so a change to it reaches client B
+    command: violet-token-copy
+    input: { node: client-b, token: color.accent, from: client-a }
+    expect: { success: true }
+  - description: An unbound key previewing that change sees both branches
+    command: violet-change-preview
+    input:
+      node: client-a
+      changes:
+        - { operation: override, token: color.accent, value: "#008844" }
+    expect:
+      success: true
+      data:
+        summary: { nodes: 2 }
+        nodes:
+          containsAll: [{ id: client-a }, { id: client-b }]
+  - description: Client A's key sees its own branch only, with no count of what lies outside it
+    command: violet-change-preview
+    scope: { key: client-a-agent, node: client-a, scopes: [read, write] }
+    input:
+      node: client-a
+      changes:
+        - { operation: override, token: color.accent, value: "#008844" }
+    expect:
+      success: true
+      data:
+        summary: { nodes: 1 }
+        nodes:
+          minLength: 1
+          maxLength: 1
+          notContainsMatch: { id: client-b }
