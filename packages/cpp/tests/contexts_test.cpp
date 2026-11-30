@@ -30,8 +30,8 @@ std::unique_ptr<afd::CommandRegistry> with_contexts() {
     return registry;
 }
 
-Json run(const afd::CommandRegistry& registry, std::string_view name, Json input,
-         std::shared_ptr<const afd::ContextScope> scope = nullptr) {
+Json run_scoped(const afd::CommandRegistry& registry, std::string_view name, Json input,
+                std::shared_ptr<const afd::ContextScope> scope = nullptr) {
     afd::CommandContext context;
     if (scope) {
         context.active_context = scope->active();
@@ -79,7 +79,7 @@ TEST_CASE("register_context_commands refuses what other languages refuse") {
 TEST_CASE("afd-context-list lists by priority, then as configured, with the active context") {
     const auto owned = with_contexts();
     const auto& registry = *owned;
-    const auto none = run(registry, "afd-context-list", Json::object());
+    const auto none = run_scoped(registry, "afd-context-list", Json::object());
     CHECK(none["data"]["contexts"] ==
           Json::array({Json{{"name", "editing"}, {"description", "Change things"}, {"priority", 5}},
                        Json{{"name", "reading"},
@@ -90,9 +90,9 @@ TEST_CASE("afd-context-list lists by priority, then as configured, with the acti
 
     auto session = std::make_shared<afd::ContextStack>();
     session->enter("reading");
-    const auto active =
-        run(registry, "afd-context-list", Json::object(),
-            std::make_shared<const afd::ContextScope>(afd::ContextScope{.session = session}));
+    const auto active = run_scoped(
+        registry, "afd-context-list", Json::object(),
+        std::make_shared<const afd::ContextScope>(afd::ContextScope{.session = session}));
     CHECK(active["data"]["activeContext"] == "reading");
 }
 
@@ -103,13 +103,13 @@ TEST_CASE("a session's stack is changed by enter and exit") {
     const auto scope =
         std::make_shared<const afd::ContextScope>(afd::ContextScope{.session = session});
 
-    const auto entered = run(registry, "afd-context-enter", {{"context", "reading"}}, scope);
+    const auto entered = run_scoped(registry, "afd-context-enter", {{"context", "reading"}}, scope);
     CHECK(entered["data"] == Json{{"entered", "reading"}, {"previous", nullptr}});
     CHECK(entered["reasoning"] == "Entered context 'reading'");
     CHECK(session->active() == "reading");
 
     // A command outside the active context, named with the context tools.
-    const auto refused = run(registry, "note-delete", Json::object(), scope);
+    const auto refused = run_scoped(registry, "note-delete", Json::object(), scope);
     CHECK(refused["error"]["code"] == "COMMAND_NOT_IN_CONTEXT");
     CHECK(refused["error"]["message"] ==
           "Command 'note-delete' is not available in context 'reading'");
@@ -118,13 +118,14 @@ TEST_CASE("a session's stack is changed by enter and exit") {
     CHECK(refused["error"].value("recovery", Json()) ==
           Json{{"kind", "call"}, {"command", "afd-context-list"}});
 
-    const auto again = run(registry, "afd-context-enter", {{"context", "reading"}}, scope);
+    const auto again = run_scoped(registry, "afd-context-enter", {{"context", "reading"}}, scope);
     CHECK(again["reasoning"] == "Already in context 'reading'; nothing changed");
-    const auto switched = run(registry, "afd-context-enter", {{"context", "editing"}}, scope);
+    const auto switched =
+        run_scoped(registry, "afd-context-enter", {{"context", "editing"}}, scope);
     CHECK(switched["data"]["previous"] == "reading");
     CHECK(switched["reasoning"] == "Entered context 'editing' (was 'reading')");
 
-    const auto unknown = run(registry, "afd-context-enter", {{"context", "nowhere"}}, scope);
+    const auto unknown = run_scoped(registry, "afd-context-enter", {{"context", "nowhere"}}, scope);
     CHECK(unknown["error"]["code"] == "CONTEXT_NOT_FOUND");
     CHECK(unknown["error"]["suggestion"] ==
           "Available contexts: reading, editing. Use afd-context-list to see all contexts.");
@@ -133,12 +134,12 @@ TEST_CASE("a session's stack is changed by enter and exit") {
           Json{{"kind", "call"}, {"command", "afd-context-list"}});
     CHECK(unknown["error"]["retryable"] == false);
 
-    CHECK(run(registry, "afd-context-exit", Json::object(), scope)["reasoning"] ==
+    CHECK(run_scoped(registry, "afd-context-exit", Json::object(), scope)["reasoning"] ==
           "Exited context 'editing', now in 'reading'");
-    const auto last = run(registry, "afd-context-exit", Json::object(), scope);
+    const auto last = run_scoped(registry, "afd-context-exit", Json::object(), scope);
     CHECK(last["data"] == Json{{"exited", "reading"}, {"current", nullptr}});
     CHECK(last["reasoning"] == "Exited context 'reading', no active context");
-    CHECK(run(registry, "afd-context-exit", Json::object(), scope)["reasoning"] ==
+    CHECK(run_scoped(registry, "afd-context-exit", Json::object(), scope)["reasoning"] ==
           "No active context to exit");
 }
 
@@ -148,8 +149,8 @@ TEST_CASE("a full stack refuses another context") {
     auto session = std::make_shared<afd::ContextStack>(1);
     const auto scope =
         std::make_shared<const afd::ContextScope>(afd::ContextScope{.session = session});
-    run(registry, "afd-context-enter", {{"context", "reading"}}, scope);
-    const auto full = run(registry, "afd-context-enter", {{"context", "editing"}}, scope);
+    run_scoped(registry, "afd-context-enter", {{"context", "reading"}}, scope);
+    const auto full = run_scoped(registry, "afd-context-enter", {{"context", "editing"}}, scope);
     CHECK(full["error"]["code"] == "CONTEXT_DEPTH_EXCEEDED");
     CHECK(full["error"]["message"] == "Context stack is limited to 1 levels");
     // Recovery: leave a context, then enter again (spec/recovery.md, "Engine errors").
@@ -163,11 +164,11 @@ TEST_CASE("one request's context is validated, never changed") {
     const auto& registry = *owned;
     const auto scope =
         std::make_shared<const afd::ContextScope>(afd::ContextScope{.request = "reading"});
-    const auto entered = run(registry, "afd-context-enter", {{"context", "editing"}}, scope);
+    const auto entered = run_scoped(registry, "afd-context-enter", {{"context", "editing"}}, scope);
     CHECK(entered["data"] ==
           Json{{"entered", "editing"}, {"previous", "reading"}, {"persisted", false}});
     CHECK(entered["reasoning"].get<std::string>().find("do not persist") != std::string::npos);
-    const auto exited = run(registry, "afd-context-exit", Json::object(), scope);
+    const auto exited = run_scoped(registry, "afd-context-exit", Json::object(), scope);
     CHECK(exited["data"] ==
           Json{{"exited", nullptr}, {"current", "reading"}, {"persisted", false}});
 }
@@ -176,7 +177,7 @@ TEST_CASE("in process, with no session, enter and exit need one") {
     const auto owned = with_contexts();
     const auto& registry = *owned;
     for (const auto* name : {"afd-context-enter", "afd-context-exit"}) {
-        const auto result = run(registry, name, {{"context", "reading"}});
+        const auto result = run_scoped(registry, name, {{"context", "reading"}});
         CHECK(result["error"]["code"] == "SESSION_REQUIRED");
         CHECK(result["error"]["retryable"] == false);
     }

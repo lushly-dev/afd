@@ -164,4 +164,43 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/4298',
 		approvedOn: '2026-12-05',
 	},
+	{
+		row: 'jsMinified',
+		from: 366_000,
+		to: 366_500,
+		measured: 366_430,
+		reason:
+			"#1745: the journal's context digest and context-field cap use afd-core's strict canonical JSON, which the kernel's direct registry bundles into first paint (+446 over main)",
+		amendment:
+			'endpoints/loam/docs/phases/0-kernel-chrome/spec.md#amendment-for-1745-one-canonical-json-in-the-journal',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/issues/1745#issuecomment-7272637450',
+		approvedOn: '2026-11-30',
+	},
+	{
+		row: 'jsGzip',
+		from: 109_700,
+		to: 109_900,
+		measured: 109_829,
+		reason:
+			'#1745: the same encoder in first paint, gzipped (+167 over main, which measures 109,662 of 109,700)',
+		amendment:
+			'endpoints/loam/docs/phases/0-kernel-chrome/spec.md#amendment-for-1745-one-canonical-json-in-the-journal',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/issues/1745#issuecomment-7272637450',
+		approvedOn: '2026-11-30',
+	},
+	{
+		row: 'kernelMinified',
+		from: 177_600,
+		to: 178_300,
+		measured: 178_231,
+		reason:
+			"#1745: the journal's context digest and context-field cap use afd-core's strict canonical JSON, which the kernel bundles through its direct registry (+664 over main)",
+		amendment:
+			'endpoints/loam/docs/phases/0-kernel-chrome/spec.md#amendment-for-1745-one-canonical-json-in-the-journal',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/issues/1745#issuecomment-7272637450',
+		approvedOn: '2026-11-30',
+	},
 ]);

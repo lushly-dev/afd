@@ -134,7 +134,7 @@ Json context_field_issue(std::string path, std::string message) {
 
 /// The byte length of `value`'s UTF-8 canonical JSON, as TypeScript measures it.
 /// `canonical_json_as_read` writes numbers as JavaScript does, an integer beyond 2^53 − 1 as the
-/// double JavaScript reads it as; a value it refuses (invalid UTF-8, a non-finite number, nesting
+/// double JavaScript reads it as; a value it refuses (invalid UTF-8, nesting
 /// deeper than 256 levels) is measured as `wire::serialize` writes it.
 std::size_t canonical_json_bytes(const Json& value) {
     if (auto text = canonical_json_as_read(value)) {
@@ -143,16 +143,20 @@ std::size_t canonical_json_bytes(const Json& value) {
     return wire::serialize(value).size();
 }
 
-/// Makes `value` what TypeScript keeps after its JSON round trip: a non-finite number becomes
-/// `null`, at every depth, so the entry and its context digest hold what they hold in TypeScript.
-void keep_as_javascript(Json& value) {
-    if (value.is_number_float() && !std::isfinite(value.get<double>())) {
-        value = nullptr;
-    } else if (value.is_structured()) {
-        for (auto& item : value) {
-            keep_as_javascript(item);
+/// Whether `value` holds a non-finite number at any depth. Canonical JSON has no form for one, so
+/// the journal leaves such a value out, as TypeScript and Python do (`spec/journal.md`, #1745).
+bool has_non_finite(const Json& value) {
+    if (value.is_number_float()) {
+        return !std::isfinite(value.get<double>());
+    }
+    if (value.is_structured()) {
+        for (const auto& item : value) {
+            if (has_non_finite(item)) {
+                return true;
+            }
         }
     }
+    return false;
 }
 
 } // namespace
@@ -268,13 +272,12 @@ JournaledContextValues journaled_context_values(const CommandContext& context) {
         if (found == context.extra.end() || found->is_null()) {
             continue;
         }
-        // Measured as TypeScript keeps it, after a non-finite number becomes `null`.
-        Json value = *found;
-        keep_as_javascript(value);
-        if (canonical_json_bytes(value) > max_journal_context_bytes) {
+        // A value with no canonical JSON form (a non-finite number) is left out like an
+        // oversized one, so recording never fails the call.
+        if (has_non_finite(*found) || canonical_json_bytes(*found) > max_journal_context_bytes) {
             omitted.push_back(name);
         } else {
-            kept[name] = std::move(value);
+            kept[name] = *found;
         }
     }
     if (!kept.empty()) {

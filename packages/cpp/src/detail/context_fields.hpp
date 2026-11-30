@@ -60,8 +60,8 @@ struct JournaledContextValues {
 };
 
 /// The values of the journaled fields `context` has (a JSON `null` is no value), as an entry
-/// keeps them: a value over
-/// `max_journal_context_bytes` of canonical JSON is left out and its name listed in `omitted`.
+/// keeps them: a value over `max_journal_context_bytes` of canonical JSON, or one holding a
+/// non-finite number (which has no canonical form), is left out and its name listed in `omitted`.
 /// Both are unset when empty. TypeScript's `journalContextFields`.
 JournaledContextValues journaled_context_values(const CommandContext& context);
 

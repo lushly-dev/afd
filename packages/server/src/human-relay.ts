@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import type { Actor, Clock, CommandContext, CommandError } from '@lushly-dev/afd-core';
 import { ErrorCodes, systemClock } from '@lushly-dev/afd-core';
 import { inputRequired, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
-import { actorJson, canonicalJson } from './approval-crypto.js';
+import { actorJson, canonicalJson, canonicalOrUndefined } from './approval-crypto.js';
 import { withoutApprovalRelay } from './approval-relay.js';
 import type { ConfirmationStep, HumanRelayGate, HumanRelayOutcome } from './confirmations.js';
 import { applyContextFields, type ContextField, RESERVED_CONTEXT_NAMES } from './context-fields.js';
@@ -74,14 +74,6 @@ export function humanRelayChannel(
  */
 export function inputDigest(input: unknown): string {
 	return createHash('sha256').update(canonicalJson(input), 'utf8').digest('base64url');
-}
-
-function canonicalOrUndefined(value: unknown): string | undefined {
-	try {
-		return canonicalJson(value);
-	} catch {
-		return undefined;
-	}
 }
 
 /** One call a {@link HumanRelay} is asked about. */

@@ -101,7 +101,7 @@ context.extra["scope"] = {{"project", "p-1"}};   // a host's MCP loop reads it f
 
 - **Rules** are [`spec/context-fields.md`](../../spec/context-fields.md). `create` refuses an empty, reserved or repeated name, a `meta` key without a reverse-DNS prefix (or with `dev.afd/`, `mcp` or `modelcontextprotocol`), a repeated `meta` key and an unsupported schema. A registry constructed directly with such a declaration fails every call with INTERNAL_ERROR.
 - **Validated on every call**, after the input and before middleware: the handler sees the schema's output in `context.extra[name]`, and an invalid value or a missing required one fails with VALIDATION_ERROR (`details.field`, `details.meta`, `details.errors`). A JSON `null` counts as no value, and `required` is not enforced for `afd-*` commands.
-- **The journal** keeps the values of fields declared `journal` in the entry's `context` (a value over 4096 bytes of canonical JSON is named in `contextOmitted` instead); the registry tells the journal middleware which fields those are. `replay_journal` restores them, and notes a field the registry no longer declares and each omitted one.
+- **The journal** keeps the values of fields declared `journal` in the entry's `context` (a value over 4096 bytes of canonical JSON, or one holding a non-finite number, which has no canonical form, is named in `contextOmitted` instead); the registry tells the journal middleware which fields those are. `replay_journal` restores them, and notes a field the registry no longer declares and each omitted one.
 
 ## Approvals
 

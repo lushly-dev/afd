@@ -775,47 +775,28 @@ TEST_CASE("journal-seams.json: the context digest cases") {
     }
 }
 
-TEST_CASE("journal context values: a non-finite number is kept as null, as TypeScript keeps it") {
+TEST_CASE("journal context values: a value with a non-finite number is omitted, as TypeScript "
+          "omits it") {
     afd::CommandContext context;
     context.extra = afd::Json::object();
     context.extra["scope"] = afd::Json{{"n", std::numeric_limits<double>::infinity()}, {"m", 1}};
     context.extra["space"] = std::numeric_limits<double>::quiet_NaN();
+    context.extra["kept"] = afd::Json{{"b", 1}, {"a", 2}};
     afd::detail::mutate_call_state(context).journaled_fields =
         std::make_shared<const afd::detail::JournaledContextFields>(
-            afd::detail::JournaledContextFields{.names = {"scope", "space"}});
+            afd::detail::JournaledContextFields{.names = {"kept", "scope", "space"}});
     const afd::detail::JournaledContextValues journaled =
         afd::detail::journaled_context_values(context);
     REQUIRE(journaled.context.has_value());
-    CHECK(*journaled.context ==
-          afd::Json{{"scope", afd::Json{{"m", 1}, {"n", nullptr}}}, {"space", nullptr}});
-    CHECK_FALSE(journaled.omitted.has_value());
-    // The digest covers what the entry keeps.
+    CHECK(*journaled.context == afd::Json{{"kept", afd::Json{{"a", 2}, {"b", 1}}}});
+    REQUIRE(journaled.omitted.has_value());
+    CHECK(*journaled.omitted == std::vector<std::string>{"scope", "space"});
+    // The digest covers what the entry keeps and names what it left out.
     CHECK(afd::create_context_digest(context, journaled.context, journaled.omitted).hash ==
           "sha256:" + afd::detail::sha256_hex(
-                          R"({"actor":null,"context":{"scope":{"m":1,"n":null},"space":null},)"
-                          R"("interface":null,"keys":[],"traceId":null})"));
-}
-
-TEST_CASE(
-    "journal context values: the cap measures a value after its non-finite numbers are null") {
-    // As JavaScript writes it, the array is 4 + 1200 * 2 bytes ("null" and "1,"): under the cap.
-    // Spelled `1.0` it would be over it.
-    afd::Json numbers = afd::Json::array();
-    numbers.push_back(std::numeric_limits<double>::infinity());
-    for (int i = 0; i < 1200; ++i) {
-        numbers.push_back(1.0);
-    }
-    afd::CommandContext context;
-    context.extra = afd::Json::object();
-    context.extra["scope"] = numbers;
-    afd::detail::mutate_call_state(context).journaled_fields =
-        std::make_shared<const afd::detail::JournaledContextFields>(
-            afd::detail::JournaledContextFields{.names = {"scope"}});
-    const afd::detail::JournaledContextValues journaled =
-        afd::detail::journaled_context_values(context);
-    REQUIRE(journaled.context.has_value());
-    CHECK(journaled.context->at("scope").at(0).is_null());
-    CHECK_FALSE(journaled.omitted.has_value());
+                          R"({"actor":null,"context":{"kept":{"a":2,"b":1}},)"
+                          R"("contextOmitted":["scope","space"],"interface":null,"keys":[],)"
+                          R"("traceId":null})"));
 }
 
 TEST_CASE(

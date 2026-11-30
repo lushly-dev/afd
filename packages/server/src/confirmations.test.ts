@@ -156,6 +156,19 @@ describe('confirmation gate', () => {
 		expect(a).not.toBe(c);
 	});
 
+	it('binds dates by their instant and refuses an input canonical JSON cannot encode', () => {
+		// The canonical JSON of approvals (#1745): a date was once `{}`, so any two dates collided.
+		const at = (iso: string) =>
+			confirmationBinding([{ command: 'x', input: { at: new Date(iso) } }]);
+		expect(at('2026-01-01T00:00:00.000Z')).not.toBe(at('2026-01-02T00:00:00.000Z'));
+		expect(at('2026-01-01T00:00:00.000Z')).toBe(
+			confirmationBinding([{ command: 'x', input: { at: '2026-01-01T00:00:00.000Z' } }])
+		);
+		expect(() => confirmationBinding([{ command: 'x', input: { ids: new Set([1]) } }])).toThrow(
+			TypeError
+		);
+	});
+
 	it('sorts astral and high-BMP keys by UTF-16 and spells numbers canonically (#3170)', () => {
 		const digest = confirmationBinding([
 			{
@@ -773,7 +786,7 @@ describe('confirmations on the HTTP routes', () => {
 				details: { commands: ['todo-clear'], reason: 'input-not-canonical' },
 			},
 		});
-		expect(json.result?.error?.suggestion).toBeTruthy();
+		expect(json.result?.error?.suggestion).toContain('finite numbers');
 		expect(calls).toEqual([]);
 	});
 });
