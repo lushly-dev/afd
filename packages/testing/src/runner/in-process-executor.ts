@@ -7,7 +7,11 @@
  */
 
 import { dirname } from 'node:path';
-import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
+import {
+	AFD_IDEMPOTENCY_KEY_META_KEY,
+	type CommandContext,
+	type CommandResult,
+} from '@lushly-dev/afd-core';
 import type { ScenarioResult } from '../types/report.js';
 import { createStepError } from '../types/report.js';
 import type { Scenario, Step } from '../types/scenario.js';
@@ -35,11 +39,17 @@ import {
  * can stop work when a scenario times out or is cancelled. For scenario steps it
  * also carries `actor` (`{ kind: 'test' }` unless configured) and any `context`
  * from the executor config, such as a fixed `clock` or a seeded `random`.
+ *
+ * The optional fourth argument is a step's `meta`: the `_meta` values its call carries, keyed by
+ * `_meta` key, a fresh copy per call. A handler that forwards calls over MCP sends them as the
+ * request's `_meta`. For a direct caller the executor also sets `context.idempotencyKey` from
+ * `dev.afd/idempotencyKey`, as an in-process caller delivers a key (`spec/idempotency.md`, K1).
  */
 export type CommandHandler = (
 	command: string,
 	input?: Record<string, unknown>,
-	context?: CommandContext
+	context?: CommandContext,
+	meta?: Record<string, unknown>
 ) => Promise<CommandResult<unknown>>;
 
 /**
@@ -197,15 +207,23 @@ export class InProcessExecutor {
 			rawScope !== undefined && typeof rawScope === 'object' && rawScope !== null
 				? structuredClone(rawScope)
 				: rawScope;
+		const meta = step.meta !== undefined ? structuredClone(step.meta) : undefined;
+		const key = meta?.[AFD_IDEMPOTENCY_KEY_META_KEY];
 		const context: CommandContext = {
 			...this.config.context,
 			actor: stepActor,
 			...(stepScope !== undefined ? { scope: stepScope } : {}),
 			...(stepContext?.clock !== undefined ? { clock: stepContext.clock } : {}),
+			// As sent: the engine checks the key's form (K2)
+			...(key !== undefined && key !== null ? { idempotencyKey: key as string } : {}),
 			signal,
 		};
 		try {
-			commandResult = await this.handler(step.command, step.input, context);
+			// A step without meta calls the handler as it always has
+			commandResult =
+				meta !== undefined
+					? await this.handler(step.command, step.input, context, meta)
+					: await this.handler(step.command, step.input, context);
 		} catch (err) {
 			return {
 				stepId,

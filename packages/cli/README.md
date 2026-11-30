@@ -265,6 +265,8 @@ Scenario files run in path order. By default the run stops after the first
 scenario that does not pass (including a `partial` one, where some steps
 failed); `--no-stop-on-failure` runs them all. Within a scenario, a failed step
 always skips the remaining steps unless that step sets `continueOnFailure`.
+A step's `meta` (such as `{ dev.afd/idempotencyKey: k1 }`) is sent as the call's
+`_meta`; the file format is in `packages/testing/README.md`.
 
 ### Replay a Journal
 

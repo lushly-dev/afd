@@ -234,6 +234,7 @@ export function findExpectationProblems(
 		| 'alternatives'
 		| 'warnings'
 		| 'sources'
+		| 'metadata'
 	>,
 	options: FindExpectationProblemsOptions = {}
 ): string[] {
@@ -248,6 +249,15 @@ export function findExpectationProblems(
 			problems.push("'data' must be an object");
 		} else {
 			collectProblems(expectation.data, 'data', problems, allowStepReferences);
+		}
+	}
+	if (expectation.metadata !== undefined) {
+		if (allowStepReferences && isStepReferenceString(expectation.metadata)) {
+			// Resolved at runtime before evaluation
+		} else if (!isPlainObject(expectation.metadata)) {
+			problems.push("'metadata' must be an object");
+		} else {
+			collectProblems(expectation.metadata, 'metadata', problems, allowStepReferences);
 		}
 	}
 	if (expectation.error !== undefined && expectation.success) {

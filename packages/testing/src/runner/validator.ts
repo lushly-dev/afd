@@ -123,6 +123,13 @@ export async function validateScenario(
 		}
 
 		if (
+			step.meta !== undefined &&
+			(typeof step.meta !== 'object' || step.meta === null || Array.isArray(step.meta))
+		) {
+			errors.push(`Step ${stepNum}: 'meta' must be an object`);
+		}
+
+		if (
 			step.advanceClockMs !== undefined &&
 			!(
 				typeof step.advanceClockMs === 'number' &&
@@ -159,9 +166,10 @@ export async function validateScenario(
 			}
 		}
 
-		// Check for invalid step references across input, actor, scope, expect and follow blocks
+		// Check for invalid step references across input, meta, actor, scope, expect and follow blocks
 		const serialized = JSON.stringify([
 			step.input,
+			step.meta,
 			step.actor,
 			step.scope,
 			step.expect,

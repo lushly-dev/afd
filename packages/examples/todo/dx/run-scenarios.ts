@@ -6,8 +6,10 @@
  * Usage: tsx dx/run-scenarios.ts (after `pnpm build`, which builds the backend and the CLI)
  *
  * Runs every scenario in `scenarios/` and `backends/typescript/scenarios/` except those tagged
- * `deterministic` or `contexts`: they need a fixed clock or an active context, which a server
- * run cannot set, so `src/scenarios.test.ts` and `src/replay.test.ts` run them in-process.
+ * `deterministic`, `contexts` or `keyed`: they need a fixed clock, an active context or a caller
+ * the server can tell apart from others, which a server run cannot give (over HTTP this server
+ * refuses a keyed call with UNAUTHORIZED, `spec/idempotency.md` S3), so `src/scenarios.test.ts`
+ * and `src/replay.test.ts` run them in-process.
  * Uses a temporary `afd` config home (HOME, XDG_CONFIG_HOME and, on Windows, APPDATA and
  * LOCALAPPDATA), so the developer's saved connection is never touched. Every scenario runs even
  * after one fails, so the log shows everything that is broken.
@@ -26,7 +28,7 @@ const EXAMPLE = path.join(__dirname, '..');
 const AFD = path.join(EXAMPLE, '../../cli/dist/bin.js');
 const SERVER = path.join(EXAMPLE, 'backends/typescript/dist/server.js');
 const DIRECTORIES = ['scenarios', 'backends/typescript/scenarios'];
-const IN_PROCESS_TAGS = ['deterministic', 'contexts'];
+const IN_PROCESS_TAGS = ['deterministic', 'contexts', 'keyed'];
 
 function freePort(): Promise<number> {
 	return new Promise((resolve, reject) => {

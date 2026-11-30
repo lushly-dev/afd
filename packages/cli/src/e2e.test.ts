@@ -30,6 +30,8 @@ const EXIT_DEADLINE_MS = 30_000;
 
 const calls = {
 	ping: [] as unknown[],
+	/** The idempotency key each health-ping call carried, from its `_meta`. */
+	pingKeys: [] as unknown[],
 	reset: 0,
 	unmarked: 0,
 };
@@ -49,8 +51,9 @@ const commands = [
 		input: z.object({ echo: z.string().optional() }),
 		examples: [{ title: 'Echo a value', input: { echo: 'hello' } }],
 		expose: { mcp: true },
-		async handler(input) {
+		async handler(input, context) {
 			calls.ping.push(input);
+			calls.pingKeys.push(context.idempotencyKey);
 			return success({ pong: true, echo: input.echo ?? null }, { reasoning: 'Server is up' });
 		},
 	}),
@@ -276,6 +279,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
 	calls.ping = [];
+	calls.pingKeys = [];
 	calls.reset = 0;
 	calls.unmarked = 0;
 	requiredAuth = null;
@@ -681,6 +685,29 @@ describe('afd CLI against a real server', { timeout: 180_000 }, () => {
 			expectExit(run, 1);
 			expect(run.stdout).toContain('▸ first-job');
 			expect(run.stdout).not.toContain('▸ second-job');
+		});
+
+		it("sends a step's meta as the call's _meta", async () => {
+			await rm(join(scenarioDir, 'b.scenario.yaml'));
+			await writeFile(
+				join(scenarioDir, 'a.scenario.yaml'),
+				[
+					'name: Keyed',
+					'description: Sends an idempotency key on one step',
+					'job: keyed-job',
+					'steps:',
+					'  - command: health-ping',
+					'    meta: { dev.afd/idempotencyKey: scenario-k1 }',
+					'    expect:',
+					'      success: true',
+					'  - command: health-ping',
+					'    expect:',
+					'      success: true',
+				].join('\n')
+			);
+			const run = await runScenarios();
+			expectExit(run, 0);
+			expect(calls.pingKeys).toEqual(['scenario-k1', undefined]);
 		});
 
 		it('--no-stop-on-failure runs every scenario and numbers steps per scenario', async () => {

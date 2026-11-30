@@ -93,6 +93,9 @@ steps:
     description: Create a new todo item
     input:
       title: Buy groceries
+    # Optional: _meta to send with the call, such as an idempotency key
+    # meta:
+    #   dev.afd/idempotencyKey: create-groceries-1
     expect:
       success: true
       data:

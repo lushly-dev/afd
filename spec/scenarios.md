@@ -1,8 +1,9 @@
 # Scenario evaluator and step context
 
 How AFD's JTBD scenario runner parses, validates, executes and evaluates scenario steps: partial
-list matching ([F1](#partial-list-matching)), unified path lookup, and step-level `actor` and
-`scope` overrides ([F10](#step-level-actor-and-scope)).
+list matching ([F1](#partial-list-matching)), unified path lookup, step-level `actor` and
+`scope` overrides ([F10](#step-level-actor-and-scope)), and a step's `_meta` with assertions on
+result metadata ([#3198](#step-meta-and-expectmetadata)).
 
 `tooling.testing` sits outside the core wire contract (`spec/registry.json`, `outsideContract`).
 TypeScript (`@lushly-dev/afd-testing`) and Python (`afd.testing.scenarios`) implement the scenario
@@ -102,6 +103,53 @@ steps:
    `actor` or `scope` cannot be applied (such as a subprocess CLI or remote MCP client) MUST reject
    a step carrying `actor` or `scope` with an error rather than running it silently without the
    requested identity or scope.
+
+## Step `meta` and `expect.metadata`
+
+A step MAY declare `meta`, the `_meta` values its call carries, and an expectation MAY declare
+`metadata`, assertions on the result's `metadata`. Together they let a job send a keyed call twice
+([`spec/idempotency.md`](./idempotency.md)) and check that the repeat was answered from the store:
+
+```yaml
+steps:
+  - command: todo-create
+    input: { title: Thin the carrots }
+    meta: { dev.afd/idempotencyKey: thin-the-carrots-1 }
+    expect: { success: true }
+
+  - command: todo-create
+    input: { title: Thin the carrots }
+    meta: { dev.afd/idempotencyKey: thin-the-carrots-1 }
+    expect:
+      success: true
+      data: { id: "${{ steps[0].data.id }}" }
+      metadata: { idempotentReplay: true }
+```
+
+### Rules
+
+1. **`meta` form.** A step's `meta` MUST be a plain JSON object keyed by `_meta` key. Any other
+   value MUST be rejected when parsing or validating the scenario. The runner does not check the
+   keys or their values: the server does, as it would for any caller.
+2. **Delivery.** An executor that calls over MCP MUST send `meta` as the request's `_meta`. An
+   in-process executor MUST hand it to its handler, and MUST also deliver
+   `dev.afd/idempotencyKey` as the context's idempotency key, as an in-process caller does
+   ([K1](./idempotency.md)). Each call gets its own copy, and `meta` applies only to its step.
+3. **Step references.** `${{ steps[i]... }}` references in `meta` MUST resolve with the same
+   resolver as `input`.
+4. **Recovery follow-ups.** A `follow` call that repeats the refused call unchanged (`retry`, or
+   the repeat after a `call` with `thenRetry`) MUST send the step's `meta` again. The recovery's
+   own `call` and a `fix-input` repeat, whose input differs, MUST NOT: an idempotency key is bound
+   to one command and input.
+5. **Unsupported transports.** An executor that cannot send `_meta` (such as a subprocess CLI)
+   MUST reject a step carrying `meta` with an error rather than run it without them.
+6. **`expect.metadata`.** It MUST be a plain JSON object of assertions, checked like `data` (each
+   named field matches, matchers and dotted paths allowed, other fields ignored) against
+   `result.metadata`, on a success or a failure. A malformed assertion MUST fail parsing.
+
+TypeScript implements these rules ([#3198](https://github.com/lushly-dev/afd/issues/3198)). Python
+does not yet ([#3398](https://github.com/lushly-dev/afd/issues/3398)), so `spec/scenarios.json`
+holds no vectors for them.
 
 ## Conformance
 

@@ -1,0 +1,46 @@
+# Job 1 of the idempotency keys proposal (docs/features/complete/idempotency-keys): a repeat of a
+# keyed call, with the same key and input, is answered from the server's store instead of running
+# again. The steps send the key in _meta through `meta`. Tagged keyed: over HTTP this server cannot
+# tell its callers apart, so it refuses a keyed call (spec/idempotency.md, S3), and the job runs
+# in-process (src/scenarios.test.ts).
+name: An agent can send a keyed call again without doing it twice
+description: >-
+  When my call to a mutation times out, I want to send the same call again with the same key, so
+  that it takes effect once and I get its result.
+job: send-it-again-safely
+tags: [idempotency, keyed]
+steps:
+  - description: Add a todo with an idempotency key
+    command: todo-create
+    input: { title: Thin the carrots }
+    meta: { dev.afd/idempotencyKey: thin-the-carrots-1 }
+    expect:
+      success: true
+      data:
+        title: Thin the carrots
+      metadata:
+        idempotentReplay: { notExists: true }
+  - description: The same call with the same key gets the first call's result, from the store
+    command: todo-create
+    input: { title: Thin the carrots }
+    meta: { dev.afd/idempotencyKey: thin-the-carrots-1 }
+    expect:
+      success: true
+      data:
+        id: ${{ steps[0].data.id }}
+        createdAt: ${{ steps[0].data.createdAt }}
+      metadata:
+        idempotentReplay: true
+  - description: Only one todo was added
+    command: todo-list
+    input: { search: Thin the carrots }
+    expect:
+      success: true
+      data:
+        total: 1
+  - description: Clean up
+    command: todo-delete
+    input:
+      id: ${{ steps[0].data.id }}
+    expect:
+      success: true

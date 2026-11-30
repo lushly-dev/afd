@@ -73,6 +73,8 @@ export class ScenarioExecutor {
 		return runScenario(scenario, {
 			stopOnFailure: this.config.stopOnFailure ?? true,
 			supportsActorAndClock: false,
+			// `afd call` has no way to send arbitrary `_meta`
+			supportsMeta: false,
 			signal: options.signal,
 			beforeStep: this.config.beforeStep,
 			afterStep: this.config.afterStep,

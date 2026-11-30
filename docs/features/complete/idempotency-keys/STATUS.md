@@ -35,7 +35,10 @@ the pull request's number.
 Filed as standalone issues when the epic closed:
 
 - A scenario step that can send `_meta`, so the todo example's jobs 4 and 8 can repeat a keyed
-  call ([#3198](https://github.com/lushly-dev/afd/issues/3198)).
+  call ([#3198](https://github.com/lushly-dev/afd/issues/3198)): done in TypeScript. A step's
+  `meta` and `expect.metadata` landed, and job 1 is now
+  `packages/examples/todo/backends/typescript/scenarios/12-send-it-again-safely.scenario.yaml`,
+  run in-process. Python follows in [#3398](https://github.com/lushly-dev/afd/issues/3398).
 - A cap on the default in-memory store's live keys, refusing new reservations with a retryable
   error once full ([#3199](https://github.com/lushly-dev/afd/issues/3199)).
 

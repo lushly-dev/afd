@@ -336,6 +336,55 @@ steps:
 			);
 		});
 
+		it("parses a step's meta as the _meta to send, and rejects one that is not an object", () => {
+			const parsed = parseScenarioString(
+				`${HEADER}steps:\n  - command: a-b\n    meta: { dev.afd/idempotencyKey: k1 }\n    expect: { success: true }\n`
+			);
+			expect(parsed.success ? parsed.scenario.steps[0]?.meta : parsed).toEqual({
+				'dev.afd/idempotencyKey': 'k1',
+			});
+			expect(
+				parseError(
+					`${HEADER}steps:\n  - command: a-b\n    meta: k1\n    expect: { success: true }\n`
+				)
+			).toContain("Step 1 'meta' must be an object");
+			expect(
+				parseError(
+					`${HEADER}steps:\n  - command: a-b\n    meta: [k1]\n    expect: { success: true }\n`
+				)
+			).toContain("Step 1 'meta' must be an object");
+		});
+
+		it('refuses a null meta or metadata instead of dropping it', () => {
+			for (const empty of ['meta: null', 'meta:']) {
+				expect(
+					parseError(
+						`${HEADER}steps:\n  - command: a-b\n    ${empty}\n    expect: { success: true }\n`
+					)
+				).toContain("Step 1 'meta' must be an object");
+			}
+			expect(parseError(withStep('      success: true\n      metadata: null'))).toContain(
+				"'metadata' must be an object"
+			);
+		});
+
+		it('parses metadata assertions and rejects malformed ones', () => {
+			const parsed = parseScenarioString(
+				withStep('      success: true\n      metadata: { idempotentReplay: true }')
+			);
+			expect(parsed.success ? parsed.scenario.steps[0]?.expect.metadata : parsed).toEqual({
+				idempotentReplay: true,
+			});
+			expect(parseError(withStep('      success: true\n      metadata: yes'))).toContain(
+				"'metadata' must be an object"
+			);
+			expect(
+				parseError(
+					withStep('      success: true\n      metadata: { replay: { exists: true, x: 1 } }')
+				)
+			).toContain('Invalid assertion at metadata.replay');
+		});
+
 		it('rejects data assertions on an expected failure and error assertions on a success', () => {
 			expect(parseError(withStep('      success: false\n      data: { id: 1 }'))).toContain(
 				"'data' assertions are only checked when 'success' is true"

@@ -7,7 +7,8 @@
  * for `@lushly-dev/afd-testing` (never importing built `dist/` artifacts).
  * Checks YAML syntax, strict scenario schema, unsupported fields, expectation
  * matchers, P14 fields (`clock`, `actor`, `advanceClockMs`, `alternatives`,
- * `warnings`, `sources`, `error.details`), and step-reference ordering.
+ * `warnings`, `sources`, `error.details`), a step's `meta` and an expectation's
+ * `metadata`, and step-reference ordering.
  *
  * Usage:
  *   node scripts/check-doc-scenarios.mjs [<file>...]
@@ -47,6 +48,7 @@ const SCENARIO_KEYS = [
 const STEP_KEYS = [
 	'command',
 	'input',
+	'meta',
 	'description',
 	'expect',
 	'continueOnFailure',
@@ -60,6 +62,7 @@ const FOLLOW_KEYS = ['input', 'expect', 'retry'];
 const EXPECT_KEYS = [
 	'success',
 	'data',
+	'metadata',
 	'error',
 	'reasoning',
 	'confidence',
@@ -216,6 +219,10 @@ function validateExpectation(raw, stepNum, field = 'expect') {
 			? raw.data
 			: optionalRecord(raw.data, `Step ${stepNum} '${field}.data'`);
 	const rawError = optionalRecord(raw.error, `Step ${stepNum} '${field}.error'`);
+	const metadata = raw.metadata;
+	if ('metadata' in raw && !isStepReferenceString(metadata) && !isPlainObject(metadata)) {
+		failShape(`Step ${stepNum} '${field}.metadata' must be an object`);
+	}
 	optionalString(raw.reasoning, `Step ${stepNum} '${field}.reasoning'`);
 
 	if (
@@ -235,6 +242,10 @@ function validateExpectation(raw, stepNum, field = 'expect') {
 		} else if (!isStepReferenceString(data)) {
 			for (const [k, v] of Object.entries(data)) collectValueProblems(v, `data.${k}`, problems);
 		}
+	}
+	if (metadata !== undefined && !isStepReferenceString(metadata)) {
+		for (const [k, v] of Object.entries(metadata))
+			collectValueProblems(v, `metadata.${k}`, problems);
 	}
 	if (rawError) {
 		checkKeys(rawError, EXPECT_ERROR_KEYS, `step ${stepNum} '${field}.error'`);
@@ -330,6 +341,7 @@ function validateActor(raw, stepNum) {
 function validateStepReferences(step, stepIndex) {
 	const serialized = JSON.stringify([
 		step.input,
+		step.meta,
 		step.expect,
 		isPlainObject(step.follow) ? step.follow.input : undefined,
 		isPlainObject(step.follow) ? step.follow.expect : undefined,
@@ -417,6 +429,9 @@ export function validateScenarioYaml(source) {
 			checkKeys(step, STEP_KEYS, `step ${stepNum}`);
 			requireString(step.command, `Step ${stepNum} must have a non-empty 'command' field`);
 			optionalRecord(step.input, `Step ${stepNum} 'input'`);
+			if ('meta' in step && !isPlainObject(step.meta)) {
+				failShape(`Step ${stepNum} 'meta' must be an object`);
+			}
 			optionalString(step.description, `Step ${stepNum} 'description'`);
 			if (step.continueOnFailure !== undefined && typeof step.continueOnFailure !== 'boolean') {
 				failShape(`Step ${stepNum} 'continueOnFailure' must be true or false`);
