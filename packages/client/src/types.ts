@@ -55,7 +55,13 @@ export interface ElicitationResponse {
 export type ElicitationHandler = (request: ElicitationRequest) => Promise<ElicitationResponse>;
 
 /** MCP Task lifecycle status (MCP 2026-07-28 Tasks extension, SEP-2663). */
-export type TaskStatus = 'working' | 'completed' | 'failed' | 'cancelled';
+export type TaskStatus = 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled';
+
+/** One input request a task asks the caller to answer while `status` is `'input_required'`. */
+export interface TaskInputRequest {
+	method: string;
+	params?: Record<string, unknown>;
+}
 
 /** Summary of an MCP task returned by `tools/call` (`resultType: 'task'`) or progress updates. */
 export interface TaskInfo {
@@ -72,6 +78,7 @@ export interface TaskInfo {
 export interface DetailedTask extends TaskInfo {
 	result?: McpToolCallResult;
 	error?: { code: number; message: string; data?: unknown };
+	inputRequests?: Record<string, TaskInputRequest>;
 }
 
 /**

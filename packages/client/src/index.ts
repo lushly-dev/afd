@@ -126,6 +126,7 @@ export type {
 	PendingRequest,
 	ProtocolMode,
 	TaskInfo,
+	TaskInputRequest,
 	TaskStatus,
 	TransportType,
 } from './types.js';

@@ -22,17 +22,43 @@ import {
 	type ServerContext,
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { canonicalJson, canonicalOrUndefined } from './approval-crypto.js';
+import {
+	type ApprovalAnswers,
+	approvalRelay,
+	bindApprovalRelay,
+	withoutApprovalRelay,
+} from './approval-relay.js';
+import {
+	type ApproverCall,
+	type ApproverPredicate,
+	approverCall,
+	bindApprover,
+} from './approver.js';
+import { confirmationBinding } from './confirmation-gate.js';
+import {
+	type ConfirmationMode,
+	confirmationChannel,
+	type HumanRelayGate,
+} from './confirmations.js';
+import type { ContextField } from './context-fields.js';
 import { bindContextState, resolveContextState } from './context-scope.js';
 import { withHostState } from './host-state.js';
+import type { HumanRelay } from './human-relay.js';
 import { JsonRpcError } from './json-rpc.js';
 import { bindOutputBudgetAsk, OUTPUT_BUDGET_ASK } from './output-budget.js';
 import { type PrincipalCredentials, principalBinding } from './principal-binding.js';
-import { attachRelayValidatedInput } from './relay-evidence.js';
+import {
+	attachRelayDispatchAdmission,
+	attachRelayEvidence,
+	attachRelayValidatedInput,
+} from './relay-evidence.js';
 import type { ZodCommandDefinition } from './schema.js';
 import { bindScopeView, type ScopeView, scopeViewOf } from './scope-view.js';
-import type { TaskDispatch } from './task-dispatch.js';
+import type { TaskDispatch, TaskDispatchMeta } from './task-dispatch.js';
 import type { InputCheck } from './task-input.js';
 import {
+	DEFAULT_TASK_FORM_TIMEOUT_MS,
 	finishedTaskTtlFor,
 	InMemoryTaskStore,
 	isTaskExpired,
@@ -41,6 +67,7 @@ import {
 	resolveTaskOptions,
 	TASKS_EXTENSION_ID,
 	type TaskChange,
+	type TaskInputRequest,
 	type TaskOptions,
 	type TaskRecord,
 	type TaskRpcError,
@@ -50,6 +77,27 @@ import {
 	taskOwnerMatches,
 	taskTtlFor,
 } from './tasks.js';
+import {
+	allowsRequestElicitationMode,
+	confirmDeclinedError,
+	confirmInputNotCanonicalError,
+	confirmRequiredError,
+	confirmUnansweredError,
+	hasApprovalTokenInResult,
+	missingElicitationCapability,
+	type PreparedRelayApproval,
+	stripApprovalTokenFromResult,
+	validateTaskInputResponse,
+} from './tasks-input-gate.js';
+import {
+	type RunningTask,
+	type StopReason,
+	type StopStage,
+	TaskInputRunner,
+	type TaskJob,
+	type TaskOutcome,
+	type TaskRelayJob,
+} from './tasks-input-runner.js';
 import { resultContent, type ToolCallResult } from './tool-router.js';
 import { cloneVerifiedCredentials, unbrandVerifiedCredentials } from './verified-credentials.js';
 
@@ -78,6 +126,7 @@ export interface WireDetailedTask {
 	lastUpdatedAt: string;
 	ttlMs: number;
 	pollIntervalMs: number;
+	inputRequests?: Record<string, TaskInputRequest>;
 	result?: ToolCallResult;
 	error?: TaskRpcError;
 }
@@ -184,7 +233,9 @@ function wireDetailedTask(record: TaskRecord): WireDetailedTask {
 		ttlMs: record.ttlMs,
 		pollIntervalMs: record.pollIntervalMs,
 	};
-	if (record.status === 'completed') {
+	if (record.status === 'input_required' && record.pendingInput) {
+		base.inputRequests = { [record.pendingInput.key]: record.pendingInput.request };
+	} else if (record.status === 'completed') {
 		base.result = record.result ?? { content: [], isError: false };
 	} else if (record.status === 'failed') {
 		base.error = record.error ?? internalErrorObject();
@@ -286,17 +337,9 @@ function unidentifiedCallersError(command: string): CommandError {
 // RUNNER STATE & DEADLINE HELPERS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-type StopReason = 'cancelled' | 'token-expired' | 'ttl-ended' | 'run-timeout' | 'lost';
-type StopStage = 'not-started' | 'running' | 'finished';
-
-interface RunningTask {
-	readonly controller: AbortController;
-	reason: StopReason | undefined;
-	stop(reason: StopReason): void;
-}
-
 function createRunningTask(): RunningTask {
 	const controller = new AbortController();
+	const inputListeners = new Set<() => void>();
 	const running: RunningTask = {
 		controller,
 		reason: undefined,
@@ -307,6 +350,16 @@ function createRunningTask(): RunningTask {
 			if (!controller.signal.aborted) {
 				controller.abort();
 			}
+			for (const listener of inputListeners) listener();
+		},
+		notifyInput() {
+			for (const listener of inputListeners) listener();
+		},
+		onInput(listener) {
+			inputListeners.add(listener);
+			return () => {
+				inputListeners.delete(listener);
+			};
 		},
 	};
 	return running;
@@ -380,7 +433,8 @@ function completionChange(
 	result: CommandResult,
 	maxResultBytes: number,
 	at: number,
-	ttlMs: number
+	ttlMs: number,
+	approvalRefusal = false
 ): TaskChange {
 	// A result JSON cannot hold (a BigInt, a cycle) throws in resultContent too: the task fails
 	// with an internal error instead of staying `working`.
@@ -394,7 +448,13 @@ function completionChange(
 	}
 	const size = utf8.encode(serialized).byteLength;
 	if (size <= maxResultBytes) {
-		return { kind: 'completed', result: toolResult, at, ttlMs };
+		return {
+			kind: 'completed',
+			result: toolResult,
+			at,
+			ttlMs,
+			...(approvalRefusal && { approvalRefusal: true }),
+		};
 	}
 	const tooLarge: CommandError = {
 		code: ErrorCodes.INTERNAL_ERROR,
@@ -407,11 +467,12 @@ function completionChange(
 	return { kind: 'completed', result: resultContent(failure(tooLarge), true), at, ttlMs };
 }
 
-/** Copy string-keyed properties and only the safe symbols (`scopeView`, `contextState`). */
+/** Copy string-keyed properties and only the safe symbols (`scopeView`, `contextState`, `approver`). */
 function cloneTaskContext(
 	context: CommandContext,
 	signal: AbortSignal,
-	reportProgress: (message: string) => void
+	reportProgress: (message: string) => void,
+	approver?: ApproverCall
 ): CommandContext {
 	const copy: Record<string, unknown> = {};
 	for (const key of Object.keys(context)) {
@@ -440,6 +501,9 @@ function cloneTaskContext(
 			taskContext,
 			(context as Record<symbol, unknown>)[OUTPUT_BUDGET_ASK]
 		);
+	}
+	if (approver) {
+		taskContext = bindApprover(taskContext, approver);
 	}
 	// The idempotency step never acts on a task run, and the retry middleware counts it as carrying
 	// no key (spec/idempotency.md, S11).
@@ -479,6 +543,14 @@ export interface TaskRuntimeDeps {
 	hasAuth: boolean;
 	hasContextHook: boolean;
 	actor?: Actor;
+	confirmations?: ConfirmationMode;
+	humanRelay?: HumanRelay;
+	humanRelayGate?: HumanRelayGate;
+	approver?: ApproverPredicate;
+	contextFields?: readonly ContextField[];
+	listedApprovalCommands?: ReadonlySet<string>;
+	devMode?: boolean;
+	onError?: (error: Error) => void;
 }
 
 export interface InstallTaskHandlersOptions {
@@ -497,8 +569,14 @@ export class TaskRuntime {
 	private readonly hasAuth: boolean;
 	private readonly hasContextHook: boolean;
 	private readonly actor: Actor | undefined;
+	private readonly confirmations: ConfirmationMode;
+	private readonly approver: ApproverPredicate | undefined;
+	private readonly commandNames: ReadonlySet<string>;
+	private readonly humanRelayGate: HumanRelayGate | undefined;
+	private readonly listedApprovalCommands: ReadonlySet<string>;
 	private readonly executeCommand: TaskRuntimeDeps['executeCommand'];
 	private readonly validateCommand: TaskRuntimeDeps['validateCommand'];
+	private readonly inputRunner: TaskInputRunner;
 	private readonly running = new Map<string, RunningTask>();
 
 	constructor(deps: TaskRuntimeDeps) {
@@ -508,10 +586,35 @@ export class TaskRuntime {
 		this.hasAuth = deps.hasAuth;
 		this.hasContextHook = deps.hasContextHook;
 		this.actor = deps.actor;
+		this.confirmations = deps.confirmations ?? 'off';
+		this.approver = deps.approver;
+		this.commandNames = new Set(deps.commands.map((cmd) => cmd.name));
+		this.humanRelayGate = deps.humanRelayGate;
+		this.listedApprovalCommands = deps.listedApprovalCommands ?? new Set<string>();
 		this.executeCommand = deps.executeCommand;
 		this.validateCommand = deps.validateCommand;
+		this.inputRunner = new TaskInputRunner({
+			store: this.store,
+			options: this.options,
+			clock: this.clock,
+			humanRelay: deps.humanRelay,
+			humanRelayGate: deps.humanRelayGate,
+			contextFields: deps.contextFields,
+			devMode: deps.devMode === true,
+			onError: deps.onError,
+			dueTaskStop,
+		});
 		this.servesTasks = deps.commands.some(
 			(cmd) => cmd.task === 'optional' || cmd.task === 'required'
+		);
+	}
+
+	private isGatedTaskCommand(command: ZodCommandDefinition): boolean {
+		return (
+			command.confirmationMode === 'host-verified' ||
+			(this.confirmations !== 'off' && command.confirmPrompt !== undefined) ||
+			(command.approval !== undefined && command.approval !== 'not-required') ||
+			this.listedApprovalCommands.has(command.name)
 		);
 	}
 
@@ -542,7 +645,7 @@ export class TaskRuntime {
 		credentials: unknown
 	): TaskDispatch {
 		return {
-			dispatch: async (command, input, context) => {
+			dispatch: async (command, input, context, meta) => {
 				if (command.task !== 'optional' && command.task !== 'required') return undefined;
 				if (!this.identifiesCaller(isHttp, credentials)) {
 					if (command.task === 'required') {
@@ -554,7 +657,7 @@ export class TaskRuntime {
 					if (command.task === 'required') throw missingTasksCapability();
 					return undefined;
 				}
-				return this.startTask(command, input, context);
+				return this.startTask(command, input, context, meta);
 			},
 			refuseComposite: compositeTaskError,
 		};
@@ -591,6 +694,15 @@ export class TaskRuntime {
 	installHandlers(server: Server, opts: InstallTaskHandlersOptions): void {
 		if (!this.declaresTasksTo(opts.isHttp)) return;
 
+		const throwInsufficientScope = (view: ScopeView, forbidden: readonly string[]): never => {
+			const error = view.insufficientScope(forbidden);
+			throw new ProtocolError(ProtocolErrorCode.InvalidRequest, error.message, {
+				code: error.code,
+				suggestion: error.suggestion,
+				scopes: forbidden,
+			});
+		};
+
 		const resolveCaller = async (
 			ctx: ServerContext
 		): Promise<{ owner: string; view: ScopeView | undefined; context: CommandContext }> => {
@@ -600,12 +712,7 @@ export class TaskRuntime {
 			const view = opts.requestView?.();
 			const reqDecision = view?.decideRequest();
 			if (view && reqDecision && reqDecision !== 'proceed') {
-				const error = view.insufficientScope(reqDecision.forbidden);
-				throw new ProtocolError(ProtocolErrorCode.InvalidRequest, error.message, {
-					code: error.code,
-					suggestion: error.suggestion,
-					scopes: reqDecision.forbidden,
-				});
+				throwInsufficientScope(view, reqDecision.forbidden);
 			}
 			let values: Record<string, unknown>;
 			try {
@@ -626,8 +733,8 @@ export class TaskRuntime {
 			} catch {
 				throw internalRpcError();
 			}
-			// The context the caller's request runs with, which the store's `getFor` receives.
-			const context = { ...values, actor, credentials } as CommandContext;
+			// The context the caller's request runs with, which the store's `getFor` and `approver` receive.
+			const context = { ...values, actor, credentials, interface: 'mcp' } as CommandContext;
 			return { owner, view, context };
 		};
 
@@ -650,7 +757,8 @@ export class TaskRuntime {
 				!record ||
 				record.id !== taskId ||
 				!taskOwnerMatches(record.owner, caller.owner) ||
-				isTaskExpired(record, now)
+				isTaskExpired(record, now) ||
+				!this.commandNames.has(record.command)
 			) {
 				throw taskNotFound();
 			}
@@ -660,20 +768,55 @@ export class TaskRuntime {
 			if (needsCommand && caller.view) {
 				const decision = caller.view.decideTask(record.command);
 				if (decision !== 'proceed') {
-					const error = caller.view.insufficientScope(decision.forbidden);
-					throw new ProtocolError(ProtocolErrorCode.InvalidRequest, error.message, {
-						code: error.code,
-						suggestion: error.suggestion,
-						scopes: decision.forbidden,
-					});
+					throwInsufficientScope(caller.view, decision.forbidden);
 				}
 			}
 			return record;
 		};
 
+		const checkInputScope = (view: ScopeView | undefined, record: TaskRecord): void => {
+			if (!view) return;
+			const decision = view.decideTaskInput(record.command, record.inputSnapshot);
+			if (decision !== 'proceed') {
+				throwInsufficientScope(view, decision.forbidden);
+			}
+		};
+
 		server.setRequestHandler('tasks/get', { params: taskIdParamsSchema }, async (params, ctx) => {
 			const caller = await resolveCaller(ctx);
 			const record = await findTask(caller, params.taskId, true);
+			if (record.status === 'input_required' && record.pendingInput) {
+				checkInputScope(caller.view, record);
+				const rawCaps = (ctx.mcpReq.envelope as Record<string, unknown> | undefined)?.[
+					CLIENT_CAPABILITIES_META_KEY
+				];
+				if (!allowsRequestElicitationMode(record.pendingInput.request, rawCaps)) {
+					throw missingElicitationCapability(record.pendingInput.request.params.mode);
+				}
+				return wireDetailedTask(record) as never;
+			}
+			if (
+				record.status === 'completed' &&
+				(record.approvalRefusal || hasApprovalTokenInResult(record.result))
+			) {
+				if (record.approvalRefusal && record.inputSnapshot !== undefined) {
+					checkInputScope(caller.view, record);
+				}
+				let isApprover = false;
+				if (this.approver) {
+					try {
+						isApprover = this.approver(caller.context) === true;
+					} catch {
+						throw internalRpcError();
+					}
+				}
+				if (!isApprover && record.result) {
+					return wireDetailedTask({
+						...record,
+						result: stripApprovalTokenFromResult(record.result),
+					}) as never;
+				}
+			}
 			return wireDetailedTask(record) as never;
 		});
 
@@ -682,7 +825,55 @@ export class TaskRuntime {
 			{ params: updateTaskParamsSchema },
 			async (params, ctx) => {
 				const caller = await resolveCaller(ctx);
-				await findTask(caller, params.taskId, true);
+				const record = await findTask(caller, params.taskId, true);
+				if (
+					!this.options.allowInput ||
+					isTerminalTaskStatus(record.status) ||
+					record.cancelRequested ||
+					!record.pendingInput ||
+					record.pendingInput.answered === true ||
+					record.answeredInput !== undefined
+				) {
+					return {} as never;
+				}
+				const mcpReq = ctx.mcpReq as {
+					inputResponses?: Record<string, unknown>;
+					droppedInputResponseKeys?: readonly string[];
+				};
+				const responses = params.inputResponses ?? mcpReq.inputResponses;
+				const hasKey =
+					(responses !== undefined && Object.hasOwn(responses, record.pendingInput.key)) ||
+					(mcpReq.droppedInputResponseKeys?.includes(record.pendingInput.key) ?? false);
+				if (!hasKey) {
+					return {} as never;
+				}
+				checkInputScope(caller.view, record);
+				if (!responses || !Object.hasOwn(responses, record.pendingInput.key)) {
+					return {} as never;
+				}
+				const validated = validateTaskInputResponse(
+					record.pendingInput.request,
+					responses[record.pendingInput.key]
+				);
+				if (!validated) {
+					return {} as never;
+				}
+				const now = this.clock.now();
+				let applied: boolean | undefined;
+				try {
+					const res = await this.store.update(record.id, caller.owner, {
+						kind: 'input-answered',
+						key: record.pendingInput.key,
+						response: validated,
+						at: now,
+					});
+					applied = typeof res === 'boolean' ? res : undefined;
+				} catch {
+					throw internalRpcError();
+				}
+				if (applied !== false) {
+					this.running.get(record.id)?.notifyInput();
+				}
 				return {} as never;
 			}
 		);
@@ -711,18 +902,42 @@ export class TaskRuntime {
 	private async startTask(
 		command: ZodCommandDefinition,
 		input: unknown,
-		context: CommandContext
+		context: CommandContext,
+		meta?: TaskDispatchMeta
 	): Promise<ToolCallResult> {
 		// Validated once, as the inline call would be, before anything is recorded: an input the
-		// command refuses is answered inline and gets no task. The store sees the validated value,
-		// and the runner hands the command that same value, so a default computed at validation
-		// is the one both see (`spec/tasks.md`).
-		const checked = await this.validateCommand(command.name, command, input, context);
-		if (!checked.ok) return resultContent(checked.result, true);
+		// command refuses is answered inline and gets no task. For a host-verified retry carrying a
+		// pending state or pending-list entry, reuse the inline relay's stored validated input first
+		// so dynamic schema defaults stay bound across the decision (`spec/tasks.md`).
 		const actor = (context.actor ?? this.actor) as Actor | undefined;
 		const credentials = context.credentials as
 			| (PrincipalCredentials & { expiresAt?: unknown })
 			| undefined;
+		let pendingValidated: { success: true; data: unknown } | undefined;
+		if (
+			this.options.allowInput &&
+			command.confirmationMode === 'host-verified' &&
+			this.humanRelayGate?.resolvePendingInput
+		) {
+			let ownerForPending: string | undefined;
+			try {
+				ownerForPending = principalBinding(actor, credentials);
+			} catch {
+				ownerForPending = undefined;
+			}
+			if (ownerForPending !== undefined) {
+				pendingValidated = this.humanRelayGate.resolvePendingInput(
+					command,
+					input,
+					context,
+					ownerForPending
+				);
+			}
+		}
+		const checked: InputCheck = pendingValidated
+			? { ok: true, data: pendingValidated.data }
+			: await this.validateCommand(command.name, command, input, context);
+		if (!checked.ok) return resultContent(checked.result, true);
 		let owner: string;
 		try {
 			owner = principalBinding(actor, credentials);
@@ -730,13 +945,129 @@ export class TaskRuntime {
 			throw internalRpcError();
 		}
 
+		let snapshotJson: string | undefined;
+		let inputSnapshot: unknown;
+		let needsConfirm = false;
+		let confirmValidUntil: number | undefined;
+		let preApprovedRelay: PreparedRelayApproval | undefined;
+		let relayGate: TaskRelayJob | undefined;
+		let initialApprovalAnswers: ApprovalAnswers | undefined;
+		const creatingApprover = this.options.allowInput ? approverCall(context) : undefined;
+		const canElicitForm = confirmationChannel(context)?.canElicit === true;
+
+		if (this.options.allowInput) {
+			const isHostVerified = command.confirmationMode === 'host-verified';
+			const isConfirmGated =
+				!isHostVerified && this.confirmations !== 'off' && command.confirmPrompt !== undefined;
+
+			// Refusals the inline gates make first: canonical JSON for confirmation before snapshot.
+			if (isConfirmGated) {
+				try {
+					confirmationBinding([{ command: command.name, input: input ?? {} }]);
+					canonicalJson(checked.data);
+				} catch {
+					return resultContent(failure(confirmInputNotCanonicalError(command.name)), true);
+				}
+			}
+
+			// Snapshot the validated input in `JSON.stringify` form before scope checks and `create`
+			// so every check (creation, poll, update) decides on the exact same value.
+			try {
+				const raw = JSON.stringify(checked.data);
+				if (raw === undefined) throw new TypeError('Input has no JSON form');
+				snapshotJson = raw;
+				inputSnapshot = JSON.parse(raw) as unknown;
+			} catch {
+				return resultContent(
+					failure({
+						code: ErrorCodes.INTERNAL_ERROR,
+						message: 'The task could not be recorded, so nothing ran',
+						suggestion: 'Retry later.',
+						retryable: true,
+					}),
+					true
+				);
+			}
+
+			// Before any gate is worked out, check the caller's input-specific scopes on the
+			// validated snapshot (a resolver's `defer` counts as a failure).
+			if (this.isGatedTaskCommand(command)) {
+				const view = scopeViewOf(context);
+				if (view) {
+					const decision = view.decideTaskInput(command.name, inputSnapshot);
+					if (decision !== 'proceed') {
+						return resultContent(failure(view.insufficientScope(decision.forbidden)), true);
+					}
+				}
+			}
+
+			if (isHostVerified) {
+				const pre = await this.inputRunner.precheckHostVerified(
+					command,
+					input,
+					checked.data,
+					context,
+					actor,
+					owner
+				);
+				if (pre.kind === 'error') return resultContent(failure(pre.error), true);
+				if (pre.kind === 'approved') {
+					preApprovedRelay = pre.approval;
+				} else {
+					relayGate = pre.gate;
+				}
+			} else if (isConfirmGated) {
+				const binding = confirmationBinding([{ command: command.name, input: input ?? {} }]);
+				const channel = confirmationChannel(context);
+				const response = channel ? await channel.response(binding) : 'missing';
+				if (response === 'decline') {
+					return resultContent(failure(confirmDeclinedError(command.name)), true);
+				}
+				if (response === 'accept') {
+					confirmValidUntil =
+						(await channel?.responseExpiry?.(binding)) ??
+						this.clock.now() + DEFAULT_TASK_FORM_TIMEOUT_MS;
+				} else {
+					const ack = meta?.acknowledged;
+					const covered =
+						this.confirmations === 'enforce' &&
+						(channel?.acknowledged === true ||
+							ack === 'all' ||
+							(ack instanceof Set && ack.has(command.name)));
+					if (!covered) {
+						if (channel?.canElicit) {
+							needsConfirm = true;
+						} else {
+							return resultContent(
+								failure(
+									confirmRequiredError(
+										command,
+										this.confirmations,
+										meta?.howToAcknowledge ?? 'repeat the call with confirm: true'
+									)
+								),
+								true
+							);
+						}
+					}
+				}
+			}
+
+			// Carry any inline approval answer/decline from the creating call into the task run.
+			const inlineApproval = approvalRelay(context);
+			if (inlineApproval) {
+				initialApprovalAnswers = await inlineApproval.answers();
+			}
+		}
+
 		const id = newTaskId();
 		const now = this.clock.now();
-		await this.store.expire(now).catch(() => {});
+		await this.store.expire?.(now).catch(() => {});
 
 		const expiresAtSeconds =
 			typeof credentials?.expiresAt === 'number' ? credentials.expiresAt : undefined;
 		const ttlMs = taskTtlFor(this.options, now, expiresAtSeconds);
+		const gatedCommand = this.isGatedTaskCommand(command);
 		const record: TaskRecord = {
 			id,
 			owner,
@@ -747,6 +1078,12 @@ export class TaskRuntime {
 			ttlMs,
 			pollIntervalMs: this.options.pollIntervalMs,
 			cancelRequested: false,
+			...(this.options.allowInput && { handlerStarted: false }),
+			...(this.options.allowInput &&
+				gatedCommand &&
+				snapshotJson !== undefined && {
+					inputSnapshot: JSON.parse(snapshotJson) as unknown,
+				}),
 		};
 
 		if (this.running.size >= this.options.maxRunning) {
@@ -760,8 +1097,11 @@ export class TaskRuntime {
 			// that edits what it is given cannot change what the handler runs. A value JSON cannot
 			// hold fails here, as a store that cannot record it does: nothing ran.
 			// (A root `undefined` has no JSON form: `JSON.parse` throws, and nothing runs.)
-			const input = JSON.parse(JSON.stringify(checked.data) as string) as unknown;
-			await this.store.create(record, { command, input, context });
+			const storeInput =
+				snapshotJson !== undefined
+					? (JSON.parse(snapshotJson) as unknown)
+					: (JSON.parse(JSON.stringify(checked.data) as string) as unknown);
+			await this.store.create(record, { command, input: storeInput, context });
 		} catch (error) {
 			this.running.delete(id);
 			// The host's own refusal, answered as the inline call's failure.
@@ -791,7 +1131,7 @@ export class TaskRuntime {
 			context.credentials && typeof context.credentials === 'object'
 				? cloneVerifiedCredentials(context.credentials)
 				: undefined;
-		const taskContext = cloneTaskContext(
+		let taskContext = cloneTaskContext(
 			verifiedCredentials ? { ...context, credentials: verifiedCredentials } : context,
 			running.controller.signal,
 			(message) => {
@@ -799,10 +1139,9 @@ export class TaskRuntime {
 					latestProgress = message;
 					hasProgress = true;
 				}
-			}
+			},
+			creatingApprover
 		);
-		// The input validated above, taken by the executor in place of validating it again.
-		attachRelayValidatedInput(taskContext, command.name, checked.data);
 		const takeProgress = (): string | undefined => {
 			if (!hasProgress) return undefined;
 			hasProgress = false;
@@ -817,14 +1156,16 @@ export class TaskRuntime {
 			record.createdAt + this.options.maxRunMs
 		);
 
-		void this.runTask({
+		const job: TaskJob = {
 			id,
 			owner,
 			commandName: command.name,
+			confirmPrompt: command.confirmPrompt,
 			mutation: command.mutation === true,
 			createdAt: record.createdAt,
 			expiresAtSeconds,
 			input,
+			validatedData: checked.data,
 			context: taskContext,
 			running,
 			takeProgress,
@@ -832,31 +1173,63 @@ export class TaskRuntime {
 			ttlDeadlineMs,
 			runDeadlineMs,
 			verifiedCredentials,
-		});
+			usedKeys: new Set<string>(),
+			needsConfirm,
+			confirmValidUntil,
+			relayGate,
+			handlerStarted: false,
+			waitingForInput: false,
+			relayPendingWait: false,
+			earlyOutcome: undefined,
+		};
+
+		if (relayGate) {
+			this.inputRunner.rebindRelayGate(relayGate, taskContext, verifiedCredentials);
+		}
+
+		// Atomic `handler-started` barrier and input snapshot guard (`spec/tasks.md`): installed
+		// only when `allowInput` is enabled so 1.0 custom stores never receive `handler-started`.
+		if (this.options.allowInput) {
+			const snapshotCanonical = canonicalOrUndefined(inputSnapshot);
+			taskContext = withHostState(taskContext, {
+				beforeTaskHandler: () => this.inputRunner.markHandlerStarted(job),
+				...(snapshotCanonical !== undefined && {
+					taskInputSnapshot: { command: command.name, canonical: snapshotCanonical },
+				}),
+			});
+		}
+
+		if (preApprovedRelay) {
+			taskContext = {
+				...withoutApprovalRelay(taskContext),
+				...preApprovedRelay.extra,
+			};
+			attachRelayEvidence(taskContext, preApprovedRelay.evidence);
+			attachRelayDispatchAdmission(taskContext, preApprovedRelay.admission);
+		} else if (
+			this.options.allowInput &&
+			canElicitForm &&
+			!creatingApprover &&
+			command.confirmationMode !== 'host-verified'
+		) {
+			const snapshotCanonical = canonicalOrUndefined(inputSnapshot);
+			taskContext = bindApprovalRelay(
+				taskContext,
+				this.inputRunner.createTaskApprovalRelay(job, snapshotCanonical, initialApprovalAnswers)
+			);
+		}
+
+		// The input validated above, taken by the executor in place of validating it again.
+		attachRelayValidatedInput(taskContext, command.name, checked.data);
+		job.context = taskContext;
+
+		void this.runTask(job);
 
 		throw new CreateTaskSignal(wireCreateTask(record));
 	}
 
-	private async runTask(job: {
-		id: string;
-		owner: string;
-		commandName: string;
-		mutation: boolean;
-		createdAt: number;
-		expiresAtSeconds: number | undefined;
-		input: unknown;
-		context: CommandContext;
-		running: RunningTask;
-		takeProgress: () => string | undefined;
-		tokenDeadlineMs: number | undefined;
-		ttlDeadlineMs: number;
-		runDeadlineMs: number;
-		verifiedCredentials: object | undefined;
-	}): Promise<void> {
-		let outcome:
-			| { kind: 'finished'; result: CommandResult }
-			| { kind: 'stopped'; stop: StopReason; stage: StopStage }
-			| { kind: 'internal' };
+	private async runTask(job: TaskJob): Promise<void> {
+		let outcome: TaskOutcome;
 		try {
 			outcome = await this.driveTask(job);
 		} catch {
@@ -872,7 +1245,19 @@ export class TaskRuntime {
 		const finalTtlMs = finishedTaskTtlFor(this.options, job.createdAt, now, job.expiresAtSeconds);
 		let change: TaskChange;
 		if (outcome.kind === 'finished') {
-			change = completionChange(outcome.result, this.options.maxResultBytes, now, finalTtlMs);
+			const errDetails = outcome.result.error?.details;
+			const approvalRefusal =
+				this.options.allowInput &&
+				!outcome.result.success &&
+				(outcome.result.error?.code === ErrorCodes.APPROVAL_REQUIRED ||
+					(isRecord(errDetails) && Object.hasOwn(errDetails, 'approvalToken')));
+			change = completionChange(
+				outcome.result,
+				this.options.maxResultBytes,
+				now,
+				finalTtlMs,
+				approvalRefusal
+			);
 		} else if (outcome.kind === 'internal') {
 			change = { kind: 'failed', error: internalErrorObject(), at: now, ttlMs: finalTtlMs };
 		} else if (outcome.stop === 'cancelled') {
@@ -892,7 +1277,7 @@ export class TaskRuntime {
 				finalTtlMs
 			);
 		} else if (outcome.stop === 'ttl-ended') {
-			await this.store.expire(now).catch(() => {});
+			await this.store.expire?.(now).catch(() => {});
 			return;
 		} else {
 			// 'lost': another process or server shutdown ended it; write nothing.
@@ -913,22 +1298,7 @@ export class TaskRuntime {
 		}
 	}
 
-	private async driveTask(job: {
-		id: string;
-		owner: string;
-		commandName: string;
-		input: unknown;
-		context: CommandContext;
-		running: RunningTask;
-		takeProgress: () => string | undefined;
-		tokenDeadlineMs: number | undefined;
-		ttlDeadlineMs: number;
-		runDeadlineMs: number;
-	}): Promise<
-		| { kind: 'finished'; result: CommandResult }
-		| { kind: 'stopped'; stop: StopReason; stage: StopStage }
-		| { kind: 'internal' }
-	> {
+	private async driveTask(job: TaskJob): Promise<TaskOutcome> {
 		const initialStop =
 			dueTaskStop(job.tokenDeadlineMs, job.ttlDeadlineMs, this.clock.now(), job.runDeadlineMs) ??
 			job.running.reason;
@@ -937,22 +1307,46 @@ export class TaskRuntime {
 		}
 
 		let execSettled = false;
-		let execResult: CommandResult | undefined;
-		let execFailed = false;
-		const execPromise = Promise.resolve()
-			.then(() => this.executeCommand(job.commandName, job.input, job.context))
-			.then(
-				(result) => {
-					execSettled = true;
-					execResult = result;
-					return 'exec' as const;
-				},
-				() => {
-					execSettled = true;
-					execFailed = true;
-					return 'exec' as const;
+		let execOutcome: TaskOutcome | undefined;
+		const execPromise = (async (): Promise<'exec'> => {
+			try {
+				// Server-owned pre-executor gates (`spec/tasks.md`, "Asking"): host relay or
+				// confirmation. Run inside `execPromise` so the single watchdog loop supervises
+				// hung relay callbacks with heartbeats, cancellation checks, and deadlines.
+				if (job.relayGate) {
+					const relayed = await this.inputRunner.runRelayGate(job, job.relayGate);
+					if (relayed.kind === 'outcome') {
+						execOutcome = relayed.outcome;
+						return 'exec';
+					}
+				} else if (job.needsConfirm) {
+					const confirmed = await this.inputRunner.askConfirmInTask(job);
+					if (confirmed.kind === 'outcome') {
+						execOutcome = confirmed.outcome;
+						return 'exec';
+					}
 				}
-			);
+				const preExecStop =
+					job.running.reason ??
+					dueTaskStop(job.tokenDeadlineMs, job.ttlDeadlineMs, this.clock.now(), job.runDeadlineMs);
+				if (preExecStop !== undefined) {
+					job.running.stop(preExecStop);
+					execOutcome = { kind: 'stopped', stop: preExecStop, stage: 'not-started' };
+					return 'exec';
+				}
+				if (!this.options.allowInput) {
+					job.handlerStarted = true;
+				}
+				const result = await this.executeCommand(job.commandName, job.input, job.context);
+				execOutcome = { kind: 'finished', result };
+				return 'exec';
+			} catch {
+				execOutcome = { kind: 'internal' };
+				return 'exec';
+			} finally {
+				execSettled = true;
+			}
+		})();
 
 		const stoppedPromise = new Promise<'stopped'>((resolve) => {
 			if (job.running.controller.signal.aborted) {
@@ -965,56 +1359,75 @@ export class TaskRuntime {
 		});
 
 		const stopReason = (): StopReason | undefined => job.running.reason;
+		const currentStage = (): StopStage => (job.handlerStarted ? 'running' : 'not-started');
 		for (;;) {
+			if (job.earlyOutcome) return job.earlyOutcome;
 			if (stopReason() === 'lost') {
-				return { kind: 'stopped', stop: 'lost', stage: 'running' };
+				return { kind: 'stopped', stop: 'lost', stage: currentStage() };
 			}
 			if (execSettled) {
-				if (execFailed || !execResult) return { kind: 'internal' };
+				if (job.earlyOutcome) return job.earlyOutcome;
+				if (!execOutcome) return { kind: 'internal' };
+				if (execOutcome.kind !== 'finished') return execOutcome;
+				// If a pre-handler stop (cancelled / token-expired / ttl-ended) prevented the handler
+				// from starting, return that stop reason rather than a synthetic COMMAND_CANCELLED.
+				if (!job.handlerStarted && stopReason() !== undefined) {
+					return { kind: 'stopped', stop: stopReason() as StopReason, stage: 'not-started' };
+				}
 				// A handler that already returned keeps its result unless the token or TTL expired.
 				const due = dueTaskStop(job.tokenDeadlineMs, job.ttlDeadlineMs, this.clock.now());
 				return due !== undefined
-					? { kind: 'stopped', stop: due, stage: 'finished' }
-					: { kind: 'finished', result: execResult };
+					? { kind: 'stopped', stop: due, stage: job.handlerStarted ? 'finished' : 'not-started' }
+					: execOutcome;
 			}
 
 			const now = this.clock.now();
-			const due = dueTaskStop(job.tokenDeadlineMs, job.ttlDeadlineMs, now, job.runDeadlineMs);
-			if (due !== undefined) {
-				job.running.stop(due);
-			}
+			// While an active question owns `waitingForInput`, it enforces question expiry
+			// (`unanswered`), token expiry, TTL, heartbeats and cancellation directly.
+			if (!job.waitingForInput) {
+				const due = dueTaskStop(job.tokenDeadlineMs, job.ttlDeadlineMs, now, job.runDeadlineMs);
+				if (due !== undefined) {
+					job.running.stop(due);
+				}
 
-			if (stopReason() === undefined) {
-				const message = job.takeProgress();
-				if (message !== undefined) {
-					await this.store
-						.update(job.id, job.owner, { kind: 'progress', message, at: now })
-						.catch(() => {});
-				}
-				if (this.store.heartbeat) {
-					await this.store.heartbeat(job.id, job.owner, now).catch(() => {});
-				}
-				try {
-					const current = await this.store.get(job.id, job.owner);
-					if (!current || isTaskExpired(current, now)) {
-						job.running.stop('ttl-ended');
-					} else if (isTerminalTaskStatus(current.status)) {
-						job.running.stop('lost');
-					} else if (current.cancelRequested) {
-						job.running.stop('cancelled');
+				if (stopReason() === undefined) {
+					const message = job.takeProgress();
+					if (message !== undefined) {
+						await this.store
+							.update(job.id, job.owner, { kind: 'progress', message, at: now })
+							.catch(() => {});
 					}
-				} catch {
-					// Transient store read failure: try again on the next check.
+					if (this.store.heartbeat) {
+						await this.store.heartbeat(job.id, job.owner, now).catch(() => {});
+					}
+					try {
+						const current = await this.store.get(job.id, job.owner);
+						if (!current || isTaskExpired(current, now)) {
+							job.running.stop('ttl-ended');
+						} else if (isTerminalTaskStatus(current.status)) {
+							job.running.stop('lost');
+						} else if (current.cancelRequested) {
+							job.running.stop('cancelled');
+						}
+					} catch {
+						// Transient store read failure: try again on the next check.
+					}
 				}
 			}
 
 			const reason = stopReason();
 			if (reason === 'lost' || reason === 'ttl-ended') {
-				return { kind: 'stopped', stop: reason, stage: 'running' };
+				return { kind: 'stopped', stop: reason, stage: currentStage() };
 			}
 			if (execSettled) continue;
 			if (reason !== undefined) {
-				return { kind: 'stopped', stop: reason, stage: 'running' };
+				if (reason === 'run-timeout' && job.relayPendingWait && !job.handlerStarted) {
+					return {
+						kind: 'finished',
+						result: failure(confirmUnansweredError(job.commandName)),
+					};
+				}
+				return { kind: 'stopped', stop: reason, stage: currentStage() };
 			}
 
 			const hardDeadline = Math.min(job.ttlDeadlineMs, job.runDeadlineMs);

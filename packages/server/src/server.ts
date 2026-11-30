@@ -6,7 +6,7 @@
  */
 
 import { createServer, type Server as HttpServer, type IncomingMessage } from 'node:http';
-import type { CommandContext } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandError } from '@lushly-dev/afd-core';
 import {
 	type CommandMiddleware,
 	executePipeline as executeCorePipeline,
@@ -15,6 +15,8 @@ import {
 } from '@lushly-dev/afd-core';
 import { validateOutputBudget } from '@lushly-dev/afd-core/commands';
 import { callNotGranted } from '@lushly-dev/afd-core/internal/app-calls';
+import { needsAdmission } from './approval-admission.js';
+import { canonicalOrUndefined } from './approval-crypto.js';
 import { approvalProcessState } from './approval-process-state.js';
 import { upFrontApproval } from './approval-relay.js';
 import { assertAuthMiddlewareRecognisesTokens } from './auth-middleware-check.js';
@@ -26,6 +28,7 @@ import { createConfirmationGate } from './confirmation-gate.js';
 import { checkContextFields } from './context-fields.js';
 import { createContextState, resolveContextState } from './context-scope.js';
 import { createExecutionEngine, type ExecutionDeps } from './execution.js';
+import { hostState, patchHostStateInPlace } from './host-state.js';
 import { checkHttpHandlerOptions, createHttpHandler } from './http-handler.js';
 import {
 	createSessionStore,
@@ -168,7 +171,9 @@ function createServerCore(options: McpHandlerOptions) {
 			? { ...command, outputBudget: validateOutputBudget(command.outputBudget, command.name) }
 			: command;
 	});
-	assertValidTaskCommands(validatedCommands);
+	assertValidTaskCommands(validatedCommands, {
+		allowInput: options.taskOptions?.allowInput === true,
+	});
 	// Resource entries and the skill catalog are checked now, so a bad one stops the server from
 	// being built. Their results do not vary by context, so contexts leave the TTL alone.
 	const resourcesTtlMs = options.toolsListTtlMs ?? DEFAULT_TOOLS_LIST_TTL_MS;
@@ -270,9 +275,9 @@ function createServerCore(options: McpHandlerOptions) {
 		scopeViewOf(context)?.shown(name) ?? true;
 	const relayHooks = {
 		transfer: transferRelayState,
-		takeDispatch(context: CommandContext, commandName: string, data: unknown) {
-			if (takeRelayDispatchAdmission(context, commandName, data) !== 'mismatch') return undefined;
-			return {
+		async takeDispatch(context: CommandContext, commandName: string, data: unknown) {
+			const relayAdmission = takeRelayDispatchAdmission(context, commandName, data);
+			const relayMismatchError = (): CommandError => ({
 				code: 'CONFIRMATION_REQUIRED',
 				message: `'${commandName}' needs a person's confirmation through the host`,
 				suggestion:
@@ -281,7 +286,52 @@ function createServerCore(options: McpHandlerOptions) {
 				details: { commands: [commandName], reason: 'admission-mismatch' },
 				// The operator fixes the middleware order (`spec/recovery.md`, "Engine errors").
 				recovery: { kind: 'external' as const },
-			};
+			});
+			if (relayAdmission === 'mismatch') {
+				return relayMismatchError();
+			}
+			// Atomic `handler-started` barrier for MCP tasks (`spec/tasks.md`): cleared in place so
+			// nested in-process calls never trigger it again.
+			const hs = hostState(context);
+			const beforeTaskHandler = hs.beforeTaskHandler;
+			if (beforeTaskHandler) {
+				const hadApprovalAdmission = needsAdmission(context);
+				const snap = hs.taskInputSnapshot;
+				const beforeCanonical =
+					relayAdmission === 'admitted' || hadApprovalAdmission || snap !== undefined
+						? canonicalOrUndefined(data)
+						: undefined;
+				patchHostStateInPlace(context, {
+					beforeTaskHandler: undefined,
+					taskInputSnapshot: undefined,
+				});
+				if (!(await beforeTaskHandler())) {
+					return {
+						code: 'COMMAND_CANCELLED',
+						message: `${commandName} was cancelled before it started`,
+						suggestion: 'Start the task again if the work is still needed.',
+						retryable: false,
+					};
+				}
+				// Final synchronous verification after the store await so input mutated while
+				// `handler-started` was in flight can never reach the handler.
+				if (beforeCanonical !== undefined && canonicalOrUndefined(data) !== beforeCanonical) {
+					if (relayAdmission === 'admitted') return relayMismatchError();
+					if (hadApprovalAdmission) {
+						return {
+							code: 'APPROVAL_UNAVAILABLE',
+							message: `${commandName} needs a person's approval, and this server cannot ask for it`,
+							suggestion:
+								'Do not retry: this call is not the one approved. The operator moves middleware that retries or changes input before the approval middleware.',
+							retryable: false,
+							recovery: { kind: 'external' as const },
+							details: { reason: 'admission-mismatch' },
+						};
+					}
+					return relayMismatchError();
+				}
+			}
+			return undefined;
 		},
 		clear: clearRelayEvidence,
 	};
@@ -438,6 +488,16 @@ function createServerCore(options: McpHandlerOptions) {
 
 	// Checked here, so a bad `auth` option fails a stdio server too; the layer is built for HTTP.
 	if (options.auth) checkAuthOptions(options.auth, remoteCommands);
+	const listedApprovalCommands = new Set<string>();
+	for (const mw of middleware) {
+		for (const cmdName of approvalProcessState(mw)?.listedGatedCommands ?? []) {
+			listedApprovalCommands.add(cmdName);
+		}
+	}
+	assertValidTaskCommands(validatedCommands, {
+		allowInput: options.taskOptions?.allowInput === true,
+		listedApprovalCommands,
+	});
 	const taskRuntime = new TaskRuntime({
 		commands: remoteCommands,
 		executeCommand: remoteEngine.executeCommand,
@@ -456,6 +516,14 @@ function createServerCore(options: McpHandlerOptions) {
 		hasAuth: Boolean(options.auth),
 		hasContextHook: Boolean(options.createContext),
 		actor: options.actor ?? { kind: 'agent' },
+		confirmations: confirmations.mode,
+		humanRelay: options.humanRelay,
+		humanRelayGate: humanRelay,
+		approver: options.approver,
+		contextFields,
+		listedApprovalCommands,
+		devMode,
+		onError,
 	});
 	const modernDeps: ModernMcpDeps = {
 		name,

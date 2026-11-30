@@ -12,6 +12,8 @@ export interface ApprovalProcessState {
 	relay: boolean;
 	perProcessNonces: boolean;
 	perProcessRelayNonces?: boolean;
+	/** Command names gated only by the middleware's `commands` option (whose policy is not `'not-required'`). */
+	listedGatedCommands?: readonly string[];
 }
 
 const MARK = Symbol.for('dev.afd/approval-process-state');
@@ -37,6 +39,7 @@ export function carryApprovalProcessState(composed: object, parts: readonly unkn
 			relay: any('relay'),
 			perProcessNonces: any('perProcessNonces'),
 			perProcessRelayNonces: any('perProcessRelayNonces'),
+			listedGatedCommands: [...new Set(states.flatMap((s) => s?.listedGatedCommands ?? []))],
 		});
 	}
 }

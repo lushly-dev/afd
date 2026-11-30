@@ -647,6 +647,56 @@ export function createHumanRelayGate(options: HumanRelayGateOptions): HumanRelay
 			return names.length > 0 ? hostVerifiedUnrelayable(names, Boolean(relay)) : undefined;
 		},
 
+		resolvePendingInput(
+			command: ZodCommandDefinition,
+			rawInput: unknown,
+			callContext: CommandContext,
+			boundPrincipal: string
+		): { success: true; data: unknown } | undefined {
+			if (!relay) return undefined;
+			const channel = humanRelayChannel(callContext);
+			if (!channel?.modern) return undefined;
+			const isStopAnswer =
+				channel.requestState !== undefined &&
+				(channel.relayAction === 'decline' || channel.relayAction === 'cancel');
+			const rawCanonical = canonicalOrUndefined(rawInput);
+			const found =
+				channel.relayAction === 'accept' && channel.requestState
+					? readPending(channel.requestState, command, rawCanonical, boundPrincipal)
+					: !isStopAnswer &&
+							!allowsUrlElicitation(channel.clientCapabilities) &&
+							relay.pendingList !== undefined
+						? readPendingList(command, rawCanonical, boundPrincipal)
+						: undefined;
+			return found?.success ? { success: true, data: found.data } : undefined;
+		},
+
+		rememberPendingList(
+			commandName: string,
+			rawInput: unknown,
+			boundPrincipal: string,
+			validatedCanonical: string
+		): void {
+			rememberPendingList(
+				commandName,
+				canonicalOrUndefined(rawInput),
+				boundPrincipal,
+				validatedCanonical
+			);
+		},
+
+		forgetPending(
+			commandName: string,
+			rawInput: unknown,
+			callContext: CommandContext,
+			boundPrincipal: string
+		): void {
+			const channel = humanRelayChannel(callContext);
+			const rawCanonical = canonicalOrUndefined(rawInput);
+			forgetPendingIfMatching(channel?.requestState, commandName, rawCanonical, boundPrincipal);
+			forgetPendingList(commandName, rawCanonical, boundPrincipal);
+		},
+
 		async check(
 			command: ZodCommandDefinition,
 			input: unknown,

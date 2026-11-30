@@ -35,6 +35,13 @@ export interface ScopeView {
 	/** The decision on reading or updating a task that runs `command` (`tasks/get`, `tasks/update`). */
 	decideTask(command: string): RequestDecision;
 	/**
+	 * The input-specific decision on a gated task's creation, a `tasks/get` that would carry
+	 * `inputRequests` or a stored approval refusal, and a `tasks/update` carrying a response under
+	 * the outstanding key (`spec/tasks.md`, "Asking a person in a task"): requires the command's
+	 * `scopes`, or under a resolver `resolve` returning `'allowed'` (`'defer'` counts as a failure).
+	 */
+	decideTaskInput(command: string, input: unknown): RequestDecision;
+	/**
 	 * Decide `known` and `shown` now if no question has yet: a task the request creates does so
 	 * before it starts, so its runner never asks the resolver after the request is answered.
 	 */

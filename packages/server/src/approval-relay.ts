@@ -125,6 +125,17 @@ export interface ApprovalAnswers {
 	declined: readonly string[];
 }
 
+/** What the approval step hands a task-aware relay so the task runtime drives `input_required` without bloating `/direct`. */
+export interface TaskApprovalStep {
+	readonly inputBinding: string;
+	readonly summary: string;
+	readonly bindings: readonly string[];
+	changed(): boolean;
+	makeHold(note?: string): Promise<ApprovalHold>;
+	admit(answer: AcceptedApproval): Promise<boolean>;
+	next(admission: ApprovalAdmission): Promise<CommandResult>;
+}
+
 /** What one MCP `tools/call` offers the approval middleware. */
 export interface ApprovalRelay {
 	/** Name the command this tool call routes to; only that command can claim the relay. */
@@ -145,6 +156,11 @@ export interface ApprovalRelay {
 	answers(): Promise<ApprovalAnswers>;
 	/** Record that a batch or pipeline needs the human's approval of `hold`'s steps. */
 	holdSteps(hold: StepsHold): void;
+	/**
+	 * Present only on a task run with `allowInput` enabled: drives the approval step inside the
+	 * task (snapshot check, carried inline answer, `input_required` loop, and nonce admission).
+	 */
+	runInTask?(step: TaskApprovalStep): Promise<CommandResult>;
 	/**
 	 * The up-front approval of an `afd-batch` or `afd-pipe` request, which runs `commands` (#459).
 	 * Only the MCP lane offers one, so a host that never serves MCP does not load its code.

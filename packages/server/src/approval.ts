@@ -70,12 +70,11 @@ import { markApprovalProcessState } from './approval-process-state.js';
 import {
 	type AcceptedApproval,
 	type ApprovalAdmission,
-	approvalRelay,
 	relayMessage,
 	type UpFrontDeps,
-	upFrontApproval,
 } from './approval-relay.js';
-import { approverCall, takeApproverEvidence } from './approver.js';
+import { takeApproverEvidence } from './approver.js';
+import { hostState } from './host-state.js';
 import {
 	credentialsBinding,
 	type PrincipalCredentials,
@@ -337,6 +336,7 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 	}
 
 	const commands = new Map<string, ApprovalCommand>();
+	const listedGatedCommands: string[] = [];
 	for (const command of options.commands ?? []) {
 		const { approval } = command;
 		if (
@@ -350,6 +350,7 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 			);
 		}
 		commands.set(command.name, command);
+		if (gates(approval)) listedGatedCommands.push(command.name);
 	}
 
 	/**
@@ -360,7 +361,7 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 	function commandFor(commandName: string, context: CommandContext): ApprovalCommand | undefined {
 		const live = liveCommand(context);
 		if (live?.name === commandName) return live;
-		return upFrontApproval(context)?.command(commandName) ?? commands.get(commandName);
+		return hostState(context).upFrontApproval?.command(commandName) ?? commands.get(commandName);
 	}
 
 	/**
@@ -645,15 +646,16 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 		// client"): its token reaches it and is never replaced by an elicitation, its carried
 		// evidence is taken by the first command checked (the one the call routes to), once, and
 		// its tokens bind its principal binding.
-		const approver = approverCall(context);
+		const hs = hostState(context);
+		const approver = hs.approver;
 		const carried = approver ? takeApproverEvidence(approver) : undefined;
 		const relays = relayMode === 'mcp-elicitation' && !approver;
 		// Claimed only by the command the tool call routes to, once, gated or not, so a command
 		// that runs inside another (or after it) cannot turn the tool call into an elicitation.
-		const bound = relays ? approvalRelay(context) : undefined;
+		const bound = relays ? hs.approvalRelay : undefined;
 		const relay = bound?.claim(commandName) ? bound : undefined;
 		// A step of an afd-batch or afd-pipe that can ask: the whole call is approved up front.
-		const upFront = relays ? upFrontApproval(context) : undefined;
+		const upFront = relays ? hs.upFrontApproval : undefined;
 		if (upFront) return upFront.run(upFrontDeps, commandName, input, context, next);
 		// Only when a policy may gate the call, and before any await: an ungated call does not need
 		// it.
@@ -667,6 +669,12 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 		if (decidedOn === undefined) return failure(inputNotCanonical(commandName));
 		// A policy function that changed the input would show the person one input and bind another.
 		if (changed()) return failure(inputChanged(commandName));
+		// On a task run, refuse if middleware mutated the input away from the task's validated
+		// snapshot before `summarize` can disclose or hold the mutated value.
+		const snap = hs.taskInputSnapshot;
+		if (snap && snap.command === commandName && decidedOn !== snap.canonical) {
+			return failure(inputChanged(commandName, 'input-changed'));
+		}
 		const summary = summarize(commandName, input, context);
 		const now = clock.now();
 		const inputBinding = decidedOn;
@@ -732,6 +740,21 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 
 		if (relay && !relayedEvidence) {
 			const bindings = await relayBindings(commandName, inputBinding, actorBinding);
+			const makeHold = async (note?: string) => ({
+				...(await upFrontDeps.question(bindings, clock.now())),
+				message: relayMessage(summary, commandName, inputBinding, note),
+			});
+			if (relay.runInTask) {
+				return relay.runInTask({
+					inputBinding,
+					summary,
+					bindings,
+					changed,
+					makeHold,
+					admit: (ans) => relayedApprovalHolds(ans, bindings, clock.now()),
+					next: (admission) => next(inputBinding, admission),
+				});
+			}
 			const answer = await relay.answer(bindings);
 			if (answer.kind === 'decline') {
 				return failure({
@@ -752,25 +775,12 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 				});
 			}
 			// An expired, spent or invalid approval is asked again, saying why.
-			const binding = bindings[0] as string;
-			const nonce = base64url(randomBytes(16));
-			// Whole milliseconds, as a token's `exp` is: the summary reports this expiry.
-			const expiresAt = Math.floor(now) + ttlMs;
-			relay.hold({
-				binding,
-				bindings,
-				nonce,
-				expiresAt,
-				mac: await holdMac(keys[0] as ApprovalKey, binding, nonce, expiresAt),
-				message: relayMessage(
-					summary,
-					commandName,
-					inputBinding,
-					answer.kind === 'accept'
-						? 'The earlier approval expired or was already used; approve again to run it.'
-						: undefined
-				),
-			});
+			const hold = await makeHold(
+				answer.kind === 'accept'
+					? 'The earlier approval expired or was already used; approve again to run it.'
+					: undefined
+			);
+			relay.hold(hold);
 			// The lane answers with the elicitation instead; this result is never sent.
 			return failure({
 				code: ErrorCodes.APPROVAL_REQUIRED,
@@ -778,7 +788,7 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 				suggestion: `Wait for the user to approve "${summary}" in the client.`,
 				retryable: false,
 				recovery: { kind: 'external' },
-				details: { expiresAt: new Date(expiresAt).toISOString(), summary },
+				details: { expiresAt: new Date(hold.expiresAt).toISOString(), summary },
 			});
 		}
 
@@ -857,6 +867,7 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 		relay: relayMode === 'mcp-elicitation',
 		perProcessNonces: singleUse && !options.nonceStore,
 		perProcessRelayNonces: !options.nonceStore,
+		listedGatedCommands,
 	});
 	return middleware;
 }

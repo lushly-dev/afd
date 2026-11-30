@@ -332,7 +332,7 @@ export function serverContractFor(
 	if (deps.hasIdempotency) add('idempotency');
 	if (deps.hasJournal) add('journal');
 	if (deps.resources) add('resources-and-skills');
-	if (deps.tasks?.declaresTasksTo(isHttp) === true) add('tasks');
+	if (deps.tasks?.declaresTasksTo(isHttp) === true && !deps.tasks.options.allowInput) add('tasks');
 	return buildServerContract(active);
 }
 
@@ -615,6 +615,10 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 				const { accepted, declined } = await round.read();
 				if (declined.some(asks(binding))) return 'decline';
 				return accepted.some(asks(binding)) ? 'accept' : 'missing';
+			},
+			async responseExpiry(binding) {
+				const { accepted } = await round.read();
+				return accepted.filter(asks(binding)).at(-1)?.t;
 			},
 			request: (message, binding) =>
 				round.ask({ k: CONFIRM_INPUT_KEY, b: binding }, message, CONFIRM_REQUESTED_SCHEMA),

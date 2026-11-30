@@ -347,6 +347,17 @@ export class McpClient extends McpClientEventEmitter {
 	}
 
 	/**
+	 * Submit answers to a task's pending input requests (`tasks/update`).
+	 */
+	async updateTask(
+		taskId: string,
+		inputResponses: Record<string, unknown>,
+		options?: RequestOptions
+	): Promise<void> {
+		await this.request('tasks/update', { taskId, inputResponses }, options);
+	}
+
+	/**
 	 * Request cooperative cancellation of an MCP task (`tasks/cancel`).
 	 */
 	async cancelTask(taskId: string, options?: RequestOptions): Promise<void> {
@@ -423,6 +434,7 @@ export class McpClient extends McpClientEventEmitter {
 				: 250;
 		let lastStatus = initial.status;
 		let lastMessage = initial.statusMessage;
+		const answeredKeys = new Set<string>();
 
 		const toInfo = (t: TaskInfo): TaskInfo => ({
 			taskId: t.taskId,
@@ -443,6 +455,25 @@ export class McpClient extends McpClientEventEmitter {
 			});
 			return {
 				content: [{ type: 'text', text: JSON.stringify(payload) }],
+				isError: true,
+			};
+		};
+
+		const inputRequiredTaskResult = (inputRequests: Record<string, unknown>): McpToolCallResult => {
+			const payload = {
+				success: false,
+				error: {
+					code: 'INPUT_REQUIRED',
+					message: 'The server needs input from the user before it can run this call',
+					suggestion:
+						'Create the client with onElicitation to answer the server, or use a client that supports elicitation',
+					retryable: false,
+				},
+				data: { taskId, inputRequests },
+			};
+			return {
+				content: [{ type: 'text', text: JSON.stringify(payload) }],
+				structuredContent: payload,
 				isError: true,
 			};
 		};
@@ -534,6 +565,174 @@ export class McpClient extends McpClientEventEmitter {
 				}
 				if (detailed.status === 'cancelled') {
 					return cancelledResult();
+				}
+				if (detailed.status === 'input_required') {
+					const requests =
+						detailed.inputRequests &&
+						typeof detailed.inputRequests === 'object' &&
+						!Array.isArray(detailed.inputRequests)
+							? detailed.inputRequests
+							: undefined;
+					if (requests) {
+						const pending = Object.entries(requests).filter(([key]) => !answeredKeys.has(key));
+						if (pending.length > 0) {
+							const handler = this.config.onElicitation;
+							const allFormElicitations = pending.every(([, req]) => {
+								if (!req || typeof req !== 'object' || req.method !== 'elicitation/create') {
+									return false;
+								}
+								const mode = (req.params as { mode?: unknown } | undefined)?.mode;
+								return mode === undefined || mode === 'form';
+							});
+							if (!handler || !allFormElicitations) {
+								return inputRequiredTaskResult(requests);
+							}
+							const runElicitation = async (reqParams: {
+								message?: string;
+								requestedSchema?: unknown;
+							}): Promise<
+								| { kind: 'answer'; answer: unknown }
+								| { kind: 'disconnected' }
+								| { kind: 'cancelled' }
+								| { kind: 'timeout' }
+							> => {
+								if (pollController.signal.aborted) return { kind: 'disconnected' };
+								if (callerSignal?.aborted) return { kind: 'cancelled' };
+								const remainingForPrompt = deadline - Date.now();
+								if (remainingForPrompt <= 0) return { kind: 'timeout' };
+
+								const handlerPromise = Promise.resolve().then(() =>
+									handler({
+										message: reqParams.message ?? '',
+										requestedSchema: (reqParams.requestedSchema ?? {}) as Record<string, unknown>,
+									})
+								);
+								// Suppress unhandled rejections if the callback settles after abandonment.
+								handlerPromise.catch(() => {});
+
+								let timer: ReturnType<typeof setTimeout> | undefined;
+								let onPollAbort: (() => void) | undefined;
+								let onCallerAbort: (() => void) | undefined;
+								try {
+									return await new Promise<
+										| { kind: 'answer'; answer: unknown }
+										| { kind: 'disconnected' }
+										| { kind: 'cancelled' }
+										| { kind: 'timeout' }
+									>((resolve, reject) => {
+										let settled = false;
+										const finish = (
+											outcome:
+												| { kind: 'answer'; answer: unknown }
+												| { kind: 'disconnected' }
+												| { kind: 'cancelled' }
+												| { kind: 'timeout' }
+										) => {
+											if (settled) return;
+											settled = true;
+											resolve(outcome);
+										};
+										onPollAbort = () => finish({ kind: 'disconnected' });
+										onCallerAbort = () => finish({ kind: 'cancelled' });
+										pollController.signal.addEventListener('abort', onPollAbort, { once: true });
+										callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+										const armDeadlineTimer = () => {
+											const left = deadline - Date.now();
+											if (left <= 0) {
+												finish({ kind: 'timeout' });
+												return;
+											}
+											timer = setTimeout(armDeadlineTimer, Math.min(left, MAX_TIMER_MS));
+										};
+										armDeadlineTimer();
+										handlerPromise.then(
+											(answer) => finish({ kind: 'answer', answer }),
+											(err) => {
+												if (settled) return;
+												settled = true;
+												reject(err);
+											}
+										);
+									});
+								} finally {
+									if (timer !== undefined) clearTimeout(timer);
+									if (onPollAbort) {
+										pollController.signal.removeEventListener('abort', onPollAbort);
+									}
+									if (onCallerAbort) {
+										callerSignal?.removeEventListener('abort', onCallerAbort);
+									}
+								}
+							};
+
+							const responses: Record<string, unknown> = {};
+							for (const [key, req] of pending) {
+								const params = (req.params ?? {}) as {
+									message?: string;
+									requestedSchema?: unknown;
+								};
+								let elicited: Awaited<ReturnType<typeof runElicitation>>;
+								try {
+									elicited = await runElicitation(params);
+								} catch (error) {
+									if (pollController.signal.aborted) {
+										throw this.markTaskPollFailure(new NotConnectedError());
+									}
+									if (callerSignal?.aborted) {
+										cancelBestEffort();
+										return cancelledResult();
+									}
+									cancelBestEffort();
+									throw error;
+								}
+								if (elicited.kind === 'disconnected') {
+									throw this.markTaskPollFailure(new NotConnectedError());
+								}
+								if (elicited.kind === 'cancelled') {
+									cancelBestEffort();
+									return cancelledResult();
+								}
+								if (elicited.kind === 'timeout') {
+									cancelBestEffort();
+									throw this.markTaskPollFailure(
+										new RequestTimeoutError('tools/call', totalTimeoutMs)
+									);
+								}
+								responses[key] = elicited.answer;
+							}
+							const remainingForUpdate = deadline - Date.now();
+							if (remainingForUpdate <= 0) {
+								cancelBestEffort();
+								throw this.markTaskPollFailure(
+									new RequestTimeoutError('tools/call', totalTimeoutMs)
+								);
+							}
+							try {
+								await this.updateTask(taskId, responses, {
+									timeout: remainingForUpdate,
+									signal,
+								});
+							} catch (error) {
+								if (pollController.signal.aborted) {
+									throw this.markTaskPollFailure(new NotConnectedError());
+								}
+								if (callerSignal?.aborted) {
+									cancelBestEffort();
+									return cancelledResult();
+								}
+								if (error instanceof RequestTimeoutError) {
+									cancelBestEffort();
+									throw this.markTaskPollFailure(
+										new RequestTimeoutError('tools/call', totalTimeoutMs)
+									);
+								}
+								throw this.markTaskPollFailure(error);
+							}
+							for (const key of Object.keys(responses)) {
+								answeredKeys.add(key);
+							}
+						}
+					}
 				}
 				if (
 					typeof detailed.pollIntervalMs === 'number' &&

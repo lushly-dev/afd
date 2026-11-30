@@ -62,6 +62,18 @@ export interface HostState {
 	readonly idempotencyCaller?: IdempotencyCaller;
 	/** Set on a call that runs as an MCP task, on which the idempotency step never acts (S11). */
 	readonly taskRun?: true;
+	/**
+	 * One-shot gate called by the execution engine immediately before invoking the command handler
+	 * on an MCP task (`spec/tasks.md`, `handler-started`): returning `false` aborts before the
+	 * handler runs (e.g. a concurrent `tasks/cancel` won the race).
+	 */
+	readonly beforeTaskHandler?: () => Promise<boolean>;
+	/**
+	 * Canonical JSON snapshot of a task's validated input (`spec/tasks.md`, `allowInput`), checked
+	 * by the approval middleware before `summarize` so no middleware-mutated input is disclosed or
+	 * held on a task run. Cleared in place before the command handler runs.
+	 */
+	readonly taskInputSnapshot?: { readonly command: string; readonly canonical: string };
 	/** A direct registry call's `allow` predicate, combined with any it was nested in. */
 	readonly commandAllow?: DirectAllow;
 	/** Set on the state of a token this module did not mint. */

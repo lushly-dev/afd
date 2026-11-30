@@ -157,7 +157,7 @@
 			"optIn": "A server that serves the MCP Tasks extension",
 			"pages": ["spec/tasks.md"],
 			"vectors": [],
-			"fixtures": [],
+			"fixtures": ["spec/task-cases.json"],
 			"conformance": ["packages/examples/todo/spec/task-cases.json"],
 			"errorCodes": ["TASK_TOKEN_EXPIRED"],
 			"capabilities": ["mcp.tasks", "mcp.auth.tasks"]
