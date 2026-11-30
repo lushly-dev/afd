@@ -3,6 +3,10 @@
 		"umbel": {
 			"command": "node",
 			"args": ["scripts/umbel-components.mjs"]
+		},
+		"gateway": {
+			"command": "node",
+			"args": ["scripts/factory-gateway-mcp.mjs"]
 		}
 	}
 }

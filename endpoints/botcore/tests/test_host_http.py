@@ -608,3 +608,926 @@ def test_an_upload_body_that_dribbles_in_is_refused_and_frees_its_slot(tmp_path)
     thread.join(5)
     assert " 408 " in answer.splitlines()[0] and "TIMEOUT" in answer
     assert after["success"] is True
+
+
+# ── MCP routes & stdio proxy ────────────────────────────────────────────
+
+
+def _mcp_headers(token: str | None = None, **extra: str) -> dict[str, str]:
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    headers.update(extra)
+    return headers
+
+
+def _mcp_post(
+    client: TestClient,
+    route: str,
+    method: str,
+    params: dict | None = None,
+    *,
+    token: str | None = None,
+    req_id: int = 1,
+    extra_headers: dict[str, str] | None = None,
+):
+    payload: dict = {"jsonrpc": "2.0", "id": req_id, "method": method}
+    if params is not None:
+        payload["params"] = params
+    return client.post(
+        f"/{route}/mcp",
+        headers=_mcp_headers(token, **(extra_headers or {})),
+        json=payload,
+    )
+
+
+def _make_route_hosts(tmp_path) -> dict[str, CommandHost]:
+    lane = make_host(tmp_path, "gateway-lane")
+
+    async def lane_only() -> object:
+        """Only on lane."""
+        return success({"from": "lane", "actor": current_call().actor.id})
+
+    lane.register("lane-only", lane_only, CommandPolicy(("service",)))
+
+    cell = make_host(tmp_path, "gw-cell")
+
+    async def cell_only() -> object:
+        """Only on cell."""
+        return success({"from": "cell", "actor": current_call().actor.id})
+
+    cell.register("cell-only", cell_only, CommandPolicy(("inspect",)))
+    return {"lane": lane, "cell": cell}
+
+
+def test_mcp_routes_enforce_auth_origin_size_and_tailnet_host(tmp_path):
+    tokens = TokenStore(tmp_path / "tokens.json")
+    app = create_host_http_app(_make_route_hosts(tmp_path), tokens, max_call_bytes=512)
+    lane_rec, lane_tok = tokens.issue("lane", "service", "lane@random", "The lane")
+    _, cell_tok = tokens.issue("cell", "agent", "cell-3")
+
+    with TestClient(app) as client:
+        # Missing, forged and unknown-route unauthenticated requests all return 401 UNAUTHORIZED.
+        for route, tok in (("lane", None), ("lane", "bct_wrong"), ("unknown", None)):
+            res = _mcp_post(client, route, "tools/list", {}, token=tok)
+            assert res.status_code == 401, (route, res.status_code, res.text)
+            assert res.json()["error"]["code"] == "UNAUTHORIZED"
+
+        # Wrong-route and unknown-route tokens are refused 403 FORBIDDEN.
+        for route in ("lane", "unknown"):
+            res = _mcp_post(client, route, "tools/list", {}, token=cell_tok)
+            assert res.status_code == 403
+            assert res.json()["error"]["code"] == "FORBIDDEN"
+
+        # Browser Origin headers (including empty Origin) are refused 403 FORBIDDEN.
+        for origin in ("https://evil.example", "null", ""):
+            res = _mcp_post(
+                client,
+                "lane",
+                "tools/list",
+                {},
+                token=lane_tok,
+                extra_headers={"Origin": origin},
+            )
+            assert res.status_code == 403, origin
+            assert res.json()["error"]["code"] == "FORBIDDEN"
+
+        # Bodies over max_call_bytes are refused 413 PAYLOAD_TOO_LARGE.
+        big = _mcp_post(
+            client,
+            "lane",
+            "tools/call",
+            {"name": "who-am-i", "arguments": {"note": "x" * 1024}},
+            token=lane_tok,
+        )
+        assert big.status_code == 413
+        assert big.json()["error"]["code"] == "PAYLOAD_TOO_LARGE"
+
+        # Tailnet Host headers (IPv4 and IPv6) succeed; localhost-only Host check is off.
+        for host_header in ("100.64.0.1:8787", "[fd7a:115c:a1e0::5]:8787"):
+            res = _mcp_post(
+                client,
+                "lane",
+                "tools/list",
+                {},
+                token=lane_tok,
+                extra_headers={"Host": host_header},
+            )
+            assert res.status_code == 200, (host_header, res.text)
+            assert "result" in res.json()
+
+        # Revoking the token takes effect immediately on the next MCP call.
+        time.sleep(0.01)
+        tokens.revoke(lane_rec.id)
+        revoked = _mcp_post(client, "lane", "tools/list", {}, token=lane_tok)
+        assert revoked.status_code == 401
+        assert revoked.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+def test_mcp_routes_isolate_tools_and_bind_actor_from_token(tmp_path):
+    tokens = TokenStore(tmp_path / "tokens.json")
+    app = create_host_http_app(_make_route_hosts(tmp_path), tokens)
+    _, lane_tok = tokens.issue("lane", "service", "lane@random", "The lane")
+    _, cell_tok = tokens.issue("cell", "agent", "cell-3")
+
+    with TestClient(app) as client:
+        lane_tools = {
+            t["name"]: t
+            for t in _mcp_post(client, "lane", "tools/list", {}, token=lane_tok).json()["result"][
+                "tools"
+            ]
+        }
+        cell_tools = {
+            t["name"]: t
+            for t in _mcp_post(client, "cell", "tools/list", {}, token=cell_tok).json()["result"][
+                "tools"
+            ]
+        }
+        assert "lane-only" in lane_tools and "cell-only" not in lane_tools
+        assert "cell-only" in cell_tools and "lane-only" not in cell_tools
+        assert lane_tools["lane-only"]["annotations"]["readOnlyHint"] is False
+        assert cell_tools["cell-only"]["annotations"]["readOnlyHint"] is True
+
+        # Calling a tool on /lane/mcp runs as the verified lane token's actor.
+        called = _mcp_post(
+            client,
+            "lane",
+            "tools/call",
+            {"name": "who-am-i", "arguments": {"note": "from-mcp"}},
+            token=lane_tok,
+        )
+        assert called.status_code == 200
+        payload = called.json()["result"]["structuredContent"]
+        assert payload["success"] is True
+        assert payload["data"] == {
+            "kind": "service",
+            "id": "lane@random",
+            "onBehalfOf": None,
+            "note": "from-mcp",
+        }
+
+        # Calling a lane-only command through /cell/mcp (direct or via afd-call) is refused
+        # specifically as COMMAND_NOT_FOUND (not a generic hook error).
+        for tool_name, args in (
+            ("lane-only", {}),
+            ("afd-call", {"command": "lane-only", "input": {}}),
+        ):
+            res = _mcp_post(
+                client,
+                "cell",
+                "tools/call",
+                {"name": tool_name, "arguments": args},
+                token=cell_tok,
+            )
+            assert res.status_code == 200
+            result = res.json()["result"]
+            assert result.get("isError") is True
+            assert result["structuredContent"]["error"]["code"] == "COMMAND_NOT_FOUND"
+
+        # Caller-sent _meta.actor and onBehalfOf cannot spoof the verified token's actor.
+        spoofed = _mcp_post(
+            client,
+            "lane",
+            "tools/call",
+            {
+                "name": "who-am-i",
+                "arguments": {"note": "spoof"},
+                "_meta": {"actor": {"kind": "human", "id": "owner"}, "onBehalfOf": "owner"},
+            },
+            token=lane_tok,
+        )
+        assert spoofed.status_code == 200
+        assert spoofed.json()["result"]["structuredContent"]["data"] == {
+            "kind": "service",
+            "id": "lane@random",
+            "onBehalfOf": None,
+            "note": "spoof",
+        }
+
+
+def test_mcp_app_opt_out_and_uninitialized_lifespan_return_command_results(tmp_path):
+    tokens = TokenStore(tmp_path / "tokens.json")
+    _, lane_tok = tokens.issue("lane", "service", "lane@random")
+
+    # Calling /mcp when the ASGI lifespan has not started returns 503 CommandResult, not 500.
+    app = create_host_http_app(_make_route_hosts(tmp_path), tokens)
+    unstarted = TestClient(app)
+    res = _mcp_post(unstarted, "lane", "tools/list", {}, token=lane_tok)
+    assert res.status_code == 503
+    assert res.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+
+    # mcp=False disables /<route>/mcp cleanly with 404 NOT_FOUND while /call keeps working.
+    no_mcp = create_host_http_app(_make_route_hosts(tmp_path), tokens, mcp=False)
+    with TestClient(no_mcp) as client:
+        disabled = _mcp_post(client, "lane", "tools/list", {}, token=lane_tok)
+        assert disabled.status_code == 404
+        assert disabled.json()["error"]["code"] == "NOT_FOUND"
+        ok = client.post(
+            "/lane/call",
+            headers=auth(lane_tok),
+            json={"command": "who-am-i", "arguments": {"note": "http-only"}},
+        )
+        assert ok.status_code == 200 and ok.json()["data"]["note"] == "http-only"
+
+
+def test_mcp_concurrent_tokens_keep_isolated_actors_on_legacy_and_modern_paths(tmp_path):
+    import concurrent.futures
+
+    from botcore.host_mcp_proxy import StdioMcpProxy
+
+    tokens = TokenStore(tmp_path / "tokens.json")
+    app = create_host_http_app(_make_route_hosts(tmp_path), tokens)
+    _, tok_a = tokens.issue("lane", "service", "lane-a")
+    _, tok_b = tokens.issue("lane", "agent", "lane-b")
+
+    server, thread, port = _serve(app)
+    try:
+        url = f"http://127.0.0.1:{port}"
+        proxy_a = StdioMcpProxy(HostClient(url, "lane", tok_a))
+        proxy_b = StdioMcpProxy(HostClient(url, "lane", tok_b))
+
+        def one_call(idx: int) -> None:
+            proxy = proxy_a if idx % 2 == 0 else proxy_b
+            expected_id = "lane-a" if idx % 2 == 0 else "lane-b"
+            params: dict = {"name": "who-am-i", "arguments": {"note": f"n-{idx}"}}
+            if idx >= 10:
+                params["_meta"] = {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }
+            reply = proxy.send_rpc(
+                {"jsonrpc": "2.0", "id": idx, "method": "tools/call", "params": params}
+            )
+            assert reply is not None and "result" in reply, reply
+            data = reply["result"]["structuredContent"]["data"]
+            assert data["id"] == expected_id and data["note"] == f"n-{idx}"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            futures = [pool.submit(one_call, i) for i in range(20)]
+            for fut in futures:
+                fut.result()
+    finally:
+        server.should_exit = True
+        thread.join(5)
+
+
+def test_stdio_mcp_proxy_and_cli_round_trip_and_refusals(live):
+    import io
+
+    from botcore.host_mcp_proxy import StdioMcpProxy, check_mcp_route
+
+    url, secret = live
+    client = HostClient(url, "lane", secret, unavailable_code="GATEWAY_UNAVAILABLE")
+
+    # check_mcp_route succeeds against a live server.
+    checked = check_mcp_route(client)
+    assert checked["success"] is True, checked
+    assert checked["data"]["route"] == "lane"
+    assert "who-am-i" in checked["data"]["tools"]
+
+    # StdioMcpProxy forwards initialize, notification (no reply), tools/list and tools/call.
+    proxy = StdioMcpProxy(client)
+    stdin = io.StringIO(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1.0.0"},
+                        },
+                    }
+                ),
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "who-am-i", "arguments": {"note": "stdio"}},
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
+    stdout = io.StringIO()
+    assert proxy.serve(stdin=stdin, stdout=stdout) == 0
+    replies = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+    assert replies[0]["id"] == 1
+    by_id = {r["id"]: r for r in replies}
+    assert set(by_id) == {1, 2, 3}
+    assert any(t["name"] == "who-am-i" for t in by_id[2]["result"]["tools"])
+    assert by_id[3]["result"]["structuredContent"]["data"] == {
+        "kind": "service",
+        "id": "lane@random",
+        "onBehalfOf": None,
+        "note": "stdio",
+    }
+    assert secret not in stdout.getvalue()
+
+    # Unreachable gateway produces GATEWAY_UNAVAILABLE with suggestion, never an exception.
+    down_client = HostClient(
+        f"http://127.0.0.1:{free_port()}", "lane", secret, unavailable_code="GATEWAY_UNAVAILABLE"
+    )
+    down_proxy = StdioMcpProxy(down_client)
+    down_call = down_proxy.send_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "who-am-i", "arguments": {}},
+        }
+    )
+    assert down_call is not None and down_call["result"]["isError"] is True
+    err_body = down_call["result"]["structuredContent"]["error"]
+    assert err_body["code"] == "GATEWAY_UNAVAILABLE"
+    assert err_body["suggestion"]
+    assert secret not in json.dumps(down_call)
+
+    down_list = down_proxy.send_rpc({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})
+    assert down_list is not None and down_list["error"]["code"] == -32000
+    assert down_list["error"]["data"]["error"]["code"] == "GATEWAY_UNAVAILABLE"
+    assert secret not in json.dumps(down_list)
+
+
+def test_remote_cli_mcp_check_and_unconfigured_stdio_stub(live, tmp_path, monkeypatch):
+    url, secret = live
+    # CLI mcp --check and missing/unreadable config refusals.
+    cli = create_remote_cli(
+        "gw",
+        env_prefix="GW",
+        unavailable_code="GATEWAY_UNAVAILABLE",
+        setup_doc="docs/operations/factory-gateway.md",
+    )
+    runner = CliRunner()
+    for var in ("GW_URL", "GW_ROUTE", "GW_TOKEN", "GW_TOKEN_FILE"):
+        monkeypatch.delenv(var, raising=False)
+
+    missing_check = runner.invoke(cli, ["mcp", "--check"])
+    assert missing_check.exit_code == 1
+    missing_payload = json.loads(missing_check.output)
+    assert missing_payload["error"]["code"] == "MISSING_CONFIG"
+    assert "docs/operations/factory-gateway.md" in missing_payload["error"]["suggestion"]
+    assert missing_payload["error"]["details"]["missing"] == [
+        "GW_URL",
+        "GW_ROUTE",
+        "GW_TOKEN_FILE",
+        "GW_TOKEN",
+    ]
+
+    # Missing config in stdio mode serves the unconfigured MCP stub (instructions + setup tool)
+    # so the agent reads the refusal and suggestion instead of seeing a closed connection.
+    stub_in = "\n".join(
+        [
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-03-26"},
+                }
+            ),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "server/discover",
+                    "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}},
+                }
+            ),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {"name": "gw-setup", "arguments": {}},
+                }
+            ),
+        ]
+    )
+    missing_stdio = runner.invoke(cli, ["mcp"], input=stub_in + "\n")
+    assert missing_stdio.exit_code == 0, missing_stdio.output
+    stub_replies = [json.loads(line) for line in missing_stdio.stdout.splitlines() if line.strip()]
+    assert [r["id"] for r in stub_replies] == [1, 2, 3, 4]
+    assert "MISSING_CONFIG" in stub_replies[0]["result"]["instructions"]
+    assert "docs/operations/factory-gateway.md" in stub_replies[0]["result"]["instructions"]
+
+    import mcp.types as mcp_types
+
+    mcp_types.InitializeResult.model_validate(stub_replies[0]["result"])
+    discover_model = mcp_types.DiscoverResult.model_validate(stub_replies[1]["result"])
+    assert "2026-07-28" in discover_model.supported_versions
+    assert discover_model.cache_scope == "private" and discover_model.ttl_ms == 0
+    assert discover_model.result_type == "complete"
+    list_model = mcp_types.ListToolsResult.model_validate(stub_replies[2]["result"])
+    assert list_model.tools[0].name == "gw-setup"
+    assert list_model.result_type == "complete"
+    call_model = mcp_types.CallToolResult.model_validate(stub_replies[3]["result"])
+    assert call_model.is_error is True and call_model.result_type == "complete"
+    assert stub_replies[3]["result"]["structuredContent"]["error"]["code"] == "MISSING_CONFIG"
+
+    # Unreadable and empty token files refuse cleanly without tracebacks.
+    monkeypatch.setenv("GW_URL", url)
+    monkeypatch.setenv("GW_ROUTE", "lane")
+    monkeypatch.setenv("GW_TOKEN_FILE", str(tmp_path / "does-not-exist.token"))
+    unreadable = runner.invoke(cli, ["mcp", "--check"])
+    assert unreadable.exit_code == 1
+    assert json.loads(unreadable.output)["error"]["code"] == "TOKEN_UNREADABLE"
+
+    empty_file = tmp_path / "empty.token"
+    empty_file.write_text("   \n", encoding="utf-8")
+    monkeypatch.setenv("GW_TOKEN_FILE", str(empty_file))
+    empty_res = runner.invoke(cli, ["mcp", "--check"])
+    assert empty_res.exit_code == 1
+    assert json.loads(empty_res.output)["error"]["code"] == "TOKEN_UNREADABLE"
+
+    # Non-http, credential-bearing, malformed-authority, query, fragment, and trailing ?/# URLs
+    # are refused cleanly with value-free errors.
+    for bad in (
+        "file:///etc/passwd",
+        "http://user:topsecret@127.0.0.1:8787",
+        "http://user:topsecret@bad[host]:99999",
+        "http://127.0.0.1:8787?x=1",
+        "http://127.0.0.1:8787#frag",
+        "http://127.0.0.1:8787?",
+        "http://127.0.0.1:8787#",
+    ):
+        monkeypatch.setenv("GW_URL", bad)
+        monkeypatch.setenv("GW_TOKEN", secret)
+        bad_url = runner.invoke(cli, ["mcp", "--check"])
+        assert bad_url.exit_code == 1, bad
+        assert json.loads(bad_url.output)["error"]["code"] == "INVALID_CONFIG"
+        assert "topsecret" not in bad_url.output
+
+    monkeypatch.setenv("GW_URL", url)
+    monkeypatch.setenv("GW_TOKEN", "bct_bad\nsecret_line")
+    bad_tok_cfg = runner.invoke(cli, ["mcp", "--check"])
+    assert bad_tok_cfg.exit_code == 1
+    assert json.loads(bad_tok_cfg.output)["error"]["code"] == "INVALID_CONFIG"
+    assert "secret_line" not in bad_tok_cfg.output
+
+    # Valid TOKEN_FILE passes --check, unreachable exits 2, wrong token exits 1.
+    tok_file = tmp_path / "lane.token"
+    tok_file.write_text(secret + "\n", encoding="utf-8")
+    monkeypatch.setenv("GW_URL", url)
+    monkeypatch.delenv("GW_TOKEN", raising=False)
+    monkeypatch.setenv("GW_TOKEN_FILE", str(tok_file))
+    ok = runner.invoke(cli, ["mcp", "--check"])
+    assert ok.exit_code == 0, ok.output
+    assert json.loads(ok.output)["success"] is True
+    assert secret not in ok.output
+
+    down_cli = runner.invoke(cli, ["mcp", "--check", "--url", f"http://127.0.0.1:{free_port()}"])
+    assert down_cli.exit_code == 2
+    assert json.loads(down_cli.output)["error"]["code"] == "GATEWAY_UNAVAILABLE"
+
+    bad_tok = runner.invoke(cli, ["mcp", "--check", "--token", "bct_wrong"])
+    assert bad_tok.exit_code == 1
+    assert json.loads(bad_tok.output)["error"]["code"] == "UNAUTHORIZED"
+
+
+def test_stdio_mcp_proxy_never_follows_redirects_with_token():
+    from botcore.host_mcp_proxy import StdioMcpProxy
+
+    servers = _Recorder()
+    try:
+        proxy = StdioMcpProxy(
+            HostClient(servers.url(servers.redirector), "lane", "bct_secret_redirect")
+        )
+        reply = proxy.send_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    finally:
+        servers.close()
+    assert reply is not None
+    assert reply["error"]["data"]["error"]["code"] == "HOST_UNAVAILABLE"
+    assert servers.seen == []
+    assert "bct_secret_redirect" not in json.dumps(reply)
+
+
+def test_stdio_mcp_proxy_modern_discover_and_protocol_errors(live):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from botcore.host_mcp_proxy import StdioMcpProxy, check_mcp_route
+
+    # 1. Modern MCP 2026-07-28 server/discover succeeds through the proxy against a real server.
+    url, secret = live
+    proxy = StdioMcpProxy(HostClient(url, "lane", secret, unavailable_code="GATEWAY_UNAVAILABLE"))
+    discovered = proxy.send_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "server/discover",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }
+            },
+        }
+    )
+    assert discovered is not None and "result" in discovered, discovered
+    assert proxy.protocol_version == "2026-07-28"
+
+    # 2. Invalid {}, empty 200, HTTP 400 JSON-RPC pass-through, and IncompleteRead edge cases.
+    mode = {"kind": "empty_obj"}
+
+    class EdgeHandler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            kind = mode["kind"]
+            if kind == "empty_obj":
+                body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif kind == "empty_200":
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            elif kind == "rpc_400":
+                body = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 99,
+                        "error": {"code": -32602, "message": "Invalid params"},
+                    }
+                ).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif kind == "truncated_400":
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "200")
+                self.end_headers()
+                self.wfile.write(b'{"partial":')
+
+        def log_message(self, *args):
+            pass
+
+    edge_server = ThreadingHTTPServer(("127.0.0.1", 0), EdgeHandler)
+    edge_thread = threading.Thread(target=edge_server.serve_forever, daemon=True)
+    edge_thread.start()
+    try:
+        edge_url = f"http://127.0.0.1:{edge_server.server_address[1]}"
+        edge_client = HostClient(
+            edge_url, "lane", "bct_edge", unavailable_code="GATEWAY_UNAVAILABLE"
+        )
+        edge_proxy = StdioMcpProxy(edge_client)
+
+        mode["kind"] = "empty_obj"
+        bad_check = check_mcp_route(edge_client)
+        assert bad_check["success"] is False
+        assert bad_check["error"]["code"] == "GATEWAY_UNAVAILABLE"
+
+        mode["kind"] = "empty_200"
+        empty_reply = edge_proxy.send_rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/list"})
+        assert empty_reply is not None and empty_reply["error"]["code"] == -32000
+        assert empty_reply["error"]["data"]["error"]["code"] == "GATEWAY_UNAVAILABLE"
+
+        mode["kind"] = "rpc_400"
+        rpc_400 = edge_proxy.send_rpc({"jsonrpc": "2.0", "id": 7, "method": "tools/list"})
+        assert rpc_400 == {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "error": {"code": -32602, "message": "Invalid params"},
+        }
+
+        mode["kind"] = "truncated_400"
+        trunc = edge_proxy.send_rpc({"jsonrpc": "2.0", "id": 8, "method": "tools/list"})
+        assert trunc is not None and trunc["error"]["code"] == -32000
+        assert trunc["error"]["data"]["error"]["code"] == "GATEWAY_UNAVAILABLE"
+    finally:
+        edge_server.shutdown()
+
+
+def test_stdio_mcp_proxy_sse_bounds_reset_and_concurrency(tmp_path):
+    import http.client
+    import io
+    import urllib.error
+
+    from botcore import host_client as hc_mod
+    from botcore import host_mcp_proxy as proxy_mod
+    from botcore.host_mcp_proxy import (
+        MAX_RESPONSE_BYTES,
+        StdioMcpProxy,
+        _parse_mcp_body,
+        _read_bounded,
+        _ResponseTooLarge,
+    )
+
+    # 3. Multiline SSE with server notification selects the matching reply and rejects non-dicts.
+    sse = (
+        b'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\n'
+        b'event: message\ndata: {"jsonrpc":"2.0",\ndata: "id":42,"result":{"ok":true}}\n\n'
+    )
+    assert _parse_mcp_body(sse, "text/event-stream", 42) == {
+        "jsonrpc": "2.0",
+        "id": 42,
+        "result": {"ok": True},
+    }
+    with pytest.raises(ValueError):
+        _parse_mcp_body(b"data: [1, 2, 3]\n\n", "text/event-stream", 42)
+
+    # 4. Bounded read rejects payloads over MAX_RESPONSE_BYTES.
+    with pytest.raises(_ResponseTooLarge):
+        _read_bounded(io.BytesIO(b"x" * 10), limit=5)
+    assert MAX_RESPONSE_BYTES == 16 * 1024 * 1024
+
+    # 5. URLError wrapping ConnectionResetError reports outcomeKnown=False in both clients.
+    class _ResetOpener:
+        def open(self, *_args, **_kwargs):
+            raise urllib.error.URLError(ConnectionResetError("reset by peer"))
+
+    orig_hc_opener = hc_mod._OPENER
+    orig_proxy_opener = proxy_mod._OPENER
+    hc_mod._OPENER = _ResetOpener()  # type: ignore[assignment]
+    proxy_mod._OPENER = _ResetOpener()  # type: ignore[assignment]
+    try:
+        reset_http = HostClient("http://127.0.0.1:8787", "lane", "bct_x").call("who-am-i")
+        assert reset_http["error"]["details"]["outcomeKnown"] is False
+        reset_mcp = StdioMcpProxy(HostClient("http://127.0.0.1:8787", "lane", "bct_x")).send_rpc(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "who-am-i"}}
+        )
+        assert reset_mcp is not None
+        assert reset_mcp["result"]["structuredContent"]["error"]["details"]["outcomeKnown"] is False
+    finally:
+        hc_mod._OPENER = orig_hc_opener
+        proxy_mod._OPENER = orig_proxy_opener
+
+    # 6. Concurrent stdio dispatch: a fast request finishes while a slow tools/call waits.
+    slow_started = threading.Event()
+    slow_release = threading.Event()
+
+    async def slow_cmd() -> object:
+        import asyncio
+
+        slow_started.set()
+        await asyncio.to_thread(slow_release.wait, 10)
+        return success({"done": "slow"})
+
+    tokens = TokenStore(tmp_path / "conc_tokens.json")
+    host = make_host(tmp_path, "gw-conc")
+    host.register("slow-cmd", slow_cmd, CommandPolicy(("inspect",)))
+    app = create_host_http_app({"lane": host}, tokens)
+    _, conc_tok = tokens.issue("lane", "service", "lane@conc")
+    server, thread, port = _serve(app)
+    try:
+        conc_proxy = StdioMcpProxy(HostClient(f"http://127.0.0.1:{port}", "lane", conc_tok))
+        replies: list[dict] = []
+        fast_done = threading.Event()
+
+        class _LiveStdout(io.StringIO):
+            def write(self, s: str) -> int:
+                for part in s.splitlines():
+                    if part.strip():
+                        msg = json.loads(part)
+                        replies.append(msg)
+                        if msg.get("id") == 2:
+                            fast_done.set()
+                            slow_release.set()
+                return super().write(s)
+
+        stdin = io.StringIO(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {"name": "slow-cmd", "arguments": {}},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 2,
+                            "method": "tools/call",
+                            "params": {"name": "who-am-i", "arguments": {"note": "fast"}},
+                        }
+                    ),
+                ]
+            )
+            + "\n"
+        )
+        assert conc_proxy.serve(stdin=stdin, stdout=_LiveStdout()) == 0
+        assert fast_done.is_set()
+        assert replies[0]["id"] == 2
+        assert replies[1]["id"] == 1
+        assert http.client.IncompleteRead is not None
+    finally:
+        slow_release.set()
+        server.should_exit = True
+        thread.join(5)
+
+
+def test_stdio_mcp_proxy_envelope_validation_modern_refusal_and_control_pool(tmp_path):
+    import io
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import mcp.types as mcp_types
+
+    from botcore.host_mcp_proxy import (
+        MAX_CONCURRENT_REQUESTS,
+        StdioMcpProxy,
+        _parse_mcp_body,
+        check_mcp_route,
+    )
+
+    # 1. Reply validator rejects error=None and both result+error; normalizes HTTP 200 -32700 id.
+    for bad in (
+        b'{"jsonrpc":"2.0","id":1,"error":null}',
+        b'{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":-1,"message":"both"}}',
+    ):
+        with pytest.raises(ValueError):
+            _parse_mcp_body(bad, "application/json", 1)
+
+    parse_err_200 = b'{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}'
+    assert _parse_mcp_body(parse_err_200, "application/json", 77) == {
+        "jsonrpc": "2.0",
+        "id": 77,
+        "error": {"code": -32700, "message": "Parse error"},
+    }
+
+    # 2. check_mcp_route refuses error=null without AttributeError and refuses tools lacking
+    #    inputSchema.
+    scenario = {"kind": "error_null"}
+
+    class CheckEdgeHandler(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            if scenario["kind"] == "error_null":
+                body = json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": None}).encode()
+            elif req.get("method") == "initialize":
+                body = json.dumps(
+                    {"jsonrpc": "2.0", "id": req["id"], "result": {"protocolVersion": "2025-03-26"}}
+                ).encode()
+            elif req.get("method") == "notifications/initialized":
+                self.send_response(202)
+                self.end_headers()
+                return
+            elif scenario["kind"] == "dual_400":
+                body = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {"ok": True},
+                        "error": {"code": -32602, "message": "ambiguous"},
+                    }
+                ).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            else:
+                body = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {"tools": [{"name": "no-schema"}]},
+                    }
+                ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    edge = ThreadingHTTPServer(("127.0.0.1", 0), CheckEdgeHandler)
+    edge_t = threading.Thread(target=edge.serve_forever, daemon=True)
+    edge_t.start()
+    try:
+        edge_client = HostClient(
+            f"http://127.0.0.1:{edge.server_address[1]}",
+            "lane",
+            "bct_check",
+            unavailable_code="GATEWAY_UNAVAILABLE",
+        )
+        assert check_mcp_route(edge_client)["success"] is False
+        scenario["kind"] = "missing_schema"
+        missing_schema = check_mcp_route(edge_client)
+        assert missing_schema["success"] is False
+        assert missing_schema["error"]["code"] == "GATEWAY_UNAVAILABLE"
+        scenario["kind"] = "dual_400"
+        dual_reply = StdioMcpProxy(edge_client).send_rpc(
+            {"jsonrpc": "2.0", "id": 12, "method": "tools/list", "params": {}}
+        )
+        assert dual_reply is not None and dual_reply["error"]["code"] == -32000
+        assert dual_reply["error"]["data"]["error"]["code"] == "GATEWAY_UNAVAILABLE"
+    finally:
+        edge.shutdown()
+
+    # 3. Modern 2026-07-28 tools/call refusal on unreachable gateway emits resultType='complete'.
+    down = StdioMcpProxy(
+        HostClient(
+            f"http://127.0.0.1:{free_port()}",
+            "lane",
+            "bct_down",
+            unavailable_code="GATEWAY_UNAVAILABLE",
+        )
+    )
+    modern_refusal = down.send_rpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "who-am-i",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            },
+        }
+    )
+    assert modern_refusal is not None
+    call_res = mcp_types.CallToolResult.model_validate(modern_refusal["result"])
+    assert call_res.is_error is True and call_res.result_type == "complete"
+
+    # 4. Control pool stays free even when all MAX_CONCURRENT_REQUESTS call workers are blocked.
+    release = threading.Event()
+    started_count = 0
+    started_lock = threading.Lock()
+    all_blocked = threading.Event()
+
+    async def block_call() -> object:
+        import asyncio
+
+        nonlocal started_count
+        with started_lock:
+            started_count += 1
+            if started_count == MAX_CONCURRENT_REQUESTS:
+                all_blocked.set()
+        await asyncio.to_thread(release.wait, 10)
+        return success({"ok": True})
+
+    tokens = TokenStore(tmp_path / "pool_tokens.json")
+    host = make_host(tmp_path, "gw-pool")
+    host.register("block-call", block_call, CommandPolicy(("inspect",)))
+    app = create_host_http_app({"lane": host}, tokens)
+    _, pool_tok = tokens.issue("lane", "service", "lane@pool")
+    server, thread, port = _serve(app)
+    try:
+        pool_proxy = StdioMcpProxy(HostClient(f"http://127.0.0.1:{port}", "lane", pool_tok))
+        ctrl_done = threading.Event()
+        ctrl_reply: dict = {}
+
+        class _CtrlStdout(io.StringIO):
+            def write(self, s: str) -> int:
+                for part in s.splitlines():
+                    if part.strip():
+                        msg = json.loads(part)
+                        if msg.get("id") == 999:
+                            ctrl_reply.update(msg)
+                            ctrl_done.set()
+                return super().write(s)
+
+        def _feed_lines():
+            for i in range(MAX_CONCURRENT_REQUESTS):
+                yield (
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": i + 1,
+                            "method": "tools/call",
+                            "params": {"name": "block-call", "arguments": {}},
+                        }
+                    )
+                    + "\n"
+                )
+            assert all_blocked.wait(5), "all call workers did not enter block-call"
+            yield (
+                json.dumps({"jsonrpc": "2.0", "id": 999, "method": "tools/list", "params": {}})
+                + "\n"
+            )
+            assert ctrl_done.wait(3), "tools/list did not finish while call workers were blocked"
+            assert not release.is_set()
+            release.set()
+
+        assert pool_proxy.serve(stdin=_feed_lines(), stdout=_CtrlStdout()) == 0
+        assert any(t["name"] == "block-call" for t in ctrl_reply["result"]["tools"])
+    finally:
+        release.set()
+        server.should_exit = True
+        thread.join(5)

@@ -928,6 +928,22 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   [lushly#3164](https://github.com/lushly-dev/lushly/issues/3164). The same day, a dead final's
   exclusive hold ejected lushly#3158 from the merge queue once: filed as
   [lushly#3173](https://github.com/lushly-dev/lushly/issues/3173).
+- 2026-11-30: MCP routes and `.mcp.json` registration
+  ([#3466](https://github.com/lushly-dev/afd/issues/3466), G1, in progress on
+  `lush/gateway-mcp-routes-3466`). `botcore.host_http.create_host_http_app` serves stateless
+  Streamable HTTP MCP at `/<route>/mcp` behind the same per-caller bearer token and route checks
+  as `/<route>/call`, refusing browser `Origin` headers and bodies over `max_call_bytes`,
+  listing only that route's admitted commands (plus AFD's meta-tools) and binding every
+  `tools/call` to the verified token's actor via a fail-closed AFD context hook.
+  `botcore.host_mcp_proxy.StdioMcpProxy` bridges stdio JSON-RPC to `/<route>/mcp` using the
+  standard library only (no redirects, token never printed, concurrent dispatch, modern
+  `server/discover` and legacy `initialize` support), exposed as `factory-gateway mcp` and
+  `factory-gateway mcp --check` and registered as `"gateway"` in `.mcp.json` via
+  `scripts/factory-gateway-mcp.mjs` with no URL or token in the repository (serving a minimal
+  stdio setup stub when unconfigured so fresh worktrees never sync `.venv` and agents read the
+  refusal and suggestion). Runbook updated with [Enable MCP on a machine](../../../operations/factory-gateway.md#enable-mcp-on-a-machine).
+  Note: the live gateway on the always-on Mac needs a code update after merge before its
+  `/<route>/mcp` routes answer.
 
 - 2026-11-30: G0 marked landed in AFD's `process.json` ([#3529](https://github.com/lushly-dev/afd/pull/3529)), by
   the owner's decision of the same day: the two process checks it waited on have run in both

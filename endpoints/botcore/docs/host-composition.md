@@ -368,7 +368,15 @@ script never falls back to another way of writing. `details.outcomeKnown` says
 whether the request could have arrived: a refused connection is `true` (nothing
 was sent), while a timeout or a proxy's 502, 503 or 504 is `false`, and the
 suggestion says to read the state or retry the same call.
+`create_host_http_app` also serves stateless Streamable HTTP MCP at
+`/<route>/mcp` behind the same bearer-token and route checks (plus `Origin`
+refusal and the `max_call_bytes` cap), exposing only that route's admitted
+commands as individual tools alongside AFD's meta-tools and binding every tool
+call to the verified token's actor via a fail-closed AFD context hook.
+`botcore.host_mcp_proxy.StdioMcpProxy` forwards stdio JSON-RPC to `/<route>/mcp`
+with the standard library only.
 `create_remote_cli(name, env_prefix=...)` wraps it as a click CLI reading
-`<PREFIX>_URL`, `_ROUTE` and `_TOKEN` (or `_TOKEN_FILE`); it prints the result
-as JSON and exits 0 on success, 1 on a refusal and 2 when the server cannot be
-reached.
+`<PREFIX>_URL`, `_ROUTE` and `_TOKEN` (or `_TOKEN_FILE`); `call`, `catalog`,
+`docs`, `upload` and `mcp --check` print the result as JSON and exit 0 on
+success, 1 on a refusal or missing configuration and 2 when the server cannot be
+reached, while `mcp` runs the stdio proxy.

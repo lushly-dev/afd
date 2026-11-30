@@ -15,8 +15,10 @@ than retrying.
 
 `factory-gateway call <command> --args '{...}'` with FACTORY_GATEWAY_URL, FACTORY_GATEWAY_ROUTE
 and FACTORY_GATEWAY_TOKEN (or FACTORY_GATEWAY_TOKEN_FILE) set; `factory-gateway catalog` lists
-your route's commands. Exit 0 is success, 1 a refusal, 2 GATEWAY_UNAVAILABLE, whose
-details.outcomeKnown says whether the call could have run.
+your route's commands. Each route also serves Streamable HTTP MCP at `/<route>/mcp` behind the
+same token and route policy, reached locally via `factory-gateway mcp` (registered as `gateway`
+in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 a refusal,
+2 GATEWAY_UNAVAILABLE, whose details.outcomeKnown says whether the call could have run.
 
 ## Routes
 

@@ -9,6 +9,10 @@
 - ``GET /<route>/docs/<topic>``: a documentation topic.
 - ``POST /<route>/uploads``: raw bytes, with the query string's parameters, for the
   ``uploads`` handler (a git bundle, for the factory gateway), which returns a CommandResult.
+- ``POST /<route>/mcp`` (plus ``GET`` / ``DELETE``): Streamable HTTP MCP for the route's host
+  (each admitted command as its own tool with schemas and annotations, plus AFD's meta-tools
+  scoped to that host). Protected by the same bearer-token and route checks, plus an ``Origin``
+  refusal and ``max_call_bytes`` cap; each ``tools/call`` runs as the verified token's actor.
 
 Every answer is a CommandResult, transport refusals included (``UNAUTHORIZED``,
 ``FORBIDDEN``, ``NOT_FOUND``, ``PAYLOAD_TOO_LARGE``, ``RATE_LIMITED``), so a client reads one
@@ -24,9 +28,11 @@ Needs the ``mcp`` extra (Starlette and Uvicorn).
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextvars import ContextVar
 from typing import Any, Literal, cast
 
 from afd import Actor, CommandResult, error
@@ -34,6 +40,12 @@ from afd.core.commands import CommandContext
 
 from botcore.host import CommandHost
 from botcore.host_tokens import TokenRecord, TokenStore
+
+#: Verified token for the in-flight ``/{route}/mcp`` request, read by the fail-closed
+#: AFD context hook so MCP tool calls run as the token's actor.
+_CURRENT_MCP_TOKEN: ContextVar[TokenRecord | None] = ContextVar(
+    "botcore_host_http_mcp_token", default=None
+)
 
 #: Receives the route, the verified caller, the request body and the query string's parameters;
 #: returns a CommandResult.
@@ -61,6 +73,82 @@ def _bearer(header: str | None) -> str | None:
     return value.strip() if scheme.lower() == "bearer" and value.strip() else None
 
 
+class _McpProxyResponse:
+    """ASGI response forwarding an authenticated request to a route's MCP app."""
+
+    def __init__(self, app: Any, raw: bytes, record: TokenRecord) -> None:
+        self.app = app
+        self.raw = raw
+        self.record = record
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        inner_scope = {
+            k: v
+            for k, v in scope.items()
+            if k not in ("path_params", "endpoint", "router", "route")
+        }
+        inner_scope["path"] = "/mcp"
+        inner_scope["raw_path"] = b"/mcp"
+        inner_scope["root_path"] = ""
+        delivered = False
+
+        async def replay_receive() -> dict[str, Any]:
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {"type": "http.request", "body": self.raw, "more_body": False}
+            return cast(dict[str, Any], await receive())
+
+        token = _CURRENT_MCP_TOKEN.set(self.record)
+        try:
+            await self.app(inner_scope, replay_receive, send)
+        finally:
+            _CURRENT_MCP_TOKEN.reset(token)
+
+
+def _mcp_context_hook(route: str) -> Callable[[Any, CommandContext], Any]:
+    """Fail-closed AFD context hook binding each MCP tools/call to the verified token."""
+
+    def hook(_request: Any, ctx: CommandContext) -> Any:
+        record = _CURRENT_MCP_TOKEN.get()
+        if record is None or record.route != route:
+            return error(
+                "UNAUTHORIZED",
+                "No valid bearer token",
+                suggestion="Send 'Authorization: Bearer <token>' with a token for this route",
+            )
+        return CommandContext(actor=_HostRoutes.actor(record), trace_id=ctx.trace_id)
+
+    return hook
+
+
+def _build_mcp_apps(hosts: dict[str, CommandHost], max_call_bytes: int) -> dict[str, Any]:
+    """Build one stateless Streamable HTTP MCP ASGI app per route."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from botcore.host_surfaces import create_host_mcp_server
+
+    # Outer _HostRoutes.admit() requires a bearer token and rejects browser Origin headers;
+    # the SDK's localhost-only Host check would reject tailnet IPs (100.64.0.0/10, fd7a::/48).
+    transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    apps: dict[str, Any] = {}
+    for route, host in hosts.items():
+        server = create_host_mcp_server(
+            host,
+            command_tools=True,
+            skills=None,
+            context_hook=_mcp_context_hook(route),
+        )
+        apps[route] = server.streamable_http_app(
+            streamable_http_path="/mcp",
+            stateless_http=True,
+            json_response=True,
+            max_request_body_size=max_call_bytes,
+            transport_security=transport_security,
+        )
+    return apps
+
+
 class _HostRoutes:
     """The handlers behind ``create_host_http_app``; each answers with a CommandResult."""
 
@@ -86,6 +174,8 @@ class _HostRoutes:
         self.uploading: set[str] = set()  # Token ids with an upload in progress.
         self.upload_read_seconds = upload_read_seconds
         self.upload_routes = upload_routes
+        self.mcp_apps: dict[str, Any] = {}
+        self.mcp_ready: bool = False
 
     @staticmethod
     def json(body: dict[str, Any], status: int = 200) -> Any:
@@ -229,6 +319,43 @@ class _HostRoutes:
         finally:
             self.uploading.discard(record.id)
 
+    async def mcp(self, request: Any) -> Any:
+        admitted = self.admit(request)
+        if not isinstance(admitted, tuple):
+            return admitted
+        route, _, record = admitted
+        if "origin" in request.headers:
+            return self.refused(
+                403,
+                "FORBIDDEN",
+                "Browser origins may not call this MCP endpoint",
+                "Call the endpoint from an MCP client or stdio proxy without an Origin header",
+            )
+        raw = await self.body(request, self.max_call_bytes)
+        if raw is None:
+            return self.refused(
+                413,
+                "PAYLOAD_TOO_LARGE",
+                f"An MCP request body may be at most {self.max_call_bytes} bytes",
+                "Send large content through an upload, or shorten the arguments",
+            )
+        mcp_app = self.mcp_apps.get(route)
+        if mcp_app is None:
+            return self.refused(
+                404,
+                "NOT_FOUND",
+                f"/{route} does not serve MCP",
+                "Call /call or enable MCP on this host",
+            )
+        if not self.mcp_ready:
+            return self.refused(
+                503,
+                "SERVICE_UNAVAILABLE",
+                f"/{route}/mcp is not initialized (ASGI lifespan did not run)",
+                "Serve the app with Uvicorn or enter its ASGI lifespan before calling /mcp",
+            )
+        return _McpProxyResponse(mcp_app, raw, record)
+
     def too_large(self) -> Any:
         return self.refused(
             413,
@@ -238,7 +365,7 @@ class _HostRoutes:
         )
 
 
-def create_host_http_app(
+def create_host_http_app(  # noqa: PLR0913
     hosts: dict[str, CommandHost],
     tokens: TokenStore,
     *,
@@ -248,10 +375,11 @@ def create_host_http_app(
     max_concurrent_uploads: int = DEFAULT_MAX_CONCURRENT_UPLOADS,
     upload_read_seconds: float = DEFAULT_UPLOAD_READ_SECONDS,
     upload_routes: frozenset[str] | None = None,
+    mcp: bool = True,
 ) -> Any:
     """A Starlette app serving each host in ``hosts`` under ``/<route>``. ``upload_routes``
     names the routes that take uploads; any other is refused before its body is read. Left
-    out, every route does."""
+    out, every route does. Set ``mcp=False`` to disable ``/<route>/mcp`` endpoints."""
     from starlette.applications import Starlette
     from starlette.routing import Route
 
@@ -265,13 +393,29 @@ def create_host_http_app(
         upload_read_seconds,
         upload_routes,
     )
+    if mcp:
+        routes.mcp_apps = _build_mcp_apps(hosts, max_call_bytes)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: Any) -> AsyncIterator[None]:
+        async with contextlib.AsyncExitStack() as stack:
+            for mcp_app in routes.mcp_apps.values():
+                await stack.enter_async_context(mcp_app.router.lifespan_context(mcp_app))
+            routes.mcp_ready = True
+            try:
+                yield
+            finally:
+                routes.mcp_ready = False
+
     return Starlette(
         routes=[
             Route("/{route}/call", routes.call, methods=["POST"]),
             Route("/{route}/catalog", routes.catalog, methods=["GET"]),
             Route("/{route}/docs/{topic}", routes.docs, methods=["GET"]),
             Route("/{route}/uploads", routes.upload, methods=["POST"]),
-        ]
+            Route("/{route}/mcp", routes.mcp, methods=["GET", "POST", "DELETE"]),
+        ],
+        lifespan=lifespan,
     )
 
 
