@@ -8,6 +8,7 @@
 mod cursor;
 mod error;
 mod event;
+mod legacy_lanes;
 mod projection;
 mod projector;
 mod store;

@@ -191,7 +191,7 @@ async fn hidden_events_change_no_byte_of_what_a_sealed_caller_is_shown() {
 
     // What bo is shown: three events, each a view with sealed positions and no count.
     let page = &before_all[0];
-    let validator = support::schema_validator("event-view.v1");
+    let validator = support::schema_validator("event-view.v2");
     let listed = page["events"].as_array().unwrap();
     assert_eq!(listed.len(), 3, "{page}");
     for event in listed {
@@ -320,6 +320,49 @@ async fn event_ack_stores_a_position_and_answers_in_sealed_cursors() {
     // A hidden event after it moves nothing bo is shown.
     write(&h.host, ada(), "notes/hidden-2", &[P_ADA]).await;
     assert_eq!(events(&h.host, bo(), json!({})).await, resumed);
+}
+
+/// #3415: a cursor bo was given for an event he could read, which then reads as ada's alone (a
+/// plugin event written before #3415's fix), acknowledges as bo's last readable event before it,
+/// and neither stores nor confirms the hidden event's position.
+#[tokio::test]
+async fn event_ack_stores_only_a_position_the_caller_can_still_read() {
+    let h = hosted("local_id = \"corp/ada\"").await;
+    write(&h.host, bo(), "notes/b1", &[P_BO]).await;
+    write(&h.host, ada(), "notes/shared", &["space"]).await;
+    let listed = events(&h.host, bo(), json!({})).await;
+    let shown = listed["events"].as_array().unwrap();
+    assert_eq!(shown.len(), 2, "{listed}");
+    let (mine, shared) = (shown[0]["cursor"].clone(), shown[1]["cursor"].clone());
+    // ada's event as a host before #3415's fix wrote it: version 3, so it is hers alone now.
+    let stream = support::events_path(h.dir.path(), "main");
+    let text = std::fs::read_to_string(&stream).unwrap();
+    let rewritten: String = text
+        .lines()
+        .map(|line| {
+            let mut event: Value = serde_json::from_str(line).unwrap();
+            if event["seq"] == json!(2) {
+                event["version"] = json!(3);
+            }
+            format!("{event}\n")
+        })
+        .collect();
+    std::fs::write(&stream, rewritten).unwrap();
+    let _ = std::fs::remove_file(stream.with_extension("idx"));
+    let _ = std::fs::remove_file(stream.with_extension("vis.sqlite3"));
+    let acked = data(&h.host, bo(), "event-ack", json!({ "cursor": shared })).await;
+    assert_eq!(acked["acknowledged"], mine, "{acked}");
+    let resumed = events(&h.host, bo(), json!({})).await;
+    assert_eq!(resumed["acknowledged"], mine, "{resumed}");
+    assert_eq!(resumed["events"], json!([]), "{resumed}");
+    // The file holds bo's own event's position, not the hidden one's.
+    let files: Vec<_> = std::fs::read_dir(h.dir.path().join("state/spaces/main/cursors"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(files.len(), 1);
+    let file: Value = serde_json::from_slice(&std::fs::read(files[0].path()).unwrap()).unwrap();
+    assert_eq!(file["cursor"], json!("v0:main:1"), "{file}");
 }
 
 #[tokio::test]

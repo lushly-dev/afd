@@ -129,6 +129,14 @@ pub trait Projection: Send + Sync {
     /// # Errors
     /// [`LineError`].
     fn event(&self, line: &[u8]) -> Result<Box<dyn EventView>, LineError>;
+
+    /// The version of the rule by which [`Self::event`] reads a line, its access above all; empty
+    /// by default. A projection that changes the rule (#3415's) gives a new epoch, and anything a
+    /// log derived from what [`EventView::access`] answered, its visibility index among them, is
+    /// used only by a projection of the same epoch.
+    fn epoch(&self) -> &str {
+        ""
+    }
 }
 
 /// The last event of a space's stream: its `seq` and its `journalSeq` (both 0 when empty).

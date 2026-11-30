@@ -16,9 +16,11 @@ pub use crate::principal::PRINCIPAL_VERSION;
 /// writing principal's `delegationChain`, and a confirmation's `assurance`. It reads versions 0
 /// to 2 in events and stored rows already written.
 pub const PROVENANCE_VERSION: u32 = 3;
-/// An event this host writes, version 3 (phase 5 section 2.4, from step 5): event version 2 with
-/// envelope version 3. It reads version 0 to 2 lines as written.
-pub const EVENT_VERSION: u32 = 3;
+/// An event this host writes, version 4 (#3415): event version 3, field for field, written by a
+/// host whose plugin gate bounds a lane writer's event by the records of its call (#3296). It reads
+/// version 0 to 3 lines as written, except that a plugin's event of version 1 to 3, written before
+/// it, is read as its writer's (`events::legacy_lanes`).
+pub const EVENT_VERSION: u32 = 4;
 /// A cursor, version 0 (`v0:<space>:<seq>`).
 pub const CURSOR_VERSION: u32 = 0;
 /// The store traits, version 4 (phase 6 step 2, D133 amended under D170). `umbel-store` owns
@@ -59,8 +61,8 @@ pub const PRINCIPAL_VERSIONS: &[u32] = &[0, 1];
 /// 4 is version 3 with the `local` assurance, written only for an envelope that carries one (the
 /// Ideas host-review specification, section 6.4).
 pub const ENVELOPE_VERSIONS: &[u32] = &[0, 1, 2, 3, 4];
-/// Every event version (`schemas/event.v0.json` to `event.v3.json`).
-pub const EVENT_VERSIONS: &[u32] = &[0, 1, 2, 3];
+/// Every event version (`schemas/event.v0.json` to `event.v4.json`).
+pub const EVENT_VERSIONS: &[u32] = &[0, 1, 2, 3, 4];
 /// Every memory record version (`schemas/memory-record.v1.json`, `memory-record.v2.json`).
 pub const MEMORY_VERSIONS: &[u32] = &[1, 2];
 /// Every cursor string version (`schemas/cursor.v0.json`, `cursor.v1.json`, phase 5 section 9.3).
@@ -79,8 +81,11 @@ pub const PERSON_VERSION: u32 = 2;
 /// The cursor file a stream's reader position is kept in, version 0 (`schemas/cursor-file.v0.json`):
 /// versioned apart from the cursor string it holds.
 pub const CURSOR_FILE_VERSION: u32 = 0;
-/// An event as a caller whose positions are sealed sees it, version 1 (`schemas/event-view.v1.json`).
-pub const EVENT_VIEW_VERSION: u32 = 1;
+/// An event as a caller whose positions are sealed sees it, version 2 (`schemas/event-view.v2.json`,
+/// #3415): version 1 admitting event version 4. Version 1 admits event versions 0 to 3.
+pub const EVENT_VIEW_VERSION: u32 = 2;
+/// Every event view version (`schemas/event-view.v1.json`, `event-view.v2.json`).
+pub const EVENT_VIEW_VERSIONS: &[u32] = &[1, 2];
 /// The protected resource metadata the hosted surface serves, version 1
 /// (`schemas/protected-resource.v1.json`, phase 5).
 pub const PROTECTED_RESOURCE_VERSION: u32 = 1;
@@ -130,7 +135,7 @@ pub const SCHEMA_SURFACES: &[(&str, &[u32])] = &[
     ("usage-event", &[USAGE_VERSION]),
     ("person-decision", &[PERSON_VERSION]),
     ("cursor-file", &[CURSOR_FILE_VERSION]),
-    ("event-view", &[EVENT_VIEW_VERSION]),
+    ("event-view", EVENT_VIEW_VERSIONS),
     ("protected-resource", &[PROTECTED_RESOURCE_VERSION]),
     ("record-probes", &[RECORD_PROBES_VERSION]),
     ("record-eval-report", &[RECORD_EVAL_REPORT_VERSION]),

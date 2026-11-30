@@ -1,0 +1,55 @@
+{
+	"version": 4,
+	"id": "main:89",
+	"space": "main",
+	"seq": 89,
+	"cursor": "v0:main:89",
+	"journalSeq": 513,
+	"command": "ideas-capture",
+	"timestamp": "2026-11-01T10:00:00.000Z",
+	"traceId": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+	"actor": {
+		"kind": "agent",
+		"id": "corp/f53f191f9311af35",
+		"onBehalfOf": "corp/U019488227"
+	},
+	"record": null,
+	"provenance": {
+		"version": 3,
+		"origin": "agent-inferred",
+		"space": "main",
+		"plugin": "ideas",
+		"agent": {
+			"kind": "agent",
+			"id": "corp/f53f191f9311af35"
+		},
+		"principal": "human:corp/U019488227",
+		"session": "s-81",
+		"traceId": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+		"observedAt": "2026-11-01T10:00:00.000Z",
+		"validFrom": "2026-10-30T09:00:00.000Z",
+		"validUntil": null,
+		"confidence": 0.8,
+		"authority": "agent",
+		"sources": null,
+		"generated": null,
+		"contentHash": null,
+		"derivedFrom": null,
+		"access": ["principal:human:corp/U019488227"],
+		"sensitivity": "internal",
+		"redactions": [
+			{
+				"kind": "aws-access-key",
+				"count": 1
+			}
+		],
+		"constraints": null,
+		"delegationChain": [
+			{
+				"kind": "agent",
+				"id": "corp/f53f191f9311af35"
+			}
+		],
+		"confirmation": null
+	}
+}

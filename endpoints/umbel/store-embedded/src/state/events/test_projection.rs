@@ -143,3 +143,33 @@ pub(crate) fn entry(payload: &str, space: Option<&str>) -> JournalAppend {
         space.map(str::to_owned),
     )
 }
+
+/// [`TestProjection`] reading every event a `space` token admits as `principal:human:ada`'s
+/// alone: another rule for the same lines, under epoch `narrowed` (#3415).
+pub(crate) struct NarrowedProjection;
+
+impl Projection for NarrowedProjection {
+    fn entry(&self, line: &[u8]) -> Result<Box<dyn JournalEntryView>, String> {
+        TestProjection.entry(line)
+    }
+
+    fn event(&self, line: &[u8]) -> Result<Box<dyn EventView>, LineError> {
+        let mut event = TestProjection
+            .event(line)?
+            .into_any()
+            .downcast::<TestEvent>()
+            .map_err(|_| LineError::Damaged("not a test event".to_owned()))?;
+        if event
+            .access
+            .as_ref()
+            .is_some_and(|tokens| tokens.iter().any(|token| token == "space"))
+        {
+            event.access = Some(vec!["principal:human:ada".to_owned()]);
+        }
+        Ok(event)
+    }
+
+    fn epoch(&self) -> &str {
+        "narrowed"
+    }
+}

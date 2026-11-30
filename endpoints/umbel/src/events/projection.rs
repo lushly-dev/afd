@@ -2,7 +2,9 @@
 //! event line say, which the event log (`umbel-store-embedded`'s `FileEventLog`) never reads
 //! itself. A journal entry is AFD's [`JournalEntry`]; its event is [`Event::from_entry`] in the
 //! space [`candidate_space`] names; an event is readable by a token of its envelope's `access`,
-//! or by everyone when it is version 0.
+//! or by everyone when it is version 0. A plugin event written before #3415's fix is read as its
+//! writer's ([`legacy_lanes`](super::legacy_lanes), #3415): the line stays as written, and every
+//! read of it, the log's visibility index included, sees the bounded set.
 
 use super::event::{Event, candidate_space};
 use crate::versions::EVENT_VERSION;
@@ -110,9 +112,14 @@ impl Projection for HostProjection {
                 )));
             }
         }
-        serde_json::from_value(value)
-            .map(|event| Box::new(HostEvent(event)) as Box<dyn EventView>)
-            .map_err(|error| LineError::Damaged(format!("is not an event: {error}")))
+        let mut event: Event = serde_json::from_value(value)
+            .map_err(|error| LineError::Damaged(format!("is not an event: {error}")))?;
+        super::legacy_lanes::bound(&mut event);
+        Ok(Box::new(HostEvent(event)))
+    }
+
+    fn epoch(&self) -> &str {
+        super::legacy_lanes::EPOCH
     }
 }
 

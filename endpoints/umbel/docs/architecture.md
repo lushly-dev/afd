@@ -697,7 +697,8 @@ material, from loosest to strongest:
   record, the locator, the proposal record and the eval query set and report
   to that list; phase 4 adds proposal record version 2 and the curator's
   records and run report ([D92](decisions.md)); phase 5 adds principal version 1, workspace configuration version 5,
-  manifest version 5, envelope version 3 with event version 3, memory record
+  manifest version 5, envelope version 3 with event version 3 (version 4 and event view version 2 from
+  [#3415](https://github.com/lushly-dev/afd/issues/3415), D233), memory record
   version 2 and proposal record version 3, cursor version 1, locator version 2,
   the task record, the usage event and the person decision; phase 6
   adds workspace configuration version 6 (version 9 under D170, amended

@@ -2,8 +2,10 @@
 //!
 //! A caller whose positions are sealed (phase 5 section 9.3) acknowledges a cursor version 1
 //! event-list gave it, and is answered in cursor version 1 positions of events it can read; the
-//! file stores the position, as every cursor file does. A version 0 string from such a caller is
-//! refused as a malformed one is.
+//! file stores the position, as every cursor file does. Its cursor counts as the last event it can
+//! read at or before it, so a cursor given before an event became hidden from it (#3415) neither
+//! stores nor confirms that event's position. A version 0 string from such a caller is refused as
+//! a malformed one is.
 
 use super::event_list::{legacy_of, person_of, sealed_cursor_refused};
 use super::{
@@ -62,12 +64,21 @@ impl CommandHandler for Handler {
                 .tail(&space)
                 .map_err(|error| error.to_command_error())?
                 .seq;
-            let cursor = if presenter.seals() {
+            // A sealed caller's reader filter: its positions are those of events it can read.
+            let filter = if presenter.seals() {
+                Some(reader_filter(workspace.config(), space.as_str(), &reader)?)
+            } else {
+                None
+            };
+            let cursor = if let Some(filter) = &filter {
                 let seq = presenter
                     .open(Kind::Cursor, space.as_str(), &text)
                     .filter(|seq| *seq <= head)
                     .ok_or_else(|| sealed_cursor_refused("cursor"))?;
-                Cursor::new(space.clone(), seq)
+                let readable = projector
+                    .last_readable_at(&space, seq, filter)
+                    .map_err(|error| error.to_sealed_command_error())?;
+                Cursor::new(space.clone(), readable)
             } else {
                 Cursor::within(&text, &space, head)?
             };
@@ -94,11 +105,10 @@ impl CommandHandler for Handler {
                 &updated_at,
             )
             .map_err(|error| error.to_command_error())?;
-            let (acknowledged, previous) = if presenter.seals() {
+            let (acknowledged, previous) = if let Some(filter) = &filter {
                 // The previous position as the last event the caller can read at or before it.
-                let filter = reader_filter(workspace.config(), space.as_str(), &reader)?;
                 let marked = projector
-                    .last_readable_at(&space, previous.seq().min(head), &filter)
+                    .last_readable_at(&space, previous.seq().min(head), filter)
                     .map_err(|error| error.to_sealed_command_error())?;
                 (
                     presenter.cursor(&space, cursor.seq()),

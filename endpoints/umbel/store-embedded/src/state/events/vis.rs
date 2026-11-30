@@ -14,6 +14,10 @@
 //!   end_offset`, and fixed <=64-byte prefixes at offset `0` and `tail_offset`, never parsing any
 //!   hidden event line); if missing, stale, behind, or corrupt, readers fall back transparently to
 //!   `stream.rs` (`events.idx` / linear scan).
+//! - An event's access tokens are what the host's [`Projection`] reads a line with, and the rule it
+//!   reads by can change (#3415): `meta` records the projection's [`Projection::epoch`], the
+//!   version of that rule, and an index built under another epoch is stale like one behind its
+//!   stream. Schema version 2 added it, so an index built before is dropped and rebuilt.
 
 use std::path::{Path, PathBuf};
 
@@ -56,7 +60,7 @@ mod imp {
     use crate::state::events::stream::parse_line;
 
     /// Schema version stored in `PRAGMA user_version`.
-    const VIS_SCHEMA_VERSION: u32 = 1;
+    const VIS_SCHEMA_VERSION: u32 = 2;
     /// Sentinel token for v0 events whose `access` is `None` (readable by every reader);
     /// `umbel_store::validate_token` rejects empty strings so this never collides.
     const V0_TOKEN: &str = "";
@@ -79,7 +83,8 @@ mod imp {
         head_prefix BLOB NOT NULL,
         tail_prefix BLOB NOT NULL,
         dev         INTEGER NOT NULL,
-        ino         INTEGER NOT NULL
+        ino         INTEGER NOT NULL,
+        epoch       TEXT NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS event_access (
         token  TEXT NOT NULL,
@@ -199,10 +204,15 @@ mod imp {
         u64::try_from(value).ok()
     }
 
-    fn write_meta(tx: &Transaction<'_>, seq: u64, id: &StreamIdentity) -> Result<(), String> {
+    fn write_meta(
+        tx: &Transaction<'_>,
+        seq: u64,
+        id: &StreamIdentity,
+        epoch: &str,
+    ) -> Result<(), String> {
         tx.execute(
-            "INSERT INTO meta (id, seq, end_offset, tail_offset, head_prefix, tail_prefix, dev, ino) \
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+            "INSERT INTO meta (id, seq, end_offset, tail_offset, head_prefix, tail_prefix, dev, ino, epoch) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
              ON CONFLICT (id) DO UPDATE SET \
                seq = excluded.seq, \
                end_offset = excluded.end_offset, \
@@ -210,7 +220,8 @@ mod imp {
                head_prefix = excluded.head_prefix, \
                tail_prefix = excluded.tail_prefix, \
                dev = excluded.dev, \
-               ino = excluded.ino",
+               ino = excluded.ino, \
+               epoch = excluded.epoch",
             params![
                 to_i64(seq)?,
                 to_i64(id.end_offset)?,
@@ -219,6 +230,7 @@ mod imp {
                 &id.tail_prefix,
                 id.dev,
                 id.ino,
+                epoch,
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -228,7 +240,7 @@ mod imp {
     fn insert_batch(
         conn: &mut Connection,
         rows: &[(u64, u64, Vec<String>)],
-        meta: Option<(u64, &StreamIdentity)>,
+        meta: Option<(u64, &StreamIdentity, &str)>,
     ) -> Result<(), String> {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -249,8 +261,8 @@ mod imp {
                 }
             }
         }
-        if let Some((seq, id)) = meta {
-            write_meta(&tx, seq, id)?;
+        if let Some((seq, id, epoch)) = meta {
+            write_meta(&tx, seq, id, epoch)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
@@ -259,7 +271,8 @@ mod imp {
     /// Verify `meta` inside an active SQLite transaction against `stream_file`.
     /// When `exact_end` is `Some(len)` (writer check), requires `meta.seq == required &&
     /// meta.end_offset == len`. When `None` (reader check), requires `meta.seq >= required &&
-    /// file.len() >= meta.end_offset`. Never reads more than `2 * PREFIX_BYTES` bytes.
+    /// file.len() >= meta.end_offset`. Either way `meta.epoch` must be `epoch`, the reading
+    /// projection's. Never reads more than `2 * PREFIX_BYTES` bytes.
     struct MetaRow {
         seq: i64,
         end_offset: i64,
@@ -268,6 +281,7 @@ mod imp {
         tail_prefix: Vec<u8>,
         dev: i64,
         ino: i64,
+        epoch: String,
     }
 
     fn verify_meta(
@@ -275,10 +289,11 @@ mod imp {
         stream_file: &mut File,
         required: u64,
         exact_end: Option<u64>,
+        epoch: &str,
     ) -> Result<bool, String> {
         let row: Option<MetaRow> = tx
             .query_row(
-                "SELECT seq, end_offset, tail_offset, head_prefix, tail_prefix, dev, ino \
+                "SELECT seq, end_offset, tail_offset, head_prefix, tail_prefix, dev, ino, epoch \
                  FROM meta WHERE id = 1",
                 [],
                 |r| {
@@ -290,6 +305,7 @@ mod imp {
                         tail_prefix: r.get(4)?,
                         dev: r.get(5)?,
                         ino: r.get(6)?,
+                        epoch: r.get(7)?,
                     })
                 },
             )
@@ -316,7 +332,11 @@ mod imp {
                 tail_prefix,
                 dev,
                 ino,
+                epoch: built,
             }) => {
+                if built != epoch {
+                    return Ok(false);
+                }
                 let (Some(seq), Some(end_offset), Some(tail_offset)) =
                     (to_u64(seq_i), to_u64(end_i), to_u64(tail_i))
                 else {
@@ -427,7 +447,7 @@ mod imp {
         }
         if last_seq > 0 {
             let id = stream_identity(stream_file, last_end, last_offset)?;
-            write_meta(&tx, last_seq, &id)?;
+            write_meta(&tx, last_seq, &id, projection.epoch())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
@@ -446,7 +466,13 @@ mod imp {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(|e| e.to_string())?;
-            verify_meta(&tx, stream_file, tail_seq, Some(complete_len))?
+            verify_meta(
+                &tx,
+                stream_file,
+                tail_seq,
+                Some(complete_len),
+                projection.epoch(),
+            )?
         };
         if !valid {
             rebuild_from_stream(&mut conn, projection, stream_file, complete_len, tail_seq)?;
@@ -462,6 +488,7 @@ mod imp {
         conn: Connection,
         pending: Vec<(u64, u64, Vec<String>)>,
         last: Option<(u64, u64, u64)>,
+        epoch: String,
     }
 
     impl VisWriter {
@@ -488,6 +515,7 @@ mod imp {
                 conn,
                 pending: Vec::new(),
                 last: None,
+                epoch: projection.epoch().to_owned(),
             })
         }
 
@@ -520,7 +548,8 @@ mod imp {
             insert_batch(
                 &mut self.conn,
                 &self.pending,
-                meta.as_ref().map(|(seq, id)| (*seq, id)),
+                meta.as_ref()
+                    .map(|(seq, id)| (*seq, id, self.epoch.as_str())),
             )?;
             self.pending.clear();
             Ok(())
@@ -547,10 +576,11 @@ mod imp {
         pending: Vec<(u64, u64, Vec<String>)>,
         last: Option<(u64, u64, u64)>,
         failed: Option<String>,
+        epoch: String,
     }
 
     impl VisBuilder {
-        pub(crate) fn create(events_path: &Path) -> Result<Self, String> {
+        pub(crate) fn create(events_path: &Path, epoch: &str) -> Result<Self, String> {
             let final_path = vis_path(events_path);
             let dir = final_path.parent().unwrap_or_else(|| Path::new("."));
             let n = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -563,6 +593,7 @@ mod imp {
                 pending: Vec::new(),
                 last: None,
                 failed: None,
+                epoch: epoch.to_owned(),
             })
         }
 
@@ -616,7 +647,7 @@ mod imp {
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|e| e.to_string())?;
-                write_meta(&tx, seq, &id)?;
+                write_meta(&tx, seq, &id, &self.epoch)?;
                 tx.commit().map_err(|e| e.to_string())?;
             }
             drop(conn);
@@ -780,7 +811,7 @@ mod imp {
         let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Deferred) else {
             return Ok(None);
         };
-        if !verify_meta(&tx, &mut file, range.head, None).unwrap_or(false) {
+        if !verify_meta(&tx, &mut file, range.head, None, projection.epoch()).unwrap_or(false) {
             return Ok(None);
         }
         let mut pairs: Vec<(u64, u64)> = Vec::new();
@@ -863,6 +894,7 @@ mod imp {
 
     /// Try to answer `last_readable_at` with zero `events.jsonl` event-line reads.
     pub(crate) fn try_last_readable_at(
+        projection: &dyn Projection,
         events_path: &Path,
         upto: u64,
         reader: &ReaderFilter,
@@ -884,7 +916,7 @@ mod imp {
         let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Deferred) else {
             return Ok(None);
         };
-        if !verify_meta(&tx, &mut file, upto, None).unwrap_or(false) {
+        if !verify_meta(&tx, &mut file, upto, None, projection.epoch()).unwrap_or(false) {
             return Ok(None);
         }
         Ok(max_readable_upto(&tx, &tokens, upto))
@@ -893,6 +925,7 @@ mod imp {
     /// Try to answer `count_readable` (`space-list`) with zero `events.jsonl` event-line reads
     /// and zero hidden events visited.
     pub(crate) fn try_count_readable(
+        projection: &dyn Projection,
         events_path: &Path,
         head: u64,
         reader: &ReaderFilter,
@@ -916,7 +949,7 @@ mod imp {
         let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Deferred) else {
             return Ok(None);
         };
-        if !verify_meta(&tx, &mut file, head, None).unwrap_or(false) {
+        if !verify_meta(&tx, &mut file, head, None, projection.epoch()).unwrap_or(false) {
             return Ok(None);
         }
         let Ok(head_i) = to_i64(head) else {
@@ -992,7 +1025,7 @@ mod imp {
     pub(crate) struct VisBuilder;
 
     impl VisBuilder {
-        pub(crate) fn create(_events_path: &Path) -> Result<Self, String> {
+        pub(crate) fn create(_events_path: &Path, _epoch: &str) -> Result<Self, String> {
             Ok(Self)
         }
 
@@ -1023,6 +1056,7 @@ mod imp {
     }
 
     pub(crate) fn try_last_readable_at(
+        _projection: &dyn Projection,
         _events_path: &Path,
         _upto: u64,
         _reader: &ReaderFilter,
@@ -1031,6 +1065,7 @@ mod imp {
     }
 
     pub(crate) fn try_count_readable(
+        _projection: &dyn Projection,
         _events_path: &Path,
         _head: u64,
         _reader: &ReaderFilter,

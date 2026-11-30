@@ -2898,8 +2898,8 @@ item 11 is the host's fix for one leak the probes found.
    [#3298](https://github.com/lushly-dev/afd/issues/3298), with no timing assertion. **The owner decided on
    2026-11-29** that #3296 and #3297 are fixed before the exit and that #3295 is a decision of its own: phase 5 is
    not exited until #3296 and #3297 are fixed and the owner has decided #3295. #3296 is fixed for events written
-   from item 11's fix on; the events projected before it are [#3415](https://github.com/lushly-dev/afd/issues/3415), which the exit also waits for,
-   fixed or accepted by the owner.
+   from item 11's fix on; the events projected before it are [#3415](https://github.com/lushly-dev/afd/issues/3415), which the exit also waited for,
+   fixed 2026-11-30 ([Amendments from #3415](#amendments-from-3415-lane-writers-earlier-events)).
 10. **The request path.** `hosted_not_request_path.rs` repeats phase 4's point 7 with a token holding every scope:
     no curator command, pipeline or CLI-only decision is listed, discovered or run by any route, a task included.
     `knowledge-approve` and `knowledge-reject` are served behind the person page since step 6, so the test holds
@@ -2928,7 +2928,8 @@ item 11 is the host's fix for one leak the probes found.
     events only she reads (the probe checks she does), and `bo_reads_alike_around_adas_private_ideas_events` runs
     unignored, with no mask. Events projected before the fix keep `space`, and a rebuild from their journal entries
     projects them so again; a local workspace moved to a hosted mode would keep them
-    ([#3415](https://github.com/lushly-dev/afd/issues/3415)). A record's own access is unchanged: after
+    ([#3415](https://github.com/lushly-dev/afd/issues/3415), fixed by reading every earlier plugin event as its writer's:
+    [Amendments from #3415](#amendments-from-3415-lane-writers-earlier-events)). A record's own access is unchanged: after
     `default_access` turns `space`, a proposal staged into an open private review is a space-readable record, and its
     event is as readable as it is ([#3417](https://github.com/lushly-dev/afd/issues/3417)). The rest of the gate's
     call record (the `changes` range, the replay stamp, the erasure notice, the authority and the confirmation) is
@@ -3182,6 +3183,54 @@ re-check covered its space only and not its documents' readers:
   (2026-11-29): a document made private after the command read that version may still appear in the result until the
   task's TTL ends; ids are not re-checked against live document readers on each poll.
 
+## Amendments from #3415: lane writers' earlier events
+
+Made in the pull request fixing [#3415](https://github.com/lushly-dev/afd/issues/3415), which the owner put on the
+exit on 2026-11-30 because a hosted workspace can start from local data (owner decision 16, D129, section 4.6). D233:
+
+1. **Event version 4.** Every event a host writes from this fix on is version 4 (`EVENT_VERSION`,
+   `schemas/event.v4.json`, version 3's shape; the envelope stays version 3), so a line of version 1 to 3 was written
+   before it. The sealed view is `event-view.v2` (version 1 admitting event version 4); `event-view.v1` is unchanged.
+   A host before this fix refuses a version 4 line, so every host serving a workspace upgrades together.
+2. **The rule.** The host reads every plugin line of version 1 to 3 (its envelope names a plugin) as its writer's: its
+   access becomes `principal:<its provenance principal>` when the line admitted that principal (by `space` or by
+   name), the one reader #3296's bound always leaves, and no one otherwise. It only narrows. The host's own commands'
+   lines (no plugin) and version 0 lines (written before event version 1, access sets and any lane writer; they carry
+   neither `access` nor `plugin`) are untouched. The rule is applied where the host
+   reads an event line (`HostProjection::event`, `src/events/legacy_lanes.rs`), so `event-list` sealed and not,
+   `space-list`'s counts and heads, `event-ack` and the lines a rebuild writes all read the bounded set. Nothing is
+   rewritten and no operator step is needed: the stream and the journal stay as written, and a rebuild projects the old
+   entries as before. Unsealed `space-list` still gives the raw count and head, as its contract says (section 9.3).
+3. **Why every plugin.** A line does not say whether its plugin was a lane writer, and nothing else the host holds
+   says so for certain: the configuration, the binary's compiled plugins and the instance that now holds an id are
+   today's, not the line's. A classification from them (an instance that declares no record kind keeps its lines'
+   access), even one taken once and kept, can be wrong after an id is reused, a binary without a plugin opens the
+   workspace first, a restore, or a stale call record (#3416): the reviews of this fix found each. Reading every
+   plugin line as its writer's needs no evidence.
+4. **What it costs.** From the upgrade on, in every workspace read by more than one principal, every plugin event
+   written before this fix is read only by its writer, shared or not: a sync's, a shared memory record's, a shared
+   idea's, and the events a host between #3296's fix (#3446, 2026-11-29) and this one wrote and bounded correctly. That
+   covers a workspace moved to a hosted mode, one already hosted, and a local one, whose callers are different
+   principals: the command line `human:<local_id>`, stdio `agent:<local_id>` (unless it acts for someone), a loopback
+   HTTP caller and an embedder's actors. An erasure notice written before (access `principal:<its subject>`, written
+   by the eraser) is read by no one unless its subject erased their own records, so its subject no longer lists it. The records themselves keep their own access.
+   Whether that loss is accepted is the owner's (follow-up below).
+5. **The visibility index.** `events.vis.sqlite3` (#3298) holds the tokens the projection answered when it was built,
+   so its `meta` records the projection's epoch (`Projection::epoch` in `umbel-store`), and an index of another epoch is
+   not used: a reader falls back to the stream and the next catch-up or rebuild rewrites it. Schema version 2 adds the
+   column, so an index built before this fix, holding `space` for those lines, is dropped. Until a space's next event or
+   rebuild, its sealed reads scan the stream (correct, without D232's timing bound; follow-up below).
+6. **The tests.** `hosted_leaks::legacy` uses a workspace with `auth.mode = "none"` as `human:ada`: it syncs the
+   handbook and captures and reviews a private idea, puts every line back as the code before #3296's fix wrote it
+   (version 3, the ideas events `["space"]`, and in the journal event version 3 with no access the host set), and moves
+   it to `oauth` with `human:ada` as `human:idp/ada`'s legacy principal. bo lists only his own new event, `space-list`
+   counts exactly that, both heads are it, and his `event-ack` leaves nothing after it, before and after
+   `event-rebuild`; ada lists her ideas events and the sync's. With the rule turned off by hand, bo listed ada's earlier
+   ideas and sync events. `records_put` holds that a new shared lane event (version 4) is listed by another principal and that the same
+   line as version 3 is not. `event-ack` counts a sealed caller's cursor as the last event it can read at or before it,
+   so a cursor given before an event became hidden neither stores nor confirms that event's position
+   (`cursor_v1::event_ack_stores_only_a_position_the_caller_can_still_read`).
+
 ## Follow-ups
 
 | Date | Follow-up | Owner |
@@ -3237,10 +3286,14 @@ re-check covered its space only and not its documents' readers:
 | 2026-11-29 | A `knowledge-refresh` task keeps only the host's notice that it ran, since #3010 refuses its content-labelled `sources-sync` step's result ([Amendments from step 12](#amendments-from-step-12), item 3). Decide whether the pipeline's task result should keep the counts of its steps without the label, or whether refresh stops being a task command | Done 2026-11-30 ([#3401](https://github.com/lushly-dev/afd/issues/3401)): `sources-sync` omits `dev.umbel/trust: "content"` on counts-and-ids runs so `knowledge-refresh` tasks keep both steps' counts ([Amendments](#amendments-from-3417-3406-3401-and-3298)) |
 | 2026-11-29 | Section 14 point 9 asked for a forget over MCP of a record confirmed on the person page; phase 3's rule and 8.1 keep that change at a terminal, and step 12 amended the point to match (item 4). Whether a verified person may forget over MCP (a person-gated forget) is the owner's | Decided by the owner, 2026-11-29: no (no forget over MCP for now; the trust model stays) |
 | 2026-11-29 | Phase 5's exit waits for the four leaks step 12's probes found, each an ignored case naming its issue: [#3295](https://github.com/lushly-dev/afd/issues/3295), [#3296](https://github.com/lushly-dev/afd/issues/3296), and [#3297](https://github.com/lushly-dev/afd/issues/3297) (two cases). **The owner decided on 2026-11-29** that #3296 and #3297 are fixed before the exit, and that #3295 is a separate owner decision. #3296's fix covers events written from then on; the exit also waits for [#3415](https://github.com/lushly-dev/afd/issues/3415), the events projected before it | #3296 done 2026-11-29; #3297 and #3415: phase 5 owning agent, before the exit (#3415, or the owner accepts it); #3295: the owner |
-| 2026-11-29 | #3296's fix bounds events from now on: ideas events projected before it keep `space`, in the stream and on a rebuild, so a local workspace moved to a hosted mode keeps them readable by the space (GPT-6.2 Astra's review of the fix) | [#3415](https://github.com/lushly-dev/afd/issues/3415) |
+| 2026-11-29 | #3296's fix bounds events from now on: ideas events projected before it keep `space`, in the stream and on a rebuild, so a local workspace moved to a hosted mode keeps them readable by the space (GPT-6.2 Astra's review of the fix) | Done 2026-11-30 ([#3415](https://github.com/lushly-dev/afd/issues/3415), D233): every plugin event of version 1 to 3 is read as its writer's, on every read and after a rebuild ([Amendments from #3415](#amendments-from-3415-lane-writers-earlier-events)) |
+| 2026-11-30 | #3415's rule reads every plugin event written before the fix as its writer's, so from the upgrade on, in every workspace read by more than one principal (moved to a hosted mode, already hosted, or local with its command line, stdio, loopback and embedder callers), the other principals lose those events, the genuinely shared ones and those a host between #3446 and #3415 bounded correctly included, and an earlier erasure notice is no one's ([Amendments from #3415](#amendments-from-3415-lane-writers-earlier-events), items 3 and 4). Accept that loss, or have the host establish from the records or journal entries which earlier events another principal may read | The owner |
+| 2026-11-30 | D213's collapse migrator must write a plugin's version 1 to 3 event line with the access #3415's rule reads it with (it applies `events::legacy_lanes::bound`), not its stored `["space"]`, and its "same reads as before" fixtures include a pre-fix ideas line another principal does not read | Phase 7's collapse step (D213) |
+| 2026-11-30 | Phase 6 step 9's state move of `events.jsonl` (`store-move --state`, the event log in PostgreSQL) must take each event's access from `Projection::event`, the bounded set #3415's rule reads it with, and record the projection's epoch, not copy a line's stored `["space"]` | Phase 6, step 9 |
+| 2026-11-30 | After #3415's upgrade every space's visibility index is stale (schema version 2, a new epoch) and is rebuilt only by the space's next event or a rebuild, so a quiet hosted space's sealed reads scan the stream until then, without D232's timing bound. Rebuild a stale index on the first read or at host start, under the projection lock | Phase 5 owning agent |
 | 2026-11-29 | The plugin gate's call record (`dev.umbel/changes`, the erasure notice, the authority) is keyed by trace id, which a caller can repeat through an `afd-pipe` pipeline's id; #3296's fix moved only the event access onto the dispatch id (Claude's re-check of the fix). The owner decided on 2026-11-30 that it blocks the exit | Done 2026-11-30 ([#3416](https://github.com/lushly-dev/afd/issues/3416)): the whole record is noted under the dispatch id, in the slot the gate holds while the handler runs; a call with no dispatch id (the host's erasure sweep) notes nothing |
 | 2026-11-29 | A proposal staged into a private review after `default_access` turns `space` is a space-readable record naming the review and the idea (GPT-6.2 Astra's review of #3296's fix) | Done 2026-11-30 ([#3417](https://github.com/lushly-dev/afd/issues/3417), D169): declared records inherit access from their targets via `record_put_with` ([Amendments](#amendments-from-3417-3406-3401-and-3298)) |
 | 2026-11-29 | The 2026-11-08 and 2026-11-10 trace-id rows, measured by step 12 ([#3297](https://github.com/lushly-dev/afd/issues/3297)) | Fixed: a sealed caller is shown no other principal's trace id, and AFD's Rust MCP server trace ids carry no counter ([Amendments from #3295 and #3297](#amendments-from-3295-and-3297-what-a-sealed-caller-is-shown-of-others-events), items 1 and 2); both cases run unignored |
 | 2026-11-29 | The 2026-11-29 row "The 2026-11-08 row "Three `sources-sync` signals …"": the third signal | Accepted by the owner ([#3295](https://github.com/lushly-dev/afd/issues/3295), item 3 of [#3295 and #3297](#amendments-from-3295-and-3297-what-a-sealed-caller-is-shown-of-others-events)); its case asserts the accepted form unignored |
-| 2026-11-29 | The 2026-11-29 row "Phase 5's exit waits for the four leaks …" | All four settled: #3296 fixed (#3446), #3297's two fixed, #3295 accepted by the owner, and #3406 fixed 2026-11-30. The exit still waits on [#3415](https://github.com/lushly-dev/afd/issues/3415) |
+| 2026-11-29 | The 2026-11-29 row "Phase 5's exit waits for the four leaks …" | All four settled: #3296 fixed (#3446), #3297's two fixed, #3295 accepted by the owner, and #3406 fixed 2026-11-30. [#3415](https://github.com/lushly-dev/afd/issues/3415), which the exit also waited on, fixed 2026-11-30 ([Amendments from #3415](#amendments-from-3415-lane-writers-earlier-events)) |
 | 2026-11-29 | A stored record's provenance shows its writer's trace id, with a batch item's `-<index>`, through `memory-show`, `knowledge-changes`, `knowledge-describe` and `knowledge-proposal-show` (#3297's review) | Done 2026-11-30 ([#3406](https://github.com/lushly-dev/afd/issues/3406)): sealed callers see only their own principal's trace ids on record provenance and `knowledge-changes` `trace` filter ([Amendments](#amendments-from-3417-3406-3401-and-3298)) |

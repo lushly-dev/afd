@@ -843,3 +843,141 @@ fn visibility_index_handles_empty_access_stale_journal_stream_swap_and_retention
     );
     assert_eq!(log.lines_read(), 0);
 }
+
+/// #3415: the visibility index holds what the projection that built it answered for each event's
+/// access, so a projection of another epoch, which reads the same lines more narrowly, never
+/// answers from it: it falls back to the stream, and its own catch-up rebuilds the index.
+#[cfg(feature = "sqlite")]
+#[test]
+fn a_visibility_index_of_another_epoch_is_not_used() {
+    use super::super::test_projection::{NarrowedProjection, projection};
+    use super::super::{FileEventLog, JournalOptions, JournalSync};
+    use std::sync::Arc;
+    use umbel_store::ReaderFilter;
+    use umbel_store::state::{EventLog, JournalAppend};
+
+    // An event every reader of the space reads, as its line says.
+    let entry = || {
+        JournalAppend::new(
+            |seq| {
+                json!({ "seq": seq, "ms": 1_767_225_600_000_i64, "space": "main", "access": ["space"] })
+                    .to_string()
+            },
+            Some("main".to_owned()),
+        )
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = || JournalOptions {
+        lock_timeout_ms: 5_000,
+        segment_bytes: 64 * 1024 * 1024,
+        max_segments: 0,
+        max_age_days: 0,
+        sync: JournalSync::None,
+    };
+    let plain = FileEventLog::new(dir.path(), opts(), projection(), None);
+    for _ in 0..3 {
+        plain.append(entry()).unwrap();
+    }
+    plain.catch_up("main").unwrap();
+    let bo = ReaderFilter::tokens(["space", "principal:human:bo"]).unwrap();
+    plain.reset_lines_read();
+    assert_eq!(
+        plain.count_readable("main", 3, &bo).unwrap(),
+        ReadableCount { count: 3, head: 3 }
+    );
+    assert_eq!(plain.lines_read(), 0, "the plain index answers");
+
+    let narrowed = FileEventLog::new(dir.path(), opts(), Arc::new(NarrowedProjection), None);
+    narrowed.reset_lines_read();
+    assert_eq!(
+        narrowed.count_readable("main", 3, &bo).unwrap(),
+        ReadableCount::default(),
+        "the plain index is not the narrowed projection's"
+    );
+    assert_eq!(narrowed.last_readable_at("main", 3, &bo).unwrap(), 0);
+    assert_eq!(
+        summary(
+            &narrowed
+                .scan_readable("main", range(0, 3, 10, 3), &bo)
+                .unwrap()
+        ),
+        (vec![], 0, 0, 0)
+    );
+    assert!(narrowed.lines_read() > 0, "it read the stream");
+
+    narrowed.append(entry()).unwrap();
+    narrowed.catch_up("main").unwrap();
+    narrowed.reset_lines_read();
+    assert_eq!(
+        narrowed.count_readable("main", 4, &bo).unwrap(),
+        ReadableCount::default()
+    );
+    assert_eq!(narrowed.lines_read(), 0, "its catch-up rebuilt the index");
+    plain.reset_lines_read();
+    assert_eq!(
+        plain.count_readable("main", 4, &bo).unwrap(),
+        ReadableCount { count: 4, head: 4 }
+    );
+    assert!(
+        plain.lines_read() > 0,
+        "and the plain projection no longer uses it"
+    );
+}
+
+/// #3415: an index built before its schema recorded the projection's epoch (schema version 1)
+/// may hold `space` for a line the host now reads more narrowly: a reader does not use it, and
+/// the next catch-up rebuilds it.
+#[cfg(feature = "sqlite")]
+#[test]
+fn a_visibility_index_of_schema_version_1_is_not_used() {
+    use super::super::test_projection::projection;
+    use super::super::vis::vis_path;
+    use super::super::{FileEventLog, JournalOptions, JournalSync};
+    use umbel_store::ReaderFilter;
+    use umbel_store::state::{EventLog, JournalAppend};
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = || JournalOptions {
+        lock_timeout_ms: 5_000,
+        segment_bytes: 64 * 1024 * 1024,
+        max_segments: 0,
+        max_age_days: 0,
+        sync: JournalSync::None,
+    };
+    let log = FileEventLog::new(dir.path(), opts(), projection(), None);
+    let entry = || {
+        JournalAppend::new(
+            |seq| {
+                json!({ "seq": seq, "ms": 1_767_225_600_000_i64, "space": "main", "access": ["space"] })
+                    .to_string()
+            },
+            Some("main".to_owned()),
+        )
+    };
+    for _ in 0..2 {
+        log.append(entry()).unwrap();
+    }
+    log.catch_up("main").unwrap();
+    let vis = vis_path(&log.events_file("main").unwrap());
+    rusqlite::Connection::open(&vis)
+        .unwrap()
+        .pragma_update(None, "user_version", 1)
+        .unwrap();
+    let bo = ReaderFilter::tokens(["space", "principal:human:bo"]).unwrap();
+    log.reset_lines_read();
+    assert_eq!(
+        log.count_readable("main", 2, &bo).unwrap(),
+        ReadableCount { count: 2, head: 2 }
+    );
+    assert!(log.lines_read() > 0, "a schema version 1 index is not read");
+
+    log.append(entry()).unwrap();
+    log.catch_up("main").unwrap();
+    log.reset_lines_read();
+    assert_eq!(
+        log.count_readable("main", 3, &bo).unwrap(),
+        ReadableCount { count: 3, head: 3 }
+    );
+    assert_eq!(log.lines_read(), 0, "the catch-up rebuilt it");
+}

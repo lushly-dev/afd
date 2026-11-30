@@ -421,6 +421,13 @@ fn the_shapes_nesting_the_envelope_take_version_3_with_it() {
     for (name, line) in examples("event.v2") {
         assert!(!event.is_valid(&line), "{name}");
     }
+    // Event version 4: version 3's shape, from a host that bounds a lane writer's event (#3415).
+    let lane = validator("event.v4");
+    let bounded = example("event.v4", "");
+    assert!(lane.is_valid(&bounded));
+    assert!(!event.is_valid(&bounded));
+    assert!(!lane.is_valid(&with(&bounded, "/version", json!(3))));
+    assert!(lane.is_valid(&with(&base, "/version", json!(4))));
     // Memory record version 2, on new versions only.
     let memory = validator("memory-record.v2");
     let record = example("memory-record.v2", "");

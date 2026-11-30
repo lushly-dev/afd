@@ -233,7 +233,7 @@ impl FileEventLog {
                         );
                     })
                     .ok();
-                let vis = VisBuilder::create(&final_path)
+                let vis = VisBuilder::create(&final_path, self.projection().epoch())
                     .inspect_err(|error| {
                         tracing::warn!(
                             "{}: the event visibility index could not be opened ({error}); the next append builds it",

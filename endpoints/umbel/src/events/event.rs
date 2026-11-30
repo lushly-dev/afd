@@ -1,8 +1,10 @@
-//! The event, versions 0, 1 and 2 (`schemas/event.v0.json`, `schemas/event.v1.json`,
-//! `schemas/event.v2.json`): a projection of one journal entry. An entry projects in the version
+//! The event, versions 0 to 4 (`schemas/event.v0.json` to `schemas/event.v4.json`): a projection
+//! of one journal entry. An entry projects in the version
 //! the host that journaled the call stamped on it, and an unstamped one as version 0, as it was
 //! first written. Version 2 carries a provenance envelope version 2 and may name the store its
-//! `changes` range belongs to (phase 3 specification section 2.2).
+//! `changes` range belongs to (phase 3 specification section 2.2); version 3 an envelope version 3
+//! (phase 5 section 2.4); version 4 is version 3 from a host that bounds a lane writer's event
+//! (#3415).
 
 use super::cursor::Cursor;
 use crate::middleware::{EVENT_VERSION_KEY, MUTATION_KEY, SPACE_KEY};
@@ -108,7 +110,7 @@ impl Changes {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
-    /// 0 for a line written before event version 1; 1 or [`EVENT_VERSION`] as the journaling host
+    /// 0 for a line written before event version 1; 1 to [`EVENT_VERSION`] as the journaling host
     /// stamped it.
     pub version: u32,
     /// `<space>:<seq>`, unique in the deployment.
@@ -142,7 +144,7 @@ pub struct Event {
 
 impl Event {
     /// The event for journal entry `entry`, number `seq` of `space`: the version the host stamped
-    /// in `dev.umbel/event-version` (1 or 2), version 0 for an unstamped entry.
+    /// in `dev.umbel/event-version` (1 to 4), version 0 for an unstamped entry.
     pub fn from_entry(entry: &JournalEntry, space: &SpaceId, seq: u64) -> Self {
         let extra = entry
             .result

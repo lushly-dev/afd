@@ -5,7 +5,7 @@
 //! events it can read, `cursor` is the last of them, `head` the last event it can read, and each
 //! is a cursor version 1. Its events carry no `seq`, `journalSeq`, `changes` or record `version`,
 //! and their `id` and `cursor` are the event's own cursor version 1
-//! (`schemas/event-view.v1.json`), so nothing it is shown counts an event it cannot read. Every
+//! (`schemas/event-view.v2.json`), so nothing it is shown counts an event it cannot read. Every
 //! other caller reads as before.
 
 use super::{
@@ -131,7 +131,7 @@ fn wrote(reader: &ReaderFilter, event: &Event) -> bool {
         .is_some_and(|principal| tokens.contains(&format!("principal:{principal}")))
 }
 
-/// An event as a caller whose positions are sealed sees it (`schemas/event-view.v1.json`). The
+/// An event as a caller whose positions are sealed sees it (`schemas/event-view.v2.json`). The
 /// trace id of another principal's call is withheld, at the top level and in the envelope (#3297):
 /// AFD's trace ids are not promised opaque, and a batch item's is `<batch trace>-<index>`, which
 /// counts the items before it that the caller may not read.

@@ -521,7 +521,7 @@ impl EventLog for FileEventLog {
     fn last_readable_at(&self, space: &str, upto: u64, reader: &ReaderFilter) -> StateResult<u64> {
         Self::checked(space)?;
         let path = self.paths().events_file(space);
-        if let Some(seq) = vis::try_last_readable_at(&path, upto, reader)? {
+        if let Some(seq) = vis::try_last_readable_at(self.projection(), &path, upto, reader)? {
             return Ok(seq);
         }
         Ok(stream::last_readable_at_counted(
@@ -541,7 +541,7 @@ impl EventLog for FileEventLog {
     ) -> StateResult<ReadableCount> {
         Self::checked(space)?;
         let path = self.paths().events_file(space);
-        if let Some(count) = vis::try_count_readable(&path, head, reader)? {
+        if let Some(count) = vis::try_count_readable(self.projection(), &path, head, reader)? {
             return Ok(count);
         }
         Ok(stream::count_readable_counted(

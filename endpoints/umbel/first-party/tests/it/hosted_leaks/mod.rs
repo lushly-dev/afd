@@ -23,6 +23,8 @@
 //!   and body) to ada, cy and bo with a token for `alpha` alone, over the registry path and the
 //!   403 path; a readable space never answers as a hidden one; and the space-less listings name
 //!   `beta` only to bo.
+//! - **Ideas events from before #3296's fix** ([`legacy`], #3415): a local workspace's,
+//!   moved to the hosted mode, stay their writer's, in the stream and after a rebuild.
 //! - **Usage and trace ids** ([`traces`]). bo lists only his own usage, is shown no trace id
 //!   of his own calls, and none of the events of ada's he reads (#3297).
 //!
@@ -32,6 +34,7 @@
 mod absent;
 mod differential;
 mod inputs;
+mod legacy;
 mod oracle;
 mod traces;
 

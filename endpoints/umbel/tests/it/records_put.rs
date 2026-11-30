@@ -152,6 +152,23 @@ async fn default_access_space_shares_new_records_and_a_later_put_changes_no_read
     assert_eq!(read(&private, agent("bo"), "note", "n2").await, Value::Null);
 }
 
+/// Whether agent `who` lists the event `line` in `garden`.
+async fn lists(host: &Host, who: &str, line: &Value) -> bool {
+    let listed = call(
+        host,
+        agent(who),
+        "event-list",
+        json!({ "space": "garden", "limit": 200 }),
+    )
+    .await;
+    assert!(listed.success, "{listed:?}");
+    listed.data.unwrap()["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|event| event["id"] == line["id"])
+}
+
 /// The access set of the last event in the garden.
 fn last_event_access(dir: &Path) -> Value {
     events(dir, "garden").last().expect("an event")["provenance"]["access"].clone()
@@ -191,6 +208,36 @@ async fn a_declared_puts_event_is_read_only_by_its_records_readers() {
             .success
     );
     assert_eq!(last_event_access(dir.path()), json!(["space"]));
+    // A host from #3415's fix on writes it as event version 4, which the rule for a lane writer's
+    // earlier lines leaves alone: another principal lists it (#3415).
+    let line = events(dir.path(), "garden").last().cloned().unwrap();
+    assert_eq!(line["version"], 4);
+    assert!(
+        lists(&shared, "bo", &line).await,
+        "bo lists the space's event"
+    );
+    // The same line as a host before #3415's fix wrote it is read as its writer's: ada lists it
+    // and bo does not.
+    let stream = support::events_path(dir.path(), "garden");
+    let text = std::fs::read_to_string(&stream).unwrap();
+    let rewritten: String = text
+        .lines()
+        .map(|stored| {
+            let mut event: Value = serde_json::from_str(stored).unwrap();
+            if event["id"] == line["id"] {
+                event["version"] = json!(3);
+            }
+            format!("{event}\n")
+        })
+        .collect();
+    std::fs::write(&stream, rewritten).unwrap();
+    let _ = std::fs::remove_file(stream.with_extension("idx"));
+    let _ = std::fs::remove_file(stream.with_extension("vis.sqlite3"));
+    assert!(
+        lists(&shared, "ada", &line).await,
+        "ada lists her earlier event"
+    );
+    assert!(!lists(&shared, "bo", &line).await, "bo does not");
     drop(shared);
     // Made private later: a put of the kept record keeps the space's event, and a new record's
     // event is its writer's.
