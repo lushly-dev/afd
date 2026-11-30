@@ -37,6 +37,7 @@ import {
 	writePack,
 	writePackIndex,
 } from './pack-files.js';
+import { checkFingerprints, parsePackCheckRequest } from './pack-fingerprints.js';
 import { runPanelCalibrate } from './panel-calibrate.js';
 import { runPanelReview } from './panel-review.js';
 import { type RunPanelWalkOptions, runPanelWalk } from './panel-walk.js';
@@ -128,9 +129,11 @@ import type {
 	ObservationDiff,
 	PackBuildRequest,
 	PackBuildRun,
+	PackCheckRequest,
 	PackCheckRun,
 	PackExportRequest,
 	PackExportRun,
+	PackFingerprintCheckRun,
 	PackRequest,
 	PackRun,
 	PanelCalibrateRequest,
@@ -326,8 +329,14 @@ export interface SpecimenBench {
 	 * run with failed cases unless `allowFailed` names each of them.
 	 */
 	pack(request?: PackRequest): Promise<PackRun>;
-	/** Build the pack as `pack()` does, write nothing, and report the committed files that differ. */
-	packCheck(request?: PackRequest): Promise<PackCheckRun>;
+	/**
+	 * Build the pack as `pack()` does, write nothing, and report the committed files that differ.
+	 * With `fingerprintsOnly`, run no browser: name the committed copy records whose fingerprint
+	 * no longer matches the manifests (`spec.md` §5.4).
+	 */
+	packCheck(request: { fingerprintsOnly: true }): Promise<PackFingerprintCheckRun>;
+	packCheck(request?: PackRequest & { fingerprintsOnly?: false }): Promise<PackCheckRun>;
+	packCheck(request?: PackCheckRequest): Promise<PackCheckRun | PackFingerprintCheckRun>;
 	/**
 	 * Write the exported form from the committed records, with no browser: the records, the rules
 	 * and a catalog stamped with the package. Refuses, naming the records, when the manifest or a
@@ -1039,12 +1048,18 @@ export async function createSpecimenBench(options: BenchOptions): Promise<Specim
 			const { build, allowFailed } = await packBuild(snapshot, rawRequest);
 			return writePack(snapshot, build, allowFailed);
 		},
-		async packCheck(rawRequest = {}) {
+		packCheck: (async (rawRequest: PackCheckRequest = {}) => {
+			const { fingerprintsOnly, ...request } = parsePackCheckRequest(rawRequest);
+			if (fingerprintsOnly) {
+				const snapshot = await refreshConfigIfChanged(ensureOpen());
+				packConfig(snapshot);
+				return checkFingerprints(snapshot);
+			}
 			const snapshot = await refreshConfigIfChanged(ensureDiscovered());
-			const { build, allowFailed } = await packBuild(snapshot, rawRequest);
+			const { build, allowFailed } = await packBuild(snapshot, request);
 			onPackProgress?.('Comparing with committed records');
 			return checkCommitted(snapshot, build, allowFailed);
-		},
+		}) as SpecimenBench['packCheck'],
 		async packExport(rawRequest) {
 			const snapshot = await refreshConfigIfChanged(ensureOpen());
 			return exportPack(snapshot, parsePackExportRequest(rawRequest));

@@ -506,6 +506,56 @@ export async function runPack(
 			}
 		}
 	}
+	// A saved copy blocks the pack the same way, and so does a complete one edited since it was
+	// verified: it runs no gates, so the pack cannot vouch for it (B4 decision 9).
+	if (!component) {
+		const local = new Set((config.patterns?.patterns ?? []).map((item) => item.pattern));
+		for (const copy of config.patterns?.copies ?? []) {
+			const { record } = copy;
+			if (record.status !== 'complete' || copy.current || !local.has(record.pattern)) continue;
+			problems.push({
+				code: 'COPY_REVISION_STALE',
+				path: `data/${pack.library}/patterns/${record.pattern}/${record.name}.json`,
+				message: `Copy ${record.pattern}/${record.name} was edited after it was verified; run specimen-pattern-save with { pattern: '${record.pattern}', name: '${record.name}', replace: true } before packing it.`,
+			});
+		}
+		for (const impl of patternCoverage?.implementations ?? []) {
+			if (impl.kind !== 'copy' || !impl.name || impl.patternLibrary !== pack.library) continue;
+			const copy = config.patterns?.copies?.find(
+				(item) => item.record.pattern === impl.pattern && item.record.name === impl.name
+			);
+			if (!copy?.current) continue;
+			const resolvedPattern = resolvePatternTarget(config.patterns, pack.library, config.root, {
+				library: impl.patternLibrary,
+				pattern: impl.pattern,
+			});
+			const recordPath = `data/${pack.library}/patterns/${impl.pattern}/${impl.name}.json`;
+			for (const item of impl.keep) {
+				if (item.level !== 'missing') continue;
+				const gateName = resolvedPattern?.data.keep?.find((k) => k.id === item.id)?.gate;
+				const ranAndFailed = (config.gateCases ?? []).some(
+					(gc) =>
+						gc.copy?.name === impl.name &&
+						gc.pattern === impl.pattern &&
+						gc.gateName === gateName &&
+						failedGateRuns.has(gc.id)
+				);
+				problems.push(
+					ranAndFailed
+						? {
+								code: 'GATE_FAILED',
+								path: recordPath,
+								message: `Pattern gate ${gateName ?? item.id} failed for copy ${impl.pattern}/${impl.name}.`,
+							}
+						: {
+								code: 'PATTERN_SETUP_MISSING',
+								path: recordPath,
+								message: `Copy ${impl.pattern}/${impl.name} implements ${impl.patternLibrary}/${impl.pattern} but no gate case runs pattern:${impl.patternLibrary}/${item.id}; give the copy a setup, or declare a contexts limit on it.`,
+							}
+				);
+			}
+		}
+	}
 	const claimed = new Set(
 		[...cases, ...guideCases].flatMap(({ observation }) =>
 			observation.channels.evidence.claims

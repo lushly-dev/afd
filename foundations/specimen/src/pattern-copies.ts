@@ -199,6 +199,39 @@ function entriesFromManifest(text: string, into: Map<string, FingerprintEntry>):
 		if (!into.has(tag)) into.set(tag, fingerprintEntryOf(schema, form.has(tag)));
 }
 
+/** The parts of a pack component record a fingerprint reads. */
+export interface FingerprintRecordSource {
+	tag?: string;
+	api?: {
+		attributes?: { name: string; type?: string }[];
+		slots?: { name: string }[];
+		events?: { name: string }[];
+		cssProperties?: { name: string }[];
+		form?: { associated?: boolean };
+	};
+}
+
+/** A manifest entry from a pack component record: the same fields a manifest contributes. */
+export function fingerprintEntryOfRecord(
+	record: FingerprintRecordSource & { tag: string }
+): FingerprintEntry {
+	const api = record.api ?? {};
+	return {
+		tag: record.tag,
+		manifest: {
+			attributes: [...(api.attributes ?? [])]
+				.sort((left, right) => byCodeUnit(left.name, right.name))
+				.map((item) =>
+					item.type === undefined ? { name: item.name } : { name: item.name, type: item.type }
+				),
+			slots: sortedUnique((api.slots ?? []).map((item) => item.name)),
+			events: sortedUnique((api.events ?? []).map((item) => item.name)),
+			cssProperties: sortedUnique((api.cssProperties ?? []).map((item) => item.name)),
+			form: api.form?.associated === true,
+		},
+	};
+}
+
 /** Component records of an exported or committed pack root, as manifest entries. */
 async function entriesFromPack(root: string, into: Map<string, FingerprintEntry>): Promise<void> {
 	const data = join(root, 'data');
@@ -208,32 +241,11 @@ async function entriesFromPack(root: string, into: Map<string, FingerprintEntry>
 		const components = join(data, library.name, 'components');
 		const files = await readdir(components).catch(() => [] as string[]);
 		for (const file of files.filter((item) => item.endsWith('.json')).sort()) {
-			const record = JSON.parse(await readFile(join(components, file), 'utf8')) as {
-				tag?: string;
-				api?: {
-					attributes?: { name: string; type?: string }[];
-					slots?: { name: string }[];
-					events?: { name: string }[];
-					cssProperties?: { name: string }[];
-					form?: { associated?: boolean };
-				};
-			};
+			const record = JSON.parse(
+				await readFile(join(components, file), 'utf8')
+			) as FingerprintRecordSource;
 			if (!record.tag || into.has(record.tag)) continue;
-			const api = record.api ?? {};
-			into.set(record.tag, {
-				tag: record.tag,
-				manifest: {
-					attributes: [...(api.attributes ?? [])]
-						.sort((left, right) => byCodeUnit(left.name, right.name))
-						.map((item) =>
-							item.type === undefined ? { name: item.name } : { name: item.name, type: item.type }
-						),
-					slots: sortedUnique((api.slots ?? []).map((item) => item.name)),
-					events: sortedUnique((api.events ?? []).map((item) => item.name)),
-					cssProperties: sortedUnique((api.cssProperties ?? []).map((item) => item.name)),
-					form: api.form?.associated === true,
-				},
-			});
+			into.set(record.tag, fingerprintEntryOfRecord({ ...record, tag: record.tag }));
 		}
 	}
 }

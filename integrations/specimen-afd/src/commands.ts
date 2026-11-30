@@ -64,9 +64,11 @@ import {
 	noteResolveResultSchema,
 	noteResultSchema,
 	observationSchema,
+	packCheckRequestSchema,
 	packCheckRunSchema,
 	packExportRequestSchema,
 	packExportRunSchema,
+	packFingerprintCheckRunSchema,
 	packRequestSchema,
 	packRunSchema,
 	panelWalkRequestSchema,
@@ -189,9 +191,11 @@ import type {
 	NoteResult,
 	Observation,
 	ObservationDiff,
+	PackCheckRequest,
 	PackCheckRun,
 	PackExportRequest,
 	PackExportRun,
+	PackFingerprintCheckRun,
 	PackRequest,
 	PackRun,
 	PanelCalibrateRequest,
@@ -396,7 +400,7 @@ export interface SpecimenCommandBench {
 	migrate(request?: MigrateRequest): Promise<MigrationReport>;
 	build(outDir: string): Promise<z.infer<typeof buildOutputSchema>>;
 	pack(request?: PackRequest): Promise<PackRun>;
-	packCheck(request?: PackRequest): Promise<PackCheckRun>;
+	packCheck(request?: PackCheckRequest): Promise<PackCheckRun | PackFingerprintCheckRun>;
 	packExport(request: PackExportRequest): Promise<PackExportRun>;
 	point(request: PointRequest): Promise<PointResult>;
 	pointMove(request: PointMoveRequest): Promise<PointResult>;
@@ -839,7 +843,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		...common,
 		name: 'specimen-pack',
 		description:
-			"Build the configured library's component pack from two passes over every case and write its committed form: one record per component and the library's rules. A case that fails after one retry, or shows something different in each pass, contributes nothing, and nothing is written from a run with a failed case unless allowFailed names it. With component, rebuild that record alone from the cases the last full build indexed.",
+			"Build the configured library's component pack from two passes over every case and write its committed form: one record per component, the library's rules, its pattern records and a record per complete saved copy (a copy edited since it was verified refuses the write with COPY_REVISION_STALE). A case that fails after one retry, or shows something different in each pass, contributes nothing, and nothing is written from a run with a failed case unless allowFailed names it. With component, rebuild that record alone from the cases the last full build indexed.",
 		mutation: true,
 		input: packRequestSchema,
 		output: packRunSchema,
@@ -851,20 +855,21 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 				'Add a pack key to the configuration, fix or name the failed cases in allowFailed, and run specimen-validate on the guide files.'
 			),
 	});
+	const packCheckOutputSchema = z.union([packCheckRunSchema, packFingerprintCheckRunSchema]);
 	const packCheck = defineCommand({
 		...common,
 		name: 'specimen-pack-check',
 		description:
-			'Build the pack as specimen-pack does, write nothing, and report the committed records that differ: changed, added and removed. valid is true only when none does and no case failed; this is the drift check CI runs.',
+			"Build the pack as specimen-pack does, write nothing, and report the committed records that differ: changed, added and removed. valid is true only when none does and no case failed; this is the drift check CI runs. With fingerprintsOnly: true alone, run no browser: recompute each committed saved copy record's fingerprint against the manifests and return stale (file, pattern, name, the changed tags and the origin to capture again from) and changedTags.",
 		mutation: false,
-		input: packRequestSchema,
-		output: packCheckRunSchema,
+		input: packCheckRequestSchema,
+		output: packCheckOutputSchema,
 		handler: async (input) =>
 			result(
 				() => bench.packCheck(input),
-				packCheckRunSchema,
+				packCheckOutputSchema,
 				'SPECIMEN_PACK_CHECK_FAILED',
-				'Add a pack key to the configuration; when records differ, run specimen-pack and commit what it writes.'
+				'Add a pack key to the configuration; when records differ, run specimen-pack and commit what it writes. A stale copy is not a failure: capture it again with specimen-pattern-save { refreshStale: true }.'
 			),
 	});
 	const packExport = defineCommand({

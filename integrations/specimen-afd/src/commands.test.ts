@@ -1277,6 +1277,48 @@ describe('specimen commands', () => {
 			valid: false,
 			changed: ['data/example/components/example-select.json'],
 		});
+		const stale = {
+			valid: false,
+			stale: [
+				{
+					file: 'data/example/patterns/empty-collection/collection-empty.json',
+					pattern: 'empty-collection',
+					name: 'collection-empty',
+					reason: 'fingerprint',
+					tags: ['example-field'],
+					origin: { id: 'orders-empty', target: { role: 'region', name: 'Orders' } },
+				},
+			],
+			changedTags: ['example-field'],
+			elapsedMs: 1,
+		};
+		vi.mocked(instance.packCheck).mockResolvedValueOnce(stale as never);
+		const fingerprints = await executeSpecimenCommand(instance, 'specimen-pack-check', {
+			fingerprintsOnly: true,
+		});
+		expect(fingerprints.success).toBe(true);
+		expect(fingerprints.data).toEqual(stale);
+		expect(instance.packCheck).toHaveBeenLastCalledWith({ fingerprintsOnly: true });
+		const mixed = await executeSpecimenCommand(instance, 'specimen-pack-check', {
+			fingerprintsOnly: true,
+			component: 'example-option',
+		});
+		expect(mixed.error?.code).toBe('VALIDATION_ERROR');
+		const onPack = await executeSpecimenCommand(instance, 'specimen-pack', {
+			fingerprintsOnly: true,
+		});
+		expect(onPack.error?.code).toBe('VALIDATION_ERROR');
+		vi.mocked(instance.pack).mockRejectedValueOnce(
+			Object.assign(new Error('No pack was written. Copy empty-collection/a was edited.'), {
+				code: 'COPY_REVISION_STALE',
+				suggestion: 'Run specimen-pattern-save with { pattern, name, replace: true }.',
+			})
+		);
+		const edited = await executeSpecimenCommand(instance, 'specimen-pack', {});
+		expect(edited.error).toMatchObject({
+			code: 'COPY_REVISION_STALE',
+			suggestion: expect.stringContaining('replace: true'),
+		});
 		const exported = await executeSpecimenCommand(instance, 'specimen-pack-export', {
 			directory: 'out',
 			revision: 'a'.repeat(40),
