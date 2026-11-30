@@ -236,7 +236,8 @@ async fn the_index_is_journaled_as_a_mutation_with_a_record() {
         .iter()
         .find(|event| event["command"] == "knowledge-index")
         .unwrap_or_else(|| panic!("no knowledge-index event in {events}"));
-    assert_eq!(index["version"], 3, "{index}");
+    // The event version the host writes, so a host bump (#3415) needs no change here.
+    assert_eq!(index["version"], umbel::EVENT_VERSION, "{index}");
     assert_eq!(index["record"]["kind"], "index");
     assert_eq!(index["record"]["id"], "main");
 }
