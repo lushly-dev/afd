@@ -305,13 +305,8 @@ impl Served {
             .with_confirmations(ConfirmationMode::Enforce)
             .with_human_relay(Relay(Arc::clone(&seen)))
             .with_context_hook(move |_request, context: CommandContext| {
-                let prefix = context
-                    .trace_id
-                    .as_deref()
-                    .and_then(|trace| trace.split('-').next())
-                    .unwrap_or_default()
-                    .to_owned();
-                traced.traces.lock().unwrap().push(prefix);
+                let trace = context.trace_id.clone().unwrap_or_default();
+                traced.traces.lock().unwrap().push(trace);
                 async move { Ok(context) }
             });
         if strategy == ToolStrategy::Hybrid {
@@ -570,9 +565,19 @@ async fn assert_unknown_everywhere<R: ScopeResolver + 'static>(make: fn() -> R) 
                             hidden_asked.iter().all(|(asked, _)| asked != command),
                             "{label}: {hidden_asked:?}"
                         );
-                        // And the host's hook sees the same trace: a group of hidden commands is
-                        // a tool that does not exist.
-                        assert_eq!(hidden_traces, twin.traces(), "{label}");
+                        // And the host's hook sees the same count of opaque 32-hex trace IDs with
+                        // no invocation-kind prefix (spec/dispatch.md, T1).
+                        let absent_traces = twin.traces();
+                        assert_eq!(hidden_traces.len(), absent_traces.len(), "{label}");
+                        for trace in hidden_traces.iter().chain(absent_traces.iter()) {
+                            assert!(
+                                trace.len() == 32
+                                    && trace.bytes().all(|b| {
+                                        b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+                                    }),
+                                "{label}: non-opaque trace id {trace}"
+                            );
+                        }
                     }
                 }
             }
@@ -593,7 +598,17 @@ async fn assert_unknown_everywhere<R: ScopeResolver + 'static>(make: fn() -> R) 
                 let hidden_traces = main.traces();
                 let absent = twin.send(method, params, &meta, &token).await;
                 assert_same(&hidden, &absent, &label);
-                assert_eq!(hidden_traces, twin.traces(), "{label}");
+                let absent_traces = twin.traces();
+                assert_eq!(hidden_traces.len(), absent_traces.len(), "{label}");
+                for trace in hidden_traces.iter().chain(absent_traces.iter()) {
+                    assert!(
+                        trace.len() == 32
+                            && trace
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                        "{label}: non-opaque trace id {trace}"
+                    );
+                }
             }
         }
         for command in HIDDEN {

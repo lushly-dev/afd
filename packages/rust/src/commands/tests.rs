@@ -152,7 +152,13 @@ async fn test_batch_bounds_concurrency_and_preserves_order() {
         .metadata
         .as_ref()
         .and_then(|metadata| metadata.trace_id.as_deref())
-        .is_some_and(|trace_id| trace_id.starts_with("batch-")));
+        .is_some_and(|trace_id| {
+            trace_id.len() == 32
+                && trace_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                && trace_id.bytes().any(|byte| byte != b'0')
+        }));
 }
 
 #[tokio::test]
@@ -1047,9 +1053,23 @@ async fn test_batch_propagates_request_and_caller_context() {
     let result = registry.execute_batch_with_context(request, caller).await;
 
     assert!(result.success);
-    for (index, entry) in result.results.iter().enumerate() {
+    let mut item_traces = std::collections::HashSet::new();
+    for entry in &result.results {
         let data = entry.result.data.as_ref().unwrap();
-        assert_eq!(data["traceId"], format!("req-7-{index}"));
+        let trace = data["traceId"].as_str().unwrap();
+        assert_eq!(trace.len(), 32, "opaque 32-hex trace id: {trace}");
+        assert!(
+            trace
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                && trace.bytes().any(|byte| byte != b'0'),
+            "opaque 32-hex trace id: {trace}"
+        );
+        assert!(!trace.contains("req-7"), "must not contain batch trace id");
+        assert!(
+            item_traces.insert(trace.to_string()),
+            "distinct item trace ids"
+        );
         assert_eq!(data["interface"], "agent");
         assert_eq!(data["extra"]["tenant"], "acme");
         assert_eq!(

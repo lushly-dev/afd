@@ -346,7 +346,11 @@ async def test_registry_server_simple_and_mock_execute_batch_and_exposure():
         CommandContext(trace_id="btrace", extra={"interface": "mcp"}),
     )
     assert batch.results[0].result.success is True
-    assert batch.results[0].result.data == {"trace": "btrace-0", "v": 1}
+    assert batch.results[0].result.data["v"] == 1
+    item_trace = batch.results[0].result.data["trace"]
+    assert isinstance(item_trace, str) and len(item_trace) == 32
+    assert all(ch in "0123456789abcdef" for ch in item_trace)
+    assert "btrace" not in item_trace
     assert batch.results[1].result.success is False
     assert batch.results[1].result.error is not None
     assert batch.results[1].result.error.code == "COMMAND_NOT_EXPOSED"
@@ -954,15 +958,19 @@ async def test_direct_client_pipe_handles_falsy_when_and_whitespace_command():
 
 @pytest.mark.asyncio
 async def test_batch_preserves_report_progress_and_journal_context_digest_under_deadline():
+    from dataclasses import replace
+
     from afd.core.journal import create_context_digest
 
     progress_notes: list[str] = []
     digests: list[Any] = []
+    item_traces: list[str | None] = []
 
     async def record_ctx(_inp: Any, ctx: CommandContext) -> CommandResult[Any]:
         if ctx.report_progress is not None:
             ctx.report_progress("tick")
-        digests.append(create_context_digest(ctx))
+        item_traces.append(ctx.trace_id)
+        digests.append(create_context_digest(replace(ctx, trace_id="normalized")))
         return success({"ok": True})
 
     reg = create_command_registry()
@@ -977,6 +985,11 @@ async def test_batch_preserves_report_progress_and_journal_context_digest_under_
 
     assert progress_notes == ["tick", "tick"]
     assert len(digests) == 2 and digests[0] == digests[1]
+    assert item_traces[0] != item_traces[1]
+    assert all(
+        isinstance(t, str) and len(t) == 32 and all(c in "0123456789abcdef" for c in t)
+        for t in item_traces
+    )
 
 
 @pytest.mark.asyncio
@@ -1028,7 +1041,10 @@ async def test_custom_dataclass_context_works_with_stream_and_pipeline():
         CustomCtx(trace_id="t2", extra={"k": "v"}),
     )
     assert pipe.steps[0].status == StepStatus.SUCCESS
-    assert pipe.data == {"name": "demo-run", "trace": "t2"}
+    assert pipe.data["name"] == "demo-run"
+    assert isinstance(pipe.data["trace"], str) and len(pipe.data["trace"]) == 32
+    assert all(ch in "0123456789abcdef" for ch in pipe.data["trace"])
+    assert pipe.data["trace"] != "t2"
 
 
 @pytest.mark.asyncio

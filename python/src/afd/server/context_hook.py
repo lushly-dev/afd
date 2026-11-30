@@ -181,17 +181,6 @@ def current_hook_outcome() -> HookOutcome | None:
     return _REQUEST_HOOK_OUTCOME.get()
 
 
-def trace_prefix_for_tool(tool_name: str) -> str:
-    """Trace ID prefix matching ``tool_router.py`` for ``tool_name``."""
-    if tool_name == "afd-call":
-        return "afd-call"
-    if tool_name == "afd-batch":
-        return "batch"
-    if tool_name == "afd-pipe":
-        return "pipeline"
-    return "trace"
-
-
 def visible_hook_error(err: CommandError) -> CommandError:
     """A hook refusal as the caller sees it: ``details`` and ``cause`` are dropped, and the
     ``recovery`` kept, since a refused caller needs it (a sign-in, for one)."""
@@ -236,11 +225,17 @@ async def run_context_hook(
     tool: str,
     request_context: Any,
     defaults: ContextDefaults,
-    trace_id: str,
+    trace_id: str | None = None,
     *,
     credentials: Credentials | None = None,
 ) -> HookOutcome:
     """Invoke ``hook`` once and normalize its answer, failing closed on error."""
+    if not trace_id:
+        from afd.core.dispatch_id import trace_id_entropy_error, try_create_trace_id
+
+        trace_id = try_create_trace_id()
+        if trace_id is None:
+            return HookOutcome(refusal=trace_id_entropy_error())
     default_actor = (
         credentials_actor(credentials)
         if credentials is not None
@@ -372,6 +367,5 @@ __all__ = [
     "copy_extra",
     "current_hook_outcome",
     "run_context_hook",
-    "trace_prefix_for_tool",
     "visible_hook_error",
 ]

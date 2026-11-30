@@ -133,8 +133,9 @@ fn wrote(reader: &ReaderFilter, event: &Event) -> bool {
 
 /// An event as a caller whose positions are sealed sees it (`schemas/event-view.v1.json`). The
 /// trace id of another principal's call is withheld, at the top level and in the envelope (#3297):
-/// AFD's trace ids are not promised opaque, and a batch item's is `<batch trace>-<index>`, which
-/// counts the items before it that the caller may not read.
+/// a sealed caller sees only its own principal's trace ids. That is a rule of who wrote the event,
+/// not of the id's form: AFD's ids are now opaque and independent per batch item (`spec/dispatch.md`
+/// T1, T2), and the withholding stays, so another principal's calls cannot be correlated by them.
 pub(crate) fn view(
     event: &Event,
     space: &SpaceId,

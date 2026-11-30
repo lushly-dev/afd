@@ -43,10 +43,6 @@ def _register(server: MCPServer, name: str, spec: dict[str, Any], record: _Recor
     @server.command(name=name, description=f"Vector handler {name}", expose=ExposeOptions(mcp=True))
     async def handler(input: Any, context: CommandContext) -> CommandResult[Any]:
         record.calls.append({"command": name, "input": input})
-        # A batch command's trace ID is <batch trace>-<index>.
-        suffix = (context.trace_id or "").rsplit("-", 1)[-1]
-        if suffix.isdigit():
-            record.ran.append(int(suffix))
         record.active += 1
         record.peak = max(record.peak, record.active)
         try:
@@ -171,7 +167,9 @@ async def test_batch(vector: dict[str, Any]):
     assert _json(record.calls) == _json(calls)
     if peak_concurrency is not None:
         assert record.peak == peak_concurrency
-    assert _json(_project_batch(to_wire(result), record.ran, expected)) == _json(expected)
+    assert _json(
+        _project_batch(to_wire(result), list(range(len(record.calls))), expected)
+    ) == _json(expected)
 
 
 @pytest.mark.parametrize("vector", cases(VECTORS["pipeline"], name="name"))
@@ -194,9 +192,6 @@ def _core_registry(handlers: dict[str, dict[str, Any]]):
         def make_handler(cmd_name: str, cmd_spec: dict[str, Any]):
             async def handler(input: Any, context: CommandContext) -> CommandResult[Any]:
                 record.calls.append({"command": cmd_name, "input": input})
-                suffix = (context.trace_id or "").rsplit("-", 1)[-1]
-                if suffix.isdigit():
-                    record.ran.append(int(suffix))
                 record.active += 1
                 record.peak = max(record.peak, record.active)
                 try:
@@ -236,4 +231,6 @@ async def test_core_registry_batch(vector: dict[str, Any]):
     assert _json(record.calls) == _json(calls)
     if peak_concurrency is not None:
         assert record.peak == peak_concurrency
-    assert _json(_project_batch(to_wire(result), record.ran, expected)) == _json(expected)
+    assert _json(
+        _project_batch(to_wire(result), list(range(len(record.calls))), expected)
+    ) == _json(expected)

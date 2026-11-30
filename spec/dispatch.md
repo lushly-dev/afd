@@ -36,7 +36,7 @@ context as `dispatchId` (`dispatch_id` in Python, Rust and C++). A call refused 
 has one too, though nothing reads it. It names this one call and nothing else:
 a host that keeps its own record of a call (an intent written before the handler, an approval, an
 outcome) keys it by this id, which no other dispatch shares. The trace id cannot serve: a caller
-sets it, and the calls of one request share it on purpose.
+can set it on a single call, and separate calls may share it on purpose.
 
 - **I1. Made by the engine.** The id is 128 bits from the platform's cryptographic random source,
   or from a secure generator the host supplies where the platform's cannot be trusted, written as
@@ -64,6 +64,46 @@ sets it, and the calls of one request share it on purpose.
 [`vectors/journal-seams.json`](./vectors/journal-seams.json) pins I1 to I4 in its `dispatchId`
 section. TypeScript, Python, Rust and C++ set the id; no language is listed in that file's
 `gaps`.
+
+## Trace ids
+
+A trace id correlates a command execution across results (`metadata.traceId`), logs, telemetry,
+journals and downstream provenance. Because trace ids may be read by callers other than the one
+whose call wrote a shared record or event, no AFD-generated trace id may reveal process activity,
+invocation shape or hidden sibling items.
+
+- **T1. Opaque and random.** Whenever an AFD server, router, batch executor, pipeline executor,
+  client or default auto-trace-id middleware generates a trace id, it **MUST** draw 128 bits from
+  the platform's cryptographic random source (re-rolling if all 16 bytes are zero) and encode them
+  as 32 lowercase hexadecimal digits (`^[0-9a-f]{32}$`, not all zeros — W3C Trace Context
+  `trace-id` form). Generated trace ids **MUST NOT** include a process call counter, a wall-clock
+  timestamp, an invocation-kind prefix (`batch-`, `pipe-`, `mcp-`, `trace-`, `stream-`) or a
+  positional index, and **MUST NOT** draw from `context.random` (so a journal's tape is unchanged).
+  If the platform cryptographic random source fails, generation **MUST** fail closed with a
+  structured `COMMAND_EXECUTION_ERROR` rather than falling back to a predictable generator. On a
+  target with no cryptographic random source (`wasm32-unknown-unknown` without the `wasm` feature),
+  no trace id is generated (leaving `trace_id` unset, as with I1). An explicit custom `generate`
+  function passed to `createAutoTraceIdMiddleware` still overrides the default.
+- **T2. Independent per batch item and pipeline step.** Each `afd-batch` item and each `afd-pipe`
+  step **MUST** receive its own freshly generated trace id (T1), independent of the enclosing batch
+  or pipeline's trace id, of its 0-based index, and of sibling items or steps. Reading one item's
+  or step's trace id **MUST NOT** reveal whether it ran in a batch or pipeline, its position, or
+  whether two items came from the same batch or pipeline. `BatchResult.metadata.traceId` carries
+  the batch request's own trace id (the caller's non-empty `context.traceId`, or a freshly
+  generated T1 id).
+- **T3. Caller-supplied trace ids on single calls.** On a single command dispatch (an in-process
+  registry call, `DirectClient.call`, or a trusted server context hook that sets
+  `context.traceId`), a non-empty `context.traceId` supplied by the caller or host is preserved on
+  `context.traceId`, recorded in the journal (`spec/journal.md`), and stamped on
+  `result.metadata.traceId` where the surface performs stage-12 metadata stamping (see stage 12
+  and `dispatch.json`'s `gaps.rust.stamping`). An empty string is treated as unset when generating.
+- **T4. Separate from `dispatchId` and `idempotencyKey`.** Trace ids are correlation identifiers
+  that cross the wire and enter journals and provenance; they do not replace the internal per-call
+  `dispatchId` (I1–I4) or carry idempotency key derivation ([`spec/idempotency.md`](./idempotency.md),
+  K4).
+
+[`vectors/dispatch.json`](./vectors/dispatch.json) pins T1 to T3 in its `traceId` section across
+all four languages.
 
 ## The idempotency step
 

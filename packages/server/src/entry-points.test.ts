@@ -392,6 +392,14 @@ const HOST_IMPORTS =
  *   `withContextDefaults` copies an actor field by field, so a getter-backed `id` is kept: on
  *   `main` at `780cc96e9` 60,106 / 76,981 / 101,137 / 140,055 bytes and 60,261 / 77,136 / 101,292 /
  *   140,210 after, with esbuild 0.28.2; the approval host raised to 77,400.
+ *   Opaque 128-bit cryptographic random trace IDs (#3297, under D115): `createTraceId`,
+ *   `tryCreateTraceId`, and `traceIdEntropyError` in `dispatch-id.ts` replace
+ *   timestamp/counter/prefix trace generation in `command-execution.ts`, `pipeline-executor.ts`,
+ *   `middleware.ts`, and `tool-router.ts` and return structured `COMMAND_EXECUTION_ERROR`
+ *   failures without losing completed batch items if entropy is unavailable. Against base `main`
+ *   at `fd26a61c8` with esbuild 0.28.2, post-change host, approval, tool-surface and every-export
+ *   measure 60,699 / 77,574 / 101,889 / 140,849 bytes; raised to 61,000, 77,900, 102,200 and
+ *   141,200.
  * - 48.0 KB for a host that also imports `createApprovalMiddleware`.
  * - 68.6 KB for a host that also imports `createDirectToolSurface`: the router, the tool
  *   list, the meta-tools, `lazy-tools` and `bootstrap/`.
@@ -404,19 +412,19 @@ const DIRECT_BUDGETS = [
 	{
 		what: 'a host that imports the registry, the journal and defineCommand',
 		imports: HOST_IMPORTS,
-		bytes: 60_300,
+		bytes: 61_000,
 	},
 	{
 		what: 'the same host with the approval middleware',
 		imports: `${HOST_IMPORTS}, createApprovalMiddleware`,
-		bytes: 77_400,
+		bytes: 77_900,
 	},
 	{
 		what: 'a host with the tool surface',
 		imports: `${HOST_IMPORTS}, createDirectToolSurface`,
-		bytes: 101_400,
+		bytes: 102_200,
 	},
-	{ what: 'every export', imports: undefined, bytes: 140_400 },
+	{ what: 'every export', imports: undefined, bytes: 141_200 },
 ];
 
 /** The modules only the tool surface needs. */

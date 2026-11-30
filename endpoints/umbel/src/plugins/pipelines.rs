@@ -37,8 +37,8 @@
 //!
 //! What the handler does (phase 4 section 10.1, D91):
 //!
-//! - **Attestation.** Each step runs under a fresh random trace id, replacing AFD's predictable
-//!   `<pipeline id>-step-<i>`, recorded in the host's [`PipelineAttestations`] table for as long
+//! - **Attestation.** Each step runs under a fresh random trace id the host draws, replacing the
+//!   step trace id AFD gives it, recorded in the host's [`PipelineAttestations`] table for as long
 //!   as the step runs: the plugin and instance that ship the pipeline, the pipeline, the run (the
 //!   pipeline call's trace id) and the step's command.
 //! - **Result.** `result = "steps"` (the default) returns every step's index, command, alias,
@@ -534,7 +534,7 @@ impl CommandHandler for PipelineHandler {
         // else that reads it) refuses it as it refuses the step's (#3010).
         let content = Arc::new(AtomicBool::new(false));
         let saw_content = Arc::clone(&content);
-        // AFD's step context (its `traceId`, `<pipeline id>-step-<i>`) is ignored: each step gets
+        // AFD's step context (its own `traceId`) is ignored: each step gets
         // a fresh random trace id, recorded until the step returns (section 10.1).
         let executor: CommandExecutor = Arc::new(move |command, input, _step| {
             let registry = Arc::clone(&registry);

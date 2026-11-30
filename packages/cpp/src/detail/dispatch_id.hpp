@@ -33,6 +33,19 @@ void system_random_bytes(std::uint8_t* out, std::size_t size);
 /// returned false or, in builds with exceptions, threw.
 std::optional<std::string> new_dispatch_id(const SecureRandomBytes& random_bytes);
 
+/// A fresh trace id (`spec/dispatch.md`, "Trace ids", T1): 128 bits from `random_bytes` (or
+/// `system_random_bytes` when empty), non-zero, encoded as 32 lowercase hex digits. Never drawn
+/// from `context.random`. Returns `std::nullopt` when the random source fails, throws, or returns
+/// all zeros.
+std::optional<std::string> new_trace_id(const SecureRandomBytes& random_bytes = {});
+
+/// Ensures `trace_id` holds a non-empty value, generating an opaque T1 trace ID when unset or
+/// empty. Returns false if random generation fails (leaving `trace_id` unset).
+bool ensure_trace_id(std::optional<std::string>& trace_id);
+
+/// Structured error returned when `new_trace_id` cannot draw cryptographic randomness.
+CommandError trace_id_entropy_error();
+
 } // namespace detail
 } // namespace v0_3
 } // namespace afd

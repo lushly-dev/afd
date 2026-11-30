@@ -9,10 +9,10 @@
 #include <unordered_set>
 #include <utility>
 
+#include "detail/dispatch_id.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/idempotency.hpp"
 #include "detail/json_io.hpp"
-#include "detail/random_unit.hpp"
 #include "detail/utf8.hpp"
 
 namespace afd {
@@ -594,15 +594,6 @@ PipelineResult finish(const PipelineRequest& request, std::vector<StepResult> st
     return result;
 }
 
-std::string random_suffix(RandomSource& random) {
-    constexpr char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-    std::string out;
-    for (int i = 0; i < 11; ++i) {
-        out.push_back(digits[detail::random_index(random.next(), 36)]);
-    }
-    return out;
-}
-
 } // namespace
 
 // --- public API ---------------------------------------------------------------------------
@@ -936,11 +927,6 @@ PipelineResult execute_pipeline_validated(const PipelineRequest& request,
         return finish(request, std::move(steps), clock->steady_ms() - start);
     }
 
-    std::shared_ptr<RandomSource> random =
-        options.random ? options.random : std::make_shared<SystemRandom>();
-    const std::string pipeline_id =
-        request.id ? *request.id
-                   : "pipeline-" + std::to_string(clock->wall_ms()) + "-" + random_suffix(*random);
     const std::optional<double> timeout_ms = pipeline_options.timeout_ms;
     const std::optional<double> deadline =
         timeout_ms ? std::optional<double>(start + *timeout_ms) : std::nullopt;
@@ -1012,27 +998,37 @@ PipelineResult execute_pipeline_validated(const PipelineRequest& request,
             CancellationSource cancellation(context.cancellation, deadline, clock);
             CommandContext step_context = context;
             step_context.cancellation = cancellation.token();
-            step_context.trace_id = context.trace_id && !context.trace_id->empty()
-                                        ? *context.trace_id
-                                        : pipeline_id + "-step-" + std::to_string(i);
-            // Each step runs under the key derived from the request's (spec/idempotency.md, K4).
-            detail::derive_item_idempotency_key(context, step_context,
-                                                IdempotencyRequestKind::pipeline, i);
+            auto step_trace = detail::new_trace_id();
+            if (!step_trace) {
+                result = failure(
+                    create_error(error_codes::COMMAND_EXECUTION_ERROR,
+                                 "Cannot draw a trace id: the secure random source failed",
+                                 {.suggestion = "The system random source failed; try again later",
+                                  .retryable = true}));
+            } else {
+                step_context.trace_id = std::move(*step_trace);
+                // Each step runs under the key derived from the request's (spec/idempotency.md,
+                // K4).
+                detail::derive_item_idempotency_key(context, step_context,
+                                                    IdempotencyRequestKind::pipeline, i);
 #if AFD_HAS_EXCEPTIONS
-            try {
-                result = execute(step.command, input, step_context);
-            } catch (const std::exception& error) {
-                result = execution_failure(error.what(), options.dev_mode);
-            } catch (...) {
-                result = execution_failure("unknown exception", options.dev_mode);
-            }
+                try {
+                    result = execute(step.command, input, step_context);
+                } catch (const std::exception& error) {
+                    result = execution_failure(error.what(), options.dev_mode);
+                } catch (...) {
+                    result = execution_failure("unknown exception", options.dev_mode);
+                }
 #else
-            result = execute(step.command, input, step_context);
+                (void)options;
+                result = execute(step.command, input, step_context);
 #endif
-            // A step still running at the deadline times out, as if TypeScript's race had fired.
-            if (deadline && clock->steady_ms() >= *deadline) {
-                cancellation.cancel();
-                result = failure(timeout_error());
+                // A step still running at the deadline times out, as if TypeScript's race had
+                // fired.
+                if (deadline && clock->steady_ms() >= *deadline) {
+                    cancellation.cancel();
+                    result = failure(timeout_error());
+                }
             }
         }
 

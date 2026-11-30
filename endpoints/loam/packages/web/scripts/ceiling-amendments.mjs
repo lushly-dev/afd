@@ -62,4 +62,16 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/3548#issuecomment-7281301238',
 		approvedOn: '2026-11-30',
 	},
+	{
+		row: 'inboundMinified',
+		from: 44_300,
+		to: 44_700,
+		measured: 44_508,
+		reason:
+			"#3430 (part of #3406): the desktop's `inbound` chunk carries afd-core's batch and pipeline executors and afd-server's tool router, which draw an independent opaque 128-bit trace id per call, batch item and pipeline step from Web Crypto and fail closed with COMMAND_EXECUTION_ERROR without entropy (spec/dispatch.md T1-T4)",
+		amendment: 'endpoints/loam/docs/phases/6-hosts/spec.md#14-budgets',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/3430#issuecomment-7283919282',
+		approvedOn: '2026-11-30',
+	},
 ]);

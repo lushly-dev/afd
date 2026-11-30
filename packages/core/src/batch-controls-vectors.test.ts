@@ -93,7 +93,8 @@ function projectBatch(result: BatchResult, calls: Call[]) {
 			...(entry.result.success
 				? { data: entry.result.data }
 				: { error: projectError(entry.result.error) }),
-			...(calls.some((call) => call.index === entry.index) ? {} : { durationMs: entry.durationMs }),
+			// Batch dispatches items in ascending index order (0, 1, ...), so indexes < calls.length ran.
+			...(entry.index < calls.length ? {} : { durationMs: entry.durationMs }),
 		})),
 	};
 }
@@ -129,16 +130,8 @@ describe('spec/vectors/batch-controls.json', () => {
 
 	it.each(caseRows(vectors.batch))('batch: %s', async (_name, { handlers, request, expected }) => {
 		const { execute, record } = executorFor(handlers);
-		// Each command's trace ID is batch-<index>; keep the index so a result can say
-		// whether its command ran.
-		const indexed = (command: string, input: unknown, context: Record<string, unknown>) => {
-			const execution = execute(command, input, context);
-			const call = record.calls.at(-1);
-			if (call) call.index = Number(String(context.traceId).slice('batch-'.length));
-			return execution;
-		};
 		const result = await onFakeClock(
-			executeBatch(request as BatchRequest, indexed, { traceId: 'batch' })
+			executeBatch(request as BatchRequest, execute, { traceId: 'batch' })
 		);
 		const { calls, peakConcurrency, ...outcome } = expected;
 		expect(record.calls.map(({ command, input }) => ({ command, input }))).toEqual(calls);

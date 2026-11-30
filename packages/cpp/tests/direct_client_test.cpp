@@ -90,8 +90,10 @@ TEST_CASE("calls carry a trace ID, the client's surface and its source") {
     REQUIRE(fixture.seen.size() == 1);
     const auto& context = fixture.seen.front();
     REQUIRE(context.trace_id.has_value());
-    CHECK(context.trace_id->rfind("trace-1767225600000-", 0) == 0);
-    CHECK(context.trace_id->size() == std::string("trace-1767225600000-").size() + 7);
+    CHECK(context.trace_id->size() == 32);
+    for (const char c : *context.trace_id) {
+        CHECK(((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')));
+    }
     CHECK(context.surface == afd::Interface::agent);
     CHECK(context.extra["source"] == "chat-panel");
 

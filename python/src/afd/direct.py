@@ -27,7 +27,6 @@ import inspect
 import logging
 import math
 import time
-import uuid
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -366,9 +365,11 @@ def _is_apps_context(context: Any) -> bool:
     return bool(extra and extra.get("interface") == "apps")
 
 
-def _generate_trace_id() -> str:
-    """Generate a unique trace ID."""
-    return f"trace-{uuid.uuid4().hex[:12]}"
+def _generate_trace_id() -> str | None:
+    """Generate an opaque random trace ID (spec/dispatch.md, T1), or None on entropy failure."""
+    from afd.core.dispatch_id import try_create_trace_id
+
+    return try_create_trace_id()
 
 
 class DirectClient:
@@ -461,6 +462,10 @@ class DirectClient:
         """
         start_time = time.perf_counter() if self.options.debug else 0
         trace_id = (context.trace_id if context else None) or _generate_trace_id()
+        if trace_id is None:
+            from afd.core.dispatch_id import trace_id_entropy_error
+
+            return failure(trace_id_entropy_error())
 
         self._debug(f"[{trace_id}] Calling {name}", args)
 
@@ -792,7 +797,7 @@ class DirectClient:
             ... ])
         """
         start_time = time.perf_counter()
-        trace_id = (context.trace_id if context else None) or _generate_trace_id()
+        trace_id = (context.trace_id if context else None) or ""
         if _is_apps_context(context):
             return DirectPipelineResult(
                 success=False,
@@ -816,11 +821,26 @@ class DirectClient:
                 total_duration_ms=(time.perf_counter() - start_time) * 1000,
             )
 
-        async def call(command: str, args: dict[str, Any] | None, derived: str | None) -> Any:
+        async def call(
+            command: str,
+            args: dict[str, Any] | None,
+            derived: str | None,
+            step_trace_id: str | None,
+        ) -> Any:
+            fresh_trace = step_trace_id or _generate_trace_id()
+            if fresh_trace is None:
+                from afd.core.dispatch_id import trace_id_entropy_error
+
+                return failure(trace_id_entropy_error())
+            if context is None:
+                step_context = DirectCallContext(trace_id=fresh_trace)
+            else:
+                step_context = copy.copy(context)
+                step_context.trace_id = fresh_trace
             return await self.call(
                 command,
                 args,
-                context,
+                step_context,
                 output_budget=output_budget,
                 _derived_idempotency_key=derived,
             )
@@ -938,7 +958,14 @@ class DirectCommandRegistry:
 
         if _is_apps_context(context):
             return failure(call_not_granted())
-        context = _bind_allow(context or DirectContext(trace_id=_generate_trace_id()), allow)
+        if context is None:
+            fresh_trace = _generate_trace_id()
+            if fresh_trace is None:
+                from afd.core.dispatch_id import trace_id_entropy_error
+
+                return failure(trace_id_entropy_error())
+            context = DirectContext(trace_id=fresh_trace)
+        context = _bind_allow(context, allow)
         if not _is_allowed(context, name):
             return failure(_not_allowed(name))
         # server.execute also routes MCP meta-tools, which build a fresh MCP context.

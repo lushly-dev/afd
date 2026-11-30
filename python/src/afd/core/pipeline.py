@@ -1077,7 +1077,12 @@ async def _call_step(
         invoke_executor,
     )
     from afd.core.commands import CommandContext as CoreCommandContext
+    from afd.core.dispatch_id import trace_id_entropy_error, try_create_trace_id
     from afd.core.idempotency_keys import with_derived_idempotency_key
+
+    step_trace = try_create_trace_id()
+    if step_trace is None:
+        return CommandResult(success=False, error=trace_id_entropy_error())
 
     per_step: Any
     if context is not None:
@@ -1086,6 +1091,7 @@ async def _call_step(
         extra_src = getattr(context, "extra", None)
         actor = getattr(context, "actor", None)
         updates: dict[str, Any] = {
+            "trace_id": step_trace,
             "extra": copy_extra(extra_src) if isinstance(extra_src, Mapping) else {},
             "actor": _copy.copy(actor) if actor is not None else None,
             "output_budget": None,
@@ -1096,7 +1102,7 @@ async def _call_step(
             clone_context_with(context, **updates), "pipeline", index
         )
     else:
-        per_step = CoreCommandContext()
+        per_step = CoreCommandContext(trace_id=step_trace)
         if deadline_event is not None:
             per_step = clone_context_with(
                 per_step, **deadline_signal_updates(per_step, deadline_event)

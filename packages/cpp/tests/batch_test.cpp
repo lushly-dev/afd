@@ -180,7 +180,23 @@ TEST_CASE("the inline runner treats parallelism as an upper bound") {
     CHECK(batch.summary.success_count == 4);
 }
 
-TEST_CASE("each command gets <trace>-<index>, and the batch metadata carries the trace") {
+TEST_CASE(
+    "each command gets an independent opaque trace ID, and batch metadata carries the trace") {
+    const auto is_opaque_trace = [](const std::string& id) {
+        if (id.size() != 32) {
+            return false;
+        }
+        bool non_zero = false;
+        for (const char c : id) {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                return false;
+            }
+            if (c != '0') {
+                non_zero = true;
+            }
+        }
+        return non_zero;
+    };
     std::vector<std::string> traces;
     afd::CommandContext context;
     context.trace_id = "trace-9";
@@ -191,7 +207,11 @@ TEST_CASE("each command gets <trace>-<index>, and the batch metadata carries the
             return afd::success(input);
         },
         context);
-    CHECK(traces == std::vector<std::string>{"trace-9-0", "trace-9-1"});
+    REQUIRE(traces.size() == 2);
+    CHECK(is_opaque_trace(traces[0]));
+    CHECK(is_opaque_trace(traces[1]));
+    CHECK(traces[0] != traces[1]);
+    CHECK(traces[0].find("trace-9") == std::string::npos);
     CHECK(batch.metadata->trace_id == "trace-9");
 
     auto clock = std::make_shared<afd::ManualClock>(1767225600000);
@@ -201,7 +221,8 @@ TEST_CASE("each command gets <trace>-<index>, and the batch metadata carries the
                                return afd::success(input);
                            },
                            {}, {.clock = clock});
-    CHECK(untraced.metadata->trace_id == "batch-1767225600000");
+    REQUIRE(untraced.metadata->trace_id.has_value());
+    CHECK(is_opaque_trace(*untraced.metadata->trace_id));
     CHECK(untraced.timing.started_at == "2026-01-01T00:00:00.000Z");
 }
 
@@ -290,7 +311,8 @@ TEST_CASE("the registry runs batches through execute, with validation and middle
     CHECK(batch.results[0].result.success);
     CHECK(batch.results[1].result.error->code == "VALIDATION_ERROR"); // no input: null
     CHECK(batch.results[2].result.error->code == "COMMAND_NOT_FOUND");
-    CHECK(batch.results[0].result.metadata->trace_id->rfind("batch-", 0) == 0);
+    REQUIRE(batch.results[0].result.metadata->trace_id.has_value());
+    CHECK(batch.results[0].result.metadata->trace_id->size() == 32);
 }
 
 #if AFD_ENABLE_THREADS

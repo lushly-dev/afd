@@ -64,7 +64,8 @@ describe('batch delegation', () => {
 		expect(passedContext).toBe(context);
 		expect(options).toEqual({ devMode: false });
 		expect(result.results[0]?.result).toMatchObject({ success: true, data: { value: 'a' } });
-		expect(result.results[0]?.result.metadata?.traceId).toBe('trace-1-0');
+		expect(result.results[0]?.result.metadata?.traceId).toMatch(/^[0-9a-f]{32}$/);
+		expect(result.results[0]?.result.metadata?.traceId).not.toContain('trace-1');
 	});
 
 	it('reports an invalid envelope with the core wording', async () => {

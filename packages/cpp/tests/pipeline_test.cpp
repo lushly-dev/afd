@@ -1,6 +1,7 @@
 // Pipeline execution semantics from packages/core/src/pipeline-executor.ts.
 #include "afd/afd.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -55,7 +56,12 @@ TEST_CASE("steps chain through references; data is the last successful step's") 
     CHECK(calls.inputs[0] == afd::Json{{"query", "milk"}});
     CHECK(calls.inputs[1] ==
           afd::Json::parse(R"({"id":"milk","from":"milk","first":{"query":"milk"}})"));
-    CHECK(calls.traces == std::vector<std::string>{"p1-step-0", "p1-step-1"});
+    REQUIRE(calls.traces.size() == 2);
+    CHECK(calls.traces[0].size() == 32);
+    CHECK(calls.traces[1].size() == 32);
+    CHECK(calls.traces[0] != calls.traces[1]);
+    CHECK(calls.traces[0].find("p1") == std::string::npos);
+    CHECK(calls.traces[0].find("-step-") == std::string::npos);
     CHECK(result.data == calls.inputs[1]);
     CHECK(result.metadata.completed_steps == 2);
     CHECK(result.metadata.total_steps == 2);
@@ -210,17 +216,25 @@ TEST_CASE("metadata aggregates successful steps like the pipeline-result fixture
     CHECK(afd::Json(*result.steps[0].metadata) == afd::Json{{"confidence", 0.9}});
 }
 
-TEST_CASE("a caller trace ID is shared by every step") {
+TEST_CASE("each pipeline step gets an independent opaque trace ID") {
     Calls calls;
     afd::CommandContext context;
     context.trace_id = "caller";
     (void)afd::execute_pipeline(
         afd::Json::parse(R"({"steps":[{"command":"a-b"},{"command":"c-d"}]})"), recorder(calls),
         context);
-    CHECK(calls.traces == std::vector<std::string>{"caller", "caller"});
+    REQUIRE(calls.traces.size() == 2);
+    CHECK(calls.traces[0] != calls.traces[1]);
+    for (const auto& trace : calls.traces) {
+        CHECK(trace.size() == 32);
+        CHECK(trace.find("caller") == std::string::npos);
+        CHECK(std::all_of(trace.begin(), trace.end(), [](unsigned char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        }));
+    }
 }
 
-TEST_CASE("DirectClient::pipe numbers step trace IDs by calls made") {
+TEST_CASE("DirectClient::pipe gives each executed step an independent opaque trace ID") {
     auto registry = std::make_shared<afd::CommandRegistry>();
     std::vector<std::string> traces;
     for (const char* name : {"todo-one", "todo-two"}) {
@@ -241,7 +255,11 @@ TEST_CASE("DirectClient::pipe numbers step trace IDs by calls made") {
     const auto result = client.pipe(afd::Json::parse(R"({"steps":[
         {"command":"todo-one"},{"command":"todo-skip","when":{"$exists":"$prev.missing"}},{"command":"todo-two"}]})"),
                                     context);
-    CHECK(traces == std::vector<std::string>{"t-step-0", "t-step-1"});
+    REQUIRE(traces.size() == 2);
+    CHECK(traces[0].size() == 32);
+    CHECK(traces[1].size() == 32);
+    CHECK(traces[0] != traces[1]);
+    CHECK(traces[0].find("-step-") == std::string::npos);
     CHECK(result.metadata.completed_steps == 2);
 }
 

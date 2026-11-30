@@ -18,6 +18,7 @@
 
 #include "detail/approval_admission.hpp"
 #include "detail/approval_tag.hpp"
+#include "detail/dispatch_id.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/json_io.hpp"
 #include "detail/random_unit.hpp"
@@ -114,15 +115,23 @@ std::string random_uuid(RandomSource& random) {
 }
 
 CommandMiddleware create_auto_trace_id_middleware(TraceIdOptions options) {
-    auto generate = std::move(options.generate);
-    if (!generate) {
-        std::shared_ptr<RandomSource> random =
-            options.random ? std::move(options.random) : std::make_shared<SystemRandom>();
-        generate = [random] { return random_uuid(*random); };
-    }
-    return [generate](std::string_view, const Json&, CommandContext& context, const Next& next) {
+    auto custom = std::move(options.generate);
+    return [custom = std::move(custom)](std::string_view, const Json&, CommandContext& context,
+                                        const Next& next) {
         if (!context.trace_id || context.trace_id->empty()) {
-            context.trace_id = generate();
+            if (custom) {
+                context.trace_id = custom();
+            } else {
+                auto generated = detail::new_trace_id();
+                if (!generated) {
+                    return failure(create_error(
+                        error_codes::COMMAND_EXECUTION_ERROR,
+                        "Cannot draw a trace id: the secure random source failed",
+                        {.suggestion = "The system random source failed; try again later",
+                         .retryable = true}));
+                }
+                context.trace_id = std::move(*generated);
+            }
         }
         return next();
     };

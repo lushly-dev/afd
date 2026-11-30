@@ -451,5 +451,113 @@
 				"hooks": ["mw1:before", "mw2:before", "handler", "mw2:after", "mw1:after"]
 			}
 		}
-	]
+	],
+	"traceId": {
+		"format": {
+			"length": 32,
+			"pattern": "^[0-9a-f]{32}$",
+			"nonZero": true
+		},
+		"cases": [
+			{
+				"id": "single-generated",
+				"description": "Generated trace ids on consecutive single calls are distinct opaque 32-hex ids",
+				"rule": "T1",
+				"run": {
+					"kind": "calls",
+					"count": 2
+				},
+				"expect": {
+					"distinctIds": 2,
+					"wellFormed": true
+				}
+			},
+			{
+				"id": "single-caller-preserved",
+				"description": "A non-empty caller trace id on a single call is preserved",
+				"rule": "T3",
+				"run": {
+					"kind": "call",
+					"traceId": "caller-trace-1"
+				},
+				"expect": {
+					"traceId": "caller-trace-1"
+				}
+			},
+			{
+				"id": "single-empty-generates",
+				"description": "An empty string caller trace id on a single call is treated as unset and generates an opaque 32-hex id",
+				"rule": "T3",
+				"run": {
+					"kind": "call",
+					"traceId": ""
+				},
+				"expect": {
+					"wellFormed": true
+				}
+			},
+			{
+				"id": "batch-items-independent",
+				"description": "Batch items receive independent opaque trace ids while BatchResult.metadata.traceId keeps the caller trace id",
+				"rule": "T2",
+				"run": {
+					"kind": "batch",
+					"count": 3,
+					"traceId": "caller-batch"
+				},
+				"expect": {
+					"metadataTraceId": "caller-batch",
+					"distinctIds": 3,
+					"wellFormed": true,
+					"neverContains": ["caller-batch", "-0", "-1", "-2"]
+				}
+			},
+			{
+				"id": "batch-untraced-metadata",
+				"description": "An untraced batch generates an opaque metadata trace id distinct from every item trace id",
+				"rule": "T1",
+				"run": {
+					"kind": "batch",
+					"count": 2
+				},
+				"expect": {
+					"metadataWellFormed": true,
+					"distinctIds": 2,
+					"wellFormed": true,
+					"metadataDistinctFromItems": true
+				}
+			},
+			{
+				"id": "pipeline-steps-independent",
+				"description": "Pipeline steps receive independent opaque trace ids with no pipeline id or step suffix",
+				"rule": "T2",
+				"run": {
+					"kind": "pipeline",
+					"id": "caller-pipe-id",
+					"count": 3,
+					"traceId": "caller-pipe"
+				},
+				"expect": {
+					"distinctIds": 3,
+					"wellFormed": true,
+					"neverContains": ["caller-pipe", "caller-pipe-id", "-step-"]
+				}
+			},
+			{
+				"id": "does-not-consume-context-random",
+				"description": "Generating trace ids does not draw from context.random",
+				"rule": "T1",
+				"run": {
+					"kind": "batch-random",
+					"count": 2,
+					"random": [0.125, 0.375]
+				},
+				"expect": {
+					"wellFormed": true,
+					"distinctIds": 2,
+					"handlerDraws": [0.125, 0.375]
+				}
+			}
+		]
+	}
 }

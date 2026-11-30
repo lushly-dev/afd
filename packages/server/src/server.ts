@@ -460,7 +460,6 @@ function createServerCore(options: McpHandlerOptions) {
 			maxBatchSize,
 			maxBatchParallelism,
 			metaTools: false,
-			callTracePrefix: 'rpc',
 		});
 		const mutationNames = new Set(
 			remoteCommands.filter((command) => command.mutation === true).map((command) => command.name)

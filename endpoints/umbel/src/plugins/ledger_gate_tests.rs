@@ -1,6 +1,7 @@
 //! The plugin gate keeps each call's record apart, whatever trace ids its callers give (#3416):
-//! a caller chooses an `afd-pipe` pipeline's id, and so its steps' trace ids, so another caller
-//! can send a call under the same trace id while the first is still running. Each keeps its own
+//! a caller chooses its own call's trace id, so another caller can send a call under the trace
+//! id a running call has (before #3430 an `afd-pipe` pipeline's id also named its steps' trace
+//! ids, `<id>-step-<i>`; they are now random). Each keeps its own
 //! `changes` range and erasure notice.
 
 use std::sync::Arc;
@@ -152,9 +153,10 @@ async fn two_calls_sharing_a_trace_id_keep_their_own_changes_and_erasure_notices
         .unwrap();
     let registry = host.registry();
     let actor = || Actor::new(ActorKind::Agent).with_id("a");
-    // Ada's pipeline, whose id she chose, run as the MCP server's `afd-pipe` runs one: each step
-    // through the registry under the trace id AFD derives from that id, `shared-step-0`. Its step
-    // writes, then waits while Bo's call runs.
+    // Ada's pipeline, run as the MCP server's `afd-pipe` runs one: each step through the registry
+    // under the trace id AFD gives it (random and independent since #3430). Its step writes, then
+    // waits while Bo's call runs. A caller still chooses its own call's trace id, so Bo sends his
+    // under the very id Ada's step runs under.
     let request: afd::PipelineRequest = serde_json::from_value(json!({
         "id": "shared",
         "steps": [{ "command": "lg-write", "input": { "space": "main", "tag": "ada", "wait": true } }],
@@ -162,11 +164,14 @@ async fn two_calls_sharing_a_trace_id_keep_their_own_changes_and_erasure_notices
     .unwrap();
     let base = host.context(actor());
     let steps = Arc::clone(&registry);
+    let step_trace: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+    let seen = Arc::clone(&step_trace);
     let executor: afd::CommandExecutor = Arc::new(move |command, input, step| {
         let registry = Arc::clone(&steps);
         let mut context = base.clone();
         if let Some(trace) = step.get("traceId").and_then(Value::as_str) {
             context.trace_id = Some(trace.to_owned());
+            *seen.lock().unwrap() = Some(trace.to_owned());
         }
         Box::pin(async move { registry.execute(&command, input, Some(context)).await })
     });
@@ -183,7 +188,11 @@ async fn two_calls_sharing_a_trace_id_keep_their_own_changes_and_erasure_notices
             return None;
         }
         let mut context = host.context(actor());
-        context.trace_id = Some("shared-step-0".to_owned());
+        context.trace_id = step_trace.lock().unwrap().clone();
+        assert!(
+            context.trace_id.is_some(),
+            "Ada's step ran under a trace id"
+        );
         let bo = registry
             .execute(
                 "lg-write",
@@ -200,6 +209,7 @@ async fn two_calls_sharing_a_trace_id_keep_their_own_changes_and_erasure_notices
     let ada_step = &ada.steps[0];
     assert!(ada_step.error.is_none(), "{ada_step:?}");
     assert!(bo.success, "{bo:?}");
+    let shared_trace = step_trace.lock().unwrap().clone().unwrap();
     let ada_rev = ada_step.data.as_ref().unwrap()["rev"].clone();
     let bo_rev = bo.data.as_ref().unwrap()["rev"].clone();
     assert_ne!(ada_rev, bo_rev);
@@ -224,7 +234,9 @@ async fn two_calls_sharing_a_trace_id_keep_their_own_changes_and_erasure_notices
         .collect();
     let ada_event = events
         .iter()
-        .find(|event| event["traceId"] == "shared-step-0" && event["changes"]["toRev"] == ada_rev)
+        .find(|event| {
+            event["traceId"] == json!(shared_trace) && event["changes"]["toRev"] == ada_rev
+        })
         .unwrap_or_else(|| panic!("no event of Ada's step with her revision: {events:#?}"));
     assert_eq!(
         ada_event["changes"],

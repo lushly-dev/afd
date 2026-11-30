@@ -205,7 +205,7 @@ pub(crate) async fn build_context(
     context.interface = Some(CommandInterface::Mcp);
     context.server_mut().remote = true;
     context.server_mut().instance_guard = instance_guard;
-    if context.trace_id.is_none() {
+    if context.trace_id.as_deref().is_none_or(str::is_empty) {
         context.trace_id = trace_id;
     }
     Ok(with_context_defaults(context, defaults))

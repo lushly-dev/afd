@@ -7,6 +7,7 @@
  */
 
 import type { CommandContext } from './commands.js';
+import type { CommandError } from './errors.js';
 
 /** The context key the engine sets (`spec/context-fields.md`: a reserved name). */
 export const DISPATCH_ID_KEY = 'dispatchId';
@@ -28,6 +29,47 @@ export function createDispatchId(): string {
 	let binary = '';
 	for (const byte of bytes) binary += String.fromCharCode(byte);
 	return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Try to draw a fresh trace id (`spec/dispatch.md`, "Trace ids", T1): 128 bits from the
+ * platform's cryptographic random source (non-zero), encoded as 32 lowercase hex digits. Never
+ * drawn from `context.random`, so a journal's tape is unchanged. Returns `undefined` when the
+ * platform random source throws or returns all zeros.
+ */
+export function tryCreateTraceId(): string | undefined {
+	const bytes = new Uint8Array(16);
+	try {
+		for (let i = 0; i < 64; i++) {
+			globalThis.crypto.getRandomValues(bytes);
+			if (bytes.some((b) => b !== 0)) {
+				return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+			}
+		}
+	} catch {
+		return undefined;
+	}
+	return undefined;
+}
+
+/** Structured error returned when `tryCreateTraceId` fails (`spec/dispatch.md`, T1). */
+export function traceIdEntropyError(): CommandError {
+	return {
+		code: 'COMMAND_EXECUTION_ERROR',
+		message: 'Cannot draw a trace id: the secure random source failed',
+		suggestion: 'The system random source failed; try again later',
+		retryable: true,
+	};
+}
+
+/**
+ * A fresh trace id (`spec/dispatch.md`, "Trace ids", T1); throws if the platform cryptographic
+ * random source fails.
+ */
+export function createTraceId(): string {
+	const id = tryCreateTraceId();
+	if (!id) throw new Error('Cannot draw a trace id: the secure random source failed');
+	return id;
 }
 
 /**

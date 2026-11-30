@@ -69,6 +69,44 @@ def create_dispatch_id() -> str:
     return base64.urlsafe_b64encode(secrets.token_bytes(16)).rstrip(b"=").decode("ascii")
 
 
+def try_create_trace_id() -> str | None:
+    """Try to draw a fresh trace id (``spec/dispatch.md``, "Trace ids", T1): 128 bits from
+    :func:`secrets.token_bytes` (non-zero), encoded as 32 lowercase hex digits. Never drawn from
+    ``context.random``, so a journal's tape is unchanged. Returns ``None`` when platform entropy
+    fails or returns all zeros."""
+    try:
+        for _ in range(64):
+            raw = secrets.token_bytes(16)
+            if any(raw):
+                return raw.hex()
+    except (OSError, NotImplementedError):
+        # ``os.urandom``, behind ``secrets``, raises ``NotImplementedError`` when no source exists.
+        return None
+    return None
+
+
+def trace_id_entropy_error() -> Any:
+    """Structured ``COMMAND_EXECUTION_ERROR`` when trace-id entropy fails."""
+    from afd.core.errors import CommandError
+
+    return CommandError(
+        code="COMMAND_EXECUTION_ERROR",
+        message="Cannot draw a trace id: the secure random source failed",
+        suggestion="The system random source failed; try again later",
+        retryable=True,
+    )
+
+
+def create_trace_id() -> str:
+    """A fresh trace id (``spec/dispatch.md``, "Trace ids", T1): 128 bits from
+    :func:`secrets.token_bytes` (non-zero), encoded as 32 lowercase hex digits. Never drawn from
+    ``context.random``, so a journal's tape is unchanged."""
+    trace_id = try_create_trace_id()
+    if trace_id is None:
+        raise RuntimeError("Cannot draw a trace id: the secure random source failed")
+    return trace_id
+
+
 def _lookup(context: object) -> str | None:
     key = id(context)
     if key in _MASKED.get():

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import copy
-import time
-import uuid
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -168,9 +166,11 @@ _MCP_ACTOR = Actor(kind="agent")
 """The default actor of a call over MCP."""
 
 
-def new_trace_id(prefix: str) -> str:
-    """A unique trace ID for one tool call, like the TypeScript server's."""
-    return f"{prefix}-{int(time.time() * 1000)}-{uuid.uuid4().hex[:10]}"
+def new_trace_id(_prefix: str = "") -> str:
+    """An opaque random trace ID for one tool call (``spec/dispatch.md``, T1)."""
+    from afd.core.dispatch_id import create_trace_id
+
+    return create_trace_id()
 
 
 def is_command_accessible(
@@ -244,7 +244,21 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
         active_context: str | None,
         view: ScopeView | None = None,
         caller_context: CommandContext | None = None,
-    ) -> CommandContext:
+        *,
+        generate_trace: bool = True,
+    ) -> CommandContext | None:
+        from afd.core.dispatch_id import try_create_trace_id
+
+        def resolve_trace(existing: str | None) -> tuple[bool, str | None]:
+            if existing:
+                return True, existing
+            if not generate_trace:
+                return True, None
+            generated = try_create_trace_id()
+            if generated is None:
+                return False, None
+            return True, generated
+
         # Precedence (spec/context-fields.md, "Trusted code wins"):
         # 1. Declared context fields from the request's _meta (caller claims)
         # 2. The host's context_hook values (trusted code wins over _meta)
@@ -268,13 +282,16 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
         )
         request_key = _ROUTE_KEY.get()
         if caller_context is not None:
+            ok_trace, trace_id = resolve_trace(caller_context.trace_id)
+            if not ok_trace:
+                return None
             caller_budget = (
                 current_output_budget_ask()
                 if current_output_budget_ask() is not None
                 else getattr(caller_context, "_output_budget_ask", None)
             )
             return CommandContext(
-                trace_id=caller_context.trace_id or new_trace_id(prefix),
+                trace_id=trace_id,
                 timeout=caller_context.timeout,
                 extra={
                     **current_context_field_values(),
@@ -300,13 +317,16 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
         hook_ctx = outcome.context if outcome is not None else None
         approver_call = current_approver_call()
         if hook_ctx is not None:
+            ok_trace, trace_id = resolve_trace(hook_ctx.trace_id)
+            if not ok_trace:
+                return None
             budget_ask = (
                 hook_ctx._output_budget_ask
                 if hook_ctx._output_budget_ask is not None
                 else current_output_budget_ask()
             )
             ctx = CommandContext(
-                trace_id=hook_ctx.trace_id or new_trace_id(prefix),
+                trace_id=trace_id,
                 timeout=hook_ctx.timeout,
                 extra={
                     **current_context_field_values(),
@@ -331,8 +351,11 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             if approver_call is not None:
                 bind_approver(ctx, approver_call)
             return ctx
+        ok_trace, trace_id = resolve_trace(None)
+        if not ok_trace:
+            return None
         ctx = CommandContext(
-            trace_id=new_trace_id(prefix),
+            trace_id=trace_id,
             extra={
                 **current_context_field_values(),
                 "interface": "mcp",
@@ -474,7 +497,8 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
         and S3 for a step that names a ``keyed`` command on a server with the idempotency step.
         Credentials the step cannot bind are raised to the lane, which answers an internal
         error naming no one."""
-        probe = mcp_context("probe", active_context, view, caller_context)
+        probe = mcp_context("probe", active_context, view, caller_context, generate_trace=False)
+        assert probe is not None
         # Decided as the engine decides it: a key the outer handler was given is none (K6), and
         # a derived or restored one is the engine's.
         key = resolve_idempotency_key(probe)
@@ -571,6 +595,10 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 return command_failure(key_refused)
             if getattr(command, "confirmation_mode", None) == "host-verified":
                 ctx = mcp_context("afd-call", active_context, view, caller_context)
+                if ctx is None:
+                    from afd.core.dispatch_id import trace_id_entropy_error
+
+                    return command_failure(trace_id_entropy_error())
                 return await dispatch_host_verified(command, command_input, ctx)
 
             refused = await unconfirmed(
@@ -583,6 +611,10 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
 
             routed(command_name)
             ctx = mcp_context("afd-call", active_context, view, caller_context)
+            if ctx is None:
+                from afd.core.dispatch_id import trace_id_entropy_error
+
+                return command_failure(trace_id_entropy_error())
             if deps.dispatch_task is not None:
                 task_result = await deps.dispatch_task(command, command_input, ctx)
                 if task_result is not None:
@@ -657,12 +689,15 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             if refused is not None:
                 return refused
             request = without_confirm(args)
+            batch_ctx = mcp_context("batch", active_context, view, caller_context)
+            if batch_ctx is None:
+                from afd.core.dispatch_id import trace_id_entropy_error
+
+                return create_failed_batch_result(trace_id_entropy_error())
             return await approved_up_front(
                 "afd-batch",
                 request,
-                lambda: deps.execute_batch(
-                    request, mcp_context("batch", active_context, view, caller_context)
-                ),
+                lambda: deps.execute_batch(request, batch_ctx),
                 create_failed_batch_result,
             )
 
@@ -697,12 +732,15 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             if refused is not None:
                 return refused
             request = without_confirm(args)
+            pipe_ctx = mcp_context("pipeline", active_context, view, caller_context)
+            if pipe_ctx is None:
+                from afd.core.dispatch_id import trace_id_entropy_error
+
+                return create_pipeline_failure(trace_id_entropy_error())
             return await approved_up_front(
                 "afd-pipe",
                 request,
-                lambda: deps.execute_pipeline(
-                    request, mcp_context("pipeline", active_context, view, caller_context)
-                ),
+                lambda: deps.execute_pipeline(request, pipe_ctx),
                 create_pipeline_failure,
             )
 
@@ -769,6 +807,10 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                     return command_failure(key_refused)
                 if getattr(command, "confirmation_mode", None) == "host-verified":
                     ctx = mcp_context("trace", active_context, view, caller_context)
+                    if ctx is None:
+                        from afd.core.dispatch_id import trace_id_entropy_error
+
+                        return command_failure(trace_id_entropy_error())
                     return await dispatch_host_verified(command, params, ctx)
                 refused = await unconfirmed(
                     [ConfirmationStep(command.name, params)],
@@ -779,6 +821,10 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                     return refused
                 routed(command.name)
                 ctx = mcp_context("trace", active_context, view, caller_context)
+                if ctx is None:
+                    from afd.core.dispatch_id import trace_id_entropy_error
+
+                    return command_failure(trace_id_entropy_error())
                 if deps.dispatch_task is not None:
                     task_result = await deps.dispatch_task(command, params, ctx)
                     if task_result is not None:
@@ -805,6 +851,10 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 return command_failure(key_refused)
         if command is not None and getattr(command, "confirmation_mode", None) == "host-verified":
             ctx = mcp_context("trace", active_context, view, caller_context)
+            if ctx is None:
+                from afd.core.dispatch_id import trace_id_entropy_error
+
+                return command_failure(trace_id_entropy_error())
             return await dispatch_host_verified(command, command_input, ctx)
         acknowledged = False
         if (
@@ -827,6 +877,10 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
 
         routed(tool_name)
         ctx = mcp_context("trace", active_context, view, caller_context)
+        if ctx is None:
+            from afd.core.dispatch_id import trace_id_entropy_error
+
+            return command_failure(trace_id_entropy_error())
         if command is not None and deps.dispatch_task is not None:
             task_result = await deps.dispatch_task(command, command_input, ctx)
             if task_result is not None:

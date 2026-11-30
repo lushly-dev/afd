@@ -17,6 +17,7 @@
 import type { BatchCommand, BatchCommandResult, BatchRequest, BatchResult } from './batch.js';
 import { createBatchResult, createFailedBatchResult } from './batch.js';
 import type { CommandContext } from './commands.js';
+import { traceIdEntropyError, tryCreateTraceId } from './dispatch-id.js';
 import type { CommandError } from './errors.js';
 import { withDerivedIdempotencyKey } from './idempotency-keys.js';
 import type { CommandExecutor } from './pipeline-executor.js';
@@ -231,7 +232,13 @@ export async function executeBatch(
 	const deadline =
 		batchOptions.timeout === undefined ? undefined : startTime + batchOptions.timeout;
 	const callerSignal = context.signal instanceof AbortSignal ? context.signal : undefined;
-	const batchTraceId = context.traceId ?? `batch-${Date.now()}`;
+	const batchTraceId =
+		typeof context.traceId === 'string' && context.traceId.length > 0
+			? context.traceId
+			: tryCreateTraceId();
+	if (!batchTraceId) {
+		return createFailedBatchResult(traceIdEntropyError(), { startedAt });
+	}
 	const timeoutError: CommandError = {
 		code: 'BATCH_TIMEOUT',
 		message: `Batch timeout exceeded (${batchOptions.timeout}ms)`,
@@ -266,16 +273,17 @@ export async function executeBatch(
 		const signal = callerSignal
 			? AbortSignal.any([callerSignal, controller.signal])
 			: controller.signal;
+		const itemTraceId = tryCreateTraceId();
+		if (!itemTraceId) {
+			return { success: false, error: traceIdEntropyError() };
+		}
 		const execution = settle(
 			execute,
 			command.command,
 			command.input,
-			// Each item runs under the key derived from the request's (spec/idempotency.md, K4).
-			withDerivedIdempotencyKey(
-				{ ...context, signal, traceId: `${batchTraceId}-${index}` },
-				'batch',
-				index
-			),
+			// Each item gets its own independent opaque traceId (spec/dispatch.md, T2)
+			// and runs under the key derived from the request's (spec/idempotency.md, K4).
+			withDerivedIdempotencyKey({ ...context, signal, traceId: itemTraceId }, 'batch', index),
 			devMode
 		);
 		if (remainingMs === undefined) return execution;

@@ -478,7 +478,21 @@ impl McpServer {
         }
         // With authorization, the request reached here only with verified credentials.
         let credentials = authz::check_request(self, context)?;
-        let mut base = self.base_context().with_trace_id(router::trace_id("task")?);
+        let mut base = self.base_context();
+        match router::trace_id() {
+            Ok(Some(id)) => base = base.with_trace_id(id),
+            Ok(None) => {}
+            Err(message) => {
+                return Err(ErrorData::internal_error(
+                    "Internal error",
+                    Some(json!({
+                        "code": error_codes::COMMAND_EXECUTION_ERROR,
+                        "message": message,
+                        "suggestion": "The system random source failed; try again later",
+                    })),
+                ));
+            }
+        }
         let mut defaults = self.inner.context_defaults.clone();
         if let Some(credentials) = &credentials {
             base.credentials = Some(Arc::clone(credentials));

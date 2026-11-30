@@ -209,7 +209,8 @@ describe('executePipeline', () => {
 			userId: 'u1',
 		});
 
-		expect(receivedCtx?.traceId).toBe('custom-trace');
+		expect(receivedCtx?.traceId).toMatch(/^[0-9a-f]{32}$/);
+		expect(receivedCtx?.traceId).not.toBe('custom-trace');
 		expect(receivedCtx?.userId).toBe('u1');
 	});
 

@@ -73,8 +73,8 @@ public:
     /// 1. `allow` rejects: COMMAND_NOT_ALLOWED.
     /// 2. Unknown to this client: UNKNOWN_TOOL, with `data` listing the available commands and
     ///    close matches.
-    /// 3. The context gets a trace ID (`trace-<ms>-<random>`) and this client's actor if it has
-    ///    none, and this client's surface.
+    /// 3. The context gets an opaque 32-hex trace ID (`spec/dispatch.md`, T1) and this client's
+    ///    actor if it has none, and this client's surface.
     /// 4. With a positive `context.timeout_ms`, the cancellation token carries the deadline, and a
     ///    call that finishes past it returns TIMEOUT. A synchronous handler is not interrupted.
     /// 5. Client middleware, then `CommandRegistry::execute`.
@@ -88,8 +88,7 @@ public:
                                      CommandContext context = {}) const;
 
     /// Runs a pipeline whose steps go through `call`, so every step gets this client's
-    /// allow-list, exposure and timeouts. Steps get the trace ID `<trace>-step-<k>`, where `k`
-    /// counts the calls actually made.
+    /// allow-list, exposure and timeouts. Each step gets its own opaque 32-hex trace ID.
     [[nodiscard]] PipelineResult pipe(const PipelineRequest& request,
                                       CommandContext context = {}) const;
     [[nodiscard]] PipelineResult pipe(const Json& request, CommandContext context = {}) const;

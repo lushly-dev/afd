@@ -1,6 +1,7 @@
 //! Usage, and what a trace id counts: bo lists only his own usage, is shown no trace id of his
-//! own calls, and is shown no trace id of the events of ada's he reads, whose ids count no batch
-//! item and no call (#3297).
+//! own calls, and is shown no trace id of the events of ada's he reads (#3297) or of her stored
+//! records' provenance (#3406). The trace ids ada is shown of her own writes are opaque and
+//! independent (`spec/dispatch.md` T1, T2): they count no batch item and no call.
 use serde_json::{Value, json};
 
 use super::{Writes, before_reading, deployment, find_key, ok, write};
@@ -59,16 +60,15 @@ async fn bo_lists_only_his_own_usage() {
     eprintln!("usage: bo sees {} rows; first {}", rows.len(), rows[0]);
 }
 
-/// Whether `trace` ends with AFD's opaque suffix, 32 lowercase hex digits after the prefix,
-/// rather than a clock and a call counter (`<prefix>-<time>-<counter>`, before #3297).
+/// Whether `trace` is an AFD-generated trace id (`spec/dispatch.md` T1): 32 lowercase hex digits,
+/// not all zero, with no prefix, clock, call counter or batch index (`<prefix>-<time>-<counter>`
+/// and `<batch trace>-<index>` before #3430).
 fn opaque(trace: &str) -> bool {
-    trace.rsplit_once('-').is_some_and(|(prefix, digits)| {
-        !prefix.contains('-')
-            && digits.len() == 32
-            && digits
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
+    trace.len() == 32
+        && trace
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && trace.bytes().any(|b| b != b'0')
 }
 
 /// The trace ids each event of `records` shows `token`'s caller in `event-list`, in order. Each
@@ -146,10 +146,11 @@ async fn bos_own_answers_carry_no_trace_id() {
     }
 }
 
-// The 2026-11-08 follow-up row (#3297): AFD's `batch` gives each item the trace id
+// The 2026-11-08 follow-up row (#3297): AFD's `batch` gave each item the trace id
 // `<batch trace>-<index>`, and an event kept it as its `traceId`, so bo, reading the event of the
 // shared item of ada's batch `[private, shared]`, learned that an item he cannot read came
-// before it. bo is now shown no trace id of an event he did not write; ada still is of hers.
+// before it. bo is now shown no trace id of an event he did not write; ada still is of hers, and
+// each item's is its own opaque id, independent of the batch's and its index (#3406).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shared_event_counts_no_hidden_batch_item() {
     let deployment = deployment().await;
@@ -167,26 +168,43 @@ async fn a_shared_event_counts_no_hidden_batch_item() {
     )
     .await;
     let batch = hosted::result(&answer);
-    let record = find_key(&batch, "results")
-        .and_then(|items| find_key(&items[1], "data"))
-        .and_then(|data| data.get("id"))
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("{answer}"))
-        .to_owned();
+    let item = |index: usize| {
+        find_key(&batch, "results")
+            .and_then(|items| find_key(&items[index], "data"))
+            .and_then(|data| data.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{answer}"))
+            .to_owned()
+    };
+    let (hidden, record) = (item(0), item(1));
     let bos = event_traces(&client, &bo, std::slice::from_ref(&record)).await;
     assert_eq!(
         bos,
         vec![Vec::<String>::new()],
         "bo reads ada's batch item's trace id"
     );
-    let adas = event_traces(&client, &ada, &[record]).await.remove(0);
-    assert!(!adas.is_empty(), "ada is shown her own event's trace id");
+    // T1, T2 (#3430): what ada is shown of her own items is two opaque ids, unrelated to each
+    // other, so even a trace id that does reach someone else counts no item before it.
+    let adas = event_traces(&client, &ada, &[hidden, record]).await;
+    for traces in &adas {
+        assert!(!traces.is_empty(), "ada is shown her own event's trace id");
+        for trace in traces {
+            assert!(opaque(trace), "{trace} is not opaque: {adas:?}");
+        }
+    }
+    assert_ne!(adas[0][0], adas[1][0], "batch items share a trace id");
+    for trace in &adas[1] {
+        assert!(
+            !trace.starts_with(&adas[0][0]),
+            "the second item's trace id derives from the first's: {adas:?}"
+        );
+    }
 }
 
 // The 2026-11-10 follow-up row (#3297): AFD's trace ids were `<prefix>-<time>-<counter>`, a
 // per-process call counter, and an event kept its call's as `traceId`. Two shared records of
 // ada's written through one process with three private ones between them: bo is shown no trace
-// id of either event, and ada's own carry no counter (AFD's are now opaque).
+// id of either event, and ada's own are opaque random ids that count no calls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shared_events_count_no_calls_between_them() {
     let deployment = deployment().await;
@@ -237,8 +255,9 @@ async fn record_provenance_shows_bo_no_trace_id_of_adas_batch_writes() {
     let ada = deployment.login_token("ada").await;
     let bo = deployment.login_token("bo").await;
 
-    // 1. `memory-show` (current + history): ada writes `[private, shared]` in a batch so the
-    //    shared memory record's provenance carries `<batch trace>-1`.
+    // 1. `memory-show` (current + history): ada writes `[private, shared]` in a batch, so the
+    //    shared memory record's provenance carries the second item's trace id (once
+    //    `<batch trace>-1`, now an opaque id of its own, #3430).
     let mem_batch = call(
         &client,
         &ada,
@@ -276,13 +295,13 @@ async fn record_provenance_shows_bo_no_trace_id_of_adas_batch_writes() {
     .await;
     let ada_mem_traces = traces(&ada_mem);
     assert!(
-        ada_mem_traces.iter().any(|t| t.ends_with("-1")),
-        "ada must still see her own batch trace id in memory-show: {ada_mem}"
+        !ada_mem_traces.is_empty() && ada_mem_traces.iter().all(|t| opaque(t)),
+        "ada must still see her own batch item's opaque trace id in memory-show: {ada_mem}"
     );
 
     // 2. `knowledge-describe` & `knowledge-changes`: ada writes a new shared handbook file and
     //    runs `[private memory-remember, sources-sync]` in a batch so the document and its change
-    //    row carry `<batch trace>-1`.
+    //    row carry the second item's trace id.
     std::fs::write(
         deployment
             .dir
@@ -335,8 +354,8 @@ async fn record_provenance_shows_bo_no_trace_id_of_adas_batch_writes() {
         .unwrap_or_else(|| panic!("ada must see her own envelope.traceId: {ada_desc}"))
         .to_owned();
     assert!(
-        ada_doc_trace.ends_with("-1"),
-        "expected batch item -1 trace id: {ada_doc_trace}"
+        opaque(&ada_doc_trace),
+        "expected the batch item's own opaque trace id: {ada_doc_trace}"
     );
 
     let bo_changes = ok(
@@ -423,8 +442,9 @@ async fn record_provenance_shows_bo_no_trace_id_of_adas_batch_writes() {
         json!({ "space": "alpha", "proposal": prop_id }),
     )
     .await;
+    let ada_prop_traces = traces(&ada_prop);
     assert!(
-        traces(&ada_prop).iter().any(|t| t.ends_with("-1")),
-        "ada must still see her own proposal trace id: {ada_prop}"
+        !ada_prop_traces.is_empty() && ada_prop_traces.iter().all(|t| opaque(t)),
+        "ada must still see her own proposal's opaque trace id: {ada_prop}"
     );
 }

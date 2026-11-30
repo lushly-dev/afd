@@ -581,8 +581,10 @@ TEST_CASE("hostile RandomSource values and out-of-range journal tapes are safely
     REQUIRE(called.success);
     REQUIRE(called.metadata.has_value());
     REQUIRE(called.metadata->trace_id.has_value());
-    CHECK(called.metadata->trace_id->rfind("trace-1000-", 0) == 0);
-    CHECK(called.metadata->trace_id->size() == 18); // "trace-1000-" (11) + 7 base-36 chars
+    CHECK(called.metadata->trace_id->size() == 32);
+    for (const char c : *called.metadata->trace_id) {
+        CHECK(((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')));
+    }
 
     const auto piped =
         client.pipe(afd::create_pipeline({{.command = "echo-val", .input = afd::Json{{"k", 2}}}}));

@@ -74,15 +74,18 @@ fn random_uuid_is_a_version_4_uuid() {
 #[tokio::test]
 async fn the_trace_id_middleware_gives_the_handler_a_trace_id() {
     let (registry, _) = registry_with(0, "");
-    let options = TraceIdOptions {
-        random: Some(Arc::new(seeded_random("trace"))),
-        ..TraceIdOptions::default()
-    };
-    registry.add_middleware(create_auto_trace_id_middleware(options));
+    registry.add_middleware(create_auto_trace_id_middleware(TraceIdOptions::default()));
 
     let result = registry.execute("echo-run", json!({}), None).await;
-    let expected = random_uuid(&seeded_random("trace"));
-    assert_eq!(result.data.unwrap()["traceId"], expected);
+    let trace = result.data.unwrap()["traceId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(trace.len(), 32);
+    assert!(trace
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert!(trace.bytes().any(|b| b != b'0'));
 }
 
 #[tokio::test]

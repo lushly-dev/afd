@@ -29,7 +29,6 @@ from typing import (
     Protocol,
     runtime_checkable,
 )
-from uuid import uuid4
 
 from afd.core.actor import actor_kind_of
 from afd.core.clock import system_clock
@@ -100,9 +99,10 @@ def create_auto_trace_id_middleware(
     Must be outermost middleware so logging/timing see the generated trace ID.
 
     Args:
-        generate: Custom ID generator. Defaults to uuid4().
+        generate: Custom ID generator. Defaults to an opaque 128-bit cryptographic random
+            32-hex ID (``spec/dispatch.md``, T1).
     """
-    gen = generate or (lambda: str(uuid4()))
+    from afd.core.dispatch_id import trace_id_entropy_error, try_create_trace_id
 
     async def middleware(
         command_name: str,
@@ -111,7 +111,13 @@ def create_auto_trace_id_middleware(
         next_fn: NextFn,
     ) -> CommandResult[Any]:
         if not context.trace_id:
-            context.trace_id = gen()
+            if generate is not None:
+                context.trace_id = generate()
+            else:
+                trace_id = try_create_trace_id()
+                if trace_id is None:
+                    return CommandResult(success=False, error=trace_id_entropy_error())
+                context.trace_id = trace_id
         return await next_fn()
 
     return middleware

@@ -11,11 +11,14 @@ import {
 	type CommandMiddleware,
 	type CommandResult,
 	type ExposeOptions,
+	executeBatch,
+	executePipeline,
+	type RandomSource,
 	type Recovery,
 	success,
 } from '@lushly-dev/afd-core';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { postJsonRpc, toolResult, useCleanups } from '../../core/test-support/mcp-http.js';
 import { expectResult, loadSpec, loadVectors } from '../../core/test-support/vectors.js';
@@ -25,7 +28,9 @@ import { createContextCommands } from './bootstrap/registry.js';
 import type { ContextField } from './context-fields.js';
 import { createContextState } from './context-scope.js';
 import { createDirectRegistry, type ExposeInterface } from './direct-registry.js';
+import { createAutoTraceIdMiddleware } from './middleware.js';
 import { defineCommand } from './schema.js';
+import { createToolRouter } from './tool-router.js';
 
 interface DispatchCommandSpec {
 	name: string;
@@ -305,4 +310,223 @@ describe('spec/vectors/dispatch.json', () => {
 			}
 		});
 	}
+});
+
+interface TraceIdCase {
+	id: string;
+	description: string;
+	rule: string;
+	run: {
+		kind: 'calls' | 'call' | 'batch' | 'batch-random' | 'pipeline';
+		count?: number;
+		traceId?: string;
+		id?: string;
+		random?: number[];
+	};
+	expect: {
+		traceId?: string;
+		metadataTraceId?: string;
+		metadataWellFormed?: boolean;
+		metadataDistinctFromItems?: boolean;
+		distinctIds?: number;
+		wellFormed?: boolean;
+		neverContains?: string[];
+		handlerDraws?: number[];
+	};
+}
+
+interface TraceIdVectors {
+	traceId: {
+		format: { length: number; pattern: string; nonZero?: boolean };
+		cases: TraceIdCase[];
+	};
+}
+
+describe('spec/vectors/dispatch.json traceId', () => {
+	const section = (vectors as unknown as TraceIdVectors).traceId;
+	const pattern = new RegExp(section.format.pattern);
+
+	function assertWellFormed(id: string | undefined, caseId: string): void {
+		expect(id, `${caseId}: traceId defined`).toBeDefined();
+		expect(id?.length, `${caseId}: length`).toBe(section.format.length);
+		expect(id, `${caseId}: pattern`).toMatch(pattern);
+		if (section.format.nonZero) {
+			expect(id, `${caseId}: non-zero`).not.toBe('0'.repeat(section.format.length));
+		}
+	}
+
+	it('has the expected traceId cases', () => {
+		expect(section.cases.length).toBeGreaterThanOrEqual(6);
+	});
+
+	for (const testCase of section.cases) {
+		it(`${testCase.id}: ${testCase.description}`, async () => {
+			const draws: number[] = [];
+			const cmd = defineCommand({
+				name: 'item-echo',
+				description: 'Echo trace id',
+				input: z.object({}),
+				handler: async (_input, ctx) => {
+					if (testCase.run.kind === 'batch-random') {
+						if (!ctx.random) throw new Error('expected ctx.random');
+						draws.push(ctx.random.next());
+					}
+					return success({ traceId: ctx.traceId });
+				},
+			});
+			const registry = createDirectRegistry([cmd], {
+				middleware: [createAutoTraceIdMiddleware()],
+			});
+
+			const seen: string[] = [];
+			let metadataTrace: string | undefined;
+
+			if (testCase.run.kind === 'calls') {
+				for (let i = 0; i < (testCase.run.count ?? 0); i++) {
+					const res = await registry.execute('item-echo', {});
+					expect(res.success).toBe(true);
+					const handlerTrace = (res.data as { traceId: string }).traceId;
+					expect(res.metadata?.traceId).toBe(handlerTrace);
+					seen.push(handlerTrace);
+				}
+			} else if (testCase.run.kind === 'call') {
+				const res = await registry.execute('item-echo', {}, { traceId: testCase.run.traceId });
+				expect(res.success).toBe(true);
+				const handlerTrace = (res.data as { traceId: string }).traceId;
+				expect(res.metadata?.traceId).toBe(handlerTrace);
+				seen.push(handlerTrace);
+			} else if (testCase.run.kind === 'batch' || testCase.run.kind === 'batch-random') {
+				const count = testCase.run.count ?? 0;
+				const values = testCase.run.random ?? [];
+				let cursor = 0;
+				const random: RandomSource | undefined =
+					testCase.run.kind === 'batch-random'
+						? {
+								next: () => {
+									const v = values[cursor++];
+									if (v === undefined) throw new Error('random values exhausted');
+									return v;
+								},
+							}
+						: undefined;
+				const batch = await executeBatch(
+					{ commands: Array.from({ length: count }, () => ({ command: 'item-echo', input: {} })) },
+					(name, input, ctx) => registry.execute(name, input, ctx),
+					{
+						...(testCase.run.traceId !== undefined && { traceId: testCase.run.traceId }),
+						...(random && { random }),
+					}
+				);
+				expect(batch.success).toBe(true);
+				metadataTrace = batch.metadata?.traceId;
+				for (const entry of batch.results) {
+					seen.push((entry.result.data as { traceId: string }).traceId);
+				}
+			} else if (testCase.run.kind === 'pipeline') {
+				const count = testCase.run.count ?? 0;
+				const pipe = await executePipeline(
+					{
+						...(testCase.run.id && { id: testCase.run.id }),
+						steps: Array.from({ length: count }, () => ({ command: 'item-echo', input: {} })),
+					},
+					(name, input, ctx) => registry.execute(name, input, ctx),
+					{ ...(testCase.run.traceId !== undefined && { traceId: testCase.run.traceId }) }
+				);
+				for (const step of pipe.steps) {
+					seen.push((step.data as { traceId: string }).traceId);
+				}
+			}
+
+			if (testCase.expect.traceId !== undefined) {
+				expect(seen).toEqual([testCase.expect.traceId]);
+			}
+			if (testCase.expect.metadataTraceId !== undefined) {
+				expect(metadataTrace).toBe(testCase.expect.metadataTraceId);
+			}
+			if (testCase.expect.metadataWellFormed) {
+				assertWellFormed(metadataTrace, testCase.id);
+			}
+			if (testCase.expect.metadataDistinctFromItems) {
+				expect(seen).not.toContain(metadataTrace);
+			}
+			if (testCase.expect.wellFormed) {
+				for (const trace of seen) assertWellFormed(trace, testCase.id);
+			}
+			if (testCase.expect.distinctIds !== undefined) {
+				expect(new Set(seen).size).toBe(testCase.expect.distinctIds);
+			}
+			if (testCase.expect.neverContains) {
+				for (const trace of seen) {
+					for (const needle of testCase.expect.neverContains) {
+						expect(trace).not.toContain(needle);
+					}
+				}
+			}
+			if (testCase.expect.handlerDraws) {
+				expect(draws).toEqual(testCase.expect.handlerDraws);
+			}
+		});
+	}
+
+	it('returns structured COMMAND_EXECUTION_ERROR when router trace generation fails for afd-batch and afd-pipe', async () => {
+		let calls = 0;
+		const cmd = defineCommand({
+			name: 'item-echo',
+			description: 'Echo',
+			expose: { mcp: true, agent: true },
+			input: z.object({}),
+			handler: async () => {
+				calls++;
+				return success({ ok: true });
+			},
+		});
+		const registry = createDirectRegistry([cmd]);
+		const routeToolCall = createToolRouter({
+			commands: [cmd],
+			toolStrategy: 'individual',
+			devMode: false,
+			executeCommand: (name, input, ctx) => registry.execute(name, input, ctx),
+			executeBatch: (request, ctx) =>
+				executeBatch(
+					request,
+					(name, input, itemCtx) => registry.execute(name, input, itemCtx),
+					ctx
+				),
+			executePipeline: (request, ctx) =>
+				executePipeline(
+					request,
+					(name, input, stepCtx) => registry.execute(name, input, stepCtx),
+					ctx
+				),
+		});
+
+		const spy = vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(() => {
+			throw new Error('entropy unavailable');
+		});
+		try {
+			const batchOut = await routeToolCall('afd-batch', {
+				commands: [{ command: 'item-echo', input: {} }],
+			});
+			expect(batchOut.isError).toBe(true);
+			const batchBody = JSON.parse(batchOut.content[0]?.text ?? '{}') as {
+				success: boolean;
+				error?: { code: string };
+			};
+			expect(batchBody.success).toBe(false);
+			expect(batchBody.error?.code).toBe('COMMAND_EXECUTION_ERROR');
+
+			const pipeOut = await routeToolCall('afd-pipe', {
+				steps: [{ command: 'item-echo', input: {} }],
+			});
+			expect(pipeOut.isError).toBe(true);
+			const pipeBody = JSON.parse(pipeOut.content[0]?.text ?? '{}') as {
+				steps?: Array<{ status: string; error?: { code: string } }>;
+			};
+			expect(pipeBody.steps?.[0]?.status).toBe('failure');
+			expect(pipeBody.steps?.[0]?.error?.code).toBe('COMMAND_EXECUTION_ERROR');
+			expect(calls).toBe(0);
+		} finally {
+			spy.mockRestore();
+		}
+	});
 });

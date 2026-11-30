@@ -251,3 +251,285 @@ async def test_dispatch_vector(case: dict[str, Any]):
             assert meta["actorKind"] == call["actorKind"]
         cmd = next(c for c in VECTORS["setup"]["commands"] if c["name"] == call["command"])
         assert meta["commandVersion"] == cmd["version"]
+
+
+TRACE_SECTION = VECTORS["traceId"]
+
+
+def _assert_well_formed_trace(value: Any, case_id: str) -> None:
+    import re
+
+    fmt = TRACE_SECTION["format"]
+    assert isinstance(value, str), f"{case_id}: traceId must be str, got {value!r}"
+    assert len(value) == fmt["length"], f"{case_id}: bad length for {value}"
+    assert re.fullmatch(fmt["pattern"], value), f"{case_id}: bad pattern for {value}"
+    if fmt.get("nonZero"):
+        assert value != "0" * fmt["length"], f"{case_id}: traceId must be non-zero"
+
+
+def test_trace_id_vectors_present():
+    assert len(TRACE_SECTION["cases"]) >= 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", TRACE_SECTION["cases"], ids=lambda case: case["id"])
+async def test_trace_id_vector(case: dict[str, Any]):
+    from afd import create_command_registry, execute_pipeline
+    from afd.core.batch import BatchCommand, BatchRequest
+    from afd.core.commands import CommandDefinition
+    from afd.core.pipeline import PipelineRequest, PipelineStep
+    from afd.server import create_auto_trace_id_middleware, create_server
+
+    case_id = case["id"]
+    run = case["run"]
+    expected = case["expect"]
+    kind = run["kind"]
+    draws: list[float] = []
+
+    class _ScriptedRandom:
+        def __init__(self, values: list[float]) -> None:
+            self._values = list(values)
+            self._index = 0
+
+        def next(self) -> float:
+            val = self._values[self._index]
+            self._index += 1
+            return val
+
+    registry = create_command_registry()
+    mw = create_auto_trace_id_middleware()
+
+    async def echo_handler(input: Any, context: CommandContext) -> Any:
+        if kind == "batch-random":
+            assert context.random is not None
+            draws.append(context.random.next())
+        return success({"traceId": context.trace_id})
+
+    registry.register(
+        CommandDefinition(
+            name="item-echo",
+            description="Echo trace id",
+            handler=echo_handler,
+            expose=ExposeOptions(mcp=True),
+        )
+    )
+    server = create_server("trace-vectors", middleware=[mw])
+
+    @server.command(name="item-echo", description="Echo trace id", expose=ExposeOptions(mcp=True))
+    async def server_echo(input: Any, context: CommandContext | None = None) -> Any:
+        assert context is not None
+        return success({"traceId": context.trace_id})
+
+    seen: list[str] = []
+    metadata_trace: str | None = None
+
+    if kind == "calls":
+        for _ in range(run["count"]):
+            res = await server.execute("item-echo", {}, CommandContext())
+            assert res.success is True
+            handler_trace = res.data["traceId"]
+            assert res.metadata is not None and res.metadata.trace_id == handler_trace
+            seen.append(handler_trace)
+    elif kind == "call":
+        res = await server.execute("item-echo", {}, CommandContext(trace_id=run["traceId"]))
+        assert res.success is True
+        handler_trace = res.data["traceId"]
+        assert res.metadata is not None and res.metadata.trace_id == handler_trace
+        seen.append(handler_trace)
+    elif kind in ("batch", "batch-random"):
+        commands = [BatchCommand(command="item-echo", input={}) for _ in range(run["count"])]
+        ctx_kwargs: dict[str, Any] = {}
+        if "traceId" in run:
+            ctx_kwargs["trace_id"] = run["traceId"]
+        if "random" in run:
+            ctx_kwargs["random"] = _ScriptedRandom(run["random"])
+        batch = await registry.execute_batch(
+            BatchRequest(commands=commands),
+            CommandContext(**ctx_kwargs),
+        )
+        assert batch.success is True
+        metadata_trace = batch.metadata.trace_id if batch.metadata else None
+        seen.extend(entry.result.data["traceId"] for entry in batch.results)
+    elif kind == "pipeline":
+        req = PipelineRequest(
+            id=run.get("id"),
+            steps=[PipelineStep(command="item-echo", input={}) for _ in range(run["count"])],
+        )
+        ctx = CommandContext(trace_id=run.get("traceId"))
+        pipe = await execute_pipeline(req, server.execute, ctx)
+        seen.extend(step.data["traceId"] for step in pipe.steps)
+    else:
+        raise AssertionError(f"{case_id}: unknown kind {kind}")
+
+    if "traceId" in expected:
+        assert seen == [expected["traceId"]]
+    if "metadataTraceId" in expected:
+        assert metadata_trace == expected["metadataTraceId"]
+    if expected.get("metadataWellFormed"):
+        _assert_well_formed_trace(metadata_trace, case_id)
+    if expected.get("metadataDistinctFromItems"):
+        assert metadata_trace not in seen
+    if expected.get("wellFormed"):
+        for trace in seen:
+            _assert_well_formed_trace(trace, case_id)
+    if "distinctIds" in expected:
+        assert len(set(seen)) == expected["distinctIds"]
+    if "neverContains" in expected:
+        for trace in seen:
+            for needle in expected["neverContains"]:
+                assert needle not in trace, f"{case_id}: {trace!r} must not contain {needle!r}"
+    if "handlerDraws" in expected:
+        assert draws == expected["handlerDraws"]
+
+
+@pytest.mark.asyncio
+async def test_direct_client_pipe_assigns_independent_step_trace_ids():
+    from afd import create_direct_client
+    from afd.direct import DirectCallContext, DirectCommandRegistry
+    from afd.server import create_server
+
+    seen: list[str | None] = []
+    server = create_server("direct-pipe-trace")
+
+    @server.command(name="item-echo", description="Echo trace id", expose=ExposeOptions(agent=True))
+    async def item_echo(input: Any, context: CommandContext | None = None) -> Any:
+        assert context is not None
+        seen.append(context.trace_id)
+        return success({"traceId": context.trace_id})
+
+    client = create_direct_client(DirectCommandRegistry(server))
+    caller_ctx = DirectCallContext(trace_id="caller-pipe")
+    result = await client.pipe(
+        [{"command": "item-echo"}, {"command": "item-echo"}],
+        context=caller_ctx,
+    )
+
+    assert result.success is True
+    assert caller_ctx.trace_id == "caller-pipe"
+    assert len(seen) == 2
+    assert seen[0] != seen[1]
+    for trace in seen:
+        _assert_well_formed_trace(trace, "direct-client-pipe")
+        assert trace != "caller-pipe"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [OSError, NotImplementedError])
+async def test_batch_and_direct_client_fail_closed_on_trace_entropy_error(
+    failure: type[Exception],
+):
+    """``os.urandom``, behind ``secrets``, raises ``OSError`` when the source fails and
+    ``NotImplementedError`` when there is none; both fail closed, keeping completed items."""
+    from unittest.mock import patch
+
+    from afd import create_direct_client
+    from afd.core.batch import BatchCommand, BatchRequest
+    from afd.core.command_execution import execute_batch
+    from afd.direct import DirectCommandRegistry
+    from afd.server import create_server
+
+    ran: list[int] = []
+
+    async def exec_item(name: str, payload: Any, ctx: CommandContext) -> Any:
+        ran.append(payload["n"])
+        return success({"n": payload["n"], "traceId": ctx.trace_id})
+
+    with patch(
+        "afd.core.dispatch_id.secrets.token_bytes",
+        side_effect=[b"\x01" * 16, failure("entropy unavailable")],
+    ):
+        batch = await execute_batch(
+            BatchRequest(
+                commands=[
+                    BatchCommand(id="first", command="item-run", input={"n": 1}),
+                    BatchCommand(id="second", command="item-run", input={"n": 2}),
+                ]
+            ),
+            exec_item,
+            CommandContext(trace_id="caller-batch"),
+        )
+
+    assert ran == [1]
+    assert len(batch.results) == 2
+    assert batch.results[0].result.success is True
+    assert batch.results[0].result.data["n"] == 1
+    assert batch.results[1].result.success is False
+    assert batch.results[1].result.error is not None
+    assert batch.results[1].result.error.code == "COMMAND_EXECUTION_ERROR"
+
+    server = create_server("direct-entropy")
+
+    @server.command(name="item-echo", description="Echo", expose=ExposeOptions(agent=True))
+    async def item_echo(input: Any) -> Any:
+        return success({"ok": True})
+
+    client = create_direct_client(DirectCommandRegistry(server))
+    with patch(
+        "afd.core.dispatch_id.secrets.token_bytes",
+        side_effect=failure("entropy unavailable"),
+    ):
+        direct_res = await client.call("item-echo", {})
+    assert direct_res.success is False
+    assert direct_res.error is not None
+    assert direct_res.error.code == "COMMAND_EXECUTION_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_router_and_direct_pipe_fail_closed_on_first_entropy_failure():
+    from unittest.mock import patch
+
+    from afd import create_direct_client
+    from afd.direct import DirectCommandRegistry
+    from afd.server import create_server
+    from afd.server.tool_router import ToolRouterDeps, create_tool_router
+
+    calls = 0
+    server = create_server("router-entropy")
+
+    @server.command(
+        name="item-echo",
+        description="Echo",
+        expose=ExposeOptions(mcp=True, agent=True),
+    )
+    async def item_echo(input: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return success({"ok": True})
+
+    # DirectClient.pipe: fail ONLY the first entropy draw; handler must not run.
+    client = create_direct_client(DirectCommandRegistry(server))
+    with patch(
+        "afd.core.dispatch_id.secrets.token_bytes",
+        side_effect=[OSError("entropy unavailable"), b"\x02" * 16, b"\x03" * 16],
+    ):
+        pipe_res = await client.pipe([{"command": "item-echo", "input": {}}])
+    assert calls == 0
+    assert pipe_res.success is False
+    assert pipe_res.final is not None
+    assert pipe_res.final.error is not None
+    assert pipe_res.final.error.code == "COMMAND_EXECUTION_ERROR"
+
+    # Tool router afd-batch and afd-pipe: fail the first entropy draw; must return structured error.
+    router = create_tool_router(
+        ToolRouterDeps(
+            commands=server.list_commands(),
+            execute_command=server._execute_command,
+            execute_batch=server._execute_batch,
+            execute_pipeline=server._execute_pipeline,
+            tool_strategy="individual",
+        )
+    )
+    with patch(
+        "afd.core.dispatch_id.secrets.token_bytes",
+        side_effect=OSError("entropy unavailable"),
+    ):
+        batch_res = await router("afd-batch", {"commands": [{"command": "item-echo", "input": {}}]})
+        routed_pipe = await router("afd-pipe", {"steps": [{"command": "item-echo", "input": {}}]})
+
+    assert calls == 0
+    assert batch_res.success is False
+    assert batch_res.error is not None
+    assert batch_res.error.code == "COMMAND_EXECUTION_ERROR"
+    assert routed_pipe.steps[0].status == "failure"
+    assert routed_pipe.steps[0].error is not None
+    assert routed_pipe.steps[0].error.code == "COMMAND_EXECUTION_ERROR"

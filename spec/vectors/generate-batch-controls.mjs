@@ -97,7 +97,8 @@ function projectBatch(result, calls) {
 		success: true,
 		summary: result.summary,
 		results: result.results.map((entry) => {
-			const ran = calls.some((call) => call.index === entry.index);
+			// Batch dispatches items in ascending index order (0, 1, ...), so indexes < calls.length ran.
+			const ran = entry.index < calls.length;
 			return {
 				id: entry.id,
 				index: entry.index,
@@ -344,14 +345,7 @@ for (const [what, request] of invalidPipelines) {
 
 async function runBatch(testCase) {
 	const { execute, record } = executorFor(testCase.handlers);
-	// Record the batch index of each call (its trace ID is batch-<index>), so a result can say
-	// whether its command ran.
-	const withIndex = (command, input, context) => {
-		const pending = execute(command, input, context);
-		record.calls.at(-1).index = Number(context.traceId.slice('batch-'.length));
-		return pending;
-	};
-	const result = await runOnClock(executeBatch(testCase.request, withIndex, { traceId: 'batch' }));
+	const result = await runOnClock(executeBatch(testCase.request, execute, { traceId: 'batch' }));
 	return {
 		calls: record.calls.map(({ command, input }) => ({ command, input })),
 		...(result.success ? { peakConcurrency: record.peak } : {}),

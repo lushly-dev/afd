@@ -1,7 +1,7 @@
 //! Pipeline attestation (phase 4 specification, section 10.1, D91).
 //!
-//! A pipeline's handler runs each step under a **fresh random trace id** of its own, in place of
-//! AFD's predictable `<pipeline id>-step-<i>`, and records the step here, keyed by that trace id:
+//! A pipeline's handler runs each step under a **fresh random trace id** the host draws itself,
+//! in place of the step trace id AFD gives it, and records the step here, keyed by that trace id:
 //! the plugin and instance that ship the pipeline, the pipeline, the run (the pipeline call's
 //! trace id) and the step's command. The entry lives exactly as long as the step: the
 //! [`StepGuard`] that holds it removes it when the step returns, fails, panics or is cancelled.

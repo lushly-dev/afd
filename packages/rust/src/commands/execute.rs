@@ -552,10 +552,13 @@ impl CommandRegistry {
     ///
     /// Every command runs through [`CommandRegistry::execute`] with a copy of
     /// `context` (so exposure checks, validation, the timeout and middleware
-    /// apply to each) and a per-command trace ID, `<batch trace ID>-<index>`.
+    /// apply to each) and its own freshly generated opaque trace ID
+    /// (`spec/dispatch.md`, "Trace ids", T1–T2), independent of the batch trace
+    /// ID and item position.
     /// When `context` carries an idempotency key, the item at `index` runs under
     /// `<key>:<index>` (`spec/idempotency.md`, K4).
-    /// The batch trace ID is `context.trace_id`, or `batch-<timestamp>`.
+    /// The batch trace ID in `BatchResult.metadata.trace_id` is `context.trace_id`
+    /// when non-empty, or a freshly generated opaque trace ID.
     /// The request's `context` entries are added to each command's
     /// [`CommandContext::extra`], without replacing keys the caller set; they
     /// never change the trace ID, interface or timeout. With
@@ -607,10 +610,23 @@ impl CommandRegistry {
         }
         let parallelism = options.parallelism.unwrap_or(1);
 
-        let batch_trace_id = context
+        let batch_trace_id: Option<String> = match context
             .trace_id
             .clone()
-            .unwrap_or_else(|| format!("batch-{}", chrono::Utc::now().timestamp_millis()));
+            .filter(|trace_id| !trace_id.is_empty())
+        {
+            Some(trace_id) => Some(trace_id),
+            None => match crate::canonical::new_trace_id() {
+                Ok(id) => id,
+                Err(message) => {
+                    return create_failed_batch_result(
+                        CommandError::new(error_codes::COMMAND_EXECUTION_ERROR, message)
+                            .with_suggestion("The system random source failed; try again later"),
+                        &started_at,
+                    );
+                }
+            },
+        };
         // The request's idempotency key is the base each item's key derives from (K4), and a key
         // this context inherited from a handler is no key (K6).
         let mut base_context = crate::idempotency::key::request_context(context);
@@ -680,10 +696,26 @@ impl CommandRegistry {
                     break;
                 };
                 let (id, command_name) = command_metadata[index].clone();
+                let mut item_base = base_context.clone();
+                match crate::canonical::new_trace_id() {
+                    Ok(id) => item_base.trace_id = id,
+                    Err(message) => {
+                        let error =
+                            CommandError::new(error_codes::COMMAND_EXECUTION_ERROR, message)
+                                .with_suggestion(
+                                    "The system random source failed; try again later",
+                                );
+                        let entry =
+                            BatchCommandResult::new(id, index, command_name, failure(error));
+                        failures += 1;
+                        stopped = stop_on_error
+                            || max_failures.is_some_and(|maximum| failures >= maximum);
+                        results[index] = Some(entry);
+                        continue;
+                    }
+                }
                 let context = crate::idempotency::key::derived_context(
-                    base_context
-                        .clone()
-                        .with_trace_id(format!("{batch_trace_id}-{index}")),
+                    item_base,
                     crate::IdempotencyRequestKind::Batch,
                     index,
                 );
@@ -788,7 +820,7 @@ impl CommandRegistry {
                 total_ms,
                 average_ms,
             ),
-            Some(ResultMetadata::new().with_trace_id(batch_trace_id)),
+            batch_trace_id.map(|trace_id| ResultMetadata::new().with_trace_id(trace_id)),
         )
     }
 }

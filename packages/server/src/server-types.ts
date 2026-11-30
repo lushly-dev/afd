@@ -533,8 +533,11 @@ export type { CommandMiddleware } from '@lushly-dev/afd-core';
  *
  * The returned object is merged into the context of every command the request executes
  * (`tools/call`, `afd-call`, batch items, pipeline steps, `/rpc`, `/batch` and `/stream`).
- * The reserved keys `traceId`, `signal` and `interface` are set by the server and ignored if
- * returned. A throw is reported to `onError` and answered as an internal error.
+ * The reserved keys `signal` and `interface` are set by the server and ignored if returned. A
+ * non-empty string `traceId` returned by `createContext` is preserved on single-command routes
+ * (`spec/dispatch.md`, T3); empty or non-string values are dropped so the server generates an
+ * opaque 32-hex ID, and batch items and pipeline steps always receive independent opaque IDs (T2).
+ * A throw is reported to `onError` and answered as an internal error.
  */
 export type CreateRequestContext = (
 	req: IncomingMessage,

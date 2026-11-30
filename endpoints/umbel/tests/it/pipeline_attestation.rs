@@ -5,7 +5,7 @@
 //!
 //! - **Set for steps:** every step of a pipeline sees `{ plugin, instance, pipeline, run }`, the
 //!   plugin and instance that ship the pipeline and the pipeline call's trace id, over the library
-//!   and the CLI; each step's trace id is 128 random bits, not AFD's `<id>-step-<i>`.
+//!   and the CLI; each step's trace id is 128 random bits the host draws.
 //! - **Absent for direct calls** on every surface: the library, the CLI, `umbel batch`, and MCP's
 //!   `afd-call`, `afd-batch` and `afd-pipe` on every lane.
 //! - **Absent after the step:** a call under a finished step's trace id, or the run's, has none.
@@ -407,7 +407,8 @@ async fn a_direct_call_is_never_attested_on_any_surface() {
             )
             .await;
         assert_unattested(&batched);
-        // `afd-pipe` runs its steps under AFD's `<id>-step-<i>` trace ids: not attested.
+        // `afd-pipe` runs each step under a trace id of its own, opaque and independent of its
+        // position (`spec/dispatch.md`, T1 to T3): not attested.
         let piped = client
             .call(
                 "afd-pipe",
@@ -415,10 +416,20 @@ async fn a_direct_call_is_never_attested_on_any_surface() {
             )
             .await;
         assert_unattested(&piped);
+        let traces: Vec<&str> = piped["steps"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: {piped}"))
+            .iter()
+            .map(|step| step["data"]["trace"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(traces.len(), 2, "{label}: {piped}");
         assert!(
-            piped.to_string().contains("-step-"),
-            "{label}: afd-pipe's own step ids: {piped}"
+            traces
+                .iter()
+                .all(|trace| trace.len() == 32 && trace.bytes().all(|b| b.is_ascii_hexdigit())),
+            "{label}: afd-pipe's own step ids are opaque: {piped}"
         );
+        assert_ne!(traces[0], traces[1], "{label}: each step's own id: {piped}");
     }
 }
 

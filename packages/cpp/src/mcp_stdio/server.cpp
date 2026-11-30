@@ -31,6 +31,7 @@
 #include "detail/approver_call.hpp"
 #include "detail/call_state.hpp"
 #include "detail/canonical_json.hpp"
+#include "detail/dispatch_id.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/hmac.hpp"
 #include "detail/idempotency.hpp"
@@ -336,8 +337,6 @@ struct StdioServer::State {
     bool initialized = false;
     std::string legacy_version{legacy_versions.front()};
     Json legacy_capabilities = Json::object();
-    // Trace ids. Only the thread that handles messages uses it.
-    SystemRandom random;
     // The 2025 connection's context stack (contexts configured).
     std::shared_ptr<ContextStack> session = std::make_shared<ContextStack>();
     // Validated opt-in resources and Agent Skills catalog (R1-R6, S1-S7).
@@ -768,15 +767,15 @@ struct StdioServer::State {
         context.surface = Interface::mcp;
         context.actor = Actor{.kind = ActorKind::agent};
         // `context.approval` stays unset: approval evidence comes only from trusted surface code.
-        context.trace_id = "trace-" + std::to_string(options.clock->wall_ms()) + "-" +
-                           random_uuid(random).substr(0, 8);
+        if (!detail::ensure_trace_id(context.trace_id))
+            return context;
         context.cancellation = cancellation;
-        if (configured_clock) {
+        if (configured_clock)
             context.clock = options.clock;
-        }
-        if (options.context_hook) {
+        if (options.context_hook)
             options.context_hook(context, info);
-        }
+        if (!detail::ensure_trace_id(context.trace_id))
+            return context;
         // The idempotency key from `_meta` unless the hook set one (K1), and the caller's scope
         // (S3).
         detail::apply_stdio_idempotency(context, info.meta, connection);
@@ -1625,6 +1624,8 @@ struct StdioServer::State {
             }
         }
         CommandContext context = call_context(info, cancellation, scope);
+        if (!context.trace_id)
+            return tool_result(failure(detail::trace_id_entropy_error()));
         // The key's form, before any confirmation, middleware or handler (K2).
         if (detail::stdio_idempotency_refused(context, info.meta)) {
             return tool_result(failure(invalid_idempotency_key_error()));

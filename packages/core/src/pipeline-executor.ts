@@ -10,6 +10,7 @@
  */
 
 import { executionFailure } from './command-execution.js';
+import { traceIdEntropyError, tryCreateTraceId } from './dispatch-id.js';
 import type { CommandError } from './errors.js';
 import { withDerivedIdempotencyKey } from './idempotency-keys.js';
 import type {
@@ -187,7 +188,6 @@ export async function executePipeline(
 	context: Record<string, unknown> = {}
 ): Promise<PipelineResult> {
 	const startTime = performance.now();
-	const pipelineId = request?.id ?? `pipeline-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 	// Validate the complete envelope and its limits before invoking any command.
 	const valid = isPipelineRequest(request);
@@ -310,32 +310,38 @@ export async function executePipeline(
 				controller.abort();
 				result = timeoutResult;
 			} else {
-				// Each step runs under the key derived from the request's (spec/idempotency.md, K4).
-				const execution = execute(
-					step.command,
-					resolvedInput,
-					withDerivedIdempotencyKey(
-						{
-							...context,
-							signal,
-							traceId: (context.traceId as string | undefined) ?? `${pipelineId}-step-${i}`,
-						},
-						'pipeline',
-						i
-					)
-				);
-				result =
-					remainingMs === undefined
-						? await execution
-						: await Promise.race([
-								execution,
-								new Promise<CommandResult>((resolve) => {
-									timer = setTimeout(() => {
-										resolve(timeoutResult);
-										controller.abort();
-									}, remainingMs);
-								}),
-							]);
+				const stepTraceId = tryCreateTraceId();
+				if (!stepTraceId) {
+					result = { success: false, error: traceIdEntropyError() };
+				} else {
+					// Each step gets its own independent opaque traceId (spec/dispatch.md, T2)
+					// and runs under the key derived from the request's (spec/idempotency.md, K4).
+					const execution = execute(
+						step.command,
+						resolvedInput,
+						withDerivedIdempotencyKey(
+							{
+								...context,
+								signal,
+								traceId: stepTraceId,
+							},
+							'pipeline',
+							i
+						)
+					);
+					result =
+						remainingMs === undefined
+							? await execution
+							: await Promise.race([
+									execution,
+									new Promise<CommandResult>((resolve) => {
+										timer = setTimeout(() => {
+											resolve(timeoutResult);
+											controller.abort();
+										}, remainingMs);
+									}),
+								]);
+				}
 			}
 		} catch (error) {
 			result = executionFailure(error);
