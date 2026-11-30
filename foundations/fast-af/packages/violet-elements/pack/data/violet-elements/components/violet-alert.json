@@ -164,6 +164,9 @@
 				"name": ""
 			},
 			{
+				"accepts": [
+					"violet-button"
+				],
 				"basis": "observed",
 				"description": "Optional action buttons or links.",
 				"name": "actions"

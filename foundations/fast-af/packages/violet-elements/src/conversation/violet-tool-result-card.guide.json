@@ -1,0 +1,28 @@
+{
+  "tag": "violet-tool-result-card",
+  "summary": "Collapsible card for a tool's output: a summary row with a status icon that expands to show the result and optional metadata.",
+  "usage": [
+    {
+      "id": "tool-result-card.state",
+      "text": "state is pending (default), executing, output-available or output-error. It sets the status icon and the default summary text (Waiting for output, Tool running, Tool completed, Tool failed); the summary slot replaces that text.",
+      "members": ["state", "summary"]
+    },
+    {
+      "id": "tool-result-card.expand",
+      "text": "The result in the default slot and the footer slot show only while expanded. Clicking the summary row toggles expanded and fires no event; set expanded to open it from script.",
+      "members": ["expanded", "footer"]
+    }
+  ],
+  "a11y": [
+    {
+      "id": "tool-result-card.toggle",
+      "text": "The summary row is a button with aria-expanded showing the summary text; while pending or executing its spinner, labelled \"In progress\", may join the name. It has no aria-controls, and nothing announces a state change.",
+      "members": ["expanded", "summary", "state"]
+    },
+    {
+      "id": "tool-result-card.icon",
+      "text": "The success and failure icons are decorative, so the summary text must say whether the tool failed. Keep \"failed\" or similar in a custom summary for output-error.",
+      "members": ["state", "summary"]
+    }
+  ]
+}

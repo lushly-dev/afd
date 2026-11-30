@@ -1,0 +1,215 @@
+{
+	"a11y": {
+		"axe": {
+			"basis": "observed",
+			"exceptions": [],
+			"violations": 0
+		},
+		"role": [
+			{
+				"basis": "authored",
+				"name": "from heading",
+				"role": "alertdialog",
+				"state": "open"
+			}
+		],
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "confirm-dialog.role",
+				"text": "It is a modal alertdialog named by heading and described by message and any error-message. Without heading it is named \"Dialog\", so always set heading."
+			},
+			{
+				"basis": "authored",
+				"id": "confirm-dialog.focus",
+				"text": "Opening focuses Cancel, not the confirm button. Closing returns focus to the element focused when it opened, so open it from the control that asked."
+			},
+			{
+				"basis": "authored",
+				"id": "confirm-dialog.error",
+				"text": "error-message shows in a role=alert region inside the dialog, so a failure is announced without moving focus."
+			}
+		]
+	},
+	"api": {
+		"attributes": [
+			{
+				"basis": "observed",
+				"default": false,
+				"name": "busy",
+				"property": "busy",
+				"rules": [
+					"taxonomy.busy"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": "Cancel",
+				"name": "cancel-label",
+				"property": "cancelLabel",
+				"rules": [
+					"taxonomy.cancel-label"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "Confirm",
+				"name": "confirm-label",
+				"property": "confirmLabel",
+				"rules": [
+					"taxonomy.confirm-label"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": false,
+				"name": "destructive",
+				"property": "destructive",
+				"rules": [
+					"taxonomy.destructive"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "error-message",
+				"property": "errorMessage",
+				"rules": [
+					"taxonomy.error-message",
+					"taxonomy.error-message.not-for"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "heading",
+				"property": "heading",
+				"rules": [
+					"taxonomy.heading"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "message",
+				"property": "message",
+				"rules": [
+					"taxonomy.message"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": false,
+				"name": "open",
+				"property": "open",
+				"rules": [
+					"taxonomy.open"
+				],
+				"type": "boolean"
+			}
+		],
+		"commands": [],
+		"cssProperties": [],
+		"events": [
+			{
+				"basis": "declared",
+				"description": "Emitted when the person cancels with the Cancel button or Escape; the dialog closes.",
+				"name": "cancel"
+			},
+			{
+				"basis": "declared",
+				"description": "Emitted when the confirm button is activated, unless busy is set. The dialog stays open.",
+				"name": "confirm"
+			}
+		],
+		"slots": []
+	},
+	"examples": [
+		{
+			"basis": "observed",
+			"from": "components-confirm-dialog--busy",
+			"html": "<div><violet-button appearance=\"secondary\" type=\"button\">Remove member</violet-button><violet-confirm-dialog busy cancel-label=\"Cancel\" confirm-label=\"Delete permanently\" destructive error-message heading=\"Delete member permanently?\" message=\"This permanently deletes Ada's member record and their planting history.\" open></violet-confirm-dialog></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-confirm-dialog--closed",
+			"html": "<div><violet-button appearance=\"secondary\" type=\"button\">Remove member</violet-button><violet-confirm-dialog cancel-label=\"Cancel\" confirm-label=\"Delete permanently\" destructive error-message heading=\"Delete member permanently?\" message=\"This permanently deletes Ada's member record and their planting history.\"></violet-confirm-dialog></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-confirm-dialog--failed",
+			"html": "<div><violet-button appearance=\"secondary\" type=\"button\">Remove member</violet-button><violet-confirm-dialog cancel-label=\"Cancel\" confirm-label=\"Delete permanently\" destructive error-message=\"The member could not be deleted: the server refused the request. Try again later.\" heading=\"Delete member permanently?\" message=\"This permanently deletes Ada's member record and their planting history.\" open></violet-confirm-dialog></div>"
+		}
+	],
+	"format": 2,
+	"gaps": [],
+	"import": "@lushly-dev/violet-elements",
+	"patterns": [
+		{
+			"keep": [
+				{
+					"basis": "verified",
+					"id": "destructive-confirm.keep.modal-dialog"
+				},
+				{
+					"basis": "verified",
+					"id": "destructive-confirm.keep.focuses-cancel"
+				},
+				{
+					"basis": "verified",
+					"id": "destructive-confirm.keep.escape-dismisses"
+				},
+				{
+					"basis": "ungated",
+					"id": "destructive-confirm.keep.cancel-no-side-effect"
+				},
+				{
+					"basis": "ungated",
+					"id": "destructive-confirm.keep.show-confirm-prompt"
+				}
+			],
+			"library": "afd-defaults",
+			"pattern": "destructive-confirm"
+		}
+	],
+	"rules": [
+		"import.root",
+		"taxonomy.busy",
+		"taxonomy.cancel-label",
+		"taxonomy.confirm-label",
+		"taxonomy.destructive",
+		"taxonomy.error-message",
+		"taxonomy.error-message.not-for",
+		"taxonomy.heading",
+		"taxonomy.message",
+		"taxonomy.open",
+		"theme.install"
+	],
+	"status": "stable",
+	"summary": "Modal confirmation before an action runs, with Cancel focused first, Escape to cancel, and busy and error states while the action runs.",
+	"tag": "violet-confirm-dialog",
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "confirm-dialog.flow",
+			"text": "Set open or call show(). Confirm fires confirm and leaves it open: run the action with busy set, then close it on success or set error-message on failure. It knows nothing about commands; pass confirmPrompt as message."
+		},
+		{
+			"basis": "authored",
+			"id": "confirm-dialog.cancel",
+			"text": "Cancel and Escape close it and fire cancel; closing it yourself fires nothing. While busy, Cancel is disabled, confirm is described as \"Working\" and ignores clicks, and a close reopens it at once without cancel."
+		},
+		{
+			"basis": "authored",
+			"id": "confirm-dialog.labels",
+			"text": "Name what confirming does in confirm-label (default \"Confirm\"), such as \"Delete permanently\". destructive gives the confirm button the danger appearance."
+		}
+	]
+}

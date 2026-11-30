@@ -661,7 +661,7 @@ Four questions place a part:
 
 | Part | Where it lives |
 | --- | --- |
-| A result-state pattern's presentation: an error with its suggestion and a retry, a confirmation with busy and error states, list states, and the rest of [5.2](#52-the-default-pattern-set) | The component library (`violet-elements`). That its pieces take plain properties (a message, a suggestion, a busy flag, a label) and know nothing about commands is the plan's position, open until its step starts |
+| A result-state pattern's presentation: an error with its suggestion and a retry, a confirmation with busy and error states, list states, and the rest of [5.2](#52-the-default-pattern-set) | The component library (`violet-elements`). Its pieces take plain properties (a message, a suggestion, a busy flag, a label) and know nothing about commands: the owner confirmed this on 2026-11-29 ([#2273](https://github.com/lushly-dev/afd/issues/2273)), with dedicated thin elements on `violet-alert`, `violet-dialog`, `violet-empty-state` and `violet-skeleton`. The first three are `violet-error-notice`, `violet-confirm-dialog` and `violet-collection-state`, each passing its `afd-defaults@1.0.0` pattern's portable gates |
 | Turning a result into what a piece shows: loading, ready, empty or error, with the message, suggestion, `retryable`, code, warnings and the rest of the result kept | AFD's browser client, beside the browser-safe DirectClient ([#655](https://github.com/lushly-dev/afd/issues/655)). The direct registry's command summary should also carry `confirmPrompt`, `examples`, `requires` and `tags`, which it drops today (`packages/server/src/direct-registry.ts:214`) |
 | Wording, which command a control calls, and what happens after | The application |
 | An agent seeing and setting interface state (an open panel, a selection, a tab) | `@lushly-dev/afd-view-state`, which Loam already uses with handlers it writes by hand; Lushly describes where the person is in a string it sets by hand. Proposed: a helper in that package that binds an element's properties and change events to a view-state id, and a rule Specimen can check, that a stateful component exposes its state as a settable property with a change event |
@@ -916,7 +916,9 @@ Each recommendation is for the owner to decide.
     position and stay open to change until their step starts: the runtime's `@command` goes
     entirely rather than staying for interface operations; its scoped mixin and registry
     builders go; and the library's result-state pieces take plain properties. The first two were
-    carried out on 2026-11-17 ([#1398](https://github.com/lushly-dev/afd/pull/1398)).
+    carried out on 2026-11-17 ([#1398](https://github.com/lushly-dev/afd/pull/1398)). The owner
+    confirmed the third on 2026-11-29, when step 6 started
+    ([#2273](https://github.com/lushly-dev/afd/issues/2273)).
     **Decided 2026-11-24,** after a comparison with
     [UI SDK](#a-published-design-to-compare). The question put: "Should an agent inside an AFD
     app see and fill what is on screen (labels, values, choices), or only call commands and

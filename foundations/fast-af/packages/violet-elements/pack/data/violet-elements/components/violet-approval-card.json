@@ -6,7 +6,18 @@
 			"violations": 0
 		},
 		"role": [],
-		"statements": []
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "approval-card.no-role",
+				"text": "It has no role or live region, so a newly shown request is not announced. Announce it, or move focus to it, from the page; the header and status chip are plain text."
+			},
+			{
+				"basis": "authored",
+				"id": "approval-card.names",
+				"text": "The default buttons are named Approve and Deny, which do not say what is approved. Keep the summary next to them, or slot buttons that name the action, such as Place order."
+			}
+		]
 	},
 	"api": {
 		"attributes": [
@@ -139,15 +150,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
-			"kind": "usage"
-		},
-		{
-			"kind": "a11y-statement"
-		},
-		{
 			"kind": "role"
 		}
 	],
@@ -158,6 +160,23 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Inline card asking a person to approve or deny an action an agent wants to take, showing pending, approved or denied.",
 	"tag": "violet-approval-card",
-	"usage": []
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "approval-card.state",
+			"text": "state is pending (default), approved or denied. The card never changes it: on approve or deny, set state yourself. Only pending shows the actions; the header reads Approval required, Approved or Denied."
+		},
+		{
+			"basis": "authored",
+			"id": "approval-card.events",
+			"text": "The default Approve and Deny buttons fire approve and deny with no detail. Buttons put in the actions slot replace them and fire nothing of the card's, so handle their clicks yourself."
+		},
+		{
+			"basis": "authored",
+			"id": "approval-card.content",
+			"text": "Say what will happen in the summary slot and any consequences in the detail slot; an empty slot's region is hidden. For a tool call awaiting approval, violet-tool-call-card with state approval-requested renders this card."
+		}
+	]
 }

@@ -149,6 +149,9 @@
 		],
 		"slots": [
 			{
+				"accepts": [
+					"violet-alert"
+				],
 				"basis": "observed",
 				"description": "Dialog body content.",
 				"name": ""

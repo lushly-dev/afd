@@ -162,6 +162,16 @@
       "import": "./dist/checkbox/violet-checkbox.define.js",
       "default": "./dist/checkbox/violet-checkbox.define.js"
     },
+    "./collection-state": {
+      "types": "./dist/collection-state/violet-collection-state.d.ts",
+      "import": "./dist/collection-state/violet-collection-state.js",
+      "default": "./dist/collection-state/violet-collection-state.js"
+    },
+    "./collection-state/define": {
+      "types": "./dist/collection-state/violet-collection-state.define.d.ts",
+      "import": "./dist/collection-state/violet-collection-state.define.js",
+      "default": "./dist/collection-state/violet-collection-state.define.js"
+    },
     "./color-picker": {
       "types": "./dist/color-picker/violet-color-picker.d.ts",
       "import": "./dist/color-picker/violet-color-picker.js",
@@ -191,6 +201,16 @@
       "types": "./dist/combobox/violet-combobox.define.d.ts",
       "import": "./dist/combobox/violet-combobox.define.js",
       "default": "./dist/combobox/violet-combobox.define.js"
+    },
+    "./confirm-dialog": {
+      "types": "./dist/confirm-dialog/violet-confirm-dialog.d.ts",
+      "import": "./dist/confirm-dialog/violet-confirm-dialog.js",
+      "default": "./dist/confirm-dialog/violet-confirm-dialog.js"
+    },
+    "./confirm-dialog/define": {
+      "types": "./dist/confirm-dialog/violet-confirm-dialog.define.d.ts",
+      "import": "./dist/confirm-dialog/violet-confirm-dialog.define.js",
+      "default": "./dist/confirm-dialog/violet-confirm-dialog.define.js"
     },
     "./conversation-thread": {
       "types": "./dist/conversation/violet-conversation-thread.d.ts",
@@ -321,6 +341,16 @@
       "types": "./dist/empty-state/violet-empty-state.define.d.ts",
       "import": "./dist/empty-state/violet-empty-state.define.js",
       "default": "./dist/empty-state/violet-empty-state.define.js"
+    },
+    "./error-notice": {
+      "types": "./dist/error-notice/violet-error-notice.d.ts",
+      "import": "./dist/error-notice/violet-error-notice.js",
+      "default": "./dist/error-notice/violet-error-notice.js"
+    },
+    "./error-notice/define": {
+      "types": "./dist/error-notice/violet-error-notice.define.d.ts",
+      "import": "./dist/error-notice/violet-error-notice.define.js",
+      "default": "./dist/error-notice/violet-error-notice.define.js"
     },
     "./file-explorer": {
       "types": "./dist/file-explorer/violet-file-explorer.d.ts",

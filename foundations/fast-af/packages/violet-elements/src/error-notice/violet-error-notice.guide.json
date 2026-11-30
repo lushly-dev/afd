@@ -1,0 +1,29 @@
+{
+  "tag": "violet-error-notice",
+  "summary": "Failure notice with what went wrong, a recovery suggestion and an optional retry button, built on a danger violet-alert.",
+  "implements": [{ "library": "afd-defaults", "pattern": "error-recovery" }],
+  "usage": [
+    {
+      "id": "error-notice.plain-properties",
+      "text": "It takes plain text and knows nothing about commands. Map a failed result yourself: message from error.message, suggestion from error.suggestion, retryable from error.retryable. Leave a field empty to hide it.",
+      "members": ["message", "suggestion", "retryable", "heading"]
+    },
+    {
+      "id": "error-notice.retry",
+      "text": "retryable shows a button labelled by retry-label (default \"Retry\") that fires retry. While busy it shows a spinner, is described as \"Working\", ignores clicks and keeps focus. Clear busy, and the notice, yourself.",
+      "members": ["retryable", "retry-label", "retry", "busy"]
+    }
+  ],
+  "a11y": [
+    {
+      "id": "error-notice.announce",
+      "text": "The heading, message and suggestion are in a role=alert region, announced when the notice appears or its text changes. The retry button is outside that region, so it is not read twice.",
+      "members": ["heading", "message", "suggestion"]
+    },
+    {
+      "id": "error-notice.heading",
+      "text": "heading renders as a p, not a heading element, so it does not change the page outline.",
+      "members": ["heading"]
+    }
+  ]
+}

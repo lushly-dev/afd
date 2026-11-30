@@ -267,9 +267,11 @@
 					"violet-chat-composer",
 					"violet-chat-suggestions",
 					"violet-checkbox",
+					"violet-collection-state",
 					"violet-color-picker",
 					"violet-color-swatch",
 					"violet-combobox",
+					"violet-confirm-dialog",
 					"violet-conversation-thread",
 					"violet-data-grid",
 					"violet-data-grid-attachment-cell",
@@ -283,6 +285,7 @@
 					"violet-dialog",
 					"violet-divider",
 					"violet-empty-state",
+					"violet-error-notice",
 					"violet-file-explorer",
 					"violet-file-upload",
 					"violet-gantt",
@@ -745,6 +748,16 @@
 		{
 			"appliesTo": {
 				"attributes": [
+					"cancel-label"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.cancel-label",
+			"text": "Provides the visible text of a confirmation's cancel button. Not for: dismiss buttons that only hide a surface."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
 					"checked"
 				]
 			},
@@ -761,6 +774,16 @@
 			"basis": "authored",
 			"id": "taxonomy.color",
 			"text": "Selects a semantic color family for a compact status or category indicator without changing the underlying content. Not for: arbitrary CSS colors; theme switching; state that should use disabled, invalid, or checked semantics."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"confirm-label"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.confirm-label",
+			"text": "Provides the visible text of a confirmation's confirm button, naming what confirming does. Not for: dialog titles (use heading)."
 		},
 		{
 			"appliesTo": {
@@ -845,6 +868,16 @@
 		{
 			"appliesTo": {
 				"attributes": [
+					"destructive"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.destructive",
+			"text": "Marks the action a confirmation guards as destructive, giving its confirm button the danger appearance. Not for: error or warning tone (use tone); buttons, which take appearance=\"danger\"."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
 					"disabled"
 				]
 			},
@@ -875,6 +908,26 @@
 		{
 			"appliesTo": {
 				"attributes": [
+					"empty-heading"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.empty-heading",
+			"text": "Provides the heading of the empty state a collection component shows when a read succeeded with nothing in it. Not for: failure copy (use error-heading)."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"empty-message"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.empty-message",
+			"text": "Provides the message of the empty state a collection component shows when a read succeeded with nothing in it. Not for: failure copy (use error-message)."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
 					"end"
 				]
 			},
@@ -901,6 +954,36 @@
 			"basis": "authored",
 			"id": "taxonomy.error-announcement.not-for",
 			"text": "Do not use error-announcement for: hiding validation text; removing the focused control's error-message association; selecting polite versus assertive urgency."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"error-heading"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.error-heading",
+			"text": "Provides the optional heading of the failure a collection component shows in its error state. Not for: empty-state copy (use empty-heading)."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"error-message"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.error-message",
+			"text": "Provides the message of a failed action or read; when set (or in the error state), the component shows it in an alert."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"error-message"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.error-message.not-for",
+			"text": "Do not use error-message for: form validation copy (use error-text); content that failed to load inside a self-loading component (use load-error)."
 		},
 		{
 			"appliesTo": {
@@ -1161,6 +1244,16 @@
 			"basis": "authored",
 			"id": "taxonomy.loading",
 			"text": "Passes through the native media loading hint when the component wraps a resource that can be lazily loaded. Not for: general busy state; placeholder visibility."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"loading-label"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.loading-label",
+			"text": "Provides the text a loading state announces in its status region. Not for: spinner names (use label on violet-spinner)."
 		},
 		{
 			"appliesTo": {
@@ -1445,6 +1538,26 @@
 		{
 			"appliesTo": {
 				"attributes": [
+					"retry-label"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.retry-label",
+			"text": "Provides the visible text, and so the accessible name, of the retry action a component owns. Not for: labels of slotted actions."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"retryable"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.retryable",
+			"text": "Shows a retry action for a failure that can be tried again; activating it fires retry. Not for: disabling or hiding unrelated actions."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
 					"root-label"
 				]
 			},
@@ -1641,7 +1754,7 @@
 			},
 			"basis": "authored",
 			"id": "taxonomy.state",
-			"text": "Indicates the lifecycle state of a message part or tool invocation. Not for: visual tone or appearance; validation state."
+			"text": "Indicates the lifecycle state of a message part, a tool invocation or a collection's read. Not for: visual tone or appearance; validation state."
 		},
 		{
 			"appliesTo": {
@@ -1682,6 +1795,16 @@
 			"basis": "authored",
 			"id": "taxonomy.streaming",
 			"text": "Indicates the component is actively receiving streamed content. Not for: general loading state; busy state."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
+					"suggestion"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.suggestion",
+			"text": "Provides the plain-language next step shown with a failure, telling the person what they can do to recover. Not for: field validation copy (use error-text); helper copy (use supporting-text)."
 		},
 		{
 			"appliesTo": {
@@ -1870,9 +1993,11 @@
 					"violet-chat-composer",
 					"violet-chat-suggestions",
 					"violet-checkbox",
+					"violet-collection-state",
 					"violet-color-picker",
 					"violet-color-swatch",
 					"violet-combobox",
+					"violet-confirm-dialog",
 					"violet-conversation-thread",
 					"violet-data-grid",
 					"violet-data-grid-attachment-cell",
@@ -1886,6 +2011,7 @@
 					"violet-dialog",
 					"violet-divider",
 					"violet-empty-state",
+					"violet-error-notice",
 					"violet-file-explorer",
 					"violet-file-upload",
 					"violet-gantt",

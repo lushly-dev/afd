@@ -474,7 +474,7 @@
       "definition": "Provides the primary title text for a component that owns an internal heading treatment.",
       "useFor": ["empty states", "callouts", "other surfaces with a compact owned title slot"],
       "doNotUseFor": ["slotted arbitrary heading markup when the consumer should control semantics directly", "button labels"],
-      "usedBy": ["violet-empty-state"]
+      "usedBy": ["violet-empty-state", "violet-error-notice", "violet-confirm-dialog"]
     },
     {
       "name": "message",
@@ -484,7 +484,7 @@
       "definition": "Provides the main descriptive copy for a compact message surface that owns its text layout internally.",
       "useFor": ["empty states", "message surfaces", "simple guided placeholders"],
       "doNotUseFor": ["rich multi-slot body content", "ARIA live-region text that should stay separate from visible copy"],
-      "usedBy": ["violet-empty-state"]
+      "usedBy": ["violet-empty-state", "violet-error-notice", "violet-confirm-dialog"]
     },
     {
       "name": "decorative",
@@ -838,7 +838,7 @@
       "definition": "Indicates the component is currently performing work and should present a loading or in-progress state.",
       "useFor": ["rich components with asynchronous loading or refresh behavior", "conversation threads during streaming"],
       "doNotUseFor": ["disabled controls unless they are actually loading", "one-off hover or pressed state"],
-      "usedBy": ["violet-data-grid", "violet-conversation-thread", "violet-file-explorer"]
+      "usedBy": ["violet-data-grid", "violet-conversation-thread", "violet-file-explorer", "violet-error-notice", "violet-confirm-dialog", "violet-collection-state"]
     },
     {
       "name": "inline",
@@ -1010,7 +1010,7 @@
       "definition": "Controls whether an overlay or expandable surface is currently visible.",
       "useFor": ["dialogs", "tooltips", "teaching tips", "drawers", "expandable panels", "overlay surfaces with declarative open state"],
       "doNotUseFor": ["checked state", "selection state", "visibility toggling via CSS classes"],
-      "usedBy": ["violet-dialog", "violet-tooltip", "violet-teaching-tip", "violet-select", "violet-combobox", "violet-toast", "violet-snackbar", "violet-date-picker", "violet-date-range-picker", "violet-popover"]
+      "usedBy": ["violet-dialog", "violet-tooltip", "violet-teaching-tip", "violet-select", "violet-combobox", "violet-toast", "violet-snackbar", "violet-date-picker", "violet-date-range-picker", "violet-popover", "violet-confirm-dialog"]
     },
     {
       "name": "open-on-focus",
@@ -1260,13 +1260,14 @@
         "violet-reasoning-block": ["streaming", "done"],
         "violet-tool-call-card": ["pending", "approval-requested", "executing", "output-available", "output-error", "cancelled"],
         "violet-tool-result-card": ["pending", "executing", "output-available", "output-error"],
-        "violet-approval-card": ["pending", "approved", "denied"]
+        "violet-approval-card": ["pending", "approved", "denied"],
+        "violet-collection-state": ["loading", "ready", "empty", "error"]
       },
       "category": "state",
-      "definition": "Indicates the lifecycle state of a message part or tool invocation.",
-      "useFor": ["text parts", "reasoning blocks", "tool call cards", "tool result cards", "approval cards"],
+      "definition": "Indicates the lifecycle state of a message part, a tool invocation or a collection's read.",
+      "useFor": ["text parts", "reasoning blocks", "tool call cards", "tool result cards", "approval cards", "collection states"],
       "doNotUseFor": ["visual tone or appearance", "validation state"],
-      "usedBy": ["violet-message-text", "violet-reasoning-block", "violet-tool-call-card", "violet-tool-result-card", "violet-approval-card"],
+      "usedBy": ["violet-message-text", "violet-reasoning-block", "violet-tool-call-card", "violet-tool-result-card", "violet-approval-card", "violet-collection-state"],
       "notes": ["Allowed values vary by component and will expand as more conversation primitives are added."]
     },
     {
@@ -1323,6 +1324,116 @@
       "useFor": ["file explorers whose host supplies items without an explicit root item"],
       "doNotUseFor": ["accessible names for the whole component (use label)"],
       "usedBy": ["violet-file-explorer"]
+    },
+    {
+      "name": "suggestion",
+      "property": "suggestion",
+      "valueType": "string",
+      "category": "content",
+      "definition": "Provides the plain-language next step shown with a failure, telling the person what they can do to recover.",
+      "useFor": ["error notices", "failed collection reads"],
+      "doNotUseFor": ["field validation copy (use error-text)", "helper copy (use supporting-text)"],
+      "usedBy": ["violet-error-notice", "violet-collection-state"]
+    },
+    {
+      "name": "retryable",
+      "property": "retryable",
+      "valueType": "boolean",
+      "category": "behavior",
+      "definition": "Shows a retry action for a failure that can be tried again; activating it fires retry.",
+      "useFor": ["error notices", "failed collection reads"],
+      "doNotUseFor": ["disabling or hiding unrelated actions"],
+      "usedBy": ["violet-error-notice", "violet-collection-state"]
+    },
+    {
+      "name": "retry-label",
+      "property": "retryLabel",
+      "valueType": "string",
+      "category": "content",
+      "definition": "Provides the visible text, and so the accessible name, of the retry action a component owns.",
+      "useFor": ["error notices", "failed collection reads"],
+      "doNotUseFor": ["labels of slotted actions"],
+      "usedBy": ["violet-error-notice", "violet-collection-state"]
+    },
+    {
+      "name": "confirm-label",
+      "property": "confirmLabel",
+      "valueType": "string",
+      "category": "content",
+      "definition": "Provides the visible text of a confirmation's confirm button, naming what confirming does.",
+      "useFor": ["confirmation dialogs"],
+      "doNotUseFor": ["dialog titles (use heading)"],
+      "usedBy": ["violet-confirm-dialog"]
+    },
+    {
+      "name": "cancel-label",
+      "property": "cancelLabel",
+      "valueType": "string",
+      "category": "content",
+      "definition": "Provides the visible text of a confirmation's cancel button.",
+      "useFor": ["confirmation dialogs"],
+      "doNotUseFor": ["dismiss buttons that only hide a surface"],
+      "usedBy": ["violet-confirm-dialog"]
+    },
+    {
+      "name": "destructive",
+      "property": "destructive",
+      "valueType": "boolean",
+      "category": "variant",
+      "definition": "Marks the action a confirmation guards as destructive, giving its confirm button the danger appearance.",
+      "useFor": ["confirmation dialogs before irreversible actions"],
+      "doNotUseFor": ["error or warning tone (use tone)", "buttons, which take appearance=\"danger\""],
+      "usedBy": ["violet-confirm-dialog"]
+    },
+    {
+      "name": "error-message",
+      "property": "errorMessage",
+      "valueType": "string",
+      "category": "state",
+      "definition": "Provides the message of a failed action or read; when set (or in the error state), the component shows it in an alert.",
+      "useFor": ["confirmation dialogs whose action failed", "failed collection reads"],
+      "doNotUseFor": ["form validation copy (use error-text)", "content that failed to load inside a self-loading component (use load-error)"],
+      "usedBy": ["violet-confirm-dialog", "violet-collection-state"]
+    },
+    {
+      "name": "loading-label",
+      "property": "loadingLabel",
+      "valueType": "string",
+      "category": "content",
+      "definition": "Provides the text a loading state announces in its status region.",
+      "useFor": ["collection states while loading"],
+      "doNotUseFor": ["spinner names (use label on violet-spinner)"],
+      "usedBy": ["violet-collection-state"]
+    },
+    {
+      "name": "empty-heading",
+      "property": "emptyHeading",
+      "valueType": "string",
+      "category": "content",
+      "definition": "Provides the heading of the empty state a collection component shows when a read succeeded with nothing in it.",
+      "useFor": ["collection states"],
+      "doNotUseFor": ["failure copy (use error-heading)"],
+      "usedBy": ["violet-collection-state"]
+    },
+    {
+      "name": "empty-message",
+      "property": "emptyMessage",
+      "valueType": "string",
+      "category": "content",
+      "definition": "Provides the message of the empty state a collection component shows when a read succeeded with nothing in it.",
+      "useFor": ["collection states"],
+      "doNotUseFor": ["failure copy (use error-message)"],
+      "usedBy": ["violet-collection-state"]
+    },
+    {
+      "name": "error-heading",
+      "property": "errorHeading",
+      "valueType": "string",
+      "category": "content",
+      "definition": "Provides the optional heading of the failure a collection component shows in its error state.",
+      "useFor": ["collection states"],
+      "doNotUseFor": ["empty-state copy (use empty-heading)"],
+      "usedBy": ["violet-collection-state"]
     },
     {
       "name": "load-error",
