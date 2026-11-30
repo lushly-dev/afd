@@ -48,6 +48,12 @@
 			"targets": [
 				"endpoints/botcore/src/botcore/skills/gate-discipline/scripts/report-test-changes.mjs"
 			]
+		},
+		{
+			"source": "scripts/report-test-changes-proof.mjs",
+			"targets": [
+				"endpoints/botcore/src/botcore/skills/gate-discipline/scripts/report-test-changes-proof.mjs"
+			]
 		}
 	],
 	"canonical": {

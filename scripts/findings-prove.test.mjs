@@ -49,6 +49,7 @@ import {
 	wasThere,
 	writeInside,
 } from './findings-prove.mjs';
+import { proveAddedFiles } from './findings-prove-added.mjs';
 import {
 	blank,
 	declaresTestFile,
@@ -58,6 +59,12 @@ import {
 	spliceTests,
 	testModule,
 } from './findings-rust.mjs';
+import {
+	classifyAddedCasesForFile,
+	formatReport,
+	proveAddedTests,
+	reportTestChanges,
+} from './report-test-changes.mjs';
 
 const repository = join(dirname(fileURLToPath(import.meta.url)), '..');
 const hasUv = spawnSync('uv', ['--version'], { stdio: 'ignore' }).status === 0;
@@ -2050,5 +2057,281 @@ describe('clockWatch', () => {
 			watch.sample();
 		}
 		assert.ok(watch.behind() > 390, String(watch.behind()));
+	});
+});
+
+describe('proveAddedFiles & report-test-changes --prove-added', () => {
+	it('proves real added cases and catches a planted tautology in the same file against base', async () => {
+		const fx = fixture();
+		const write = (files) => {
+			for (const [path, text] of Object.entries(files)) {
+				mkdirSync(dirname(join(fx.root, path)), { recursive: true });
+				writeFileSync(join(fx.root, path), text);
+			}
+		};
+		fx.git(['checkout', '-q', '-b', 'main']);
+		write({
+			'scripts/math.mjs': 'export const add = (a, b) => a - b;\n',
+			'scripts/math.test.mjs': [
+				"import assert from 'node:assert/strict';",
+				"import test from 'node:test';",
+				"import { add } from './math.mjs';",
+				"test('zero stays zero', () => assert.equal(add(0, 0), 0));",
+				'',
+			].join('\n'),
+			'scripts/run-tooling-tests.mjs':
+				"export const testFiles = ['scripts/math.test.mjs', 'scripts/broken.test.mjs'];\n",
+		});
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'base math']);
+		fx.git(['checkout', '-q', '-b', 'fix-add']);
+
+		const calls = [];
+		const proofs = `${fx.root}-added-proofs`;
+		temporary.push(proofs);
+
+		// Branch fixes add(), adds a real catching test AND a planted tautology in the same file,
+		// plus a file that fails to load on base and an unlisted file.
+		write({
+			'scripts/math.mjs': 'export const add = (a, b) => a + b;\n',
+			'scripts/math.test.mjs': [
+				"import assert from 'node:assert/strict';",
+				"import test from 'node:test';",
+				"import { add } from './math.mjs';",
+				"test('zero stays zero', () => assert.equal(add(0, 0), 0));",
+				"test('adds positive numbers', () => assert.equal(add(2, 3), 5));",
+				"test('planted tautology', () => assert.equal(1, 1));",
+				'',
+			].join('\n'),
+			'scripts/broken.test.mjs': [
+				"import test from 'node:test';",
+				"import './missing-on-base.mjs';",
+				"test('cannot load on base', () => {});",
+				'',
+			].join('\n'),
+			'scripts/unlisted.test.mjs': [
+				"import test from 'node:test';",
+				"test('not in gate list', () => {});",
+				'',
+			].join('\n'),
+		});
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'fix add with mixed tests']);
+		const branchHead = fx.git(['rev-parse', 'HEAD']).trim();
+
+		// Switch back to main so --head proves the merged/committed change rather than the worktree!
+		fx.git(['checkout', '-q', 'main']);
+
+		const baseReport = reportTestChanges({ root: fx.root, base: 'main', head: branchHead });
+		const addedProof = await proveAddedTests({
+			root: fx.root,
+			base: 'main',
+			head: branchHead,
+			mergeBase: baseReport.mergeBase,
+			prover: (args) =>
+				proveAddedFiles({
+					...args,
+					botcore: fakeBotcore(fx.root, calls),
+					proofRoot: proofs,
+					err: () => {},
+				}),
+		});
+
+		assert.deepEqual(addedProof.summary, {
+			total: 4,
+			'failed-as-expected': 1,
+			'passed-without-the-change': 1,
+			'failed-otherwise': 1,
+			'could-not-replay': 1,
+		});
+		const byName = new Map(addedProof.cases.map((entry) => [entry.name, entry]));
+		assert.equal(byName.get('adds positive numbers').result, 'failed-as-expected');
+		assert.equal(byName.get('planted tautology').result, 'passed-without-the-change');
+		assert.equal(byName.get('cannot load on base').result, 'failed-otherwise');
+		assert.equal(byName.get('not in gate list').result, 'could-not-replay');
+
+		// Worktree was cleaned up through Botcore's disk-remove-proof.
+		assert.ok(
+			calls.some((args) => args[0] === 'disk-remove-proof' && args[1] !== '--repo'),
+			'expected disk-remove-proof cleanup call'
+		);
+		const markdown = formatReport({ ...baseReport, addedProof });
+		assert.match(markdown, /### Added test proof/);
+		assert.match(
+			markdown,
+			/\*\*failed-as-expected\*\* `scripts\/math\.test\.mjs:5` — `adds positive numbers`/
+		);
+		assert.match(
+			markdown,
+			/\*\*passed-without-the-change\*\* `scripts\/math\.test\.mjs:6` — `planted tautology`/
+		);
+	});
+
+	it('writes no proofs.jsonl or afd-findings, reads run-tooling-tests from --head, supports --with and rejects symlinks at --head', async () => {
+		const fx = fixture();
+		const write = (files) => {
+			for (const [path, text] of Object.entries(files)) {
+				mkdirSync(dirname(join(fx.root, path)), { recursive: true });
+				writeFileSync(join(fx.root, path), text);
+			}
+		};
+		fx.git(['checkout', '-q', '-b', 'main']);
+		write({
+			'scripts/calc.mjs': 'export const mul = (a, b) => a + b;\n',
+			'scripts/run-tooling-tests.mjs': "export const testFiles = ['scripts/old.test.mjs'];\n",
+		});
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'base calc']);
+		fx.git(['checkout', '-q', '-b', 'feat-mul']);
+
+		// New test file is ONLY registered in feat-mul's run-tooling-tests.mjs (NOT main's),
+		// and uses a shared helper passed via --with.
+		write({
+			'scripts/calc.mjs': 'export const mul = (a, b) => a * b;\n',
+			'scripts/helper.mjs': 'export const EXPECTED = 6;\n',
+			'scripts/calc.test.mjs': [
+				"import assert from 'node:assert/strict';",
+				"import test from 'node:test';",
+				"import { mul } from './calc.mjs';",
+				"import { EXPECTED } from './helper.mjs';",
+				"test('multiplies numbers', () => assert.equal(mul(2, 3), EXPECTED));",
+				'',
+			].join('\n'),
+			'scripts/run-tooling-tests.mjs':
+				"export const testFiles = ['scripts/old.test.mjs', 'scripts/calc.test.mjs'];\n",
+		});
+		symlinkSync('calc.mjs', join(fx.root, 'scripts/link-helper.mjs'));
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'add mul test and helper']);
+		const featHead = fx.git(['rev-parse', 'HEAD']).trim();
+
+		// Checkout main so working tree lacks scripts/calc.test.mjs in run-tooling-tests.mjs.
+		fx.git(['checkout', '-q', 'main']);
+		const proofState = `${fx.root}-isolated-state`;
+		const proofs = `${fx.root}-head-proofs`;
+		temporary.push(proofState, proofs);
+		const calls = [];
+		const env = { ...process.env, BOTCORE_PROOF_STATE: proofState };
+
+		const baseReport = reportTestChanges({ root: fx.root, base: 'main', head: featHead });
+		const addedProof = await proveAddedTests({
+			root: fx.root,
+			base: 'main',
+			head: featHead,
+			mergeBase: baseReport.mergeBase,
+			withPaths: ['scripts/helper.mjs'],
+			prover: (args) =>
+				proveAddedFiles({
+					...args,
+					botcore: fakeBotcore(fx.root, calls),
+					proofRoot: proofs,
+					env,
+					err: () => {},
+				}),
+		});
+		assert.equal(addedProof.summary['failed-as-expected'], 1);
+		assert.equal(addedProof.cases[0].name, 'multiplies numbers');
+		assert.equal(addedProof.cases[0].result, 'failed-as-expected');
+		// Criterion 4: zero writes to proofs.jsonl or .git/afd-findings.
+		assert.equal(
+			existsSync(proofState),
+			false,
+			'must not create BOTCORE_PROOF_STATE / proofs.jsonl'
+		);
+		assert.equal(
+			existsSync(join(fx.root, '.git', 'afd-findings')),
+			false,
+			'must not create .git/afd-findings'
+		);
+
+		// Symlink at --head passed via --with must be refused cleanly as could-not-replay.
+		const linkProof = await proveAddedTests({
+			root: fx.root,
+			base: 'main',
+			head: featHead,
+			mergeBase: baseReport.mergeBase,
+			withPaths: ['scripts/link-helper.mjs'],
+			prover: (args) =>
+				proveAddedFiles({
+					...args,
+					botcore: fakeBotcore(fx.root, calls),
+					proofRoot: proofs,
+					env,
+					err: () => {},
+				}),
+		});
+		assert.equal(linkProof.summary['could-not-replay'], 1);
+		assert.match(linkProof.cases[0].why, /link or not a regular file/);
+	});
+
+	it('matches real Botcore failing-tests-read output on Vitest titles with backslashes, :: and [tag]', {
+		skip: needs({ uv: hasUv }),
+	}, async () => {
+		assertTools({ uv: hasUv });
+		const proofEnv = `${mkdtempSync(join(tmpdir(), 'afd-botcore-vitest-'))}`;
+		temporary.push(proofEnv);
+		const botcore = botcoreFrom(repository, join(proofEnv, 'venv'));
+		const vitestLog = [
+			' FAIL  src/a.test.ts > suite > allows 127.0.0.1 or ::1 only',
+			' FAIL  src/a.test.ts > handles [discovery]',
+			' FAIL  src/a.test.ts > splits dir\\sub paths',
+			'AssertionError: expected false to be true',
+			'',
+		].join('\n');
+		const reply = await botcore(['failing-tests-read', '--exit-code', '1', '--json'], {
+			input: vitestLog,
+		});
+		assert.equal(reply.code, 0, reply.stderr);
+		const parsed = JSON.parse(reply.stdout);
+		assert.equal(parsed.success, true);
+		const results = classifyAddedCasesForFile(
+			'src/a.test.ts',
+			[
+				{
+					file: 'src/a.test.ts',
+					language: 'JavaScript',
+					name: 'allows 127.0.0.1 or ::1 only',
+					line: 1,
+					skipped: false,
+				},
+				{
+					file: 'src/a.test.ts',
+					language: 'JavaScript',
+					name: 'handles [discovery]',
+					line: 2,
+					skipped: false,
+				},
+				{
+					file: 'src/a.test.ts',
+					language: 'JavaScript',
+					name: 'splits dir\\sub paths',
+					line: 3,
+					skipped: false,
+				},
+				{
+					file: 'src/a.test.ts',
+					language: 'JavaScript',
+					name: 'tautology',
+					line: 4,
+					skipped: false,
+				},
+			],
+			{
+				check: 'ci.yml (pkg)',
+				result: 'failed-as-expected',
+				failedCases: parsed.data.tests,
+				addedCases: parsed.data.tests,
+				rels: ['src/a.test.ts'],
+			}
+		);
+		assert.deepEqual(
+			results.map(({ name, result }) => [name, result]),
+			[
+				['allows 127.0.0.1 or ::1 only', 'failed-as-expected'],
+				['handles [discovery]', 'failed-as-expected'],
+				['splits dir\\sub paths', 'failed-as-expected'],
+				['tautology', 'passed-without-the-change'],
+			]
+		);
 	});
 });

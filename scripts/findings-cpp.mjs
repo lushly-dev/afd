@@ -1109,7 +1109,13 @@ export function classifyCppResult(
 			}
 		}
 		if (matchedFailures.length > 0) {
-			return { result: 'failed-as-expected', cases: bounded(matchedFailures) };
+			return {
+				result: 'failed-as-expected',
+				cases: bounded(matchedFailures),
+				...(job.source === 'added'
+					? { failedAll: matchedFailures, addedAll: matchedFailures }
+					: {}),
+			};
 		}
 		if (reader?.reasons?.some((reason) => reason.startsWith('the disk is full')))
 			return { result: 'failed-otherwise', why: 'the disk is full' };

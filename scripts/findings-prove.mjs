@@ -399,7 +399,7 @@ function answer(result) {
 	}
 }
 
-const gitIn =
+export const gitIn =
 	(cwd) =>
 	(args, { env, input } = {}) =>
 		execFileSync('git', args, {
@@ -450,7 +450,8 @@ async function proveTree({ tree, commit, jobs }, context) {
 		repository: context.repository,
 		tree,
 		commit: commit ?? null,
-		source: jobs[0].source === 'example' ? 'example' : 'review',
+		source:
+			jobs[0].source === 'example' ? 'example' : jobs[0].source === 'added' ? 'added' : 'review',
 		check,
 		steps,
 		seconds: Math.round((now() - began) / 1000),
@@ -463,6 +464,10 @@ async function proveTree({ tree, commit, jobs }, context) {
 		...(job.with.length ? { with: job.with } : {}),
 		...(job.covered ? { covered: true } : {}),
 		cases: result.cases ?? [],
+		failedCases:
+			result.failedAll ?? (result.result === 'failed-as-expected' ? (result.cases ?? []) : []),
+		addedCases:
+			result.addedAll ?? (result.result === 'failed-as-expected' ? (result.cases ?? []) : []),
 		result: result.result,
 		...(result.why ? { why: result.why } : {}),
 		job,
@@ -969,7 +974,10 @@ async function runGroup(
 			const reader = await readFailures(botcore, bytes, ran);
 			const errors = pytestErrors(text);
 			for (const job of [...pending]) {
-				const result = classifyFailure(job, reader, { errors });
+				const result = classifyFailure(job, reader, {
+					errors,
+					includeAll: job.source === 'added',
+				});
 				// A Rust job whose cases have not all run yet goes on to the next step.
 				if (job.cases && result.result === 'passed-without-the-change' && !allRan(job)) continue;
 				// A file this step did not run may be a later step's: it goes on as well.
@@ -1237,30 +1245,14 @@ const describeItem = (item) =>
 	`${item.finding ? `finding ${item.finding}` : 'example'} ${item.result}${item.why ? ` (${item.why})` : ''}`;
 
 /**
- * Runs `prove`; returns `{ code, out }`. `botcore(args)` resolves `{ code, stdout }` from the
- * checkout's own Botcore; `err(line)` reports progress.
+ * Runs `proveTree` over each entry in `byTree`, handling Botcore bootstrap, cut-off proof sweeping,
+ * signals, and clock monitoring. `onTree(lines)` runs after each tree completes.
  */
-export async function prove(argv, context) {
-	const parsed = parseOptions(argv);
-	if (parsed.reason) return { code: USAGE_ERROR, out: parsed.reason };
-	const { options } = parsed;
+export async function executeProofSession(byTree, context, { onTree } = {}) {
 	const { root } = context;
-	// git for the session's checkout, without a hook's GIT_ variables, which could name its index.
-	const git = gitIn(root);
+	const git = context.git ?? gitIn(root);
 	const err = context.err ?? ((line) => console.error(line));
 	const now = context.now ?? Date.now;
-	let url = '';
-	try {
-		url = git(['remote', 'get-url', 'origin']).trim();
-	} catch {}
-	const repository = repositoryOf(url);
-	if (!repository)
-		return {
-			code: REFUSED,
-			out: 'findings: origin does not name a GitHub repository, so the proof cannot name its record',
-		};
-	const selected = selectJobs(options, { root, git });
-	if (!selected.jobs) return selected;
 	const env = context.env ?? process.env;
 	const proofRoot = resolve(
 		context.proofRoot ?? env[ROOT_ENV] ?? join(dirname(root), '.afd-proofs')
@@ -1271,17 +1263,18 @@ export async function prove(argv, context) {
 			root,
 			join(proofRoot, `botcore-env-${createHash('sha256').update(root).digest('hex').slice(0, 12)}`)
 		);
-	// The tooling gate's list in the working tree, which is the tree pnpm verify will run.
-	let tooling = null;
-	const runner = join(root, 'scripts/run-tooling-tests.mjs');
-	if (existsSync(runner)) tooling = (await import(pathToFileURL(runner).href)).testFiles ?? null;
+	// The tooling gate's list in the working tree (or caller-provided for --head).
+	let tooling = context.tooling ?? null;
+	if (context.tooling === undefined) {
+		const runner = join(root, 'scripts/run-tooling-tests.mjs');
+		if (existsSync(runner)) tooling = (await import(pathToFileURL(runner).href)).testFiles ?? null;
+	}
 	// Worktrees left by proofs that were cut off go first; this also shows Botcore can run.
 	const swept = await botcore(['disk-remove-proof', '--repo', root, '--json']);
 	const sweptReply = answer(swept);
 	if (!sweptReply)
 		return {
-			code: 1,
-			out: `findings: the checkout's own Botcore did not run (uv run --project endpoints/botcore): ${
+			error: `findings: the checkout's own Botcore did not run (uv run --project endpoints/botcore): ${
 				String(swept.stderr || swept.stdout)
 					.trim()
 					.split('\n')[0]
@@ -1293,14 +1286,13 @@ export async function prove(argv, context) {
 		);
 	for (const removed of sweptReply.data?.removed ?? [])
 		err(`findings: removed the worktree a cut-off proof left: ${removed.path}`);
-	const recordFile = proofRecordPath(context.stateDir ?? proofStateDir(env), repository);
 	const run = {
 		root,
 		git,
 		botcore,
 		now,
 		err,
-		repository,
+		repository: context.repository ?? null,
 		logs: [],
 		left: [],
 		tooling,
@@ -1317,12 +1309,6 @@ export async function prove(argv, context) {
 		},
 		proofRoot,
 	};
-	const byTree = new Map();
-	for (const job of selected.jobs) {
-		const key = `${job.tree}\0${job.commit ?? ''}`;
-		if (!byTree.has(key)) byTree.set(key, { tree: job.tree, commit: job.commit, jobs: [] });
-		byTree.get(key).jobs.push(job);
-	}
 	const onSignal = (signal) => {
 		state.interrupted ??= Object.assign(new Error(`findings: prove was stopped by ${signal}`), {
 			signal,
@@ -1335,25 +1321,16 @@ export async function prove(argv, context) {
 	// for a step back to pass as a slew (clockWatch).
 	const ticks = setInterval(() => state.clock?.sample(), CLOCK_SAMPLE_MS);
 	ticks.unref?.();
-	const stored = [];
-	const notes = [];
+	const allLines = [];
 	try {
-		// Each tree's lines are kept as soon as its runs end, so a later tree cut off loses no earlier one.
 		for (const entry of byTree.values()) {
 			if (state.interrupted) throw state.interrupted;
 			const lines = await proveTree(entry, run);
-			const kept = lines.map(({ items, ...rest }) => ({
-				...rest,
-				items: items.map(({ job, ...item }) => item),
-			}));
-			withLock(recordFile, () =>
-				appendFileSync(recordFile, kept.map((line) => `${JSON.stringify(line)}\n`).join(''))
-			);
-			stored.push(...kept);
-			notes.push(...writeFindings(lines, { record: selected.record, now }));
+			allLines.push(...lines);
+			if (onTree) onTree(lines);
 		}
 	} catch (error) {
-		if (error === state.interrupted) return { code: 130, out: error.message };
+		if (error === state.interrupted) return { interrupted: error.message };
 		throw error;
 	} finally {
 		process.off('SIGINT', onSignal);
@@ -1362,16 +1339,73 @@ export async function prove(argv, context) {
 		state.interrupted = null;
 		state.clock = null;
 	}
+	return { lines: allLines, logs: run.logs, left: run.left };
+}
+
+/**
+ * Runs `prove`; returns `{ code, out }`. `botcore(args)` resolves `{ code, stdout }` from the
+ * checkout's own Botcore; `err(line)` reports progress.
+ */
+export async function prove(argv, context) {
+	const parsed = parseOptions(argv);
+	if (parsed.reason) return { code: USAGE_ERROR, out: parsed.reason };
+	const { options } = parsed;
+	const { root } = context;
+	// git for the session's checkout, without a hook's GIT_ variables, which could name its index.
+	const git = gitIn(root);
+	const now = context.now ?? Date.now;
+	let url = '';
+	try {
+		url = git(['remote', 'get-url', 'origin']).trim();
+	} catch {}
+	const repository = repositoryOf(url);
+	if (!repository)
+		return {
+			code: REFUSED,
+			out: 'findings: origin does not name a GitHub repository, so the proof cannot name its record',
+		};
+	const selected = selectJobs(options, { root, git });
+	if (!selected.jobs) return selected;
+	const env = context.env ?? process.env;
+	const recordFile = proofRecordPath(context.stateDir ?? proofStateDir(env), repository);
+	const byTree = new Map();
+	for (const job of selected.jobs) {
+		const key = `${job.tree}\0${job.commit ?? ''}`;
+		if (!byTree.has(key)) byTree.set(key, { tree: job.tree, commit: job.commit, jobs: [] });
+		byTree.get(key).jobs.push(job);
+	}
+	const stored = [];
+	const notes = [];
+	// Each tree's lines are kept as soon as its runs end, so a later tree cut off loses no earlier one.
+	const session = await executeProofSession(
+		byTree,
+		{ ...context, git, repository },
+		{
+			onTree(lines) {
+				const kept = lines.map(({ items, ...rest }) => ({
+					...rest,
+					items: items.map(({ job, failedCases, addedCases, ...item }) => item),
+				}));
+				withLock(recordFile, () =>
+					appendFileSync(recordFile, kept.map((line) => `${JSON.stringify(line)}\n`).join(''))
+				);
+				stored.push(...kept);
+				notes.push(...writeFindings(lines, { record: selected.record, now }));
+			},
+		}
+	);
+	if (session.error) return { code: 1, out: session.error };
+	if (session.interrupted) return { code: 130, out: session.interrupted };
 	const proven = stored.every((line) =>
 		line.items.every((item) => item.result === 'failed-as-expected')
 	);
-	for (const { path, why } of run.left)
+	for (const { path, why } of session.left)
 		notes.push(
 			`the proof's worktree ${path} was left (${why}): the next prove, or the hourly disk job, removes it`
 		);
 	const out = options.json
 		? JSON.stringify(
-				{ record: recordFile, logs: run.logs, runs: stored, left: run.left, notes },
+				{ record: recordFile, logs: session.logs, runs: stored, left: session.left, notes },
 				null,
 				'\t'
 			)
@@ -1381,9 +1415,9 @@ export async function prove(argv, context) {
 						`findings: proof ${line.run} (${line.check ?? 'no check run'}) on tree ${short(line.tree)}${line.commit ? ` at ${short(line.commit)}` : ''}: ${line.items.map(describeItem).join('; ')}`
 				),
 				...notes.map((note) => `findings: ${note}`),
-				`findings: recorded in ${recordFile}${run.logs.length ? `; the checks' output is in ${list(run.logs)}` : ''}`,
+				`findings: recorded in ${recordFile}${session.logs.length ? `; the checks' output is in ${list(session.logs)}` : ''}`,
 			].join('\n');
-	return { code: !proven ? NOT_PROVEN : run.left.length ? LEFT : 0, out };
+	return { code: !proven ? NOT_PROVEN : session.left.length ? LEFT : 0, out };
 }
 
 /**

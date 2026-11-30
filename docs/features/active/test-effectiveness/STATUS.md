@@ -377,4 +377,6 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
 
 ## Phase 6. Every added test
 
-- Not broken into pieces yet.
+- Every added test case proven against base source (`report-test-changes.mjs --prove-added` + `scripts/findings-prove-added.mjs`, reviewer guidance in `review-code` / `maintain-gates` / `prepare-pr`): #3494 (in progress on `lush/prove-added-tests-3494`).
+
+- Phase 6 exit walk (twenty merged changes that add test cases + planted tautology test): not started; after #3494 merges.

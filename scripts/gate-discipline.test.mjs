@@ -18,7 +18,17 @@ import { fileURLToPath } from 'node:url';
 import { findings, relativeImports } from './check-test-configs.mjs';
 import { globToRegExp, parseVitestConfig } from './check-test-discovery.mjs';
 import { findSuppressions, maskSource } from './check-test-quarantine.mjs';
-import { compareTestFile, LANGUAGES } from './report-test-changes.mjs';
+import {
+	addedTestCases,
+	classifyAddedCasesForFile,
+	compareTestFile,
+	extractTestCases,
+	formatReport,
+	LANGUAGES,
+	matchAddedCaseToFailures,
+	proveAddedTests,
+	reportTestChanges,
+} from './report-test-changes.mjs';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const GATE_SCRIPTS = [
@@ -30,6 +40,7 @@ const GATE_SCRIPTS = [
 	'discovery-parsers.mjs',
 	'report-coverage-measures.mjs',
 	'report-test-changes.mjs',
+	'report-test-changes-proof.mjs',
 ];
 const roots = [];
 after(() => {
@@ -1848,4 +1859,684 @@ test('test discovery: without CI, a list-mode config read lexically as no runner
 	const result = run('check-test-discovery.mjs', root);
 	assert.equal(result.status, 0, result.stderr);
 	assert.match(result.stdout, /1 test files \(1 claimed by 1 active/);
+});
+
+test('test changes proof: extracts and diffs added test cases across JS, Python, Rust, C++ and scenarios', () => {
+	const lang = (name) => LANGUAGES.find((entry) => entry.name === name);
+
+	// JavaScript: literals, escapes, each/for templates, skipIf vs unconditional skip, describe.skip, dynamic, comments.
+	const jsBefore = [
+		"// test('commented out', () => {});",
+		"test('existing', () => {});",
+		"const onlyLinux = it.skipIf(process.platform !== 'linux');",
+	].join('\n');
+	const jsAfter = [
+		jsBefore,
+		"it('catches bug\\'s edge', () => {});",
+		'test.each([1, 2])("handles %i items", () => {});',
+		"it.skipIf(false)('runs conditionally', () => {});",
+		"test.skip('unconditional skip', () => {});",
+		"describe.skip('whole skipped suite', () => { it('nested skipped', () => {}); });",
+		'it(`dynamic ${x}`, () => {});',
+	].join('\n');
+	const jsAdded = addedTestCases('src/a.test.ts', lang('JavaScript'), jsBefore, jsAfter);
+	assert.deepEqual(
+		jsAdded.map(({ name, skipped, dynamic, template }) => ({
+			name,
+			skipped,
+			...(dynamic ? { dynamic } : {}),
+			...(template ? { template } : {}),
+		})),
+		[
+			{ name: "catches bug's edge", skipped: false },
+			{ name: 'handles %i items', skipped: false, template: true },
+			{ name: 'runs conditionally', skipped: false },
+			{ name: 'unconditional skip', skipped: true },
+			{ name: 'nested skipped', skipped: true },
+			{ name: '<dynamic line 9>', skipped: false, dynamic: true },
+		]
+	);
+
+	// Python: top-level, async, class methods, @pytest.mark.skip vs conditional skipif.
+	const pyBefore = 'def test_old():\n    assert True\n';
+	const pyAfter = [
+		pyBefore,
+		'async def test_async_new():\n    assert True',
+		'class TestSuite:',
+		'    @pytest.mark.skipif(False, reason="ok")',
+		'    def test_cond(self):',
+		'        assert True',
+		'    @pytest.mark.skip(reason="todo")',
+		'    def test_skipped(self):',
+		'        assert True',
+	].join('\n');
+	const pyAdded = addedTestCases('tests/test_a.py', lang('Python'), pyBefore, pyAfter);
+	assert.deepEqual(
+		pyAdded.map(({ name, skipped }) => ({ name, skipped })),
+		[
+			{ name: 'test_async_new', skipped: false },
+			{ name: 'TestSuite::test_cond', skipped: false },
+			{ name: 'TestSuite::test_skipped', skipped: true },
+		]
+	);
+
+	// Rust: #[test], #[tokio::test], #[ignore] before and after #[test].
+	const rsBefore = '#[test]\nfn old_case() {}\n';
+	const rsAfter = [
+		rsBefore,
+		'#[tokio::test]\npub async fn catches_async() {}',
+		'#[ignore]\n#[test]\nfn ignored_before() {}',
+		'#[test]\n#[ignore = "slow"]\nfn ignored_after() {}',
+	].join('\n');
+	const rsAdded = addedTestCases('src/lib.rs', lang('Rust'), rsBefore, rsAfter);
+	assert.deepEqual(
+		rsAdded.map(({ name, skipped }) => ({ name, skipped })),
+		[
+			{ name: 'catches_async', skipped: false },
+			{ name: 'ignored_before', skipped: true },
+			{ name: 'ignored_after', skipped: true },
+		]
+	);
+
+	// C++: TEST_CASE, TEST_CASE_FIXTURE, TEST, DISABLED_, Catch2 [.].
+	const cppAfter = [
+		'TEST_CASE("parses header") { CHECK(true); }',
+		'TEST_CASE("hidden", "[.][slow]") { CHECK(true); }',
+		'TEST_CASE_FIXTURE(MyFix, "with fixture") { REQUIRE(1 == 1); }',
+		'TEST(MathSuite, AddsTwo) { EXPECT_EQ(2, 2); }',
+		'TEST_F(MathSuite, DISABLED_Broken) { EXPECT_EQ(1, 2); }',
+	].join('\n');
+	const cppAdded = addedTestCases('tests/math_test.cpp', lang('C++'), undefined, cppAfter);
+	assert.deepEqual(
+		cppAdded.map(({ name, skipped }) => ({ name, skipped })),
+		[
+			{ name: 'parses header', skipped: false },
+			{ name: 'hidden', skipped: true },
+			{ name: 'with fixture', skipped: false },
+			{ name: 'MathSuite.AddsTwo', skipped: false },
+			{ name: 'MathSuite.DISABLED_Broken', skipped: true },
+		]
+	);
+
+	// Scenario: new scenario adds 1 case; modified scenario adds 0.
+	const yaml = 'name: Verify flow\nsteps:\n  - command: a-b\n';
+	assert.equal(extractTestCases(lang('Scenario'), yaml, 'a.scenario.yaml')[0].name, 'Verify flow');
+	assert.equal(addedTestCases('a.scenario.yaml', lang('Scenario'), undefined, yaml).length, 1);
+	assert.equal(
+		addedTestCases('a.scenario.yaml', lang('Scenario'), yaml, `${yaml}  - command: c-d\n`).length,
+		0
+	);
+});
+
+test('test changes proof: classifies all four verdicts per case and formats Added test proof section', async () => {
+	// Per-language failure matching (JS template, Python parametrized class method, Rust module path).
+	assert.equal(
+		matchAddedCaseToFailures(
+			{ language: 'JavaScript', file: 'src/a.test.ts', name: 'handles %i items', template: true },
+			['src/a.test.ts'],
+			['src/a.test.ts > suite > handles 42 items']
+		),
+		0
+	);
+	assert.equal(
+		matchAddedCaseToFailures(
+			{ language: 'Python', file: 'tests/test_a.py', name: 'TestSuite::test_cond' },
+			['tests/test_a.py'],
+			['tests/test_a.py::TestSuite::test_cond[param1]']
+		),
+		0
+	);
+	assert.equal(
+		matchAddedCaseToFailures(
+			{ language: 'Rust', file: 'src/lib.rs', name: 'catches_async' },
+			['src/lib.rs'],
+			['afd src/lib.rs: tests::catches_async']
+		),
+		0
+	);
+
+	// Mixed file: one added case failed, one tautology passed, one skipped -> three distinct results.
+	const mixed = classifyAddedCasesForFile(
+		'scripts/a.test.mjs',
+		[
+			{
+				file: 'scripts/a.test.mjs',
+				language: 'JavaScript',
+				name: 'real catch',
+				line: 5,
+				skipped: false,
+			},
+			{
+				file: 'scripts/a.test.mjs',
+				language: 'JavaScript',
+				name: 'tautology',
+				line: 9,
+				skipped: false,
+			},
+			{
+				file: 'scripts/a.test.mjs',
+				language: 'JavaScript',
+				name: 'skipped',
+				line: 13,
+				skipped: true,
+			},
+		],
+		{
+			check: 'ci.yml (tooling tests)',
+			result: 'failed-as-expected',
+			failedCases: ['scripts/a.test.mjs:5:1: real catch'],
+			rels: ['scripts/a.test.mjs'],
+		}
+	);
+	assert.deepEqual(
+		mixed.map(({ name, result }) => [name, result]),
+		[
+			['real catch', 'failed-as-expected'],
+			['tautology', 'passed-without-the-change'],
+			['skipped', 'could-not-replay'],
+		]
+	);
+
+	// Pre-existing-only failure in modified file -> newly added case that didn't fail is passed-without-the-change.
+	const preExistingOnly = classifyAddedCasesForFile(
+		'scripts/a.test.mjs',
+		[
+			{
+				file: 'scripts/a.test.mjs',
+				language: 'JavaScript',
+				name: 'new tautology',
+				line: 9,
+				skipped: false,
+			},
+		],
+		{
+			check: 'ci.yml (tooling tests)',
+			result: 'could-not-replay',
+			why: 'only cases the reviewed file already held failed',
+			failedCases: ['scripts/a.test.mjs:2:1: old case'],
+			rels: ['scripts/a.test.mjs'],
+		}
+	);
+	assert.equal(preExistingOnly[0].result, 'passed-without-the-change');
+
+	// End-to-end proveAddedTests with injected prover + graceful fallback without proof engine + default report unchanged.
+	const root = fixture({
+		'scripts/ok.test.mjs': "test('old', () => {});\n",
+	});
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'work');
+	writeFileSync(
+		join(root, 'scripts/ok.test.mjs'),
+		"test('old', () => {});\ntest('real bug', () => {});\ntest('tautology', () => {});\n"
+	);
+	writeFileSync(join(root, 'scripts/broken.test.mjs'), "test('fails to load', () => {});\n");
+	writeFileSync(join(root, 'scripts/unowned.test.mjs'), "test('no check', () => {});\n");
+	git('add', 'scripts/broken.test.mjs', 'scripts/unowned.test.mjs');
+
+	// Default report without --prove-added stays unchanged (no addedProof key or section).
+	const plain = reportTestChanges({ root, base: 'main' });
+	assert.equal('addedProof' in plain, false);
+	assert.doesNotMatch(formatReport(plain), /### Added test proof/);
+
+	// CLI --with without --prove-added is rejected.
+	const badCli = run('report-test-changes.mjs', root, '--base', 'main', '--with', 'scripts/a.mjs');
+	assert.equal(badCli.status, 2);
+	assert.match(badCli.stderr, /--with requires --prove-added/);
+
+	// CLI --prove-added in a repo with no proof engine falls back cleanly to could-not-replay and exits 0.
+	const noEngine = run(
+		'report-test-changes.mjs',
+		root,
+		'--base',
+		'main',
+		'--prove-added',
+		'--json'
+	);
+	assert.equal(noEngine.status, 0, noEngine.stderr);
+	const noEngineReport = JSON.parse(noEngine.stdout);
+	assert.equal(noEngineReport.addedProof.summary.total, 4);
+	assert.equal(noEngineReport.addedProof.summary['could-not-replay'], 4);
+
+	// Injected prover returning all four verdicts.
+	const proof = await proveAddedTests({
+		root,
+		base: 'main',
+		prover: async () => ({
+			byFile: new Map([
+				[
+					'scripts/ok.test.mjs',
+					{
+						check: 'ci.yml (tooling tests)',
+						result: 'failed-as-expected',
+						failedCases: ['scripts/ok.test.mjs:2:1: real bug'],
+						rels: ['scripts/ok.test.mjs'],
+					},
+				],
+				[
+					'scripts/broken.test.mjs',
+					{
+						check: 'ci.yml (tooling tests)',
+						result: 'failed-otherwise',
+						why: 'a test file did not load',
+						failedCases: [],
+						rels: ['scripts/broken.test.mjs'],
+					},
+				],
+				[
+					'scripts/unowned.test.mjs',
+					{
+						check: null,
+						result: 'could-not-replay',
+						why: 'not in testFiles',
+						failedCases: [],
+						rels: ['scripts/unowned.test.mjs'],
+					},
+				],
+			]),
+			notes: [],
+		}),
+	});
+	assert.deepEqual(proof.summary, {
+		total: 4,
+		'failed-as-expected': 1,
+		'passed-without-the-change': 1,
+		'failed-otherwise': 1,
+		'could-not-replay': 1,
+	});
+	const md = formatReport({ ...plain, addedProof: proof });
+	assert.match(md, /### Added test proof/);
+	assert.match(
+		md,
+		/1 failed-as-expected, 1 passed-without-the-change, 1 failed-otherwise, 1 could-not-replay/
+	);
+	assert.match(md, /\*\*passed-without-the-change\*\* `scripts\/ok\.test\.mjs:3` — `tautology`/);
+	assert.match(md, /Each `passed-without-the-change` test needs a stated reason/);
+});
+
+test('test changes proof: catches prover throw and broken engine import without failing report', async () => {
+	const root = fixture({ 'scripts/a.test.mjs': "test('old', () => {});\n" });
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'work');
+	writeFileSync(
+		join(root, 'scripts/a.test.mjs'),
+		"test('old', () => {});\ntest('new', () => {});\n"
+	);
+
+	// Throwing prover becomes could-not-replay + note, never rejects.
+	const thrown = await proveAddedTests({
+		root,
+		base: 'main',
+		prover: async () => {
+			throw new Error('EACCES: proofRoot unwritable');
+		},
+	});
+	assert.equal(thrown.summary['could-not-replay'], 1);
+	assert.match(thrown.cases[0].why, /EACCES: proofRoot unwritable/);
+	assert.match(thrown.notes[0], /EACCES: proofRoot unwritable/);
+
+	// Broken engine file still falls back cleanly and exits 0 from CLI.
+	writeFileSync(join(root, 'scripts/findings-prove-added.mjs'), 'syntax error {{{{\n');
+	const cli = run('report-test-changes.mjs', root, '--base', 'main', '--prove-added', '--json');
+	assert.equal(cli.status, 0, cli.stderr);
+	const parsed = JSON.parse(cli.stdout);
+	assert.equal(parsed.addedProof.summary['could-not-replay'], 1);
+	assert.match(parsed.addedProof.notes[0], /proof engine failed to load/);
+});
+
+test('test changes proof: dynamic cases never get false credit from pre-existing, multi-row or ambiguous failures', () => {
+	// 1. Pre-existing strengthened case failing does not credit added dynamic test.
+	const withPrior = classifyAddedCasesForFile(
+		'src/a.test.ts',
+		[
+			{
+				file: 'src/a.test.ts',
+				language: 'JavaScript',
+				name: '<dynamic line 5>',
+				line: 5,
+				skipped: false,
+				dynamic: true,
+			},
+		],
+		{
+			check: 'ci.yml (pkg)',
+			result: 'failed-as-expected',
+			failedCases: ['src/a.test.ts > old strengthened'],
+			rels: ['src/a.test.ts'],
+		},
+		{ beforeCases: [{ language: 'JavaScript', name: 'old strengthened', line: 1, skipped: false }] }
+	);
+	assert.equal(withPrior[0].result, 'could-not-replay');
+
+	// 2. Multi-row it.each consumes ALL failing rows, so co-located dynamic test gets could-not-replay.
+	const withMultiRow = classifyAddedCasesForFile(
+		'src/a.test.ts',
+		[
+			{
+				file: 'src/a.test.ts',
+				language: 'JavaScript',
+				name: 'handles %p',
+				line: 2,
+				skipped: false,
+				template: true,
+			},
+			{
+				file: 'src/a.test.ts',
+				language: 'JavaScript',
+				name: '<dynamic line 5>',
+				line: 5,
+				skipped: false,
+				dynamic: true,
+			},
+		],
+		{
+			check: 'ci.yml (pkg)',
+			result: 'failed-as-expected',
+			failedCases: ['src/a.test.ts > handles 1', 'src/a.test.ts > handles 2'],
+			addedCases: ['src/a.test.ts > handles 1', 'src/a.test.ts > handles 2'],
+			rels: ['src/a.test.ts'],
+		}
+	);
+	assert.equal(withMultiRow[0].result, 'failed-as-expected');
+	assert.equal(withMultiRow[1].result, 'could-not-replay');
+
+	// 3. Two dynamic cases with one unexplained failure -> both could-not-replay (never both credited).
+	const twoDynamic = classifyAddedCasesForFile(
+		'src/a.test.ts',
+		[
+			{
+				file: 'src/a.test.ts',
+				language: 'JavaScript',
+				name: '<dynamic line 2>',
+				line: 2,
+				skipped: false,
+				dynamic: true,
+			},
+			{
+				file: 'src/a.test.ts',
+				language: 'JavaScript',
+				name: '<dynamic line 5>',
+				line: 5,
+				skipped: false,
+				dynamic: true,
+			},
+		],
+		{
+			check: 'ci.yml (pkg)',
+			result: 'failed-as-expected',
+			failedCases: ['src/a.test.ts > only one failed'],
+			addedCases: ['src/a.test.ts > only one failed'],
+			rels: ['src/a.test.ts'],
+		}
+	);
+	assert.deepEqual(
+		twoDynamic.map((entry) => entry.result),
+		['could-not-replay', 'could-not-replay']
+	);
+
+	// 4. Exactly one dynamic case with one unexplained added failure -> failed-as-expected.
+	const oneDynamic = classifyAddedCasesForFile(
+		'src/a.test.ts',
+		[
+			{
+				file: 'src/a.test.ts',
+				language: 'JavaScript',
+				name: '<dynamic line 2>',
+				line: 2,
+				skipped: false,
+				dynamic: true,
+			},
+		],
+		{
+			check: 'ci.yml (pkg)',
+			result: 'failed-as-expected',
+			failedCases: ['src/a.test.ts > computed title'],
+			addedCases: ['src/a.test.ts > computed title'],
+			rels: ['src/a.test.ts'],
+		}
+	);
+	assert.equal(oneDynamic[0].result, 'failed-as-expected');
+});
+
+test('test changes proof: handles JS templates (%p, %$, $#), tricky titles (\\, ::, [tag]), tagged-each and skipIf.each', () => {
+	const js = LANGUAGES.find((entry) => entry.name === 'JavaScript');
+	const src = [
+		'it.each`a | b\n1 | 2`("adds $a and $# and %p and %$", () => {});',
+		'it.skipIf(false).each([1])("guarded %p", () => {});',
+		'it.skipIf(false).each`a | b\n1 | 2`("guarded tagged %s", () => {});',
+		"test('prefix ' + suffix, () => {});",
+		"test('line \\\njoined', () => {});",
+	].join('\n');
+	const cases = extractTestCases(js, src);
+	assert.deepEqual(
+		cases.map(({ name, dynamic, template }) => ({
+			name,
+			...(dynamic ? { dynamic } : {}),
+			...(template ? { template } : {}),
+		})),
+		[
+			{ name: 'adds $a and $# and %p and %$', template: true },
+			{ name: 'guarded %p', template: true },
+			{ name: 'guarded tagged %s', template: true },
+			{ name: '<dynamic line 6>', dynamic: true },
+			{ name: 'line joined' },
+		]
+	);
+	assert.equal(
+		matchAddedCaseToFailures(
+			{
+				language: 'JavaScript',
+				file: 'src/a.test.ts',
+				name: 'adds $a and $# and %p and %$',
+				template: true,
+			},
+			['src/a.test.ts'],
+			['src/a.test.ts > adds 1 and 0 and 42 and 1']
+		),
+		0
+	);
+	assert.equal(
+		matchAddedCaseToFailures(
+			{ language: 'JavaScript', file: 'src/a.test.ts', name: 'splits dir\\sub\\r\\n paths' },
+			['src/a.test.ts'],
+			['src\\a.test.ts:4:1: splits dir\\sub\\r\\n paths']
+		),
+		0
+	);
+	assert.equal(
+		matchAddedCaseToFailures(
+			{ language: 'JavaScript', file: 'src/a.test.ts', name: 'allows 127.0.0.1 or ::1 only' },
+			['src/a.test.ts'],
+			['src/a.test.ts > suite > allows 127.0.0.1 or ::1 only']
+		),
+		0
+	);
+	assert.equal(
+		matchAddedCaseToFailures(
+			{ language: 'JavaScript', file: 'src/a.test.ts', name: 'handles [discovery]' },
+			['src/a.test.ts'],
+			['src/a.test.ts > handles [discovery]']
+		),
+		0
+	);
+});
+
+test('test changes proof: handles Python multiline decorators, pytestmark and triple-quoted strings', () => {
+	const py = LANGUAGES.find((entry) => entry.name === 'Python');
+	const src = [
+		'FIXTURE = """',
+		'def test_inside_string():',
+		'    assert False',
+		'"""',
+		'@pytest.mark.skip(',
+		'    reason="long reason"',
+		')',
+		'def test_multiline_skip():',
+		'    assert True',
+		'@pytest.mark.skip(reason="skip")',
+		'@pytest.mark.parametrize(',
+		'    "x", [1, 2]',
+		')',
+		'def test_chained_multiline(x):',
+		'    assert x',
+		'def test_active():',
+		'    assert True',
+	].join('\n');
+	assert.deepEqual(
+		extractTestCases(py, src).map(({ name, skipped }) => [name, skipped]),
+		[
+			['test_multiline_skip', true],
+			['test_chained_multiline', true],
+			['test_active', false],
+		]
+	);
+	const modSkipped = 'pytestmark = pytest.mark.skip(reason="all")\ndef test_one():\n    pass\n';
+	assert.deepEqual(
+		extractTestCases(py, modSkipped).map(({ name, skipped }) => [name, skipped]),
+		[['test_one', true]]
+	);
+});
+
+test('test changes proof: handles Rust raw strings, nested comments, emojis and C++ concat/templates/TEST_P', () => {
+	const rs = LANGUAGES.find((entry) => entry.name === 'Rust');
+	const rsSrc = [
+		'const S: &str = r#"html`<tag>` 😀"#;',
+		'/* outer /* nested */ comment */',
+		"const CH: char = '\"';",
+		'#[tokio::test]',
+		'async fn after_raw_and_emoji() {}',
+	].join('\n');
+	assert.deepEqual(
+		extractTestCases(rs, rsSrc).map(({ name }) => name),
+		['after_raw_and_emoji']
+	);
+
+	const cpp = LANGUAGES.find((entry) => entry.name === 'C++');
+	const cppSrc = [
+		"const int n = 1'000;",
+		'const char* raw = R"(TEST_CASE("fake"))";',
+		'TEST_CASE("part 1 " "part 2" * doctest::should_fail()) { CHECK(false); }',
+		'TEST_CASE_TEMPLATE("tpl name", T, int, double) { CHECK(sizeof(T) > 0); }',
+		'TEMPLATE_TEST_CASE("catch tpl", "[tag]", int) { REQUIRE(true); }',
+		'TEST_P(ParamSuite, HandlesValue) { EXPECT_TRUE(true); }',
+	].join('\n');
+	const cppCases = extractTestCases(cpp, cppSrc);
+	assert.deepEqual(
+		cppCases.map(({ name, template, parameterized }) => ({
+			name,
+			...(template ? { template } : {}),
+			...(parameterized ? { parameterized } : {}),
+		})),
+		[
+			{ name: 'part 1 part 2' },
+			{ name: 'tpl name', template: true },
+			{ name: 'catch tpl', template: true },
+			{ name: 'ParamSuite.HandlesValue', parameterized: true },
+		]
+	);
+	assert.equal(
+		matchAddedCaseToFailures(
+			{ language: 'C++', file: 't.cpp', name: 'tpl name', template: true },
+			['t.cpp'],
+			['target: tpl name<int>']
+		),
+		0
+	);
+	assert.equal(
+		matchAddedCaseToFailures(
+			{ language: 'C++', file: 't.cpp', name: 'ParamSuite.HandlesValue', parameterized: true },
+			['t.cpp'],
+			['target: Instantiation/ParamSuite.HandlesValue/0']
+		),
+		0
+	);
+	assert.equal(
+		matchAddedCaseToFailures(
+			{ language: 'C++', file: 't.cpp', name: 'ParamSuite.HandlesValue', parameterized: true },
+			['t.cpp'],
+			['target: Instantiation/ParamSuite.HandlesValue/Alpha']
+		),
+		0
+	);
+});
+
+test('test changes proof: carries logs into addedProof and propagates interrupted flag', async () => {
+	const root = fixture({ 'scripts/a.test.mjs': "test('old', () => {});\n" });
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'work');
+	writeFileSync(
+		join(root, 'scripts/a.test.mjs'),
+		"test('old', () => {});\ntest('new', () => {});\n"
+	);
+
+	const withLogs = await proveAddedTests({
+		root,
+		base: 'main',
+		prover: async () => ({
+			byFile: new Map([
+				[
+					'scripts/a.test.mjs',
+					{ check: 'ci', result: 'failed-otherwise', why: 'boom', failedCases: [] },
+				],
+			]),
+			logs: ['proof-logs'],
+			notes: [],
+		}),
+	});
+	assert.deepEqual(withLogs.logs, ['proof-logs']);
+	const md = formatReport({ ...reportTestChanges({ root, base: 'main' }), addedProof: withLogs });
+	assert.match(md, /The checks' output is in proof-logs\./);
+
+	const interrupted = await proveAddedTests({
+		root,
+		base: 'main',
+		prover: async () => ({
+			byFile: new Map(),
+			logs: [],
+			notes: ['findings: prove was stopped by SIGINT'],
+			interrupted: true,
+		}),
+	});
+	assert.equal(interrupted.interrupted, true);
 });
