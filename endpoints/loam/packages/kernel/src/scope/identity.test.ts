@@ -18,8 +18,8 @@ import { ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
-import { IDBFactory } from 'fake-indexeddb';
-import { afterEach, describe, expect, it } from 'vitest';
+import { IDBFactory, IDBObjectStore, IDBTransaction } from 'fake-indexeddb';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod/mini';
 import { INTERNAL_COMMANDS } from '../commands.js';
 import {
@@ -642,6 +642,89 @@ describe("a person's pending write (the step 1 review's I1)", () => {
 		await registry.flush();
 		expect(await store.get('settings', personalRecordId('loam.scope', OLU))).toMatchObject({
 			value: { project: 'prj_olu' },
+		});
+	});
+
+	it('is flushed in one batch of whole records, keyed per person, a dropped one not sent (#660)', async () => {
+		const store = new MemoryAdapter();
+		const personal = personalStore(store, () => BEA);
+		const registry = new ViewStateRegistry({ adapter: personal });
+		const quiet = personalWrites(personal, store, registry, () => BEA);
+		for (const id of ['loam.scope', 'loam.persona'])
+			registry.register(id, { get: () => ({}), set: () => {} });
+		const batch = vi.spyOn(store, 'batch');
+		const update = vi.spyOn(store, 'update');
+		registry.set('loam.scope', { project: 'prj_bea' });
+		quiet(() => registry.set('loam.persona', { name: 'dropped' }));
+		expect(await registry.flush()).toEqual({ failed: [] });
+		expect(batch).toHaveBeenCalledTimes(1);
+		expect(
+			batch.mock.calls[0]?.[0].map((operation) => (operation.body as { id: string }).id)
+		).toEqual([personalRecordId('loam.scope', BEA)]);
+		expect(update).not.toHaveBeenCalled();
+		expect((await store.list<{ id: string }>('settings')).data.map((row) => row.id)).toEqual([
+			personalRecordId('loam.scope', BEA),
+		]);
+	});
+
+	it("answers a failed flush with one result per operation, a dropped record's rolled back too", async () => {
+		const store = new MemoryAdapter();
+		const personal = personalStore(store, () => BEA);
+		const registry = new ViewStateRegistry({ adapter: personal });
+		const quiet = personalWrites(personal, store, registry, () => BEA);
+		const operations = [
+			{ method: 'POST' as const, path: '/settings', body: { id: 'loam.persona' } },
+			{ method: 'POST' as const, path: '/settings', body: { id: 'loam.apps' } },
+			{ method: 'POST' as const, path: '/', body: { id: 'loam.scope' } },
+		];
+		registry.register('loam.persona', { get: () => ({}), set: () => {} });
+		quiet(() => registry.set('loam.persona', {}));
+		const result = await (personal as unknown as Pick<MemoryAdapter, 'batch'>).batch(operations);
+		expect(result.summary).toEqual({ total: 3, success: 0, failed: 3 });
+		expect(result.results.map((entry) => entry.status)).toEqual([424, 424, 400]);
+		// Each rolled-back result names the failed operation by its index in this batch, not the store's.
+		expect(result.results[0]?.error).toMatch(/operation 2 failed/);
+		expect(result.results[1]?.error).toMatch(/operation 2 failed/);
+	});
+
+	it('requests and commits a pagehide flush over IndexedDB before any IndexedDB event (#660)', async () => {
+		const factory = new IDBFactory();
+		const store = new IndexedDbAdapter({ name: 'pagehide', indexedDB: factory });
+		const personal = personalStore(store, () => BEA);
+		const registry = new ViewStateRegistry({ adapter: personal });
+		personalWrites(personal, store, registry, () => BEA);
+		for (const id of ['loam.scope', 'loam.persona']) {
+			let state: Record<string, unknown> = {};
+			registry.register(id, {
+				get: () => state,
+				set: (partial) => {
+					state = { ...state, ...partial };
+				},
+			});
+		}
+		await store.update('settings', personalRecordId('loam.scope', BEA), {
+			value: { project: 'old' },
+		});
+		const put = vi.spyOn(IDBObjectStore.prototype, 'put');
+		const commit = vi.spyOn(IDBTransaction.prototype, 'commit');
+		try {
+			registry.set('loam.scope', { project: 'prj_bea' });
+			registry.set('loam.persona', { name: 'Bea' });
+			// The chrome's `pagehide`: the flush is not awaited, and the page gets no IndexedDB event after it.
+			const flushed = registry.flush();
+			for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+			expect(put).toHaveBeenCalledTimes(2);
+			expect(commit).toHaveBeenCalledTimes(1);
+			expect(await flushed).toEqual({ failed: [] });
+		} finally {
+			vi.restoreAllMocks();
+		}
+		const reloaded = new IndexedDbAdapter({ name: 'pagehide', indexedDB: factory });
+		expect(await reloaded.get('settings', personalRecordId('loam.scope', BEA))).toMatchObject({
+			value: { project: 'prj_bea' },
+		});
+		expect(await reloaded.get('settings', 'loam.persona')).toMatchObject({
+			value: { name: 'Bea' },
 		});
 	});
 

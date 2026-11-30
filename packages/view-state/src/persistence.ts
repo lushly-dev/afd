@@ -23,6 +23,11 @@ function isNotFoundError(error: unknown): boolean {
  * while another is running re-runs afterwards for the state that changed
  * meanwhile. `destroy()` waits for every queued flush.
  *
+ * A flush writes every pending record in one `batch` of `POST`s, which replace each record whole and read
+ * nothing first, so `IndexedDbAdapter` requests them all at once and a flush started in `pagehide` lands
+ * although the page gets no more events (#660). When the batch fails, each record is written on its own, by
+ * `update` and, for a missing record, `create`, so one bad record does not hold back the others.
+ *
  * A write that fails is kept, unless a newer state for its ID was scheduled meanwhile, and tried again by the
  * next flush; the flush that failed reports its ID.
  */
@@ -96,6 +101,11 @@ export class DebouncedPersistence {
 			([id, value]) => [id, value, this.generation.get(id)] as const
 		);
 		this.pending.clear();
+		if (entries.length === 0) return { failed: [] };
+		if (await this.writeAll(entries)) {
+			for (const [id] of entries) this.logged.delete(id);
+			return { failed: [] };
+		}
 		const failed: string[] = [];
 		for (const [id, value, generation] of entries) {
 			if (await this.write(id, value)) continue;
@@ -106,12 +116,36 @@ export class DebouncedPersistence {
 		return { failed };
 	}
 
+	/** The stored record for `value`, without its ID. */
+	private record(value: Record<string, unknown>): Record<string, unknown> {
+		return { category: this.category, value, updatedAt: new Date().toISOString() };
+	}
+
+	/** Whether one batch stored every entry. A batch that fails or rejects writes nothing. */
+	private async writeAll(
+		entries: readonly (readonly [string, Record<string, unknown>, unknown])[]
+	): Promise<boolean> {
+		const path = `/${encodeURIComponent(this.table)}`;
+		try {
+			const result = await this.adapter.batch(
+				entries.map(([id, value]) => ({
+					method: 'POST',
+					path,
+					body: { id, ...this.record(value) },
+				}))
+			);
+			return result?.summary?.failed === 0 && result.summary.success === entries.length;
+		} catch {
+			return false;
+		}
+	}
+
 	/**
 	 * Whether the store now holds `value` for `id`. A failure is logged once until a write of `id` succeeds, since a
 	 * kept write is tried again by every flush.
 	 */
 	private async write(id: string, value: Record<string, unknown>): Promise<boolean> {
-		const record = { category: this.category, value, updatedAt: new Date().toISOString() };
+		const record = this.record(value);
 		let saved = false;
 		let error: unknown;
 		try {

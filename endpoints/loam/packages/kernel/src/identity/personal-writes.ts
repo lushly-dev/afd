@@ -5,7 +5,7 @@
  */
 
 import type { ViewStateRegistry } from '@lushly-dev/afd-view-state';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import type { BatchOperation, BatchResult, DataAdapter } from '@lushly-dev/local-db';
 import type { PersonalStore } from '../scope/personal.js';
 
 /** A queued write's key while a person leaves: stored under no one's (phase 3 specification, 4.4). */
@@ -79,6 +79,46 @@ export function personalWrites(
 				: { ...(await store.update<object>(table, key(id), patch)), id },
 		remove: async (table: string, id: string) => {
 			if (key(id) !== DROPPED) await store.remove(table, key(id));
+		},
+		// The registry's flush: one `POST` per record, each keyed as `create` keys it, and a dropped one not
+		// sent. The store's batch is called before anything is awaited, so a flush in `pagehide` lands (#660).
+		batch: async (operations: BatchOperation[]): Promise<BatchResult> => {
+			const sent: BatchOperation[] = [];
+			const at: number[] = [];
+			for (const [index, operation] of operations.entries()) {
+				const id = (operation.body as { id?: unknown } | undefined)?.id;
+				if (operation.method !== 'POST' || typeof id !== 'string') {
+					throw new TypeError(
+						"The personal store's batch takes only a POST of a record with its id"
+					);
+				}
+				if (key(id) === DROPPED) continue;
+				sent.push({ ...operation, body: { ...(operation.body as object), id: key(id) } });
+				at.push(index);
+			}
+			const total = operations.length;
+			const stored = sent.length > 0 ? await store.batch(sent) : undefined;
+			const failed = stored !== undefined && stored.summary.failed > 0;
+			// One result per operation, as the store's: with a failed batch, a dropped record is rolled back too.
+			const failedAt = at[stored?.results.findIndex((result) => result.status !== 424) ?? -1] ?? 0;
+			const results: BatchResult['results'] = operations.map((operation) =>
+				failed
+					? {
+							status: 424,
+							error: `Not applied: operation ${failedAt} failed, so the batch was rolled back`,
+						}
+					: { status: 201, data: operation.body }
+			);
+			for (const [index, result] of (stored?.results ?? []).entries()) {
+				const of = at[index];
+				// A rolled-back result keeps the 424 above, which names the failed operation by its index here.
+				if (of === undefined || (failed && result.status === 424)) continue;
+				results[of] = failed ? result : { ...result, data: operations[of]?.body };
+			}
+			return {
+				results,
+				summary: { total, success: failed ? 0 : total, failed: failed ? total : 0 },
+			};
 		},
 	});
 	const run = (fn: () => void): void => {

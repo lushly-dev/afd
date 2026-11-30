@@ -94,6 +94,11 @@ tests written against the memory adapter describe production behavior:
   its status and error, every other operation reports `424`, and the summary counts all of them as
   failed. `HttpAdapter` sends the batch as one `POST /batch`, so the server must implement the
   same semantics.
+- **`IndexedDbAdapter` lands a batch of blind writes on unload.** It requests every `POST`
+  without `createOnly` and every `DELETE` at once, and a batch of only those commits without
+  waiting for an IndexedDB event (`IDBTransaction.commit()`), so once the connection is open (any
+  earlier call opens it) a batch called in `pagehide` needs no event after the page unloads. `update()`, and a batch with a `GET`, `PUT`, `PATCH` or `createOnly` `POST`, read
+  first and wait for that event, so they can be lost when called as the page unloads.
 - **Errors** reject with `DataAdapterError` (`status`, `code`: `NOT_FOUND`, `CONFLICT`,
   `INVALID_NAME`, `INVALID_PATH` or `HTTP_<status>`; `IndexedDbAdapter` adds
   `STORAGE_UNAVAILABLE` and `STORAGE_ERROR`).

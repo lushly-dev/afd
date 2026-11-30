@@ -149,24 +149,54 @@ export class IndexedDbAdapter implements DataAdapter {
 		);
 	}
 
-	/** Run the operations in order in one transaction, all or nothing (see `DataAdapter.batch()`). */
+	/**
+	 * Run the operations in order in one transaction, all or nothing (see `DataAdapter.batch()`).
+	 *
+	 * Writes that read nothing, a `POST` without `createOnly` and a `DELETE`, are all requested at
+	 * once, before any IndexedDB event, and a batch of only those commits without waiting for one.
+	 * So a batch called in `pagehide` lands although no event reaches the page once it unloads
+	 * (#660). A `GET`, `PUT`, `PATCH` or `createOnly` `POST` waits for its read.
+	 */
 	async batch(operations: BatchOperation[]): Promise<BatchResult> {
-		return this.transact('readwrite', async (store, rollback) => {
-			const results: BatchOperationResult[] = [];
-			for (const [index, operation] of operations.entries()) {
-				const result = await runOperation(store, operation);
-				const readMiss = operation?.method === 'GET' && result.status === 404;
-				if (result.status >= 400 && !readMiss) {
-					rollback();
-					return {
-						results: operations.map((_, other) => (other === index ? result : rolledBack(index))),
-						summary: { total: operations.length, success: 0, failed: operations.length },
-					};
+		return this.transact('readwrite', async (store, rollback, commit) => {
+			// Once the batch is rolled back, a request that then fails reports `undefined`: its error is the abort's.
+			let aborted = false;
+			const abort = () => {
+				aborted = true;
+				rollback();
+			};
+			const pending: Promise<BatchOperationResult | undefined>[] = [];
+			let reads = false;
+			for (const operation of operations) {
+				let result: BatchOperationResult | Promise<BatchOperationResult | undefined>;
+				if (isBlindWrite(operation)) {
+					result = requestWrite(store, operation, abort, () => aborted);
+				} else {
+					reads = true;
+					result = await runOperation(store, operation);
 				}
-				results.push(result);
+				pending.push(Promise.resolve(result));
+				if (!(result instanceof Promise) && failed(operation, result)) {
+					// At once, not after the earlier writes' events, which a page that unloads does not get.
+					abort();
+					break;
+				}
+			}
+			if (!reads && !aborted) commit();
+			const results = await Promise.all(pending);
+			const index = results.findIndex(
+				(result, at) => result !== undefined && failed(operations[at], result)
+			);
+			const failure = results[index];
+			if (failure) {
+				abort();
+				return {
+					results: operations.map((_, other) => (other === index ? failure : rolledBack(index))),
+					summary: { total: operations.length, success: 0, failed: operations.length },
+				};
 			}
 			return {
-				results,
+				results: results as BatchOperationResult[],
 				summary: { total: operations.length, success: operations.length, failed: 0 },
 			};
 		});
@@ -264,11 +294,12 @@ export class IndexedDbAdapter implements DataAdapter {
 	/**
 	 * Run `work` in one transaction and return its result once the transaction commits. `work`
 	 * may await only requests on `store`, or the transaction commits early. When `work` throws,
-	 * or calls `rollback`, the transaction is aborted and nothing it wrote is kept.
+	 * or calls `rollback`, the transaction is aborted and nothing it wrote is kept. `commit` asks
+	 * IndexedDB to commit once the requests made so far succeed; `work` makes no request after it.
 	 */
 	private async transact<T>(
 		mode: IDBTransactionMode,
-		work: (store: IDBObjectStore, rollback: () => void) => Promise<T>
+		work: (store: IDBObjectStore, rollback: () => void, commit: () => void) => Promise<T>
 	): Promise<T> {
 		const db = await this.open();
 		let transaction: IDBTransaction;
@@ -293,9 +324,16 @@ export class IndexedDbAdapter implements DataAdapter {
 				// Already finished or aborted by a failed request.
 			}
 		};
+		const commit = () => {
+			try {
+				transaction.commit?.();
+			} catch {
+				// Already finished or aborted by a failed request: `finished` says which.
+			}
+		};
 		let result: T;
 		try {
-			result = await work(transaction.objectStore(STORE), abort);
+			result = await work(transaction.objectStore(STORE), abort, commit);
 		} catch (error) {
 			abort();
 			await finished;
@@ -359,6 +397,68 @@ function countTables(store: IDBObjectStore): Promise<number> {
 	});
 }
 
+/** Whether a batch operation failed: a status of 400 or above, except a `GET` of a missing record. */
+function failed(operation: BatchOperation | undefined, result: BatchOperationResult): boolean {
+	return result.status >= 400 && !(operation?.method === 'GET' && result.status === 404);
+}
+
+/** Whether `operation` writes without reading first: a `POST` that may replace, or a `DELETE`. */
+function isBlindWrite(operation: BatchOperation): boolean {
+	if (typeof operation !== 'object' || operation === null) return false;
+	return (
+		operation.method === 'DELETE' || (operation.method === 'POST' && operation.createOnly !== true)
+	);
+}
+
+/**
+ * Request a blind write ({@link isBlindWrite}) now, without waiting for an earlier request. A
+ * refused operation returns its result at once; a request that fails rolls the transaction back
+ * from its error event, so the batch is still all or nothing. A request that fails once the batch
+ * is `aborted` resolves `undefined`, since its error is only the rollback's.
+ */
+function requestWrite(
+	store: IDBObjectStore,
+	operation: BatchOperation,
+	rollback: () => void,
+	aborted: () => boolean
+): BatchOperationResult | Promise<BatchOperationResult | undefined> {
+	let request: IDBRequest;
+	let result: BatchOperationResult;
+	try {
+		const { table, id } = parseBatchPath(operation.path);
+		assertValidName('table', table);
+		isCreateOnly(operation);
+		if (operation.method === 'DELETE') {
+			const targetId = requireId('DELETE', id);
+			assertValidName('record id', targetId);
+			request = store.delete([table, targetId]);
+			result = { status: 204 };
+		} else {
+			const record = asRow(operation.body);
+			const row = { ...record, id: recordId(record) };
+			request = store.put({ table, id: row.id, row } satisfies StoredRecord);
+			result = { status: 201, data: row };
+		}
+	} catch (err) {
+		return errorResult(err);
+	}
+	const action = operation.method === 'DELETE' ? 'delete a record' : 'write a record';
+	return new Promise((resolve) => {
+		request.onsuccess = () => resolve(result);
+		request.onerror = () => {
+			if (aborted()) return resolve(undefined);
+			rollback();
+			resolve(errorResult(storageError(request.error, action)));
+		};
+	});
+}
+
+function errorResult(err: unknown): BatchOperationResult {
+	if (err instanceof DataAdapterError) return { status: err.status, error: err.message };
+	return { status: 500, error: err instanceof Error ? err.message : String(err) };
+}
+
+/** Run an operation that reads first; {@link requestWrite} runs a `POST` that may replace, and a `DELETE`. */
 async function runOperation(
 	store: IDBObjectStore,
 	operation: BatchOperation
@@ -410,17 +510,10 @@ async function runOperation(
 					data: await updateRow(store, table, targetId, operation.body, upsert),
 				};
 			}
-			case 'DELETE': {
-				const targetId = requireId('DELETE', id);
-				assertValidName('record id', targetId);
-				await settle(store.delete([table, targetId]), 'delete a record');
-				return { status: 204 };
-			}
 			default:
 				return { status: 400, error: `Unknown method: ${String(operation.method)}` };
 		}
 	} catch (err) {
-		if (err instanceof DataAdapterError) return { status: err.status, error: err.message };
-		return { status: 500, error: err instanceof Error ? err.message : String(err) };
+		return errorResult(err);
 	}
 }
