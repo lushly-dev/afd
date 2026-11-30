@@ -1388,7 +1388,7 @@ export const SUITES = [
 					"cargo"
 				],
 				"cwd": "endpoints/umbel",
-				"run": "cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded --exclude umbel-testkit-pg"
+				"run": "cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded --exclude umbel-testkit-pg --exclude umbel-store-postgres"
 			},
 			{
 				"gate": "host",
@@ -1416,7 +1416,7 @@ export const SUITES = [
 					"cargo"
 				],
 				"cwd": "endpoints/umbel",
-				"run": "cargo clippy --locked -p umbel-testkit-pg --all-targets -- -D warnings",
+				"run": "cargo clippy --locked -p umbel-testkit-pg -p umbel-store-postgres --all-targets -- -D warnings",
 				"origin": {
 					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,
@@ -1437,7 +1437,7 @@ export const SUITES = [
 					"softhsm2-util"
 				],
 				"cwd": "endpoints/umbel",
-				"run": "cargo test --locked --no-fail-fast -p umbel-testkit-pg",
+				"run": "cargo test --locked --no-fail-fast -p umbel-testkit-pg -p umbel-store-postgres",
 				"origin": {
 					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,

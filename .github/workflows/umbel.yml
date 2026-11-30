@@ -181,7 +181,7 @@ jobs:
       # --no-fail-fast here and in the other test steps: one failing test binary must not hide the
       # results of the binaries after it.
       - name: Test
-        run: cargo test --locked --no-fail-fast --workspace --exclude umbel-store-embedded --exclude umbel-okf --exclude umbel-scan --exclude umbel-plugin-sources-filesystem --exclude umbel-plugin-knowledge --exclude umbel-plugin-memory --exclude umbel-plugin-context --exclude umbel-plugin-components --exclude umbel-plugin-ideas --exclude umbel-plugin-curator --exclude umbel-first-party --exclude umbel-hook --exclude umbel-testkit-pg
+        run: cargo test --locked --no-fail-fast --workspace --exclude umbel-store-embedded --exclude umbel-okf --exclude umbel-scan --exclude umbel-plugin-sources-filesystem --exclude umbel-plugin-knowledge --exclude umbel-plugin-memory --exclude umbel-plugin-context --exclude umbel-plugin-components --exclude umbel-plugin-ideas --exclude umbel-plugin-curator --exclude umbel-first-party --exclude umbel-hook --exclude umbel-testkit-pg --exclude umbel-store-postgres
 
   loam-os:
     name: Loam OS host (fmt, clippy, test)
@@ -453,8 +453,8 @@ jobs:
   # Phase 6 backends (D147): throwaway local PostgreSQL clusters and SoftHSM tokens, started from
   # the installed system binaries with no container, external service or credential. Runs against
   # PostgreSQL 16, 18 and 19 (released 2026-11-19) on Linux for every pull request and merge group,
-  # and adds Homebrew PostgreSQL 18 + SoftHSM on macOS daily and on demand. Step 3 runs only
-  # `umbel-testkit-pg`'s own suite; later phase 6 steps add `umbel-store-postgres` and the exit.
+  # and adds Homebrew PostgreSQL 18 + SoftHSM on macOS daily and on demand. Runs `umbel-testkit-pg`
+  # and `umbel-store-postgres` (step 4a onward); later phase 6 steps add certification and the exit.
   backends:
     name: Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})
     needs: scope
@@ -503,9 +503,9 @@ jobs:
           workspaces: endpoints/umbel
           key: backends
       - name: Clippy
-        run: cargo clippy --locked -p umbel-testkit-pg --all-targets -- -D warnings
+        run: cargo clippy --locked -p umbel-testkit-pg -p umbel-store-postgres --all-targets -- -D warnings
       - name: Test
-        run: cargo test --locked --no-fail-fast -p umbel-testkit-pg
+        run: cargo test --locked --no-fail-fast -p umbel-testkit-pg -p umbel-store-postgres
 
   # The todo example's conformance suite against Umbel, and AFD's own clients (specification
   # section 13, exit runs 3 and 4 and the external client check).

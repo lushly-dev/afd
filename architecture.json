@@ -370,6 +370,12 @@
 			"publicSurfaces": ["rust-library"]
 		},
 		{
+			"manifest": "endpoints/umbel/store-postgres/Cargo.toml",
+			"family": "umbel",
+			"layer": "endpoint",
+			"publicSurfaces": ["rust-library"]
+		},
+		{
 			"manifest": "endpoints/umbel/scan/Cargo.toml",
 			"family": "umbel",
 			"layer": "endpoint",
@@ -489,7 +495,7 @@
 				"fixture": ["base"]
 			},
 			"buildAllowed": {
-				"base": ["base"],
+				"base": ["base", "fixture"],
 				"host": ["base", "fixture"],
 				"plugin": ["base", "host", "plugin", "fixture"],
 				"bundle": ["base", "host", "plugin", "adapter", "fixture"],
@@ -509,6 +515,7 @@
 				{ "match": "umbel-store", "sublayer": "base" },
 				{ "match": "umbel-store-lexical", "sublayer": "base" },
 				{ "match": "umbel-store-embedded", "sublayer": "base" },
+				{ "match": "umbel-store-postgres", "sublayer": "base" },
 				{ "match": "umbel-scan", "sublayer": "base" },
 				{ "match": "umbel-okf", "sublayer": "base" },
 				{ "match": "umbel-sdk", "sublayer": "base" },
