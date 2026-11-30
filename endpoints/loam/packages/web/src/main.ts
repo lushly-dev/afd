@@ -230,7 +230,13 @@ async function boot(): Promise<void> {
 		// `/personal/hello` paints the workspace whatever `loam.scope` records (6.3, as amended by step 5).
 		...(workspace === read.workspace.id ? { initialScope: { project: project ?? null } } : {}),
 		...(copilot ? { copilot: copilot.options } : {}),
+		desktop: desktopInvoke,
 	});
+	if (host.kind === 'notice') {
+		await renderNotice(document.body, { themeCss, ...host.notice });
+		document.documentElement.dataset.loamHost = 'store';
+		return;
+	}
 	if (host.kind === 'locked') {
 		const notice = await renderNotice(document.body, { themeCss, ...OTHER_TAB_NOTICE });
 		document.documentElement.dataset.loamHost = 'locked';

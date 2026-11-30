@@ -1,7 +1,7 @@
 /**
  * P6-D1 (phase 6 specification, section 19): the same `web` build on the desktop, served by the `loam`
  * protocol from the data directory, with `--host desktop`'s policy; the layout scenario journaled and replayed;
- * a reload restored from IndexedDB; axe; the menu's palette; single instance; D52's measurement; cold start.
+ * a reload restored from the store file (a new profile's, from step 11d: phase 6 specification, 10.5); axe; the menu's palette; single instance; D52's measurement; cold start.
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -114,12 +114,13 @@ describe('P6-D1: the same build on the desktop', () => {
 		const info = await desktop.call('shell-info-get');
 		expect(info.data).toMatchObject({
 			host: 'desktop',
-			store: 'indexeddb',
+			// A new profile's store is the file the Rust host owns (10.5, from step 11d).
+			store: 'sqlite',
 			identity: { mode: 'local' },
 		});
 	});
 
-	it('P6-D1: the layout scenario is journaled and replays with no difference, and a reload restores it from IndexedDB', async () => {
+	it('P6-D1: the layout scenario is journaled and replays with no difference, and a reload restores it from the store file', async () => {
 		const { browser } = desktop;
 		expect((await desktop.call('layout-set', { sidebar: { open: false } })).success).toBe(true);
 		expect((await desktop.call('layout-set', { panel: { open: true } })).success).toBe(true);

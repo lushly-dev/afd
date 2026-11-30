@@ -1,5 +1,4 @@
 import type { LocalWorkspaceBackup } from '@lushly-dev/loam-kernel';
-import type { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
 
 type Persistence = 'persistent' | 'best-effort' | 'unavailable';
 
@@ -29,8 +28,13 @@ function downloadFile(filename: string, contents: string): void {
 	}
 }
 
+/** What the export reads: every record, as `IndexedDbAdapter.snapshot()` and the desktop's store give them. */
+export interface WorkspaceSnapshot {
+	snapshot(): Promise<readonly unknown[]>;
+}
+
 export function localWorkspaceBackup(
-	store: IndexedDbAdapter,
+	store: WorkspaceSnapshot,
 	ports: LocalWorkspacePorts = {}
 ): LocalWorkspaceBackup {
 	return {

@@ -1,10 +1,12 @@
 /**
  * @fileoverview The browser host's kernel (phase 0 specification, 6.6): IndexedDB stores, the
  * journal's writer lock, `local` mode's `LocalAuthAdapter` and `matchMedia` as the environment. A second tab whose
- * writer lock is refused gets no kernel, so the page can show "Loam is open in another tab".
+ * writer lock is refused gets no kernel, so the page can show "Loam is open in another tab". On the desktop the
+ * store file the Rust host owns comes first, from a chunk of its own (phase 6 specification, 10.5).
  */
 
 import type { AuthAdapter } from '@lushly-dev/afd-auth';
+import type { JournalSink } from '@lushly-dev/afd-core';
 import {
 	IndexedDbJournalError,
 	IndexedDbJournalSink,
@@ -19,7 +21,9 @@ import {
 } from '@lushly-dev/loam-kernel';
 import { LocalAuthAdapter } from '@lushly-dev/loam-kernel/local-auth';
 
+import type { DataAdapter } from '@lushly-dev/local-db';
 import { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
+import type { DesktopInvoke } from './desktop-ipc.js';
 import { type LocalWorkspacePorts, localWorkspaceBackup } from './local-workspace.js';
 
 /** The databases the browser host owns (6.4, 6.6). */
@@ -76,15 +80,19 @@ export interface HostKernelOptions {
 	copilot?: KernelOptions['copilot'];
 	/** What the shell answers for `popover-open`'s anchors once it renders (phase 4 specification, 6.3). */
 	overlayAnchors?: KernelOptions['overlayAnchors'];
+	/** Tauri's `invoke`, on the desktop: the store file first (phase 6 specification, 10.5). */
+	desktop?: DesktopInvoke | null;
 }
 
 const LOCK_RETRY_MS = 100;
 
-export type HostKernel =
+/** What the browser host's IndexedDB path answers: a kernel, or the writer lock another tab holds. */
+export type BrowserHostKernel =
 	| {
 			kind: 'ready';
 			kernel: LoamKernel;
-			journal: IndexedDbJournalSink;
+			/** The journal, which the page closes on leaving (a no-op on the desktop's store file). */
+			journal: JournalSink & { close(): Promise<void> };
 			/** What the desktop's inbound dispatcher reads (phase 6 specification, 10.8). */
 			inboundCommands: KernelParts['inboundCommands'];
 	  }
@@ -95,11 +103,32 @@ export type HostKernel =
 			 * Keep a blocking Web Lock request until the writer lock is free, then try again to open the host kernel
 			 * (#1634). Resolves to `'ready'`, or `'locked'` again if another tab won the race.
 			 */
-			waitForLock(signal?: AbortSignal): Promise<HostKernel>;
+			waitForLock(signal?: AbortSignal): Promise<BrowserHostKernel>;
+	  };
+
+export type HostKernel =
+	| BrowserHostKernel
+	| {
+			/** The desktop's store could not be used (10.5): its notice, in place of the kernel. */
+			kind: 'notice';
+			notice: { heading: string; message: string };
 	  };
 
 /** Take the journal's writer lock, then create the kernel over the IndexedDB stores. */
 export async function createHostKernel(options: HostKernelOptions): Promise<HostKernel> {
+	// The desktop's store file first (phase 6 specification, 10.5), from a chunk of its own: `undefined` is IndexedDB.
+	if (options.desktop) {
+		const kernel = await (await import('./desktop-store.js')).desktopKernel(
+			options as HostKernelOptions & { desktop: DesktopInvoke },
+			ready
+		);
+		if (kernel) return kernel;
+	}
+	return createBrowserKernel(options);
+}
+
+/** IndexedDB's path: the journal's writer lock, then the kernel over the IndexedDB stores. */
+async function createBrowserKernel(options: HostKernelOptions): Promise<BrowserHostKernel> {
 	const locks = options.locks ?? globalThis.navigator?.locks;
 	const journal = new IndexedDbJournalSink({
 		name: JOURNAL_NAME,
@@ -118,7 +147,7 @@ export async function createHostKernel(options: HostKernelOptions): Promise<Host
 				return {
 					kind: 'locked',
 					error,
-					async waitForLock(signal?: AbortSignal): Promise<HostKernel> {
+					async waitForLock(signal?: AbortSignal): Promise<BrowserHostKernel> {
 						const checkAborted = (): void => {
 							if (signal?.aborted) {
 								throw signal.reason ?? new DOMException('Aborted', 'AbortError');
@@ -130,7 +159,8 @@ export async function createHostKernel(options: HostKernelOptions): Promise<Host
 							else await locks.request(journal.lockName, () => undefined);
 						}
 						checkAborted();
-						const next = await createHostKernel(options);
+						// Back on IndexedDB: the desktop's store was decided once, at this page load's `store_open`.
+						const next = await createBrowserKernel(options);
 						if (signal?.aborted) {
 							if (next.kind === 'ready') await next.journal.close();
 							throw signal.reason ?? new DOMException('Aborted', 'AbortError');
@@ -146,12 +176,28 @@ export async function createHostKernel(options: HostKernelOptions): Promise<Host
 		name: STORE_NAME,
 		...(options.indexedDB ? { indexedDB: options.indexedDB } : {}),
 	});
+	return ready(
+		options,
+		store,
+		'indexeddb',
+		journal,
+		// Built only in `local` mode: it asks for persistent storage as it is made.
+		options.auth ? undefined : localWorkspaceBackup(store, options.localWorkspace)
+	);
+}
+
+/** The kernel over `store` and `journal`, which the desktop's chunk calls for the store file too. */
+export async function ready(
+	options: HostKernelOptions,
+	store: DataAdapter,
+	storeKind: KernelOptions['storeKind'],
+	journal: JournalSink & { close(): Promise<void> },
+	localWorkspace: KernelOptions['localWorkspace']
+): Promise<BrowserHostKernel & { kind: 'ready' }> {
 	const { kernel, inboundCommands } = await createKernelParts({
 		store,
-		...(options.auth
-			? {}
-			: { localWorkspace: localWorkspaceBackup(store, options.localWorkspace) }),
-		storeKind: 'indexeddb',
+		...(localWorkspace ? { localWorkspace } : {}),
+		storeKind,
 		journal,
 		auth: options.auth ?? new LocalAuthAdapter(),
 		...(options.membership ? { membership: options.membership } : {}),

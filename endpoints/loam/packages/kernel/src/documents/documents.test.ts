@@ -47,7 +47,7 @@ import {
 	DOCUMENT_INPUT_MAX_BYTES,
 	documentContentKey as kernelContentKey,
 } from './document-types.js';
-import { createDocumentCommands } from './documents.js';
+import { createDocumentCommands, trashBefore } from './documents.js';
 
 const kernels: LoamKernel[] = [];
 afterEach(async () => {
@@ -698,6 +698,79 @@ describe.each(adapters)('P2-D4: the record and the store (%s)', (_name, adapterO
 		await kernel.call('document-trash', { document: b.id }, { scope: scopes.atlas });
 		expect(await titles({ status: 'trashed' })).toEqual(['alpha draft']);
 		expect(w.scope).toEqual(WORKSPACE);
+	});
+
+	it("10.5: hands the store the list's equality keys, so the desktop's file reads one scope in SQL", async () => {
+		const inner = adapterOf();
+		const asked: unknown[] = [];
+		const store = new Proxy(inner, {
+			get(target, key) {
+				const value = Reflect.get(target, key) as unknown;
+				if (key === 'list') {
+					return (table: string, params?: object) => {
+						if (table === 'document') asked.push(params);
+						return target.list(table, params as never);
+					};
+				}
+				return typeof value === 'function' ? value.bind(target) : value;
+			},
+		});
+		let now = Date.now();
+		const clock = () => now;
+		const workspace = await documents({ store, clock });
+		const { kernel, scopes } = workspace;
+		await created(workspace, { type: 'probe', title: 'Kept' }, scopes.atlas);
+		const list = async (input: object, scope: object = scopes.atlas) => {
+			asked.length = 0;
+			expect(
+				(await kernel.call('document-list', input, { scope: scope as never })).error
+			).toBeFalsy();
+			return asked.at(-1);
+		};
+		const atlas = `p:${(scopes.atlas as { project: string }).project}`;
+		expect(await list({})).toEqual({ workspace: 'personal', status: 'active', scopeKey: atlas });
+		expect(await list({ type: 'probe', status: 'archived' })).toEqual({
+			workspace: 'personal',
+			status: 'archived',
+			scopeKey: atlas,
+			type: 'probe',
+		});
+		expect(await list({ project: null })).toEqual({
+			workspace: 'personal',
+			status: 'active',
+			scopeKey: 'w',
+		});
+		// Every scope the actor may enter: no scope key, so the kernel's own check decides.
+		expect(await list({ project: 'all' })).toEqual({ workspace: 'personal', status: 'active' });
+		asked.length = 0;
+		await trashBefore(DOCUMENT_KIT, store, 'personal', 30, Date.now());
+		expect(asked).toEqual([{ workspace: 'personal', status: 'trashed' }]);
+		// The palette's index reads the workspace's active documents.
+		asked.length = 0;
+		await kernel.call('palette-search', { query: 'Kept' });
+		expect(asked).toContainEqual({ workspace: 'personal', status: 'active' });
+		// Expiry at the next boot, a month on: the check and the command each read the trashed ones alone.
+		const kept = (
+			await kernel.call<{ documents: Array<{ id: string }> }>(
+				'document-list',
+				{},
+				{
+					scope: scopes.atlas,
+				}
+			)
+		).data?.documents[0]?.id as string;
+		await kernel.call('document-trash', { document: kept }, { scope: scopes.atlas });
+		await kernel.dispose();
+		now += 31 * 86_400_000;
+		asked.length = 0;
+		await documents({ store, clock });
+		expect(
+			asked.filter(
+				(params) =>
+					JSON.stringify(params) === JSON.stringify({ workspace: 'personal', status: 'trashed' })
+			)
+		).toHaveLength(2);
+		expect(await store.get('document', kept)).toBeNull();
 	});
 
 	it('writes neither the record nor the content when the batch fails', async () => {

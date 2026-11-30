@@ -17,7 +17,8 @@
 		"typecheck": "tsc -p tsconfig.json",
 		"test:desktop": "vitest run --config vitest.desktop.config.ts",
 		"test:installers": "vitest run --config vitest.installers.config.ts",
-		"test:macos": "vitest run --config vitest.macos.config.ts"
+		"test:macos": "vitest run --config vitest.macos.config.ts",
+		"test:store": "vitest run --config vitest.store.config.ts"
 	},
 	"devDependencies": {
 		"@lushly-dev/afd-cli": "workspace:*",
@@ -32,6 +33,7 @@
 		"@types/node": "^26.6.6",
 		"@webcomponents/scoped-custom-element-registry": "0.0.10",
 		"axe-core": "4.14.0",
+		"fake-indexeddb": "^6.2.8",
 		"rimraf": "^6.1.4",
 		"typescript": "^7.0.2",
 		"vite": "^8.3.0",

@@ -498,7 +498,15 @@ export function createDocumentCommands(
 			const query = input.query?.toLowerCase();
 			check.order(context)?.read();
 			if (all) check.order(context, 'record:project')?.read();
-			const rows = (await store.list<DocumentRecordV1>(DOCUMENT_TABLE)).data.filter(
+			// The equality keys go to the store, so the desktop's file reads one scope in SQL (phase 6 specification,
+			// 10.5); the predicate below still decides, and applying it to rows already filtered changes nothing.
+			const keys = {
+				workspace,
+				status,
+				...(all ? {} : { scopeKey: scopeKeyOf(at) }),
+				...(input.type === undefined ? {} : { type: input.type }),
+			};
+			const rows = (await store.list<DocumentRecordV1>(DOCUMENT_TABLE, keys)).data.filter(
 				(record) =>
 					record.workspace === workspace &&
 					(all ? scope.allows(actor, record.scope) : sameScope(record.scope, at)) &&
@@ -829,7 +837,7 @@ export function createDocumentCommands(
 		jsonSchema: object({ before: { type: 'number' } }, ['before']),
 		async handler(input, context) {
 			const expired = trashedBefore(
-				(await store.list<DocumentRecordV1>(DOCUMENT_TABLE)).data,
+				(await store.list<DocumentRecordV1>(DOCUMENT_TABLE, { workspace, status: 'trashed' })).data,
 				workspace,
 				input.before
 			);
@@ -919,6 +927,6 @@ export async function trashBefore(
 	now: number
 ): Promise<number | undefined> {
 	const before = now - trashDays * DAY_MS;
-	const { data } = await store.list<DocumentRecordV1>(kit.table);
+	const { data } = await store.list<DocumentRecordV1>(kit.table, { workspace, status: 'trashed' });
 	return trashedBefore(data, workspace, before).length > 0 ? before : undefined;
 }

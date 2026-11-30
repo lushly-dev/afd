@@ -268,6 +268,9 @@ pub async fn setup_open<R: Runtime>(
 ) -> Result<(), String> {
     from_shell(&webview, &request)?;
     let args: SetupOpenArgs = parse_strict_body(&request).map_err(|e| e.code.to_owned())?;
+    if crate::store_ipc::store_locked(&app) {
+        return Err(crate::store::LOCKED.to_owned());
+    }
     if !setup.try_acquire_open_debounce(Instant::now()) {
         return Ok(());
     }
@@ -286,6 +289,14 @@ impl Drop for InspectFlightGuard {
 /// `RunEvent::Opened`) by opening/focusing `host-setup` off the event handler and running Phase 1
 /// Inspect bound to the opening window generation (§3.2).
 pub fn handle_os_plugin_open<R: Runtime>(app: &AppHandle<R>, path: PathBuf) {
+    // Every way a plugin file arrives (a launch argument, single instance, macOS's `Opened`) ends here: a process that
+    // lost `store.lock` inspects nothing into the running process's data directory (10.5).
+    if crate::store_ipc::store_locked(app) {
+        eprintln!(
+            "loam-desktop: store.lock is held by another process; the plugin file is not opened"
+        );
+        return;
+    }
     let app_clone = app.clone();
     std::thread::spawn(move || {
         let setup = app_clone.state::<Arc<SetupState>>().inner().clone();

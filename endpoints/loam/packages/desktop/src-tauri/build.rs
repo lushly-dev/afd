@@ -1,5 +1,6 @@
-//! Declares Loam's six commands, the only ones the capability file can grant (phase 6 specification, 10.2, as
-//! phase 5's step 2 amends it with `model_send` and `model_cancel`, and step 11b with 10.8's `inbound_reply`).
+//! Declares Loam's commands, the only ones the capability files can grant (phase 6 specification, 10.2, as
+//! phase 5's step 2 amends it with `model_send` and `model_cancel`, step 11b with 10.8's `inbound_reply`, and
+//! step 11d with 10.5's `store_open`, `store_read`, `store_write` and `store_move`).
 //! The bundled empty shell is `../dist`, written by `pnpm build:site`; without it, a page that says so stands
 //! in, so `cargo test` and `cargo clippy` need no web build.
 use sha2::{Digest, Sha256};
@@ -183,6 +184,10 @@ fn main() {
             "model_send",
             "model_cancel",
             "inbound_reply",
+            "store_open",
+            "store_read",
+            "store_write",
+            "store_move",
             "setup_open",
             "setup_state_get",
             "setup_plugin_pick",

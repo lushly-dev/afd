@@ -398,12 +398,17 @@ const SUITE_CONFIG = [
 		workflow: 'loam-desktop.yml',
 		tools: ['cargo'],
 		remote:
-			"the WebDriver suite (P6-D1 to P6-D4, P6-D6, P6-D7, P5-A1, P5-A2, P5-A6, P5-A8, P5-A9 with the mail engine's test build) under tauri-driver on Linux (PRs) and Windows (daily/manual), the macOS WKWebView checks (test:macos), and each OS's unsigned installers and P6-D5 HTTPS updater suite (Build the installers)",
+			"the WebDriver suite (P6-D1 to P6-D4, P6-D6 to P6-D8, P5-A1, P5-A2, P5-A6, P5-A8, P5-A9 with the mail engine's test build) under tauri-driver on Linux (PRs) and Windows (daily/manual), the macOS WKWebView checks (test:macos), and each OS's unsigned installers and P6-D5 HTTPS updater suite (Build the installers)",
 		extract(wf) {
 			requireGate(wf, 'run');
 			const cargo = extractCargoSteps(wf, 'linux', { gate: 'run' });
+			// P6-D8's store suite (phase 6 specification, 10.5): Node against the Rust store, no WebDriver.
+			const store = findStep(wf, 'linux', (s) =>
+				s.run.startsWith('pnpm -F @lushly-dev/loam-desktop test:store')
+			);
 			return [
 				...cargo,
+				local(store, { gate: 'run' }),
 				// No workflow step runs this build alone, so a check of its own
 				{
 					gate: 'run',

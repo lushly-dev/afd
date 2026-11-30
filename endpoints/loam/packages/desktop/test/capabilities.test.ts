@@ -1,7 +1,8 @@
 /**
  * P6-D4 (phase 6 specification, section 19, as amended 2026-11-16): the capabilities. No `core:*` and no
- * plugin JavaScript permission; the IPC allow-list is Loam's six commands (the three mount commands, from phase 5's
- * step 2 `model_send` and `model_cancel`, and from step 11b 10.8's `inbound_reply`); `invoke` of any other command an
+ * plugin JavaScript permission; the IPC allow-list is Loam's eleven commands (the three mount commands, from phase 5's
+ * step 2 `model_send` and `model_cancel`, from step 11b 10.8's `inbound_reply`, phase 5 step 9d's `setup_open`, and
+ * from step 11d 10.5's `store_open`, `store_read`, `store_write` and `store_move`); `invoke` of any other command an
  * app or plugin can register is refused from the main webview; Tauri's framework transport, the ACL-exempt
  * channel fetch pinned in `src-tauri/tests/acl.rs`, hands out nothing, since Loam uses no `Channel`; neither
  * frame's `invoke` runs a command, nor does one with a forged `Origin` on Tauri's message fallback or a raw IPC
@@ -10,6 +11,7 @@
  */
 import { readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { enterFrames, fixtureTable, leaveFrames, openView, viewDeployment } from './frames';
@@ -60,7 +62,9 @@ function invoke(
 				]);
 				return { ok: true, value: JSON.stringify(answer ?? null) };
 			} catch (error) {
-				return { ok: false, value: String(error) };
+				// A store command's refusal is `{ code, message }`; every other refusal is a string.
+				const plain = typeof error === 'object' && error !== null && !(error instanceof Error);
+				return { ok: false, value: plain ? JSON.stringify(error) : String(error) };
 			}
 		},
 		command,
@@ -70,7 +74,7 @@ function invoke(
 }
 
 describe('P6-D4: the capabilities', () => {
-	it('P6-D4 & P5-S9-1: grants no core or plugin permission, 7 commands to main and 13 setup commands to host-setup', () => {
+	it('P6-D4 & P5-S9-1: grants no core or plugin permission, 11 commands to main and 13 setup commands to host-setup', () => {
 		const file = JSON.parse(readFileSync(join(SRC_TAURI, 'capabilities/main.json'), 'utf8'));
 		expect(file).toEqual({
 			identifier: 'main',
@@ -85,6 +89,10 @@ describe('P6-D4: the capabilities', () => {
 				'allow-model-cancel',
 				'allow-inbound-reply',
 				'allow-setup-open',
+				'allow-store-open',
+				'allow-store-read',
+				'allow-store-write',
+				'allow-store-move',
 			],
 		});
 		const setupFile = JSON.parse(
@@ -214,6 +222,56 @@ describe('P6-D4: the capabilities', () => {
 		expect(Number(second.value)).toBe(Number(first.value) + 1);
 		for (const handle of [first.value, second.value])
 			await invoke('mount_close', { handle: Number(handle) });
+	});
+
+	it("P6-D4: the store file's four commands are refused from the proxy frame and the view frame, by effect", async () => {
+		await openView(desktop);
+		const file = join(desktop.data, 'loam.sqlite');
+		const counts = () => {
+			const database = new DatabaseSync(file, { readOnly: true });
+			try {
+				const count = (sql: string) => (database.prepare(sql).get() as { n: number }).n;
+				return {
+					records: count('SELECT count(*) AS n FROM records'),
+					journal: count('SELECT count(*) AS n FROM journal'),
+					probe: count("SELECT count(*) AS n FROM records WHERE tbl = 'frame-probe'"),
+				};
+			} finally {
+				database.close();
+			}
+		};
+		// The shell opened the store at its page load: from the main frame a second `store_open` is refused, so no
+		// frame can end the kernel's lease either.
+		const again = await invoke('store_open', {});
+		expect(again.ok).toBe(false);
+		expect(again.value).toContain('DESKTOP_STORE_STALE');
+		const before = counts();
+		const calls: Array<[string, Record<string, unknown>]> = [
+			['store_open', {}],
+			['store_read', { lease: 'guess', op: { snapshot: {} } }],
+			['store_write', { lease: 'guess', puts: [{ table: 'frame-probe', id: 'x', value: '{}' }] }],
+			['store_move', { lease: 'guess', step: { abort: {} } }],
+		];
+		const seen: Record<string, Invoked[]> = {};
+		for (const inner of [false, true]) {
+			await enterFrames(desktop, inner);
+			const answers: Invoked[] = [];
+			for (const [command, args] of calls) answers.push(await invoke(command, args, 4_000));
+			seen[inner ? 'view' : 'proxy'] = answers;
+			await leaveFrames(desktop);
+		}
+		process.stderr.write(
+			`P6-D4 store commands from frames on ${process.platform}: ${JSON.stringify(seen)}\n`
+		);
+		for (const [frame, answers] of Object.entries(seen)) {
+			for (const answer of answers) {
+				expect(answer.ok, frame).toBe(false);
+				// Never the store's own answer: the call did not reach it.
+				expect(answer.value, frame).not.toMatch(/DESKTOP_STORE_|STORAGE_ERROR/);
+			}
+		}
+		expect(counts()).toEqual(before);
+		expect(before.probe).toBe(0);
 	});
 
 	it("P6-D4: a frame's invoke with a forged Origin, through Tauri's postMessage fallback, and its raw IPC messages run no command", async () => {

@@ -31,7 +31,13 @@ export function createDocumentRows(
 	let generation = 0;
 	const build = async () => {
 		const records = new Map(
-			(await store.list<DocumentRecordV1>(DOCUMENT_TABLE)).data
+			// The equality keys, for the desktop's file to filter in SQL (phase 6 specification, 10.5).
+			(
+				await store.list<DocumentRecordV1>(DOCUMENT_TABLE, {
+					workspace: scope.workspace.id,
+					status: 'active',
+				})
+			).data
 				.filter((record) => record.workspace === scope.workspace.id && record.status === 'active')
 				.map((record) => [record.id, record])
 		);
