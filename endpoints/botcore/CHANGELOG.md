@@ -11,6 +11,71 @@ as a dated section when a release is prepared, so nothing is added under `Unrele
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-30
+
+A minor release with two breaking changes, each with a migration below: a `HostClient` route is one path segment, and an MCP server over a host whose MCP-exposed commands need human confirmation, such as `botcore-factory`'s, must be built with `confirmations="require-human"`. Two more behaviour changes may need a look: `config-write`, `service` and `subprocess` effects now advertise `destructiveHint: false`, and the legacy `botcore.server.create_mcp_server` is deprecated. Managed hosts declare and enforce MCP confirmation policies through AFD's confirmation gate, serve Streamable HTTP MCP per route, and run the shared protocol conformance suite (#1791, #3466). `botcore-factory` adds remote hand-off, revert and park, read-only cell tokens and host capacity measurement, and wakes the foreman on a flake (#3313). `gate-outcome-collect` extracts failing tests from CI logs and pairs CI and local failure-to-pass streaks. For seeded repositories, the `gate-discipline` skill (1.4.0) fixes two gaps: `check-test-quarantine.mjs` finds a suppression on a parenthesized root (#3496), and `check-test-discovery.mjs` reconciles on git's index alone (#3168). It also adds `report-test-changes.mjs --prove-added`, which `code-reviewer` (2.2.0) now describes.
+
+### Breaking changes
+
+- **A `HostClient` route is one path segment** (#3525). `HostClient(base_url, route="gateway/lane")` worked in 0.15.0 and now raises `ValueError`. Move the leading segments into the base URL: `HostClient(f"{base_url}/gateway", route="lane")` requests the same URL. The base URL, route and token are also validated when the client is built: an http(s) URL with a host and no credentials, query or fragment; a route other than empty, `.` or `..`, with no `?`, `#` or whitespace; and a printable token without whitespace.
+- **An MCP server over a host with MCP-exposed commands that need confirmation refuses to start unless confirmation is on** (#1791). `create_host_mcp_server(host)` now raises `ValueError` when the host exposes over MCP a command whose policy sets `confirm` while `confirmations` is `"off"`, the default (pass `"enforce"`), or a command with `require_human=True` while `confirmations` is not `"require-human"`. Commands not exposed over MCP do not count. `botcore-factory`'s owner-only `dial_set` requires a human, so build its server with `create_host_mcp_server(factory_host, confirmations="require-human")`.
+
+### Added
+
+- Add `CommandPolicy.confirm` (`bool | Callable[[dict[str, Any]], bool]`), `CommandPolicy.confirm_prompt`, `CommandPolicy.require_human`, and `is_human_confirmed()` so Botcore managed hosts declare static, argument-dependent, or human-only MCP confirmation policies, forwarded through `create_host_mcp_server(..., confirmations=..., confirmation_key=...)` (#1791).
+- Refuse serving any host whose MCP-exposed commands are confirmation-gated (including late-registered commands) when `confirmations="off"`, and refuse hosts whose MCP-exposed commands set `require_human=True` unless `confirmations="require-human"`. Enforce confirmation policies on validated, default-bound arguments through AFD's `ConfirmationGate` across `afd-call`, `afd-batch`, `afd-pipe`, individual tools, grouped tools, and trusted-local `{name}-run` (#1791).
+- Unlock the `no-contexts` confirmation vector in `endpoints/botcore/tests/test_host_conformance.py`, covering all 4 server vectors and all 10 construction-failure vectors in `spec/vectors/tool-strategies.json` (#1791).
+
+- Add `CommandHost.definition()`, `CommandHost.definitions()`, and `CommandHost.prepare_call()` so managed hosts produce AFD `CommandDefinition`s (including `parameters` derived from `advertised_input_schema`) and `create_host_mcp_server` registers them directly (#1791).
+- Add `EFFECT_METADATA` and `BOTCORE_POLICY_META_KEY` (`"dev.botcore/policy"`) to map declared effects to AFD `mutation` and `destructive` metadata and attach the structured Botcore policy extension under `tool_meta["dev.botcore/policy"]` while keeping `effect:<name>` tags (#1791).
+- Add Botcore conformance tests (`tests/test_host_conformance.py`) running all 29 cases of `spec/protocol-conformance.json` (27 tool cases and 2 handshake cases; 51 era-specific executions across MCP 2025 and 2026-07-28, with wire-format and JSON Schema validation on setup, main and follow-up tool replies and metadata checks on handshakes), the HTTP vectors in `spec/vectors/contract-advertisement.json`, and the non-confirmation server vectors and all 10 construction-failure vectors in `spec/vectors/tool-strategies.json` (#1791).
+
+- **`botcore-factory` wakes the foreman on a flake.** A validation whose `validate` names a suite that passed only on its single retry (`botcore-factory-flaky:`) now opens a `flaky` lane event, passed or failed, with `steps` (the suites), the validated head in `detail` and `logPath`, so `lane-wait` and the webhook wake reach the foreman, not only the record, the pull request and the report. Only `event-resolve` answers it. `lane-report` adds `flakyRerunsPerMerge`: the suites those retries saved, one per suite per validation, over merges (null with none merged), from the `validated` records' `flaky`; the run summary keeps the count as `flakyReruns`. The records summary's fold is now version 3, so that cache is folded again from the records; a run that stopped before this change keeps the summary it stored then, which has no `flakyReruns`, so it reports `flakyRerunsPerMerge` as null and `--compare` gives no delta for it (#3313).
+
+- `lane-revert` and `cell-park` commands in `botcore-factory` (with `owner-queue` parked-question tracking), completing all Phase 1 `slice` scenarios (Jobs 11 and 16).
+
+- **`botcore.failures.failing_tests_by_step`** groups failing test names by failed `pnpm verify` step using the same step-matching rules as `other_failures`, so callers such as the factory lane share one parser (#3487).
+
+- **`gate-outcome-report --by check --where local` and local checks in `Known.ids()`.** `where: local` builds check rows from the `runs` source's local `pnpm verify` runs (recording optional step durations), includes local-only steps from generated suites (`local / <name>`) in `Known.ids()` and unfiltered `--by check` reports without listing them as unobserved by CI events, and populates CI rows' `local` summary when `runs` is collected (lushly-dev/afd#3324).
+- **Resumable pull request listing in `gate-outcome-collect --source reviews`.** When a collection hits `requests` or allowance limits mid-listing, a local-only two-phase continuation cursor resumes at the next unread page and sweeps the head after finishing the tail so pull requests updated during the listing are never missed (lushly-dev/afd#3324).
+
+- `gate-outcome-collect` extracts failing test names from failed CI job logs via `botcore.failures.failing_tests` into `tests` lines and ingests `failures` lines from local `runs.jsonl` into `verify` lines.
+- `gate-outcome-collect` computes in-memory changed-file diff facts and test-weakening signals, pairs CI and local failure-to-pass streaks into never-folded `pair` lines across all ten evidence labels (`confirmed-catch`, `likely-catch`, `tests-changed`, `tests-weakened`, `repeat-passed`, `base-moved`, `mixed`, `unresolved`, `superseded`, `skipped`), and returns `pairs`, `unresolved`, and `superseded` counts.
+
+- Serve stateless Streamable HTTP MCP at `/<route>/mcp` in `botcore.host_http.create_host_http_app` behind the same per-caller bearer token and route policy as `/<route>/call`, exposing only that route's admitted commands as individual tools alongside AFD's meta-tools and binding every tool call to the verified token's actor via a fail-closed AFD context hook (`mcp=False` disables MCP routes when needed).
+- Add the stdlib-only stdio MCP proxy (`botcore.host_mcp_proxy.StdioMcpProxy`, `UnconfiguredMcpServer`, `check_mcp_route`) with modern `server/discover` and legacy `initialize` support, concurrent request dispatch, bounded upstream reads, and `mcp` / `mcp --check` subcommands on `create_remote_cli` (#3466).
+
+- Add opt-in `--prove-added` proof mode (with optional `--with`) to `gate-discipline`'s `report-test-changes.mjs` (via `report-test-changes-proof.mjs`), extracting added test cases across JavaScript/TypeScript, Python, Rust, C++ and scenarios and classifying each against the base source (`failed-as-expected`, `passed-without-the-change`, `failed-otherwise`, `could-not-replay`), plus reviewer guidance in `code-reviewer` and `gate-discipline`.
+
+- Factory cell read-only token helpers (`botcore_factory.cell_env`), `cell-attach` worktree/marker support (`.factory/cell.json`), `factory-gateway-admin serve --read-only-token <path>` with live `ages.readOnlyToken` reporting in `gateway-status`, and Claude Code / Codex cell hooks refusing `gh` writes and `git push` (#3465).
+
+- **`botcore-factory` host validation capacity measurement:** solo validations track host free-memory dips (`peakMemoryGb` on `validated` records), compute `suggestedSlots` from host cores, total memory, `host.minFreeGb`, and the highest observed solo peak (with conservative per-slot floors), persist local `hostMeasurement`, and republish the host readiness record (`measured: true`) when `suggestedSlots` changes (#3485).
+
+- Add Phase 3 remote-machine hand-off commands (`lane-handoff`, `lane-handoff-status`, `lane-handoff-watch`, `lane-handoff-sync`) and zero-SSH `refs/factory/*` git-ref transport to `botcore-factory`.
+
+### Changed
+
+- Require human confirmation (`require_human=True` / `confirmations="require-human"`) on `botcore-factory`'s `dial_set` owner-only `review.*` dials while preserving local owner CLI access and continuing to refuse unconfirmed MCP, foreman-session CLI, and non-human actor calls (#1791).
+
+- Non-destructive mutations such as `config-write`, `service` and `subprocess` now advertise `destructiveHint: false` instead of `true`; only `source-write`, `release-write` and `history-write` advertise `destructiveHint: true` (#1791).
+- Enforce `CommandPolicy` and execution profiles once per call through `create_host_policy_middleware` with single-use, dispatch-scoped validation tickets and `CommandHost.prepare_call` (so target-selecting hosts such as `AlfredHost` validate once against the selected target's path bounds), and enforce MCP exposure filtering on `info_catalog` over MCP and trusted-local `{name}-run` (#1791).
+
+- **Harden free text in the shared findings, proofs and verify record.** `added.command`, `covered_by`, `proof.check`, `proof.steps`, `proof.items[].command` and `verify.steps[].name` are resolved against checks and commands known at the default branch's tip (with `covered_by` also accepting path-shaped repository paths) and replaced with a deterministic `digest:<16hex>` token otherwise, failing closed both on collection and on report read; `checked_evidence` also enforces control-character and repository-path validation on `file` and `tests` (lushly-dev/afd#3324).
+
+### Deprecated
+
+- Emit a `DeprecationWarning` from the legacy `botcore.server.create_mcp_server` entrypoint (#1791).
+
+### Fixed
+
+- **`gate-discipline`'s `check-test-discovery.mjs`** reconciles runners, exemptions and claims on the files in git's index alone, so an untracked file can no longer keep a dead runner or a stale `unrun` entry alive, switch a runner on, or claim a committed test through an import or a Rust `mod`; untracked test files are still checked, so a new one no runner claims fails before `git add` (lushly-dev/afd#3168).
+
+- **`botcore-factory` (`lane_merge.py`, `GhGitHub.rerun_check`):** re-run a repair pull request's cancelled required check once (along with any other cancelled `pull_request` workflow runs on the pushed head, re-run before the required check) when the lane edited the open pull request's body before pushing, instead of pausing the lane on an `edited`/`synchronize` cancellation race (#3292).
+
+- Re-run cancelled sibling workflows and the required check once when a repair PR's pre-push body edit cancels a sibling workflow and causes `ci-ok` to conclude `failure` (#3501).
+
+- **The gate-discipline quarantine check finds a suppression on a parenthesized root.** `(test).only(...)`, `(describe).skip(...)` and other parentheses around `it`, `test`, `describe`, `suite` or `bench` now count like the bare root. A parenthesis that closes a call, as in `wrap(test).only(...)`, is still not a root.
+
 ## [0.15.0] - 2026-11-30
 
 A minor release with no breaking changes. For seeded repositories, the `gate-discipline` skill (1.3.1) closes two gaps found in Lushly's review: `check-test-quarantine.mjs` now catches skips whose title and body are both references (#3407), and `check-portability.mjs` skips only itself by real path and reports read or invalid UTF-8 errors instead of counting unread files as checked (#3408). `botcore-factory` adds UI experience review (#3278) and switches readiness records and lane hosts to machine aliases (#3288). Three entries folded below were already present in the `0.14.0` package (`ac717a203`) with pending fragments omitted from `0.14.0`'s changelog, and are recorded here for completeness: `botcore-factory` claim-comment aliases (#2472), `gate-outcome-collect` review findings/proofs/verify-runs and `gate-outcome-report --by class` / `--by decision` (#3188), and `bloat-sweeper` 1.3.3's TAP `# Error [ERR_MODULE_NOT_FOUND]` fix (#3261).
