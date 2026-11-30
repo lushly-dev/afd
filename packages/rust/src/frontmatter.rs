@@ -510,6 +510,43 @@ mod tests {
         assert!(line >= 3 && column >= 1, "{line}:{column}");
     }
 
+    /// Forms `saphyr-parser` 0.3 refused as syntax errors and 0.4.1 reads as YAML 1.2 does.
+    #[test]
+    fn reads_tab_separators_and_a_trailing_dash_in_a_flow_scalar() {
+        assert_eq!(
+            frontmatter("a:\tb\n").map(Value::Object),
+            Ok(json!({ "a": "b" }))
+        );
+        assert_eq!(
+            frontmatter("{a:\tb}\n").map(Value::Object),
+            Ok(json!({ "a": "b" }))
+        );
+        assert_eq!(
+            frontmatter("a: [x -]\n").map(Value::Object),
+            Ok(json!({ "a": ["x -"] }))
+        );
+        assert_eq!(
+            frontmatter("{?\tkey: value}\n").map(Value::Object),
+            Ok(json!({ "key": "value" }))
+        );
+    }
+
+    /// A block scalar's span starts at its `|` or `>` indicator, so the error names the key's
+    /// line, not the scalar's first content line.
+    #[test]
+    fn a_repeated_key_with_a_block_scalar_reports_the_key_line() {
+        for indicator in ["|", ">"] {
+            assert_eq!(
+                parse(&format!("---\na: 1\na: {indicator}\n  text\n---\n")),
+                Err(FrontmatterError::Forbidden {
+                    what: "the repeated key \"a\"".to_owned(),
+                    line: 3,
+                }),
+                "{indicator}"
+            );
+        }
+    }
+
     #[test]
     fn no_opening_fence_is_not_an_error() {
         for text in [
