@@ -56,7 +56,7 @@
 				"files": [
 					{
 						"path": "SKILL.md",
-						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\n---\n\nRun the linter, then fix every error.\n"
+						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\n---\n\nRun the linter, then fix every error.\n"
 					}
 				]
 			}
@@ -94,13 +94,16 @@
 					"frontmatter": {
 						"name": "lint-rules",
 						"description": "Team lint rules. Use before committing.",
-						"updated": "2026-11-01"
+						"updated": "2026-11-01",
+						"severity": "error",
+						"scope": { "paths": ["src", "tests -"] },
+						"note": "fix\tevery error"
 					},
 					"resources": [
 						{
 							"uri": "skill://acme/lint-rules/SKILL.md",
-							"digest": "sha256:924cd47a527652511b19d3fa24b084d17640529c36f3f9c8e25b174e72af37e4",
-							"size": 137
+							"digest": "sha256:6acbf869936f91cf06f427d64fdae463d326a6611458468baeb470c831bf304d",
+							"size": 208
 						}
 					]
 				}
@@ -141,9 +144,9 @@
 					"name": "lint-rules",
 					"description": "Team lint rules. Use before committing.",
 					"mimeType": "text/markdown",
-					"size": 137,
+					"size": 208,
 					"_meta": {
-						"dev.afd/digest": "sha256:924cd47a527652511b19d3fa24b084d17640529c36f3f9c8e25b174e72af37e4"
+						"dev.afd/digest": "sha256:6acbf869936f91cf06f427d64fdae463d326a6611458468baeb470c831bf304d"
 					}
 				}
 			]
@@ -175,7 +178,7 @@
 					{
 						"uri": "skill://acme/lint-rules/SKILL.md",
 						"mimeType": "text/markdown",
-						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\n---\n\nRun the linter, then fix every error.\n"
+						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\n---\n\nRun the linter, then fix every error.\n"
 					}
 				]
 			}
@@ -255,6 +258,21 @@
 				{
 					"path": "hello",
 					"files": [{ "path": "SKILL.md", "text": "---\nname: &n hello\ndescription: *n\n---\n" }]
+				}
+			],
+			"entry": "hello"
+		},
+		{
+			"name": "a tab used as indentation in frontmatter",
+			"skills": [
+				{
+					"path": "hello",
+					"files": [
+						{
+							"path": "SKILL.md",
+							"text": "---\nname: hello\ndescription: Greets.\nmetadata:\n\tversion: 1\n---\n"
+						}
+					]
 				}
 			],
 			"entry": "hello"

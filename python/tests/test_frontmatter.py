@@ -129,3 +129,83 @@ def test_refuses_huge_non_finite_integers_and_non_lf_fences():
     # Bare CR line endings are not valid --- fences.
     with pytest.raises(FrontmatterError):
         parse_frontmatter("---\rname: hello\rdescription: hi\r---")
+
+
+# YAML 1.2 lets a tab separate tokens and sit inside a plain scalar, but never indent (YAML 1.2.2,
+# sections 6.1 to 6.3). The answers are the ones Rust's saphyr-parser and TypeScript's yaml agree on.
+@pytest.mark.parametrize(
+    ("yaml_text", "expected"),
+    [
+        ("a:\tb", {"a": "b"}),
+        ("{a:\tb}", {"a": "b"}),
+        ("{?\tkey: value}", {"key": "value"}),
+        ("{? key: value}", {"key": "value"}),
+        ("a: [x -]", {"a": ["x -"]}),
+        ("a:\t\tb\nc:\td", {"a": "b", "c": "d"}),
+        ("a: b\t# c", {"a": "b"}),
+        ("a: x\ty", {"a": "x\ty"}),
+        ("a: [x,\ty]", {"a": ["x", "y"]}),
+        ("a:\t|\n  text", {"a": "text\n"}),
+        ("a\t: b", {"a": "b"}),
+        ("a:\n  \tb", {"a": "b"}),
+        ("a:\n- \tx", {"a": ["x"]}),
+        ("a:\n  -\tx", {"a": ["x"]}),
+        ('a: "x"\t# c', {"a": "x"}),
+        ("? a\n:\tb", {"a": "b"}),
+        ("a: b\n\t\nc: d", {"a": "b", "c": "d"}),
+        ("a: x\n  \ty", {"a": "x y"}),
+        ("a: x\t\n  y", {"a": "x y"}),
+        ("a: >-\t# note\n  text", {"a": "text"}),
+        ("a:\n  \t|2\n  \t", {"a": "\t\n"}),
+        ("a: [\n \ty]", {"a": ["y"]}),
+        ("a: [x,\n\t]", {"a": ["x"]}),
+        ("a: {k: v,\n\t}", {"a": {"k": "v"}}),
+        ("a:\n  b: [x,\n  \t]", {"a": {"b": ["x"]}}),
+    ],
+)
+def test_accepts_a_tab_that_separates(yaml_text: str, expected: dict):
+    assert parse_frontmatter(f"---\n{yaml_text}\n---\n") == expected
+
+
+@pytest.mark.parametrize(
+    "yaml_text",
+    [
+        "a:\n\tb: c",
+        "a:\n\t- x",
+        "a:\n\tb",
+        "a: x\n\ty",
+        "a:\n  b: c\n\td: e",
+        "a:\n  b: c\n  \td: e",
+        "a:\n  b:\n\t\tc",
+        # In a block scalar, even on an empty line (YAML test suite Y79Y).
+        "a: |\n\t",
+        "foo: |\n\t\nbar: 1",
+        "a:\n  b: |\n\t\n  c: d",
+        # In a flow collection's lines, which are indented past their block too.
+        "a: [\n\ty]",
+        "a: [x\n\t, y]",
+        "a:\n  b: [\n \tx]",
+        "a:\n  b: [x\n \t]",
+        # Its closing line may sit at the block's indentation, not under it.
+        "a:\n  b: [x,\n\t]",
+        "a:\n  b: {k: v,\n \t}",
+        # A nested collection's closing line is indented past the block, as its entries are.
+        "a: [{\n\t}]",
+    ],
+)
+def test_refuses_a_tab_that_indents(yaml_text: str):
+    with pytest.raises(FrontmatterError, match="not valid YAML"):
+        parse_frontmatter(f"---\n{yaml_text}\n---\n")
+
+
+@pytest.mark.parametrize("yaml_text", ["{? -}", "{?\t-}", "a: [-]"])
+def test_refuses_a_dash_that_starts_nothing_in_flow_context(yaml_text: str):
+    with pytest.raises(FrontmatterError):
+        parse_frontmatter(f"---\n{yaml_text}\n---\n")
+
+
+def test_names_the_line_of_a_repeated_key():
+    with pytest.raises(FrontmatterError, match=r'repeats the key "a" \(line 3\)'):
+        parse_frontmatter("---\na: 1\na: |\n  text\n---\n")
+    with pytest.raises(FrontmatterError, match=r'repeats the key "b" \(line 4\)'):
+        parse_frontmatter("---\nx:\n  b: 1\n  b: 2\n---\n")

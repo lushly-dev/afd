@@ -1,0 +1,5 @@
+---
+"afd-spec": patch
+---
+
+S2's frontmatter rule now states what YAML 1.2 already implied about tabs ([#3484](https://github.com/lushly-dev/afd/issues/3484)): a tab may separate tokens and sit inside a plain scalar (`severity:<TAB>error`, `{?<TAB>key: value}`) but never indents, so one that stands in for indentation, or comes before a block mapping key or sequence entry, is refused. Python refused every such tab, and C++ refused an explicit key in a flow mapping, both of which Rust and TypeScript accept. [`vectors/mcp-resources.json`](./vectors/mcp-resources.json) now holds both sides: the catalog's `acme/lint-rules` frontmatter separates with tabs (its `SKILL.md` digest and size change), and a new `catalogFailures` case indents with one. Whether an error names a line stays outside the contract. Rust, Python and C++ name a line of `SKILL.md` and TypeScript a line within the YAML ([#3639](https://github.com/lushly-dev/afd/issues/3639)). The YAML 1.2 cases Python and C++ still answer differently are tracked in [#3644](https://github.com/lushly-dev/afd/issues/3644).
