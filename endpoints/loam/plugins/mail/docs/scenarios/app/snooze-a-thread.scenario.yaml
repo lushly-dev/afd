@@ -1,0 +1,64 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 8). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V1 and
+# V2 make, in their order (the snoozed list is per mailbox, route `mailbox/<id>/snoozed`). The data is invented. mail-f-base holds thread 8 in INBOX (mailbox 1),
+# with no thread snoozed.
+# What a scenario cannot show: a snooze that succeeds, and the thread's return at its time or when
+# mail arrives. `mail-thread-snooze` takes an absolute `until` within a year of the server's clock,
+# and a scenario can give only a literal, which goes stale, while the clock cannot move between
+# steps. The steps show the refusals and ending a snooze; the app's own test drives a snooze and
+# its return (A-T9's clock), and the engine's tests show the return.
+name: Put a thread away until later
+description: >-
+  When a thread needs me next week, not now, I want it out of my lists until then or until someone
+  writes in it, so that my inbox holds only what needs me today.
+job: snooze-a-thread
+tags: [mail-app, mail-engine, f7i]
+steps:
+  - description: No thread is snoozed in the inbox
+    command: mail-thread-list
+    input: { mailbox: 1, snoozed: true }
+    expect:
+      success: true
+      data:
+        threads: { '0': { notExists: true } }
+  - description: A time more than a year away is refused, with what is allowed
+    command: mail-thread-snooze
+    input: { thread: 8, until: 4102444800000 }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+        suggestion: { contains: within a year }
+  - description: So is a time already past
+    command: mail-thread-snooze
+    input: { thread: 8, until: 1000 }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+  - description: Without a time, any snooze ends, and the result gives what it was, which undoes it
+    command: mail-thread-snooze
+    input: { thread: 8 }
+    expect:
+      success: true
+      data:
+        thread: 8
+        until: null
+        previous: null
+  - description: The snoozed list needs its mailbox, and an unknown one is refused with where to look
+    command: mail-thread-list
+    input: { mailbox: 999999, snoozed: true }
+    expect:
+      success: false
+      error:
+        code: MAILBOX_NOT_FOUND
+        suggestion: { contains: mail-status }
+  - description: A thread that does not exist cannot be snoozed
+    command: mail-thread-snooze
+    input: { thread: 999999 }
+    expect:
+      success: false
+      error:
+        code: THREAD_NOT_FOUND
+        suggestion: { contains: mail-thread-list }

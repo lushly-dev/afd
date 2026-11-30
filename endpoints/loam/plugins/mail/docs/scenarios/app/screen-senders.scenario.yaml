@@ -1,0 +1,130 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 5). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V4 and
+# V6 make, in their order. The data is invented. mail-f-base's INBOX holds 40 messages from
+# senders the person has never written to, each waiting to be screened.
+# It is written for Q1 (c): `mail-sender-screen-batch`, new, takes a batch of `decisions` and a
+# `digest`, is released over MCP and held for every caller, and `mail-sender-screen-batch-show` is
+# its preview, as the amendment's E3 drafts them; `mail-sender-screen` stays the terminal's,
+# unchanged. It passes from F7g, after F7f. Under Q1 (a) the batch steps are dropped and the person
+# decides at the terminal.
+# What a scenario cannot show: the decision released by the person's confirmation in Loam
+# (A-T14); that the batch's bound fits Loam's 200 values and 64 KiB (A-T14); that the senders'
+# messages then change class, which needs that release.
+name: Clear the screening queue
+description: >-
+  When mail from people I have never answered is waiting, I want to decide once per sender, so
+  that their next mail goes where I said.
+job: screen-senders
+tags: [mail-app, mail-engine, f7g]
+steps:
+  - description: The queue lists the senders whose mail waits, each address labelled as content
+    command: mail-sender-list
+    input: { waiting: true }
+    expect:
+      success: true
+      data:
+        senders:
+          '0': { sender: { exists: true }, decision: null, content: { trust: content } }
+          '1': { sender: { exists: true } }
+  - description: Their messages are the unknown class
+    command: mail-message-list
+    input: { class: unknown }
+    expect:
+      success: true
+      data:
+        class: unknown
+        messages: { '0': { class: unknown } }
+  - description: One sender's page gives its decision and its messages
+    command: mail-sender-show
+    input: { sender: "${{ steps[0].data.senders[0].sender }}" }
+    expect:
+      success: true
+      data:
+        sender: "${{ steps[0].data.senders[0].sender }}"
+  - description: An agent may suggest a decision, which changes no class and waits for the person in V6
+    command: mail-sender-suggest
+    input: { sender: "${{ steps[0].data.senders[0].sender }}", decision: in }
+    expect:
+      success: true
+      data:
+        decision: in
+        state: open
+  - description: The batch's preview shows each sender, its decision now and the one asked, with the digest the decision names
+    command: mail-sender-screen-batch-show
+    input:
+      decisions:
+        - { sender: "${{ steps[0].data.senders[0].sender }}", decision: in }
+        - { sender: "${{ steps[0].data.senders[1].sender }}", decision: out }
+    expect:
+      success: true
+      data:
+        decisions:
+          '0': { sender: "${{ steps[0].data.senders[0].sender }}", decision: in, current: undecided, content: { trust: content } }
+          '1': { sender: "${{ steps[0].data.senders[1].sender }}", decision: out }
+          '2': { notExists: true }
+        digest: { matches: '^[A-Za-z0-9_-]{43}$' }
+  - description: The decision naming that digest is held for the person, and no token reaches the agent
+    command: mail-sender-screen-batch
+    input:
+      decisions:
+        - { sender: "${{ steps[0].data.senders[0].sender }}", decision: in }
+        - { sender: "${{ steps[0].data.senders[1].sender }}", decision: out }
+      digest: "${{ steps[4].data.digest }}"
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+        suggestion: { contains: Only the person }
+        details: { approvalToken: { notExists: true } }
+  - description: One naming another digest is refused before it is held, with the way to read it again
+    command: mail-sender-screen-batch
+    input:
+      decisions:
+        - { sender: "${{ steps[0].data.senders[0].sender }}", decision: in }
+      digest: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    expect:
+      success: false
+      error:
+        code: PREVIEW_CHANGED
+        suggestion: { contains: mail-sender-screen-batch-show }
+  - description: One naming no digest is refused before it is held
+    command: mail-sender-screen-batch
+    input:
+      decisions:
+        - { sender: "${{ steps[0].data.senders[0].sender }}", decision: in }
+    expect:
+      success: false
+      error:
+        code: VALIDATION_ERROR
+  - description: A sender named twice is refused, with how to ask instead
+    command: mail-sender-screen-batch-show
+    input:
+      decisions:
+        - { sender: "${{ steps[0].data.senders[0].sender }}", decision: in }
+        - { sender: "${{ steps[0].data.senders[0].sender }}", decision: out }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+        suggestion: { contains: once }
+  - description: Saying an address is the person's own stays at the terminal
+    command: mail-sender-screen-batch-show
+    input:
+      decisions:
+        - { sender: "${{ steps[0].data.senders[0].sender }}", decision: mine }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+        suggestion: { contains: mail-sender-screen }
+  - description: A sender that does not exist is refused, with where to find the senders
+    command: mail-sender-screen-batch-show
+    input:
+      decisions:
+        - { sender: 999999, decision: in }
+    expect:
+      success: false
+      error:
+        code: SENDER_NOT_FOUND
+        suggestion: { contains: mail-sender-list }

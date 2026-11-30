@@ -1,0 +1,120 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 11). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V2, V5
+# and V6 make, in their order. The data is invented. F7a adds to mail-f-base, proposed by the
+# seed's agent token: one record on message 8, a `request`, "Send the invoice", resting on the
+# passage "Can you send the invoice?"; and one situation story, "Thursday plans", whose one member
+# is message 7, answered yes with the passage "Does Thursday work for you?". Stories are listed
+# newest first by their last message: the notifications stream, dated after the INBOX, first, and
+# this story second; the seed has under 30 days of history, so no burst. mail-f-base's INBOX holds
+# 40 senders waiting to be screened.
+# What a scenario cannot show: removing another agent's record, suggestion or story, since every
+# step runs as one caller, the proposer here; so `FORBIDDEN`, and Q3's E4, which lets an approver
+# dismiss another's proposal or suggestion, are not shown (A-T8 for the words).
+name: Remove what an agent put on a message
+description: >-
+  When an agent recorded something wrong about a message or proposed a story I do not want, I want
+  to remove it, so that wrong claims do not shape what I see.
+job: remove-agent-claim
+tags: [mail-app, mail-engine, f7e]
+steps:
+  - description: The message's records are shown with their proposer, the fields and passages as content
+    command: mail-record-list
+    input: { message: 8 }
+    expect:
+      success: true
+      data:
+        records:
+          '0': { record: { exists: true }, state: active, proposer: { exists: true }, content: { trust: content } }
+          '1': { notExists: true }
+  - description: The record is withdrawn
+    command: mail-record-withdraw
+    input: { record: "${{ steps[0].data.records[0].record }}" }
+    expect:
+      success: true
+      data:
+        record: "${{ steps[0].data.records[0].record }}"
+        state: withdrawn
+  - description: Withdrawn once, it cannot be withdrawn again, and the refusal says where to look
+    command: mail-record-withdraw
+    input: { record: "${{ steps[0].data.records[0].record }}" }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+        suggestion: { contains: mail-record-list }
+  - description: The message shows no active record
+    command: mail-record-list
+    input: { message: 8 }
+    expect:
+      success: true
+      data:
+        records: { '0': { notExists: true } }
+  - description: A record that does not exist is refused
+    command: mail-record-withdraw
+    input: { record: 999999 }
+    expect:
+      success: false
+      error:
+        code: RECORD_NOT_FOUND
+        suggestion: { contains: mail-record-list }
+  - description: The proposed story is listed as proposed, after the stream, with its proposer
+    command: mail-story-list
+    input: {}
+    expect:
+      success: true
+      data:
+        stories:
+          '0': { by: list }
+          '1': { by: proposed, proposed: true, proposer: { exists: true }, content: { trust: content } }
+          '2': { notExists: true }
+  - description: The person dismisses it
+    command: mail-story-dismiss
+    input: { story: "${{ steps[5].data.stories[1].story }}" }
+    expect:
+      success: true
+      data:
+        story: "${{ steps[5].data.stories[1].story }}"
+        state: dismissed
+  - description: Dismissed once, it cannot be dismissed again
+    command: mail-story-dismiss
+    input: { story: "${{ steps[5].data.stories[1].story }}" }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+  - description: The screening queue gives a sender to suggest a decision on
+    command: mail-sender-list
+    input: { waiting: true }
+    expect:
+      success: true
+      data:
+        senders: { '0': { sender: { exists: true } } }
+  - description: An agent's suggestion on that sender is made
+    command: mail-sender-suggest
+    input: { sender: "${{ steps[8].data.senders[0].sender }}", decision: out }
+    expect:
+      success: true
+      data:
+        state: open
+  - description: It is listed among the senders with a suggestion waiting
+    command: mail-sender-list
+    input: { suggested: true }
+    expect:
+      success: true
+      data:
+        senders: { '0': { sender: "${{ steps[8].data.senders[0].sender }}" } }
+  - description: And dismissed
+    command: mail-sender-dismiss
+    input: { suggestion: "${{ steps[9].data.suggestion }}" }
+    expect:
+      success: true
+      data:
+        state: dismissed
+  - description: A suggestion that is no longer open cannot be dismissed again
+    command: mail-sender-dismiss
+    input: { suggestion: "${{ steps[9].data.suggestion }}" }
+    expect:
+      success: false
+      error:
+        code: PROPOSAL_NOT_OPEN

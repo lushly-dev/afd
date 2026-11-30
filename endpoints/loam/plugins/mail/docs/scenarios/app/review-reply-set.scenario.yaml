@@ -1,0 +1,139 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 9). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V9
+# makes, in its order. The data is invented. mail-f-base holds reply set 1: reply 1 to
+# ada@example.com, who asked about Thursday, and reply 2 to bea@example.com, who asked about the
+# invoice, with the person's answers recorded and neither reply written.
+# It calls `mail-replyset-list` (the amendment's E1), and `mail-replyset-preview` and
+# `mail-replyset-send` with `replies` (E2, Q4 (b)), which the app always sends; it passes from
+# F7k, after F7j.
+# What a scenario cannot show: the replies composed apart by Loam's copilot (the plugin's
+# `compose-replies-apart` and phase 5's `reply-set-fresh-context`), so here the person writes both;
+# the send released by the person (A-T7, A-T11); a set past Loam's 17 replies to send (A-T11).
+name: Answer many people at once
+description: >-
+  When many people ask me the same things, I want to answer each question once, see every reply
+  the copilot wrote with what differs from my answer, fix any, and send them all with one approval,
+  so that each person gets a right answer without me writing each.
+job: review-reply-set
+tags: [mail-app, mail-engine, f7k]
+steps:
+  - description: The list gives the set, open, with no reply written, in the show's own names
+    command: mail-replyset-list
+    input: {}
+    expect:
+      success: true
+      data:
+        replysets:
+          '0': { id: 1, state: open, totalReplies: 2, readyReplies: 0, sentReplies: 0 }
+  - description: The set shows each reply's recipient as content, with no text yet
+    command: mail-replyset-show
+    input: { replyset: 1 }
+    expect:
+      success: true
+      data:
+        replyset:
+          id: 1
+          totalReplies: 2
+          readyReplies: 0
+          replies:
+            '0': { reply: 1, content: { trust: content, recipient: { address: ada@example.com } } }
+            '1': { reply: 2, content: { recipient: { address: bea@example.com } } }
+  - description: Before any reply is written, Send is refused before it is held, with how to write them
+    command: mail-replyset-preview
+    input: { replyset: 1, revision: "${{ steps[1].data.replyset.revision }}", replies: [1, 2] }
+    expect:
+      success: false
+      error:
+        code: REPLYSET_INCOMPLETE
+        suggestion: { contains: mail-replyset-update }
+  - description: The person writes Ada's reply
+    command: mail-replyset-update
+    input: { replyset: 1, revision: "${{ steps[1].data.replyset.revision }}", reply: 1, text: Thursday works. }
+    expect:
+      success: true
+      data:
+        replyset: { readyReplies: 1 }
+  - description: A change from the revision before is refused, with the way to read it again
+    command: mail-replyset-update
+    input: { replyset: 1, revision: "${{ steps[1].data.replyset.revision }}", reply: 2, text: The invoice is attached. }
+    expect:
+      success: false
+      error:
+        code: REPLYSET_CHANGED
+        suggestion: { contains: mail-replyset-show }
+  - description: Bea's reply is written from the current revision
+    command: mail-replyset-update
+    input: { replyset: 1, revision: "${{ steps[3].data.replyset.revision }}", reply: 2, text: The invoice is attached. }
+    expect:
+      success: true
+      data:
+        replyset: { readyReplies: 2 }
+  - description: The preview of the replies to send shows what Send will confirm
+    command: mail-replyset-preview
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [1, 2] }
+    expect:
+      success: true
+      data:
+        replyset: { id: 1, revision: "${{ steps[5].data.replyset.revision }}" }
+  - description: A send of the revision before is refused before it is held
+    command: mail-replyset-send
+    input: { replyset: 1, revision: "${{ steps[3].data.replyset.revision }}", replies: [1, 2] }
+    expect:
+      success: false
+      error:
+        code: PREVIEW_CHANGED
+        suggestion: { contains: mail-replyset-preview }
+  - description: The send of both replies is held for the person
+    command: mail-replyset-send
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [1, 2] }
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+        suggestion: { contains: Only the person }
+        details: { approvalToken: { notExists: true } }
+  - description: So is a send of part of it, as a set too large for one confirmation is sent
+    command: mail-replyset-send
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [1] }
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+  - description: A part naming no reply is refused, with where to find the set's replies
+    command: mail-replyset-preview
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [] }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+        suggestion: { contains: mail-replyset-show }
+  - description: So is a part naming a reply the set does not hold
+    command: mail-replyset-preview
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", replies: [999999] }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+  - description: A list cursor the engine did not give is refused, with which one to pass
+    command: mail-replyset-list
+    input: { cursor: not-a-cursor }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+        suggestion: { contains: nextCursor }
+  - description: A set that does not exist is refused
+    command: mail-replyset-show
+    input: { replyset: 999999 }
+    expect:
+      success: false
+      error:
+        code: REPLYSET_NOT_FOUND
+  - description: The person starts another set for the same two people, with one shared answer and no questions
+    command: mail-replyset-create
+    input: { messages: [7, 8], sharedText: Thank you for writing. Details follow this week. }
+    expect:
+      success: true
+      data:
+        replyset: { totalReplies: 2, readyReplies: 0, state: open }

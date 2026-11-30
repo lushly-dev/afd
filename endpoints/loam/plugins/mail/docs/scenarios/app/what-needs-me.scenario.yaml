@@ -1,0 +1,88 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 10). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V1, V6
+# and V7 make, in their order. The data is invented. mail-f-base holds account 1, its INBOX as
+# mailbox 1 (role `inbox`), mailbox 9 "Notifications" with 120 messages, no proposal and no send of
+# unknown outcome.
+# What a scenario cannot show: a send of unknown outcome and its settling with
+# `mail-outbound-settle` (E7), which needs the scripted SMTP server to drop the connection after
+# the hand-over (A-T15); that a change made through Loam wakes the view by its event (A-T9); a
+# running operation's progress, since a change that fits a call is done when it returns.
+name: Know what is running, waiting and uncertain
+description: >-
+  When I open Mail, I want to see what is still syncing or running, what waits for my approval and
+  any send whose outcome is not known, and settle each, so that nothing that needs me is hidden or
+  left hanging.
+job: what-needs-me
+tags: [slice, mail-app, mail-engine]
+steps:
+  - description: The status gives each account's mailboxes with their roles, screening, operations and sends of unknown outcome
+    command: mail-status
+    input: {}
+    expect:
+      success: true
+      data:
+        accounts:
+          '0': { account: 1, mailboxes: { '0': { mailbox: 1, role: inbox } } }
+        screening: { exists: true }
+        operations: { exists: true }
+        outbound: { exists: true }
+  - description: The accounts are listed
+    command: mail-account-list
+    input: {}
+    expect:
+      success: true
+  - description: The account's inbox is read by its mailbox of role inbox, its words labelled as content
+    command: mail-thread-list
+    input: { mailbox: "${{ steps[0].data.accounts[0].mailboxes[0].mailbox }}" }
+    expect:
+      success: true
+      data:
+        mailbox: 1
+        threads: { '0': { thread: { exists: true }, content: { trust: content } } }
+  - description: The person asks for new mail, and the server takes it as work
+    command: mail-sync
+    input: {}
+    expect:
+      success: true
+  - description: The policy says how much an agent, Loam included, may change alone
+    command: mail-policy-show
+    input: {}
+    expect:
+      success: true
+  - description: An agent's trash over its limit becomes a proposal
+    command: mail-selection-create
+    input: { account: 1, mailbox: 9 }
+    expect:
+      success: true
+      data:
+        count: 120
+  - description: Proposed, it changes nothing
+    command: mail-trash
+    input: { selection: "${{ steps[5].data.selection }}", expectedCount: 120 }
+    expect:
+      success: true
+      data:
+        state: proposed
+  - description: The operations list shows it, waiting for the person
+    command: mail-operation-list
+    input: {}
+    expect:
+      success: true
+      data:
+        operations:
+          '0': { operation: "${{ steps[6].data.operation }}", command: mail-trash, state: proposed }
+  - description: A class that does not exist is refused by the command's schema
+    command: mail-message-list
+    input: { class: important }
+    expect:
+      success: false
+      error:
+        code: VALIDATION_ERROR
+  - description: An operation that does not exist is refused
+    command: mail-operation-show
+    input: { operation: 999999 }
+    expect:
+      success: false
+      error:
+        code: OPERATION_NOT_FOUND

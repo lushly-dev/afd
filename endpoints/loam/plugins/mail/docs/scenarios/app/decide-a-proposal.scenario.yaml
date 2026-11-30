@@ -1,0 +1,141 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 1). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V6
+# makes, in its order. The app's own calls carry Loam's approver token, an agent's for every call
+# that is not held (plugin.spec.md 8.3), so every result here but the held one is the same.
+# The data is invented. mail-f-base holds mailbox 9, "Notifications", in account 1, with 120
+# messages, and the default policy: an agent trashes at most 50 messages a call.
+# What a scenario cannot show: the approval released by an approver's evidence and confirmed by
+# the person in Loam's slot (A-T5, A-T7, P5-A9); dismissing another caller's proposal, Q3's E4,
+# since every step runs as one caller, which is the proposer here.
+name: Approve or refuse what an agent proposed
+description: >-
+  When an agent has proposed a change too large to make alone, I want to see what it touches and
+  approve or refuse it from Loam, so that nothing large happens to my mail without me and nothing
+  waits for a terminal.
+job: decide-a-proposal
+tags: [mail-app, mail-engine, f7e]
+steps:
+  - description: Nothing waits for the person yet
+    command: mail-operation-list
+    input: { proposed: true }
+    expect:
+      success: true
+      data:
+        operations: { '0': { notExists: true } }
+  - description: An agent selects the notifications mailbox
+    command: mail-selection-create
+    input: { account: 1, mailbox: 9 }
+    expect:
+      success: true
+      data:
+        count: 120
+  - description: Its trash of 120 is over its limit, so it is proposed and changes nothing
+    command: mail-trash
+    input: { selection: "${{ steps[1].data.selection }}", expectedCount: 120 }
+    expect:
+      success: true
+      data:
+        state: proposed
+  - description: The view lists it as waiting for the person
+    command: mail-operation-list
+    input: { proposed: true }
+    expect:
+      success: true
+      data:
+        operations:
+          '0': { operation: "${{ steps[2].data.operation }}", command: mail-trash, state: proposed, messages: 120 }
+          '1': { notExists: true }
+  - description: Its preview says what it touches, who proposed it, and gives the digest the approval names
+    command: mail-operation-show
+    input: { operation: "${{ steps[2].data.operation }}" }
+    expect:
+      success: true
+      data:
+        proposal: { proposer: { exists: true } }
+        preview:
+          approvable: true
+          byAccount: { '0': { account: 1, places: 120 } }
+          digest: { matches: '^[A-Za-z0-9_-]{43}$' }
+  - description: The approval is held for the person, whoever calls it
+    command: mail-operation-approve
+    input: { operation: "${{ steps[2].data.operation }}", digest: "${{ steps[4].data.preview.digest }}" }
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+        suggestion: { contains: Only the person }
+        details: { approvalToken: { notExists: true } }
+  - description: The person refuses it instead
+    command: mail-operation-dismiss
+    input: { operation: "${{ steps[2].data.operation }}" }
+    expect:
+      success: true
+      data:
+        operation: "${{ steps[2].data.operation }}"
+        state: dismissed
+  - description: A refused proposal cannot be approved after, and the refusal says where to look
+    command: mail-operation-approve
+    input: { operation: "${{ steps[2].data.operation }}", digest: "${{ steps[4].data.preview.digest }}" }
+    expect:
+      success: false
+      error:
+        code: PROPOSAL_NOT_OPEN
+        suggestion: { contains: mail-operation-list }
+  - description: Nor refused twice
+    command: mail-operation-dismiss
+    input: { operation: "${{ steps[2].data.operation }}" }
+    expect:
+      success: false
+      error:
+        code: PROPOSAL_NOT_OPEN
+  - description: Nothing waits for the person again
+    command: mail-operation-list
+    input: { proposed: true }
+    expect:
+      success: true
+      data:
+        operations: { '0': { notExists: true } }
+  - description: Proposal 1 of the five a caller may have waiting
+    command: mail-trash
+    input: { selection: "${{ steps[1].data.selection }}", expectedCount: 120 }
+    expect:
+      success: true
+      data:
+        state: proposed
+  - description: Proposal 2 of the five a caller may have waiting
+    command: mail-trash
+    input: { selection: "${{ steps[1].data.selection }}", expectedCount: 120 }
+    expect:
+      success: true
+      data:
+        state: proposed
+  - description: Proposal 3 of the five a caller may have waiting
+    command: mail-trash
+    input: { selection: "${{ steps[1].data.selection }}", expectedCount: 120 }
+    expect:
+      success: true
+      data:
+        state: proposed
+  - description: Proposal 4 of the five a caller may have waiting
+    command: mail-trash
+    input: { selection: "${{ steps[1].data.selection }}", expectedCount: 120 }
+    expect:
+      success: true
+      data:
+        state: proposed
+  - description: Proposal 5 of the five a caller may have waiting
+    command: mail-trash
+    input: { selection: "${{ steps[1].data.selection }}", expectedCount: 120 }
+    expect:
+      success: true
+      data:
+        state: proposed
+  - description: A sixth is refused and proposes nothing, with the way to make room
+    command: mail-trash
+    input: { selection: "${{ steps[1].data.selection }}", expectedCount: 120 }
+    expect:
+      success: false
+      error:
+        code: POLICY_LIMIT
+        suggestion: { contains: mail-operation-dismiss }

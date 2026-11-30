@@ -1,0 +1,61 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 7). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V3 and V2
+# make, in their order. The data is invented. mail-f-base holds message 8 (thread 8), "Invoice
+# question", from bea@example.com, and no other message with the word "invoice".
+# What a scenario cannot show: a search across two accounts, since the seed has one; that the view
+# shows each hit's words as text (A-T2).
+name: Find a message
+description: >-
+  When I need a message I remember a word of, I want to search all my accounts, so that I find it
+  without knowing where it is.
+job: find-a-message
+tags: [slice, mail-app, mail-engine]
+steps:
+  - description: A search for the word finds the one message, its words labelled as content
+    command: mail-search
+    input: { query: invoice }
+    expect:
+      success: true
+      data:
+        hits:
+          '0': { message: 8, thread: 8, content: { trust: content, subject: Invoice question } }
+          '1': { notExists: true }
+  - description: The hit opens its thread
+    command: mail-thread-open
+    input: { thread: "${{ steps[0].data.hits[0].thread }}" }
+    expect:
+      success: true
+      data:
+        thread: 8
+        messages: { '0': { message: 8 } }
+  - description: And its message, as visible text
+    command: mail-message-open
+    input: { message: "${{ steps[0].data.hits[0].message }}" }
+    expect:
+      success: true
+      data:
+        content: { trust: content, text: { contains: invoice } }
+  - description: A search for a word no message holds finds nothing
+    command: mail-search
+    input: { query: zeppelin }
+    expect:
+      success: true
+      data:
+        hits: { '0': { notExists: true } }
+        nextCursor: null
+  - description: A cursor the search did not give is refused, with which one to pass
+    command: mail-search
+    input: { query: invoice, cursor: not-a-cursor }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+        suggestion: { contains: nextCursor }
+  - description: A thread that does not exist is refused
+    command: mail-thread-open
+    input: { thread: 999999 }
+    expect:
+      success: false
+      error:
+        code: THREAD_NOT_FOUND

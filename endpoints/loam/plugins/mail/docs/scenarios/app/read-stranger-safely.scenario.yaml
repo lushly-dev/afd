@@ -1,0 +1,64 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 3). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V2
+# makes, in its order. The data is invented. mail-f-base holds message 8 (thread 8), in which
+# bea@example.com, whom the person has never written to, asks "Can you send the invoice?".
+# It calls `mail-message-render`, drafted by the amendment's E5 (Q2 (b)), and passes from F7m,
+# after F7l.
+# What a scenario cannot show: that the view renders content as text and a message's HTML only in
+# Loam's content frame, with no script, request or navigation (A-T2, A-T12); that an approver gets
+# the HTML (every step runs as one ordinary agent); that the copilot is never offered
+# `mail-message-render` (A-T13).
+name: Read a stranger's mail safely
+description: >-
+  When I open a message from someone I do not know, I want to read it without its markup running
+  or loading anything, so that opening mail never acts for its sender.
+job: read-stranger-safely
+tags: [mail-app, mail-engine, f7m]
+steps:
+  - description: The thread gives the stranger's message with its class, its words labelled as content
+    command: mail-thread-open
+    input: { thread: 8 }
+    expect:
+      success: true
+      data:
+        messages:
+          '0': { message: 8, class: unknown, content: { trust: content } }
+  - description: The message gives its visible text, labelled as content
+    command: mail-message-open
+    input: { message: 8 }
+    expect:
+      success: true
+      data:
+        content: { trust: content, text: { contains: send the invoice } }
+  - description: Its HTML is not given over MCP, and the refusal says what every caller gets
+    command: mail-message-open
+    input: { message: 8, html: true }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+        suggestion: { contains: visible text }
+  - description: Nor is its hidden text
+    command: mail-message-open
+    input: { message: 8, hidden: true }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+  - description: The cleaned HTML for the person's view is refused to an agent, with the way to the text
+    command: mail-message-render
+    input: { message: 8 }
+    expect:
+      success: false
+      error:
+        code: FORBIDDEN
+        suggestion: { contains: mail-message-open }
+  - description: A message that does not exist is refused, with where to look
+    command: mail-message-open
+    input: { message: 999999 }
+    expect:
+      success: false
+      error:
+        code: MESSAGE_NOT_FOUND
+        suggestion: { contains: mail-thread-open }

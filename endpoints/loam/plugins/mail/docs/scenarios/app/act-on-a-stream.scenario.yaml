@@ -1,0 +1,88 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 6). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V5
+# makes, in its order. The data is invented. mail-f-base holds mailbox 9, "Notifications", whose
+# 120 messages carry one list id and no List-Unsubscribe header, so they are one stream story,
+# the newest story (F7a dates the seed's notifications after its INBOX, so no burst of the INBOX's
+# first contacts is newer, and with under 30 days of history the seed has no burst); mailbox 5 is
+# "Archive". F7a also seeds a proposed story on message 7, older, so it lists second.
+# What a scenario cannot show: the stories' cursor kept across sessions, in the browser's
+# `localStorage` until N5 (A-T10); an unsubscribe released by the person (the plugin's `unsubscribe-target-shown` and
+# A-T7).
+name: Deal with a stream at once
+description: >-
+  When a list or a sender fills my mail with routine messages, I want to see them as one story,
+  what changed since I last looked, and archive or unsubscribe from all of it, so that machine mail
+  takes one decision, not hundreds.
+job: act-on-a-stream
+tags: [mail-app, mail-engine, f7g]
+steps:
+  - description: The newest story is the notifications list, its title labelled as content
+    command: mail-story-list
+    input: {}
+    expect:
+      success: true
+      data:
+        stories:
+          '0': { by: list, messages: 120, content: { trust: content } }
+  - description: Opening it gives its messages
+    command: mail-story-open
+    input: { story: "${{ steps[0].data.stories[0].story }}" }
+    expect:
+      success: true
+      data:
+        messages: { '0': { message: { exists: true } } }
+  - description: Read with no cursor, the stories' changes give a cursor at now, which the app keeps
+    command: mail-story-changes
+    input: {}
+    expect:
+      success: true
+      data:
+        changes: { '0': { notExists: true } }
+        reset: false
+        nextCursor: { matches: '^[0-9]+\.[0-9]+$' }
+  - description: The whole stream is selected in the person's one account
+    command: mail-selection-create
+    input: { account: 1, story: "${{ steps[0].data.stories[0].story }}" }
+    expect:
+      success: true
+      data:
+        count: 120
+  - description: All of it moves to the archive mailbox at once, within the limits
+    command: mail-label
+    input: { selection: "${{ steps[3].data.selection }}", expectedCount: 120, mailbox: 5 }
+    expect:
+      success: true
+      data:
+        selection: "${{ steps[3].data.selection }}"
+        state: done
+        messages: 120
+  - description: What changed since the kept cursor is read again
+    command: mail-story-changes
+    input: { cursor: "${{ steps[2].data.nextCursor }}" }
+    expect:
+      success: true
+      data:
+        nextCursor: { exists: true }
+  - description: The stream offers no unsubscribe, and the refusal names what the person can do instead
+    command: mail-unsubscribe-show
+    input: { message: "${{ steps[1].data.messages[0].message }}" }
+    expect:
+      success: false
+      error:
+        code: UNSUBSCRIBE_NOT_AVAILABLE
+        suggestion: { contains: mail-sender-screen }
+  - description: A stream story is not a proposal, so it cannot be dismissed
+    command: mail-story-dismiss
+    input: { story: "${{ steps[0].data.stories[0].story }}" }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+  - description: A story that does not exist is refused
+    command: mail-story-open
+    input: { story: 999999 }
+    expect:
+      success: false
+      error:
+        code: STORY_NOT_FOUND
