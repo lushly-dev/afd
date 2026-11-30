@@ -8,7 +8,7 @@ import { createSpecimenBench } from './bench.js';
 import { validateSpecimen } from './browser/validate.js';
 import { loadConfig } from './config.js';
 import { type PACK_PATTERNS, packIdentifier } from './pack-schema.js';
-import { patternFileSchema, patternJsonSchema } from './pattern-schema.js';
+import { patternFileSchema, patternJsonSchema, safeParsePatternFile } from './pattern-schema.js';
 import { loadPatterns } from './patterns.js';
 import type { ImplementationContexts, PatternSetupBinding, SpecimenEntry } from './types.js';
 
@@ -1013,5 +1013,74 @@ describe('Job 5 (05-refuse-an-unportable-gate) and static validation error codes
 				'BadContexts'
 			)
 		).toThrow('specimen.contexts');
+	});
+
+	it('refuses __proto__ record keys in local and external pattern readers without NUL characters (#3405)', async () => {
+		// Direct helper rejects __proto__ in records (invalid_key) and strict objects (unrecognized_keys),
+		// restoring __proto__ in issue paths/messages so no NUL sentinel leaks.
+		const facetProto = safeParsePatternFile(
+			JSON.parse('{"pattern":"select","scope":"control","facets":{"__proto__":["choice"]}}')
+		);
+		expect(facetProto.success).toBe(false);
+		if (!facetProto.success) {
+			expect(facetProto.error.issues[0]).toMatchObject({
+				code: 'invalid_key',
+				path: ['facets', '__proto__'],
+			});
+			expect(facetProto.error.message).not.toContain('\u0000');
+			expect(facetProto.error.message).not.toContain('\\u0000');
+		}
+
+		const strictProto = safeParsePatternFile(
+			JSON.parse('{"__proto__":1,"pattern":"select","scope":"control"}')
+		);
+		expect(strictProto.success).toBe(false);
+		if (!strictProto.success) {
+			expect(strictProto.error.issues[0]).toMatchObject({
+				code: 'unrecognized_keys',
+				keys: ['__proto__'],
+			});
+			expect(strictProto.error.message).not.toContain('\u0000');
+			expect(strictProto.error.message).not.toContain('\\u0000');
+		}
+
+		const localPatternJson =
+			'{"pattern":"select","scope":"control","facets":{"__proto__":["choice"]},"setups":{"default":{"text":"Default setup.","targets":{"__proto__":{"role":"button"}}}}}';
+		const externalPatternJson =
+			'{"format":2,"pattern":"dialog","scope":"composition","facets":{"__proto__":["modal"]},"implementations":[]}';
+
+		const root = await makeProject(
+			{ patternSources: ['./packs/ext'] },
+			{
+				'specimens/patterns/select/pattern.json': localPatternJson,
+				'packs/ext/data/extlib/patterns/dialog.json': externalPatternJson,
+			}
+		);
+
+		const loaded = await loadConfig({ root });
+		expect(loaded.patterns?.patterns).toEqual([]);
+		expect(loaded.patterns?.external).toEqual({});
+
+		const problems = loaded.patterns?.problems ?? [];
+		expect(problems.map((p) => [p.code, p.field])).toEqual(
+			expect.arrayContaining([
+				['PATTERN_SCHEMA_INVALID', 'facets.__proto__'],
+				['PATTERN_SCHEMA_INVALID', 'setups.default.targets.__proto__'],
+			])
+		);
+		// External reader also reports the invalid __proto__ key at its entry.
+		const externalProblem = problems.find(
+			(p) => p.message.includes('extlib/patterns/dialog.json') && p.field === 'facets.__proto__'
+		);
+		expect(externalProblem).toMatchObject({
+			code: 'PATTERN_SCHEMA_INVALID',
+			field: 'facets.__proto__',
+		});
+		for (const problem of problems) {
+			expect(problem.message).not.toContain('\u0000');
+			expect(problem.message).not.toContain('\\u0000');
+			expect(problem.field ?? '').not.toContain('\u0000');
+			expect(problem.field ?? '').not.toContain('\\u0000');
+		}
 	});
 });

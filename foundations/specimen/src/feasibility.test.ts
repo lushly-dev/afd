@@ -122,7 +122,13 @@ describe('native specimen feasibility in Chromium', () => {
 	});
 
 	it('fills as Playwright 1.65 does: after inert, disabled and read-only clear', async () => {
-		const filled = await bench.render({ id: 'actionable', checkpoint: 'filled' });
+		// Nine sequential 300 ms holds each land on Playwright's 500 ms retry tick (~720 ms), so the
+		// chain runs ~8 s; raise the render deadline above the 10 s default for headroom under CI load.
+		const filled = await bench.render({
+			id: 'actionable',
+			checkpoint: 'filled',
+			timeoutMs: 20_000,
+		});
 		const root = filled.channels.dom.raw;
 		// Each fill waited until its control was released: inert (also inside a delegatesFocus
 		// host's shadow root) or read-only by `aria-readonly="TRUE"`.
@@ -136,6 +142,14 @@ describe('native specimen feasibility in Chromium', () => {
 		expect(root).toContain('data-form-host-disabled="false"');
 		expect(root).toContain('data-aria-host-disabled="false"');
 		expect(root).toContain('data-aria-host-readonly="false"');
+		// A delegatesFocus host with `contenteditable="false"` while read-only (`example-field`)
+		// waits until `readonly` clears, and a `contenteditable="false"` sibling before an input is
+		// skipped (#3447).
+		expect(root).toContain('data-example-field-readonly="false"');
+		expect(root).toContain('data-example-field-value="Ada"');
+		expect(root).toContain('data-internals-host-readonly="false"');
+		expect(root).toContain('data-internals-host-value="Grace"');
+		expect(root).toContain('data-prefixed-value="ok"');
 		expect(root).toContain('data-readonly-at-input="false"');
 		// A nested contenteditable is filled with its outermost editable ancestor focused. Chromium
 		// 159 focuses it on selecting the text in either order, so this records the result only.
@@ -148,6 +162,9 @@ describe('native specimen feasibility in Chromium', () => {
 		await expect(
 			bench.render({ id: 'unactionable', checkpoint: 'after-run', timeoutMs: 3000 })
 		).rejects.toThrow("target 'locked' is not enabled");
+		await expect(
+			bench.render({ id: 'unactionable-readonly', checkpoint: 'after-run', timeoutMs: 3000 })
+		).rejects.toThrow("target 'locked' is not editable");
 	});
 
 	it("gives a dedicated worker the context's locale", async () => {

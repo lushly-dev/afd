@@ -1,3 +1,4 @@
+import './pack-library/field.js';
 import type { MountHandle, SpecimenDefinition } from '../src/types.js';
 
 class ProbeButton extends HTMLElement {
@@ -426,6 +427,38 @@ class FormText extends HTMLElement {
 }
 customElements.define('specimen-form-text', FormText);
 
+/** A delegatesFocus host with a non-editable `[contenteditable="false"]` before its `<input>`. */
+class PrefixedText extends HTMLElement {
+	constructor() {
+		super();
+		const root = this.attachShadow({ mode: 'open', delegatesFocus: true });
+		root.innerHTML =
+			'<span contenteditable="false">Prefix</span><input type="text" aria-label="Prefixed">';
+	}
+}
+customElements.define('specimen-prefixed-text', PrefixedText);
+
+/** A delegatesFocus host whose only read-only signal is `ElementInternals.ariaReadOnly`, wrapping an editable `<input>`. */
+class InternalsReadonlyText extends HTMLElement {
+	#internals = this.attachInternals();
+	#readOnly = true;
+	constructor() {
+		super();
+		this.#internals.role = 'textbox';
+		this.#internals.ariaReadOnly = 'true';
+		const root = this.attachShadow({ mode: 'open', delegatesFocus: true });
+		root.innerHTML = '<input type="text" aria-label="Internals">';
+	}
+	get readOnly() {
+		return this.#readOnly;
+	}
+	set readOnly(value: boolean) {
+		this.#readOnly = value;
+		this.#internals.ariaReadOnly = value ? 'true' : null;
+	}
+}
+customElements.define('specimen-internals-readonly', InternalsReadonlyText);
+
 /** A delegatesFocus host with no role, whose inner text input is disabled or read-only. */
 const delegatedText = (label: string, state: 'disabled' | 'readonly') => {
 	const host = document.createElement('specimen-delegated-text');
@@ -519,6 +552,37 @@ export const Actionable = {
 		readonlyAriaHost.shadowRoot?.querySelector('div')?.removeAttribute('inert');
 		readonlyAriaHost.addEventListener('input', () => {
 			record('ariaHostReadonly', String(readonlyAriaHost.hasAttribute('aria-readonly')));
+			release(() => exampleField.removeAttribute('readonly'));
+		});
+		// An `example-field` starts read-only: `ElementInternals.ariaReadOnly = 'true'` and its inner
+		// span is `contenteditable="false"`, so the fill must wait until `readonly` clears (#3447).
+		const exampleField = document.createElement('example-field');
+		exampleField.id = 'example-field-readonly';
+		exampleField.setAttribute('label', 'Bio');
+		exampleField.setAttribute('readonly', '');
+		exampleField.addEventListener('input', () => {
+			record('exampleFieldReadonly', String(exampleField.hasAttribute('readonly')));
+			record('exampleFieldValue', (exampleField as HTMLElement & { value: string }).value);
+			release(() => {
+				internalsReadonlyHost.readOnly = false;
+			});
+		});
+		const internalsReadonlyHost = document.createElement(
+			'specimen-internals-readonly'
+		) as InternalsReadonlyText;
+		internalsReadonlyHost.id = 'internals-readonly-host';
+		internalsReadonlyHost.addEventListener('input', () => {
+			const input = internalsReadonlyHost.shadowRoot?.querySelector(
+				'input'
+			) as HTMLInputElement | null;
+			record('internalsHostReadonly', String(internalsReadonlyHost.readOnly));
+			record('internalsHostValue', input?.value ?? '');
+		});
+		const prefixedText = document.createElement('specimen-prefixed-text');
+		prefixedText.id = 'prefixed-text';
+		prefixedText.addEventListener('input', () => {
+			const input = prefixedText.shadowRoot?.querySelector('input') as HTMLInputElement | null;
+			record('prefixedValue', input?.value ?? '');
 			release(() => readonly.removeAttribute('aria-readonly'));
 		});
 		const readonly = document.createElement('div');
@@ -554,6 +618,9 @@ export const Actionable = {
 			formText,
 			ariaHost,
 			readonlyAriaHost,
+			exampleField,
+			internalsReadonlyHost,
+			prefixedText,
 			readonly,
 			outer,
 			malformed
@@ -569,6 +636,9 @@ export const Actionable = {
 		formHost: { selector: 'specimen-form-text' },
 		ariaHost: { selector: '#aria-host' },
 		readonlyAriaHost: { selector: '#readonly-aria-host' },
+		exampleField: { selector: '#example-field-readonly' },
+		internalsReadonlyHost: { selector: '#internals-readonly-host' },
+		prefixedText: { selector: '#prefixed-text' },
 		readonly: { selector: '#readonly' },
 		inner: { selector: '#inner' },
 		malformed: { selector: '#malformed' },
@@ -582,6 +652,9 @@ export const Actionable = {
 		{ action: { fill: 'formHost', value: '0150' } },
 		{ action: { fill: 'ariaHost', value: '#0000ff' } },
 		{ action: { fill: 'readonlyAriaHost', value: '#ff0000' } },
+		{ action: { fill: 'exampleField', value: 'Ada' } },
+		{ action: { fill: 'internalsReadonlyHost', value: 'Grace' } },
+		{ action: { fill: 'prefixedText', value: 'ok' } },
 		{ action: { fill: 'readonly', value: 'note' } },
 		{ action: { fill: 'inner', value: 'new' } },
 		{ action: { fill: 'malformed', value: 'not-a-date' } },
@@ -593,6 +666,18 @@ export const Actionable = {
 export const Unactionable = {
 	render: () => delegatedText('Locked', 'disabled').host,
 	targets: { locked: { selector: 'specimen-delegated-text' } },
+	scenario: [{ action: { fill: 'locked', value: 'never' } }],
+} satisfies SpecimenDefinition;
+
+/** An `example-field` that stays read-only (`contenteditable="false"` + `ariaReadOnly = 'true'`), so the fill waits out the deadline (#3447). */
+export const UnactionableReadonly = {
+	render: () => {
+		const field = document.createElement('example-field');
+		field.setAttribute('label', 'Locked note');
+		field.setAttribute('readonly', '');
+		return field;
+	},
+	targets: { locked: { selector: 'example-field' } },
 	scenario: [{ action: { fill: 'locked', value: 'never' } }],
 } satisfies SpecimenDefinition;
 

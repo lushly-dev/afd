@@ -94,6 +94,70 @@ export const TEXT_TOO_LONG = 'pack-text-too-long';
 export const TEXT_INVALID = 'pack-text-invalid';
 export const IDENTIFIER_INVALID = 'pack-identifier-invalid';
 
+const PROTO_KEY_SENTINEL = '\u0000__proto__';
+
+/**
+ * A copy of parsed JSON whose `__proto__` keys are renamed to a key no identifier allows. Zod's
+ * record parser skips a `__proto__` key without checking it, so a record would accept one that
+ * the format and the Rust reader refuse; renamed, it fails its key pattern as `IDENTIFIER_INVALID`
+ * at the entry, and a strict object still reports it as an unknown key (#3120).
+ */
+export const exposeProtoKeys = (value: unknown): unknown => {
+	if (Array.isArray(value)) return value.map(exposeProtoKeys);
+	if (value === null || typeof value !== 'object') return value;
+	const copy: Record<string, unknown> = {};
+	for (const [key, entry] of Object.entries(value))
+		copy[key === '__proto__' ? PROTO_KEY_SENTINEL : key] = exposeProtoKeys(entry);
+	return copy;
+};
+
+const restoreProtoKey = <T extends PropertyKey>(part: T): T =>
+	(part === PROTO_KEY_SENTINEL ? '__proto__' : part) as T;
+
+const restoreProtoIssue = (issue: z.core.$ZodIssue): z.core.$ZodIssue => {
+	const base = {
+		...issue,
+		path: issue.path.map(restoreProtoKey),
+		message: issue.message.replaceAll(PROTO_KEY_SENTINEL, '__proto__'),
+	};
+	if (base.code === 'unrecognized_keys') {
+		return {
+			...base,
+			keys: base.keys.map((key) => (key === PROTO_KEY_SENTINEL ? '__proto__' : key)),
+		};
+	}
+	if (base.code === 'invalid_key' || base.code === 'invalid_element') {
+		return {
+			...base,
+			issues: base.issues.map(restoreProtoIssue),
+		};
+	}
+	if (base.code === 'invalid_union') {
+		return {
+			...base,
+			errors: base.errors.map((branch) => branch.map(restoreProtoIssue)),
+		} as z.core.$ZodIssue;
+	}
+	return base;
+};
+
+/**
+ * Parse raw JSON through `exposeProtoKeys` so Zod 4's record parser validates `__proto__` keys
+ * instead of skipping them, then restore the sentinel to `__proto__` in any reported issue paths,
+ * keys, and messages so no NUL character leaks (#3405).
+ */
+export function safeParseWithProtoKeys<T>(
+	schema: z.ZodType<T>,
+	raw: unknown
+): z.ZodSafeParseResult<T> {
+	const result = schema.safeParse(exposeProtoKeys(raw));
+	if (result.success) return result;
+	return {
+		success: false,
+		error: new z.ZodError(result.error.issues.map(restoreProtoIssue)) as z.ZodError<T>,
+	};
+}
+
 // A one-line text has no control character (C0, DEL or C1) and no bidirectional embedding,
 // override or isolate; a multi-line text may also hold tabs and line feeds.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses

@@ -1,6 +1,6 @@
 use super::{
-    NameMatch, TargetError, check_target_match, describe_target, filter_ax_nodes,
-    filter_full_ax_nodes, retry_not_found, target_cdp_roles, theme_media,
+    AxState, NameMatch, TargetError, ax_state_from_tree, check_target_match, describe_target,
+    filter_ax_nodes, filter_full_ax_nodes, retry_not_found, target_cdp_roles, theme_media,
 };
 use serde_json::json;
 use std::collections::HashSet;
@@ -12,6 +12,40 @@ fn high_contrast_is_the_light_scheme_with_more_contrast() {
     assert_eq!(theme_media("light"), ("light", "no-preference"));
     assert_eq!(theme_media("dark"), ("dark", "no-preference"));
     assert_eq!(theme_media("high-contrast"), ("light", "more"));
+}
+
+#[test]
+fn ax_state_reads_normalized_role_and_readonly_property() {
+    let readonly_textbox = json!({
+        "nodes": [{
+            "role": { "type": "role", "value": "textbox" },
+            "properties": [
+                { "name": "readonly", "value": { "type": "boolean", "value": true } }
+            ]
+        }]
+    });
+    assert_eq!(
+        ax_state_from_tree(&readonly_textbox),
+        AxState {
+            role: "textbox".into(),
+            readonly: true,
+        }
+    );
+
+    let img = json!({
+        "nodes": [{
+            "role": { "type": "role", "value": "image" }
+        }]
+    });
+    assert_eq!(
+        ax_state_from_tree(&img),
+        AxState {
+            role: "img".into(),
+            readonly: false,
+        }
+    );
+
+    assert_eq!(ax_state_from_tree(&json!({})), AxState::default());
 }
 
 #[test]

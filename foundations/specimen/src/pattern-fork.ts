@@ -39,7 +39,7 @@ import {
 	parsePatternMergeRequest,
 } from './pattern-fork-validate.js';
 import { DEFAULT_PATTERN_LIBRARY } from './pattern-gates.js';
-import { patternFileSchema } from './pattern-schema.js';
+import { safeParsePatternFile } from './pattern-schema.js';
 import type {
 	PatternDerivedFrom,
 	PatternFile,
@@ -202,7 +202,7 @@ function stripPackEnvelope(raw: Record<string, unknown>): PatternFile {
 	const stripped = Object.fromEntries(
 		Object.entries(raw).filter(([key]) => key !== 'format' && key !== 'implementations')
 	);
-	const parsed = patternFileSchema.safeParse(stripped);
+	const parsed = safeParsePatternFile(stripped);
 	if (!parsed.success) {
 		throw typedError(
 			'VALIDATION_ERROR',
@@ -369,7 +369,7 @@ async function readLocalPatternFile(
 			`Fix JSON syntax in ${localPatternRelPath(pattern)} and retry.`
 		);
 	}
-	const parsed = patternFileSchema.safeParse(raw);
+	const parsed = safeParsePatternFile(raw);
 	if (!parsed.success) {
 		throw typedError(
 			'VALIDATION_ERROR',
@@ -1332,7 +1332,7 @@ export async function runPatternMerge(
 		}
 	}
 
-	const validatedStaged = patternFileSchema.safeParse(staged);
+	const validatedStaged = safeParsePatternFile(staged);
 	if (!validatedStaged.success) {
 		throw typedError(
 			'VALIDATION_ERROR',

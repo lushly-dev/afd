@@ -854,4 +854,27 @@ describe('Phase C2: design cards, card-mode decisions, and design releases', () 
 		await symlink(outside, join(escapeRoot, CARDS_DIR));
 		await expect(writeCardRecord(escapeRoot, makeCard())).rejects.toThrow(/escapes/i);
 	});
+
+	it('rejects pattern.json files with __proto__ record keys when listing virtual keep-waiver cards (#3405)', async () => {
+		const root = await makeRoot('specimen-cards-proto-');
+		const patternDir = join(root, 'specimens', 'patterns', 'select');
+		await mkdir(patternDir, { recursive: true });
+		const patternFile = join(patternDir, 'pattern.json');
+
+		await writeFile(
+			patternFile,
+			'{"pattern":"select","scope":"control","facets":{"__proto__":["choice"]},"waivedKeep":[{"id":"select.keep.arrow","reason":"Custom navigation."}]}'
+		);
+		const rejected = await listDesignCards(root, { scope: 'guidance' });
+		expect(rejected.cards).toEqual([]);
+
+		// Control: removing the __proto__ key lets the valid waivedKeep produce its virtual card.
+		await writeFile(
+			patternFile,
+			'{"pattern":"select","scope":"control","facets":{"purpose":["choice"]},"waivedKeep":[{"id":"select.keep.arrow","reason":"Custom navigation."}]}'
+		);
+		const accepted = await listDesignCards(root, { scope: 'guidance' });
+		expect(accepted.cards).toHaveLength(1);
+		expect(accepted.cards[0]?.why.trigger).toBe('keep-waiver');
+	});
 });

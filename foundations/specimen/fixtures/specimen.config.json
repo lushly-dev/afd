@@ -19,6 +19,12 @@
 			"exportName": "Unactionable"
 		},
 		{
+			"id": "unactionable-readonly",
+			"title": "Feasibility/UnactionableReadonly",
+			"module": "./probe.stories.ts",
+			"exportName": "UnactionableReadonly"
+		},
+		{
 			"id": "worker-locale",
 			"title": "Feasibility/WorkerLocale",
 			"module": "./probe.stories.ts",
