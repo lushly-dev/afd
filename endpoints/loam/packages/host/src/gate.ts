@@ -11,8 +11,19 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+	classifyRoute,
+	type HostLogWriter,
+	logRequest,
+	type RouteClassifierOptions,
+} from './log.js';
 
 export type NodeListener = (incoming: IncomingMessage, outgoing: ServerResponse) => void;
+
+export interface GateLogOptions {
+	readonly write: HostLogWriter;
+	readonly routes: RouteClassifierOptions;
+}
 
 /** The header only the host sets, from the socket (A7); `createLoamAuthOptions` reads no other. */
 export const CLIENT_ADDRESS_HEADER = 'x-loam-client-ip';
@@ -90,12 +101,33 @@ export function plainAnswer(outgoing: ServerResponse, status: number, text: stri
 export function gate(
 	allowed: ReadonlySet<string>,
 	common: Record<string, string>,
-	next: NodeListener
+	next: NodeListener,
+	log?: GateLogOptions
 ): NodeListener {
 	return (incoming, outgoing) => {
+		const startedAt = log ? performance.now() : 0;
 		for (const [name, value] of Object.entries(common)) outgoing.setHeader(name, value);
 		const authority = requestAuthority(incoming);
-		if (authority === undefined || !allowed.has(authority)) {
+		const misdirected = authority === undefined || !allowed.has(authority);
+		if (log) {
+			const route = classifyRoute(
+				{
+					url: incoming.url,
+					headers: { ...incoming.headers, ...(authority ? { host: authority } : {}) },
+				},
+				log.routes,
+				misdirected
+			);
+			let emitted = false;
+			const emit = (aborted: boolean) => {
+				if (emitted) return;
+				emitted = true;
+				logRequest(log.write, incoming, outgoing, route, startedAt, aborted);
+			};
+			outgoing.once('finish', () => emit(false));
+			outgoing.once('close', () => emit(true));
+		}
+		if (misdirected) {
 			plainAnswer(
 				outgoing,
 				421,

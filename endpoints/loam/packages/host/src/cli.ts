@@ -13,6 +13,7 @@ import {
 	hostCheckCommand,
 	hostDevCommand,
 	hostDoctorCommand,
+	hostHealthCommand,
 	hostStartCommand,
 	takeStartedDev,
 } from './commands.js';
@@ -65,6 +66,11 @@ const SUBCOMMANDS: Readonly<Record<string, Subcommand>> = {
 		command: hostStartCommand,
 		usage: 'loam-host start --server <file> --deployment <file> --dist <dir>',
 		options: ['server', 'deployment', 'dist'],
+	},
+	health: {
+		command: hostHealthCommand,
+		usage: 'loam-host health --server <file> [--deployment <file>]',
+		options: ['server', 'deployment'],
 	},
 	bootstrap: {
 		command: hostBootstrapCommand,
@@ -137,8 +143,24 @@ export async function runHostCli(args: string[], io: HostCliIO = {}): Promise<nu
 	stdout(`${JSON.stringify(result, null, '\t')}\n`);
 	const profile = takeStartedDev();
 	if (profile) {
-		await (io.untilStopped ?? untilSignal)();
-		await profile.host.close();
+		profile.connectLog?.(stdout);
+		let stopping = false;
+		const onSighup = () => {
+			if (stopping) return;
+			void profile.host.reloadTls().catch(() => {});
+		};
+		if (process.platform !== 'win32') process.on('SIGHUP', onSighup);
+		try {
+			await (io.untilStopped ?? untilSignal)();
+		} finally {
+			stopping = true;
+			// Keep `SIGHUP` ignored while draining so a reload signal during shutdown cannot trigger default POSIX termination.
+			try {
+				await profile.host.close();
+			} finally {
+				if (process.platform !== 'win32') process.off('SIGHUP', onSighup);
+			}
+		}
 	}
 	return result.success ? 0 : 1;
 }

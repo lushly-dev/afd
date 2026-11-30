@@ -247,6 +247,18 @@ const SUITE_CONFIG = [
 					{ gate: 'hosted' }
 				)
 			);
+			steps.push(
+				local(
+					find('hosted', (s) => s.run.includes('test:production')),
+					{ gate: 'hosted' }
+				)
+			);
+			steps.push(
+				local(
+					find('hosted', (s) => s.run.includes('test:mounted:hosted')),
+					{ gate: 'hosted' }
+				)
+			);
 			return steps;
 		},
 	},

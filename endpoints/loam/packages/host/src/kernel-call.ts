@@ -21,6 +21,7 @@ import {
 	type ServerCallAnswerV1,
 } from '@lushly-dev/loam-kernel';
 import { INERT_POLICY } from './headers.js';
+import { recordRequestActor } from './log.js';
 import type { HostProvider } from './provider.js';
 
 /** The person the shell made the call as (6.2, step 5's trust review): compared with the session's, never trusted alone. */
@@ -358,6 +359,7 @@ export function createKernelCall(options: KernelCallOptions) {
 		if (read === 'agent')
 			return refuse(outgoing, 401, 'AGENT_CANNOT_SIGN_IN', 'An agent never signs in as a person');
 		const found = read;
+		recordRequestActor(incoming, 'human');
 		// The person the shell made the call as, beside the body: a session now another's runs nothing, so a tab never writes
 		// as a person another tab signed in before it heard (step 5's trust review). The principal is the session's alone.
 		const expected = single(incoming, PERSON_HEADER);

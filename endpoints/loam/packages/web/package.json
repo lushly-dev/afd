@@ -18,9 +18,11 @@
 		"test:firefox": "vitest run --config vitest.engines.config.ts --project firefox",
 		"test:webkit": "vitest run --config vitest.engines.config.ts --project webkit",
 		"test:walk": "vitest run --config vitest.walk.config.ts",
-		"test:hosted": "vitest run --config vitest.hosted.config.ts",
+		"test:hosted": "vitest run --config vitest.hosted.config.ts --exclude 'test/hosted/production/**' --exclude 'test/hosted/mounted/**'",
+		"test:production": "vitest run --config vitest.hosted.config.ts test/hosted/production",
 		"build:umbel": "node scripts/build-umbel.mjs",
 		"test:mounted": "pnpm -F @lushly-dev/loam-web build:umbel && vitest run --config vitest.mounted.config.ts",
+		"test:mounted:hosted": "pnpm -F @lushly-dev/loam-web build:umbel && vitest run --config vitest.hosted.config.ts test/hosted/mounted",
 		"budget": "node scripts/budget.mjs"
 	},
 	"dependencies": {
@@ -63,6 +65,7 @@
 		"fake-indexeddb": "^6.2.8",
 		"playwright": "^1.65.1",
 		"rimraf": "^6.1.4",
+		"smtp-server": "3.21.7",
 		"typescript": "^7.0.2",
 		"vite": "^8.3.0",
 		"vitest": "^5.1.1"

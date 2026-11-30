@@ -16,6 +16,7 @@
  *   path of AFD's handler is ever routed (3.4).
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
 import { chmod, open, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -50,6 +51,7 @@ import {
 	runAsPerson,
 	sessionOf,
 } from './kernel-call.js';
+import { type HostLogWriter, logHostEvent, recordRequestActor } from './log.js';
 import type { ModuleRouteHandler } from './module.js';
 import { createHostServices, type MintedServices } from './module-services.js';
 import type { HostProvider } from './provider.js';
@@ -241,7 +243,8 @@ export interface HostedMcp {
 	metadata(incoming: IncomingMessage, outgoing: ServerResponse): void;
 	/** The request paths of RFC 9728's metadata for `<origin><base>mcp`: the path-inserted form, then the root's. */
 	readonly metadataPaths: readonly string[];
-	close(): Promise<void>;
+	/** Closes the relay, drains in-flight commands within optional absolute `deadlineMs`, and closes the store. */
+	close(deadlineMs?: number): Promise<void>;
 }
 
 /** `writeHead`'s headers without any `Cache-Control`, as an object or a flat list, the shapes Node takes. */
@@ -298,8 +301,8 @@ export const DRAIN_MS = 10_000;
  */
 export function trackCommands(drainMs = DRAIN_MS): {
 	middleware: CommandMiddleware;
-	/** Refuses new commands, then waits until `extra` and every command have settled, or `drainMs` has passed. */
-	drain(extra?: readonly Promise<unknown>[]): Promise<{ settled: boolean }>;
+	/** Refuses new commands, then waits until `extra` and every command have settled, or `budgetMs` has passed. */
+	drain(extra?: readonly Promise<unknown>[], budgetMs?: number): Promise<{ settled: boolean }>;
 	readonly size: number;
 } {
 	const running = new Set<Promise<unknown>>();
@@ -325,11 +328,12 @@ export function trackCommands(drainMs = DRAIN_MS): {
 			void call.then(done, done);
 			return call;
 		},
-		async drain(extra = []) {
+		async drain(extra = [], budgetMs = drainMs) {
 			draining = true;
+			if (budgetMs <= 0) return { settled: extra.length === 0 && running.size === 0 };
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const expired = new Promise<'expired'>((done) => {
-				timer = setTimeout(() => done('expired'), drainMs);
+				timer = setTimeout(() => done('expired'), budgetMs);
 			});
 			try {
 				let pending: readonly Promise<unknown>[] = extra;
@@ -384,6 +388,8 @@ export async function openHostedMcp(options: {
 	limits: ServerLimitsV1;
 	/** How the relay reaches each instance, with its bearer: held in memory, never written (section 13). */
 	mounts: readonly MountAccess[];
+	/** Structured operational log writer (8.4 relay pre-session refusal metrics). */
+	log?: HostLogWriter;
 }): Promise<HostedMcp> {
 	const { data, origin, basePath, provider } = options;
 	const resource = `${origin}${basePath}mcp`;
@@ -417,13 +423,41 @@ export async function openHostedMcp(options: {
 		const mcp = kernel.mcp();
 		const commands = hostedCommands(mcp.commands);
 		const commandsRunning = trackCommands();
+		const activeIncoming = new AsyncLocalStorage<IncomingMessage>();
+		const recordActor: CommandMiddleware = (_name, _input, context, next) => {
+			const inc = activeIncoming.getStore();
+			const kind = context.actor?.kind;
+			if (inc && (kind === 'human' || kind === 'agent' || kind === 'service')) {
+				recordRequestActor(inc, kind);
+			}
+			return next();
+		};
+		const baseVerifier = mcp.auth.verifier;
+		const wrappedAuth = {
+			...mcp.auth,
+			verifier: {
+				...baseVerifier,
+				async verify(
+					...args: Parameters<typeof baseVerifier.verify>
+				): ReturnType<typeof baseVerifier.verify> {
+					const verified = await baseVerifier.verify(...args);
+					const inc = activeIncoming.getStore();
+					// Every verified `<base>mcp` bearer belongs to a connected agent acting on a person's behalf
+					// (`principalOf` in `identity/src/mcp.ts:185` sets `actor.kind = 'agent'`).
+					if (inc && verified.ok) {
+						recordRequestActor(inc, 'agent');
+					}
+					return verified;
+				},
+			},
+		};
 		handler = createMcpHandler({
 			name: 'loam',
 			version: hostVersion(),
 			commands,
-			middleware: [commandsRunning.middleware, ...mcp.middleware],
+			middleware: [commandsRunning.middleware, ...mcp.middleware, recordActor],
 			contextFields: [...mcp.contextFields],
-			auth: mcp.auth,
+			auth: wrappedAuth,
 			// Each command its own tool, so `tools/list` is the served list and AFD's meta-tools (7, P6-H4).
 			toolStrategy: 'individual',
 			allowedHosts: [new URL(origin).hostname],
@@ -436,10 +470,12 @@ export async function openHostedMcp(options: {
 		// Every request the handler admitted, which `close()` waits for too, with the commands they started.
 		const inFlight = new Set<Promise<void>>();
 		const serve = (incoming: IncomingMessage, outgoing: ServerResponse) => {
-			const request = mounted(incoming, outgoing).catch(() => {
-				if (!outgoing.headersSent) refuse(outgoing, 500, 'Internal Server Error', 'no-store');
-				else outgoing.destroy();
-			});
+			const request = activeIncoming
+				.run(incoming, () => mounted(incoming, outgoing))
+				.catch(() => {
+					if (!outgoing.headersSent) refuse(outgoing, 500, 'Internal Server Error', 'no-store');
+					else outgoing.destroy();
+				});
 			inFlight.add(request);
 			void request.finally(() => inFlight.delete(request));
 		};
@@ -483,6 +519,7 @@ export async function openHostedMcp(options: {
 			mounts: options.mounts,
 			limits: options.limits,
 			messageBytes: () => held.parts.limits.values().messageBytes,
+			...(options.log ? { log: options.log } : {}),
 			provider,
 			store,
 			journal,
@@ -540,11 +577,31 @@ export async function openHostedMcp(options: {
 				holdMcpHeaders(outgoing, 'no-cache');
 				serve(incoming, outgoing);
 			},
-			async close() {
+			async close(deadlineMs?: number) {
 				closing = true;
-				// The relay's upstream requests are aborted and its bindings ended upstream before the store closes.
-				await relay.close().catch(() => {});
-				await commandsRunning.drain([...inFlight]);
+				// The relay's upstream requests are aborted and its bindings ended upstream before the store closes,
+				// bounded by the shared shutdown deadline so cleanup cannot exceed the server's drain ceiling.
+				const relayClose = relay.close().catch(() => {});
+				if (deadlineMs !== undefined) {
+					const relayBudget = Math.max(0, deadlineMs - Date.now());
+					let relayTimer: ReturnType<typeof setTimeout> | undefined;
+					try {
+						await Promise.race([
+							relayClose,
+							new Promise<void>((done) => {
+								relayTimer = setTimeout(done, relayBudget);
+								relayTimer.unref?.();
+							}),
+						]);
+					} finally {
+						if (relayTimer !== undefined) clearTimeout(relayTimer);
+					}
+				} else {
+					await relayClose;
+				}
+				const commandBudget =
+					deadlineMs === undefined ? undefined : Math.max(0, deadlineMs - Date.now());
+				await commandsRunning.drain([...inFlight], commandBudget);
 				provider.hearRemovals(undefined);
 				try {
 					await held.parts.kernel.dispose();
@@ -578,6 +635,7 @@ function openRelay(options: {
 	mounts: readonly MountAccess[];
 	limits: ServerLimitsV1;
 	messageBytes?: () => number;
+	log?: HostLogWriter;
 	provider: HostProvider;
 	store: SqliteAdapter;
 	journal: FileJournalSink;
@@ -629,5 +687,11 @@ function openRelay(options: {
 		workspaceApp: (instance) => store.get<WorkspaceAppV1>('workspace-app', instance),
 		projects: async () => (await store.list<ProjectV1>('project')).data,
 		journal: (record) => options.journal.append(record),
+		...(options.log
+			? {
+					onPreSessionRefusal: (code, count) =>
+						logHostEvent(options.log as HostLogWriter, 'relay-refusal', { code, count }),
+				}
+			: {}),
 	});
 }

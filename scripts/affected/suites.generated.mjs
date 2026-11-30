@@ -444,6 +444,24 @@ export const SUITES = [
 					"leg": "Hosted development profile",
 					"step": "Hosted criterion against the development profile"
 				}
+			},
+			{
+				"gate": "hosted",
+				"run": "pnpm -F @lushly-dev/loam-web test:production",
+				"origin": {
+					"job": "Hosted development profile",
+					"leg": "Hosted development profile",
+					"step": "Production profile on TLS files and behind a proxy"
+				}
+			},
+			{
+				"gate": "hosted",
+				"run": "pnpm -F @lushly-dev/loam-web test:mounted:hosted",
+				"origin": {
+					"job": "Hosted development profile",
+					"leg": "Hosted development profile",
+					"step": "Mounted suite through the hosted relay"
+				}
 			}
 		]
 	},

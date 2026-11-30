@@ -16,6 +16,7 @@ import { readServerConfig, type ServerConfigV1 } from '@lushly-dev/loam-manifest
 import { copilotEndpointAllowed } from '@lushly-dev/loam-manifest/validate';
 import type { HostFinding } from './errors.js';
 import { metaPolicy } from './headers.js';
+import { validateSmtpUrl } from './mail.js';
 import { type ResolvedSecrets, resolveSecrets } from './secrets.js';
 
 type Deployment = NonNullable<DeploymentAnalysis['deployment']>;
@@ -248,17 +249,8 @@ function deploymentFindings(
 				key: 'mail',
 				message:
 					'A `provider` deployment sends invitations and recovery links, and the configuration has no `[mail]`.',
-				suggestion: 'Add `[mail]`: `transport = "sink"` on `localhost`.',
-			});
-		} else if (server.mail.transport === 'smtp') {
-			// Section 9's SMTP is the production profile's (step 8); until then, refused rather than silently unsent.
-			refusals.push({
-				code: 'HOST_CONFIG_INVALID',
-				key: 'mail.transport',
-				message:
-					"`smtp` mail is the production profile's, built with milestone M2; until then the server sends only to the development profile's sink.",
 				suggestion:
-					'Use `loam-host dev`, whose mail goes to its sink, until the production profile is built.',
+					'Add `[mail]` with `transport = "smtp"` (or `transport = "sink"` on `localhost`).',
 			});
 		}
 	}
@@ -423,6 +415,10 @@ export async function checkHost(options: CheckHostOptions): Promise<HostCheck> {
 				suggestion:
 					"Copy the key again from the provider's console, with no spaces or line breaks.",
 			});
+	if (server.mail?.transport === 'smtp' && resolved.secrets?.smtpUrl !== undefined) {
+		const smtpChecked = validateSmtpUrl(resolved.secrets.smtpUrl);
+		if (!smtpChecked.ok) refusals.push(smtpChecked.finding);
+	}
 	const analysis = await analyzeDeployment(
 		options.deployment,
 		options.sandboxOrigin === undefined ? {} : { sandboxOrigin: options.sandboxOrigin }
