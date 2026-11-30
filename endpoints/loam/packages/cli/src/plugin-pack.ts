@@ -173,35 +173,62 @@ export async function pluginPack(options: PluginPackOptions): Promise<PluginPack
 		await writeFile(join(staging, PLUGIN_MANIFEST), packedManifestText(report.manifest));
 		// Each file is read as `plugin check` read it, never through a link, below directories that are still the real
 		// ones, and only while it is the size checked; the bundle written is then checked again, to the source's digest.
-		for (const { path, source, size } of report.files) {
-			const seen = await lstatExact(source);
-			const dirs = await dirChain(root, posix.dirname(path));
-			const read =
-				dirs && seen.isFile() && seen.size === BigInt(size)
-					? await bytesSeen(source, seen, dirs)
-					: ({ ok: false, changed: true } as const);
-			if (!read.ok) {
-				return failed([
-					read.changed
-						? {
-								code: 'PLUGIN_PATH_ESCAPE',
-								key: path,
-								message: `\`${path}\` changed while it was packed, or is or passes through a link.`,
-								suggestion:
-									'A bundle holds regular files only: leave the source as it is while it is packed, then pack again.',
-							}
-						: {
-								code: 'PLUGIN_PACK_FAILED',
-								key: path,
-								message: `\`${path}\` could not be read (${read.error}).`,
-								suggestion: 'Make the file readable by you, then pack again.',
-							},
-				]);
-			}
-			const data = read.bytes;
-			const target = join(staging, ...path.split('/'));
-			await mkdir(dirname(target), { recursive: true });
-			await writeFile(target, data, { flag: 'wx' });
+		const reportFiles = report.files;
+		const targetDirs = new Set<string>();
+		for (const { path } of reportFiles) targetDirs.add(dirname(join(staging, ...path.split('/'))));
+		for (const dir of targetDirs) await mkdir(dir, { recursive: true });
+		const failedByIndex = new Map<number, Finding>();
+		const errorsByIndex = new Map<number, unknown>();
+		let next = 0;
+		const workers = Math.min(16, reportFiles.length);
+		await Promise.all(
+			Array.from({ length: workers }, async () => {
+				while (next < reportFiles.length && failedByIndex.size === 0 && errorsByIndex.size === 0) {
+					const index = next++;
+					const entry = reportFiles[index];
+					if (!entry) break;
+					try {
+						const { path, source, size } = entry;
+						const seen = await lstatExact(source);
+						const dirs = await dirChain(root, posix.dirname(path));
+						const read =
+							dirs && seen.isFile() && seen.size === BigInt(size)
+								? await bytesSeen(source, seen, dirs)
+								: ({ ok: false, changed: true } as const);
+						if (!read.ok) {
+							const finding: Finding = read.changed
+								? {
+										code: 'PLUGIN_PATH_ESCAPE',
+										key: path,
+										message: `\`${path}\` changed while it was packed, or is or passes through a link.`,
+										suggestion:
+											'A bundle holds regular files only: leave the source as it is while it is packed, then pack again.',
+									}
+								: {
+										code: 'PLUGIN_PACK_FAILED',
+										key: path,
+										message: `\`${path}\` could not be read (${read.error}).`,
+										suggestion: 'Make the file readable by you, then pack again.',
+									};
+							failedByIndex.set(index, finding);
+							return;
+						}
+						const target = join(staging, ...path.split('/'));
+						await writeFile(target, read.bytes, { flag: 'wx' });
+					} catch (cause) {
+						errorsByIndex.set(index, cause);
+						return;
+					}
+				}
+			})
+		);
+		const firstRefusal = failedByIndex.size > 0 ? Math.min(...failedByIndex.keys()) : undefined;
+		const firstError = errorsByIndex.size > 0 ? Math.min(...errorsByIndex.keys()) : undefined;
+		if (firstError !== undefined && (firstRefusal === undefined || firstError < firstRefusal))
+			throw errorsByIndex.get(firstError);
+		if (firstRefusal !== undefined) {
+			const finding = failedByIndex.get(firstRefusal);
+			if (finding) return failed([finding]);
 		}
 		// An engine is a program the desktop runs; the rest are data.
 		if (process.platform !== 'win32') {

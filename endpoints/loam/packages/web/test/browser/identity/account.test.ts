@@ -92,6 +92,16 @@ async function expectNoSecret(
 	}
 ): Promise<void> {
 	for (const shell of shells) {
+		// Wait for Stage B (`appsReady`) and a flush so `loam-store` holds boot's rows even on a loaded host (#3109).
+		await shell.page.evaluate(async () => {
+			const el = document.querySelector('loam-shell') as unknown as {
+				ready?: Promise<void>;
+				kernel?: { appsReady?: Promise<void>; flush?: () => Promise<void> };
+			} | null;
+			await el?.ready;
+			await el?.kernel?.appsReady;
+			await el?.kernel?.flush?.();
+		});
 		await settle(shell.page);
 		const { held, found } = await secretsHeld(shell, {
 			authHost: host(),
@@ -180,7 +190,7 @@ describe('P3-E17: enrolment by invitation only, through a test-only auth host', 
 		await expect
 			.poll(() => section.locator('.status').textContent())
 			.toBe('Invited newcomer@example.com.');
-		expect(new URL(owner.page.url()).pathname).toBe('/personal/~/account/members');
+		await expect.poll(() => new URL(owner.page.url()).pathname).toBe('/personal/~/account/members');
 		const url = await mailedLink('newcomer@example.com');
 		expect(new URL(url).pathname).toBe('/~/join');
 		// A fresh browser, with no session: the join page, then a passkey made with user verification.

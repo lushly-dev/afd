@@ -477,8 +477,15 @@ describe('loam plugin check', () => {
 	it('holds the bounds: 2,000 files with the manifest, one more refused; a manifest past 1 MiB', async () => {
 		const { dir, engine } = await source();
 		// The source's bundle is five files: the manifest, two app manifests, an entry and the engine.
-		for (let index = 0; index < PLUGIN_BUNDLE_LIMITS.files - 5; index++)
-			await write(dir, `apps/mailapp/dist/f${index}.js`, '');
+		// Write filler files in parallel batches (as plain .txt rather than .js) to avoid Windows NTFS/AV timeout (#3357).
+		const dist = join(dir, 'apps/mailapp/dist');
+		const count = PLUGIN_BUNDLE_LIMITS.files - 5;
+		for (let start = 0; start < count; start += 64) {
+			const batch: Promise<void>[] = [];
+			for (let index = start; index < Math.min(start + 64, count); index++)
+				batch.push(writeFile(join(dist, `f${index}.txt`), ''));
+			await Promise.all(batch);
+		}
 		const at = await pluginCheck({ dir });
 		expect(codes(at)).toEqual([]);
 		expect((at.files?.length ?? 0) + 1).toBe(PLUGIN_BUNDLE_LIMITS.files);
@@ -491,7 +498,7 @@ describe('loam plugin check', () => {
 			'PLUGIN_PACK_OUT_INVALID --out',
 		]);
 		expect(readFileSync(join(out, 'zz-unnamed.sh'), 'utf8')).toBe('mine');
-		await write(dir, 'apps/mailapp/dist/one-more.js', '');
+		await write(dir, 'apps/mailapp/dist/one-more.txt', '');
 		expect(codes(await pluginCheck({ dir }))).toEqual(['PLUGIN_BUNDLE_TOO_LARGE (root)']);
 
 		await rm(join(dir, 'apps/mailapp/dist'), { recursive: true });
@@ -609,6 +616,55 @@ describe('loam plugin pack', () => {
 		expect(codes(packed.report)).toEqual(['PLUGIN_PATH_ESCAPE apps/mailapp/dist/native.js']);
 		expect(existsSync(out)).toBe(false);
 		expect(readdirSync(join(dir, '..')).filter((name) => name.includes('loam-pack'))).toEqual([]);
+	});
+
+	it('reports the lowest-sorted refusal deterministically when two files fail concurrently (#3357)', async () => {
+		// 1. pluginCheck: swap both app files after listing; lower-sorted path wins.
+		const { dir } = await source();
+		const elsewhere = await temporaryDirectory();
+		await write(elsewhere, 'a.js', 'a');
+		await write(elsewhere, 'b.js', 'b');
+		await write(dir, 'apps/mailapp/dist/a.js', 'a');
+		await write(dir, 'apps/mailapp/dist/b.js', 'b');
+		const first = join(dir, 'apps/mailapp/dist/a.js');
+		const second = join(dir, 'apps/mailapp/dist/b.js');
+		// Trigger after the second file is listed so both are already listed before either is hashed.
+		Object.assign(swap, {
+			path: second,
+			after: 1,
+			change: async () => {
+				await rm(first);
+				await symlink(join(elsewhere, 'a.js'), first);
+				await rm(second);
+				await symlink(join(elsewhere, 'b.js'), second);
+			},
+		});
+		const checked = await pluginCheck({ dir });
+		expect(swap.path).toBeUndefined();
+		expect(codes(checked)).toEqual(['PLUGIN_PATH_ESCAPE apps/mailapp/dist/a.js']);
+
+		// 2. pluginPack: lower-index refusal is not preempted by a higher-index I/O throw.
+		const packCase = await source();
+		const out = join(packCase.dir, '..', 'bundle');
+		await mkdir(out);
+		const lower = join(packCase.dir, 'apps/mail/app-manifest.json');
+		const higher = join(packCase.dir, 'apps/mailapp/dist/native.js');
+		await write(elsewhere, 'app-manifest.json', JSON.stringify(mounted));
+		// Trigger on pluginPack's lstat(out) (after pluginCheck and before the worker pool starts):
+		// swap lower to a symlink (PLUGIN_PATH_ESCAPE at index 0) and delete higher so its lstat throws ENOENT (index 2).
+		Object.assign(swap, {
+			path: out,
+			after: 1,
+			change: async () => {
+				await rm(lower);
+				await symlink(join(elsewhere, 'app-manifest.json'), lower);
+				await rm(higher);
+			},
+		});
+		const packed = await pluginPack({ dir: packCase.dir, out });
+		expect(swap.path).toBeUndefined();
+		expect(packed.out).toBeUndefined();
+		expect(codes(packed.report)).toEqual(['PLUGIN_PATH_ESCAPE apps/mail/app-manifest.json']);
 	});
 
 	it('packs a plugin with no engine', async () => {

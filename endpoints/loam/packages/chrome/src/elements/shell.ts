@@ -356,6 +356,7 @@ export class LoamShell extends FASTElement {
 	/** The URL and the state, both ways, in a chunk loaded when stage B ends (6.3). */
 	#urlSync: Promise<UrlSyncV1> | null = null;
 	#appsLoad: Promise<void> | null = null;
+	#unloading = false;
 
 	constructor() {
 		super();
@@ -419,6 +420,7 @@ export class LoamShell extends FASTElement {
 		this.#started = null;
 		this.apps = null;
 		this.#appsLoad = null;
+		this.#unloading = false;
 		super.disconnectedCallback();
 	}
 
@@ -450,7 +452,13 @@ export class LoamShell extends FASTElement {
 		view.addEventListener('keydown', this.#capture, { capture: true });
 		this.#cleanup.push(() => view.removeEventListener('keydown', this.#capture, { capture: true }));
 		this.#listen(view, 'keydown', (event) => this.#onKeydown(event as KeyboardEvent));
-		this.#listen(view, 'pagehide', () => void kernel.flush());
+		this.#listen(view, 'pagehide', (event) => {
+			if (!(event as PageTransitionEvent).persisted) this.#unloading = true;
+			void kernel.flush();
+		});
+		this.#listen(view, 'pageshow', () => {
+			this.#unloading = false;
+		});
 		this.#listen(this.ownerDocument, 'visibilitychange', () => {
 			if (this.ownerDocument.visibilityState === 'hidden') void kernel.flush();
 		});
@@ -553,7 +561,11 @@ export class LoamShell extends FASTElement {
 			void kernel.startApps();
 			// Its chunk loads beside stage B; it starts once stage B ends.
 			if (this.appCount > 0) void this.#loadApps();
-			whenIdle(view, () => void this.preparePalette());
+			whenIdle(view, () => {
+				if (this.kernel !== kernel || !this.$fastController.isConnected || this.#unloading) return;
+				// Speculative idle preload only: an explicit openPalette() retries and surfaces any load error (#3109).
+				void this.preparePalette().catch(() => {});
+			});
 		});
 	}
 
@@ -589,9 +601,12 @@ export class LoamShell extends FASTElement {
 		// The title bar's inbox count and its announcements, a chunk of its own, apps or none (phase 4's 10.3).
 		void import('../apps/inbox-bell.js')
 			.then(({ watchInbox }) => {
-				if (this.kernel === kernel) this.#cleanup.push(watchInbox(this, kernel));
+				if (this.kernel === kernel && this.$fastController.isConnected)
+					this.#cleanup.push(watchInbox(this, kernel));
 			})
-			.catch(reportError);
+			.catch((cause: unknown) => {
+				if (!this.#unloading && this.$fastController.isConnected) reportError(cause);
+			});
 		const listed = this.listsApps || this.appCount > 0;
 		// Stage B's list corrects what the boot records said (2.2), placed by the active persona's emphasis (6.2).
 		await this.#readPersona();
