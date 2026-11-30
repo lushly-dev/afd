@@ -43,7 +43,10 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import re
+import uuid
 from typing import Any
+
+from botcore.failures import failing_tests
 
 from botcore_factory import capacity, change_report, handoff, job, queue
 from botcore_factory.adapter import matches
@@ -62,6 +65,7 @@ from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED, Coverage, 
 from botcore_factory.lane_merge import Merging
 from botcore_factory.runtime import Factory, Refusal
 from botcore_factory.validation_lock import parse_job_handle
+from botcore_factory.verify_runs import RUN_ID_ENV
 from botcore_factory.world import MergeOutcome, WorldError
 
 __all__ = ["REVIEW_SLOT", "LaneTrouble", "Step", "first_lines", "log_path", "step"]
@@ -307,6 +311,17 @@ class Step(Merging, Coverage):
                 if peak_memory_gb is not None:
                     self._record_host_measurement(peak_memory_gb)
             else:
+                verify_run_id = entry.get("verifyRunId")
+                tests = list(done.failures) if done.failures is not None else failing_tests(output)
+                if isinstance(verify_run_id, str) and tests:
+                    with contextlib.suppress(WorldError):
+                        self.world.processes.record_verify_failures(
+                            self.world.github.repository(),
+                            verify_run_id,
+                            tests,
+                            done.step_failures,
+                            self.at,
+                        )
                 self.eject(entry, "final-failed", output, entry.get("logPath"), done.failures)
 
     def queue_held(self) -> None:
@@ -525,7 +540,10 @@ class Step(Merging, Coverage):
                     cell["testChanges"] = report
             if self.hold_for_gate_change(entry, changed, report):
                 return False
-            steps = self.validation_steps(entry, path, base, slot)
+            verify_run_id = str(uuid.uuid4())
+            steps = self.validation_steps(
+                entry, path, base, slot, extra_env={RUN_ID_ENV: verify_run_id}
+            )
             if steps is None:
                 return False
             tree = self.world.git.tree(path)
@@ -544,6 +562,7 @@ class Step(Merging, Coverage):
                 changed=changed,
                 startedAt=self.at,
                 run=handle,
+                verifyRunId=verify_run_id,
                 logPath=log,
                 **tracking,
                 **({"testChanges": report} if report is not None else {}),
@@ -576,7 +595,13 @@ class Step(Merging, Coverage):
                     self.release_host_hold(hold_id)
 
     def validation_steps(
-        self, entry: dict[str, Any], path: str, base: str, slot: str
+        self,
+        entry: dict[str, Any],
+        path: str,
+        base: str,
+        slot: str,
+        *,
+        extra_env: dict[str, str] | None = None,
     ) -> list[dict[str, Any]] | None:
         """The validation job's steps, on the Node the merged slot's ``.nvmrc`` names. That Node
         missing ejects the branch as ``node-missing`` when the branch changed ``.nvmrc``; when
@@ -587,7 +612,12 @@ class Step(Merging, Coverage):
         ejected."""
         try:
             steps = self.job_steps(
-                "validate", self.config.validate_command or [], path, slot, entry["branch"]
+                "validate",
+                self.config.validate_command or [],
+                path,
+                slot,
+                entry["branch"],
+                extra_env=extra_env,
             )
         except NodeUnavailable as unavailable:
             if ".nvmrc" not in self.world.git.changed_files(path, base):

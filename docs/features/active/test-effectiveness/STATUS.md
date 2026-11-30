@@ -365,15 +365,45 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
 
 ## Phase 3. What changed after a failure, and what review did
 
-- Not broken into pieces yet.
+Order: #3487 has no dependency on #3324 or the other phase 3 pieces. #3488 follows #3324 and
+#3487. #3489 follows #3488.
+
+- Recording lane failing test names in `runs.jsonl` (`scripts/verify-runs.mjs` and
+  `botcore-factory`, #3487): merged in #3511.
+
+- Reading CI failing test names, computing changed-file diff facts, pairing CI and local
+  failure-to-pass streaks, and classifying failure labels in `gate-outcome-collect` (#3488): not
+  started.
+
+- Reporting failure labels, catches, `findings_passed`, and review comparison (`review-reported`,
+  `review-missed`, `not-reviewed`) in `gate-outcome-report --by check`, with scenarios 06 and 10
+  (#3489): not started.
+
+- The exit audit: every fifth pair in a real record read blind from logs and pull requests, with
+  per-label agreement reported and any label disagreeing in more than one case in ten narrowed or
+  removed: not started; after #3489 and a collected record with pairs.
 
 ## Phase 4. Replay and decisions
 
-- Not broken into pieces yet. The owner's decisions 2 and 3 were made on 2026-11-29.
+The owner's decisions 2 and 3 were made on 2026-11-29. Order: #3490 follows #3324 (Botcore's
+`decisions.py` reads format 2 beside `scripts/gate-decisions.mjs`). #3491 follows #3489 and #3490.
+#3492 follows #3491.
+
+- Format 2 gate decisions (`trigger-narrowed`, `moved-to-daily`, `kept`, `restored`, `retired`),
+  workflow-change guard in `pnpm check`, `prepare-pr` step 9 owner hold, and factory lane
+  `gate-change` hold (#3490): not started.
+
+- `gate-outcome-replay` and full `--by decision` tracking (`holding`, `kept`, `contradicted`,
+  `superseded`, `due`, `since`, `undecided`), with scenarios 07 and 08 (#3491): not started.
+
+- `triage-issues` reading contradicted and due decisions and filing sub-issues under #1387
+  (#3492): not started.
 
 ## Phase 5. Two periods and the models
 
-- Not broken into pieces yet.
+- Second-window comparison (`compare_ending_days_ago`), work mix, authoring-session attribution
+  from skill-usage, and `catches_per_100_changes`, with scenario 09 (#3493): not started; follows
+  #3489.
 
 ## Phase 6. Every added test
 

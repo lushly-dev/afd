@@ -927,10 +927,13 @@ class FixtureProcesses:
                 tail = "\n".join(output.splitlines()[-TAIL_LINES:])
                 final = final_attempts(output)
                 tests = tuple(failing_tests(final))
+                from botcore_factory.verify_runs import failures_by_step
+
+                step_tests = tuple(failures_by_step(final).items())
                 full = disk_full(final)
                 flakes = tuple(flaky(output))
                 args = tuple(step["args"])
-                return Completed(args, 1, tail, "", step["label"], tests, full, flakes)
+                return Completed(args, 1, tail, "", step["label"], tests, full, flakes, step_tests)
         del self._processes()["running"][handle]
         self.store.save()
         # ``pass: <output>`` on the last step scripts a passing job's log: its tail, as the real
@@ -964,6 +967,24 @@ class FixtureProcesses:
         self._processes().setdefault("killed", []).append(pid)
         self.store.save()
         return True
+
+    def record_verify_failures(
+        self,
+        repository: str,
+        run_id: str,
+        tests: Sequence[str],
+        step_failures: Sequence[tuple[str, Sequence[str]]],
+        at: str,
+    ) -> None:
+        from botcore_factory.verify_runs import build_failures_line
+
+        line = build_failures_line(
+            run_id, tests, by_step=dict(step_failures) if step_failures else None, at=at
+        )
+        if line is None:
+            return
+        self.store.data.setdefault("verifyFailures", []).append({"repository": repository, **line})
+        self.store.save()
 
     def run(
         self,

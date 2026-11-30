@@ -52,6 +52,17 @@
  *   retry's: a step whose `step` line failed and whose `retry` line passed passed, as a flake.
  * - `end`, once the run ends: `status` (`passed`, `failed` or `stopped`), `finished`, `seconds`,
  *   and `tree_at_end`, the same id taken again: a run whose two ids differ changed under it.
+ * - `failures`, optionally appended by a caller that parses the run's log (such as the factory
+ *   lane, using `botcore.failures.failing_tests` and `failing_tests_by_step`): `tests` (at most
+ *   `MAX_FAILURES_TESTS` unique failing test names, single-line, no raw log output), `total`
+ *   (count of every unique test name across `tests` and `by_step` before bounding), and optionally
+ *   `by_step` (map of up to `MAX_FAILURES_STEPS` failed verify step names to their failing test
+ *   names, capped at `MAX_FAILURES_TESTS` names in total across all steps). Callers pass their run
+ *   UUID through `AFD_VERIFY_RUN_ID` so the `plan` and `failures` lines share one `run`. A
+ *   `failures` line may appear with no matching `plan` (if verify failed before `startRun` or a
+ *   caller ran another command) or more than once for one `run` (if a caller crashed before saving
+ *   state and re-polled): readers ignore `failures`-only runs and deduplicate / take the latest
+ *   line per `run`.
  *
  * A plan step with no `step` line did not run, after a failure verify stopped at, or did not
  * finish, in a run with no `end` line: one that was cut off, or is still going. Nothing else is
@@ -80,14 +91,36 @@ import { MAX_RETRIED_STEPS, RETRIES_MARKER } from './verify-steps.mjs';
 
 export const VERSION = 1;
 export const STATE_ENV = 'AFD_VERIFY_RUNS_STATE';
+export const RUN_ID_ENV = 'AFD_VERIFY_RUN_ID';
 export const RECORD_FILE = 'runs.jsonl';
 export const STEP_RESULTS = ['passed', 'failed', 'stopped'];
 export const GROUP_STATUS = ['read', 'no-summary', 'mismatch'];
+export const MAX_FAILURES_TESTS = 200;
+export const MAX_FAILURES_STEPS = 50;
+export const MAX_FAILURE_NAME = 300;
 // What a group step's output is searched for: the end of it, where Lefthook writes its summary
 export const OUTPUT_TAIL_BYTES = 1024 * 1024;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping control and Unicode line-break chars.
+const CONTROL_CHARS = /[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g;
 const PART = /^[a-z0-9_][a-z0-9._-]{0,99}$/;
 const COMMAND = /^[A-Za-z0-9][A-Za-z0-9 :_.@+-]{0,99}$/;
+
+/** Validated lowercase UUID from `AFD_VERIFY_RUN_ID`, or null when unset or invalid. */
+export function runIdFromEnv(env = process.env) {
+	const raw = env?.[RUN_ID_ENV];
+	if (typeof raw !== 'string') return null;
+	const trimmed = raw.trim();
+	return UUID.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+/** One-line, control-free, bounded name for a failing test or verify step, or null when blank. */
+export function sanitizeTestName(value) {
+	if (typeof value !== 'string') return null;
+	const cleaned = value.replace(CONTROL_CHARS, ' ').trim();
+	return cleaned ? cleaned.slice(0, MAX_FAILURE_NAME) : null;
+}
 
 // GitHub's remote forms: https://github.com/o/n, ssh://git@github.com/o/n and git@github.com:o/n
 const GITHUB_REMOTE =
@@ -111,8 +144,8 @@ export function runsFolder(
 	if (!state)
 		state =
 			platform === 'win32'
-				? (env.LOCALAPPDATA ?? join(home, 'AppData', 'Local'))
-				: (env.XDG_STATE_HOME ?? join(home, '.local', 'state'));
+				? env.LOCALAPPDATA || join(home, 'AppData', 'Local')
+				: env.XDG_STATE_HOME || join(home, '.local', 'state');
 	return join(state, 'afd', 'verify-runs', owner, name);
 }
 
@@ -305,7 +338,8 @@ export function startRun({
 	steps,
 	warn = () => {},
 	now = () => Date.now(),
-	id = randomUUID(),
+	env = process.env,
+	id = runIdFromEnv(env) ?? randomUUID(),
 	runtime = { node: process.version, platform: process.platform, arch: process.arch },
 }) {
 	const started = now();
@@ -381,6 +415,82 @@ export function startRun({
 			});
 		},
 	};
+}
+
+/**
+ * Appends a bounded, sanitized `failures` line for `run` to `runs.jsonl` in `folder`.
+ * Never throws: a write failure is reported through `warn` and returns null. Returns the written
+ * line when written, or null when `folder` is absent, `run` is not a UUID, or no test name remains.
+ */
+export function recordFailures({
+	folder,
+	run,
+	tests = [],
+	byStep = null,
+	warn = () => {},
+	now = () => Date.now(),
+}) {
+	if (!folder || typeof run !== 'string' || !UUID.test(run.trim())) return null;
+	const normalizedRun = run.trim().toLowerCase();
+	const uniqueTests = [];
+	const seenTests = new Set();
+	for (const raw of tests ?? []) {
+		const name = sanitizeTestName(raw);
+		if (name && !seenTests.has(name)) {
+			seenTests.add(name);
+			uniqueTests.push(name);
+		}
+	}
+	const cleanedSteps = Object.create(null);
+	const seenPerStep = new Map();
+	let stepNamesKept = 0;
+	if (byStep && typeof byStep === 'object') {
+		for (const [rawStep, stepTests] of Object.entries(byStep)) {
+			if (!Array.isArray(stepTests)) continue;
+			const stepName = sanitizeTestName(rawStep);
+			const canAddStep =
+				stepName !== null &&
+				(Object.hasOwn(cleanedSteps, stepName) ||
+					Object.keys(cleanedSteps).length < MAX_FAILURES_STEPS);
+			for (const raw of stepTests) {
+				const name = sanitizeTestName(raw);
+				if (!name) continue;
+				if (!seenTests.has(name)) {
+					seenTests.add(name);
+					uniqueTests.push(name);
+				}
+				if (!canAddStep || stepNamesKept >= MAX_FAILURES_TESTS) continue;
+				let stepSeen = seenPerStep.get(stepName);
+				if (!stepSeen) {
+					stepSeen = new Set();
+					seenPerStep.set(stepName, stepSeen);
+				}
+				if (stepSeen.has(name)) continue;
+				stepSeen.add(name);
+				if (!Object.hasOwn(cleanedSteps, stepName)) cleanedSteps[stepName] = [];
+				cleanedSteps[stepName].push(name);
+				stepNamesKept += 1;
+			}
+		}
+	}
+	if (uniqueTests.length === 0) return null;
+	const line = {
+		v: VERSION,
+		kind: 'failures',
+		run: normalizedRun,
+		at: new Date(now()).toISOString(),
+		tests: uniqueTests.slice(0, MAX_FAILURES_TESTS),
+		total: uniqueTests.length,
+		...(Object.keys(cleanedSteps).length > 0 ? { by_step: cleanedSteps } : {}),
+	};
+	try {
+		mkdirSync(folder, { recursive: true });
+		appendLine(join(folder, RECORD_FILE), line);
+		return line;
+	} catch (error) {
+		warn(`could not write the failures record in ${folder}: ${error.message}`);
+		return null;
+	}
 }
 
 /** How a run ended, from its step results: a signal wins, then a failure or a step not run. */
