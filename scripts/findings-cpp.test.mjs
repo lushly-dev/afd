@@ -1418,4 +1418,27 @@ describe('prove C++ end-to-end', () => {
 			}
 		}
 	);
+
+	it('returns unbounded failedAll for added-source C++ jobs without truncating at 50', () => {
+		const cppCases = Array.from({ length: 55 }, (_, i) => ({
+			name: `case_${i}`,
+			target: 'fixture_tests',
+			file: 'cpp/tests/many_test.cpp',
+		}));
+		const failedCases = cppCases.map((entry) => entry.name);
+		const added = classifyCppResult(
+			{ source: 'added', cppCases },
+			{ failedCases, completed: true, activeCases: new Set(failedCases), passedExit: false }
+		);
+		assert.equal(added.result, 'failed-as-expected');
+		assert.equal(added.cases.length, 50);
+		assert.equal(added.failedAll.length, 55);
+		assert.equal(added.addedAll.length, 55);
+
+		const review = classifyCppResult(
+			{ source: 'review', cppCases },
+			{ failedCases, completed: true, activeCases: new Set(failedCases), passedExit: false }
+		);
+		assert.equal('failedAll' in review, false);
+	});
 });

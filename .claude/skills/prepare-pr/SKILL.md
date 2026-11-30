@@ -41,7 +41,7 @@ Stop on unknown dirty files, an in-progress merge (except one of `origin/main`, 
    - **Contract:** every `failure()` has a `suggestion`; `domain-action` names; no silent `CommandResult` shape change.
    - **Parity:** agent-visible behaviour changed in one language is matched in the others or has a tracked follow-up; `spec/` and the todo conformance suite are the shared contract; an added or removed export can break alfred's parity budget.
    - **Public API:** a removed or renamed export needs a `major` changeset or a breaking entry in that implementation's changelog.
-   - **Tests:** `node scripts/report-test-changes.mjs` lists the tests the branch deleted, skipped or loosened. Give its output to the reviewer with a reason for each item; `review-code` blocks an item with none.
+   - **Tests:** `node scripts/report-test-changes.mjs` lists the tests the branch deleted, skipped or loosened (add `--prove-added` to prove each added test case against the base's source in an `Added test proof` section). Give its output to the reviewer with a reason for each item, including any `passed-without-the-change` case; `review-code` blocks an item with none.
 
    The brief asks each reviewer to end every finding's line with `Class: <word>`: `logic`, `contract`, `parity`, `claim`, `security`, `concurrency`, `interface` or `other`, or `missing-test` for a request for a test where behaviour is new, which is counted apart and never as a defect. `scripts/findings.mjs add` reads the class from there ([the line's format](../../../docs/operations/findings-block.md#a-findings-line-in-a-report)).
 

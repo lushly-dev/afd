@@ -115,7 +115,7 @@ export function rustOwn(name, job) {
  * to load, a setup error is named (`errors`) or the step named no test (a setup error, a missing
  * name, a full disk), and `passed-without-the-change` when only other cases failed.
  */
-export function classifyFailure(job, reader, { errors = new Set() } = {}) {
+export function classifyFailure(job, reader, { errors = new Set(), includeAll = false } = {}) {
 	// A Rust module's added cases are known by name and crate, so only they count; elsewhere a file's.
 	const own = reader.tests
 		.map(slashed)
@@ -140,7 +140,8 @@ export function classifyFailure(job, reader, { errors = new Set() } = {}) {
 					const rel = pair.rels.find((candidate) => belongsTo(name, [candidate]));
 					return !wasThere(caseTitle(name, rel), job.reviewed?.get(pair.path));
 				});
-	if (added.length) return { result: 'failed-as-expected', cases: bounded(added) };
+	const extra = includeAll ? { failedAll: failed, addedAll: added } : {};
+	if (added.length) return { result: 'failed-as-expected', cases: bounded(added), ...extra };
 	if (loads.length)
 		return {
 			result: 'failed-otherwise',
@@ -158,10 +159,12 @@ export function classifyFailure(job, reader, { errors = new Set() } = {}) {
 			? {
 					result: 'could-not-replay',
 					why: 'only cases the reviewed file already held failed, and the file changed, so a strengthened case cannot be told from one that failed before: give the added check a case of its own',
+					...extra,
 				}
 			: {
 					result: 'passed-without-the-change',
 					why: 'only cases the reviewed file already held failed',
+					...extra,
 				};
 	}
 	if (reader.reasons.some((reason) => reason.startsWith('the disk is full')))

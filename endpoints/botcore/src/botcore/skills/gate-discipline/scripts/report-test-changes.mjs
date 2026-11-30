@@ -32,9 +32,11 @@
  * still counts.
  *
  * Needs only Node and git. Usage:
- *   node report-test-changes.mjs [--root <dir>] [--base <ref>] [--head <ref>] [--register <path>] [--discovery-register <path>] [--ratchets <path>] [--target <id>] [--measures-out <file>] [--json]
+ *   node report-test-changes.mjs [--root <dir>] [--base <ref>] [--head <ref>] [--register <path>] [--discovery-register <path>] [--ratchets <path>] [--target <id>] [--measures-out <file>] [--prove-added] [--with <path,path>] [--json]
  * The base defaults to origin/main and is compared from its merge base with the head. With
- * no head, the working tree is compared, so uncommitted edits are included.
+ * no head, the working tree is compared, so uncommitted edits are included. With `--prove-added`,
+ * every test case added between base and head is run against the base's source through the repo's
+ * proof engine (`scripts/findings-prove-added.mjs`) and reported in an `Added test proof` section.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -52,6 +54,24 @@ import {
 	maskSource,
 	TEST_FILE,
 } from './check-test-quarantine.mjs';
+import {
+	addedTestCases,
+	classifyAddedCasesForFile,
+	collectAddedTestCasesWith,
+	extractTestCases,
+	formatAddedProofSection,
+	matchAddedCaseToFailures,
+	matchAllAddedCaseFailures,
+	proveAddedTestsWith,
+} from './report-test-changes-proof.mjs';
+
+export {
+	addedTestCases,
+	classifyAddedCasesForFile,
+	extractTestCases,
+	matchAddedCaseToFailures,
+	matchAllAddedCaseFailures,
+};
 
 export const DEFAULT_BASE = 'origin/main';
 export const MEASURES_SCHEMA_VERSION = '1.0';
@@ -522,6 +542,28 @@ const KIND_LABELS = {
 	'ratchet-loosened': 'Coverage floor loosened',
 };
 
+/** Collect all added test cases across test files changed between `mergeBase` and `head` (or worktree). */
+export function collectAddedTestCases(options = {}) {
+	return collectAddedTestCasesWith({
+		base: DEFAULT_BASE,
+		...options,
+		languages: LANGUAGES,
+		gitRunner,
+		changedFiles,
+	});
+}
+
+/** Prove every test case added between `base` (`mergeBase`) and `head` (or worktree) against base source. */
+export function proveAddedTests(options = {}) {
+	return proveAddedTestsWith({
+		base: DEFAULT_BASE,
+		...options,
+		languages: LANGUAGES,
+		gitRunner,
+		changedFiles,
+	});
+}
+
 /** The report as Markdown, for a pull request body or a reviewer's brief. */
 export function formatReport(report) {
 	const out = ['## Test changes', ''];
@@ -531,6 +573,7 @@ export function formatReport(report) {
 		out.push(
 			`Nothing found: no test file deleted, no test, assertion or skip count worse and no assertion line changed (${report.testFiles} test ${report.testFiles === 1 ? 'file' : 'files'} compared). The counts are lexical; read the test diffs too.`
 		);
+		if (report.addedProof) out.push(...formatAddedProofSection(report.addedProof));
 		return out.join('\n');
 	}
 	for (const finding of report.findings) {
@@ -547,6 +590,7 @@ export function formatReport(report) {
 			);
 	}
 	out.push('', 'Each item needs a stated reason in the pull request; the reviewer checks it.');
+	if (report.addedProof) out.push(...formatAddedProofSection(report.addedProof));
 	return out.join('\n');
 }
 
@@ -640,6 +684,7 @@ function requireValue(argv, index, flag) {
 
 function parseArguments(argv) {
 	const options = {};
+	const withPaths = [];
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		if (arg === '--root') options.root = resolve(requireValue(argv, i++, arg));
@@ -651,8 +696,19 @@ function parseArguments(argv) {
 		else if (arg === '--ratchets') options.ratchets = requireValue(argv, i++, arg);
 		else if (arg === '--target') options.target = requireValue(argv, i++, arg);
 		else if (arg === '--measures-out') options.measuresOut = resolve(requireValue(argv, i++, arg));
-		else if (arg === '--json') options.json = true;
+		else if (arg === '--prove-added') options.proveAdded = true;
+		else if (arg === '--with') {
+			for (const entry of requireValue(argv, i++, arg)
+				.split(',')
+				.map((part) => part.trim())
+				.filter(Boolean))
+				withPaths.push(entry);
+		} else if (arg === '--json') options.json = true;
 		else throw new Error(`Unknown argument ${arg}.`);
+	}
+	if (withPaths.length > 0) {
+		if (!options.proveAdded) throw new Error('--with requires --prove-added.');
+		options.withPaths = withPaths;
 	}
 	return options;
 }
@@ -666,12 +722,28 @@ if (
 	try {
 		const options = parseArguments(process.argv.slice(2));
 		const report = reportTestChanges(options);
-		if (options.measuresOut) {
-			const doc = toMeasuresDocument(report, { target: options.target });
-			mkdirSync(dirname(options.measuresOut), { recursive: true });
-			writeFileSync(options.measuresOut, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+		if (options.proveAdded) {
+			report.addedProof = await proveAddedTests({
+				root: options.root,
+				base: report.base,
+				head: options.head,
+				mergeBase: report.mergeBase,
+				withPaths: options.withPaths,
+				err: (line) => console.error(line),
+			});
+			if (report.addedProof.interrupted) {
+				console.error(report.addedProof.notes[0] ?? 'report-test-changes: interrupted');
+				process.exitCode = 130;
+			}
 		}
-		console.log(options.json ? JSON.stringify(report, null, 2) : formatReport(report));
+		if (!report.addedProof?.interrupted) {
+			if (options.measuresOut) {
+				const doc = toMeasuresDocument(report, { target: options.target });
+				mkdirSync(dirname(options.measuresOut), { recursive: true });
+				writeFileSync(options.measuresOut, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+			}
+			console.log(options.json ? JSON.stringify(report, null, 2) : formatReport(report));
+		}
 	} catch (cause) {
 		console.error(cause instanceof Error ? cause.message : String(cause));
 		process.exitCode = 2;

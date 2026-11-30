@@ -213,8 +213,13 @@ it out. Not seen: a test called through an alias (`const linux = it.skipIf(...)`
 narrowed scenario `expect:` block, and anything a count and a changed line cannot show,
 so read the test diffs as well. It exits 0 whatever it finds, because many deletions are
 right; `--json` gives the same report to a program and `--measures-out <file>` writes a Health
-1.0 measures file. Put the Markdown in the pull request
-with a reason for each item: a reviewer treats an unexplained one as a blocker.
+1.0 measures file. Pass `--prove-added` (with optional `--with <path,path>` for shared test
+helpers) to run every added test case against the base's source through the repository's proof
+engine (`scripts/findings-prove-added.mjs`) and append an `Added test proof` section classifying
+each case as `failed-as-expected`, `passed-without-the-change`, `failed-otherwise` or
+`could-not-replay`. Put the Markdown in the pull request
+with a reason for each item (including any `passed-without-the-change` case, such as pinning
+behaviour before a refactor): a reviewer treats an unexplained one as a blocker.
 
 **`scripts/report-test-counts.mjs`: repository-wide test inventory.** Counts tracked test files,
 tests, assertions, skips, unconditional skips, scenario files and steps across JS/TS, Python,

@@ -88,6 +88,7 @@ export const GROUPS = {
 		'scripts/check-test-*.mjs',
 		'scripts/discovery-parsers.mjs',
 		'scripts/report-test-changes.mjs',
+		'scripts/report-test-changes-proof.mjs',
 	],
 };
 
