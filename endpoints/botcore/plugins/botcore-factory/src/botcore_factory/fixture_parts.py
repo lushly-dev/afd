@@ -175,14 +175,45 @@ class FixtureGitHub:
 
     def check_status(self, pr: int, name: str, head: str) -> str:
         """Bound to ``head``: a check reported for another head of the PR is not this one's.
-        ``outcomes.checksByHead[head]`` wins over ``outcomes.checks[branch]``."""
+        ``outcomes.checksByHead[head]`` wins over ``outcomes.checks[branch]``; a list value
+        yields one status per read and sticks on its last element."""
         found = self._prs()[str(pr)]
         by_head = self.store.data.get("outcomes", {}).get("checksByHead", {})
         if head in by_head:  # Also a merge queue's commit, which is no head of the PR.
-            return str(by_head[head])
+            value = by_head[head]
+            if isinstance(value, list):
+                if not value:
+                    return "success"
+                current = str(value[0])
+                if len(value) > 1:
+                    by_head[head] = value[1:]
+                    self.store.save()
+                return current
+            return str(value)
         if found.get("head") and found["head"] != head:
             return "missing"
         return _outcome(self.store, "checks", found["branch"], "success")
+
+    def rerun_check(self, pr: int, name: str, head: str) -> None:
+        """Record the re-run in ``reranChecks`` and advance the head's check outcome to
+        ``outcomes.checksAfterRerun[branch]`` (a status or list of statuses, default ``success``);
+        ``outcomes.rerunCheck`` ``fail: ...`` refuses."""
+        found = self._prs()[str(pr)]
+        branch = found["branch"]
+        _fail(self.store, "rerunCheck", branch)
+        self.store.data.setdefault("reranChecks", []).append({"pr": pr, "name": name, "head": head})
+        outcomes = self.store.data.setdefault("outcomes", {})
+        raw = outcomes.get("checksAfterRerun")
+        if isinstance(raw, dict):
+            after: Any = raw.get(branch, "success")
+        elif raw is not None:
+            after = raw
+        else:
+            after = "success"
+        outcomes.setdefault("checksByHead", {})[head] = (
+            list(after) if isinstance(after, list) else str(after)
+        )
+        self.store.save()
 
     def merge_pr(self, pr: int, head: str) -> None:
         """``outcomes.mergePr[branch]``: ``fail: ...`` refuses; ``lands-then-fail: ...`` merges
