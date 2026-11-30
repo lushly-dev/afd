@@ -113,9 +113,9 @@ const HELPERS: &str = r#"
     };
     const disabled = (element, role) => nativelyDisabled(element) || (disabledRoles.includes(role) && ariaDisabledInChain(element));
     const readonlyRoles = ['checkbox', 'combobox', 'grid', 'gridcell', 'listbox', 'radiogroup', 'slider', 'spinbutton', 'textbox', 'columnheader', 'rowheader', 'searchbox', 'switch', 'treegrid'];
-    const readonly = (element, role) => {
+    const readonly = (element, role, axReadonly) => {
         if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tagName(element))) return element.hasAttribute('readonly');
-        if (readonlyRoles.includes(role)) return (element.getAttribute('aria-readonly') || '').toLowerCase() === 'true';
+        if (readonlyRoles.includes(role)) return (element.getAttribute('aria-readonly') || '').toLowerCase() === 'true' || Boolean(axReadonly);
         if (element.isContentEditable) return false;
         return 'error';
     };
@@ -127,7 +127,10 @@ const HELPERS: &str = r#"
     const delegated = (element) => {
         if (tagName(element) === 'INPUT' || tagName(element) === 'TEXTAREA' || element.isContentEditable) return element;
         if (!element.shadowRoot || !element.shadowRoot.delegatesFocus) return element;
-        return element.shadowRoot.querySelector('input, textarea, [contenteditable]') || element;
+        for (const candidate of element.shadowRoot.querySelectorAll('input, textarea, [contenteditable]')) {
+            if (tagName(candidate) === 'INPUT' || tagName(candidate) === 'TEXTAREA' || candidate.isContentEditable) return candidate;
+        }
+        return element;
     };
 "#;
 /// Returns the element Playwright checks `enabled` and `editable` on; for a fill, the control it
@@ -137,10 +140,11 @@ const FOLLOW_LABEL: &str = "function (fill) { HELPERS; const element = retarget(
 /// changes the element itself.
 const DELEGATING_HOST: &str = "function () { HELPERS; const element = retarget(this, 'follow-label'); return element && delegated(element) !== element ? element : null; }";
 /// Playwright's `checkElementStates`: `"ok"`, the first missing state, or a thrown error.
-/// `role` is the ARIA role of the element `FOLLOW_LABEL` returns, and `fill` says it was asked
-/// for a fill, so the same control is checked here; `hostRole` is the role of that control's
-/// `delegatesFocus` host, whose own disabled and read-only states also hold a fill.
-const STATES: &str = r#"async function (states, role, fill, hostRole) {
+/// `ax` is the ARIA role and readonly state of the element `FOLLOW_LABEL` returns, and
+/// `fill` says it was asked for a fill, so the same control is checked here; `hostAx` is the ARIA
+/// state of that control's `delegatesFocus` host, whose own disabled and read-only states (DOM
+/// attributes or `ElementInternals.ariaReadOnly`) also hold a fill.
+const STATES: &str = r#"async function (states, ax, fill, hostAx) {
     HELPERS;
     if (!this.isConnected) throw new Error('Element is not attached to the DOM');
     if (states.includes('stable')) {
@@ -159,13 +163,13 @@ const STATES: &str = r#"async function (states, role, fill, hostRole) {
         // `aria-disabled` under its role) or `aria-readonly` still holds it.
         const control = state !== 'visible' && fill ? delegated(element) : element;
         const hosted = control !== element;
-        const off = disabled(control, role) || (hosted && disabled(element, hostRole));
+        const off = disabled(control, ax.role) || (hosted && disabled(element, hostAx.role));
         if (state === 'enabled' && off) return 'enabled';
         if (state === 'non-inert' && inert(control)) return 'non-inert';
         if (state === 'editable') {
-            const value = readonly(control, role);
+            const value = readonly(control, ax.role, ax.readonly);
             if (value === 'error') throw new Error('Element is not an <input>, <textarea>, <select> or [contenteditable] and does not have a role allowing [aria-readonly]');
-            if (off || value || (hosted && readonly(element, hostRole) === true)) return 'editable';
+            if (off || value || (hosted && readonly(element, hostAx.role, hostAx.readonly) === true)) return 'editable';
         }
     }
     return 'ok';
@@ -281,6 +285,30 @@ impl Waiting {
     }
 }
 
+/// The ARIA role and readonly state Chromium computes for an element from its accessibility tree
+/// (covering `ElementInternals.ariaReadOnly` as well as DOM `aria-readonly`).
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+struct AxState {
+    role: String,
+    readonly: bool,
+}
+
+fn ax_state_from_tree(tree: &Value) -> AxState {
+    let Some(node) = tree.pointer("/nodes/0") else {
+        return AxState::default();
+    };
+    let raw_role = node
+        .pointer("/role/value")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let role = aria::normalize_role(raw_role);
+    let states = aria::extract_states(node).unwrap_or_default();
+    AxState {
+        role,
+        readonly: states.readonly == Some(true),
+    }
+}
+
 /// Playwright's wording for a state an element is missing.
 fn unmet(state: &str) -> &str {
     match state {
@@ -360,24 +388,16 @@ impl Page<'_> {
             .ok_or_else(|| anyhow!("The bench page has no #specimen-root"))
     }
 
-    /// The ARIA role Chromium computes for an element: its accessibility tree's, with `image`
-    /// written as ARIA's `img`.
-    async fn role(&self, object: &str) -> Result<String> {
+    /// The ARIA role and readonly state Chromium computes for an element: its
+    /// accessibility tree's, with `image` written as ARIA's `img`.
+    async fn ax_state(&self, object: &str) -> Result<AxState> {
         let tree = self
             .send(
                 "Accessibility.getPartialAXTree",
                 json!({ "objectId": object, "fetchRelatives": false }),
             )
             .await?;
-        let role = tree
-            .pointer("/nodes/0/role/value")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        Ok(if role == "image" {
-            "img".into()
-        } else {
-            role.to_string()
-        })
+        Ok(ax_state_from_tree(&tree))
     }
 
     pub async fn root_backend_id(&self) -> Result<i64> {
@@ -575,14 +595,14 @@ impl Page<'_> {
         result
     }
 
-    /// The ARIA role of the element `FOLLOW_LABEL` returns, or `""` when it returns none.
-    async fn follow_label_role(&self, object: &str, fill: bool) -> Result<String> {
-        self.role_of(object, FOLLOW_LABEL, json!([{ "value": fill }]))
+    /// The ARIA state of the element `FOLLOW_LABEL` returns, or default when it returns none.
+    async fn follow_label_state(&self, object: &str, fill: bool) -> Result<AxState> {
+        self.state_of(object, FOLLOW_LABEL, json!([{ "value": fill }]))
             .await
     }
 
-    /// The ARIA role of the element `function` returns on `object`, or `""` when it returns none.
-    async fn role_of(&self, object: &str, function: &str, args: Value) -> Result<String> {
+    /// The ARIA state of the element `function` returns on `object`, or default when it returns none.
+    async fn state_of(&self, object: &str, function: &str, args: Value) -> Result<AxState> {
         let labelled = self
             .call_on(object, function, args, false)
             .await?
@@ -590,8 +610,8 @@ impl Page<'_> {
             .and_then(Value::as_str)
             .map(String::from);
         match &labelled {
-            Some(labelled) => self.role(labelled).await,
-            None => Ok(String::new()),
+            Some(labelled) => self.ax_state(labelled).await,
+            None => Ok(AxState::default()),
         }
     }
 
@@ -614,12 +634,12 @@ impl Page<'_> {
                 ))
                 .await;
             }
-            let role = self.follow_label_role(&object, kind == "fill").await?;
+            let ax = self.follow_label_state(&object, kind == "fill").await?;
             // A fill also checks the host of a delegated control, under the host's own role.
-            let host_role = if kind == "fill" {
-                self.role_of(&object, DELEGATING_HOST, json!([])).await?
+            let host_ax = if kind == "fill" {
+                self.state_of(&object, DELEGATING_HOST, json!([])).await?
             } else {
-                String::new()
+                AxState::default()
             };
             let verdict = match self
                 .call(
@@ -627,9 +647,9 @@ impl Page<'_> {
                     STATES,
                     json!([
                         { "value": states },
-                        { "value": role },
+                        { "value": ax },
                         { "value": kind == "fill" },
-                        { "value": host_role }
+                        { "value": host_ax }
                     ]),
                 )
                 .await

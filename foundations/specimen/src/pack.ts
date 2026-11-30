@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import type { z } from 'zod';
+import { safeParseWithProtoKeys } from './pack-atoms.js';
 import {
 	IDENTIFIER_INVALID,
 	PACK_FORMAT_VERSION,
@@ -227,21 +228,6 @@ const issueCode = (issue: z.core.$ZodIssue): PackProblemCode => {
 const issueMessage = (issue: z.core.$ZodIssue) =>
 	issue.code === 'unrecognized_keys' ? 'A key the format does not define' : issue.message;
 
-/**
- * A copy of parsed JSON whose `__proto__` keys are renamed to a key no identifier allows. Zod's
- * record parser skips a `__proto__` key without checking it, so a record would accept one that
- * the format and the Rust reader refuse; renamed, it fails its key pattern as `IDENTIFIER_INVALID`
- * at the entry, and a strict object still reports it as an unknown key (#3120).
- */
-const exposeProtoKeys = (value: unknown): unknown => {
-	if (Array.isArray(value)) return value.map(exposeProtoKeys);
-	if (value === null || typeof value !== 'object') return value;
-	const copy: Record<string, unknown> = {};
-	for (const [key, entry] of Object.entries(value))
-		copy[key === '__proto__' ? '\u0000__proto__' : key] = exposeProtoKeys(entry);
-	return copy;
-};
-
 interface Parsed<T> {
 	path: string;
 	value: T;
@@ -331,7 +317,7 @@ class Checker {
 			);
 			return undefined;
 		}
-		const result = schema.safeParse(exposeProtoKeys(raw));
+		const result = safeParseWithProtoKeys(schema, raw);
 		if (!result.success) {
 			for (const issue of result.error.issues)
 				this.add(issueCode(issue), path, issueMessage(issue), pointer(issue.path));

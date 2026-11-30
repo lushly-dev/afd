@@ -20,6 +20,7 @@ import {
 	portableFormExpectationSchema,
 	portableScenarioStepSchema,
 	portableValidityExpectationSchema,
+	safeParseWithProtoKeys,
 	standardDomEventSchema,
 	TEXT_INVALID,
 	TEXT_TOO_LONG,
@@ -184,6 +185,15 @@ export const patternFileSchema = z
 	});
 
 export type PatternFileInput = z.input<typeof patternFileSchema>;
+
+/**
+ * Parse a `pattern.json` value against `patternFileSchema`, exposing `__proto__` map keys so
+ * Zod 4 validates them instead of skipping them, with issue paths/messages restored to `__proto__`
+ * and free of any NUL sentinel (#3405).
+ */
+export function safeParsePatternFile(raw: unknown) {
+	return safeParseWithProtoKeys(patternFileSchema, raw);
+}
 
 /** JSON Schema (draft 2020-12) for `pattern.json`, as committed under `schema/pattern.schema.json`. */
 export function patternJsonSchema(): unknown {

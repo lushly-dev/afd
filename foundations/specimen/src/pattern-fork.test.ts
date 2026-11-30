@@ -1072,4 +1072,50 @@ describe('Phase B2 — copied patterns, waivers, and Pack Format 2 bindings', ()
 			await escapeBench.close();
 		}
 	});
+
+	it('refuses __proto__ record keys in local and upstream pattern readers without NUL characters (#3405)', async () => {
+		const root = await makeWorkspace('specimen-b2-proto-');
+		await writeFile(join(root, 'commands.json'), JSON.stringify({ commands: ['a-b'] }));
+		const packDir = join(root, 'upstream-pack');
+		await writeUpstreamPack(packDir, 'acme', '1.0.0', [
+			{ pattern: 'dialog', scope: 'composition' },
+		]);
+		// Inject a __proto__ record key into the upstream pack pattern JSON.
+		await writeFile(
+			join(packDir, 'data', 'acme', 'patterns', 'dialog.json'),
+			'{"format":2,"pattern":"dialog","scope":"composition","facets":{"__proto__":["modal"]},"implementations":[]}'
+		);
+		// Write a local pattern JSON with a __proto__ record key.
+		await mkdir(join(root, 'specimens', 'patterns', 'select'), { recursive: true });
+		await writeFile(
+			join(root, 'specimens', 'patterns', 'select', 'pattern.json'),
+			'{"pattern":"select","scope":"control","facets":{"__proto__":["choice"]}}'
+		);
+		await writeFile(
+			join(root, 'specimen.config.json'),
+			JSON.stringify({
+				commandManifest: './commands.json',
+				patternSources: ['./upstream-pack'],
+			})
+		);
+
+		const bench = await createSpecimenBench({ root });
+		try {
+			const localError = await bench.patternCompare({ pattern: 'select' }).catch((err) => err);
+			expect(localError).toMatchObject({ code: 'VALIDATION_ERROR' });
+			expect(localError.message).toContain('invalid_key');
+			expect(localError.message).toContain('__proto__');
+			expect(localError.message).not.toContain('\u0000');
+			expect(localError.message).not.toContain('\\u0000');
+
+			const upstreamError = await bench.patternFork({ source: 'acme/dialog' }).catch((err) => err);
+			expect(upstreamError).toMatchObject({ code: 'VALIDATION_ERROR' });
+			expect(upstreamError.message).toContain('invalid_key');
+			expect(upstreamError.message).toContain('__proto__');
+			expect(upstreamError.message).not.toContain('\u0000');
+			expect(upstreamError.message).not.toContain('\\u0000');
+		} finally {
+			await bench.close();
+		}
+	});
 });

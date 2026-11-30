@@ -706,7 +706,7 @@ export async function loadPatterns(options: LoadPatternsOptions): Promise<Loaded
 	const { root, configFile, localLibrary, guides, entries, storyBindings = [] } = options;
 	const base = dirname(configFile);
 	const {
-		patternFileSchema,
+		safeParsePatternFile,
 		patternMarkers,
 		patternSetupBindingSchema,
 		implementationContextsSchema,
@@ -804,7 +804,7 @@ export async function loadPatterns(options: LoadPatternsOptions): Promise<Loaded
 						)
 					: raw;
 				const scan = scanPortability(candidate, label, fileRef, problems);
-				const parsed = patternFileSchema.safeParse(candidate);
+				const parsed = safeParsePatternFile(candidate);
 				let hasSchemaErrors = false;
 				if (!parsed.success) {
 					const flattened = flattenZodIssues(
@@ -916,7 +916,7 @@ export async function loadPatterns(options: LoadPatternsOptions): Promise<Loaded
 		}
 
 		const scan = scanPortability(raw, file, file, problems);
-		const parsed = patternFileSchema.safeParse(raw);
+		const parsed = safeParsePatternFile(raw);
 		let hasOtherSchemaErrors = false;
 		if (!parsed.success) {
 			const flattened = flattenZodIssues(

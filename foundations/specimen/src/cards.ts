@@ -20,7 +20,7 @@ import type { SpecimenHostError } from './host.js';
 import { PACK_PATTERNS } from './pack-atoms.js';
 import { PANEL_RUNS_DIR, RUN_ID_PATTERN } from './panel-review-types.js';
 import { WALK_ID_PATTERN, WALKS_DIR } from './panel-types.js';
-import { patternFileSchema } from './pattern-schema.js';
+import { safeParsePatternFile } from './pattern-schema.js';
 import { DEFAULT_PATTERNS_DIRECTORY } from './patterns.js';
 import {
 	assertRealContained,
@@ -206,11 +206,11 @@ async function deriveUnpersistedKeepWaiverCards(
 	for (const name of names) {
 		const filePath = join(patternsDir, name, 'pattern.json');
 		if (!existsSync(filePath)) continue;
-		let parsed: ReturnType<typeof patternFileSchema.safeParse>;
+		let parsed: ReturnType<typeof safeParsePatternFile>;
 		try {
 			await assertRealFileContained(patternsDir, filePath, `Pattern file escapes patterns dir`);
 			const raw = JSON.parse(await readFile(filePath, 'utf8'));
-			parsed = patternFileSchema.safeParse(raw);
+			parsed = safeParsePatternFile(raw);
 		} catch {
 			continue;
 		}
