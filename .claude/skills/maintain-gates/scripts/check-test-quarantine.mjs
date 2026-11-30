@@ -14,9 +14,12 @@
  * - A scan that finds no test file fails: the scanner stopped seeing the suite it guards.
  *
  * Conditional skips are allowed, because they run again whenever their condition stops
- * holding: `it.skipIf(cond)`, `it.runIf(cond)` and Playwright's `test.skip(cond, reason)`,
- * whose first argument is an expression rather than a title. `test.skip('title', fn)`,
- * `test.skip()` and `it.todo(...)` are unconditional. A condition covers only itself: in
+ * holding: `it.skipIf(cond)`, `it.runIf(cond)` and Playwright's bare `test.skip(cond, reason)` /
+ * `test.fixme(cond, reason)` (when the file does not import `vitest` or `node:test`), whose
+ * first argument is an expression rather than a title. Any called `.skip(...)` or `.fixme(...)`
+ * on `it`, `describe`, `suite` or `bench`, any chained form (`test.describe.skip(...)`),
+ * `test.skip(...)` in a file that imports `vitest` or `node:test` (without Playwright),
+ * `test.skip('title', fn)`, `test.skip()`, and `it.todo(...)` are unconditional. A condition covers only itself: in
  * `it.runIf(key).only(...)` or `it.skipIf(cond).concurrent.skip(...)` the later modifier counts.
  *
  * Not covered, by design: aliases (`const s = it.skip`), element access (`it['skip']`),
@@ -272,9 +275,47 @@ function unconditionalSkip(args) {
 	return args.slice(1).some((arg) => /=>|^(async\s+)?function\b/.test(arg));
 }
 
+const TYPE_ONLY_IMPORT =
+	/(?<![\w$.])(?:import|export)\s+type(?:\s+\*(?:\s+as\s+[\w$]+)?|\s+[\w$]+|\s*\{[^}]*\})\s*$/;
+const NAMED_CLAUSE = /(?<![\w$.])(?:import|export)\s*\{([^}]*)\}\s*$/;
+
+function isTypeOnlyImport(before) {
+	if (TYPE_ONLY_IMPORT.test(before)) return true;
+	const named = NAMED_CLAUSE.exec(before);
+	if (!named) return false;
+	const specs = named[1]
+		.split(',')
+		.map((spec) => spec.trim())
+		.filter(Boolean);
+	return (
+		specs.length > 0 &&
+		specs.every((spec) => /^type\s+(?!as\b)[\w$]+(?:\s+as\s+[\w$]+)?$/.test(spec))
+	);
+}
+
+/** Runtime module specifiers imported or required in masked code, read from the original `text`. */
+function importedModules(text, code) {
+	const modules = new Set();
+	const specifier =
+		/(?<![\w$.])(?:from\s*(['"])([^'"\n]*)\1|require\s*\(\s*(['"])([^'"\n]*)\3\s*\))/g;
+	for (const match of code.matchAll(specifier)) {
+		if (match[1] && isTypeOnlyImport(code.slice(0, match.index))) continue;
+		const quote = match[1] ?? match[3];
+		const inner = match[2] ?? match[4];
+		const at = match.index + match[0].indexOf(quote);
+		modules.add(text.slice(at + 1, at + 1 + inner.length));
+	}
+	return modules;
+}
+
 /** `{ line, kind }` for each `.only`, and each unconditional `.skip` or `.todo`, in a file. */
 export function findSuppressions(text) {
 	const code = maskSource(text);
+	const modules = importedModules(text, code);
+	const vitestOrNodeTest =
+		(modules.has('vitest') || modules.has('node:test')) &&
+		!modules.has('@playwright/test') &&
+		!modules.has('playwright/test');
 	const found = [];
 	const chain = /(?<![\w$.])([A-Za-z_$][\w$]*)((?:\s*\.\s*[A-Za-z_$][\w$]*)+)/g;
 	const lineAt = (position) => code.slice(0, position).split('\n').length;
@@ -303,7 +344,14 @@ export function findSuppressions(text) {
 			// A call, possibly with type arguments: `test.skip<Fixtures>(...)`.
 			const call = code.slice(end).match(/^\s*(?:<[^()]*?>\s*)?\(/);
 			// A skip that is not called is a reference (`cond ? describe : describe.skip`).
-			if (call && unconditionalSkip(callArguments(code, end + call[0].length - 1)))
+			// Only Playwright's bare `test.skip(cond, desc)` / `test.fixme(cond, desc)` is
+			// conditional; `it`, `describe`, `suite`, `bench`, chained forms (`test.describe.skip`)
+			// and files importing `vitest` or `node:test` (without Playwright) have no such form.
+			const conditionalForm = match[1] === 'test' && members.length === 1 && !vitestOrNodeTest;
+			if (
+				call &&
+				(!conditionalForm || unconditionalSkip(callArguments(code, end + call[0].length - 1)))
+			)
 				found.push({ line, kind });
 		});
 	}
