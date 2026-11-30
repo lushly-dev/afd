@@ -149,11 +149,5 @@ stop advertising `tasks` at all. C++ serves no tasks and is unaffected.
 3. **Waiting tasks and the process's run limit.** The spec counts a waiting task as running, which is
    simple and bounded by the run budget. A host with many slow approvals may want waiting tasks to
    hold no run slot. Recommendation: keep it as written, and measure in Umbel before changing it.
-4. **Umbel keeping a task's input.** A store that asks a person keeps the question, whose approval
-   form holds the validated input, and the snapshot of the input the answering and reading checks
-   use. A declined or held approval leaves a stored refusal whose later reads check against that
-   snapshot too, so it must last as long as the task's result does. Umbel's shared task record keeps
-   neither, by design. Should Umbel keep the snapshot for a gated task, until the task expires, or
-   keep Umbel's gated commands inline? Recommendation: keep it for gated tasks only, removed with the
-   task, and record that in Umbel's decisions, since a long approval is the reason to run a gated
-   command as a task. Confidence: medium.
+4. **Umbel keeping a task's input.** Decided by the owner on 2026-11-29: Umbel keeps a copy of a gated
+   task's input and deletes it when the task is deleted (Umbel's D231); only gated tasks keep it.
