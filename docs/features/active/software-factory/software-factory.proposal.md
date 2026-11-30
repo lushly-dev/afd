@@ -22,7 +22,7 @@ Jason's answers of 2026-11-12.
 | Question | Decision | What it changes |
 |---|---|---|
 | Where the lane lives | A botcore plugin, shared by every lushly-dev repository | One implementation in Python as AFD commands; each repository supplies an adapter. Lushly moves onto it once it matches Lushly's lane |
-| Lane host | Chosen from the connected machines, never hard-coded. AFD's first host is the Windows workstation | Host identity, process control, locks and hand-off must work on Windows and macOS |
+| Lane host | Chosen from the connected machines, never hard-coded. AFD's first host is the Windows workstation (a dedicated Linux lane host, decided 2026-11-30: see [STATUS](STATUS.md#host-roles-a-dedicated-linux-lane-host-cells-on-linux-agent-runners-2026-11-30)) | Host identity, process control, locks and hand-off must work on Windows, macOS and Linux |
 | Capacity | The workstation (Ryzen 9 7950X3D, 16 cores / 32 threads, 64 GB) has far more room than the Mac mini (M4, 10 cores, 24 GB) | Validation concurrency is a dial sized per host, not Lushly's fixed "one final at a time" |
 | Jobs | Keep every job; the build order is left to the implementer | The order in [Jobs](#jobs) is the build order |
 | Intake | AFD needs Lushly's triage | An AFD `triage-issues` skill, a label file, and the label and claim rules in the plugin ([Intake](#intake)) |
@@ -693,13 +693,15 @@ What it has to add:
   `botcore-factory` with its two hosts and bounded output; the adapter; host probing and
   selection; the webhook wake; Windows and macOS process control; experience review; tests
   against a fixture repository. `prepare-pr` lane
-  mode and `run-fleet` in AFD. Run one AFD fleet on the workstation and report the
+  mode and `run-fleet` in AFD. Run one AFD fleet on the lane host and report the
   numbers. The lane records every number [Measurement](#measurement) names from its first
   run, so the improvement loop has a baseline when it arrives.
 - [ ] **Phase 2: concurrency.** `lane.slots` above 1, the shared host lock, the
   re-validate-on-moved-main rule; measure against Phase 1.
-- [ ] **Phase 3: cells on other machines.** `lane-handoff` from the Mac mini and the
-  laptop, so their plans feed the workstation's lane.
+- [ ] **Phase 3: cells on other machines.** `lane-handoff` from the Linux agent runners,
+  so their plans feed the Linux lane host's lane (the owner's host roles of 2026-11-30 in
+  [STATUS](STATUS.md#host-roles-a-dedicated-linux-lane-host-cells-on-linux-agent-runners-2026-11-30)
+  replace the Mac mini and the laptop here).
 - [ ] **Phase 4: Lushly moves on.** A Lushly adapter (receipts, review lanes, flake rule,
   its pre-queue check) reaches parity with `scripts/merge-lane.mjs`; Lushly's lane retires.
 - [ ] **Phase 5: the improvement loop.** First in Lushly's lane, which has the history to
@@ -891,7 +893,7 @@ but is not yet. The plugin's unit tests cover all six.
 ## Exit criteria
 
 - Phase 1: every scenario tagged `slice` passes against the plugin, and one AFD fleet has
-  run on the workstation with its numbers reported.
+  run on the lane host with its numbers reported.
 - Phase 2: the `concurrency` scenarios pass and the measured re-run cost is reported.
 - Phase 3: the `handoff` scenarios pass.
 - Phase 5: the `improvement` scenarios pass, and on a real lane four weekly roll-ups show the
@@ -901,4 +903,6 @@ but is not yet. The plugin's unit tests cover all six.
 ## Open questions
 
 1. Should Lushly and AFD share one lane host and lock once Lushly migrates, putting both
-   repositories' validation on the workstation?
+   repositories' validation on the workstation? Answered 2026-11-30: both lanes share a
+   dedicated Linux lane host, not the workstation
+   ([STATUS](STATUS.md#host-roles-a-dedicated-linux-lane-host-cells-on-linux-agent-runners-2026-11-30)).
