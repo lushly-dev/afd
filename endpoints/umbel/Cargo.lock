@@ -4865,6 +4865,7 @@ name = "umbel-store"
 version = "0.1.0"
 dependencies = [
  "caseless",
+ "hmac",
  "rusqlite",
  "serde",
  "serde_json",

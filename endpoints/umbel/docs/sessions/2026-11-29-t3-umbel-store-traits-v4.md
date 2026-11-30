@@ -37,6 +37,8 @@ first):
    host's journal and projection (the log numbers and keeps lines, the host's `Projection` says
    what they are), and `FileEventLog` in `umbel-store-embedded` over the host's journal, streams,
    indexes, locks and pending marks, their one implementation.
-5. **PR 5 (pending):** Conformance suite v4 (38 groups), non-ASCII/mixed-case fixtures, `assert_certified`
-   and `certification.v1.json` report builder, `store/tests/conformance_v4.rs`, and embedded backend
-   certification (0 failures, 0 skips). It closes #3284.
+5. **PR 5 ([#3513](https://github.com/lushly-dev/afd/pull/3513), [session](2026-11-29-t3-umbel-conformance-suite-v4.md)):** Conformance
+   suite version 4 (38 groups), non-ASCII and mixed-case fixture ids, `assert_certified` and the
+   signed `certification.v1.json` report, fault detection in `store/tests/it/conformance_v4.rs` and
+   `store-embedded/tests/it/suite_v4_detects/`, and the embedded backend certified (244 cases, no
+   failure, no skip). It closes #3284.

@@ -1,5 +1,5 @@
 {
-	"description": "Access fixture, phase 2 section 3.1: 40 documents across four collections with six access shapes, links and tags. The suite derives the graph from it (a doc node and tag node per document, links_to, tagged and per-citer co_cited edges) and checks every read path against an independent oracle for three readers.",
+	"description": "Access fixture, phase 2 section 3.1: 40 documents across four collections with six access shapes, links and tags. The suite derives the graph from it (a doc node and tag node per document, links_to, tagged and per-citer co_cited edges) and checks every read path against an independent oracle for three readers. Since suite version 4 (phase 6 section 3.3) four ids are non-ASCII or differ from another only in case (people/Doc-05 beside people/doc-05, a precomposed, a CJK and a combining id in finance/), so an order by any collation instead of bytes fails.",
 	"readers": {
 		"outsider": ["space"],
 		"engineer": ["space", "group:eng"],
@@ -58,7 +58,7 @@
 			"access": ["group:eng", "group:ops"],
 			"tags": ["t0"],
 			"type": "runbook",
-			"links": ["handbook/doc-06", "handbook/doc-08", "finance/doc-07"]
+			"links": ["handbook/doc-06", "handbook/doc-08", "finance/Ünïcödé-07"]
 		},
 		{
 			"id": "handbook/doc-06",
@@ -112,7 +112,7 @@
 			"access": ["space"],
 			"tags": ["t1"],
 			"type": "person",
-			"links": ["runbooks/doc-00", "runbooks/doc-02", "finance/doc-09"]
+			"links": ["runbooks/doc-00", "runbooks/doc-02", "finance/é-09"]
 		},
 		{
 			"id": "runbooks/doc-00",
@@ -238,7 +238,7 @@
 			"access": ["space"],
 			"tags": ["t0"],
 			"type": "runbook",
-			"links": ["people/doc-04", "people/doc-06", "runbooks/doc-05"]
+			"links": ["people/doc-04", "people/Doc-05", "runbooks/doc-05"]
 		},
 		{
 			"id": "people/doc-04",
@@ -256,16 +256,16 @@
 			"access": ["space"],
 			"tags": ["t2"],
 			"type": "person",
-			"links": ["people/doc-06", "finance/doc-00", "finance/doc-01"]
+			"links": ["people/Doc-05", "finance/doc-00", "finance/doc-01"]
 		},
 		{
-			"id": "people/doc-06",
+			"id": "people/Doc-05",
 			"collection": "people",
 			"title": "Title people-doc-06 q732",
 			"access": ["group:ops"],
 			"tags": ["t3"],
 			"type": "note",
-			"links": ["people/doc-07", "finance/doc-01", "finance/doc-08"]
+			"links": ["people/doc-07", "finance/doc-01", "finance/日本語-08"]
 		},
 		{
 			"id": "people/doc-07",
@@ -319,7 +319,7 @@
 			"access": ["group:eng"],
 			"tags": ["t4"],
 			"type": "policy",
-			"links": ["finance/doc-05", "finance/doc-07", "handbook/doc-00"]
+			"links": ["finance/doc-05", "finance/Ünïcödé-07", "handbook/doc-00"]
 		},
 		{
 			"id": "finance/doc-05",
@@ -328,7 +328,7 @@
 			"access": ["space"],
 			"tags": ["t0"],
 			"type": "person",
-			"links": ["finance/doc-06", "finance/doc-08", "handbook/doc-07"]
+			"links": ["finance/doc-06", "finance/日本語-08", "handbook/doc-07"]
 		},
 		{
 			"id": "finance/doc-06",
@@ -337,28 +337,28 @@
 			"access": ["group:ops"],
 			"tags": ["t1"],
 			"type": "note",
-			"links": ["finance/doc-07", "finance/doc-09", "runbooks/doc-02"]
+			"links": ["finance/Ünïcödé-07", "finance/é-09", "runbooks/doc-02"]
 		},
 		{
-			"id": "finance/doc-07",
+			"id": "finance/Ünïcödé-07",
 			"collection": "finance",
 			"title": "Title finance-doc-07 q003",
 			"access": ["group:eng", "group:ops"],
 			"tags": ["t2"],
 			"type": "runbook",
-			"links": ["finance/doc-08", "handbook/doc-00", "runbooks/doc-09"]
+			"links": ["finance/日本語-08", "handbook/doc-00", "runbooks/doc-09"]
 		},
 		{
-			"id": "finance/doc-08",
+			"id": "finance/日本語-08",
 			"collection": "finance",
 			"title": "Title finance-doc-08 q922",
 			"access": ["principal:human:ada"],
 			"tags": ["t3"],
 			"type": "policy",
-			"links": ["finance/doc-09", "handbook/doc-01", "people/doc-06"]
+			"links": ["finance/é-09", "handbook/doc-01", "people/Doc-05"]
 		},
 		{
-			"id": "finance/doc-09",
+			"id": "finance/é-09",
 			"collection": "finance",
 			"title": "Title finance-doc-09 q841",
 			"access": ["principal:agent:bot"],

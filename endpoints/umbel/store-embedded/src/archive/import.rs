@@ -855,6 +855,9 @@ fn import_memory_items(
         [&store_id],
     )
     .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    // A late failure of the memory half, after `store.sqlite3` committed (the `testkit` point):
+    // the caller returns both databases to empty.
+    crate::memory::points::fail("import-memory").map_err(StoreError::from)?;
     tx.commit().map_err(|e| StoreError::from(Fail::Sql(e)))?;
 
     // If `memory.keys` already exists beside `memory.sqlite3` with matching `store_id`, rebuild

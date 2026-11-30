@@ -6,6 +6,7 @@ mod memory_support;
 #[path = "../support/mod.rs"]
 mod support;
 
+mod conformance_v4;
 mod lane_fixture;
 mod lane_normalise;
 mod lane_score;

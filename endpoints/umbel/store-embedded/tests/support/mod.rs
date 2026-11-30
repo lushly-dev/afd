@@ -7,13 +7,21 @@ use std::process::Command;
 use std::sync::Arc;
 
 use umbel_store::conformance::{
-    SPACE, Stores, run_child, run_memory_child, wait_for_start, write_documents, write_memories,
+    Hooks, SPACE, SeededFault, StateStores, Stores, is_state_child, run_child, run_memory_child,
+    run_state_child, suite_projection, wait_for_start, write_documents, write_memories,
 };
+use umbel_store::state::{Projection, StateError};
 use umbel_store::{
-    ChangeKind, DocGraph, DocumentStore, Expect, GraphBatch, MemoryStore, Node, ReaderFilter,
-    StoreError,
+    ChangeKind, DocGraph, DocumentStore, Expect, GraphBatch, GraphStore, MemoryStore, Node,
+    ReaderFilter, StoreError,
 };
-use umbel_store_embedded::{SqliteMemoryStore, SqliteStore, StoreOptions, TantivyIndex};
+use umbel_store_embedded::state::{
+    FileCursors, FileEventLog, FileKeys, JournalOptions, JournalSync, SqliteLimits, SqliteNonces,
+    SqlitePerson, SqliteTasks, SqliteUsage,
+};
+use umbel_store_embedded::{
+    EmbeddedBackend, SqliteMemoryStore, SqliteStore, StoreOptions, TantivyIndex,
+};
 
 /// Set to `race` for a child that opens the store only after the start line, `busy` for one
 /// that tries a single write with a short lock timeout and reports whether it was `Busy`,
@@ -103,22 +111,122 @@ pub(crate) fn open(dir: &Path, space: &str) -> Result<Stores, StoreError> {
     open_stores(dir, space, child_options())
 }
 
-/// [`open`] with `options` for every store.
+/// [`open`] with `options` for every store: the space opened as `EmbeddedBackend` opens one
+/// (an unfinished retire rolled forward first), its files in `dir`, with its admin and the
+/// suite's hooks.
 pub(crate) fn open_stores(
     dir: &Path,
     space: &str,
     options: StoreOptions,
 ) -> Result<Stores, StoreError> {
-    let store = open_with(dir, space, options)?;
-    let index = open_index(dir, space, options)?;
-    let memory = open_memory(dir, space, options)?;
+    let opened = EmbeddedBackend::new(dir, options).open_space_in(dir, space)?;
     Ok(Stores {
-        documents: store.clone(),
-        graph: store,
-        index: Some(index),
-        memory: Some(memory),
+        documents: opened.sqlite.clone(),
+        graph: opened.sqlite,
+        index: Some(opened.tantivy),
+        memory: Some(opened.sqlite_memory),
         memory_restore: Some(restore_memory),
         lane: Some(open_lane),
+        admin: Some(opened.admin),
+        hooks: hooks(),
+    })
+}
+
+/// The embedded backend's answers to the suite's hooks; it has no epochs.
+pub(crate) fn hooks() -> Hooks {
+    Hooks {
+        carry_keys: Some(carry_keys),
+        damage: Some(damage),
+        begin_epoch: None,
+        sealed_under: None,
+    }
+}
+
+/// Section 6.2's key step on embedded: the source's `memory.keys` beside the imported database.
+pub(crate) fn carry_keys(source: &Path, target: &Path, _space: &str) -> Result<(), StoreError> {
+    let io = |e: std::io::Error| StoreError::Io(e.to_string());
+    let from = source.join("store").join("memory.keys");
+    if !from.is_file() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&from).map_err(io)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(target.join("store").join("memory.keys"))
+        .map_err(io)?;
+    std::io::Write::write_all(&mut file, &bytes).map_err(io)?;
+    file.sync_all().map_err(io)
+}
+
+/// Seed `fault` into `store.sqlite3` by hand, as damage on disk would.
+pub(crate) fn damage(dir: &Path, _space: &str, fault: SeededFault) -> Result<(), StoreError> {
+    let conn = rusqlite::Connection::open(dir.join("store").join("store.sqlite3"))
+        .map_err(|e| StoreError::Io(e.to_string()))?;
+    let sql = match fault {
+        SeededFault::DamagedRow => format!(
+            "UPDATE documents SET content_hash = 'sha256:{}' WHERE doc = (SELECT MIN(doc) FROM documents)",
+            "0".repeat(64)
+        ),
+        SeededFault::MirrorDisagrees => "INSERT INTO doc_access (doc, token) \
+             SELECT doc, 'group:intruder' FROM documents ORDER BY doc LIMIT 1"
+            .to_owned(),
+        SeededFault::RevisionGap => {
+            "DELETE FROM change_access WHERE rev = 2; DELETE FROM changes WHERE rev = 2".to_owned()
+        }
+        SeededFault::AppliedPastHead => {
+            "UPDATE graph_applied SET rev = (SELECT MAX(rev) FROM changes) + 5 WHERE id = 1"
+                .to_owned()
+        }
+    };
+    conn.execute_batch(&sql)
+        .map_err(|e| StoreError::Io(e.to_string()))
+}
+
+/// The suite's state factory: the embedded host-state stores under `dir`, as the host lays out
+/// its `state/` directory.
+pub(crate) fn open_state(
+    dir: &Path,
+    projection: Arc<dyn Projection>,
+) -> Result<StateStores, StateError> {
+    let failed = |e: std::io::Error| StateError::Failed {
+        store: "suite",
+        message: e.to_string(),
+    };
+    for sub in ["shared", "usage", "keys", "spaces"] {
+        std::fs::create_dir_all(dir.join(sub)).map_err(failed)?;
+    }
+    let timeout = CHILD_LOCK_TIMEOUT_MS;
+    let journal = JournalOptions {
+        lock_timeout_ms: timeout,
+        segment_bytes: 64 * 1024,
+        max_segments: 0,
+        max_age_days: 0,
+        sync: JournalSync::Group,
+    };
+    Ok(StateStores {
+        nonces: Arc::new(SqliteNonces::new(
+            &dir.join("shared/nonces.sqlite3"),
+            timeout,
+        )),
+        limits: Arc::new(SqliteLimits::open(
+            &dir.join("shared/limits.sqlite3"),
+            timeout,
+        )?),
+        person: Arc::new(SqlitePerson::new(
+            &dir.join("shared/person.sqlite3"),
+            timeout,
+        )),
+        events: Arc::new(FileEventLog::new(dir, journal, projection, None)),
+        cursors: Arc::new(FileCursors::new(&dir.join("spaces"))),
+        tasks: Arc::new(SqliteTasks::new(&dir.join("shared/tasks.sqlite3"), timeout)),
+        usage: Arc::new(SqliteUsage::new(&dir.join("usage/usage.sqlite3"), timeout)),
+        keys: Arc::new(FileKeys::new(&dir.join("keys"))),
     })
 }
 
@@ -151,6 +259,81 @@ pub(crate) fn spawn_memory_writer(dir: &Path) -> Command {
     command
 }
 
+/// The command that re-runs this test binary as a writer child whose graph applies each batch
+/// in two commits ([`HalfApply`]), for the suite's `crash` group to catch.
+pub(crate) fn spawn_half_graph_writer(dir: &Path) -> Command {
+    let mut command = spawn_writer(dir);
+    command.env(ENV_MODE, "half-graph");
+    command
+}
+
+/// A graph store that applies each batch in two commits, answering after the first (half of
+/// each document's nodes) and making the second at its next apply: a write it answered stays
+/// partial until then, so a kill after the answer leaves part of a batch.
+pub(crate) struct HalfApply {
+    pub(crate) inner: Arc<dyn GraphStore>,
+    pub(crate) rest: std::sync::Mutex<Option<GraphBatch>>,
+}
+
+impl GraphStore for HalfApply {
+    fn apply(&self, batch: GraphBatch, applied: u64) -> Result<(), StoreError> {
+        let mut rest = self
+            .rest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(earlier) = rest.take() {
+            self.inner.apply(earlier, applied)?;
+        }
+        let half = GraphBatch {
+            entries: batch
+                .entries
+                .iter()
+                .map(|(doc, graph)| {
+                    let graph = graph.as_ref().map(|g| DocGraph {
+                        nodes: g.nodes[..g.nodes.len() / 2].to_vec(),
+                        edges: Vec::new(),
+                    });
+                    (doc.clone(), graph)
+                })
+                .collect(),
+        };
+        self.inner.apply(half, applied)?;
+        *rest = Some(batch);
+        Ok(())
+    }
+    fn clear(&self, applied: u64) -> Result<(), StoreError> {
+        self.inner.clear(applied)
+    }
+    fn applied(&self) -> Result<u64, StoreError> {
+        self.inner.applied()
+    }
+    fn neighbors(
+        &self,
+        node: &str,
+        kinds: &[String],
+        direction: umbel_store::Direction,
+        limit: u32,
+        reader: &ReaderFilter,
+    ) -> Result<Vec<umbel_store::Edge>, StoreError> {
+        self.inner.neighbors(node, kinds, direction, limit, reader)
+    }
+    fn nodes(&self, ids: &[String], reader: &ReaderFilter) -> Result<Vec<Node>, StoreError> {
+        self.inner.nodes(ids, reader)
+    }
+    fn edges_of_kind(
+        &self,
+        kind: &str,
+        limit: u32,
+        after: Option<&umbel_store::EdgeKey>,
+        reader: &ReaderFilter,
+    ) -> Result<Vec<umbel_store::Edge>, StoreError> {
+        self.inner.edges_of_kind(kind, limit, after, reader)
+    }
+    fn subgraph(&self, reader: &ReaderFilter) -> Result<umbel_store::Subgraph, StoreError> {
+        self.inner.subgraph(reader)
+    }
+}
+
 /// The body of the `writer_child` test: a no-op unless `UMBEL_STORE_WRITER` is set.
 pub(crate) fn writer_child() {
     let Ok(dir) = std::env::var(umbel_store::conformance::ENV_WRITER) else {
@@ -158,7 +341,22 @@ pub(crate) fn writer_child() {
     };
     let dir = Path::new(&dir);
     let fail = |why: String| -> ! { panic!("{why}") };
+    if is_state_child() {
+        let state = open_state(dir, suite_projection())
+            .unwrap_or_else(|e| fail(format!("opening the state stores: {e}")));
+        run_state_child(&state).unwrap_or_else(|e| fail(e));
+        return;
+    }
     match std::env::var(ENV_MODE).as_deref() {
+        Ok("half-graph") => {
+            let mut stores = open_stores(dir, SPACE, child_options())
+                .unwrap_or_else(|e| fail(format!("opening the store: {e}")));
+            stores.graph = Arc::new(HalfApply {
+                inner: stores.graph.clone(),
+                rest: std::sync::Mutex::new(None),
+            });
+            run_child(&stores).unwrap_or_else(|e| fail(e));
+        }
         Ok("race") => {
             wait_for_start().unwrap_or_else(|e| fail(e));
             let stores = open_stores(dir, SPACE, child_options())

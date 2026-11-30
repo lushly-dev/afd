@@ -5,8 +5,10 @@
 //!
 //! The points: `provision-keys` (the key file renamed, the store id not committed), `write-keys`
 //! (keys committed, memory not), `forget-1` to `forget-5` (after each step of section 5.4's
-//! order), `purge-2` to `purge-4`, `backup-copy` (partway through the copy) and `rebuild`
-//! (partway through the rebuild on open).
+//! order), `purge-2` to `purge-4`, `backup-copy` (partway through the copy), `rebuild` (partway
+//! through the rebuild on open), `forget-keys` (the conformance suite's name for `forget-2`), `erasure-before-keys` (its name
+//! for `forget-1` and `erase-1`) and
+//! `import-memory` (an import's memory half, before it commits).
 
 use crate::error::Fail;
 
@@ -24,6 +26,10 @@ pub(crate) const FAIL_AT: &str = "UMBEL_TEST_FAIL_AT";
 pub(crate) fn crash(point: &str) {
     #[cfg(feature = "testkit")]
     if std::env::var(CRASH_AT).as_deref() == Ok(point) {
+        // The conformance suite's evidence that the process stopped here and not elsewhere
+        // (`umbel_store::conformance::CRASH_LINE`), on standard error so no protocol stream
+        // carries it.
+        eprintln!("UMBEL-CRASH-AT {point}");
         let _ = umbel_process::disable_core_dumps();
         std::process::abort();
     }

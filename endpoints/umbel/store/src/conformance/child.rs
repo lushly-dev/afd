@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, Write};
 
-use super::{Ctx, Stores, samples};
+use super::{Ctx, Stores, samples, v4};
 use crate::Expect;
 
 /// The directory the child opens; the backend's `spawn_writer` sets it.
@@ -62,21 +62,34 @@ pub fn write_documents(stores: &Stores) -> Result<(), String> {
     out.flush().map_err(|e| e.to_string())
 }
 
-/// The child's work: [`wait_for_start`], then [`write_documents`], or, when [`ENV_KIND`] is
-/// `memory`, [`super::write_memories`] on the stores' memory store. A backend's `writer_child`
-/// test opens the stores in `ENV_WRITER` and calls this.
+/// The child's work: [`wait_for_start`], then [`write_documents`], or what [`ENV_KIND`] names:
+/// `memory` writes memory records ([`super::write_memories`]) on the stores' memory store, and
+/// the version 4 groups' kinds hold a handle, retire the space, forget a record or repeat a
+/// write until killed. A backend's `writer_child` test opens the stores in `ENV_WRITER` and calls
+/// this.
 ///
 /// # Errors
 /// Why the child failed (the test then panics and the parent reports its output).
 pub fn run_child(stores: &Stores) -> Result<(), String> {
+    let kind = std::env::var(ENV_KIND).unwrap_or_default();
+    if kind == v4::KIND_HOLD {
+        // It opens and reads before the start line.
+        return v4::admin::hold_child(stores);
+    }
     wait_for_start()?;
-    if std::env::var(ENV_KIND).as_deref() == Ok(KIND_MEMORY) {
-        let memory = stores
-            .memory
-            .as_ref()
-            .ok_or("the stores carry no memory store")?;
-        super::write_memories(&**memory)
-    } else {
-        write_documents(stores)
+    match kind.as_str() {
+        KIND_MEMORY => {
+            let memory = stores
+                .memory
+                .as_ref()
+                .ok_or("the stores carry no memory store")?;
+            super::write_memories(&**memory)
+        }
+        v4::KIND_RETIRE => v4::admin::retire_child(stores),
+        v4::KIND_FORGET => v4::memory_erase::forget_child(stores),
+        v4::KIND_ERASE => v4::memory_erase::erase_child(stores),
+        v4::KIND_ROTATE => v4::rotation::rotate_child(stores),
+        crash if crash.starts_with(v4::KIND_CRASH) => v4::crash::child(stores, crash),
+        _ => write_documents(stores),
     }
 }

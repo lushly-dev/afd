@@ -716,6 +716,8 @@ fn factory(dir: &Path, space: &str) -> Result<Stores, StoreError> {
         memory: None,
         memory_restore: None,
         lane: Some(open_lane),
+        admin: None,
+        hooks: umbel_store::conformance::Hooks::default(),
     })
 }
 

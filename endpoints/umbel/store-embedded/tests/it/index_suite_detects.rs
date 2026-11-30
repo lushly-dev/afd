@@ -106,6 +106,8 @@ fn factory(fault: Fault) -> impl Fn(&Path, &str) -> Result<Stores, StoreError> {
             memory: None,
             memory_restore: None,
             lane: None,
+            admin: None,
+            hooks: umbel_store::conformance::Hooks::default(),
         })
     }
 }

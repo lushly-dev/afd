@@ -232,6 +232,9 @@ fn owners_only(env: &MemoryEnv<'_>) -> CaseResult {
 }
 
 fn backup_copy(env: &MemoryEnv<'_>) -> CaseResult {
+    if let Some(factory) = env.archive {
+        return archive_copy(env, factory);
+    }
     let Some(restore) = env.restore else {
         return skip("the backend supplied no memory_restore");
     };
@@ -248,24 +251,81 @@ fn backup_copy(env: &MemoryEnv<'_>) -> CaseResult {
     drop(memory);
     restore(&dir, SPACE, copy.path()).map_err(|e| format!("restoring the copy: {e}"))?;
     let m = env.reopen(&dir)?;
+    copy_reads(&*m, &gone, &kept, true)?;
+    drop(guard);
+    pass()
+}
+
+/// The copy case through `StoreAdmin` (phase 6 section 3.1): an export taken before the forget,
+/// imported into a fresh store that is given the source's keys after the forget.
+fn archive_copy(env: &MemoryEnv<'_>, factory: super::super::Factory<'_>) -> CaseResult {
+    let source = tempfile::tempdir().map_err(|e| format!("a temporary directory: {e}"))?;
+    let target = tempfile::tempdir().map_err(|e| format!("a temporary directory: {e}"))?;
+    let stores = factory(source.path(), SPACE).ctx("opening the source")?;
+    let memory = stores
+        .memory
+        .clone()
+        .ok_or("the stores carry no memory store")?;
+    let carry_keys = stores
+        .hooks
+        .carry_keys
+        .ok_or("the backend supplied no carry_keys")?;
+    let (gone, kept) = (samples::memory_id(1), samples::memory_id(2));
+    write(&*memory, T0, vec![canary(1)])?;
+    write(&*memory, T0, vec![note(2, "kept through the restore")])?;
+    let items = super::super::v4::archive::export(&stores)?;
+    // A key file goes with its store, so the copy is given the keys from after the forget, and
+    // the forgotten record's is destroyed in them. An archive of epoch-wrapped keys carries the
+    // record's key itself, which unwraps while its epoch is kept (6.2): the copy may read it
+    // until that epoch is destroyed, the erasure horizon that step 8 proves.
+    let key_file = items.iter().any(|item| {
+        matches!(
+            item,
+            crate::archive::ArchiveItem::MemoryKey {
+                key: crate::archive::ArchiveMemoryKey::Keyfile { .. },
+                ..
+            }
+        )
+    });
+    let receipt = forget(&*memory, ADA, ForgetSelector::Ids(vec![gone.clone()]))?;
+    ensure_eq(receipt.erased, 1, "forgotten")?;
+    drop((stores, memory));
+    let copy = factory(target.path(), SPACE).ctx("opening the target")?;
+    super::super::v4::archive::import(&copy, items).ctx("importing the export")?;
+    drop(copy);
+    carry_keys(source.path(), target.path(), SPACE).ctx("carrying the keys")?;
+    let m = env.reopen(target.path())?;
+    copy_reads(&*m, &gone, &kept, key_file)?;
+    pass()
+}
+
+/// What a copy taken before a forget reads once restored with the keys after it: the kept
+/// record, and, when `forgotten_gone`, nothing of the forgotten one.
+fn copy_reads(
+    m: &dyn crate::MemoryStore,
+    gone: &str,
+    kept: &str,
+    forgotten_gone: bool,
+) -> Result<(), String> {
+    let record = m
+        .get(kept, AsOf::at(NOW), all_flags(NOW), &ada())
+        .ctx("get")?
+        .ok_or("the kept record reads from the copy")?;
+    ensure_eq(record.text.as_str(), "kept through the restore", "its text")?;
+    if !forgotten_gone {
+        return Ok(());
+    }
     ensure_eq(
-        get_at(&*m, &gone, NOW, &ada())?,
+        get_at(m, gone, NOW, &ada())?,
         None,
         "the forgotten record does not open",
     )?;
     ensure(
-        m.history(&gone, &ada()).ctx("history")?.is_empty(),
+        m.history(gone, &ada()).ctx("history")?.is_empty(),
         "nor its history",
     )?;
     ensure(
-        recall_ids(&*m, &recall_query(&format!("{CANARY}text1"), NOW)?, &ada())?.is_empty(),
+        recall_ids(m, &recall_query(&format!("{CANARY}text1"), NOW)?, &ada())?.is_empty(),
         "nor its text by recall",
-    )?;
-    let record = m
-        .get(&kept, AsOf::at(NOW), all_flags(NOW), &ada())
-        .ctx("get")?
-        .ok_or("the kept record reads from the copy")?;
-    ensure_eq(record.text.as_str(), "kept through the restore", "its text")?;
-    drop(guard);
-    pass()
+    )
 }

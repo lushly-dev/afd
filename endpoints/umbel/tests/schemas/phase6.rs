@@ -270,3 +270,50 @@ fn a_certification_report_passes_only_with_no_failure_and_no_skip() {
         ],
     );
 }
+
+#[test]
+fn the_suites_certification_report_is_the_schemas() {
+    use umbel_store::conformance::{CaseReport, GroupReport, Outcome, Report, suite_cases};
+    use umbel_store::{BackendDescriptor, BackendKind};
+    let validator = validator("certification.v1");
+    let run = |outcome: Outcome| Report {
+        groups: suite_cases()
+            .into_iter()
+            .map(|(name, cases)| GroupReport {
+                name,
+                cases: cases
+                    .into_iter()
+                    .map(|name| CaseReport {
+                        name,
+                        outcome: outcome.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    let embedded = BackendDescriptor {
+        kind: BackendKind::Embedded,
+        crate_name: "umbel-store-embedded".to_owned(),
+        crate_version: "0.1.0".to_owned(),
+        schema_version: 3,
+        server: None,
+        has_epochs: false,
+    };
+    let at = 1_795_946_400_000;
+    let passed = run(Outcome::Passed)
+        .assert_certified(&embedded, at)
+        .sign(b"attest");
+    assert!(validator.is_valid(&passed), "{passed}");
+    assert_eq!(passed["suite"]["storeTraits"], 4);
+    assert_eq!(passed["suite"]["groups"], 38);
+    let empty = Report { groups: Vec::new() };
+    for failed in [
+        run(Outcome::Failed("a leak".to_owned())),
+        run(Outcome::Skipped("no spawn_writer".to_owned())),
+        empty,
+    ] {
+        let failed = failed.certification(&embedded, at).sign(b"attest");
+        assert_eq!(failed["outcome"], "failed");
+        assert!(validator.is_valid(&failed), "{failed}");
+    }
+}
