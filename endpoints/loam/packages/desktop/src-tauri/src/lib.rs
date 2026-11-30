@@ -14,6 +14,7 @@ pub mod js_json;
 pub mod keychain;
 pub mod logging;
 pub mod materialize;
+pub mod model_stream_guard;
 pub mod models;
 pub mod mounts;
 pub mod notify;

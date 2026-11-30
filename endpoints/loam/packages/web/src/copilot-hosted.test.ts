@@ -133,7 +133,7 @@ describe('P5-C5: the hosted model transport (10.2.5)', () => {
 	});
 
 	it("P5-C5: throws the host's terminal loam-error frame's code after the text before it", async () => {
-		for (const code of ['MODEL_STREAM_LIMIT', 'MODEL_UNREACHABLE']) {
+		for (const code of ['MODEL_STREAM_LIMIT', 'MODEL_STREAM_REFUSED', 'MODEL_UNREACHABLE']) {
 			const fake = fakeFetch(() => streamed(['data: {"x":1}\n\ndata: {"x', frame(code)]));
 			const transport = createHostedModelTransport({
 				url: URL_,

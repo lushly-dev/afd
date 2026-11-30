@@ -11,13 +11,8 @@ import type { AddressInfo } from 'node:net';
 import { SERVER_LIMITS_V1 } from '@lushly-dev/loam-manifest/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { keyShaped } from './check.js';
-import {
-	copilotLimitsOf,
-	createCopilotModule,
-	KEY_REDACTED,
-	KeyRedactor,
-	PersonLimits,
-} from './copilot-module.js';
+import { copilotLimitsOf, createCopilotModule, PersonLimits } from './copilot-module.js';
+import { ModelStreamGuard } from './copilot-stream-guard.js';
 import type { HostModule, HostServices, ModulePrincipal } from './module.js';
 
 const servers: Server[] = [];
@@ -238,7 +233,7 @@ describe('P5-C5: the key, its shape and its forms (10.2.3 step 6)', () => {
 			expect(keyShaped(key), key).toBe(false);
 	});
 
-	it('P5-C5: redacts the key as written, with `/` escaped or not, and `<`, `>`, `&` as escapes in either case', () => {
+	it('P5-C5: refuses the key as written, with `/` escaped or not, and `<`, `>`, `&` as escapes in either case', () => {
 		const key = 'sk-a/b<c>d&e-0123';
 		const slashed = key.replaceAll('/', '\\/');
 		const lower = (text: string) =>
@@ -246,10 +241,55 @@ describe('P5-C5: the key, its shape and its forms (10.2.3 step 6)', () => {
 		const upper = (text: string) =>
 			text.replaceAll('<', '\\u003C').replaceAll('>', '\\u003E').replaceAll('&', '\\u0026');
 		for (const form of [key, slashed, lower(key), lower(slashed), upper(key), upper(slashed)]) {
-			const redactor = new KeyRedactor(key);
-			const out = [...`x ${form} y`].map((c) => redactor.take(c)).join('') + redactor.finish();
-			expect(out, form).toBe(`x ${KEY_REDACTED} y`);
+			const guard = new ModelStreamGuard(key);
+			let out = '';
+			let outcome: 'ok' | 'refused' | 'limit' = 'ok';
+			for (const c of `x ${form} y`) {
+				const step = guard.take(c);
+				if (step.kind === 'emit') out += step.text;
+				else {
+					outcome = step.kind;
+					break;
+				}
+			}
+			if (outcome === 'ok') {
+				const fin = guard.finish('');
+				if (fin.kind === 'emit') out += fin.text;
+				else outcome = fin.kind;
+			}
+			expect(outcome, form).toBe('refused');
+			expect(out, form).toBe('');
 		}
+	});
+
+	it('P5-C5: hosted api/copilot/model aborts split-delta key echo with MODEL_STREAM_REFUSED, zero leaked prefix, and cancels upstream', async () => {
+		const key = 'sk-hosted-01234567';
+		let upstreamClosed = false;
+		const endpoint = await listen((_incoming, outgoing) => {
+			outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
+			for (const ch of key) {
+				outgoing.write(
+					`data: {"choices":[{"index":0,"delta":{"content":${JSON.stringify(ch)}}}]}\n\n`
+				);
+			}
+			// Keep connection open so we prove the host cancels upstream on refusal.
+			outgoing.on('close', () => {
+				upstreamClosed = true;
+			});
+		});
+		const module = createCopilotModule({
+			providers: [{ id: 'local', kind: 'openai-compatible', model: 'm', endpoint, key }],
+		});
+		const call = await mounted(module);
+		const res = await call();
+		expect(res.status).toBe(200);
+		const nonce = res.headers.get('loam-stream');
+		expect(nonce).toMatch(/^[0-9a-f]{24}$/);
+		const body = await res.text();
+		expect(body).toBe(
+			`\n\nevent: loam-error\nid: ${nonce}\ndata: {"code":"MODEL_STREAM_REFUSED"}\n\n`
+		);
+		await expect.poll(() => upstreamClosed).toBe(true);
 	});
 
 	it("P5-C6: `api/copilot/call` answers 404 when the module holds only a caller's services, with no `callAsCopilot`", async () => {

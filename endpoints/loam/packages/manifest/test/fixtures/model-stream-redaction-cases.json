@@ -1,0 +1,652 @@
+{
+	"description": "Shared cross-language contract cases for Loam's ModelStreamGuard (phase 5 spec 4.2, 10.2.3 step 6, #3440).",
+	"cases": [
+		{
+			"name": "keyless-pass-through",
+			"key": null,
+			"chunks": [
+				"data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n",
+				"data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "ok",
+				"output": "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
+				"emittedAfterStep": [
+					{
+						"afterChunk": 0,
+						"contains": "\"hel\""
+					}
+				]
+			}
+		},
+		{
+			"name": "clean-anthropic-stream-with-utf8",
+			"key": "sk-ant-0123456789",
+			"chunks": [
+				"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"café \"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"😀 done\"}}\n\n",
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			],
+			"expect": {
+				"outcome": "ok",
+				"output": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"café \"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"😀 done\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+			}
+		},
+		{
+			"name": "clean-openai-stream",
+			"key": "sk-proj-0123456789",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi \"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"there\"},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			],
+			"expect": {
+				"outcome": "ok",
+				"output": "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi \"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"there\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+			}
+		},
+		{
+			"name": "raw-echo-single-frame",
+			"key": "sk-ant-0123456789",
+			"chunks": ["data: {\"type\":\"error\",\"message\":\"bad key sk-ant-0123456789\"}\n\n"],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "raw-echo-split-across-chunks",
+			"key": "sk-ant-0123456789",
+			"chunks": ["data: {\"msg\":\"sk-a", "nt-01234", "56789\"}\n\n"],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "raw-echo-unterminated-frame",
+			"key": "sk-ant-0123456789",
+			"chunks": ["prefix sk-ant-01", "23456789 suffix"],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "sse-comment-echo-raw",
+			"key": "sk-ant-0123456789",
+			"chunks": [": ping sk-ant-0123456789\n\n"],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "sse-comment-echo-escaped",
+			"key": "sk-a/b<c>&0123",
+			"chunks": [": ping sk-a\\/b\\u00", "3cc\\u003E\\u00260123\n\n"],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "json-arbitrary-unicode-escape",
+			"key": "sk-ant-01234567",
+			"chunks": ["data: {\"error\":{\"message\":\"\\u0073\\u006b-ant-01234567\"}}\n\n"],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "json-object-key-echo",
+			"key": "sk-ant-01234567",
+			"chunks": ["data: {\"\\u0073k-ant-01234567\":true}\n\n"],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "anthropic-text-delta-split-1char-zero-prefix-leakage",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"s\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"k\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"-\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"n\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"t\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"-\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"0\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"1\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"2\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"3\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "anthropic-clean-prefix-then-split-key-no-key-prefix-leaked",
+			"key": "sk-ant-01",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"SAFE_PREFIX_0123456789\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"_MORE_CLEAN_TEXT\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"sk-\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ant-\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"01\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"SAFE_PREFIX_0123456789\"}}\n\n"
+			}
+		},
+		{
+			"name": "anthropic-block-start-plus-delta-split",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"sk-ant-\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"0123\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "anthropic-thinking-delta-split",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"sk-ant-\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"0123\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "anthropic-tool-json-double-escaped-split-mid-unicode",
+			"key": "sk-a/b<c>&01",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"v\\\":\\\"sk-a\\\\\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"/b\\\\u00\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"3cc\\\\u003E\\\\u00\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"2601\\\"}\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "anthropic-tool-json-pending-escape-zero-prefix-leakage",
+			"key": "01234567",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"abc\\\\u00\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"30123456\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"7\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "openai-content-delta-split-1char-zero-prefix-leakage",
+			"key": "sk-oai-9876",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"s\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"k\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"-\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"o\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"i\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"-\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"9\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"8\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"7\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"6\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "openai-refusal-delta-split",
+			"key": "sk-oai-9876",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"sk-oai-\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"9876\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "openai-reasoning-delta-split",
+			"key": "sk-oai-9876",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"sk-oai-\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"9876\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "openai-tool-args-double-escaped-split-mid-unicode",
+			"key": "sk-oai/01<2>",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"k\\\":\\\"sk-oai\\\\\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"/01\\\\u00\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"3c2\\\\u003e\\\"}\"}}]}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "openai-tool-name-split",
+			"key": "sk-oai-9876",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"sk-oai-\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"9876\"}}]}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "generic-delta-string-split",
+			"key": "sk-ant-0123",
+			"chunks": ["data: {\"delta\":\"sk-ant-\"}\n\n", "data: {\"delta\":\"0123\"}\n\n"],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "alternating-fields-split",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"sk-a\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"nt-0\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"123\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "alternating-tool-indices-split",
+			"key": "sk-oai-9876",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"sk-o\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"ai-9\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"876\"}}]}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "cross-channel-noise-padding-split",
+			"key": "sk-oai-9876",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"sk-oai-\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"9876\"}}]}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "anthropic-block-stop-early-flush",
+			"key": "sk-ant-012345",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
+				"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"arg\\\":\\\"enough_chars_past_key_len\\\"}\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "ok",
+				"output": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"arg\\\":\\\"enough_chars_past_key_len\\\"}\"}}\n\n",
+				"emittedAfterStep": [
+					{
+						"afterChunk": 2,
+						"contains": "\"Hello\""
+					}
+				]
+			}
+		},
+		{
+			"name": "anthropic-reopen-closed-block-refused",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"sk-ant-\"}}\n\n",
+				"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"PADDING_WELL_PAST_KEY_LENGTH\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"0123\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "openai-reopen-closed-choice-refused",
+			"key": "sk-oai-0123",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"sk-oai-\"},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"PADDING_WELL_PAST_KEY_LENGTH\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"0123\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "openai-finish-reason-early-flush",
+			"key": "sk-oai-012345",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done\"},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"enough_chars_past_key_len\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "ok",
+				"output": "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"enough_chars_past_key_len\"}}]}\n\n",
+				"emittedAfterStep": [
+					{
+						"afterChunk": 1,
+						"contains": "\"Done\""
+					}
+				]
+			}
+		},
+		{
+			"name": "crlf-and-multiline-data-clean",
+			"key": "sk-ant-012345",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\r\ndata: \"delta\":{\"content\":\"ok\"}}]}\r\n\r",
+				"\ndata: [DONE]\r\n\r\n"
+			],
+			"expect": {
+				"outcome": "ok",
+				"output": "data: {\"choices\":[{\"index\":0,\r\ndata: \"delta\":{\"content\":\"ok\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n"
+			}
+		},
+		{
+			"name": "crlf-multiline-data-key-echo",
+			"key": "sk-ant-012345",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\r\ndata: \"delta\":{\"content\":\"sk-ant-\"}}]}\r\n\r",
+				"\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"012345\"}}]}\r\n\r\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "hold-back-cap-exceeded-unterminated",
+			"key": "sk-ant-0123456789",
+			"maxHoldBytes": 64,
+			"chunks": [
+				"data: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			],
+			"expect": {
+				"outcome": "limit",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "hold-back-cap-exceeded-queued-frames",
+			"key": "sk-ant-0123456789abcdef",
+			"maxHoldBytes": 200,
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"b\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"c\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "limit",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "high-surrogate-before-escaped-key",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\\uD83D\\\\u0073k-ant-\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"0123\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "json-lone-surrogate-refused",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"data: {\"_x\":\"\\uD800\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"sk-ant-\"}}]}\n\n",
+				"data: {\"_x\":\"\\uD800\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"0123\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "json-overflow-float-refused",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"data: {\"_x\":1e400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"sk-ant-\"}}]}\n\n",
+				"data: {\"_x\":1e400,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"0123\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "json-deep-nesting-limit",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"data: {\"p\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}\n\n"
+			],
+			"expect": {
+				"outcome": "limit",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "json-malformed-data-refused",
+			"key": "sk-ant-0123",
+			"chunks": ["data: {not valid json\n\n"],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "anthropic-index-switch-with-thinking-padding",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"sk-ant-\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"PADDING_WELL_PAST_KEY_LENGTH\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"0123\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "openai-choices0-index-switch-with-choices1-padding",
+			"key": "sk-oai-9876",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"sk-oai-\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{}},{\"index\":1,\"delta\":{\"content\":\"PADDING_WELL_PAST_KEY_LENGTH\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":2,\"delta\":{\"content\":\"9876\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "openai-omitted-tool-index-uses-latest-tool",
+			"key": "sk-oai-9876",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":5,\"function\":{\"arguments\":\"sk-oai-\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{}},{\"index\":1,\"delta\":{\"content\":\"PADDING_WELL_PAST_KEY_LENGTH\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"9876\"}}]}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "float-and-string-index-normalization",
+			"key": "sk-oai-0123",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":99,\"delta\":{}},{\"index\":1e21,\"delta\":{\"content\":\"sk-oai-\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":99,\"delta\":{\"content\":\"PADDING_WELL_PAST_KEY_LENGTH\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":99,\"delta\":{}},{\"index\":1.0,\"delta\":{\"content\":\"0123\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "integral-float-index-matches-integer-in-rust-and-ts",
+			"key": "sk-oai-0123",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":99,\"delta\":{}},{\"index\":2.0,\"delta\":{\"content\":\"sk-oai-\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":99,\"delta\":{\"content\":\"PADDING_WELL_PAST_KEY_LENGTH\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":99,\"delta\":{}},{\"index\":2,\"delta\":{\"content\":\"0123\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "invalid-unicode-pending-escape-5char-zero-prefix-leakage",
+			"key": "u012Xabc",
+			"chunks": [
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\\u012\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"X\\\\u0061\\\\u0062\"}}\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"c\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "leading-utf8-bom-split-key",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"\ufeffdata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"sk-ant-\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"0123\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "sse-comment-split-across-frames-refused",
+			"key": "sk-ant-0123",
+			"chunks": [": sk-ant-\n\n", ": 0123\n\n"],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "sse-comment-keepalive-does-not-pin-clean-stream",
+			"key": "sk-ant-012345",
+			"chunks": [
+				": ping\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"CLEAN_DELTA_LONG_ENOUGH\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "ok",
+				"output": ": ping\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"CLEAN_DELTA_LONG_ENOUGH\"}}]}\n\n",
+				"emittedAfterStep": [
+					{
+						"afterChunk": 1,
+						"contains": ": ping"
+					}
+				]
+			}
+		},
+		{
+			"name": "openai-long-clean-tool-call-streams-before-finish",
+			"key": "sk-oai-012345",
+			"chunks": [
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"write_doc\",\"arguments\":\"{\\\"text\\\":\\\"\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"CLEAN_ARGUMENTS_WELL_PAST_KEY_LENGTH\\\"}\"}}]}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "ok",
+				"output": "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"write_doc\",\"arguments\":\"{\\\"text\\\":\\\"\"}}]}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"CLEAN_ARGUMENTS_WELL_PAST_KEY_LENGTH\\\"}\"}}]}}]}\n\n",
+				"emittedAfterStep": [
+					{
+						"afterChunk": 1,
+						"contains": "write_doc"
+					}
+				]
+			}
+		},
+		{
+			"name": "completion-marker-done-held-until-eof",
+			"key": "sk-oai-0123",
+			"chunks": [
+				"data: [DONE]\n\n",
+				": keepalive-padding-past-key-length\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"sk-oai-0123\"}}]}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		},
+		{
+			"name": "completion-marker-message-stop-held-until-eof",
+			"key": "sk-ant-0123",
+			"chunks": [
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+				": keepalive-padding-past-key-length\n\n",
+				"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"sk-ant-0123\"}}\n\n"
+			],
+			"expect": {
+				"outcome": "refused",
+				"emittedBeforeError": ""
+			}
+		}
+	]
+}

@@ -264,33 +264,56 @@ describe('P5-C5: `api/copilot/model` (10.2.3, T35)', () => {
 		expect(answer.body).not.toContain(KEY);
 	});
 
-	it('P5-C5: redacts the key a stream echoes, raw and JSON-escaped, across chunk boundaries', async () => {
+	it('P5-C5: refuses a stream echoing the key (raw, JSON-escaped, or split across deltas) with MODEL_STREAM_REFUSED and preserves clean UTF-8 streams', async () => {
 		const escaped = JSON.stringify(KEY).slice(1, -1).replaceAll('/', '\\/');
 		const unicode = escaped
 			.replaceAll('<', '\\u003C')
 			.replaceAll('>', '\\u003E')
 			.replaceAll('&', '\\u0026');
-		const text = `data: {"a":"${KEY}"}\n\ndata: {"b":"${escaped}"}\n\ndata: {"c":"${unicode} caf\u00e9 \u{1F600}"}\n\n`;
+		// Clean stream split one byte at a time: multi-byte UTF-8 arrives whole.
+		const cleanText = 'data: {"c":"hello caf\u00e9 \u{1F600}"}\n\n';
 		script.answer = (_incoming, outgoing) => {
-			// One byte at a time, so every multi-byte character is split across network chunks.
 			outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
-			for (const byte of Buffer.from(text, 'utf8')) outgoing.write(Buffer.from([byte]));
+			for (const byte of Buffer.from(cleanText, 'utf8')) outgoing.write(Buffer.from([byte]));
 			outgoing.end();
 		};
-		const answer = await modelCall({ provider: 'local', body: BODY });
-		expect(answer.status).toBe(200);
-		expect(answer.body).not.toContain(KEY);
-		expect(answer.body).not.toContain(escaped);
-		expect(answer.body).not.toContain(unicode);
-		expect(answer.body.match(/\[REDACTED\]/g)).toHaveLength(3);
-		// A character split across the provider's chunks arrives whole.
-		expect(answer.body).toContain('caf\u00e9 \u{1F600}');
+		const clean = await modelCall({ provider: 'local', body: BODY });
+		expect(clean.status).toBe(200);
+		expect(clean.body).toBe(cleanText);
+
+		// Echoed raw, escaped, and unicode-escaped forms each abort fail-closed with zero leaked bytes.
+		for (const payload of [
+			`data: {"a":"${KEY}"}\n\n`,
+			`data: {"b":"${escaped}"}\n\n`,
+			`data: {"c":"${unicode}"}\n\n`,
+			[...KEY]
+				.map(
+					(ch) => `data: {"choices":[{"index":0,"delta":{"content":${JSON.stringify(ch)}}}]}\n\n`
+				)
+				.join(''),
+		]) {
+			script.answer = (_incoming, outgoing) => {
+				outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
+				for (const byte of Buffer.from(payload, 'utf8')) outgoing.write(Buffer.from([byte]));
+				outgoing.end();
+			};
+			const answer = await modelCall({ provider: 'local', body: BODY });
+			expect(answer.status).toBe(200);
+			const nonce = answer.headers['loam-stream'] as string;
+			expect(nonce).toMatch(/^[0-9a-f]{24}$/);
+			expect(answer.body).toBe(
+				`\n\nevent: loam-error\nid: ${nonce}\ndata: {"code":"MODEL_STREAM_REFUSED"}\n\n`
+			);
+			expect(answer.body).not.toContain(KEY);
+			expect(answer.body).not.toContain(escaped);
+			expect(answer.body).not.toContain(unicode);
+		}
 	});
 
 	it('P5-C5: ends a stream past `copilot_stream_bytes` with one MODEL_STREAM_LIMIT frame', async () => {
 		script.answer = (_incoming, outgoing) => {
 			outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
-			const chunk = `data: ${'x'.repeat(8_000)}\n\n`;
+			const chunk = `data: {"x":"${'x'.repeat(8_000)}"}\n\n`;
 			for (let i = 0; i < 20; i += 1) outgoing.write(chunk);
 			outgoing.end();
 		};

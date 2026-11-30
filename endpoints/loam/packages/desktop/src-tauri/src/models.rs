@@ -7,6 +7,7 @@
 //!
 //! **A key never leaves this module**: not in a result, an event, an error or a log. Every refusal is a bare code;
 //! nothing a provider or the body holds is logged, so model traffic never reaches the app's stderr (#1448).
+use crate::model_stream_guard::{ModelStreamGuard, StreamGuardStep};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -25,6 +26,7 @@ pub const MODELS_INVALID: &str = "DESKTOP_MODELS_INVALID";
 pub const BODY_REFUSED: &str = "MODEL_BODY_REFUSED";
 pub const UNREACHABLE: &str = "MODEL_UNREACHABLE";
 pub const REFUSED: &str = "MODEL_REFUSED";
+pub const STREAM_REFUSED: &str = "MODEL_STREAM_REFUSED";
 pub const STREAM_LIMIT: &str = "MODEL_STREAM_LIMIT";
 
 /// A request body, at most 4 MiB (4.2).
@@ -864,85 +866,8 @@ fn emit_text(stream: u64, text: &str, emit: &Emit) {
 
 /// One request: `{ stream, status }` when its headers arrive, `{ stream, chunk }` for its text, and one
 /// `{ stream, done, status, code? }` at its end. A refusal (`4xx`, `5xx`) ends with its status and code alone.
-/// The text that replaces the key in a stream that quotes it.
-pub const KEY_REMOVED: &str = "[key removed]";
-
-/// A stream's text with the key removed: text is held back until no key can be split across what is emitted and
-/// what comes next.
-///
-/// Each clean piece is emitted one step late, and the last joined to the tail, so the final chunk is not the tail
-/// alone. This does not hide the key's length from a reader of every chunk: where each piece is cut is the end of a
-/// network chunk less the tail. The standard providers' key lengths are public, which is why that is accepted. The key is matched as written and as JSON may escape it (`\/`, and `<`, `>` and `&` as `\u` sequences),
-/// which a key's allowed characters can need.
-struct Redactor {
-    forms: Vec<String>,
-    held: String,
-    ready: String,
-}
-
-impl Redactor {
-    fn new(key: Option<&str>) -> Self {
-        let mut forms = Vec::new();
-        if let Some(key) = key {
-            let slashed = key.replace('/', "\\/");
-            let unicode = |text: &str| {
-                text.replace('<', "\\u003c")
-                    .replace('>', "\\u003e")
-                    .replace('&', "\\u0026")
-            };
-            for form in [key.to_owned(), unicode(key), unicode(&slashed), slashed] {
-                if !forms.contains(&form) {
-                    forms.push(form);
-                }
-            }
-            // The longest first, so a shorter form inside a longer one is not cut first.
-            forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
-        }
-        Self {
-            forms,
-            held: String::new(),
-            ready: String::new(),
-        }
-    }
-
-    fn clean(&self, text: &str) -> String {
-        self.forms.iter().fold(text.to_owned(), |text, form| {
-            text.replace(form.as_str(), KEY_REMOVED)
-        })
-    }
-
-    /// What may be emitted now: the clean piece before this one, while `text` waits to be matched against what follows.
-    /// With no key there is nothing to match, and `text` goes at once.
-    fn take(&mut self, text: &str) -> String {
-        self.held.push_str(text);
-        if self.forms.is_empty() {
-            return std::mem::take(&mut self.held);
-        }
-        let longest = self.forms.first().map_or(0, String::len);
-        let clean = self.clean(&self.held);
-        // Keep the last `longest - 1` bytes: the start of a key the next text may complete.
-        let mut keep = clean.len().saturating_sub(longest.saturating_sub(1));
-        while !clean.is_char_boundary(keep) {
-            keep -= 1;
-        }
-        self.held = clean[keep..].to_owned();
-        // Nothing new to emit (an empty chunk, such as HTTP/2's closing frame, or half a character): the piece held
-        // stays held, so the stream still ends on it joined to the tail.
-        if keep == 0 {
-            return String::new();
-        }
-        std::mem::replace(&mut self.ready, clean[..keep].to_owned())
-    }
-
-    /// The rest, with `text`, the stream's last undecoded bytes: the last clean piece and the tail, as one.
-    fn finish(&mut self, text: &str) -> String {
-        self.held.push_str(text);
-        let held = std::mem::take(&mut self.held);
-        let tail = self.clean(&held);
-        std::mem::take(&mut self.ready) + &tail
-    }
-}
-
+/// A `200` stream is guarded by `ModelStreamGuard`: held raw SSE frames are dropped and the stream aborts with
+/// `502 MODEL_STREAM_REFUSED` if the configured key is detected raw, JSON-escaped, or split across deltas.
 async fn run(stream: u64, request: reqwest::RequestBuilder, emit: &Emit, key: Option<&str>) {
     let done = |status: u16, code: Option<&str>| {
         let mut detail = json!({ "stream": stream, "done": true, "status": status });
@@ -972,7 +897,7 @@ async fn run(stream: u64, request: reqwest::RequestBuilder, emit: &Emit, key: Op
         let mut body = response.bytes_stream();
         let mut total = 0usize;
         let mut pending = Vec::new();
-        let mut redactor = Redactor::new(key);
+        let mut guard = ModelStreamGuard::new(key);
         while let Some(chunk) = body.next().await {
             let Ok(chunk) = chunk else {
                 return (status, Some(UNREACHABLE));
@@ -982,14 +907,17 @@ async fn run(stream: u64, request: reqwest::RequestBuilder, emit: &Emit, key: Op
                 return (status, Some(STREAM_LIMIT));
             }
             pending.extend_from_slice(&chunk);
-            emit_text(stream, &redactor.take(&take_text(&mut pending)), emit);
+            match guard.take(&take_text(&mut pending)) {
+                StreamGuardStep::Emit(out) => emit_text(stream, &out, emit),
+                StreamGuardStep::Refused => return (502, Some(STREAM_REFUSED)),
+                StreamGuardStep::Limit => return (status, Some(STREAM_LIMIT)),
+            }
         }
-        // One last chunk: the last clean piece joined to the tail, never the tail alone.
-        emit_text(
-            stream,
-            &redactor.finish(&String::from_utf8_lossy(&pending)),
-            emit,
-        );
+        match guard.finish(&String::from_utf8_lossy(&pending)) {
+            StreamGuardStep::Emit(out) => emit_text(stream, &out, emit),
+            StreamGuardStep::Refused => return (502, Some(STREAM_REFUSED)),
+            StreamGuardStep::Limit => return (status, Some(STREAM_LIMIT)),
+        }
         (status, None)
     })
     .await;
