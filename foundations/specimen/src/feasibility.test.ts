@@ -121,19 +121,33 @@ describe('native specimen feasibility in Chromium', () => {
 		}
 	});
 
-	it('fills as Playwright 1.65 does: after inert and read-only clear, focusing the outer editor', async () => {
+	it('fills as Playwright 1.65 does: after inert, disabled and read-only clear', async () => {
 		const filled = await bench.render({ id: 'actionable', checkpoint: 'filled' });
 		const root = filled.channels.dom.raw;
 		// Each fill waited until its control was released: inert (also inside a delegatesFocus
 		// host's shadow root) or read-only by `aria-readonly="TRUE"`.
 		expect(root).toContain('data-date-inert="false"');
 		expect(root).toContain('data-delegated-inert="false"');
+		// A delegatesFocus host's inner control is the one checked for enabled and editable (#3385).
+		expect(root).toContain('data-delegated-disabled="false"');
+		expect(root).toContain('data-delegated-readonly="false"');
+		// A host disabled or read-only itself (form-associated, `aria-disabled` or
+		// `aria-readonly`) still holds the fill.
+		expect(root).toContain('data-form-host-disabled="false"');
+		expect(root).toContain('data-aria-host-disabled="false"');
+		expect(root).toContain('data-aria-host-readonly="false"');
 		expect(root).toContain('data-readonly-at-input="false"');
 		// A nested contenteditable is filled with its outermost editable ancestor focused. Chromium
 		// 159 focuses it on selecting the text in either order, so this records the result only.
 		expect(root).toContain('data-editor-focus="outer"');
 		// A malformed date no longer fails the fill: the browser leaves the field empty.
 		expect(root).toContain('data-malformed-value=""');
+	});
+
+	it('names the state a fill waited for when the deadline passes', async () => {
+		await expect(
+			bench.render({ id: 'unactionable', checkpoint: 'after-run', timeoutMs: 3000 })
+		).rejects.toThrow("target 'locked' is not enabled");
 	});
 
 	it("gives a dedicated worker the context's locale", async () => {
