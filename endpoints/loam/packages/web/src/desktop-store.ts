@@ -43,6 +43,32 @@ import {
 	UPSERT_TABLES,
 } from '@lushly-dev/local-db/support';
 import type { DesktopInvoke } from './desktop-ipc.js';
+import type { MovedFrom } from './desktop-move.js';
+
+/** The webview's databases, as `host.ts` names them, written out so first paint exports nothing more to this chunk. */
+export const STORE_DB = 'loam-store';
+export const JOURNAL_DB = 'loam-journal';
+
+/** The move from IndexedDB, in a chunk of its own: only a profile with something in IndexedDB loads it. */
+const moving = () => import('./desktop-move.js');
+
+/**
+ * Table names and ids cross as JSON strings, which Tauri refuses with a lone surrogate: stored as U+FFFD, as
+ * `toWellFormed()` would, written out so an engine before ES2024 (WKWebView before Safari 16.4) needs none.
+ */
+export function wellFormed(text: string): string {
+	let out = '';
+	for (let index = 0; index < text.length; index++) {
+		const unit = text.charCodeAt(index);
+		const next = text.charCodeAt(index + 1);
+		if (unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+			out += text.slice(index, index + 2);
+			index++;
+		} else out += unit >= 0xd800 && unit <= 0xdfff ? '\ufffd' : text.charAt(index);
+	}
+	return out;
+}
+
 import type { HostKernel, HostKernelOptions, ready } from './host.js';
 import { type LocalWorkspacePorts, localWorkspaceBackup } from './local-workspace.js';
 
@@ -80,6 +106,17 @@ export const MOVE_FAILED_NOTICE: StoreNotice = {
 	heading: 'Loam could not set up its store',
 	message: 'Nothing was lost. Restart Loam to try again.',
 };
+
+/** The status notice when the move from IndexedDB failed this run (10.5): nothing was lost, and the next start tries again. */
+export const MOVE_FAILED_MESSAGE =
+	'Loam could not move this workspace into its store file. Nothing was lost: it stays where it was, and Loam tries again at the next start.';
+
+/**
+ * The status notice while IndexedDB holds, or may hold, what the move did not verify (10.5's step 1): that is kept. Here, not in
+ * the move's chunk, so that a step 1 that could not load the chunk can show it.
+ */
+export const LEFTOVER_NOTICE =
+	"Loam could not verify all of the webview's old store. It kept any data it could not verify, and opened your workspace from the store file.";
 
 /** The status notice while this start's automatic backup failed (D182). At most 200 characters, as a toast is. */
 export const BACKUP_FAILED_MESSAGE =
@@ -128,23 +165,6 @@ async function send(link: StoreLink, command: string, args: Record<string, unkno
 		if (refused.code === STORE_STALE) link.onStale?.();
 		throw refused;
 	}
-}
-
-/**
- * Table names and ids cross as JSON strings, which Tauri refuses with a lone surrogate: stored as U+FFFD, as
- * `toWellFormed()` would, written out so an engine before ES2024 (WKWebView before Safari 16.4) needs none.
- */
-function wellFormed(text: string): string {
-	let out = '';
-	for (let index = 0; index < text.length; index++) {
-		const unit = text.charCodeAt(index);
-		const next = text.charCodeAt(index + 1);
-		if (unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-			out += text.slice(index, index + 2);
-			index++;
-		} else out += unit >= 0xd800 && unit <= 0xdfff ? '\ufffd' : text.charAt(index);
-	}
-	return out;
 }
 
 /** At most this many keys go to SQL; `queryRows` applies any others, so SQLite's expression depth is never reached. */
@@ -462,6 +482,8 @@ export class DesktopStoreAdapter implements DataAdapter {
  */
 export class DesktopJournalSink implements JournalSink {
 	private appending: Promise<unknown> = Promise.resolve();
+	/** The kernel's adapter on the same file and lease, for the desktop suite's D52 measurement (10.5). */
+	store?: DesktopStoreAdapter;
 
 	constructor(
 		private readonly link: StoreLink,
@@ -587,7 +609,8 @@ export function probeDatabase(
 				remove(() => settle('absent'));
 				return;
 			}
-			if (!db.objectStoreNames.contains(store)) {
+			// Only the one object store its writer makes: a database holding any other is not the move's to judge empty.
+			if (db.objectStoreNames.length !== 1 || !db.objectStoreNames.contains(store)) {
 				db.close();
 				settle('failed');
 				return;
@@ -610,24 +633,32 @@ export function probeDatabase(
 	});
 }
 
-/** Whether both IndexedDB databases are absent or hold nothing: the move's step 2, "nothing to move". */
-async function nothingToMove(factory: IDBFactory | undefined): Promise<boolean> {
-	if (!factory) return false;
-	const found = await Promise.all([
-		// `host.ts`'s `STORE_NAME` and `JOURNAL_NAME`, written out so first paint exports nothing more to this chunk.
-		probeDatabase(factory, 'loam-store', 'records'),
-		probeDatabase(factory, 'loam-journal', 'entries'),
+/** Each IndexedDB database's probe: `'absent'`, `'failed'`, or its count (10.5's move, step 2). */
+async function probeBoth(
+	factory: IDBFactory | undefined
+): Promise<{ store: 'absent' | 'failed' | number; journal: 'absent' | 'failed' | number }> {
+	if (!factory) return { store: 'failed', journal: 'failed' };
+	const [store, journal] = await Promise.all([
+		probeDatabase(factory, STORE_DB, 'records'),
+		probeDatabase(factory, JOURNAL_DB, 'entries'),
 	]);
-	return found.every((answer) => answer === 'absent' || answer === 0);
+	return { store, journal };
 }
 
-/** Whether the file is `ready`: the host takes a write, an empty one included, only then. */
-async function isReady(link: StoreLink): Promise<boolean> {
+/** The host's fixed refusal of a write while the file is not `ready`. */
+const NOT_READY = 'The store is not ready for writes yet.';
+
+/**
+ * Whether the file is `ready`: the host takes a write, an empty one included, only then, and refuses it otherwise with
+ * its fixed `NOT_READY`. Any other refusal, a lost answer among them, leaves it `unknown`.
+ */
+async function readiness(link: StoreLink): Promise<'ready' | 'not-ready' | 'unknown'> {
 	try {
 		await send(link, 'store_write', { puts: [], removes: [] });
-		return true;
-	} catch {
-		return false;
+		return 'ready';
+	} catch (error) {
+		const { code, message } = refusal(error);
+		return code === 'STORAGE_ERROR' && message === NOT_READY ? 'not-ready' : 'unknown';
 	}
 }
 
@@ -636,7 +667,15 @@ export interface DesktopBoot {
 	store: DesktopStoreAdapter;
 	journal: DesktopJournalSink;
 	localWorkspace: LocalWorkspaceBackup;
+	/** Status notices to show once stage B has loaded. */
+	notices: string[];
 	started(kernel: LoamKernel): void;
+}
+
+/** The profile stays on IndexedDB this run, with a status notice when the move failed. */
+export interface StayOnIndexedDb {
+	indexedDB: true;
+	notice?: string;
 }
 
 export interface DesktopStoreOptions {
@@ -646,17 +685,25 @@ export interface DesktopStoreOptions {
 	reload?(): void;
 }
 
+/** Shows `message` as a sticky status notice once stage B has loaded. */
+export function showNotice(kernel: LoamKernel, message: string): void {
+	void kernel.appsReady
+		.then(() => kernel.call('toast-show', { message, tone: 'warning', sticky: true }))
+		.catch(() => undefined);
+}
+
 /**
- * Chooses the desktop's store (10.5): the file when it is `ready`, or when the webview's IndexedDB holds nothing (a
- * new profile, made `ready` by a zero-count `commit`); `undefined`, IndexedDB as before, for a profile whose IndexedDB
- * holds records or cannot be read, which step 11e's move takes; or a notice in place of the kernel, when the host
- * lost the lock or cannot open the file. With `sharedWebviewStore` no IndexedDB database is opened: it is another data
+ * Chooses the desktop's store and moves IndexedDB's data into it (10.5): the file when it is `ready`, after step 1 has
+ * finished an interrupted drop; a new profile's file made `ready` by a zero-count `commit`; a profile whose IndexedDB
+ * holds records moved, checked, committed and dropped (steps 3 to 6); IndexedDB again for this run, with a notice, when
+ * the move or its probe fails, and the next start tries again; or a notice in place of the kernel when the host lost
+ * the lock or cannot open the file. With `sharedWebviewStore` no IndexedDB database is opened: it is another data
  * directory's.
  */
 export async function openDesktopStore(
 	invoke: DesktopInvoke,
 	options: DesktopStoreOptions = {}
-): Promise<DesktopBoot | { notice: StoreNotice } | undefined> {
+): Promise<DesktopBoot | { notice: StoreNotice } | StayOnIndexedDb> {
 	let opened: StoreOpened;
 	try {
 		opened = (await invoke('store_open', {})) as StoreOpened;
@@ -670,14 +717,14 @@ export async function openDesktopStore(
 			console.warn(
 				`The desktop host answered store_open without the store (${code}): staying on IndexedDB`
 			);
-			return undefined;
+			return { indexedDB: true };
 		}
 		throw refusal(error);
 	}
 	// Not the store's answer: the same host, read the same way.
 	if (typeof opened?.lease !== 'string' || typeof opened.state !== 'string') {
 		console.warn('The desktop host answered store_open without a lease: staying on IndexedDB');
-		return undefined;
+		return { indexedDB: true };
 	}
 	let stale = false;
 	let kernel: LoamKernel | undefined;
@@ -690,62 +737,140 @@ export async function openDesktopStore(
 			void kernel?.call('toast-show', { message: STALE_MESSAGE, tone: 'danger', sticky: true });
 		},
 	};
+	// An engine that refuses IndexedDB (a getter that throws) reads as one with none: every probe `failed`.
+	let factory: IDBFactory | undefined;
+	try {
+		factory = options.indexedDB ?? globalThis.indexedDB;
+	} catch {
+		factory = undefined;
+	}
+	const notices: string[] = [];
+	const failed = (reason: string) => {
+		console.warn(`${STORE_MOVE_FAILED}: ${reason}`);
+	};
 	let journalLast = opened.journalLast;
-	if (opened.state !== 'ready') {
-		const factory = options.indexedDB ?? globalThis.indexedDB;
-		if (!opened.sharedWebviewStore && !(await nothingToMove(factory))) return undefined;
-		try {
-			if (opened.state === 'moving') await send(link, 'store_move', { step: { abort: {} } });
-			({ journalLast } = (await send(link, 'store_move', {
-				step: { commit: { counts: { records: {}, journal: 0 } } },
-			})) as { journalLast: number });
-		} catch (error) {
-			console.warn(`${STORE_MOVE_FAILED}: the new profile's store could not be made ready`, error);
-			// The commit may have landed and only its answer been lost (10.5's move, "An abort refused because the file is
-			// ready"). An empty `store_write` tells the two apart, since the host takes a write only once the file is
-			// `ready`: then IndexedDB is no longer this profile's store, so reload, and the next page load boots on the
-			// file. A file that refuses it too stays `empty`, and this run boots on IndexedDB as before, never in a loop.
-			if (await isReady(link)) {
-				(options.reload ?? (() => location.reload()))();
-				return { notice: RELOAD_NOTICE };
+	if (opened.state === 'ready') {
+		// Step 1: a drop interrupted finishes, of what was verified alone; anything else is kept, with the notice.
+		// The file is this profile's store whatever IndexedDB holds: a step 1 that fails keeps IndexedDB, with the notice.
+		if (!opened.sharedWebviewStore) {
+			try {
+				const found = await probeBoth(factory);
+				const kept = !factory
+					? { reason: 'IndexedDB was kept: it could not be opened', notice: LEFTOVER_NOTICE }
+					: found.store !== 'absent' || found.journal !== 'absent'
+						? await (await moving()).leftovers(factory, found, opened.movedFrom as MovedFrom | null)
+						: undefined;
+				if (kept) {
+					failed(kept.reason);
+					notices.push(kept.notice);
+				}
+			} catch (error) {
+				failed(
+					`IndexedDB was kept: it could not be checked (${(error as Error)?.name ?? 'error'})`
+				);
+				notices.push(LEFTOVER_NOTICE);
 			}
-			return opened.sharedWebviewStore ? { notice: MOVE_FAILED_NOTICE } : undefined;
+		}
+	} else {
+		const move = (step: Record<string, unknown>) => send(link, 'store_move', { step });
+		const read = (op: Record<string, unknown>) => send(link, 'store_read', { op });
+		const found = opened.sharedWebviewStore
+			? ({ store: 'absent', journal: 'absent' } as const)
+			: await probeBoth(factory);
+		// What a drop after the commit kept: a database that gained records since it was read, shown as step 1's notice.
+		let keptAfterCommit: string[] = [];
+		try {
+			if (found.store === 'failed' || found.journal === 'failed') {
+				throw Object.assign(new Error('IndexedDB could not be read by name'), {
+					name: 'MoveFailure',
+				});
+			}
+			const present = { store: found.store, journal: found.journal };
+			if (!(Number(found.store) > 0) && !(Number(found.journal) > 0)) {
+				// Step 2, nothing to move: a new profile starts on the file, with no `moved_from`, and an empty database
+				// left behind is dropped once the file has committed.
+				if (opened.state === 'moving') await move({ abort: {} });
+				({ journalLast } = (await move({
+					commit: { counts: { records: {}, journal: 0 } },
+				})) as { journalLast: number });
+				if (factory && (found.store !== 'absent' || found.journal !== 'absent')) {
+					keptAfterCommit = await (await moving()).dropEmpty(factory, present);
+				}
+			} else {
+				// Steps 3 to 5, then 6: the drop, only once the file has committed.
+				({ journalLast, kept: keptAfterCommit } = await (await moving()).moveProfile(
+					factory as IDBFactory,
+					present,
+					move,
+					read
+				));
+			}
+		} catch (error) {
+			failed(
+				error instanceof Error && error.name === 'MoveFailure'
+					? error.message
+					: `the move was refused (${refusal(error).code})`
+			);
+			// The commit may have landed and only its answer been lost (10.5's move, "An abort refused because the file is
+			// ready"): an `abort`, which the file refuses once `ready`, and then an empty `store_write`, which it takes only
+			// then, tell the two apart. Then IndexedDB is no longer this profile's store, so reload, and the next page load
+			// boots on the file and step 1 finishes the drop.
+			// IndexedDB is this run's store only once the file has said it is not `ready`: when neither the abort nor the
+			// empty write is answered, the commit may have landed, so the shell shows a notice in place of the kernel.
+			try {
+				await move({ abort: {} });
+			} catch {
+				const answer = await readiness(link);
+				if (answer === 'ready') {
+					(options.reload ?? (() => location.reload()))();
+					return { notice: RELOAD_NOTICE };
+				}
+				if (answer === 'unknown') return { notice: MOVE_FAILED_NOTICE };
+			}
+			if (opened.sharedWebviewStore) return { notice: MOVE_FAILED_NOTICE };
+			return { indexedDB: true, notice: MOVE_FAILED_MESSAGE };
+		}
+		if (keptAfterCommit.length > 0) {
+			failed(`IndexedDB was kept: ${keptAfterCommit.join('; ')}`);
+			notices.push(LEFTOVER_NOTICE);
 		}
 	}
 	const store = new DesktopStoreAdapter(link);
+	const sink = new DesktopJournalSink(link, journalLast);
+	// The desktop suite's D52 measurement lists and writes through the kernel's own adapter (10.5, "The measurement"),
+	// which the sink the shell already holds carries: nothing a page could not reach through it already (D54).
+	sink.store = store;
 	return {
 		store,
-		journal: new DesktopJournalSink(link, journalLast),
+		journal: sink,
 		// Nothing evicts the file, so Settings > Limits reports it `persistent`.
 		localWorkspace: localWorkspaceBackup(store, {
 			...options.localWorkspace,
 			storage: { persist: async () => true },
 		}),
+		notices,
 		started(started) {
 			kernel = started;
-			if (opened.lastBackup?.ok === false) {
-				void started.appsReady
-					.then(() =>
-						started.call('toast-show', {
-							message: BACKUP_FAILED_MESSAGE,
-							tone: 'warning',
-							sticky: true,
-						})
-					)
-					.catch(() => undefined);
-			}
+			if (opened.lastBackup?.ok === false) showNotice(started, BACKUP_FAILED_MESSAGE);
+			for (const notice of notices) showNotice(started, notice);
 		},
 	};
 }
 
-/** `createHostKernel`'s desktop branch: the kernel on the file, a notice in place of it, or `undefined` for IndexedDB. */
+/** `createHostKernel`'s desktop branch: the kernel on the file, a notice in place of it, or IndexedDB's. */
 export async function desktopKernel(
 	options: HostKernelOptions & { desktop: DesktopInvoke },
-	kernelOn: typeof ready
-): Promise<HostKernel | undefined> {
+	kernelOn: typeof ready,
+	onIndexedDb: (options: HostKernelOptions) => Promise<HostKernel>
+): Promise<HostKernel> {
 	const opened = await openDesktopStore(options.desktop, options);
-	if (!opened) return undefined;
-	if ('notice' in opened) return { kind: 'notice', notice: opened.notice };
+	if ('notice' in opened && !('indexedDB' in opened))
+		return { kind: 'notice', notice: opened.notice };
+	if ('indexedDB' in opened) {
+		const host = await onIndexedDb(options);
+		if (opened.notice && host.kind === 'ready') showNotice(host.kernel, opened.notice);
+		return host;
+	}
 	const ready = await kernelOn(
 		options,
 		opened.store,

@@ -3,9 +3,11 @@
  * file, its journal replayed from it and a reload restoring from it, `Export local workspace` round-tripped,
  * `loam-desktop store backup` while the app runs read by `SqliteAdapter` with `readOnly`, the automatic backup at
  * each start (D182) with its retention, its leftover `.partial` and its failure, and `store.lock` held by another
- * process. The move from IndexedDB is step 11e's.
+ * process; and from step 11e the move from IndexedDB: the A4 workspace moved, a move interrupted after a chunk and
+ * after `committed`, and a record IndexedDB gained afterwards kept with the notice.
  */
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
 	chmodSync,
 	existsSync,
@@ -24,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { replayKernel } from '@lushly-dev/loam-kernel/testing';
 import { SqliteAdapter } from '@lushly-dev/local-db/sqlite';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { bundlePage } from './bundle';
 import { binary, type Desktop, openDesktop, pageText, writeData } from './harness';
 import { connectionFile } from './inbound';
 
@@ -406,3 +409,169 @@ setInterval(() => {}, 1000);`;
 	});
 	return child;
 }
+
+/** What the seed page answers: the A4 tables' counts and digests, by 10.5's rule. */
+interface Seeded {
+	counts: Record<string, number>;
+	digests: Record<string, string>;
+}
+
+/**
+ * One session whose webview IndexedDB holds a profile to move, as a desktop on IndexedDB before step 11d would. The
+ * suite cannot seed IndexedDB across a relaunch: under `msedgedriver` WebView2 runs each session on a profile of its own
+ * (the app's `data/webview` stays empty), so it is done in one session. The store file starts `empty` with a stray row,
+ * so the new profile's zero-count `commit` is refused and aborted, and the shell boots on IndexedDB with the move's
+ * notice, the kernel writing its own records and journal there; the seed page adds the A4 workspace; the next page load
+ * finds IndexedDB holding records and moves it.
+ */
+async function profileOnIndexedDb(): Promise<{ desktop: Desktop; seeded: Seeded }> {
+	const data = await writeData();
+	directories.push(data);
+	emptyStoreFile(storeFile(data));
+	const stray = new DatabaseSync(storeFile(data));
+	stray.exec(`INSERT INTO records (tbl, id, value) VALUES ('stray', 'x', '{}')`);
+	stray.close();
+	const desktop = await start(data);
+	expect((await desktop.call('shell-info-get')).data).toMatchObject({ store: 'indexeddb' });
+	await desktop.browser.waitUntil(
+		async () => (await pageText(desktop.browser)).includes('could not move this workspace'),
+		{ timeout: 20_000 }
+	);
+	await desktop.browser.setTimeout({ script: 120_000 });
+	await desktop.browser.execute(await bundlePage('seed'));
+	const seeded = (await desktop.browser.execute(async () =>
+		(window as unknown as { loamSeed(kind: string): Promise<unknown> }).loamSeed('a4')
+	)) as Seeded;
+	// Every record of the A4 workspace reached IndexedDB: the move is checked against all of it.
+	expect(seeded.counts).toEqual({ 'd52-a4-document': 2_000, 'd52-a4-document-link': 20_000 });
+	return { desktop, seeded };
+}
+
+/** `moved_from` as the file keeps it. */
+function movedFrom(data: string): {
+	from: string;
+	counts: { records: Record<string, number>; journal: number };
+	digests: Record<string, string>;
+} | null {
+	const database = new DatabaseSync(storeFile(data), { readOnly: true });
+	try {
+		const row = database.prepare("SELECT value FROM desktop_meta WHERE key = 'moved_from'").get() as
+			| { value: string }
+			| undefined;
+		return JSON.parse(row?.value ?? 'null');
+	} finally {
+		database.close();
+	}
+}
+
+/** The file's digest of `table`'s rows, by 10.5's rule, for comparing with the seed page's. */
+function tableDigest(data: string, table: string): string {
+	const database = new DatabaseSync(storeFile(data), { readOnly: true });
+	try {
+		const rows = database
+			.prepare('SELECT tbl, id, value FROM records WHERE tbl = ?')
+			.all(table) as Array<{ tbl: string; id: string; value: string }>;
+		rows.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+		return createHash('sha256')
+			.update(
+				rows.map(({ tbl, id, value }) => `${JSON.stringify([tbl, id, value])}\n`).join(''),
+				'utf8'
+			)
+			.digest('hex');
+	} finally {
+		database.close();
+	}
+}
+
+/** The lines the app logged that end with `text`. */
+const logged = (desktop: Desktop, text: string) =>
+	desktop.stderr.lines.filter((line) => line.trimEnd().endsWith(text)).length;
+
+/** Waits until the app has logged `text` `times` times. */
+async function untilLogged(desktop: Desktop, text: string, times = 1): Promise<void> {
+	const until = Date.now() + 120_000;
+	while (logged(desktop, text) < times) {
+		if (Date.now() > until) throw new Error(`the app never logged "${text}" ${times} times`);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+}
+
+/** Reloads the page at once, ending its lease mid-move as a crash ends it, and waits for the next shell. */
+async function interrupt(desktop: Desktop): Promise<void> {
+	await desktop.browser.execute(() => location.reload());
+	await desktop.ready();
+}
+
+/** Expects the A4 tables in the file equal to what the seed page wrote, and IndexedDB gone. */
+async function expectMoved(desktop: Desktop, seeded: Seeded): Promise<void> {
+	expect((await desktop.call('shell-info-get')).data).toMatchObject({ store: 'sqlite' });
+	const moved = movedFrom(desktop.data);
+	expect(moved?.from).toBe('indexeddb');
+	for (const [table, count] of Object.entries(seeded.counts)) {
+		expect(moved?.counts.records[table], table).toBe(count);
+		expect(tableDigest(desktop.data, table), table).toBe(seeded.digests[table]);
+	}
+	expect(moved?.counts.journal).toBeGreaterThan(0);
+	const { listed, probed } = await webviewDatabases(desktop);
+	expect(listed).not.toContain('loam-store');
+	expect(listed).not.toContain('loam-journal');
+	expect(probed).toEqual({ 'loam-store': 'absent', 'loam-journal': 'absent' });
+}
+
+describe('P6-D8: the move from IndexedDB on the desktop (step 11e)', () => {
+	it('P6-D8: moves the A4 workspace from IndexedDB, its counts and content equal, IndexedDB gone and moved_from set', async () => {
+		const { desktop, seeded } = await profileOnIndexedDb();
+		await interrupt(desktop);
+		await expectMoved(desktop, seeded);
+		expect(logged(desktop, 'store move: committed')).toBe(1);
+		// The kernel's journal continues from the moved one's last entry.
+		const last = (await desktop.browser.execute(async () => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				journal: { read(range: object): Promise<Array<{ seq: number }>> };
+			};
+			return shell.journal.read({ last: 1 });
+		})) as Array<{ seq: number }>;
+		expect(last[0]?.seq).toBeGreaterThanOrEqual(movedFrom(desktop.data)?.counts.journal ?? 0);
+	});
+
+	it('P6-D8: a move interrupted after chunk 3 begins again and completes; interrupted after committed, it does not move twice', async () => {
+		process.env.LOAM_DESKTOP_STORE_CHUNK_BYTES = String(16 * 1024);
+		let desktop: Desktop;
+		let seeded: Seeded;
+		try {
+			({ desktop, seeded } = await profileOnIndexedDb());
+		} finally {
+			delete process.env.LOAM_DESKTOP_STORE_CHUNK_BYTES;
+		}
+		// The reload that starts the move, then another as soon as chunk 3 is written: the lease ends mid-move.
+		const reload = () => desktop.browser.execute(() => location.reload()).catch(() => undefined);
+		void reload();
+		await untilLogged(desktop, 'store move: chunk 3 written');
+		void reload();
+		// The next page load begins again; interrupted again the moment it has committed, before or during the drop.
+		await untilLogged(desktop, 'store move: committed');
+		await interrupt(desktop);
+		expect(logged(desktop, 'store move: begun')).toBe(2);
+		await expectMoved(desktop, seeded);
+		expect(logged(desktop, 'store move: begun')).toBe(2);
+		expect(logged(desktop, 'store move: committed')).toBe(1);
+	});
+
+	it('P6-D8: a record added to IndexedDB after the move is kept at the next start, with the notice', async () => {
+		const { desktop, seeded } = await profileOnIndexedDb();
+		await interrupt(desktop);
+		await expectMoved(desktop, seeded);
+		await desktop.browser.execute(await bundlePage('seed'));
+		await desktop.browser.execute(async () =>
+			(window as unknown as { loamSeed(kind: string): Promise<unknown> }).loamSeed('later')
+		);
+		await interrupt(desktop);
+		await desktop.browser.waitUntil(
+			async () => (await pageText(desktop.browser)).includes('kept any data it could not verify'),
+			{ timeout: 20_000 }
+		);
+		const { listed } = await webviewDatabases(desktop);
+		expect(listed).toContain('loam-store');
+		expect((await desktop.call('shell-info-get')).data).toMatchObject({ store: 'sqlite' });
+	});
+});

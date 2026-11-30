@@ -116,13 +116,13 @@ export type HostKernel =
 
 /** Take the journal's writer lock, then create the kernel over the IndexedDB stores. */
 export async function createHostKernel(options: HostKernelOptions): Promise<HostKernel> {
-	// The desktop's store file first (phase 6 specification, 10.5), from a chunk of its own: `undefined` is IndexedDB.
+	// The desktop's store file first (phase 6 specification, 10.5), from a chunk of its own, which falls back to IndexedDB.
 	if (options.desktop) {
-		const kernel = await (await import('./desktop-store.js')).desktopKernel(
+		return (await import('./desktop-store.js')).desktopKernel(
 			options as HostKernelOptions & { desktop: DesktopInvoke },
-			ready
+			ready,
+			createBrowserKernel
 		);
-		if (kernel) return kernel;
 	}
 	return createBrowserKernel(options);
 }

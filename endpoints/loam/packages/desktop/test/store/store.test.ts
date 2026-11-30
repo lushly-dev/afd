@@ -4,16 +4,28 @@
  * rows and parameters; `DesktopJournalSink` passes `IndexedDbJournalSink`'s cases; and the boot puts a new profile on
  * the file while a profile whose IndexedDB holds records stays there until step 11e.
  */
+import { createHash } from 'node:crypto';
 import type { JournalRecord } from '@lushly-dev/afd-core';
+import { IndexedDbJournalSink } from '@lushly-dev/afd-core/journal-indexeddb';
 import { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
 import { queryRows, type Row } from '@lushly-dev/local-db/support';
 import { runDataAdapterContract } from '@lushly-dev/local-db/testing';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+	chunk,
+	dropVerified,
+	journalDigest,
+	LEFTOVER_MESSAGE,
+	sha256Hex,
+	storeDigest,
+} from '../../../web/src/desktop-move.ts';
+import {
 	DesktopJournalSink,
 	DesktopStoreAdapter,
 	LOCKED_NOTICE,
+	MOVE_FAILED_MESSAGE,
+	MOVE_FAILED_NOTICE,
 	openDesktopStore,
 	probeDatabase,
 	STORE_STALE,
@@ -423,12 +435,12 @@ async function databases(factory: IDBFactory): Promise<string[]> {
 	return (await factory.databases()).map(({ name }) => String(name)).sort();
 }
 
-describe('P6-D8: the boot on the file, for a profile whose IndexedDB holds nothing (step 11d)', () => {
+describe('P6-D8: the boot on the file (steps 11d and 11e)', () => {
 	it('boots a new profile on the file, creating neither IndexedDB database', async () => {
 		const harness = started();
 		const factory = new IDBFactory();
 		const boot = await openDesktopStore(harness.invoke, { indexedDB: factory });
-		if (!boot || 'notice' in boot) throw new Error('expected the file');
+		if (!('store' in boot)) throw new Error('expected the file');
 		expect(await databases(factory)).toEqual([]);
 		expect(await probeDatabase(factory, 'loam-store', 'records')).toBe('absent');
 		await boot.store.create('notes', { id: 'n1' });
@@ -437,22 +449,10 @@ describe('P6-D8: the boot on the file, for a profile whose IndexedDB holds nothi
 		// The next page load reads the same file, `ready`, with the journal's last `seq`.
 		await harness.pageLoad();
 		const reloaded = await openDesktopStore(harness.invoke, { indexedDB: factory });
-		if (!reloaded || 'notice' in reloaded) throw new Error('expected the file');
+		if (!('store' in reloaded)) throw new Error('expected the file');
 		expect(reloaded.journal.journalLast).toBe(1);
 		expect(await reloaded.store.get('notes', 'n1')).toEqual({ id: 'n1' });
 		expect((await reloaded.journal.append(record('next'))).seq).toBe(2);
-	});
-
-	it('stays on IndexedDB while it holds records, leaving the file empty for the move', async () => {
-		const harness = started();
-		const factory = await seededIndexedDb();
-		expect(await openDesktopStore(harness.invoke, { indexedDB: factory })).toBeUndefined();
-		await harness.pageLoad();
-		const opened = (await harness.invoke('store_open', {})) as { state: string };
-		expect(opened.state).toBe('empty');
-		const store = new IndexedDbAdapter({ name: 'loam-store', indexedDB: factory });
-		expect(await store.get('settings', 'theme')).toEqual({ id: 'theme', value: 'dark' });
-		await store.close();
 	});
 
 	it('finds a database by name, deletes one with no object store, and fails a probe otherwise', async () => {
@@ -480,7 +480,10 @@ describe('P6-D8: the boot on the file, for a profile whose IndexedDB holds nothi
 		});
 		expect(await probeDatabase(factory, 'loam-store', 'records')).toBe('failed');
 		const harness = started();
-		expect(await openDesktopStore(harness.invoke, { indexedDB: factory })).toBeUndefined();
+		expect(await openDesktopStore(harness.invoke, { indexedDB: factory })).toEqual({
+			indexedDB: true,
+			notice: MOVE_FAILED_MESSAGE,
+		});
 		await harness.pageLoad();
 		expect(((await harness.invoke('store_open', {})) as { state: string }).state).toBe('empty');
 		// Empty databases hold nothing: the profile boots on the file.
@@ -489,6 +492,8 @@ describe('P6-D8: the boot on the file, for a profile whose IndexedDB holds nothi
 		expect(await probeDatabase(empty, 'loam-store', 'records')).toBe(0);
 		const fresh = started();
 		expect(await openDesktopStore(fresh.invoke, { indexedDB: empty })).toHaveProperty('store');
+		// ...and the empty database is dropped once the file has committed, so no later start loads the move to check it.
+		expect(await databases(empty)).toEqual([]);
 	});
 
 	it('reloads when the commit landed but its answer was lost, rather than writing to IndexedDB', async () => {
@@ -519,7 +524,7 @@ describe('P6-D8: the boot on the file, for a profile whose IndexedDB holds nothi
 		};
 		expect(
 			await openDesktopStore(refusing, { indexedDB: new IDBFactory(), reload: () => reloads++ })
-		).toBeUndefined();
+		).toEqual({ indexedDB: true, notice: MOVE_FAILED_MESSAGE });
 		expect(reloads).toBe(1);
 		// A file that refuses every write (a full disk, a read-only file): the commit and the abort both fail, the file
 		// stays `empty`, and the run boots on IndexedDB rather than reloading again and again.
@@ -531,8 +536,29 @@ describe('P6-D8: the boot on the file, for a profile whose IndexedDB holds nothi
 		};
 		expect(
 			await openDesktopStore(full, { indexedDB: new IDBFactory(), reload: () => reloads++ })
-		).toBeUndefined();
+		).toEqual({ indexedDB: true, notice: MOVE_FAILED_MESSAGE });
 		expect(reloads).toBe(1);
+		// The commit lands, and then neither the abort nor the empty write is answered: whether the file is `ready` is not
+		// known, so the run is on neither store, and the notice stands in place of the kernel.
+		const silentHarness = started();
+		let silent = false;
+		const silence = async (command: string, args: Record<string, unknown>) => {
+			if (silent) throw new Error('lost');
+			const answer = await silentHarness.invoke(command, args);
+			if ((args.step as { commit?: unknown } | undefined)?.commit) {
+				silent = true;
+				throw new Error('lost');
+			}
+			return answer;
+		};
+		expect(
+			await openDesktopStore(silence, { indexedDB: new IDBFactory(), reload: () => reloads++ })
+		).toEqual({ notice: MOVE_FAILED_NOTICE });
+		expect(reloads).toBe(1);
+		await silentHarness.pageLoad();
+		expect(((await silentHarness.invoke('store_open', {})) as { state: string }).state).toBe(
+			'ready'
+		);
 	});
 
 	it('aborts a moving file before its zero-count commit', async () => {
@@ -545,7 +571,7 @@ describe('P6-D8: the boot on the file, for a profile whose IndexedDB holds nothi
 		});
 		await harness.pageLoad();
 		const boot = await openDesktopStore(harness.invoke, { indexedDB: new IDBFactory() });
-		if (!boot || 'notice' in boot) throw new Error('expected the file');
+		if (!('store' in boot)) throw new Error('expected the file');
 		expect(await boot.store.list('stray')).toEqual({ data: [], total: 0 });
 		expect(harness.stderr).toContain('loam-desktop: store move: aborted');
 	});
@@ -575,6 +601,10 @@ describe('P6-D8: the boot on the file, for a profile whose IndexedDB holds nothi
 		const boot = await openDesktopStore(invoke, { indexedDB: factory });
 		expect(boot).toHaveProperty('store');
 		expect(opened).toEqual([]);
+		// And on a `ready` file, step 1 checks nothing either.
+		await harness.pageLoad();
+		expect(await openDesktopStore(invoke, { indexedDB: factory })).toHaveProperty('store');
+		expect(opened).toEqual([]);
 	});
 
 	it('shows the host’s refusals in place of the kernel', async () => {
@@ -592,12 +622,12 @@ describe('P6-D8: the boot on the file, for a profile whose IndexedDB holds nothi
 			await openDesktopStore(async () => {
 				throw 'Command store_open not found';
 			})
-		).toBeUndefined();
+		).toEqual({ indexedDB: true });
 		// With an empty IndexedDB, where the boot would otherwise make the file ready through the fake.
 		for (const answer of [true, {}]) {
-			expect(
-				await openDesktopStore(async () => answer, { indexedDB: new IDBFactory() })
-			).toBeUndefined();
+			expect(await openDesktopStore(async () => answer, { indexedDB: new IDBFactory() })).toEqual({
+				indexedDB: true,
+			});
 		}
 		// The store's own refusals still stop the boot: the origin check, `STORAGE_ERROR`, and an error with no code.
 		for (const thrown of [
@@ -618,5 +648,546 @@ describe('P6-D8: the boot on the file, for a profile whose IndexedDB holds nothi
 		const harness = started();
 		await harness.invoke('store_open', {});
 		await expect(openDesktopStore(harness.invoke)).rejects.toMatchObject({ code: STORE_STALE });
+	});
+});
+
+/** The Web Locks API, as much of it as `IndexedDbJournalSink` needs to append, in Node. */
+const locks = {
+	request: async (name: string, options: unknown, callback?: (lock: unknown) => unknown) =>
+		(callback ?? (options as (lock: unknown) => unknown))({ name, mode: 'exclusive' }),
+} as unknown as LockManager;
+
+/** A profile on IndexedDB as the browser host left it: records in three tables and three journal entries. */
+async function seededProfile(factory = new IDBFactory()) {
+	const store = new IndexedDbAdapter({ name: 'loam-store', indexedDB: factory });
+	await store.create('settings', { id: 'theme', value: 'dark' });
+	await store.create('document', { id: 'd1', title: 'First', tags: ['a'], nested: { z: 1, a: 2 } });
+	await store.create('document', { id: 'd\ud800', title: 'Lone surrogate id' });
+	await store.create('app-notes', { id: 'p~x~k', value: '\u0000 and "quotes"' });
+	const rows = await store.snapshot();
+	await store.close();
+	const sink = new IndexedDbJournalSink({ name: 'loam-journal', indexedDB: factory, locks });
+	for (const command of ['a', 'b', 'c']) await sink.append(record(command));
+	const entries = await sink.read();
+	await sink.close();
+	return { factory, rows, entries };
+}
+
+/** Wraps `invoke` so that, from the first call `dies` picks, every call fails as a page that died would. */
+function dying(
+	invoke: (command: string, args: Record<string, unknown>) => Promise<unknown>,
+	dies: (
+		command: string,
+		args: Record<string, unknown>,
+		calls: number
+	) => 'before' | 'after' | false
+) {
+	let dead = false;
+	let calls = 0;
+	return async (command: string, args: Record<string, unknown>) => {
+		if (dead) throw new Error('the page is gone');
+		const when = dies(command, args, ++calls);
+		if (when === 'before') {
+			dead = true;
+			throw new Error('the page is gone');
+		}
+		const answer = await invoke(command, args);
+		if (when === 'after') {
+			dead = true;
+			throw new Error('the page is gone');
+		}
+		return answer;
+	};
+}
+
+const stepOf = (args: Record<string, unknown>) =>
+	Object.keys((args.step as Record<string, unknown> | undefined) ?? {})[0];
+
+/** Expects the file to hold exactly the seeded profile, read as the kernel reads it. */
+async function expectMoved(
+	boot: Awaited<ReturnType<typeof openDesktopStore>>,
+	seeded: Awaited<ReturnType<typeof seededProfile>>
+) {
+	if (!('store' in boot)) throw new Error(`expected the file, got ${JSON.stringify(boot)}`);
+	expect(await boot.store.snapshot()).toEqual(
+		seeded.rows.map(({ table, id, row }) => ({
+			table: table.toWellFormed(),
+			id: id.toWellFormed(),
+			row,
+		}))
+	);
+	expect(await boot.journal.read()).toEqual(seeded.entries);
+	expect(boot.journal.journalLast).toBe(3);
+}
+
+describe('P6-D8: the move from IndexedDB (step 11e)', () => {
+	it('moves a profile, checks it, commits moved_from, drops IndexedDB, and the journal continues', async () => {
+		const harness = started();
+		const seeded = await seededProfile();
+		const boot = await openDesktopStore(harness.invoke, { indexedDB: seeded.factory });
+		await expectMoved(boot, seeded);
+		expect(await databases(seeded.factory)).toEqual([]);
+		if (!('store' in boot)) return;
+		expect((await boot.journal.append(record('after'))).seq).toBe(4);
+		expect(boot.notices).toEqual([]);
+		// `moved_from` keeps the counts and digests, which the next page load reads, and IndexedDB is not recreated.
+		await harness.pageLoad();
+		const opened = (await harness.invoke('store_open', {})) as {
+			state: string;
+			movedFrom: { counts: unknown; digests: Record<string, string> };
+		};
+		expect(opened.state).toBe('ready');
+		expect(opened.movedFrom.counts).toEqual({
+			records: { 'app-notes': 1, document: 2, settings: 1 },
+			journal: 3,
+		});
+		expect(opened.movedFrom.digests['loam-store']).toMatch(/^[0-9a-f]{64}$/);
+		expect(harness.stderr).toEqual(
+			expect.arrayContaining([
+				'loam-desktop: store move: begun',
+				'loam-desktop: store move: committed',
+			])
+		);
+	});
+
+	it('finds a database by name that indexedDB.databases() does not list, and moves it in many chunks', async () => {
+		const seeded = await seededProfile();
+		const store = new IndexedDbAdapter({ name: 'loam-store', indexedDB: seeded.factory });
+		for (let index = 0; index < 60; index++)
+			await store.create('bulk', { id: `b${index}`, text: 'x'.repeat(200) });
+		const rows = await store.snapshot();
+		await store.close();
+		const hidden = new Proxy(seeded.factory, {
+			get(target, key) {
+				if (key === 'databases') return async () => [];
+				const value = Reflect.get(target, key) as unknown;
+				return typeof value === 'function' ? value.bind(target) : value;
+			},
+		});
+		process.env.LOAM_DESKTOP_STORE_CHUNK_BYTES = '2048';
+		const harness = (() => {
+			try {
+				return started();
+			} finally {
+				delete process.env.LOAM_DESKTOP_STORE_CHUNK_BYTES;
+			}
+		})();
+		const boot = await openDesktopStore(harness.invoke, { indexedDB: hidden });
+		await expectMoved(boot, { ...seeded, rows });
+		expect(harness.stderr.filter((line) => line.includes('written')).length).toBeGreaterThan(3);
+		expect(await databases(seeded.factory)).toEqual([]);
+	});
+
+	it.each([
+		[
+			'after begin',
+			(_command: string, args: Record<string, unknown>) =>
+				stepOf(args) === 'rows' ? 'before' : false,
+		],
+		[
+			'after a chunk',
+			(_: string, args: Record<string, unknown>) => (stepOf(args) === 'journal' ? 'before' : false),
+		],
+		[
+			'after the check',
+			(_: string, args: Record<string, unknown>) => (stepOf(args) === 'commit' ? 'before' : false),
+		],
+	] as const)(
+		'an interruption %s leaves IndexedDB whole, and the next start moves it',
+		async (_, dies) => {
+			const harness = started();
+			const seeded = await seededProfile();
+			const first = await openDesktopStore(dying(harness.invoke, dies), {
+				indexedDB: seeded.factory,
+			});
+			// The page is gone, so no answer says whether the file is `ready`: it boots on neither store.
+			expect(first).toEqual({ notice: MOVE_FAILED_NOTICE });
+			expect(await databases(seeded.factory)).toEqual(['loam-journal', 'loam-store']);
+			await harness.pageLoad();
+			await expectMoved(
+				await openDesktopStore(harness.invoke, { indexedDB: seeded.factory }),
+				seeded
+			);
+			expect(await databases(seeded.factory)).toEqual([]);
+		}
+	);
+
+	it('an interruption after commit, or a drop another connection blocks, is finished at the next start, with no second move', async () => {
+		const harness = started();
+		const seeded = await seededProfile();
+		// The commit lands; the page dies before its answer arrives, and before any drop.
+		const first = await openDesktopStore(
+			dying(harness.invoke, (_, args) => (stepOf(args) === 'commit' ? 'after' : false)),
+			{ indexedDB: seeded.factory }
+		);
+		expect('store' in first).toBe(false);
+		expect(await databases(seeded.factory)).toEqual(['loam-journal', 'loam-store']);
+		await harness.pageLoad();
+		const begun = harness.stderr.filter((line) => line.endsWith('store move: begun')).length;
+		// Step 1: each database equal to `moved_from`'s is dropped. Here another connection to `loam-journal`, which does
+		// not close when asked, blocks its drop: the drop gives up, and leaves nothing queued to run once it closes.
+		const holder = await new Promise<IDBDatabase>((resolve) => {
+			const request = seeded.factory.open('loam-journal');
+			request.onsuccess = () => resolve(request.result);
+		});
+		const second = await openDesktopStore(harness.invoke, { indexedDB: seeded.factory });
+		await expectMoved(second, seeded);
+		if ('store' in second) expect(second.notices).toEqual([]);
+		expect(await databases(seeded.factory)).toEqual(['loam-journal']);
+		// What that connection writes after the drop gave up is not erased when it closes.
+		await new Promise<void>((resolve, reject) => {
+			const transaction = holder.transaction('entries', 'readwrite');
+			transaction.objectStore('entries').put({ seq: 99, command: 'late' });
+			transaction.oncomplete = () => resolve();
+			transaction.onerror = () => reject(transaction.error);
+		});
+		holder.close();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const late = new IndexedDbJournalSink({
+			name: 'loam-journal',
+			indexedDB: seeded.factory,
+			locks,
+		});
+		expect((await late.read()).map(({ seq }) => seq)).toEqual([1, 2, 3, 99]);
+		await late.close();
+		// The next start keeps it, unlike what was moved, with the notice; the file is as it was.
+		await harness.pageLoad();
+		const third = await openDesktopStore(harness.invoke, { indexedDB: seeded.factory });
+		await expectMoved(third, seeded);
+		if ('store' in third) expect(third.notices).toEqual([LEFTOVER_MESSAGE]);
+		expect(await databases(seeded.factory)).toEqual(['loam-journal']);
+		expect(harness.stderr.filter((line) => line.endsWith('store move: begun')).length).toBe(begun);
+	});
+
+	it('a crash mid-move or after the commit, the app killed and started again, moves once and finishes the drop', async () => {
+		for (const at of ['rows', 'commit'] as const) {
+			const seeded = await seededProfile();
+			// Not in `harnesses`: it is killed here, and the next process owns the directory.
+			const crashed = StoreHarness.start();
+			const boot = await openDesktopStore(
+				dying(crashed.invoke, (_, args) => (stepOf(args) === at ? 'after' : false)),
+				{ indexedDB: seeded.factory, reload: () => undefined }
+			);
+			expect('store' in boot, at).toBe(false);
+			await crashed.kill();
+			expect(await databases(seeded.factory)).toEqual(['loam-journal', 'loam-store']);
+			const restarted = started(crashed.dir);
+			await expectMoved(
+				await openDesktopStore(restarted.invoke, { indexedDB: seeded.factory }),
+				seeded
+			);
+			expect(await databases(seeded.factory), at).toEqual([]);
+			expect(restarted.stderr.filter((line) => line.endsWith('store move: begun')).length, at).toBe(
+				at === 'rows' ? 1 : 0
+			);
+		}
+	});
+
+	it('a row that reads back changed fails the check: aborted, IndexedDB unchanged, and the run stays on IndexedDB', async () => {
+		const harness = started();
+		const seeded = await seededProfile();
+		// A copy changed on its way, as IPC would carry it: the page's own rows are left as they are.
+		const tampering = async (command: string, args: Record<string, unknown>) => {
+			const rows = (args.step as { rows?: { puts: Array<{ value: string }> } } | undefined)?.rows;
+			if (!rows) return harness.invoke(command, args);
+			const puts = rows.puts.map((put, index) =>
+				index === 0 ? { ...put, value: '{"changed":true}' } : put
+			);
+			return harness.invoke(command, { ...args, step: { rows: { puts } } });
+		};
+		expect(await openDesktopStore(tampering, { indexedDB: seeded.factory })).toEqual({
+			indexedDB: true,
+			notice: MOVE_FAILED_MESSAGE,
+		});
+		expect(await databases(seeded.factory)).toEqual(['loam-journal', 'loam-store']);
+		const store = new IndexedDbAdapter({ name: 'loam-store', indexedDB: seeded.factory });
+		expect(await store.snapshot()).toEqual(seeded.rows);
+		await store.close();
+		await harness.pageLoad();
+		expect(((await harness.invoke('store_open', {})) as { state: string }).state).toBe('empty');
+		expect(harness.stderr).toContain('loam-desktop: store move: aborted');
+	});
+
+	it('keeps a record IndexedDB gained after the move, with the notice, and drops nothing', async () => {
+		const harness = started();
+		const seeded = await seededProfile();
+		await expectMoved(
+			await openDesktopStore(harness.invoke, { indexedDB: seeded.factory }),
+			seeded
+		);
+		// An older bundle wrote IndexedDB again after the move (10.3's `cli` mode).
+		const older = new IndexedDbAdapter({ name: 'loam-store', indexedDB: seeded.factory });
+		await older.create('settings', { id: 'later', value: 'kept' });
+		await older.close();
+		await harness.pageLoad();
+		const next = await openDesktopStore(harness.invoke, { indexedDB: seeded.factory });
+		if (!('store' in next)) throw new Error('expected the file');
+		expect(next.notices).toEqual([LEFTOVER_MESSAGE]);
+		expect(await databases(seeded.factory)).toEqual(['loam-store']);
+		const kept = new IndexedDbAdapter({ name: 'loam-store', indexedDB: seeded.factory });
+		expect(await kept.get('settings', 'later')).toEqual({ id: 'later', value: 'kept' });
+		await kept.close();
+	});
+
+	it('fails a move where two ids become one when made well-formed, changing nothing', async () => {
+		const harness = started();
+		const factory = new IDBFactory();
+		const store = new IndexedDbAdapter({ name: 'loam-store', indexedDB: factory });
+		await store.create('document', { id: 'd\ud800', title: 'one' });
+		await store.create('document', { id: 'd\udc00', title: 'two' });
+		await store.close();
+		expect(await openDesktopStore(harness.invoke, { indexedDB: factory })).toEqual({
+			indexedDB: true,
+			notice: MOVE_FAILED_MESSAGE,
+		});
+		expect(await databases(factory)).toEqual(['loam-store']);
+		await harness.pageLoad();
+		expect(((await harness.invoke('store_open', {})) as { state: string }).state).toBe('empty');
+	});
+
+	it('moves tables named as members of Object.prototype', async () => {
+		const harness = started();
+		const factory = new IDBFactory();
+		const store = new IndexedDbAdapter({ name: 'loam-store', indexedDB: factory });
+		for (const table of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+			await store.create(table, { id: 'x' });
+			await store.create(table, { id: 'y' });
+		}
+		await store.close();
+		const boot = await openDesktopStore(harness.invoke, { indexedDB: factory });
+		if (!('store' in boot)) throw new Error(`expected the file, got ${JSON.stringify(boot)}`);
+		expect(await boot.store.list('__proto__')).toMatchObject({ total: 2 });
+		expect(await databases(factory)).toEqual([]);
+		await harness.pageLoad();
+		const opened = (await harness.invoke('store_open', {})) as {
+			movedFrom: { counts: { records: Record<string, number> } };
+		};
+		expect(Object.entries(opened.movedFrom.counts.records).sort()).toEqual([
+			['__proto__', 2],
+			['constructor', 2],
+			['hasOwnProperty', 2],
+			['toString', 2],
+		]);
+	});
+
+	it('neither moves nor drops a database with an object store the move does not know', async () => {
+		const factory = new IDBFactory();
+		await new Promise<void>((resolve) => {
+			const request = factory.open('loam-store', 1);
+			request.onupgradeneeded = () => {
+				request.result
+					.createObjectStore('records', { keyPath: ['table', 'id'] })
+					.put({ table: 'notes', id: 'n1', row: { id: 'n1' } });
+				request.result.createObjectStore('elsewhere');
+			};
+			request.onsuccess = () => {
+				request.result.close();
+				resolve();
+			};
+		});
+		const harness = started();
+		expect(await openDesktopStore(harness.invoke, { indexedDB: factory })).toEqual({
+			indexedDB: true,
+			notice: MOVE_FAILED_MESSAGE,
+		});
+		// On a `ready` file too, step 1 keeps it, with the notice.
+		const ready = started();
+		await readyLease(ready);
+		await ready.pageLoad();
+		const boot = await openDesktopStore(ready.invoke, { indexedDB: factory });
+		if (!('store' in boot)) throw new Error('expected the file');
+		expect(boot.notices).toEqual([LEFTOVER_MESSAGE]);
+		expect(await databases(factory)).toEqual(['loam-store']);
+	});
+
+	it('on a ready file with no moved_from, keeps records IndexedDB gained and drops an empty database', async () => {
+		const harness = started();
+		await readyLease(harness);
+		await harness.pageLoad();
+		// An older bundle wrote IndexedDB after the new profile's file was made `ready`, and opened an empty journal.
+		const factory = new IDBFactory();
+		const older = new IndexedDbAdapter({ name: 'loam-store', indexedDB: factory });
+		await older.create('notes', { id: 'n1' });
+		await older.close();
+		const journal = new IndexedDbJournalSink({ name: 'loam-journal', indexedDB: factory, locks });
+		await journal.read();
+		await journal.close();
+		expect(await databases(factory)).toEqual(['loam-journal', 'loam-store']);
+		const boot = await openDesktopStore(harness.invoke, { indexedDB: factory });
+		if (!('store' in boot)) throw new Error('expected the file');
+		expect(boot.notices).toEqual([LEFTOVER_MESSAGE]);
+		expect(await databases(factory)).toEqual(['loam-store']);
+	});
+
+	it('keeps a database step 1 cannot read, with the notice', async () => {
+		const harness = started();
+		await readyLease(harness);
+		await harness.pageLoad();
+		const factory = new IDBFactory();
+		await new Promise<void>((resolve) => {
+			const request = factory.open('loam-store', 2);
+			request.onupgradeneeded = () => request.result.createObjectStore('elsewhere');
+			request.onsuccess = () => {
+				request.result.close();
+				resolve();
+			};
+		});
+		const boot = await openDesktopStore(harness.invoke, { indexedDB: factory });
+		if (!('store' in boot)) throw new Error('expected the file');
+		expect(boot.notices).toEqual([LEFTOVER_MESSAGE]);
+		expect(await databases(factory)).toEqual(['loam-store']);
+	});
+
+	it('chunks within the bound, a separator counted for each item', () => {
+		expect(chunk([1, 2, 3, 4, 5], 20, () => 9).map((piece) => piece.length)).toEqual([2, 2, 1]);
+		// A limit above what the host reads is held to it.
+		const big = chunk([1, 2, 3], Number.MAX_SAFE_INTEGER, () => 30 * 1024 * 1024);
+		expect(big.map((piece) => piece.length)).toEqual([2, 1]);
+		expect(() => chunk([1], 1024, () => 64 * 1024 * 1024)).toThrow('larger than the host takes');
+	});
+
+	it('hashes as SHA-256 does, at every padding boundary', () => {
+		for (const length of [0, 1, 55, 56, 63, 64, 65, 119, 120, 1000, 100_003]) {
+			const input = new Uint8Array(length).map((_, index) => (index * 31 + length) & 0xff);
+			expect(sha256Hex(input), String(length)).toBe(
+				createHash('sha256').update(input).digest('hex')
+			);
+		}
+	});
+
+	it('drops nothing when another open reached the version its drop asks for first', async () => {
+		const seeded = await seededProfile();
+		const expected = {
+			count: seeded.rows.length,
+			digest: storeDigest(
+				seeded.rows.map(({ table, id, row }) => ({
+					table: table.toWellFormed(),
+					id: id.toWellFormed(),
+					value: JSON.stringify(row),
+				}))
+			),
+		};
+		// Just before the drop's own versioned open, another asks for that version and adds a store: it is queued
+		// first, so the drop's open finds the version made and runs no upgrade of its own.
+		const racing = new Proxy(seeded.factory, {
+			get(target, key) {
+				if (key === 'open') {
+					return (name: string, version?: number) => {
+						if (version !== undefined) {
+							const other = target.open(name, version);
+							other.onupgradeneeded = () => other.result.createObjectStore('raced');
+							other.onsuccess = () => other.result.close();
+						}
+						return target.open(name, version);
+					};
+				}
+				const value = Reflect.get(target, key) as unknown;
+				return typeof value === 'function' ? value.bind(target) : value;
+			},
+		});
+		expect(await dropVerified(racing, 'loam-store', expected)).toBe('kept');
+		expect(await databases(seeded.factory)).toEqual(['loam-journal', 'loam-store']);
+		const store = new IndexedDbAdapter({ name: 'loam-store', indexedDB: seeded.factory });
+		await expect(store.snapshot()).rejects.toThrow();
+		await store.close();
+		// Without the race, the same drop removes the database.
+		const clean = await seededProfile();
+		expect(await dropVerified(clean.factory, 'loam-store', expected)).toBe('dropped');
+		expect(await databases(clean.factory)).toEqual(['loam-journal']);
+	});
+
+	it('reads a database with an empty store of its own and another store as failed, never as empty', async () => {
+		const factory = new IDBFactory();
+		await new Promise<void>((resolve) => {
+			const request = factory.open('loam-store', 1);
+			request.onupgradeneeded = () => {
+				request.result.createObjectStore('records', { keyPath: ['table', 'id'] });
+				request.result.createObjectStore('elsewhere').put('kept', 'k');
+			};
+			request.onsuccess = () => {
+				request.result.close();
+				resolve();
+			};
+		});
+		expect(await probeDatabase(factory, 'loam-store', 'records')).toBe('failed');
+		const harness = started();
+		expect(await openDesktopStore(harness.invoke, { indexedDB: factory })).toEqual({
+			indexedDB: true,
+			notice: MOVE_FAILED_MESSAGE,
+		});
+		await harness.pageLoad();
+		expect(((await harness.invoke('store_open', {})) as { state: string }).state).toBe('empty');
+	});
+
+	it('keeps a record written between the move’s read and its drop, with the notice, on this very start', async () => {
+		const harness = started();
+		const seeded = await seededProfile();
+		// The commit answers; then, before the drop, something writes IndexedDB again.
+		const writing = async (command: string, args: Record<string, unknown>) => {
+			const answer = await harness.invoke(command, args);
+			if ((args.step as { commit?: unknown } | undefined)?.commit) {
+				const late = new IndexedDbAdapter({ name: 'loam-store', indexedDB: seeded.factory });
+				await late.create('settings', { id: 'late', value: 'kept' });
+				await late.close();
+			}
+			return answer;
+		};
+		const boot = await openDesktopStore(writing, { indexedDB: seeded.factory });
+		await expectMoved(boot, seeded);
+		if ('store' in boot) expect(boot.notices).toEqual([LEFTOVER_MESSAGE]);
+		expect(await databases(seeded.factory)).toEqual(['loam-store']);
+		// And an empty database that gains a record after the zero-count commit, likewise.
+		const fresh = started();
+		const factory = new IDBFactory();
+		const empty = new IndexedDbAdapter({ name: 'loam-store', indexedDB: factory });
+		await empty.health();
+		await empty.close();
+		const filling = async (command: string, args: Record<string, unknown>) => {
+			const answer = await fresh.invoke(command, args);
+			if ((args.step as { commit?: unknown } | undefined)?.commit) {
+				const late = new IndexedDbAdapter({ name: 'loam-store', indexedDB: factory });
+				await late.create('settings', { id: 'late' });
+				await late.close();
+			}
+			return answer;
+		};
+		const next = await openDesktopStore(filling, { indexedDB: factory });
+		if (!('store' in next)) throw new Error('expected the file');
+		expect(next.notices).toEqual([LEFTOVER_MESSAGE]);
+		expect(await databases(factory)).toEqual(['loam-store']);
+	});
+
+	it('on a ready file, keeps whatever IndexedDB holds when IndexedDB cannot be reached, with the notice', async () => {
+		const harness = started();
+		await readyLease(harness);
+		await harness.pageLoad();
+		const refusing = {
+			get indexedDB(): IDBFactory {
+				throw new DOMException('refused', 'SecurityError');
+			},
+		};
+		const boot = await openDesktopStore(harness.invoke, refusing);
+		if (!('store' in boot)) throw new Error('expected the file');
+		expect(boot.notices).toEqual([LEFTOVER_MESSAGE]);
+	});
+
+	it('digests each database as 10.5 says, so the webview and the drop agree', async () => {
+		const rows = [
+			{ table: 'b', id: '2', value: '{"id":"2"}' },
+			{ table: 'a', id: '1', value: '{"id":"1"}' },
+		];
+		const lines = '["a","1","{\\"id\\":\\"1\\"}"]\n["b","2","{\\"id\\":\\"2\\"}"]\n';
+		const expected = createHash('sha256').update(lines, 'utf8').digest('hex');
+		expect(await storeDigest(rows)).toBe(expected);
+		expect(
+			await journalDigest([
+				{ seq: 2, entry: '{"seq":2}' },
+				{ seq: 1, entry: '{"seq":1}' },
+			])
+		).toBe(
+			createHash('sha256')
+				.update('[1,"{\\"seq\\":1}"]\n[2,"{\\"seq\\":2}"]\n', 'utf8')
+				.digest('hex')
+		);
 	});
 });

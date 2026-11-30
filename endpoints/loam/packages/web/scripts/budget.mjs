@@ -60,7 +60,8 @@ export const CEILINGS = Object.freeze({
 	viewMinified: 30_100,
 	consoleMinified: 130_000, // D115: phase 5 step 13a console complete — depth-3 nested objects, array add/remove/reorder + keyboard focus/defaults, `oneOf`/`anyOf`, JSON fallback with best-effort preservation, history & activity, capabilities/specialists/`ui://` views, and persistent confirmation/status live regions (measured 127,782).
 	inboundMinified: 44_300, // D115: #2675's idempotency keys in the router and engine (43,977, 7f994c7e4).
-	desktopStoreMinified: 10_000, // D115: phase 6 step 11d's new row (10.5), measured 8,962; 9,325 with `main` at `16ce99a33` merged.
+	desktopStoreMinified: 11_500, // D115: phase 6 step 11d's new row (10.5), measured 8,962; 9,325 with `main` at `16ce99a33` merged; step 11e's boot, its fallback and notices, 11,196.
+	desktopMoveMinified: 7_000, // D115: phase 6 step 11e's new row (10.5), the move from IndexedDB, measured 6,614 with its review's exclusive, verified drop and synchronous SHA-256.
 	mountMinified: 238_268,
 	switcherMinified: 12_100,
 	switcherColdMinified: 45_163,
@@ -295,8 +296,13 @@ async function measurePage() {
 	// choice, on the desktop alone and on its first render's path: `createHostKernel` awaits it before the kernel exists,
 	// so it is charged after `initial`.
 	const desktopStore = closure(/^assets\/desktop-store-/, initial);
+	// The move from IndexedDB (10.5, step 11e), which the store's chunk loads only when IndexedDB holds something to
+	// move or check: charged after it.
+	const desktopMove = closure(/^assets\/desktop-move-/, new Set([...initial, ...desktopStore]));
 	if (desktopStore.size === 0)
 		throw new Error('budget: the build has no `desktop-store` chunk to measure');
+	if (desktopMove.size === 0)
+		throw new Error('budget: the build has no `desktop-move` chunk to measure');
 	// The project switcher's list, loaded on its first press (phase 2 specification, 7.2): in "the rest" of
 	// 2.4's load order, so charged after the surfaces.
 	const switcher = closure(/^assets\/switcher-/, afterSurfaces);
@@ -410,6 +416,7 @@ async function measurePage() {
 		mountMinified: sizeOf(mount),
 		inboundMinified: sizeOf(inbound),
 		desktopStoreMinified: sizeOf(desktopStore),
+		desktopMoveMinified: sizeOf(desktopMove),
 		switcherMinified: sizeOf(switcher),
 		switcherColdMinified: sizeOf(switcherCold),
 		tooltipMinified: sizeOf(tooltip),
@@ -517,6 +524,7 @@ const ROWS = [
 	['mountMinified', 'The `mount` chunk and its imports, minified: the MCP client'],
 	['inboundMinified', "The desktop's `inbound` chunk and its imports, minified"],
 	['desktopStoreMinified', "The desktop's `desktop-store` chunk and its imports, minified"],
+	['desktopMoveMinified', "The desktop's `desktop-move` chunk and its imports, minified"],
 	['switcherMinified', "The chrome's `switcher` chunk and its imports, minified"],
 	['switcherColdMinified', 'The `switcher` chunk on an empty shell, with the listbox, minified'],
 	['tooltipMinified', "The chrome's `tooltip` chunk and its imports, minified"],

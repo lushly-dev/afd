@@ -80,6 +80,12 @@ export class StoreHarness {
 		await this.exited;
 	}
 
+	/** Kills the process at once, as a crash ends the app: nothing is checkpointed or closed. */
+	async kill(): Promise<void> {
+		this.child.kill('SIGKILL');
+		await this.exited;
+	}
+
 	/** Stops the process and deletes its directory. */
 	async dispose(): Promise<void> {
 		await this.close();

@@ -105,6 +105,8 @@ export interface Desktop {
 	agentCall(name: string, input?: unknown, options?: CallOptions): Promise<CommandResultLike>;
 	/** Waits for the shell after a reload. */
 	ready(): Promise<void>;
+	/** The app's process id, read from the `inbound.json` it wrote; `undefined` before it has. */
+	pid(): number | undefined;
 	close(): Promise<void>;
 }
 
@@ -473,6 +475,7 @@ export async function openDesktop(options: OpenOptions = {}): Promise<Desktop> {
 		call: run(false),
 		agentCall: run(true),
 		ready,
+		pid: getAppPid,
 		close,
 	};
 }

@@ -483,7 +483,8 @@ describe('ceiling-raises: against git', { timeout: 30_000 }, () => {
 
 	it('is inert with no date on either side', () => {
 		repository();
-		const result = run({ endsOn: null });
+		// The toy repository holds none of the real ledger's amendments, so it is given its own, empty one.
+		const result = run({ endsOn: null, amendments: [] });
 		expect(result.failures).toBe(0);
 		expect(result.output).toContain('inert');
 	});
