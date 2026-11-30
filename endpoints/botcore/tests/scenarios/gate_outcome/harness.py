@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, urlsplit
 import world
 
 RUN_ENV = "GATE_OUTCOME_RUN"
-COMMANDS = ("gate-outcome-collect", "gate-outcome-report")
+COMMANDS = ("gate-outcome-collect", "gate-outcome-replay", "gate-outcome-report")
 CAP = 1000  # the most runs GitHub gives for one query
 
 
@@ -107,6 +107,20 @@ def prepare(run_dir: Path, scenario: str) -> None:
         if "state" in skill_usage:
             (su_dir / "state.json").write_text(
                 json.dumps(skill_usage["state"], indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+    if built.get("seed_record") is not None or built.get("seed_state") is not None:
+        state_folder = run_dir / "state" / owner / name
+        state_folder.mkdir(parents=True, exist_ok=True)
+        if built.get("seed_record") is not None:
+            text = "".join(
+                json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n"
+                for line in built["seed_record"]
+            )
+            (state_folder / "record.jsonl").write_text(text, encoding="utf-8")
+        if built.get("seed_state") is not None:
+            (state_folder / "state.json").write_text(
+                json.dumps(built["seed_state"], indent=1, sort_keys=True) + "\n",
                 encoding="utf-8",
             )
 
@@ -240,6 +254,7 @@ def call(command: str, arguments: dict, run_dir: Path) -> dict:
     from botcore.cli import _to_dict
     from botcore.commands.gate_outcome import (
         gate_outcome_collect,
+        gate_outcome_replay,
         gate_outcome_report,
         github,
         main,
@@ -251,8 +266,11 @@ def call(command: str, arguments: dict, run_dir: Path) -> dict:
     main.fetch = lambda _root, _branch: None  # type: ignore[assignment] - origin is invented
     held = world.parse(answers["now"])
     record.now = lambda: held  # type: ignore[assignment]
-    functions = {"gate-outcome-collect": gate_outcome_collect,
-                 "gate-outcome-report": gate_outcome_report}  # fmt: skip
+    functions = {
+        "gate-outcome-collect": gate_outcome_collect,
+        "gate-outcome-replay": gate_outcome_replay,
+        "gate-outcome-report": gate_outcome_report,
+    }
     if command not in functions:
         result = error("UNKNOWN_COMMAND", f"The harness does not run {command}",
                        suggestion=f"Use one of: {', '.join(COMMANDS)}")  # fmt: skip

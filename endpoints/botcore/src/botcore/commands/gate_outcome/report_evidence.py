@@ -98,6 +98,8 @@ def _build_evidence_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one windo
     window: Window,
     limit: int,
     now: datetime,
+    root=None,  # noqa: ANN001
+    include_undecided: bool = True,
 ) -> tuple[dict, str]:
     first, last, since = window.first, window.last, window.since
     statuses = {
@@ -123,8 +125,11 @@ def _build_evidence_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one windo
         reasoning = by_class(data, record, evidence, scope, window, limit, now, repo,
                              statuses["main"] == "read")  # fmt: skip
     else:
-        reasoning = by_decision(data, record, evidence, decisions, units, area, check,
-                                filters.get("due"), limit, now)  # fmt: skip
+        reasoning = by_decision(
+            data, record, evidence, decisions, units, area, check,
+            filters.get("due"), limit, now, root=root, known=known, window=window,
+            include_undecided=include_undecided,
+        )  # fmt: skip
     merged = [
         line for line in sorted(record.reviews.values(), key=lambda line: line["pr"])
         if (moment := parse_time(line["merged"])) is not None and since <= moment < window.until
@@ -313,7 +318,7 @@ def evidence_report(  # noqa: PLR0912, PLR0913 - one report
         )
     data, reasoning = _build_evidence_window(
         record, decisions, units, known, evidence, repo, by, filters, area, check, days,
-        ending_days_ago, window, limit, now,
+        ending_days_ago, window, limit, now, root=root,
     )  # fmt: skip
     if (
         compare_ending_days_ago is not None
@@ -324,7 +329,7 @@ def evidence_report(  # noqa: PLR0912, PLR0913 - one report
 
         before_data, _ = _build_evidence_window(
             record, decisions, units, known, before_evidence, repo, by, filters, area, check, days,
-            compare_ending_days_ago, before_window, limit, now,
+            compare_ending_days_ago, before_window, limit, now, root=root, include_undecided=False,
         )  # fmt: skip
         attach_compare(
             data,

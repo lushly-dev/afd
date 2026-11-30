@@ -6,6 +6,7 @@ Design and progress: docs/features/active/test-effectiveness/ in lushly-dev/afd.
 """
 
 from botcore.commands.gate_outcome.collect import gate_outcome_collect
+from botcore.commands.gate_outcome.replay import gate_outcome_replay
 from botcore.commands.gate_outcome.report import gate_outcome_report
 
-__all__ = ["gate_outcome_collect", "gate_outcome_report"]
+__all__ = ["gate_outcome_collect", "gate_outcome_replay", "gate_outcome_report"]

@@ -72,13 +72,15 @@ RECORD_FILE = "record.jsonl"
 STATE_FILE = "state.json"
 LOCK_FILE = "collect.lock"
 SHARED_FOLDER = "gate-outcome"  # inside a machine's folder in the shared one
-KINDS = ("run", "shape", "steps", "group", "tests", "commit")
+KINDS = ("run", "shape", "steps", "group", "tests", "paths", "commit")
 FOLDED = ("folded-workflow", "folded-check")  # the fold's lines (fold.py)
 # The lines of review findings, proofs, local verify runs, deferred issues and failure-to-pass
 # pairs (evidence.py, pairs.py); never folded
 EVIDENCE = ("review", "proof", "verify", "issue", "pair")
 MAIN_RULES = 2  # the version of the rules a commit line is made by (2: records excluded)
 COMMIT_TYPES = ("fix", "revert")
+PATHS_STATUS = ("read", "gone", "unreadable")
+MAX_HEAD_PATHS = 300  # GitHub compare API caps files at 300; no more are kept per head
 # How a `Found-by:` line says a bug was found, and its class: the plan's lists
 CHANNELS = ("review", "check", "daily", "use", "sweep", "unknown")
 CLASSES = ("logic", "contract", "parity", "claim", "security", "concurrency", "interface", "other")
@@ -237,6 +239,8 @@ def checked(line: object) -> dict | None:  # noqa: C901, PLR0911, PLR0912 - one 
         return {**base, "workflow": workflow, "jobs": jobs}
     if kind == "commit":
         return _commit(line, base)
+    if kind == "paths":
+        return _paths(line, base)
     if kind == "tests":
         from botcore.commands.gate_outcome.pairs import checked_tests
 
@@ -329,7 +333,49 @@ def path_ok(value: object) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 500 and not _CONTROL.search(value)  # noqa: PLR2004
 
 
+def repo_path_ok(value: object) -> bool:
+    """A relative repository path for changed-file lists: no leading slash, backslash, or `..`."""
+    if not path_ok(value):
+        return False
+    assert isinstance(value, str)
+    if value.startswith("/") or "\\" in value:
+        return False
+    return all(part not in ("", ".", "..") for part in value.split("/"))
+
+
 _path = path_ok
+
+
+def _paths(line: dict, base: dict) -> dict | None:
+    base_sha, head_sha = line.get("base"), line.get("head")
+    if not (
+        isinstance(base_sha, str)
+        and _SHA.fullmatch(base_sha)
+        and isinstance(head_sha, str)
+        and _SHA.fullmatch(head_sha)
+    ):
+        return None
+    if base["id"] != f"paths:{base_sha}:{head_sha}":
+        return None
+    status = line.get("status")
+    if status not in PATHS_STATUS:
+        return None
+    files = line.get("files")
+    if not (
+        isinstance(files, list)
+        and len(files) <= MAX_HEAD_PATHS
+        and all(repo_path_ok(p) for p in files)
+    ):
+        return None
+    truncated = line.get("truncated", False)
+    if type(truncated) is not bool:
+        return None
+    if status != "read" and (files or truncated):
+        return None
+    out = {**base, "base": base_sha, "head": head_sha, "status": status, "files": files}
+    if truncated:
+        out["truncated"] = True
+    return out
 
 
 def _numbers(value: object) -> bool:
@@ -509,6 +555,8 @@ def _rank(line: dict, machine: str) -> tuple:
         known = tests_rank(line)  # type: ignore[assignment]
     elif line["kind"] == "folded-check":
         known = "changes" in line
+    elif line["kind"] == "paths":
+        known = line.get("status") == "read"
     else:
         known = line.get("status") != "unreadable"
     updated = line.get("updated") or "" if line["kind"] == "run" else ""
@@ -523,6 +571,7 @@ class Record:
     steps: dict[str, dict] = field(default_factory=dict)  # id -> newest steps line
     groups: dict[str, dict] = field(default_factory=dict)  # id -> newest group line
     tests: dict[str, dict] = field(default_factory=dict)  # id -> newest failing-tests line
+    paths: dict[str, dict] = field(default_factory=dict)  # id -> newest changed-paths line
     commits: dict[str, dict] = field(default_factory=dict)  # id -> newest commit line
     shapes: dict[str, dict] = field(default_factory=dict)  # digest -> shape line
     folds: dict[str, dict] = field(default_factory=dict)  # id -> newest folded line
@@ -550,9 +599,9 @@ class Record:
             self._ranks[line["id"]] = rank
             kept = self.folds if line["kind"] in FOLDED else {
                 "run": self.runs, "steps": self.steps, "group": self.groups,
-                "tests": self.tests, "commit": self.commits, "review": self.reviews,
-                "proof": self.proofs, "verify": self.verifies, "issue": self.issues,
-                "pair": self.pairs,
+                "tests": self.tests, "paths": self.paths, "commit": self.commits,
+                "review": self.reviews, "proof": self.proofs, "verify": self.verifies,
+                "issue": self.issues, "pair": self.pairs,
             }[line["kind"]]  # fmt: skip
             kept[line["id"]] = line
             if line["kind"] == "verify":
@@ -715,9 +764,10 @@ def publish(folder: Path, shared: Path, machine: str, repo: str) -> bool:
         newest.add(line, machine)
     kept = [
         *newest.shapes.values(), *newest.runs.values(), *newest.steps.values(),
-        *newest.groups.values(), *newest.tests.values(), *newest.commits.values(),
-        *newest.folds.values(), *newest.reviews.values(), *newest.proofs.values(),
-        *newest.verifies.values(), *newest.issues.values(), *newest.pairs.values(),
+        *newest.groups.values(), *newest.tests.values(), *newest.paths.values(),
+        *newest.commits.values(), *newest.folds.values(), *newest.reviews.values(),
+        *newest.proofs.values(), *newest.verifies.values(), *newest.issues.values(),
+        *newest.pairs.values(),
     ]  # fmt: skip
     record = b"".join(_serialize(line) for line in sorted(kept, key=lambda line: line["id"]))
     theirs = load_state(target).get("record_id")
