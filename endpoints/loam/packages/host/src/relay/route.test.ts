@@ -155,6 +155,8 @@ function send(
 		person?: string | null;
 		headers?: Record<string, string>;
 		signal?: AbortSignal;
+		/** Send the body chunked, with no `Content-Length`, in pieces as the socket takes them. */
+		chunked?: boolean;
 	} = {}
 ): Promise<PageAnswer> {
 	const text =
@@ -172,7 +174,10 @@ function send(
 					origin: ORIGIN,
 					'sec-fetch-site': 'same-origin',
 					...(text !== undefined
-						? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) }
+						? {
+								'content-type': 'application/json',
+								...(options.chunked ? {} : { 'content-length': Buffer.byteLength(text) }),
+							}
 						: {}),
 					...(options.person === null ? {} : { 'x-test-person': options.person ?? 'usr_bea' }),
 					...options.headers,
@@ -192,7 +197,17 @@ function send(
 			}
 		);
 		outgoing.on('error', fail);
-		outgoing.end(text);
+		if (!options.chunked || text === undefined) return void outgoing.end(text);
+		let at = 0;
+		const write = () => {
+			while (at < text.length) {
+				const piece = text.slice(at, at + 64 * 1024);
+				at += piece.length;
+				if (!outgoing.write(piece)) return void outgoing.once('drain', write);
+			}
+			outgoing.end();
+		};
+		write();
 	});
 }
 
@@ -363,6 +378,24 @@ describe('P6-E5: the gate (8.1 steps 1 to 4)', () => {
 		relay = openRelay({ request_body_bytes: 256 });
 		const answer = await send(call('notes-get', { text: 'x'.repeat(400) }));
 		expect(refusalOf(answer)).toEqual({ status: 413, code: 'REQUEST_TOO_LARGE', marked: '1' });
+		expect(sent).toEqual([]);
+	});
+
+	it('#3540: a client still sending a body far over the limit reads its 413, declared or chunked', async () => {
+		await relay.close();
+		relay = openRelay({ request_body_bytes: 256 });
+		const big = call('notes-get', { text: 'x'.repeat(2_000_000) });
+		for (const chunked of [false, false, true, true]) {
+			// Chunked, the relay's own reader left its `for await` early, destroying the request and its socket before
+			// the 413 was written; declared, the close reset it on Windows before the client read it.
+			const answer = await send(big, { chunked });
+			expect(refusalOf(answer), chunked ? 'chunked' : 'declared').toEqual({
+				status: 413,
+				code: 'REQUEST_TOO_LARGE',
+				marked: '1',
+			});
+			expect(answer.headers.connection).toBe('close');
+		}
 		expect(sent).toEqual([]);
 	});
 });

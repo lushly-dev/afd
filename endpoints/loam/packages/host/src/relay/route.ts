@@ -28,6 +28,7 @@ import {
 import type { ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import type { ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/client';
+import { readBody, tooLarge } from '../body.js';
 import { INERT_POLICY } from '../headers.js';
 import { recordRequestActor } from '../log.js';
 import { type ReadAnswer, readAnswer, StreamCut } from './answer.js';
@@ -125,6 +126,7 @@ function writeRefusal(
 		'content-type': 'application/json; charset=utf-8',
 		'content-length': Buffer.byteLength(body),
 		[RELAY_REFUSAL_HEADER]: '1',
+		...(refused.status === 413 ? tooLarge(outgoing) : {}),
 		...extra,
 	});
 	outgoing.end(body);
@@ -168,18 +170,13 @@ function hasBody(incoming: IncomingMessage): boolean {
 	return length !== undefined && length !== '0';
 }
 
-/** The body, at most `limit` bytes; `undefined` when it is over, so nothing past it is read. */
-async function readBody(incoming: IncomingMessage, limit: number): Promise<string | undefined> {
-	const declared = Number(single(incoming, 'content-length'));
-	if (Number.isFinite(declared) && declared > limit) return undefined;
-	const chunks: Buffer[] = [];
-	let size = 0;
-	for await (const chunk of incoming) {
-		size += (chunk as Buffer).length;
-		if (size > limit) return undefined;
-		chunks.push(chunk as Buffer);
-	}
-	return new TextDecoder().decode(Buffer.concat(chunks));
+/**
+ * The body as text, at most `limit` bytes; `undefined` when it is over. `api/kernel/call`'s reader, which never destroys
+ * the request on the way (leaving an async iterator early did, resetting the socket before the `413`, #3540).
+ */
+async function readText(incoming: IncomingMessage, limit: number): Promise<string | undefined> {
+	const body = await readBody(incoming, limit);
+	return body === undefined ? undefined : new TextDecoder().decode(body);
 }
 
 const SUPPORTED: ReadonlySet<string> = new Set(SUPPORTED_PROTOCOL_VERSIONS);
@@ -637,7 +634,7 @@ export function createRelay(options: RelayOptions): Relay {
 				configuredMessageBytes > 0
 					? Math.min(limits.request_body_bytes, configuredMessageBytes)
 					: limits.request_body_bytes;
-			const body = await readBody(incoming, maxBodyBytes);
+			const body = await readText(incoming, maxBodyBytes);
 			if (body === undefined)
 				return refuse(refusal('REQUEST_TOO_LARGE', 'The message is over the body limit'));
 			const message = parseMessage(body, { depth: DISCOVERY_LIMITS.depth, workspace });

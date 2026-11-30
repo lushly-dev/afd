@@ -27,6 +27,7 @@ import {
 	splitListen,
 } from '@lushly-dev/loam-manifest/server';
 import { Hono } from 'hono';
+import { unlessClosing } from './body.js';
 import { checkHost, copilotProvidersOf } from './check.js';
 import { ensureDataDirectory, writeSite } from './data.js';
 import { HostError, type HostFinding } from './errors.js';
@@ -871,11 +872,14 @@ async function construct(
 					attached.add(server);
 					server.on(
 						'request',
-						gate(
-							new Set(listener.apps.keys()),
-							common,
-							getRequestListener(socketApp(listener.apps).fetch) as NodeListener,
-							gateLog
+						// Nothing more is served on a connection a `413` is closing (`tooLarge`, #3540).
+						unlessClosing(
+							gate(
+								new Set(listener.apps.keys()),
+								common,
+								getRequestListener(socketApp(listener.apps).fetch) as NodeListener,
+								gateLog
+							)
 						)
 					);
 					servers.push(server);
