@@ -130,7 +130,7 @@ jobs:
       # (the kernel, `@lushly-dev/loam-deployment`, identity, an AFD package), or the CLI or anything it imports: the
       # criterion's harness packs apps with `appPack`, whose check runs the theme's token lint (#1780).
       - id: hosted
-        run: node scripts/affected.mjs gate --lane loam-hosted --package @lushly-dev/loam-cli --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/ --path architecture.json
+        run: node scripts/affected.mjs gate --lane loam-hosted --package @lushly-dev/loam-cli --path .cargo/config.toml --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/ --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/ --path architecture.json
 
   loam:
     name: Build, unit and Chromium
@@ -358,10 +358,20 @@ jobs:
     needs: scope
     if: needs.scope.outputs.hosted == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node-pnpm
+      - name: Install Rust toolchain
+        working-directory: endpoints/umbel
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: endpoints/umbel
       # The web host too: the server's units and the criterion read the built shell.
       - name: Build the web host, the hosted server and their dependencies
         run: pnpm -F "@lushly-dev/loam-web..." -F "@lushly-dev/loam-host..." build
@@ -383,6 +393,12 @@ jobs:
       # Verbose, so each P6- title is in the log for the exit check (scripts/loam-exit-check.mjs).
       - name: Hosted criterion against the development profile
         run: pnpm -F @lushly-dev/loam-web test:hosted
+      # Phase 6 milestone M2 (P6-H9 and P6-H10): production profile on TLS files and behind a TLS proxy.
+      - name: Production profile on TLS files and behind a proxy
+        run: pnpm -F @lushly-dev/loam-web test:production
+      # Phase 6 milestone M2 (P6-M1): E3, E4 and E6 against a stock Umbel through the real hosted relay.
+      - name: Mounted suite through the hosted relay
+        run: pnpm -F @lushly-dev/loam-web test:mounted:hosted
       - name: The run leaves tracked files unchanged
         run: test -z "$(git status --porcelain)"
       - name: Upload test results

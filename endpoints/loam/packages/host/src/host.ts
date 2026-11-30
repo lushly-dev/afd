@@ -10,11 +10,13 @@
  * `<base>api/<name>/*` (phase 5's 10.2.1, step 17). In a `local` deployment those paths answer 404 (3.3).
  */
 
-import { readFileSync } from 'node:fs';
-import { readFile as readFileAsync } from 'node:fs/promises';
+import { constants as fsConstants, readFileSync } from 'node:fs';
+import { open as openFile, readFile as readFileAsync } from 'node:fs/promises';
 import type { IncomingMessage, Server } from 'node:http';
+import type { Server as HttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
+import { createSecureContext } from 'node:tls';
 import { getRequestListener, type HttpBindings } from '@hono/node-server';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
 import type { MountAccess } from '@lushly-dev/loam-deployment';
@@ -43,6 +45,7 @@ import {
 } from './headers.js';
 import { bindServer, createHostServer, HOST_INTERNALS, type HostInternals } from './internal.js';
 import { acquireDataLock, type DataLock } from './lock.js';
+import { type HostLogWriter, logHostEvent, recordRequestActor } from './log.js';
 import type { HostedMcp } from './mcp.js';
 import {
 	type HostModule,
@@ -53,7 +56,7 @@ import {
 	splitModulePath,
 } from './module.js';
 import type { HostProvider } from './provider.js';
-import type { ResolvedSecrets } from './secrets.js';
+import { accessFindings, type ResolvedSecrets } from './secrets.js';
 import { type SiteAnswer, serveSite, sitePath } from './site.js';
 import {
 	type BoundAddresses,
@@ -77,10 +80,16 @@ export interface LoamHostConfig {
 	modules?: readonly HostModule[];
 }
 
+export type TlsReloadResult =
+	| { readonly ok: true }
+	| { readonly ok: false; readonly code: string; readonly message: string };
+
 export interface LoamHost {
 	readonly origin: string;
 	readonly sandboxOrigin: string | null;
 	listen(): Promise<void>;
+	/** Re-reads `[tls]` certificate and key from disk (section 9 `SIGHUP`), keeping the old context on any failure. */
+	reloadTls(): Promise<TlsReloadResult>;
 	close(): Promise<void>;
 }
 
@@ -193,7 +202,35 @@ const AMBIGUOUS_PATH = /(^|\/)\.\.?(\/|$)|%2e|%2f|%5c|\\|%00/i;
  * step 1's deviation 1 gives every response on the shell's origin that is neither a shell page nor a script or style
  * sheet: Better Auth's own `/error` page is HTML, and nothing of the provider's is meant to run as a document.
  */
-async function providerAnswer(provider: HostProvider, request: Request): Promise<Response> {
+async function providerAnswer(
+	provider: HostProvider,
+	request: Request,
+	incoming: IncomingMessage,
+	recordActor: boolean
+): Promise<Response> {
+	if (recordActor && request.headers.has('cookie')) {
+		try {
+			const session = (await (
+				provider.auth.api as unknown as {
+					getSession(input: {
+						headers: Headers;
+						query?: { disableCookieCache?: boolean; disableRefresh?: boolean };
+					}): Promise<{ user?: { id?: string } } | null>;
+				}
+			).getSession({
+				headers: request.headers,
+				// `disableRefresh: true` ensures this read-only actor lookup never consumes Better Auth's session
+				// renewal before the real provider handler runs and writes the renewed `Set-Cookie`.
+				query: { disableCookieCache: true, disableRefresh: true },
+			})) as { user?: { id?: string } } | null;
+			const userId = session?.user?.id;
+			if (typeof userId === 'string' && userId.length > 0 && !userId.startsWith('agt_')) {
+				recordRequestActor(incoming, 'human');
+			}
+		} catch {
+			// Best-effort actor classification for request logging; never alters the provider response.
+		}
+	}
 	const answer = await provider.auth.handler(request);
 	const headers = new Headers(answer.headers);
 	headers.set('cache-control', 'no-store');
@@ -227,8 +264,10 @@ function shellApp(options: {
 	moduleNames: ReadonlySet<string>;
 	/** `origin` of `loam.server.toml`. */
 	origin: string;
+	/** Whether structured request logging is active (records authenticated human actor on provider calls). */
+	logActive: boolean;
 }): Hono<Env> {
-	const { base, pages, provider, mcp, modules, moduleNames, origin } = options;
+	const { base, pages, provider, mcp, modules, moduleNames, origin, logActive } = options;
 	const providerPrefix = provider ? `${provider.path}/` : undefined;
 	// RFC 8414's path insertion for the issuer `<origin><base><identity.path>` (A2), at the origin's root.
 	const rootMetadata = provider
@@ -267,7 +306,7 @@ function shellApp(options: {
 		if (provider && providerPrefix && (path === provider.path || path.startsWith(providerPrefix))) {
 			if ((method !== 'GET' && method !== 'POST') || AMBIGUOUS_PATH.test(path))
 				return notFound('no-store');
-			return providerAnswer(provider, c.req.raw);
+			return providerAnswer(provider, c.req.raw, c.env.incoming, logActive);
 		}
 		const rest = path.slice(base.length);
 		if (rest === 'api/health') {
@@ -383,15 +422,36 @@ function socketApp(apps: ReadonlyMap<string, Hono<Env>>): Hono<Env> {
 	return app;
 }
 
-/** Closes each server, listening or not, and drops its connections. */
-async function stopAll(started: readonly Server[]): Promise<void> {
+/**
+ * Stops accepting new connections on each server, closes idle keep-alive sockets at once, waits up to `drainMs`
+ * for in-flight requests to finish cleanly (section 3.8: 10 s for `start`), then forces remaining sockets closed.
+ */
+const DEFAULT_START_DRAIN_MS = 10_000;
+
+async function stopAll(started: readonly Server[], drainMs = 0): Promise<void> {
 	await Promise.all(
 		started.map(
 			(server) =>
 				new Promise<void>((done) => {
 					if (!server.listening) return done();
-					server.close(() => done());
-					server.closeAllConnections();
+					let settled = false;
+					let timer: ReturnType<typeof setTimeout> | undefined;
+					const finish = () => {
+						if (settled) return;
+						settled = true;
+						if (timer !== undefined) clearTimeout(timer);
+						done();
+					};
+					server.close(finish);
+					server.closeIdleConnections?.();
+					if (drainMs <= 0) {
+						server.closeAllConnections();
+						return;
+					}
+					timer = setTimeout(() => {
+						server.closeAllConnections();
+					}, drainMs);
+					timer.unref?.();
 				})
 		)
 	);
@@ -401,13 +461,20 @@ async function stopAll(started: readonly Server[]): Promise<void> {
  * Closes each module, each given `MODULE_CLOSE_MS` before the host goes on without it, so one that never settles cannot
  * hold the kernel, the store or the lock open: the failures, a timeout included, for `close()` to report after the rest.
  */
-async function closeModules(modules: readonly HostModule[]): Promise<unknown[]> {
+async function closeModules(
+	modules: readonly HostModule[],
+	deadlineMs?: number
+): Promise<unknown[]> {
 	const failures: unknown[] = [];
 	await Promise.all(
 		modules.map(async (module) => {
+			const budgetMs =
+				deadlineMs !== undefined
+					? Math.max(0, Math.min(MODULE_CLOSE_MS, deadlineMs - Date.now()))
+					: MODULE_CLOSE_MS;
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const expired = new Promise<'expired'>((done) => {
-				timer = setTimeout(() => done('expired'), MODULE_CLOSE_MS);
+				timer = setTimeout(() => done('expired'), budgetMs);
 				timer.unref?.();
 			});
 			try {
@@ -418,9 +485,7 @@ async function closeModules(modules: readonly HostModule[]): Promise<unknown[]> 
 					expired,
 				]);
 				if (settled === 'expired')
-					failures.push(
-						new Error(`A module's close() did not settle within ${MODULE_CLOSE_MS} ms`)
-					);
+					failures.push(new Error(`A module's close() did not settle within ${budgetMs} ms`));
 			} catch (cause) {
 				failures.push(cause);
 			} finally {
@@ -441,12 +506,13 @@ async function releaseAll(
 	modules: readonly HostModule[],
 	mcp: HostedMcp | undefined,
 	provider: HostProvider | undefined,
-	lock: DataLock | undefined
+	lock: DataLock | undefined,
+	deadlineMs?: number
 ): Promise<void> {
 	let failures: unknown[] = [];
 	try {
-		failures = await closeModules(modules);
-		await mcp?.close();
+		failures = await closeModules(modules, deadlineMs);
+		await mcp?.close(deadlineMs);
 	} finally {
 		try {
 			provider?.close();
@@ -456,6 +522,71 @@ async function releaseAll(
 	}
 	if (failures.length === 1) throw failures[0];
 	if (failures.length > 1) throw new AggregateError(failures, 'Modules failed to close');
+}
+
+/**
+ * Reads a TLS private key file safely without a check-then-read race (Astra B2): on POSIX, opens the file once with
+ * `O_NOFOLLOW`, validates ownership and mode (`0600`, no group/world bits) on that exact descriptor via `fstat`, and
+ * reads the key bytes from the same handle. On Windows, verifies the file's ACL via `accessFindings` before reading.
+ */
+async function readCheckedTlsKey(
+	keyPath: string
+): Promise<
+	| { readonly ok: true; readonly key: Buffer }
+	| { readonly ok: false; readonly code: string; readonly message: string }
+> {
+	if (process.platform === 'win32') {
+		const [perm] = accessFindings([{ path: keyPath, key: 'tls.key_file', kind: 'file' }]);
+		if (perm) return { ok: false, code: perm.code, message: perm.message };
+		const key = await readFileAsync(keyPath);
+		return { ok: true, key };
+	}
+	const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+	let handle: Awaited<ReturnType<typeof openFile>> | undefined;
+	try {
+		handle = await openFile(keyPath, flags);
+		const stat = await handle.stat();
+		if (!stat.isFile()) {
+			return {
+				ok: false,
+				code: 'HOST_SECRET_PERMISSIONS',
+				message: '`tls.key_file` is not a regular file.',
+			};
+		}
+		const uid = process.getuid?.();
+		if (uid !== undefined && stat.uid !== uid) {
+			return {
+				ok: false,
+				code: 'HOST_SECRET_PERMISSIONS',
+				message: '`tls.key_file` is not owned by the current user.',
+			};
+		}
+		if ((stat.mode & 0o077) !== 0) {
+			return {
+				ok: false,
+				code: 'HOST_SECRET_PERMISSIONS',
+				message: `\`tls.key_file\` has mode 0${(stat.mode & 0o777).toString(8)}; expected owner-only (0600).`,
+			};
+		}
+		const key = await handle.readFile();
+		return { ok: true, key };
+	} catch (cause) {
+		const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+		if (code === 'ELOOP') {
+			return {
+				ok: false,
+				code: 'HOST_SECRET_PERMISSIONS',
+				message: '`tls.key_file` must not be a symbolic link.',
+			};
+		}
+		return {
+			ok: false,
+			code: 'HOST_CONFIG_INVALID',
+			message: cause instanceof Error ? cause.message : String(cause),
+		};
+	} finally {
+		await handle?.close().catch(() => {});
+	}
 }
 
 function bindHost(listen: string): string {
@@ -518,12 +649,16 @@ async function construct(
 		mounts: readonly MountAccess[];
 	} = { secrets: checked.secrets, limits: read.limits, mounts: [] };
 
+	const logWriter: HostLogWriter | undefined = internals.log;
+	const drainMs = internals.drainMs ?? (internals.start ? DEFAULT_START_DRAIN_MS : 0);
+	const initialBase = checked.analysis?.basePath ?? '/';
 	await ensureDataDirectory(server.data);
-	const lock: DataLock = internals.lock ?? acquireDataLock(server.data);
+	const lock: DataLock = internals.lock ?? acquireDataLock(server.data, { basePath: initialBase });
 	// Everything between the lock and a returned host is inside this `try`, so a failure releases the lock.
 	let listeners: Listener[];
 	let origin: string;
 	let sandboxOrigin: string | null;
+	const base = initialBase;
 	let common: Record<string, string>;
 	let tls: ResolvedSecrets['tls'];
 	let provider: HostProvider | undefined;
@@ -541,7 +676,6 @@ async function construct(
 		if (!written.ok) throw new HostError(written.refusals);
 		memory.mounts = written.mounts;
 		const site = written.site;
-		const base = checked.analysis?.basePath ?? '/';
 		const pages = readPages(site);
 		if ('code' in pages) throw new HostError([pages]);
 		const identity = checked.analysis?.identity;
@@ -554,7 +688,7 @@ async function construct(
 				identity,
 				workspace: checked.analysis?.workspace?.id as string,
 				basePath: base,
-				mail: await createMail(server),
+				mail: await createMail(server, memory.secrets, logWriter ? { log: logWriter } : undefined),
 				...(internals.rateLimit ? { rateLimit: internals.rateLimit } : {}),
 				...(internals.testOAuth ? { testOAuth: internals.testOAuth } : {}),
 			});
@@ -586,6 +720,7 @@ async function construct(
 				provider,
 				limits: memory.limits,
 				mounts: memory.mounts,
+				...(logWriter ? { log: logWriter } : {}),
 			});
 			// Each module registers once, with the services alone: never the kernel, the provider or a secret (10.2.1).
 			for (const { module, name } of modules) {
@@ -640,6 +775,7 @@ async function construct(
 							modules: routes,
 							moduleNames: new Set(modules.map(({ name }) => name)),
 							origin: server.origin,
+							logActive: logWriter !== undefined,
 						}),
 					],
 				]),
@@ -669,6 +805,54 @@ async function construct(
 	const servers: Server[] = [];
 	const attached = new WeakSet<Server>();
 	let closed = false;
+	let reloadQueue: Promise<TlsReloadResult> = Promise.resolve({ ok: true });
+	const runReloadTls = async (): Promise<TlsReloadResult> => {
+		if (closed) {
+			return { ok: false, code: 'HOST_CLOSED', message: 'The host is closed.' };
+		}
+		if (!server.tls) return { ok: true };
+		const keyRead = await readCheckedTlsKey(server.tls.key_file);
+		if (!keyRead.ok) {
+			if (!closed && logWriter)
+				logHostEvent(logWriter, 'tls-reload-failed', { code: keyRead.code });
+			return keyRead;
+		}
+		try {
+			const cert = await readFileAsync(server.tls.cert_file);
+			const key = keyRead.key;
+			// Validate the new certificate and private key atomically before mutating any live listener.
+			createSecureContext({ cert, key });
+			if (closed) {
+				return { ok: false, code: 'HOST_CLOSED', message: 'The host closed during TLS reload.' };
+			}
+			for (const live of servers) {
+				if (typeof (live as HttpsServer).setSecureContext === 'function') {
+					(live as HttpsServer).setSecureContext({ cert, key });
+				}
+			}
+			tls = { cert, key };
+			if (logWriter) logHostEvent(logWriter, 'tls-reloaded');
+			return { ok: true };
+		} catch (cause) {
+			if (!closed && logWriter)
+				logHostEvent(logWriter, 'tls-reload-failed', { code: 'HOST_CONFIG_INVALID' });
+			return {
+				ok: false,
+				code: 'HOST_CONFIG_INVALID',
+				message: cause instanceof Error ? cause.message : String(cause),
+			};
+		}
+	};
+	const gateLog = logWriter
+		? {
+				write: logWriter,
+				routes: {
+					base,
+					...(provider ? { providerPath: provider.path } : {}),
+					...(sandboxOrigin ? { sandboxAuthority: authorityOf(sandboxOrigin) } : {}),
+				},
+			}
+		: undefined;
 	const host: LoamHost = {
 		origin,
 		sandboxOrigin,
@@ -690,7 +874,8 @@ async function construct(
 						gate(
 							new Set(listener.apps.keys()),
 							common,
-							getRequestListener(socketApp(listener.apps).fetch) as NodeListener
+							getRequestListener(socketApp(listener.apps).fetch) as NodeListener,
+							gateLog
 						)
 					);
 					servers.push(server);
@@ -703,11 +888,19 @@ async function construct(
 				throw cause;
 			}
 		},
+		reloadTls(): Promise<TlsReloadResult> {
+			// Serialize concurrent SIGHUP reloads so an older read can never overwrite a newer certificate.
+			const next = reloadQueue.then(runReloadTls, runReloadTls);
+			reloadQueue = next;
+			return next;
+		},
 		async close() {
 			if (closed) return;
 			closed = true;
-			await stopAll(servers.splice(0));
-			await releaseAll(registered, mcp, provider, lock);
+			// Share one absolute shutdown deadline across listener drain, module cleanup, relay cleanup, and command drain.
+			const deadlineMs = drainMs > 0 ? Date.now() + drainMs : undefined;
+			await stopAll(servers.splice(0), drainMs);
+			await releaseAll(registered, mcp, provider, lock, deadlineMs);
 		},
 	};
 	if (provider) recordProvider(host, provider);

@@ -13,10 +13,18 @@ export {
 	hostKindOf,
 } from './check.js';
 export { type HostCliIO, runHostCli } from './cli.js';
-export { hostCheckCommand, hostDoctorCommand } from './commands.js';
+export { hostCheckCommand, hostDoctorCommand, hostHealthCommand } from './commands.js';
 export { type LoadedServerConfig, loadServerConfig, withAbsolutePaths } from './config.js';
 export { PUBLIC_DIRECTORY, SITE_DIRECTORY } from './data.js';
-export { BACKUP_FILES, type DataFile, type DoctorReport, doctorReport } from './doctor.js';
+export {
+	BACKUP_FILES,
+	type DataFile,
+	type DoctorBinding,
+	type DoctorMount,
+	type DoctorReport,
+	type DoctorStore,
+	doctorReport,
+} from './doctor.js';
 export { HostError, type HostErrorCode, type HostFinding } from './errors.js';
 export {
 	COPILOT_FRAME_PATH,
@@ -35,7 +43,13 @@ export {
 	shellPagePolicy,
 	siteCacheControl,
 } from './headers.js';
-export { createLoamHost, type LoamHost, type LoamHostConfig } from './host.js';
+export { checkHealth, type HealthCheckOptions, type HealthReport } from './health.js';
+export {
+	createLoamHost,
+	type LoamHost,
+	type LoamHostConfig,
+	type TlsReloadResult,
+} from './host.js';
 export {
 	type DataLock,
 	LOCK_FILE,
@@ -44,6 +58,22 @@ export {
 	type LockInfo,
 	readLockInfo,
 } from './lock.js';
+export {
+	classifyRoute,
+	type HostLogWriter,
+	type LoggedActorKind,
+	logHostEvent,
+	logRequest,
+	type RequestLogEntry,
+	type RouteClassifierOptions,
+} from './log.js';
+export {
+	createSmtpMailer,
+	type Mailer,
+	type SmtpConfig,
+	type SmtpMailerOptions,
+	validateSmtpUrl,
+} from './mail.js';
 export {
 	type HostModule,
 	type HostServices,

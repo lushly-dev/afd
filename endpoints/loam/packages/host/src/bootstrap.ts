@@ -167,7 +167,7 @@ export async function withBootstrapProvider<T>(
 			identity,
 			workspace: checked.analysis?.workspace?.id as string,
 			basePath: checked.analysis?.basePath ?? '/',
-			mail: await createMail(server),
+			mail: await createMail(server, checked.secrets),
 			...(options.form === 'dev' && options.testOAuth ? { testOAuth: options.testOAuth } : {}),
 		});
 		try {

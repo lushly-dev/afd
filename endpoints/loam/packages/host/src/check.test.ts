@@ -205,7 +205,7 @@ describe('P6-E1: the server configuration against the machine and the deployment
 		]);
 	});
 
-	it('P6-E1: a provider deployment needs `[auth]` and `[mail]`, and `smtp` waits for the production profile', async () => {
+	it('P6-E1: a provider deployment needs `[auth]` and `[mail]`, and `smtp` requires TLS to non-loopback hosts', async () => {
 		const { root, data, dist } = await setup();
 		const auth = await secretFile(root, 'auth', SECRET);
 		const deployment = join(root, 'provider.toml');
@@ -224,21 +224,46 @@ describe('P6-E1: the server configuration against the machine and the deployment
 			'HOST_CONFIG_INVALID mail',
 		]);
 		for (const refusal of bare.refusals) expect(refusal.suggestion).toBeTruthy();
-		const smtp = await checkHost({
-			server: serverConfig(data, {
-				auth: { secret_file: auth },
-				mail: {
-					transport: 'smtp',
-					from: 'Loam <loam@example.com>',
-					smtp_url_env: 'LOAM_TEST_SMTP_URL',
-				},
-			}),
+		const smtpServer = serverConfig(data, {
+			auth: { secret_file: auth },
+			mail: {
+				transport: 'smtp',
+				from: 'Loam <loam@example.com>',
+				smtp_url_env: 'LOAM_TEST_SMTP_URL',
+			},
+		});
+		const smtps = await checkHost({
+			server: smtpServer,
 			deployment,
 			dist,
 			purpose: 'start',
 			environment: { LOAM_TEST_SMTP_URL: 'smtps://mail.example.com' },
 		});
-		expect(codes(smtp.refusals)).toEqual(['HOST_CONFIG_INVALID mail.transport']);
+		expect(smtps.refusals).toEqual([]);
+		const startTls = await checkHost({
+			server: smtpServer,
+			deployment,
+			dist,
+			purpose: 'start',
+			environment: { LOAM_TEST_SMTP_URL: 'smtp://mail.example.com:587?requireTLS=true' },
+		});
+		expect(startTls.refusals).toEqual([]);
+		const plainRemote = await checkHost({
+			server: smtpServer,
+			deployment,
+			dist,
+			purpose: 'start',
+			environment: { LOAM_TEST_SMTP_URL: 'smtp://mail.example.com:587' },
+		});
+		expect(codes(plainRemote.refusals)).toEqual(['HOST_MAIL_INSECURE mail']);
+		const plainLoopback = await checkHost({
+			server: smtpServer,
+			deployment,
+			dist,
+			purpose: 'start',
+			environment: { LOAM_TEST_SMTP_URL: 'smtp://127.0.0.1:2525' },
+		});
+		expect(plainLoopback.refusals).toEqual([]);
 		const sink = await checkHost({
 			server: serverConfig(data, { auth: { secret_file: auth }, mail: { transport: 'sink' } }),
 			deployment,

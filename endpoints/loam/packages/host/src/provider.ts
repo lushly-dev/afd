@@ -13,7 +13,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { oauthProviderAuthServerMetadata } from '@better-auth/oauth-provider';
 import {
 	createLoamAuthOptions,
-	type LoamMailV1,
 	type LoamOAuthConfig,
 	type LoamOidcProviderV1,
 	type MemberRemovedV1,
@@ -25,6 +24,7 @@ import { betterAuth } from 'better-auth';
 import { getMigrations } from 'better-auth/db/migration';
 import { createMailSink } from './dev-files.js';
 import { HostError } from './errors.js';
+import { createSmtpMailer, type Mailer, type SmtpMailerOptions } from './mail.js';
 import type { ResolvedSecrets } from './secrets.js';
 
 /** The provider's database in the data directory (section 4). */
@@ -103,32 +103,53 @@ export interface HostProvider {
 	close(): void;
 }
 
-export interface Mailer {
-	send(message: LoamMailV1): Promise<void>;
-}
+export type { Mailer } from './mail.js';
 
 /**
- * The provider's mail (3.7): `sink` appends one JSON line per message to `<data>/mail.jsonl`, 0600. `smtp` is
- * section 9's, built with the production profile (step 8), and refused here until then.
+ * The provider's mail (3.7 and section 9): `sink` appends one JSON line per message to `<data>/mail.jsonl`, 0600;
+ * `smtp` sends through `nodemailer` with `smtps://` or STARTTLS required (`HOST_MAIL_INSECURE` otherwise).
  */
-export async function createMail(server: ServerConfigV1): Promise<Mailer> {
+export async function createMail(
+	server: ServerConfigV1,
+	secrets?: ResolvedSecrets,
+	options?: SmtpMailerOptions
+): Promise<Mailer> {
 	const mail = server.mail;
 	if (mail?.transport === 'sink') {
 		const sink = await createMailSink(server.data);
 		return { send: (message) => sink.send(message) };
+	}
+	if (mail?.transport === 'smtp') {
+		if (!secrets?.smtpUrl) {
+			throw new HostError([
+				{
+					code: 'HOST_SECRET_UNAVAILABLE',
+					key: 'mail',
+					message: 'The SMTP URL secret was not resolved.',
+					suggestion: 'Set `smtp_url_env` or `smtp_url_file` (mode 0600) in `[mail]`.',
+				},
+			]);
+		}
+		if (!mail.from) {
+			throw new HostError([
+				{
+					code: 'HOST_CONFIG_INVALID',
+					key: 'mail.from',
+					message: 'An `smtp` mail configuration requires `from`.',
+					suggestion: 'Set `from = "Loam <loam@example.com>"` in `[mail]`.',
+				},
+			]);
+		}
+		return createSmtpMailer(mail.from, secrets.smtpUrl, options);
 	}
 	throw new HostError([
 		{
 			code: 'HOST_CONFIG_INVALID',
 			key: 'mail.transport',
 			message:
-				mail === undefined
-					? 'A `provider` deployment sends invitations and recovery links, and the server configuration has no `[mail]`.'
-					: "`smtp` mail is the production profile's, built with milestone M2; this server sends only to the development profile's sink.",
+				'A `provider` deployment sends invitations and recovery links, and the server configuration has no `[mail]`.',
 			suggestion:
-				mail === undefined
-					? 'Add `[mail]` with `transport = "sink"` on `localhost`.'
-					: 'Use `loam-host dev`, whose mail goes to its sink, until the production profile is built.',
+				'Add `[mail]` with `transport = "smtp"` (or `transport = "sink"` on `localhost`).',
 		},
 	]);
 }
@@ -239,7 +260,11 @@ export async function openProvider(options: {
 				return members.length > 0;
 			},
 			close() {
-				database.close();
+				try {
+					options.mail.close?.();
+				} finally {
+					database.close();
+				}
 			},
 		};
 	} catch (cause) {

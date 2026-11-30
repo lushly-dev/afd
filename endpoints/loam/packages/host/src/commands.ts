@@ -9,10 +9,10 @@ import { runBootstrap } from './bootstrap.js';
 import { checkHost } from './check.js';
 import { loadServerConfig } from './config.js';
 import { type DevProfile, runDev } from './dev.js';
-import { doctorReport } from './doctor.js';
 import { HostError, type HostFinding } from './errors.js';
 import { createLoamHost, type LoamHost } from './host.js';
 import { HOST_INTERNALS } from './internal.js';
+import type { HostLogWriter } from './log.js';
 
 /** A CLI command is on no shell surface. */
 const EXPOSE = { cli: true, palette: false, agent: false, mcp: false };
@@ -69,6 +69,7 @@ export const hostDoctorCommand = defineCommand({
 	async handler({ server: file, deployment }) {
 		const loaded = await loadServerConfig(file);
 		if (!loaded.ok) return refused(loaded.refusals, { warnings: loaded.warnings });
+		const { doctorReport } = await import('./doctor.js');
 		const { refusals, ...report } = await doctorReport({ server: loaded.server, deployment });
 		if (refusals.length > 0) return refused(refusals, report);
 		return success(report, {
@@ -79,11 +80,17 @@ export const hostDoctorCommand = defineCommand({
 	},
 });
 
+export interface StartedHost {
+	readonly host: LoamHost;
+	/** Connects the structured request log sink to stdout once the startup JSON has been printed. */
+	connectLog?(write: HostLogWriter): void;
+}
+
 /** The host `dev` or `start` started, which the bin closes on `SIGINT` or `SIGTERM`. */
-let started: { host: LoamHost } | undefined;
+let started: StartedHost | undefined;
 
 /** Takes the host the last `dev` or `start` started, so whoever runs the bin can stop it. */
-export function takeStartedDev(): { host: LoamHost } | undefined {
+export function takeStartedDev(): StartedHost | undefined {
 	const profile = started;
 	started = undefined;
 	return profile;
@@ -144,13 +151,19 @@ export const hostStartCommand = defineCommand({
 	async handler({ server: file, deployment, dist }) {
 		const loaded = await loadServerConfig(file);
 		if (!loaded.ok) return refused(loaded.refusals, { warnings: loaded.warnings });
+		const buffered: string[] = [];
+		let liveWriter: HostLogWriter | undefined;
+		const log: HostLogWriter = (line) => {
+			if (liveWriter) liveWriter(line);
+			else buffered.push(line);
+		};
 		let host: LoamHost;
 		try {
 			host = await createLoamHost({
 				server: loaded.server,
 				deployment,
 				dist,
-				[HOST_INTERNALS]: { start: true },
+				[HOST_INTERNALS]: { start: true, log },
 			});
 			await host.listen().catch(async (cause: unknown) => {
 				await host.close();
@@ -160,11 +173,42 @@ export const hostStartCommand = defineCommand({
 			if (cause instanceof HostError) return refused(cause.refusals, {});
 			throw cause;
 		}
-		started = { host };
+		started = {
+			host,
+			connectLog(write: HostLogWriter) {
+				liveWriter = write;
+				for (const line of buffered.splice(0)) write(line);
+			},
+		};
 		return success(
 			{ origin: host.origin, sandboxOrigin: host.sandboxOrigin },
 			{ reasoning: `Serving ${host.origin} until it is stopped.` }
 		);
+	},
+});
+
+export const hostHealthCommand = defineCommand({
+	name: 'host-health',
+	title: 'Check a running hosted server',
+	description:
+		'Probe `<base>api/health` on the configured listen socket with TLS SNI and `Host` set to `origin`, exiting 0 on `200`.',
+	input: z.object({ server: z.string(), deployment: z.string().optional() }),
+	mutation: false,
+	expose: EXPOSE,
+	async handler({ server: file, deployment }) {
+		const loaded = await loadServerConfig(file);
+		if (!loaded.ok) return refused(loaded.refusals, { warnings: loaded.warnings });
+		try {
+			const { checkHealth } = await import('./health.js');
+			const report = await checkHealth({
+				server: loaded.server,
+				...(deployment !== undefined ? { deployment } : {}),
+			});
+			return success(report, { reasoning: `Healthy at ${report.origin}${report.path}.` });
+		} catch (cause) {
+			if (cause instanceof HostError) return refused(cause.refusals, {});
+			throw cause;
+		}
 	},
 });
 

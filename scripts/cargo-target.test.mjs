@@ -176,13 +176,22 @@ test('rustOutputDirsForPlan matches real launcher target rules, build-dir, cwd, 
 		[resolve(root, 'endpoints/umbel/target')]
 	);
 
-	// Loam hosted-only steps (typecheck:hosted, test:hosted, etc.) invoke no Cargo.
+	// Loam hosted TS-only steps (typecheck:hosted, test:hosted, test:production) invoke no Cargo,
+	// while the hosted mounted step (`test:mounted:hosted`) builds Umbel into `endpoints/umbel/target`.
+	const hostedTsOnlyPlan = loamSuite.steps
+		.filter((step) => step.gate === 'hosted' && !step.run.includes('test:mounted:hosted'))
+		.map((step) => ({ suite: loamSuite, step }));
+	assert.equal(hostedTsOnlyPlan.length >= 2, true);
+	assert.deepEqual(
+		rustOutputDirsForPlan(hostedTsOnlyPlan, { root, env: {}, homeDir: null, ceiling: root }),
+		[]
+	);
 	const hostedPlan = loamSuite.steps
 		.filter((step) => step.gate === 'hosted')
 		.map((step) => ({ suite: loamSuite, step }));
 	assert.deepEqual(
 		rustOutputDirsForPlan(hostedPlan, { root, env: {}, homeDir: null, ceiling: root }),
-		[]
+		[resolve(root, 'endpoints/umbel/target')]
 	);
 
 	// Specimen pinned-target steps (test:stories and loam test:browser) include both the pinned

@@ -29,6 +29,7 @@ import type { ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import type { ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/client';
 import { INERT_POLICY } from '../headers.js';
+import { recordRequestActor } from '../log.js';
 import { type ReadAnswer, readAnswer, StreamCut } from './answer.js';
 import type { CatalogInstance, Catalogs } from './catalogs.js';
 import { createCatalogs } from './catalogs.js';
@@ -89,6 +90,8 @@ export interface RelayOptions {
 	clock?: () => number;
 	/** Off in a unit that drives discovery itself. */
 	scheduleDiscovery?: boolean;
+	/** Called whenever a refusal before step 3 (no session/actor) increments its counter (8.4). */
+	onPreSessionRefusal?: (code: string, count: number) => void;
 }
 
 export interface Relay {
@@ -222,7 +225,11 @@ export function createRelay(options: RelayOptions): Relay {
 		options.instances.map((instance) => [instance.entry.instance, instance])
 	);
 	const counts = new Map<string, number>();
-	const count = (code: string) => counts.set(code, (counts.get(code) ?? 0) + 1);
+	const count = (code: string) => {
+		const next = (counts.get(code) ?? 0) + 1;
+		counts.set(code, next);
+		options.onPreSessionRefusal?.(code, next);
+	};
 	const writes = new Set<Promise<unknown>>();
 	/** Set by `close()`: a request already past the host's own check is refused before it forwards anything. */
 	let closed = false;
@@ -538,6 +545,7 @@ export function createRelay(options: RelayOptions): Relay {
 			return early(refusal(read.refused, messages[read.refused]));
 		}
 		const { person } = read;
+		recordRequestActor(incoming, 'human');
 		// From here every refusal is journaled with its code (8.4).
 		let outcome: Outcome = { instance: name, command: method, status: 0 };
 		const refuse = (refused: RelayRefusal, extra?: Record<string, string>) => {

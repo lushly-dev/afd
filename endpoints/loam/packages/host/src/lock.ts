@@ -33,6 +33,8 @@ export interface LockInfo {
 	pid: number;
 	startedAt: string;
 	host: string;
+	/** Effective `site.base_path` of the live server when started, read by `loam-host health` (3.8). */
+	basePath?: string;
 }
 
 export interface DataLock {
@@ -73,7 +75,7 @@ function lockedError(data: string): HostError {
 const held = new Set<string>();
 
 /** Takes the lock on `<data>/lock.sqlite`, or throws `HOST_DATA_LOCKED`. */
-export function acquireDataLock(data: string): DataLock {
+export function acquireDataLock(data: string, options?: { basePath?: string }): DataLock {
 	const directory = realpathSync(data);
 	if (held.has(directory)) throw lockedError(data);
 	const path = join(directory, LOCK_FILE);
@@ -103,6 +105,7 @@ export function acquireDataLock(data: string): DataLock {
 		pid: process.pid,
 		startedAt: new Date().toISOString(),
 		host: hostname(),
+		...(options?.basePath ? { basePath: options.basePath } : {}),
 	};
 	held.add(directory);
 	const infoPath = join(directory, LOCK_INFO_FILE);
@@ -128,10 +131,22 @@ export function readLockInfo(data: string): LockInfo | null {
 		const parsed = JSON.parse(
 			readFileSync(join(data, LOCK_INFO_FILE), 'utf8')
 		) as Partial<LockInfo>;
+		const basePath =
+			typeof parsed.basePath === 'string' &&
+			parsed.basePath.startsWith('/') &&
+			parsed.basePath.endsWith('/') &&
+			!parsed.basePath.includes('..')
+				? parsed.basePath
+				: undefined;
 		return typeof parsed.pid === 'number' &&
 			typeof parsed.startedAt === 'string' &&
 			typeof parsed.host === 'string'
-			? { pid: parsed.pid, startedAt: parsed.startedAt, host: parsed.host }
+			? {
+					pid: parsed.pid,
+					startedAt: parsed.startedAt,
+					host: parsed.host,
+					...(basePath ? { basePath } : {}),
+				}
 			: null;
 	} catch {
 		return null;

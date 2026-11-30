@@ -10,6 +10,7 @@ export type HostErrorCode =
 	| ServerConfigRefusalCode
 	| 'HOST_SECRET_PERMISSIONS'
 	| 'HOST_OIDC_INVALID'
+	| 'HOST_MAIL_INSECURE'
 	| 'HOST_COPILOT_INVALID'
 	| 'HOST_MODULE_RESERVED'
 	| 'HOST_DEPLOYMENT_KIND'
@@ -21,7 +22,8 @@ export type HostErrorCode =
 	| 'HOST_DEV_PORT_CHANGED'
 	| 'HOST_ENV_OVERRIDE'
 	| 'HOST_NOT_BOOTSTRAPPED'
-	| 'HOST_ALREADY_BOOTSTRAPPED';
+	| 'HOST_ALREADY_BOOTSTRAPPED'
+	| 'HOST_UNHEALTHY';
 
 /** A refusal or warning, keyed as `loam deployment check` keys its findings. */
 export interface HostFinding {

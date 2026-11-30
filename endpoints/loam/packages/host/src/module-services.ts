@@ -24,6 +24,7 @@ import {
 	sessionOf,
 	single,
 } from './kernel-call.js';
+import { recordRequestActor } from './log.js';
 import type { HostServices, ModulePrincipal, SessionPrincipalResult } from './module.js';
 import type { HostProvider } from './provider.js';
 
@@ -197,6 +198,7 @@ export function createHostServices(options: HostServicesOptions): MintedServices
 				...(typeof label === 'string' && label !== '' ? { label } : {}),
 			}) as unknown as ModulePrincipal;
 			issued.set(principal, sessionHeaders(incoming));
+			recordRequestActor(incoming, 'human');
 			return { ok: true, principal };
 		},
 		async callAs(principal, command, input, scope): Promise<ServerCallAnswerV1> {
