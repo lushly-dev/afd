@@ -567,6 +567,71 @@ def test_dropped_vector_loader_is_a_language_gap(tmp_path):
     assert report["gaps"] == 1
 
 
+_RUST_SHARED_LOADER = (
+    'fn path(name: &str) -> PathBuf { PathBuf::from("../../spec/vectors").join(name) }\n'
+    "pub fn load(name: &str) -> Value {\n"
+    "    let text = std::fs::read_to_string(path(name)).unwrap();\n"
+    "    serde_json::from_str(&text).unwrap()\n"
+    "}\n"
+)
+
+
+def _use_rust_shared_loader(root: Path, loader: str | None) -> None:
+    """Rewrite the Rust suite to load every fixture through `spec_vectors::load`."""
+    (root / _VECTOR_TEST_FILES["rust"]).write_text(
+        "mod spec_vectors;\n"
+        + "".join(
+            f'let vectors = spec_vectors::load("{fixture}");\n'
+            for fixture in ("pipeline.json", "catalog.json")
+        )
+        + '// spec_vectors::load("new-vector.json");\n',
+        encoding="utf-8",
+    )
+    if loader is not None:
+        module = root / "packages" / "rust" / "tests" / "spec_vectors" / "mod.rs"
+        module.parent.mkdir(parents=True)
+        module.write_text(loader, encoding="utf-8")
+
+
+def test_rust_suite_may_load_through_the_shared_loader(tmp_path):
+    _write_vector_repo(tmp_path)
+    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    _use_rust_shared_loader(tmp_path, _RUST_SHARED_LOADER)
+
+    report = check_vectors(tmp_path)
+
+    # The commented-out call does not count.
+    assert report["uncovered"]["rust"] == ["new-vector.json"]
+
+
+@pytest.mark.parametrize(
+    "loader",
+    [
+        None,
+        "pub fn load(name: &str) -> Value { Value::Null }\n",
+        _RUST_SHARED_LOADER.replace("pub fn load(", "pub fn read("),
+        _RUST_SHARED_LOADER.replace("serde_json::from_str", "serde_yaml::from_str"),
+        "pub fn load(name: &str) -> Value { Value::Null }\n/*\n" + _RUST_SHARED_LOADER + "*/\n",
+    ],
+)
+def test_rust_shared_loader_counts_only_while_it_reads_the_file(tmp_path, loader):
+    _write_vector_repo(tmp_path)
+    _use_rust_shared_loader(tmp_path, loader)
+
+    report = check_vectors(tmp_path)
+
+    assert report["uncovered"]["rust"] == ["catalog.json", "pipeline.json"]
+
+
+def test_rust_shared_loader_counts_only_while_it_reads_spec_vectors(tmp_path):
+    _write_vector_repo(tmp_path)
+    _use_rust_shared_loader(tmp_path, _RUST_SHARED_LOADER.replace("spec/vectors", "spec/other"))
+
+    report = check_vectors(tmp_path)
+
+    assert report["uncovered"]["rust"] == ["catalog.json", "pipeline.json"]
+
+
 @pytest.mark.parametrize(
     ("language", "comment"),
     [

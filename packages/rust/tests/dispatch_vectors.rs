@@ -7,8 +7,8 @@
 
 #[cfg(feature = "server")]
 mod common;
+mod spec_vectors;
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use afd::context_fields::ContextField;
@@ -23,10 +23,14 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 fn vectors() -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/dispatch.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    serde_json::from_str(&text).expect("valid dispatch.json")
+    spec_vectors::load("dispatch.json")
+}
+
+/// The features `gaps.rust` lists, each with its tracking issue.
+fn rust_gaps(vectors: &Value) -> &serde_json::Map<String, Value> {
+    spec_vectors::rust_gap(vectors)
+        .and_then(Value::as_object)
+        .expect("gaps.rust")
 }
 
 struct ScriptedHandler {
@@ -177,7 +181,7 @@ fn build_registry(
 #[test]
 fn rust_gaps_are_documented() {
     let vectors = vectors();
-    let gaps = vectors["gaps"]["rust"].as_object().expect("gaps.rust");
+    let gaps = rust_gaps(&vectors);
     assert_eq!(
         gaps.get("stamping").and_then(Value::as_str),
         Some("https://github.com/lushly-dev/afd/issues/546")
@@ -191,16 +195,21 @@ fn rust_gaps_are_documented() {
 #[tokio::test]
 async fn registry_dispatch_vectors() {
     let vectors = vectors();
-    let gaps = vectors["gaps"]["rust"].as_object().expect("gaps.rust");
+    let gaps = rust_gaps(&vectors);
     let mut executed = 0;
 
-    for case in vectors["cases"].as_array().unwrap() {
+    for case in spec_vectors::cases(&vectors, &["cases"]) {
         if case["surface"].as_str() != Some("registry") {
             continue;
         }
         let id = case["id"].as_str().unwrap();
         if let Some(gap) = case.get("gap").and_then(Value::as_str) {
-            if gaps.contains_key(gap) {
+            if let Some(issue) = gaps.get(gap) {
+                spec_vectors::skip(
+                    "registry",
+                    case,
+                    &format!("documented Rust gap {gap}, {issue}"),
+                );
                 continue;
             }
         }
@@ -240,35 +249,9 @@ async fn registry_dispatch_vectors() {
             .await;
 
         let expected = &case["expect"];
-        assert_eq!(
-            result.success,
-            expected["success"].as_bool().unwrap(),
-            "{id}"
-        );
-        if let Some(code) = expected.get("code").and_then(Value::as_str) {
-            assert_eq!(result.error.as_ref().expect(id).code, code, "{id}");
-        }
-        if let Some(retryable) = expected.get("retryable").and_then(Value::as_bool) {
-            assert_eq!(
-                result.error.as_ref().expect(id).retryable,
-                Some(retryable),
-                "{id}"
-            );
-        }
-        if let Some(message) = expected.get("message").and_then(Value::as_str) {
-            assert_eq!(result.error.as_ref().expect(id).message, message, "{id}");
-        }
+        assert!(expected["success"].is_boolean(), "{id}: expect.success");
         // `null` is no recovery (`spec/recovery.md`, "Engine errors").
-        if let Some(recovery) = expected.get("recovery") {
-            assert_eq!(
-                serde_json::to_value(&result.error.as_ref().expect(id).recovery).unwrap(),
-                *recovery,
-                "{id}"
-            );
-        }
-        if let Some(data) = expected.get("data") {
-            assert_eq!(result.data.as_ref(), Some(data), "{id}");
-        }
+        spec_vectors::assert_result(&spec_vectors::as_json(&result), expected, id);
         let expected_hooks: Vec<String> = expected["hooks"]
             .as_array()
             .unwrap()
@@ -302,12 +285,12 @@ async fn registry_dispatch_vectors() {
 #[tokio::test]
 async fn mcp_dispatch_vectors() {
     use afd::server::{ConfirmationMode, McpServer};
-    use common::modern_post;
+    use common::call_tool;
 
     let vectors = vectors();
     let mut executed = 0;
 
-    for case in vectors["cases"].as_array().unwrap() {
+    for case in spec_vectors::cases(&vectors, &["cases"]) {
         if case["surface"].as_str() != Some("mcp") {
             continue;
         }
@@ -325,36 +308,12 @@ async fn mcp_dispatch_vectors() {
         if let Some(confirm) = call.get("confirm") {
             args["confirm"] = confirm.clone();
         }
-        let response = modern_post(
-            &server,
-            "tools/call",
-            json!({ "name": "afd-call", "arguments": args }),
-            &[],
-        )
-        .await;
-        let text = response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{id}: missing text content in {response}"));
-        let result: Value = serde_json::from_str(text).expect("JSON CommandResult");
+        let result = call_tool(&server, "afd-call", args).await;
 
         let expected = &case["expect"];
         assert_eq!(result["success"], expected["success"], "{id}");
-        if let Some(code) = expected.get("code") {
-            assert_eq!(result["error"]["code"], *code, "{id}");
-        }
-        if let Some(retryable) = expected.get("retryable") {
-            assert_eq!(result["error"]["retryable"], *retryable, "{id}");
-        }
         // `null` is no recovery: the error carries no `recovery` member.
-        if let Some(recovery) = expected.get("recovery") {
-            assert_eq!(result["error"]["recovery"], *recovery, "{id}");
-            if recovery.is_null() {
-                assert!(result["error"].get("recovery").is_none(), "{id}");
-            }
-        }
-        if let Some(data) = expected.get("data") {
-            assert_eq!(result["data"], *data, "{id}");
-        }
+        spec_vectors::assert_result(&result, expected, id);
         let expected_hooks: Vec<String> = expected["hooks"]
             .as_array()
             .unwrap()

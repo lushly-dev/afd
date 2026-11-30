@@ -14,11 +14,10 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+mod spec_vectors;
+
 fn vectors() -> Value {
-    let text =
-        std::fs::read_to_string(repo_root().join("spec/vectors/contract-advertisement.json"))
-            .expect("read spec/vectors/contract-advertisement.json");
-    serde_json::from_str(&text).expect("parse contract-advertisement.json")
+    spec_vectors::load("contract-advertisement.json")
 }
 
 #[test]
@@ -137,25 +136,25 @@ fn client_parser_vectors() {
 }
 
 #[cfg(all(feature = "server", feature = "approval"))]
+mod common;
+
+#[cfg(all(feature = "server", feature = "approval"))]
 mod server_tests {
     use std::sync::Arc;
 
     use afd::approval::{create_approval_middleware, ApprovalMiddlewareOptions};
     use afd::server::{
-        ConfirmationMode, HttpOptions, McpServer, ResourceContents, ResourceEntry,
-        ResourceProvider, ResourceReadError, ServerInstances, TaskOptions, ToolStrategy,
+        ConfirmationMode, McpServer, ResourceContents, ResourceEntry, ResourceProvider,
+        ResourceReadError, ServerInstances, TaskOptions, ToolStrategy,
     };
     use afd::{
         success, CommandContext, CommandDefinition, CommandHandler, CommandRegistry, CommandResult,
         ContextConfig, IdempotencyOptions, TaskSupport,
     };
     use async_trait::async_trait;
-    use http_body_util::{BodyExt, Full};
-    use rmcp::service::ServiceExt as _;
     use serde_json::{json, Value};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tower::ServiceExt;
 
+    use super::common::{self, Stdio};
     use super::*;
 
     struct Echo;
@@ -234,116 +233,50 @@ mod server_tests {
         server
     }
 
-    async fn query_stdio_contract(server: McpServer, era: &str) -> Value {
-        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-        let handle = tokio::spawn(async move {
-            let _ = server.serve(server_io).await;
-        });
+    /// The client's `_meta` on a 2026-07-28 request.
+    fn client_meta(client: &str) -> Value {
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": { "name": client, "version": "0" }
+        })
+    }
 
-        let (reader, mut writer) = tokio::io::split(client_io);
-        let mut lines = BufReader::new(reader).lines();
-
-        let req = if era == "modern" {
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "server/discover",
-                "params": {
-                    "_meta": {
-                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                        "io.modelcontextprotocol/clientCapabilities": {},
-                        "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "0" }
-                    }
-                }
-            })
+    /// The opening request of `era`: `server/discover` (modern) or `initialize` (legacy).
+    fn opening(era: &str) -> (&'static str, Value) {
+        if era == "modern" {
+            ("server/discover", json!({ "_meta": client_meta("test") }))
         } else {
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
+            (
+                "initialize",
+                json!({
                     "protocolVersion": "2025-11-25",
                     "capabilities": {},
                     "clientInfo": { "name": "test", "version": "0" }
-                }
-            })
-        };
+                }),
+            )
+        }
+    }
 
-        let mut line = serde_json::to_string(&req).unwrap();
-        line.push('\n');
-        writer.write_all(line.as_bytes()).await.unwrap();
-        writer.flush().await.unwrap();
-
-        let raw = lines.next_line().await.unwrap().expect("response line");
-        drop(writer);
-        handle.abort();
-
-        let resp: Value = serde_json::from_str(&raw).expect("parse JSON-RPC response");
+    async fn query_stdio_contract(server: McpServer, era: &str) -> Value {
+        let (method, params) = opening(era);
+        let resp = Stdio::connect_modern(server).request(method, params).await;
         resp["result"]["_meta"][CONTRACT_META_KEY].clone()
     }
 
     async fn query_http_contract(server: McpServer, era: &str) -> Value {
-        let svc = server.streamable_http_service(HttpOptions::default());
-        let (req, is_modern) = if era == "modern" {
-            let body = serde_json::to_vec(&json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "server/discover",
-                "params": {
-                    "_meta": {
-                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                        "io.modelcontextprotocol/clientCapabilities": {},
-                        "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "0" }
-                    }
-                }
-            }))
-            .unwrap();
-            let r = http::Request::builder()
-                .method("POST")
-                .uri("/mcp")
-                .header("host", "127.0.0.1:8080")
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
-                .header("mcp-protocol-version", "2026-07-28")
-                .header("mcp-method", "server/discover")
-                .body(Full::new(bytes::Bytes::from(body)))
-                .unwrap();
-            (r, true)
+        let (method, params) = opening(era);
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let headers: &[(&str, &str)] = if era == "modern" {
+            &[
+                ("mcp-protocol-version", "2026-07-28"),
+                ("mcp-method", "server/discover"),
+            ]
         } else {
-            let body = serde_json::to_vec(&json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-11-25",
-                    "capabilities": {},
-                    "clientInfo": { "name": "test", "version": "0" }
-                }
-            }))
-            .unwrap();
-            let r = http::Request::builder()
-                .method("POST")
-                .uri("/mcp")
-                .header("host", "127.0.0.1:8080")
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
-                .body(Full::new(bytes::Bytes::from(body)))
-                .unwrap();
-            (r, false)
+            &[]
         };
-
-        let resp = svc.oneshot(req).await.unwrap();
-        assert_eq!(resp.status().as_u16(), 200);
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        let text = String::from_utf8(bytes.to_vec()).unwrap();
-        let json_str = if !is_modern {
-            text.lines()
-                .find_map(|l| l.strip_prefix("data: "))
-                .unwrap_or(&text)
-        } else {
-            &text
-        };
-        let payload: Value = serde_json::from_str(json_str).expect("parse HTTP JSON-RPC response");
+        let (status, payload) = common::http_post(&server, body, headers).await;
+        assert_eq!(status, 200);
         payload["result"]["_meta"][CONTRACT_META_KEY].clone()
     }
 
@@ -426,82 +359,35 @@ mod server_tests {
         for case in data["ignored"].as_array().unwrap() {
             let era = case["era"].as_str().unwrap();
             let server = build_server(&json!({}), true);
-            let svc = server.streamable_http_service(HttpOptions::default());
 
             // Handshake succeeds with contract metadata present.
             let contract = query_http_contract(build_server(&json!({}), true), era).await;
             assert_eq!(contract["version"].as_str(), Some(CONTRACT_VERSION));
 
             // Subsequent tools/list and tools/call succeed as usual.
-            let list_req = http::Request::builder()
-                .method("POST")
-                .uri("/mcp")
-                .header("host", "127.0.0.1:8080")
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
-                .header("mcp-protocol-version", "2026-07-28")
-                .header("mcp-method", "tools/list")
-                .body(Full::new(bytes::Bytes::from(
-                    serde_json::to_vec(&json!({
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "tools/list",
-                        "params": {
-                            "_meta": {
-                                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                                "io.modelcontextprotocol/clientCapabilities": {},
-                                "io.modelcontextprotocol/clientInfo": { "name": "plain", "version": "0" }
-                            }
-                        }
-                    }))
-                    .unwrap(),
-                )))
-                .unwrap();
-            let list_resp = svc.clone().oneshot(list_req).await.unwrap();
-            assert_eq!(list_resp.status().as_u16(), 200);
-            let list_json: Value =
-                serde_json::from_slice(&list_resp.into_body().collect().await.unwrap().to_bytes())
-                    .unwrap();
+            let list_json = common::modern_post_with_meta(
+                &server,
+                "tools/list",
+                json!({}),
+                client_meta("plain"),
+                &[],
+            )
+            .await;
             assert!(list_json["result"]["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|t| t["name"] == "item-echo"));
 
-            let call_req = http::Request::builder()
-                .method("POST")
-                .uri("/mcp")
-                .header("host", "127.0.0.1:8080")
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
-                .header("mcp-protocol-version", "2026-07-28")
-                .header("mcp-method", "tools/call")
-                .header("mcp-name", "item-echo")
-                .body(Full::new(bytes::Bytes::from(
-                    serde_json::to_vec(&json!({
-                        "jsonrpc": "2.0",
-                        "id": 3,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "item-echo",
-                            "arguments": { "value": "hello" },
-                            "_meta": {
-                                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                                "io.modelcontextprotocol/clientCapabilities": {},
-                                "io.modelcontextprotocol/clientInfo": { "name": "plain", "version": "0" }
-                            }
-                        }
-                    }))
-                    .unwrap(),
-                )))
-                .unwrap();
-            let call_resp = svc.oneshot(call_req).await.unwrap();
-            assert_eq!(call_resp.status().as_u16(), 200);
-            let call_json: Value =
-                serde_json::from_slice(&call_resp.into_body().collect().await.unwrap().to_bytes())
-                    .unwrap();
-            let text = call_json["result"]["content"][0]["text"].as_str().unwrap();
-            let cmd_res: Value = serde_json::from_str(text).unwrap();
+            let call_json = common::modern_post_with_meta(
+                &server,
+                "tools/call",
+                json!({ "name": "item-echo", "arguments": { "value": "hello" } }),
+                client_meta("plain"),
+                &[],
+            )
+            .await;
+            let cmd_res = common::command_result(&call_json);
             assert_eq!(cmd_res["success"], json!(true));
             assert_eq!(cmd_res["data"]["value"], json!("hello"));
         }

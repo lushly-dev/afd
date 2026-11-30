@@ -10,17 +10,8 @@ use afd::{
     StepResult, StepStatus,
 };
 use serde_json::{json, Value};
-use std::path::PathBuf;
 
-fn load_vectors(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../spec/vectors")
-        .join(name);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} is not valid JSON: {error}", path.display()))
-}
+mod spec_vectors;
 
 fn context_from(spec: &Value) -> PipelineContext {
     let mut context = PipelineContext::new(Some(spec["input"].clone()));
@@ -57,7 +48,7 @@ fn label(text: &str) -> String {
 
 #[test]
 fn pipeline_references_and_conditions_match_the_typescript_vectors() {
-    let vectors = load_vectors("pipeline-variables.json");
+    let vectors = spec_vectors::load("pipeline-variables.json");
     let context = context_from(&vectors["context"]);
     let mut mismatches = Vec::new();
 

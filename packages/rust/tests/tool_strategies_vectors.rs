@@ -5,9 +5,9 @@
 #![cfg(feature = "server")]
 
 mod common;
+mod spec_vectors;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use afd::{
     JsonSchemaType,
 };
 use async_trait::async_trait;
-use common::{command_result, modern_post, modern_post_with_meta, Stdio};
+use common::{call_tool, command_result, modern_post_with_meta, Stdio};
 use rmcp::ServerHandler;
 use serde_json::{json, Value};
 
@@ -46,10 +46,7 @@ impl CommandHandler for Boom {
 }
 
 fn cases() -> Value {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/tool-strategies.json");
-    serde_json::from_str(&std::fs::read_to_string(path).expect("spec/vectors/tool-strategies.json"))
-        .expect("valid JSON")
+    spec_vectors::load("tool-strategies.json")
 }
 
 fn strategy(name: &str) -> ToolStrategy {
@@ -314,22 +311,8 @@ async fn the_calls_match_the_shared_cases() {
                     result["success"], expected["success"],
                     "{label}: {response}"
                 );
-                if let Some(code) = expected.get("code") {
-                    assert_eq!(result["error"]["code"], *code, "{label}: {response}");
-                }
                 // `null` is no recovery: the error carries no `recovery` member.
-                if let Some(recovery) = expected.get("recovery") {
-                    assert_eq!(
-                        result["error"]["recovery"], *recovery,
-                        "{label}: {response}"
-                    );
-                    if recovery.is_null() {
-                        assert!(
-                            result["error"].get("recovery").is_none(),
-                            "{label}: {response}"
-                        );
-                    }
-                }
+                spec_vectors::assert_result(&result, expected, &label);
                 assert_eq!(
                     response["result"]["structuredContent"], result,
                     "{label}: structuredContent equals the text"
@@ -681,18 +664,6 @@ async fn an_unknown_name_points_to_afd_discover() {
     }
 }
 
-async fn call_result(server: &McpServer, name: &str, arguments: Value) -> Value {
-    command_result(
-        &modern_post(
-            server,
-            "tools/call",
-            json!({ "name": name, "arguments": arguments }),
-            &[],
-        )
-        .await,
-    )
-}
-
 #[tokio::test]
 async fn afd_help_reports_the_surface_on_every_strategy() {
     let cases = cases();
@@ -708,7 +679,7 @@ async fn afd_help_reports_the_surface_on_every_strategy() {
             json!({ "command": "afd-help", "input": {} }),
         ),
     ] {
-        let help = call_result(&hybrid, tool, arguments).await;
+        let help = call_tool(&hybrid, tool, arguments).await;
         let data = &help["data"];
         assert_eq!(data["toolStrategy"], "hybrid", "{route}");
         assert_eq!(data["firstClassTools"], json!(first_class), "{route}");
@@ -737,7 +708,7 @@ async fn afd_help_reports_the_surface_on_every_strategy() {
     }
 
     // Through a batch and a pipeline.
-    let batch = call_result(
+    let batch = call_tool(
         &hybrid,
         "afd-batch",
         json!({ "commands": [{ "command": "afd-help" }] }),
@@ -747,7 +718,7 @@ async fn afd_help_reports_the_surface_on_every_strategy() {
         batch["results"][0]["result"]["data"]["toolStrategy"],
         "hybrid"
     );
-    let pipe = call_result(
+    let pipe = call_tool(
         &hybrid,
         "afd-pipe",
         json!({ "steps": [{ "command": "afd-help" }] }),
@@ -759,11 +730,11 @@ async fn afd_help_reports_the_surface_on_every_strategy() {
         let config = json!({ "toolStrategy": name, "contexts": false, "bootstrap": true });
         let server = build(&cases, &config, &runs);
         let call = if name == "lazy" {
-            call_result(&server, "afd-call", json!({ "command": "afd-help" })).await
+            call_tool(&server, "afd-call", json!({ "command": "afd-help" })).await
         } else if name == "grouped" {
-            call_result(&server, "bootstrap", json!({ "action": "help" })).await
+            call_tool(&server, "bootstrap", json!({ "action": "help" })).await
         } else {
-            call_result(&server, "afd-help", json!({})).await
+            call_tool(&server, "afd-help", json!({})).await
         };
         let data = &call["data"];
         assert_eq!(data["toolStrategy"], name);
@@ -845,10 +816,10 @@ async fn the_context_hook_runs_on_first_class_calls_and_can_refuse_them() {
             }
         },
     );
-    let allowed = call_result(&server, "note-list", json!({})).await;
+    let allowed = call_tool(&server, "note-list", json!({})).await;
     assert_eq!(allowed["success"], true, "{allowed}");
     deny.store(true, Ordering::SeqCst);
-    let refused = call_result(&server, "note-list", json!({})).await;
+    let refused = call_tool(&server, "note-list", json!({})).await;
     assert_eq!(refused["error"]["code"], "UNAUTHORIZED", "{refused}");
     assert_eq!(
         runs.load(Ordering::SeqCst),
@@ -856,7 +827,7 @@ async fn the_context_hook_runs_on_first_class_calls_and_can_refuse_them() {
         "a refused call runs nothing"
     );
     // An unlisted command by name goes through the hook too.
-    let unlisted = call_result(&server, "tag-list", json!({})).await;
+    let unlisted = call_tool(&server, "tag-list", json!({})).await;
     assert_eq!(unlisted["success"], true);
     assert_eq!(
         *seen.lock().unwrap(),
@@ -868,20 +839,20 @@ async fn the_context_hook_runs_on_first_class_calls_and_can_refuse_them() {
 async fn confirmations_apply_to_first_class_calls_and_to_the_meta_tools() {
     let runs = Arc::new(AtomicUsize::new(0));
     let server = guarded(&runs, ConfirmationMode::Enforce);
-    let refused = call_result(&server, "note-delete", json!({})).await;
+    let refused = call_tool(&server, "note-delete", json!({})).await;
     assert_eq!(
         refused["error"]["code"], "CONFIRMATION_REQUIRED",
         "{refused}"
     );
     assert_eq!(runs.load(Ordering::SeqCst), 0);
-    let ran = call_result(&server, "note-delete", json!({ "confirm": true })).await;
+    let ran = call_tool(&server, "note-delete", json!({ "confirm": true })).await;
     assert_eq!(ran["success"], true, "{ran}");
     assert_eq!(ran["data"], json!({}), "the acknowledgement is removed");
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 
-    let through_call = call_result(&server, "afd-call", json!({ "command": "note-delete" })).await;
+    let through_call = call_tool(&server, "afd-call", json!({ "command": "note-delete" })).await;
     assert_eq!(through_call["error"]["code"], "CONFIRMATION_REQUIRED");
-    let batch = call_result(
+    let batch = call_tool(
         &server,
         "afd-batch",
         json!({ "commands": [{ "command": "note-delete" }], "confirm": ["note-delete"] }),

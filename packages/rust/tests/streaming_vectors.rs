@@ -1,6 +1,5 @@
 //! Specification-authored streaming profile vectors (`spec/streaming.md`, `spec/vectors/streaming.json`).
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,10 +17,10 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
+mod spec_vectors;
+
 fn vectors() -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/streaming.json");
-    let text = std::fs::read_to_string(&path).expect("read spec/vectors/streaming.json");
-    serde_json::from_str(&text).expect("parse streaming.json")
+    spec_vectors::load("streaming.json")
 }
 
 struct VectorHandler {

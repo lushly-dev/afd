@@ -5,7 +5,6 @@
 //! the journal see, the hook winning, tool lists, `afd-detail`, `afd-help`).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use afd::{
@@ -20,15 +19,14 @@ use serde_json::{json, Value};
 #[cfg(feature = "server")]
 mod common;
 
+mod spec_vectors;
+
 fn cases() -> Value {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/output-budgets.json");
-    serde_json::from_str(&std::fs::read_to_string(path).expect("spec/vectors/output-budgets.json"))
-        .expect("spec/vectors/output-budgets.json is JSON")
+    spec_vectors::load("output-budgets.json")
 }
 
 fn section(name: &str) -> Vec<Value> {
-    cases()[name].as_array().expect(name).clone()
+    spec_vectors::cases(&cases(), &[name]).to_vec()
 }
 
 fn text(case: &Value) -> &str {

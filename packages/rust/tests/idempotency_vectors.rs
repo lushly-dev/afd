@@ -11,8 +11,8 @@
 
 #[cfg(feature = "server")]
 mod common;
+mod spec_vectors;
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
@@ -39,44 +39,13 @@ const TRANSIENT_ERROR: &str = "TRANSIENT_ERROR";
 const OTHER_ENGINES: [&str; 3] = ["continues", "waits", "cancels"];
 
 fn vectors() -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../spec/vectors")
-        .join("idempotency.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} is not valid JSON: {error}", path.display()))
-}
-
-fn section(vectors: &Value, path: &[&str]) -> Vec<Value> {
-    let mut section = vectors;
-    for key in path {
-        section = &section[*key];
-    }
-    let cases = section
-        .as_array()
-        .unwrap_or_else(|| panic!("{} is not an array", path.join(".")))
-        .clone();
-    assert!(!cases.is_empty(), "{} has no cases", path.join("."));
-    cases
-}
-
-fn title(case: &Value) -> String {
-    case["description"]
-        .as_str()
-        .or_else(|| case["expected"].as_str())
-        .unwrap_or("untitled")
-        .to_owned()
-}
-
-fn skip(section: &str, case: &Value, reason: &str) {
-    eprintln!("skipped: {section}: {} ({reason})", title(case));
+    spec_vectors::load("idempotency.json")
 }
 
 #[test]
 fn rust_is_not_a_documented_gap() {
     let vectors = vectors();
-    assert!(vectors["gaps"].get("rust").is_none(), "{}", vectors["gaps"]);
+    spec_vectors::assert_rust_is_not_a_gap(&vectors);
     assert_eq!(vectors["metaKey"], AFD_IDEMPOTENCY_KEY_META_KEY);
 }
 
@@ -452,17 +421,12 @@ fn input_of(call: &Value) -> Value {
 }
 
 fn as_json(result: &CommandResult<Value>) -> Value {
-    serde_json::to_value(result).unwrap()
+    spec_vectors::as_json(result)
 }
 
 /// Check one call's result against its `expect`.
 fn check(result: &Value, expect: &Value, at: &str) {
-    if let Some(success) = expect.get("success") {
-        assert_eq!(&result["success"], success, "{at}: success: {result}");
-    }
-    if let Some(data) = expect.get("data") {
-        assert_eq!(&result["data"], data, "{at}: data: {result}");
-    }
+    spec_vectors::assert_result(result, expect, at);
     if let Some(replay) = expect.get("replay") {
         let replayed = result["metadata"]["idempotentReplay"] == true;
         assert_eq!(replayed, replay == true, "{at}: replay: {result}");
@@ -473,38 +437,11 @@ fn check(result: &Value, expect: &Value, at: &str) {
             );
         }
     }
-    if let Some(code) = expect.get("code") {
-        assert_eq!(&result["error"]["code"], code, "{at}: code: {result}");
-    }
-    if let Some(message) = expect.get("message") {
-        assert_eq!(
-            &result["error"]["message"], message,
-            "{at}: message: {result}"
-        );
-    }
     if let Some(suggestion) = expect.get("suggestion") {
         assert_eq!(
             &result["error"]["suggestion"], suggestion,
             "{at}: suggestion: {result}"
         );
-    }
-    if let Some(retryable) = expect.get("retryable") {
-        assert_eq!(
-            &result["error"]["retryable"], retryable,
-            "{at}: retryable: {result}"
-        );
-    }
-    if let Some(recovery) = expect.get("recovery") {
-        match recovery {
-            Value::Null => assert!(
-                result["error"].get("recovery").is_none(),
-                "{at}: no recovery: {result}"
-            ),
-            _ => assert_eq!(
-                &result["error"]["recovery"], recovery,
-                "{at}: recovery: {result}"
-            ),
-        }
     }
     if let Some(metadata) = expect.get("metadata").and_then(Value::as_object) {
         for (key, value) in metadata {
@@ -546,7 +483,7 @@ fn check(result: &Value, expect: &Value, at: &str) {
 #[test]
 fn declaration() {
     let vectors = vectors();
-    for case in section(&vectors, &["declaration", "cases"]) {
+    for case in spec_vectors::cases(&vectors, &["declaration", "cases"]) {
         let state = Arc::new(CaseState::default());
         let registry = CommandRegistry::new();
         let spec = Spec {
@@ -559,7 +496,7 @@ fn declaration() {
         };
         registry.register(define(&spec, &state)).unwrap();
         let tool = registry.get_tool("order-declared").unwrap();
-        let at = title(&case);
+        let at = spec_vectors::name(case);
         let expect = &case["expect"];
         let meta = tool["_meta"]
             .get("idempotency")
@@ -577,21 +514,21 @@ fn declaration() {
 #[test]
 fn key_form() {
     let vectors = vectors();
-    for case in section(&vectors, &["key", "form"]) {
+    for case in spec_vectors::cases(&vectors, &["key", "form"]) {
         let key = match case["repeat"].as_str() {
             Some(repeat) => json!(repeat.repeat(case["times"].as_u64().unwrap() as usize)),
             None => case["key"].clone(),
         };
         // A key that is not a string is no key of K2's form.
         let valid = key.as_str().is_some_and(is_idempotency_key);
-        assert_eq!(json!(valid), case["valid"], "{}", title(&case));
+        assert_eq!(json!(valid), case["valid"], "{}", spec_vectors::name(case));
     }
 }
 
 #[test]
 fn key_derived() {
     let vectors = vectors();
-    for case in section(&vectors, &["key", "derived"]) {
+    for case in spec_vectors::cases(&vectors, &["key", "derived"]) {
         let kind = match case["kind"].as_str().unwrap() {
             "batch" => IdempotencyRequestKind::Batch,
             "pipeline" => IdempotencyRequestKind::Pipeline,
@@ -609,14 +546,14 @@ fn key_derived() {
 #[tokio::test]
 async fn key_delivery() {
     let vectors = vectors();
-    for case in section(&vectors, &["key", "delivery"]) {
+    for case in spec_vectors::cases(&vectors, &["key", "delivery"]) {
         let world = step_world(&vectors, false);
-        let at = title(&case);
+        let at = spec_vectors::name(case);
         let expect = &case["expect"];
         let via = case["via"].as_str().unwrap();
         let in_process = via == "context" || via == "input";
         if !in_process && !cfg!(feature = "server") {
-            skip("key.delivery", &case, "needs the server feature");
+            spec_vectors::skip("key.delivery", case, "needs the server feature");
             continue;
         }
         let command = if case["nested"] == true {
@@ -637,7 +574,7 @@ async fn key_delivery() {
         } else {
             #[cfg(feature = "server")]
             {
-                server::deliver(&world, &case, command).await
+                server::deliver(&world, case, command).await
             }
             #[cfg(not(feature = "server"))]
             unreachable!()
@@ -652,7 +589,7 @@ async fn key_delivery() {
             assert_eq!(&json!(seen), keys, "{at}: {result}");
             continue;
         }
-        check(&result, expect, &at);
+        check(&result, expect, at);
         if let Some(runs) = expect.get("handlerRuns") {
             assert_eq!(json!(world.state.runs()), *runs, "{at}");
         }
@@ -674,7 +611,7 @@ async fn key_delivery() {
 #[test]
 fn step_options() {
     let vectors = vectors();
-    for case in section(&vectors, &["step", "options"]) {
+    for case in spec_vectors::cases(&vectors, &["step", "options"]) {
         let checked = check_idempotency_options(
             case["ttlMs"].as_u64().unwrap(),
             case["leaseMs"].as_u64().unwrap(),
@@ -684,7 +621,7 @@ fn step_options() {
             json!(checked.is_ok()),
             case["valid"],
             "{}: {checked:?}",
-            title(&case)
+            spec_vectors::name(case)
         );
         // The registry refuses the same configurations.
         let registry = CommandRegistry::new();
@@ -694,7 +631,12 @@ fn step_options() {
                 .with_ttl_ms(case["ttlMs"].as_u64().unwrap())
                 .with_lease_ms(case["leaseMs"].as_u64().unwrap()),
         );
-        assert_eq!(json!(set.is_ok()), case["valid"], "{}", title(&case));
+        assert_eq!(
+            json!(set.is_ok()),
+            case["valid"],
+            "{}",
+            spec_vectors::name(case)
+        );
     }
 }
 
@@ -781,11 +723,11 @@ async fn seed(vectors: &Value, world: &World, seed: &Value) {
 #[tokio::test]
 async fn step() {
     let vectors = vectors();
-    for case in section(&vectors, &["step", "cases"]) {
-        let at = title(&case);
+    for case in spec_vectors::cases(&vectors, &["step", "cases"]) {
+        let at = spec_vectors::name(case);
         if let Some(engine) = case["engine"].as_str() {
             if OTHER_ENGINES.contains(&engine) {
-                skip("step", &case, &format!("S7 for an engine that {engine}"));
+                spec_vectors::skip("step", case, &format!("S7 for an engine that {engine}"));
                 continue;
             }
             assert_eq!(engine, "drops", "{at}");
@@ -799,7 +741,7 @@ async fn step() {
                 .iter()
                 .any(|call| call["asTask"] == true);
         if needs_server && !cfg!(feature = "server") {
-            skip("step", &case, "needs the server feature");
+            spec_vectors::skip("step", case, "needs the server feature");
             continue;
         }
         let needs_deadline = case["calls"]
@@ -808,7 +750,7 @@ async fn step() {
             .iter()
             .any(|call| call.get("timeoutMs").is_some());
         if needs_deadline && !cfg!(feature = "native") {
-            skip("step", &case, "a deadline needs the native feature");
+            spec_vectors::skip("step", case, "a deadline needs the native feature");
             continue;
         }
         let needs_approval = case["calls"]
@@ -817,15 +759,15 @@ async fn step() {
             .iter()
             .any(|call| call.get("approved").is_some());
         if needs_approval && !cfg!(feature = "approval") {
-            skip("step", &case, "needs the approval feature");
+            spec_vectors::skip("step", case, "needs the approval feature");
             continue;
         }
         let world = step_world(&vectors, true);
         if needs_server {
             #[cfg(feature = "server")]
-            server::step_case(&vectors, &world, &case).await;
+            server::step_case(&vectors, &world, case).await;
         } else {
-            run_step_case(&vectors, &world, &case).await;
+            run_step_case(&vectors, &world, case).await;
         }
         assert_eq!(
             json!(world.state.runs()),
@@ -836,7 +778,7 @@ async fn step() {
 }
 
 async fn run_step_case(vectors: &Value, world: &World, case: &Value) {
-    let at = title(case);
+    let at = spec_vectors::name(case);
     if let Some(reservation) = case["seed"].get("reservation") {
         seed(vectors, world, reservation).await;
     }
@@ -985,16 +927,16 @@ fn retry_command(case: &Value, state: &Arc<CaseState>) -> CommandDefinition {
 #[tokio::test]
 async fn retry() {
     let vectors = vectors();
-    for case in section(&vectors, &["retry", "cases"]) {
-        let at = title(&case);
+    for case in spec_vectors::cases(&vectors, &["retry", "cases"]) {
+        let at = spec_vectors::name(case);
         if case["asTask"] == true && !cfg!(feature = "server") {
-            skip("retry", &case, "needs the server feature");
+            spec_vectors::skip("retry", case, "needs the server feature");
             continue;
         }
         let state = Arc::new(CaseState::default());
         let registry = Arc::new(CommandRegistry::new());
         registry
-            .register_with_schema(retry_command(&case, &state), schema())
+            .register_with_schema(retry_command(case, &state), schema())
             .unwrap();
         let middleware =
             create_retry_middleware(retry_options(case["retryMutations"] == true)).unwrap();
@@ -1004,7 +946,7 @@ async fn retry() {
         let expect = &case["expect"];
         let result = if case["declarationUnreadable"] == true {
             // Outside the registry's call, the middleware cannot read the declaration.
-            let handler = Arc::new(retry_command(&case, &state));
+            let handler = Arc::new(retry_command(case, &state));
             let next: afd::MiddlewareNext = Arc::new(move |context| {
                 let handler = Arc::clone(&handler);
                 Box::pin(async move { handler.execute(json!({ "sku": "a" }), context).await })
@@ -1038,7 +980,7 @@ async fn retry() {
                     .await,
             )
         };
-        check(&result, expect, &at);
+        check(&result, expect, at);
         assert_eq!(json!(state.runs()), expect["handlerRuns"], "{at}: {result}");
     }
 }
@@ -1057,12 +999,12 @@ impl CommandHandler for Outlives {
 #[tokio::test]
 async fn timeout_recovery() {
     let vectors = vectors();
-    for case in section(&vectors, &["timeoutRecovery", "cases"]) {
-        let at = title(&case);
+    for case in spec_vectors::cases(&vectors, &["timeoutRecovery", "cases"]) {
+        let at = spec_vectors::name(case);
         if !cfg!(feature = "native") {
-            skip(
+            spec_vectors::skip(
                 "timeoutRecovery",
-                &case,
+                case,
                 "a deadline needs the native feature",
             );
             continue;
@@ -1090,7 +1032,7 @@ async fn timeout_recovery() {
                 .execute("order-slow", json!({ "sku": "a" }), Some(context))
                 .await,
         );
-        check(&result, &case["expect"], &at);
+        check(&result, &case["expect"], at);
     }
 }
 
@@ -1121,8 +1063,8 @@ fn digest_hash(actor: &Value, key: Option<&str>) -> String {
 #[tokio::test]
 async fn journal() {
     let vectors = vectors();
-    for case in section(&vectors, &["journal", "cases"]) {
-        let at = title(&case);
+    for case in spec_vectors::cases(&vectors, &["journal", "cases"]) {
+        let at = spec_vectors::name(case);
         let expect = &case["expect"];
         let world = step_world(&vectors, false);
         let sink = Arc::new(MemoryJournalSink::new());
@@ -1277,7 +1219,7 @@ mod server {
 
     /// The step cases that need the server: S3's surfaces and task runs (S11).
     pub(super) async fn step_case(vectors: &Value, world: &World, case: &Value) {
-        let at = title(case);
+        let at = spec_vectors::name(case);
         let calls = case["calls"].as_array().unwrap();
         match case["surface"].as_str() {
             Some("http-without-credentials") => {

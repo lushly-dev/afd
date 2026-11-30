@@ -6,24 +6,17 @@
 //! HTTP behind the bearer layer (the `server-auth` feature), so each caller's credentials are the
 //! verified ones of its own token, and each case gets a server of its own.
 
-use std::path::PathBuf;
-
 use serde_json::Value;
 
+mod spec_vectors;
+
 fn load_vectors() -> Value {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/approver-client.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} is not valid JSON: {error}", path.display()))
+    spec_vectors::load("approver-client.json")
 }
 
 #[test]
 fn has_no_remaining_language_gaps() {
-    let vectors = load_vectors();
-    let gaps = vectors["gaps"].as_object().unwrap();
-    assert!(gaps.is_empty(), "unexpected language gaps: {gaps:?}");
+    spec_vectors::assert_no_gaps(&load_vectors());
 }
 
 #[test]
@@ -36,8 +29,7 @@ fn display_verdicts_match() {
     assert_eq!(limits["maxKeyLength"], ours.max_key_length);
     assert_eq!(limits["maxDepth"], ours.max_depth);
     assert_eq!(limits["maxValues"], ours.max_values);
-    let cases = vectors["display"]["cases"].as_array().unwrap();
-    assert!(!cases.is_empty());
+    let cases = spec_vectors::cases(&vectors, &["display", "cases"]);
     for case in cases {
         let verdict = match afd::approval_display(&case["input"]) {
             Ok(_) => "shown",
@@ -201,8 +193,7 @@ mod carrier {
     async fn carrier_cases_hold() {
         let vectors = load_vectors();
         let carrier = &vectors["carrier"];
-        let cases = carrier["cases"].as_array().unwrap();
-        assert!(!cases.is_empty());
+        let cases = super::spec_vectors::cases(&vectors, &["carrier", "cases"]);
         for case in cases {
             let description = case["description"].as_str().unwrap();
             let (server, runs) = server(carrier);

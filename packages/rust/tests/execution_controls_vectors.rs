@@ -14,25 +14,19 @@ use afd::{
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 #[cfg(feature = "native")]
 use std::sync::Mutex;
 
+mod spec_vectors;
+
 fn load_vectors() -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../spec/vectors/execution-controls.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} is not valid JSON: {error}", path.display()))
+    spec_vectors::load("execution-controls.json")
 }
 
 fn find_case<'a>(vectors: &'a Value, id: &str) -> &'a Value {
-    vectors["cases"]
-        .as_array()
-        .expect("cases is an array")
+    spec_vectors::cases(vectors, &["cases"])
         .iter()
         .find(|entry| entry["id"] == id)
         .unwrap_or_else(|| panic!("missing case `{id}`"))
@@ -62,10 +56,7 @@ fn defaults_and_no_remaining_rust_gaps() {
             "maxValidationIssues": DEFAULT_MAX_VALIDATION_ISSUES,
         })
     );
-    assert!(
-        vectors["gaps"].get("rust").is_none(),
-        "gaps.rust should be empty/absent"
-    );
+    spec_vectors::assert_rust_is_not_a_gap(&vectors);
     let executed = [
         "deadline",
         "defaultDeadline",
@@ -493,7 +484,7 @@ async fn validation_issue_cap_vectors() {
 async fn mcp_server_enforces_default_deadline_and_batch_limits_before_confirmations() {
     use afd::server::{ConfirmationMode, McpServer};
     use afd::ExposeOptions;
-    use common::modern_post;
+    use common::call_tool;
     use std::time::Duration;
 
     struct SlowHandler {
@@ -549,17 +540,12 @@ async fn mcp_server_enforces_default_deadline_and_batch_limits_before_confirmati
         .with_confirmations(ConfirmationMode::Enforce)
         .with_default_timeout_ms(Some(40));
 
-    let timeout_resp = modern_post(
+    let timeout_result = call_tool(
         &server,
-        "tools/call",
-        json!({ "name": "afd-call", "arguments": { "command": "slow-work", "input": {} } }),
-        &[],
+        "afd-call",
+        json!({ "command": "slow-work", "input": {} }),
     )
     .await;
-    let timeout_text = timeout_resp["result"]["content"][0]["text"]
-        .as_str()
-        .expect("JSON text");
-    let timeout_result: Value = serde_json::from_str(timeout_text).expect("CommandResult");
     assert_eq!(timeout_result["success"], false);
     assert_eq!(timeout_result["error"]["code"], "TIMEOUT");
     assert_eq!(timeout_result["error"]["retryable"], true);
@@ -572,26 +558,18 @@ async fn mcp_server_enforces_default_deadline_and_batch_limits_before_confirmati
         .is_cancelled());
 
     // Over-limit afd-batch is refused with INVALID_BATCH_REQUEST before confirmation elicitation.
-    let batch_resp = modern_post(
+    let batch_result = call_tool(
         &server,
-        "tools/call",
+        "afd-batch",
         json!({
-            "name": "afd-batch",
-            "arguments": {
-                "commands": [
-                    { "command": "gated-work", "input": {} },
-                    { "command": "gated-work", "input": {} },
-                    { "command": "gated-work", "input": {} }
-                ]
-            }
+            "commands": [
+                { "command": "gated-work", "input": {} },
+                { "command": "gated-work", "input": {} },
+                { "command": "gated-work", "input": {} }
+            ]
         }),
-        &[],
     )
     .await;
-    let batch_text = batch_resp["result"]["content"][0]["text"]
-        .as_str()
-        .expect("JSON text");
-    let batch_result: Value = serde_json::from_str(batch_text).expect("BatchResult");
     assert_eq!(batch_result["success"], false);
     assert_eq!(batch_result["error"]["code"], "INVALID_BATCH_REQUEST");
     assert_eq!(batch_result["error"]["retryable"], false);
@@ -603,7 +581,7 @@ async fn mcp_server_enforces_default_deadline_and_batch_limits_before_confirmati
 async fn mcp_server_default_timeout_preserves_journal_digest_and_can_disable_registry_default() {
     use afd::server::McpServer;
     use afd::{ExposeOptions, JournalRange, JournalRecorder, JournalSink, MemoryJournalSink};
-    use common::modern_post;
+    use common::call_tool;
     use std::time::Duration;
 
     struct QuickSlowHandler {
@@ -649,15 +627,12 @@ async fn mcp_server_default_timeout_preserves_journal_digest_and_can_disable_reg
                 .with_timeout(DEFAULT_COMMAND_TIMEOUT_MS))
         });
     for srv in [&server, &server_no_timeout, &server_explicit_timeout] {
-        let resp = modern_post(
+        let body = call_tool(
             srv,
-            "tools/call",
-            json!({ "name": "afd-call", "arguments": { "command": "ping-now", "input": {} } }),
-            &[],
+            "afd-call",
+            json!({ "command": "ping-now", "input": {} }),
         )
         .await;
-        let body: Value =
-            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(body["success"], true);
     }
     let entries = sink.read(JournalRange::default()).await.unwrap();
@@ -686,15 +661,12 @@ async fn mcp_server_default_timeout_preserves_journal_digest_and_can_disable_reg
     .unwrap();
     let disabled_server = McpServer::new(Arc::clone(&reg2), "disabled-timeout", "1.0.0")
         .with_default_timeout_ms(None);
-    let resp2 = modern_post(
+    let body2 = call_tool(
         &disabled_server,
-        "tools/call",
-        json!({ "name": "afd-call", "arguments": { "command": "slow-override", "input": {} } }),
-        &[],
+        "afd-call",
+        json!({ "command": "slow-override", "input": {} }),
     )
     .await;
-    let body2: Value =
-        serde_json::from_str(resp2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(
         body2["success"], true,
         "with_default_timeout_ms(None) should disable the registry default: {body2}"
@@ -828,13 +800,7 @@ async fn retry_mutation_vectors() {
             expected["handlerRuns"].as_u64().unwrap(),
             "{id}: handler runs"
         );
-        assert_eq!(
-            result.success,
-            expected["success"].as_bool().unwrap(),
-            "{id}"
-        );
-        if let Some(code) = expected["code"].as_str() {
-            assert_eq!(result.error.expect("an error").code, code, "{id}");
-        }
+        assert!(expected["success"].is_boolean(), "{id}: expect.success");
+        spec_vectors::assert_result(&spec_vectors::as_json(&result), expected, id);
     }
 }

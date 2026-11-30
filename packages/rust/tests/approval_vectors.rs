@@ -5,7 +5,6 @@
 //! and theirs verify here (`spec/approvals.md`; `spec/vectors/README.md`).
 #![cfg(feature = "approval")]
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use afd::{
@@ -17,13 +16,10 @@ use afd::{
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
+mod spec_vectors;
+
 fn load_vectors() -> Value {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/approval-tokens.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} is not valid JSON: {error}", path.display()))
+    spec_vectors::load("approval-tokens.json")
 }
 
 struct Ran;

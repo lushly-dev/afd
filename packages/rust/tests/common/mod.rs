@@ -90,6 +90,12 @@ pub fn command_result(response: &Value) -> Value {
     .unwrap()
 }
 
+/// Call the tool `name` with `arguments` over 2026-07-28 HTTP; the `CommandResult` it returns.
+pub async fn call_tool(server: &McpServer, name: &str, arguments: Value) -> Value {
+    let params = json!({ "name": name, "arguments": arguments });
+    command_result(&modern_post(server, "tools/call", params, &[]).await)
+}
+
 /// A 2025-style stdio connection to `server` over an in-memory pipe.
 pub struct Stdio {
     writer: DuplexStream,
