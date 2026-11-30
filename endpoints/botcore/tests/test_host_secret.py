@@ -386,3 +386,53 @@ async def test_a_secret_call_the_host_nests_on_current_call_stays_off_both_tapes
     for entry in (afd_entry, host_entry):
         assert entry.tape is not None and entry.tape.random == [0.26]
         assert entry.tape.truncated is True
+
+
+def test_narrow_policy_rejects_widening_contexts_and_expose_flags():
+    from afd import ExposeOptions
+
+    from botcore.host import narrow_policy
+
+    # Contexts: subset is allowed; adding any context outside a non-empty plugin set is rejected.
+    narrowed_ctx = narrow_policy(
+        "cmd",
+        CommandPolicy(("inspect",), contexts=("admin", "ops")),
+        CommandPolicy(("inspect",), contexts=("admin",)),
+    )
+    assert narrowed_ctx.contexts == ("admin",)
+
+    with pytest.raises(ValueError, match="adds contexts the plugin does not admit"):
+        narrow_policy(
+            "cmd",
+            CommandPolicy(("inspect",), contexts=("admin",)),
+            CommandPolicy(("inspect",), contexts=("admin", "public")),
+        )
+
+    # Expose: hiding MCP is allowed; enabling any disabled interface is rejected.
+    hidden_mcp = narrow_policy(
+        "cmd",
+        CommandPolicy(("inspect",)),
+        CommandPolicy(("inspect",), expose=ExposeOptions(mcp=False)),
+    )
+    assert hidden_mcp.expose is not None and hidden_mcp.expose.mcp is False
+
+    with pytest.raises(ValueError, match="widens interface exposure: agent"):
+        narrow_policy(
+            "cmd",
+            CommandPolicy(("inspect",), expose=ExposeOptions(mcp=True, agent=False, apps=False)),
+            CommandPolicy(("inspect",), expose=ExposeOptions(mcp=False)),
+        )
+
+    with pytest.raises(ValueError, match="widens interface exposure: apps"):
+        narrow_policy(
+            "cmd",
+            CommandPolicy(("inspect",)),
+            CommandPolicy(("inspect",), expose=ExposeOptions(mcp=True, apps=True)),
+        )
+
+    with pytest.raises(ValueError, match="widens interface exposure: mcp"):
+        narrow_policy(
+            "cmd",
+            CommandPolicy(("inspect",), expose=ExposeOptions(mcp=False)),
+            CommandPolicy(("inspect",), expose=ExposeOptions(mcp=True)),
+        )

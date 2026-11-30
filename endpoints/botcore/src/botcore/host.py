@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import difflib
 import inspect
 import uuid
@@ -21,13 +22,20 @@ from afd import (
     Actor,
     CommandResult,
     DirectClient,
+    ExposeOptions,
     error,
     success,
     system_clock,
     system_random,
 )
 from afd.core import open_dispatch
-from afd.core.commands import CommandContext, CommandMiddleware, declared_secret
+from afd.core.commands import (
+    CommandContext,
+    CommandDefinition,
+    CommandMiddleware,
+    CommandParameter,
+    declared_secret,
+)
 from afd.core.result import ResultMetadata
 from afd.direct import CommandInfo, DirectContext
 from afd.server.journal import run_off_tape
@@ -56,6 +64,27 @@ EFFECTS = {
     "service",
 }
 
+#: ``(mutation, destructive)`` for every effect in :data:`EFFECTS`.
+#: Every non-``inspect`` effect mutates state; only effects that overwrite or publish what a
+#: rerun cannot put back (``source-write``, ``release-write``, ``history-write``) are destructive.
+EFFECT_METADATA: dict[str, tuple[bool, bool]] = {
+    "inspect": (False, False),
+    "source-write": (True, True),
+    "config-write": (True, False),
+    "baseline-write": (True, False),
+    "artifact-write": (True, False),
+    "release-write": (True, True),
+    "history-write": (True, True),
+    "subprocess": (True, False),
+    "browser": (True, False),
+    "service": (True, False),
+}
+
+#: Reverse-DNS ``tool_meta`` key (``spec/mcp-tools.md`` T2) carrying Botcore's policy metadata
+#: on AFD :class:`CommandDefinition` objects (mirrored into ``tools/list`` ``_meta`` and
+#: ``afd-detail`` ``toolMeta``).
+BOTCORE_POLICY_META_KEY = "dev.botcore/policy"
+
 
 @dataclass(frozen=True)
 class CommandPolicy:
@@ -75,14 +104,44 @@ class CommandPolicy:
     output_scope: str | None = None
     possible_effects: tuple[str, ...] = ()
     secret: bool = False
+    contexts: tuple[str, ...] = ()
+    expose: ExposeOptions | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.secret, bool):
             raise TypeError(f"secret must be a bool, got {type(self.secret).__name__}")
+        if self.expose is not None and not isinstance(self.expose, ExposeOptions):
+            raise TypeError(
+                f"expose must be an ExposeOptions or None, got {type(self.expose).__name__}"
+            )
 
     def declared(self) -> tuple[str, ...]:
         """Every effect a call may have: the static effects, or possible_effects."""
         return tuple(self.possible_effects if callable(self.effects) else self.effects)
+
+    def is_mutation(self) -> bool:
+        """Whether any declared effect changes state (i.e. is not ``inspect``)."""
+        return any(EFFECT_METADATA.get(effect, (True, True))[0] for effect in self.declared())
+
+    def is_destructive(self) -> bool:
+        """Whether any declared effect is destructive per :data:`EFFECT_METADATA`."""
+        return any(EFFECT_METADATA.get(effect, (True, True))[1] for effect in self.declared())
+
+    def is_mcp_exposed(self) -> bool:
+        """Whether this command is exposed to MCP callers (default ``True`` when unset)."""
+        return self.expose is None or self.expose.mcp is True
+
+    def extension(self) -> dict[str, Any]:
+        """Botcore policy extension carried under :data:`BOTCORE_POLICY_META_KEY`."""
+        return {
+            "effects": list(self.declared()),
+            "effectsDependOnArguments": callable(self.effects),
+            "capabilities": list(self.capabilities),
+            "paths": list(self.paths),
+            "quality": self.quality,
+            "outputScope": self.output_scope,
+            "secret": self.secret,
+        }
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -283,6 +342,56 @@ class CommandHost:
             )
         return rows
 
+    def definition(self, name: str, *, isolated: bool = False) -> CommandDefinition:
+        """Build the AFD :class:`CommandDefinition` for one registered host command.
+
+        Maps declared effects to AFD ``mutation`` and ``destructive`` via
+        :data:`EFFECT_METADATA`, carries the full policy extension in
+        ``tool_meta[BOTCORE_POLICY_META_KEY]``, keeps ``effect:<name>`` tags for
+        compatibility, and routes execution through :meth:`execute`.
+        """
+        served = self.resolve(name)
+        if served is None:
+            raise KeyError(f"{self.name} has no command {name}")
+        description, input_schema = describe_inputs(self.handler(served))
+        policy = self.policy(served)
+
+        async def host_command_handler(
+            payload: Any = None,
+            context: CommandContext | None = None,
+            *,
+            _name: str = served,
+        ) -> CommandResult[Any]:
+            # The host's dispatch continues the AFD call it serves, so a redacting journal in
+            # the host's chain leaves AFD's entry for the same call whole (afd#3095).
+            with (
+                isolated_call() if isolated else contextlib.nullcontext(),
+                _continued_dispatch(),
+            ):
+                return await self.execute(_name, payload, context)
+
+        return CommandDefinition(
+            name=served,
+            description=description or served,
+            handler=host_command_handler,
+            parameters=_parameters_from_schema(input_schema),
+            input_schema=None,
+            advertised_input_schema=input_schema,
+            mutation=policy.is_mutation(),
+            destructive=policy.is_destructive(),
+            # Keep effect:<name> tags for one release while afd-discover filters on tags;
+            # the structured policy lives in tool_meta[BOTCORE_POLICY_META_KEY].
+            tags=[f"effect:{effect}" for effect in policy.declared()],
+            contexts=list(policy.contexts),
+            tool_meta={BOTCORE_POLICY_META_KEY: policy.extension()},
+            secret=policy.secret,
+            expose=policy.expose if policy.expose is not None else ExposeOptions(mcp=True),
+        )
+
+    def definitions(self, *, isolated: bool = False) -> list[CommandDefinition]:
+        """AFD :class:`CommandDefinition` for every command registered on this host."""
+        return [self.definition(name, isolated=isolated) for name in self.list_command_names()]
+
     def direct_client(self) -> DirectClient:
         return DirectClient(self)
 
@@ -344,11 +453,12 @@ class CommandHost:
         try:
             bound = inspect.signature(handler).bind(**kwargs)
             bound.apply_defaults()
-            effects = (
-                policy.effects(dict(bound.arguments))
-                if callable(policy.effects)
-                else (policy.effects)
-            )
+            with use_context(self.context):
+                effects = (
+                    policy.effects(dict(bound.arguments))
+                    if callable(policy.effects)
+                    else (policy.effects)
+                )
             declared = policy.declared()
             if set(effects) - set(declared):
                 return error(
@@ -401,22 +511,80 @@ class CommandHost:
             )
         return served, kwargs
 
+    def prepare_call(
+        self,
+        name: str,
+        args: dict[str, Any] | None = None,
+    ) -> tuple[CommandHost, str, dict[str, Any] | None] | CommandResult[Any]:
+        """Resolve the execution host, command name and arguments before validation.
+
+        Subclasses that select a per-call target host (such as ``AlfredHost``) override this
+        so :func:`create_host_policy_middleware` validates once against the target host's
+        context and path bounds.
+        """
+        return self, name, args
+
     async def execute(
         self,
         name: str,
         args: dict[str, Any] | None = None,
         context: CommandContext | DirectContext | None = None,
     ) -> CommandResult[Any]:
-        """Run one command through the host's policy and middleware.
+        """Run one command through the host's policy middleware and handler.
+
+        When called behind :func:`create_host_policy_middleware` for the same host, command
+        and unchanged input snapshot, consumes that middleware's single-use ticket so the
+        profile and effect gate runs exactly once. Direct callers (CLI, DirectClient, tests)
+        pass through the same middleware automatically.
 
         Inside :func:`isolated_call` the host does not run a secret call off tape itself.
         """
         # Read once, for this call only: commands it runs in turn are not isolated.
         isolated = _ISOLATED.get()
-        checked = self.validate_call(name, args)
-        if isinstance(checked, CommandResult):
-            return checked
-        served, kwargs = checked
+        call = self.call_context(context)
+        served = self.resolve(name)
+        if served is None:
+            return self._not_found(name)
+        ticket = _VALIDATED_CALL.get()
+        consumed = ticket.consume(self, served, args) if ticket is not None else None
+        if consumed is not None:
+            target_host, prevalidated_kwargs = consumed
+            return await target_host._invoke_validated(
+                served, prevalidated_kwargs, target_host.call_context(call), isolated=isolated
+            )
+
+        async def run_checked() -> CommandResult[Any]:
+            active_ticket = _VALIDATED_CALL.get()
+            checked_ticket = (
+                active_ticket.consume(self, served, args) if active_ticket is not None else None
+            )
+            if checked_ticket is not None:
+                target_host, checked_kwargs = checked_ticket
+            else:
+                prepared = self.prepare_call(name, args)
+                if isinstance(prepared, CommandResult):
+                    return prepared
+                target_host, target_name, target_args = prepared
+                checked = target_host.validate_call(target_name, target_args)
+                if isinstance(checked, CommandResult):
+                    return checked
+                _, checked_kwargs = checked
+            return await target_host._invoke_validated(
+                served, checked_kwargs, target_host.call_context(call), isolated=isolated
+            )
+
+        gate = create_host_policy_middleware(self)
+        return await gate(name, args, cast(CommandContext, call), run_checked)
+
+    async def _invoke_validated(
+        self,
+        served: str,
+        kwargs: dict[str, Any],
+        call: CommandContext | DirectContext,
+        *,
+        isolated: bool,
+    ) -> CommandResult[Any]:
+        """Run an already-validated command under host context, middleware and quality."""
         policy = self._policies[served]
         handler = self._commands[served]
 
@@ -430,7 +598,6 @@ class CommandHost:
                 return await outcome
             return outcome
 
-        call = self.call_context(context)
         try:
             # Bind the command's `secret` to the chain's continuation, so AFD's journal behind
             # the host reads the declaration as it does behind AFD's own executor.
@@ -439,6 +606,7 @@ class CommandHost:
                 use_call(call),
                 serving_host(self.serves_as or self),
                 _not_isolated(),
+                _clear_validated(),
                 open_dispatch(call, secret=policy.secret) as dispatch,
             ):
 
@@ -475,7 +643,144 @@ class CommandHost:
             )
 
 
+_JSON_SCHEMA_TYPE_MAP = {
+    "string": "string",
+    "integer": "number",
+    "number": "number",
+    "boolean": "boolean",
+    "array": "array",
+    "object": "object",
+    "null": "null",
+}
+
+
+def _parameters_from_schema(schema: dict[str, Any] | None) -> list[CommandParameter]:
+    """Derive AFD :class:`CommandParameter` descriptors from an advertised JSON Schema."""
+    if not isinstance(schema, dict):
+        return []
+    raw_properties = schema.get("properties")
+    properties = raw_properties if isinstance(raw_properties, dict) else {}
+    raw_required = schema.get("required")
+    required = set(raw_required) if isinstance(raw_required, list) else set()
+    parameters: list[CommandParameter] = []
+    for prop_name, prop_schema in properties.items():
+        if isinstance(prop_schema, bool):
+            parameters.append(
+                CommandParameter(
+                    name=prop_name,
+                    type="any" if prop_schema else "never",  # type: ignore[arg-type]
+                    description=f"Parameter {prop_name}",
+                    required=prop_name in required,
+                )
+            )
+            continue
+        if not isinstance(prop_schema, dict):
+            continue
+        raw_type = prop_schema.get("type", "string")
+        if isinstance(raw_type, list):
+            json_type = (
+                " | ".join(
+                    _JSON_SCHEMA_TYPE_MAP.get(item, "string") if isinstance(item, str) else "string"
+                    for item in raw_type
+                )
+                or "string"
+            )
+        else:
+            json_type = (
+                _JSON_SCHEMA_TYPE_MAP.get(raw_type, "string")
+                if isinstance(raw_type, str)
+                else "string"
+            )
+        parameters.append(
+            CommandParameter(
+                name=prop_name,
+                type=json_type,  # type: ignore[arg-type]
+                description=prop_schema.get("description", f"Parameter {prop_name}"),
+                required=prop_name in required,
+                default=prop_schema.get("default"),
+                enum=prop_schema.get("enum"),
+                schema=prop_schema,
+            )
+        )
+    return parameters
+
+
+def _snapshot_input(value: Any) -> tuple[bool, Any]:
+    """Deep-copy ``value`` so downstream middleware mutations cannot bypass validation."""
+    if value is None:
+        return True, None
+    try:
+        return True, copy.deepcopy(value)
+    except Exception:
+        return False, value
+
+
+def _exact_equal(left: Any, right: Any) -> bool:
+    """Recursive equality that preserves ``bool`` vs ``int`` distinction."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        if len(left) != len(right) or left.keys() != right.keys():
+            return False
+        return all(_exact_equal(left[k], right[k]) for k in left)
+    if isinstance(left, (list, tuple)):
+        if len(left) != len(right):
+            return False
+        return all(_exact_equal(a, b) for a, b in zip(left, right, strict=True))
+    try:
+        return bool(left == right)
+    except Exception:
+        return False
+
+
+@dataclass
+class _ValidatedTicket:
+    """Single-use, dispatch-scoped proof that ``create_host_policy_middleware`` validated a call.
+
+    Consumed on first match and invalidated when the middleware dispatch exits, so neither
+    retries nor child tasks inheriting a copied ``ContextVar`` can reuse an expired admission.
+    """
+
+    host: CommandHost
+    target_host: CommandHost
+    served: str
+    snapshot: Any
+    kwargs: dict[str, Any]
+    active: bool = True
+
+    def consume(
+        self, host: CommandHost, served: str | None, args: Any
+    ) -> tuple[CommandHost, dict[str, Any]] | None:
+        if not self.active or self.host is not host or served is None or self.served != served:
+            return None
+        if not _exact_equal(self.snapshot, args):
+            return None
+        self.active = False
+        return self.target_host, self.kwargs
+
+
 _ISOLATED: ContextVar[bool] = ContextVar("botcore_isolated_call", default=False)
+_VALIDATED_CALL: ContextVar[_ValidatedTicket | None] = ContextVar(
+    "botcore_validated_call", default=None
+)
+
+
+def _continued_dispatch() -> contextlib.AbstractContextManager[None]:
+    """``afd.core.continued_dispatch()``, or nothing on an ``afd`` that predates it."""
+    import afd.core
+
+    continued = getattr(afd.core, "continued_dispatch", None)
+    return continued() if continued is not None else contextlib.nullcontext()
+
+
+@contextlib.contextmanager
+def _clear_validated() -> Iterator[None]:
+    """Clear the prevalidated call before entering a handler so nested calls re-enter the gate."""
+    token = _VALIDATED_CALL.set(None)
+    try:
+        yield
+    finally:
+        _VALIDATED_CALL.reset(token)
 
 
 @contextlib.contextmanager
@@ -538,10 +843,25 @@ def create_host_policy_middleware(host: CommandHost) -> CommandMiddleware:
     ) -> CommandResult[Any]:
         if not host.has_command(command_name):
             return await next_fn()
-        checked = host.validate_call(command_name, input)
+        snapshotted, snapshot = _snapshot_input(input)
+        prepared = host.prepare_call(command_name, snapshot)
+        if isinstance(prepared, CommandResult):
+            return prepared
+        target_host, target_name, target_args = prepared
+        checked = target_host.validate_call(target_name, target_args)
         if isinstance(checked, CommandResult):
             return checked
-        return await next_fn()
+        served, kwargs = checked
+        ticket = (
+            _ValidatedTicket(host, target_host, served, snapshot, kwargs) if snapshotted else None
+        )
+        token = _VALIDATED_CALL.set(ticket)
+        try:
+            return await next_fn()
+        finally:
+            if ticket is not None:
+                ticket.active = False
+            _VALIDATED_CALL.reset(token)
 
     return host_policy_middleware
 
@@ -803,6 +1123,21 @@ def narrow_policy(name: str, plugin: CommandPolicy, host: CommandPolicy) -> Comm
         )
         if names
     ]
+    if plugin.contexts and host.contexts:
+        widened_contexts = set(host.contexts) - set(plugin.contexts)
+        if widened_contexts:
+            problems.append(
+                f"adds contexts the plugin does not admit: {', '.join(sorted(widened_contexts))}"
+            )
+    if host.expose is not None:
+        plugin_expose = plugin.expose if plugin.expose is not None else ExposeOptions(mcp=True)
+        widened_expose = [
+            field
+            for field in ("palette", "mcp", "agent", "cli", "apps")
+            if not getattr(plugin_expose, field, False) and getattr(host.expose, field, False)
+        ]
+        if widened_expose:
+            problems.append(f"widens interface exposure: {', '.join(sorted(widened_expose))}")
     if problems:
         raise ValueError(
             f"Host policy for {name} {'; '.join(problems)}; "
@@ -830,6 +1165,8 @@ def narrow_policy(name: str, plugin: CommandPolicy, host: CommandPolicy) -> Comm
         host.output_scope or plugin.output_scope,
         tuple(sorted(host_effects)) if dynamic else (),
         plugin.secret or host.secret,
+        host.contexts or plugin.contexts,
+        host.expose if host.expose is not None else plugin.expose,
     )
 
 
@@ -936,21 +1273,35 @@ def _served(host: CommandHost, name: str) -> str:
     return host.resolve(name) or name
 
 
+def _is_mcp_call() -> bool:
+    """Whether the active host call arrived over MCP (including ``{name}-run``)."""
+    call = current_call()
+    extra = getattr(call, "extra", None)
+    return isinstance(extra, dict) and extra.get("interface") == "mcp"
+
+
 async def info_catalog() -> CommandResult[dict[str, Any]]:
     """List this host's commands with their inputs, effects and policy, and its profile.
 
     Each row is one of ``host.catalog()``'s, as the host CLI's ``catalog`` prints it, less
-    the commands the caller's authorization hides. No paths: ``info_workspace`` has those.
+    the commands the caller's authorization or MCP exposure hides. No paths:
+    ``info_workspace`` has those.
     """
     host = _serving()
     if host is None:
         return _outside_a_host("info_catalog")
     shown = _shown_to_caller()
+    mcp_only = _is_mcp_call()
     return success(
         {
             "name": host.name,
             "profile": host.context.profile,
-            "commands": [row for row in host.catalog() if shown(row["name"])],
+            "commands": [
+                row
+                for row in host.catalog()
+                if shown(row["name"])
+                and (not mcp_only or host.policy(row["name"]).is_mcp_exposed())
+            ],
             "topics": sorted(host.docs),
         }
     )

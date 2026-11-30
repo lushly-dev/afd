@@ -13,6 +13,7 @@ import ast
 import io
 import json
 import traceback
+import warnings
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from typing import Any
@@ -145,6 +146,12 @@ def create_mcp_server(
     Returns:
         FastMCP server instance (call ``.run(transport="stdio")`` to start).
     """
+    warnings.warn(
+        "botcore.server.create_mcp_server is deprecated and will be removed in a future minor "
+        "release; use botcore.create_host_mcp_server with an explicit CommandHost and policy.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     try:
         from botcore._mcp import sdk_types
 

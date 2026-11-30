@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import copy
 import inspect
 import json
 import warnings
@@ -18,9 +18,7 @@ from afd.core.result import failure
 from botcore.host import (
     CommandHost,
     create_host_policy_middleware,
-    isolated_call,
 )
-from botcore.host_inputs import describe_inputs
 
 if TYPE_CHECKING:
     from afd.server.factory import MCPServer as AfdMCPServer
@@ -90,11 +88,12 @@ def create_host_cli(host: CommandHost) -> click.Group:
 def command_annotations(host: CommandHost, name: str) -> dict[str, bool]:
     """MCP tool annotations from a command's declared effects, in MCP's wire names.
 
-    A command whose every possible effect is ``inspect`` is read-only; any other may change
-    state and is marked destructive, the conservative reading MCP clients expect.
+    Derived from ``EFFECT_METADATA``: a command whose every possible effect is ``inspect`` is
+    read-only, and only destructive effects (``source-write``, ``release-write``,
+    ``history-write``) set ``destructiveHint`` to true.
     """
-    read_only = set(host.policy(name).declared()) <= {"inspect"}
-    return {"readOnlyHint": read_only, "destructiveHint": not read_only}
+    policy = host.policy(name)
+    return {"readOnlyHint": not policy.is_mutation(), "destructiveHint": policy.is_destructive()}
 
 
 def _meta_tool_names(host: CommandHost) -> set[str]:
@@ -118,14 +117,6 @@ def _retired_tools(host: CommandHost) -> dict[str, str]:
         f"{host.name}-call": 'afd-call with {"command": ..., "input": {...}}',
         f"{host.name}-docs": f'afd-call with {{"command": "{served("info_docs")}"}}',
     }
-
-
-def _continued_dispatch() -> contextlib.AbstractContextManager[None]:
-    """``afd.core.continued_dispatch()``, or nothing on an ``afd`` that predates it."""
-    import afd.core
-
-    continued = getattr(afd.core, "continued_dispatch", None)
-    return continued() if continued is not None else contextlib.nullcontext()
 
 
 def _afd_reserved_names(afd_server: AfdMCPServer) -> set[str]:
@@ -159,8 +150,9 @@ def _resolve_tool_strategy(
 
 
 def _build_raw_names(host: CommandHost) -> dict[str, str]:
-    raw_names = {name: name for name in host.list_command_names()}
-    for name in host.list_command_names():
+    exposed = [name for name in host.list_command_names() if host.policy(name).is_mcp_exposed()]
+    raw_names = {name: name for name in exposed}
+    for name in exposed:
         alias = name.replace("-", "_")
         if alias.isidentifier() and alias != name:
             if alias in raw_names and raw_names[alias] != name:
@@ -169,52 +161,19 @@ def _build_raw_names(host: CommandHost) -> dict[str, str]:
     return raw_names
 
 
-def _register_host_command(afd_server: AfdMCPServer, host: CommandHost, served_name: str) -> None:
-    """Register one host command on ``afd_server``, preserving host validation and execution."""
-    from afd import ExposeOptions
-    from afd.server import define_command
-
-    description, input_schema = describe_inputs(host.handler(served_name))
-    policy = host.policy(served_name)
-    read_only = set(policy.declared()) <= {"inspect"}
-
-    # When AFD's own journal is in the server's middleware, it keeps a secret call off its
-    # parents' tapes and may record it on its own entry, so the host must not strip that tape.
-    # Without one (or one it cannot recognise), the host isolates the call itself.
-    isolated = bool(getattr(afd_server, "_botcore_journaled", False))
-
-    async def host_command_handler(
-        payload: Any = None,
-        context: CommandContext | None = None,
-        *,
-        _name: str = served_name,
-    ) -> CommandResult[Any]:
-        # The host's dispatch continues the AFD call it serves, so a redacting journal in the
-        # host's chain leaves AFD's entry for the same call whole (afd#3095).
-        with (
-            isolated_call() if isolated else contextlib.nullcontext(),
-            _continued_dispatch(),
-        ):
-            return await host.execute(_name, payload, context)
-
+def _register_definition(afd_server: AfdMCPServer, definition: Any) -> None:
+    """Register one :class:`CommandDefinition` on ``afd_server`` without snake_case noise."""
     # Botcore hosts may serve legacy snake_case names (kebab_names=False); suppress the
     # advisory kebab-case warning so construction stays quiet.
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=UserWarning, message=r"^\[AFD\] ")
-        decorated = define_command(
-            name=served_name,
-            description=description or served_name,
-            input_schema=None,
-            advertised_input_schema=input_schema,
-            mutation=not read_only,
-            destructive=not read_only,
-            # Every effect the command may have, so afd-detail shows them and afd-discover
-            # filters on them (they were the catalog rows the retired `-start` returned).
-            tags=[f"effect:{effect}" for effect in policy.declared()],
-            secret=policy.secret,
-            expose=ExposeOptions(mcp=True),
-        )(host_command_handler)
-        afd_server.register(decorated)
+        afd_server.register(definition)
+
+
+def _register_host_command(afd_server: AfdMCPServer, host: CommandHost, served_name: str) -> None:
+    """Register one host command on ``afd_server`` from :meth:`CommandHost.definition`."""
+    isolated = bool(getattr(afd_server, "_botcore_journaled", False))
+    _register_definition(afd_server, host.definition(served_name, isolated=isolated))
 
 
 def _run_tool_schemas(
@@ -281,14 +240,18 @@ def _alias_call_context(afd_server: AfdMCPServer, outcome: Any) -> CommandContex
     from afd.server.auth import credentials_actor
 
     if outcome is not None and outcome.context is not None:
-        return outcome.context  # type: ignore[no-any-return]
+        ctx: CommandContext = outcome.context
+        if ctx.extra.get("interface") != "mcp":
+            ctx = copy.copy(ctx)
+            ctx.extra = {**ctx.extra, "interface": "mcp"}
+        return ctx
     admitted = afd_server._current_admitted_credentials()
     actor = (
         credentials_actor(admitted)
         if admitted is not None
         else (afd_server.config.actor or Actor(kind="agent"))
     )
-    return CommandContext(actor=actor, credentials=admitted)
+    return CommandContext(actor=actor, credentials=admitted, extra={"interface": "mcp"})
 
 
 def _build_run_handlers(
@@ -581,16 +544,20 @@ def create_host_mcp_server(
         actor=actor,
         **options,
     )
-    afd_server._botcore_journaled = any(  # type: ignore[attr-defined]
+    # When AFD's own journal is in the server's middleware, it keeps a secret call off its
+    # parents' tapes and may record it on its own entry, so the host must not strip that tape.
+    # Without one (or one it cannot recognise), the host isolates the call itself.
+    isolated = any(
         getattr(middleware, "__afd_journal__", False) is True for middleware in extra_middleware
     )
+    afd_server._botcore_journaled = isolated  # type: ignore[attr-defined]
     reserved = _reserved_names(host, afd_server)
-    for name in host.list_command_names():
-        if name in _meta_tool_names(host):
-            raise ValueError(f"Command {name} collides with a {host.name} meta-tool")
-        if name in reserved:
-            raise ValueError(f"Command name '{name}' is reserved")
-        _register_host_command(afd_server, host, name)
+    for definition in host.definitions(isolated=isolated):
+        if definition.name in _meta_tool_names(host):
+            raise ValueError(f"Command {definition.name} collides with a {host.name} meta-tool")
+        if definition.name in reserved:
+            raise ValueError(f"Command name '{definition.name}' is reserved")
+        _register_definition(afd_server, definition)
 
     sdk_server = afd_server._create_mcp_server()
     return _attach_host_bridge(

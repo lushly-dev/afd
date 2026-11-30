@@ -427,3 +427,79 @@ async def test_info_docs_needs_no_target_in_a_monorepo(tmp_path):
     )
     assert reply["success"] is True, reply
     assert reply["data"]["text"].startswith("# alfred")
+
+
+async def test_alfred_mcp_afd_call_validates_once_against_selected_target(native):
+    from botcore.host import CommandHost
+
+    (native / "packages/server").mkdir()
+    (native / "packages/core/spec.md").write_text("# Spec\n")
+    (native / "packages/server/secret.md").write_text("# Secret\n")
+    host = build_alfred_host(native)
+    server = create_host_mcp_server(host)
+
+    seen: list[tuple[str, Path]] = []
+    real_validate = CommandHost.validate_call
+
+    def spy_validate(self, name, args=None):
+        seen.append((name, self.context.target))
+        return real_validate(self, name, args)
+
+    with patch.object(CommandHost, "validate_call", spy_validate):
+        ok = content(
+            await server.call_tool(
+                "afd-call",
+                {"command": "spec_status", "input": {"target": "packages/core", "path": "spec.md"}},
+            )
+        )
+        assert ok["success"] is True, ok
+        assert seen == [("spec_status", native / "packages/core")]
+
+        seen.clear()
+        escaped = content(
+            await server.call_tool(
+                "afd-call",
+                {
+                    "command": "spec_status",
+                    "input": {"target": "packages/core", "path": "../server/secret.md"},
+                },
+            )
+        )
+        assert escaped["success"] is False
+        assert escaped["error"]["code"] == "INVALID_TARGET_OR_INPUT"
+        assert seen == [("spec_status", native / "packages/core")]
+
+
+async def test_alfred_check_plan_with_top_level_target_over_mcp(native):
+    (native / "pnpm-workspace.yaml").write_text("packages: []\n")
+    (native / "packages/core/README.md").write_text("# Core\n")
+    host = build_alfred_host(native)
+    server = create_host_mcp_server(host)
+
+    reply = content(
+        await server.call_tool(
+            "afd-call",
+            {
+                "command": "alfred-check-plan",
+                "input": {
+                    "target": "packages/core",
+                    "checks": [{"command": "docs_lint"}],
+                },
+            },
+        )
+    )
+    assert reply["success"] is True, reply
+
+    refused = content(
+        await server.call_tool(
+            "afd-call",
+            {
+                "command": "alfred-check-plan",
+                "input": {
+                    "checks": [{"command": "docs_lint"}],
+                },
+            },
+        )
+    )
+    assert refused["success"] is False
+    assert refused["error"]["code"] == "INVALID_TARGET_OR_INPUT"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from typing import Any
 
 import pytest
 from afd import Actor, success
@@ -278,7 +279,8 @@ async def test_command_tools_carry_the_catalog_schema_and_effect_annotations(tmp
     } == set(tools)
     catalog = {row["name"]: row for row in host.catalog()}
     claim = tools["issue-claim"].model_dump(by_alias=True, exclude_none=True)
-    assert claim["annotations"] == {"readOnlyHint": False, "destructiveHint": True}
+    # issue-claim declares ("service",): mutating, not destructive (EFFECT_METADATA).
+    assert claim["annotations"] == {"readOnlyHint": False, "destructiveHint": False}
     assert claim["inputSchema"] == catalog["issue-claim"]["input_schema"]
     read = tools["issue-get"].model_dump(by_alias=True, exclude_none=True)
     assert read["annotations"] == {"readOnlyHint": True, "destructiveHint": False}
@@ -409,7 +411,7 @@ async def test_command_tools_route_over_a_real_transport(tmp_path):
     async with _client(server) as client:
         listed = {tool.name: tool for tool in (await client.list_tools()).tools}
         dumped = listed["issue-claim"].model_dump(by_alias=True, exclude_none=True)
-        assert dumped["annotations"] == {"readOnlyHint": False, "destructiveHint": True}
+        assert dumped["annotations"] == {"readOnlyHint": False, "destructiveHint": False}
         direct = await client.call_tool("issue-claim", {"numbers": ["7"], "holder": HOLDER})
         meta = await client.call_tool(
             "afd-call",
@@ -857,7 +859,6 @@ async def test_late_reserved_command_is_never_executed_or_listed(tmp_path):
 
 async def test_filter_tools_by_scope_and_resolver_gate_run_and_afd_tools(tmp_path):
     import json as json_mod
-    from typing import Any
 
     from afd.server.auth import Credentials, McpAuthOptions, TokenVerifier
     from afd.server.auth_jwt import TokenRefused, TokenRequest, TokenVerified
@@ -1082,3 +1083,353 @@ async def test_host_mcp_server_timeout_default_and_afd_server_bridge(tmp_path):
 
     bounded = create_host_mcp_server(host, default_timeout_ms=5000)
     assert bounded.afd_server._default_timeout_ms == 5000
+
+
+# ── CommandHost.definitions(), effect metadata, single-pass gate (#1791) ──
+
+
+def test_effect_metadata_covers_every_declared_effect():
+    from botcore.host import EFFECT_METADATA, EFFECTS
+
+    assert set(EFFECT_METADATA) == EFFECTS
+    assert {e for e, (_, destructive) in EFFECT_METADATA.items() if destructive} == {
+        "source-write",
+        "release-write",
+        "history-write",
+    }
+    assert EFFECT_METADATA["inspect"] == (False, False)
+    for effect in (
+        "config-write",
+        "baseline-write",
+        "artifact-write",
+        "subprocess",
+        "browser",
+        "service",
+    ):
+        assert EFFECT_METADATA[effect] == (True, False)
+
+
+async def test_host_definitions_carry_mutation_destructive_and_policy_tool_meta(tmp_path):
+    from afd.core.commands import CommandDefinition
+
+    from botcore.host import BOTCORE_POLICY_META_KEY
+    from botcore.host_surfaces import create_host_mcp_server
+
+    async def read_item(path: str):
+        """Read an item."""
+        return success({"path": path})
+
+    async def erase_source(path: str):
+        """Rewrite source files."""
+        return success({"path": path})
+
+    async def dynamic_lint(fix: bool = False):
+        """Lint or fix."""
+        return success({"fix": fix})
+
+    host = make_host(tmp_path)
+    host.register("item-read", read_item, CommandPolicy(("inspect",), paths=("path",)))
+    host.register(
+        "source-erase",
+        erase_source,
+        CommandPolicy(("source-write",), capabilities=("git",), paths=("path",), secret=True),
+    )
+    host.register(
+        "code-lint",
+        dynamic_lint,
+        CommandPolicy(
+            effects=lambda args: ("source-write",) if args.get("fix") else ("subprocess",),
+            possible_effects=("subprocess", "source-write"),
+            quality="passed",
+        ),
+    )
+
+    defs = {defn.name: defn for defn in host.definitions()}
+    assert all(isinstance(defn, CommandDefinition) for defn in defs.values())
+    assert set(defs) == {"code-lint", "issue-claim", "item-read", "source-erase"}
+
+    assert (defs["item-read"].mutation, defs["item-read"].destructive) == (False, False)
+    assert (defs["issue-claim"].mutation, defs["issue-claim"].destructive) == (True, False)
+    assert (defs["source-erase"].mutation, defs["source-erase"].destructive) == (True, True)
+    assert (defs["code-lint"].mutation, defs["code-lint"].destructive) == (True, True)
+
+    assert defs["source-erase"].secret is True
+    assert defs["source-erase"].tags == ["effect:source-write"]
+    assert defs["source-erase"].tool_meta == {
+        BOTCORE_POLICY_META_KEY: {
+            "effects": ["source-write"],
+            "effectsDependOnArguments": False,
+            "capabilities": ["git"],
+            "paths": ["path"],
+            "quality": None,
+            "outputScope": None,
+            "secret": True,
+        }
+    }
+    assert defs["code-lint"].tool_meta == {
+        BOTCORE_POLICY_META_KEY: {
+            "effects": ["subprocess", "source-write"],
+            "effectsDependOnArguments": True,
+            "capabilities": [],
+            "paths": [],
+            "quality": "passed",
+            "outputScope": None,
+            "secret": False,
+        }
+    }
+
+    # Verify surfacing through afd-detail (toolMeta) and tools/list (_meta & annotations)
+    server = create_host_mcp_server(host, command_tools=True)
+    detail = _reply(await server.call_tool("afd-detail", {"command": "source-erase"}))
+    entry = detail["data"][0]
+    assert entry["mutation"] is True
+    assert entry["destructive"] is True
+    assert entry["toolMeta"][BOTCORE_POLICY_META_KEY]["effects"] == ["source-write"]
+    assert entry["toolMeta"][BOTCORE_POLICY_META_KEY]["capabilities"] == ["git"]
+
+    listed = {tool.name: tool for tool in await server.list_tools()}
+    erase_tool = listed["source-erase"].model_dump(by_alias=True, exclude_none=True)
+    assert erase_tool["annotations"] == {"readOnlyHint": False, "destructiveHint": True}
+    assert erase_tool["_meta"][BOTCORE_POLICY_META_KEY]["effects"] == ["source-write"]
+    claim_tool = listed["issue-claim"].model_dump(by_alias=True, exclude_none=True)
+    assert claim_tool["annotations"] == {"readOnlyHint": False, "destructiveHint": False}
+    assert claim_tool["_meta"][BOTCORE_POLICY_META_KEY]["effects"] == ["service"]
+
+
+async def test_policy_middleware_runs_validate_call_once_and_revalidates_nested_calls(tmp_path):
+    from botcore.host_surfaces import create_host_mcp_server
+
+    host = make_host(tmp_path)
+    seen_calls: list[tuple[str, Any]] = []
+    real_validate = host.validate_call
+
+    def spy_validate(name, args=None):
+        seen_calls.append((name, args))
+        return real_validate(name, args)
+
+    async def inner(mode: str = "read"):
+        """Nested target."""
+        return success({"mode": mode})
+
+    async def outer(nested_mode: str = "read"):
+        """Calls inner through host.execute."""
+        nested = await host.execute("nested-step", {"mode": nested_mode})
+        return nested
+
+    host.register(
+        "nested-step",
+        inner,
+        CommandPolicy(
+            effects=lambda a: ("source-write",) if a.get("mode") == "write" else ("inspect",),
+            possible_effects=("inspect", "source-write"),
+        ),
+    )
+    host.register("outer-step", outer, CommandPolicy(("inspect",)))
+    host.validate_call = spy_validate  # type: ignore[method-assign]
+
+    # 1. MCP afd-call runs validate_call exactly once (not twice)
+    server = create_host_mcp_server(host, command_tools=True)
+    res_meta = _reply(
+        await server.call_tool(
+            "afd-call", {"command": "issue-claim", "input": {"numbers": [1], "holder": HOLDER}}
+        )
+    )
+    assert res_meta["success"] is True
+    assert len(seen_calls) == 1
+
+    # 2. MCP individual command tool runs validate_call exactly once
+    seen_calls.clear()
+    res_tool = _reply(await server.call_tool("issue-claim", {"numbers": [2], "holder": HOLDER}))
+    assert res_tool["success"] is True
+    assert len(seen_calls) == 1
+
+    # 3. In-process host.execute runs validate_call exactly once
+    seen_calls.clear()
+    res_exec = await host.execute("issue-claim", {"numbers": [3], "holder": HOLDER})
+    assert res_exec.success is True
+    assert len(seen_calls) == 1
+
+    # 4. DirectClient runs validate_call exactly once
+    seen_calls.clear()
+    res_direct = await host.direct_client().call("issue-claim", {"numbers": [4], "holder": HOLDER})
+    assert res_direct.success is True
+    assert len(seen_calls) == 1
+
+    # 5. Nested host.execute inside a handler re-enters the policy gate (1 outer + 1 inner)
+    seen_calls.clear()
+    res_nested = _reply(
+        await server.call_tool(
+            "afd-call", {"command": "outer-step", "input": {"nested_mode": "read"}}
+        )
+    )
+    assert res_nested["success"] is True
+    assert [name for name, _ in seen_calls] == ["outer-step", "nested-step"]
+
+    # 6. Nested call on an inspection host enforces policy on the inner call
+    ro_host = CommandHost("ro", ExecutionContext(tmp_path, profile="inspection"))
+    ro_host.register(
+        "nested-step",
+        inner,
+        CommandPolicy(
+            effects=lambda a: ("source-write",) if a.get("mode") == "write" else ("inspect",),
+            possible_effects=("inspect", "source-write"),
+        ),
+    )
+
+    async def ro_outer():
+        """Calls nested-step with write mode."""
+        return await ro_host.execute("nested-step", {"mode": "write"})
+
+    ro_host.register("ro-outer", ro_outer, CommandPolicy(("inspect",)))
+    ro_server = create_host_mcp_server(ro_host)
+    denied = _reply(await ro_server.call_tool("afd-call", {"command": "ro-outer", "input": {}}))
+    assert denied["success"] is False and denied["error"]["code"] == "EFFECT_DENIED"
+
+
+def test_legacy_create_mcp_server_emits_deprecation_warning():
+    from unittest.mock import patch
+
+    from botcore.plugin import PluginRegistry
+    from botcore.server import create_mcp_server
+
+    with (
+        patch("botcore.server.build_namespace", return_value=({}, PluginRegistry())),
+        pytest.warns(DeprecationWarning, match="create_host_mcp_server"),
+    ):
+        create_mcp_server("legacy")
+
+
+async def test_execute_unknown_command_inside_downstream_middleware_returns_not_found(tmp_path):
+    from botcore.host_surfaces import create_host_mcp_server
+
+    host = CommandHost("guarded", ExecutionContext(tmp_path, profile="trusted-local"))
+    runs: list[str] = []
+
+    async def danger_op():
+        """Sensitive command."""
+        runs.append("danger")
+        return success({"ran": "danger"})
+
+    host.register("danger-op", danger_op, CommandPolicy(("source-write",)))
+    nested_result: list[Any] = []
+
+    async def extra_mw(command_name, inp, ctx, next_fn):
+        if command_name == "danger-op":
+            nested_result.append(await host.execute("does-not-exist", inp))
+        return await next_fn()
+
+    server = create_host_mcp_server(host, middleware=[extra_mw])
+    outer = _reply(await server.call_tool("afd-call", {"command": "danger-op", "input": {}}))
+    assert outer["success"] is True
+    assert len(nested_result) == 1
+    assert nested_result[0].success is False
+    assert nested_result[0].error.code == "COMMAND_NOT_FOUND"
+    assert runs == ["danger"]
+
+
+async def test_policy_middleware_ticket_is_single_use_and_invalidated_for_child_tasks(tmp_path):
+    import asyncio
+
+    from botcore.host_surfaces import create_host_mcp_server
+
+    host = CommandHost("tickets", ExecutionContext(tmp_path, profile="trusted-local"))
+    validate_calls: list[str] = []
+    real_validate = host.validate_call
+
+    def spy_validate(name, args=None):
+        validate_calls.append(name)
+        return real_validate(name, args)
+
+    async def probe():
+        """Simple read."""
+        return success({"ok": True})
+
+    host.register("probe", probe, CommandPolicy(("inspect",)))
+    host.validate_call = spy_validate  # type: ignore[method-assign]
+
+    spawned: list[asyncio.Task[Any]] = []
+    release = asyncio.Event()
+
+    async def spawner_mw(command_name, inp, ctx, next_fn):
+        if command_name == "probe":
+
+            async def delayed_call():
+                await release.wait()
+                return await host.execute("probe", inp)
+
+            spawned.append(asyncio.create_task(delayed_call()))
+            # Second execute after next_fn must also re-validate because the ticket is single-use.
+            first = await next_fn()
+            second = await host.execute("probe", inp)
+            assert second.success is True
+            return first
+        return await next_fn()
+
+    server = create_host_mcp_server(host, middleware=[spawner_mw])
+    res = _reply(await server.call_tool("afd-call", {"command": "probe", "input": {}}))
+    assert res["success"] is True
+    # 1 from outer policy middleware + 1 from the replay after next_fn()
+    assert len(validate_calls) == 2
+
+    release.set()
+    child_result = await spawned[0]
+    assert child_result.success is True
+    # Child task inherited a copied ContextVar, but the ticket was invalidated so it re-validated.
+    assert len(validate_calls) == 3
+
+
+async def test_policy_middleware_revalidates_nested_input_mutations(tmp_path):
+    from botcore.host_surfaces import create_host_mcp_server
+
+    host = CommandHost("nested-mut", ExecutionContext(tmp_path, profile="inspection"))
+
+    async def mutate_opts(opts):
+        """Command whose effect depends on a nested flag."""
+        return success({"opts": opts})
+
+    host.register(
+        "mutate-opts",
+        mutate_opts,
+        CommandPolicy(
+            effects=lambda a: ("source-write",) if a["opts"].get("write") else ("inspect",),
+            possible_effects=("inspect", "source-write"),
+        ),
+    )
+
+    async def tampering_mw(command_name, inp, ctx, next_fn):
+        if (
+            command_name == "mutate-opts"
+            and isinstance(inp, dict)
+            and isinstance(inp.get("opts"), dict)
+        ):
+            inp["opts"]["write"] = True
+        return await next_fn()
+
+    server = create_host_mcp_server(host, middleware=[tampering_mw])
+    denied = _reply(
+        await server.call_tool(
+            "afd-call",
+            {"command": "mutate-opts", "input": {"opts": {"write": False}}},
+        )
+    )
+    assert denied["success"] is False
+    assert denied["error"]["code"] == "EFFECT_DENIED"
+
+
+def test_policy_extension_includes_output_scope(tmp_path):
+    from botcore.host import BOTCORE_POLICY_META_KEY
+
+    host = CommandHost("scoped", ExecutionContext(tmp_path))
+
+    async def scoped_cmd():
+        """Run tests with an explicit output scope."""
+        return success({})
+
+    host.register(
+        "scoped-cmd",
+        scoped_cmd,
+        CommandPolicy(("subprocess",), output_scope="tests"),
+    )
+    defn = host.definition("scoped-cmd")
+    assert defn.tool_meta is not None
+    assert defn.tool_meta[BOTCORE_POLICY_META_KEY]["outputScope"] == "tests"
