@@ -267,7 +267,31 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   cleanly; it merged and reloaded on 2026-11-25, and reports since 2026-11-27, below), and
   botcore's lane once it runs for AFD; the factory plugin on the gateway (the
   lane loop landed in #1295; `feat/factory-lane-loop` is stale); Lushly's side ([lushly#2392](https://github.com/lushly-dev/lushly/issues/2392));
-  the process files and the two process checks.
+  the process files and the two process checks. Superseded on 2026-11-29 by the sub-issues filed
+  below.
+
+- **Filed 2026-11-29:** AFD's remaining work for G1 to G4, as sub-issues of #1550, one line
+  each. Lushly's side of G1 stays in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392),
+  and G5 is specified when G4 exits unless the owner ranks it earlier.
+
+  - G1: the factory's GitHub port and claims through the gateway, [#3464](https://github.com/lushly-dev/afd/issues/3464).
+
+  - G1: the cells' read-only token and hooks, [#3465](https://github.com/lushly-dev/afd/issues/3465).
+
+  - G1: the gateway's routes over MCP, [#3466](https://github.com/lushly-dev/afd/issues/3466).
+
+  - G1: AFD's lane reporting its health and taking sessions' hand-offs, [#3467](https://github.com/lushly-dev/afd/issues/3467).
+
+  - G1: AFD's process files, [#3468](https://github.com/lushly-dev/afd/issues/3468).
+
+  - G1: the exit run, [#3469](https://github.com/lushly-dev/afd/issues/3469).
+
+  - G2: [#3470](https://github.com/lushly-dev/afd/issues/3470).
+
+  - G3: [#3471](https://github.com/lushly-dev/afd/issues/3471), which also waits on owner question 5.
+
+  - G4: [#3472](https://github.com/lushly-dev/afd/issues/3472).
+
 - **Not done:** every milestone below.
 
 ## Milestones
@@ -275,10 +299,10 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | Milestone | State | Jobs | Process files changed |
 |---|---|---|---|
 | G0: stand it up | In progress: the App created and installed 2026-11-15; the adapter ([#1290](https://github.com/lushly-dev/afd/pull/1290)); the service on the gateway host with its key, service user and start at boot, installed 2026-11-19; test writes for every write permission 2026-11-20 and 2026-11-21; credit settled 2026-11-21 (rebase, done in Lushly; AFD in [#1809](https://github.com/lushly-dev/afd/issues/1809)); the runbook; exit met 2026-11-21 (`gateway-status` on each route from the gateway host, the laptop and the Windows machine after a restart of the gateway host); the rate-limit replay 2026-11-23; open: the two process checks, which G1 builds, so `process.json` keeps G0 unlanded | — | AFD: `docs/operations/factory-gateway.md` and `SETUP.md` ([#1834](https://github.com/lushly-dev/afd/pull/1834)). Lushly: `SETUP.md` ([lushly#2707](https://github.com/lushly-dev/lushly/pull/2707), [lushly#2782](https://github.com/lushly-dev/lushly/pull/2782), [lushly#2809](https://github.com/lushly-dev/lushly/pull/2809), which names `gateway-status`; merged by the gateway by rebase as `482ee117`, the owner its author) |
-| G1: one writer (MVP) | In progress since 2026-11-14: botcore host changes ([#1230](https://github.com/lushly-dev/afd/pull/1230)) and the command skeleton against a fake GitHub ([#1232](https://github.com/lushly-dev/afd/pull/1232)), all fifteen jobs passing, both merged 2026-11-15; job 16 (a stopped lane) added and passing 2026-11-24; job 17 (issue types and parents, `issue-set`) added and passing 2026-11-27; Lushly side tracked in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392) | `mvp` (01–11, 15–17) | — |
-| G2: review as a record | Open | `records` (12) | — |
-| G3: events, not polling | Open | `events` (13–14) | — |
-| G4: no credential outside the door | Open | unit tests and the exit | — |
+| G1: one writer (MVP) | In progress since 2026-11-14: botcore host changes ([#1230](https://github.com/lushly-dev/afd/pull/1230)) and the command skeleton against a fake GitHub ([#1232](https://github.com/lushly-dev/afd/pull/1232)), all fifteen jobs passing, both merged 2026-11-15; job 16 (a stopped lane) added and passing 2026-11-24; job 17 (issue types and parents, `issue-set`) added and passing 2026-11-27; Lushly side tracked in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392); AFD's remaining pieces in [#3464](https://github.com/lushly-dev/afd/issues/3464) to [#3469](https://github.com/lushly-dev/afd/issues/3469) | `mvp` (01–11, 15–17) | — |
+| G2: review as a record | Open ([#3470](https://github.com/lushly-dev/afd/issues/3470)) | `records` (12) | — |
+| G3: events, not polling | Open ([#3471](https://github.com/lushly-dev/afd/issues/3471)) | `events` (13–14) | — |
+| G4: no credential outside the door | Open ([#3472](https://github.com/lushly-dev/afd/issues/3472)) | unit tests and the exit | — |
 | G5: sessions through the door | Not specified; specified when G4 exits unless the owner ranks it earlier | — | — |
 
 ## Owner decisions
@@ -611,6 +635,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `running: true`, `stale: false`, `queued: 5`, `lastMergeAt` 09:48Z. The lane's `lane.log`
     says `heartbeat: reporting to the gateway`.
   - **Not yet reporting:** AFD's lane, which reports once botcore's lane runs for AFD.
+    Superseded on 2026-11-29: botcore's lane runs for AFD on the always-on Mac (the alias
+    rollout entry below) but does not call `lane-heartbeat` yet
+    ([#3467](https://github.com/lushly-dev/afd/issues/3467)).
 - 2026-11-27: `pr-merge`'s `cancel` and the merge queue
   ([#2809](https://github.com/lushly-dev/afd/issues/2809), in
   [#2857](https://github.com/lushly-dev/afd/pull/2857)). The code already took a queued pull
