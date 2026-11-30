@@ -3074,6 +3074,32 @@ not in the task's.
 - **Left open** (Follow-ups): a task records one space, and the check reads only that one; and the check is the
   space's, not its documents'.
 
+## Amendments from #3295 and #3297: what a sealed caller is shown of others' events
+
+#3296's fix is item 11 of the [Amendments from step 12](#amendments-from-step-12) ([#3446](https://github.com/lushly-dev/afd/pull/3446)).
+
+1. **A sealed caller is shown no other principal's trace id** ([#3297](https://github.com/lushly-dev/afd/issues/3297)).
+   `event-list` withholds an event's `traceId` (removed at the top level, `null` in the envelope) unless the
+   caller's reader tokens hold the event's `principal:` token. A batch item's trace id is
+   `<batch trace>-<index>` in all four AFD languages, which counts the items before it. A stored record's
+   provenance still shows it through `memory-show` and the knowledge reads: [#3406](https://github.com/lushly-dev/afd/issues/3406).
+2. **AFD's Rust MCP server's own trace ids are opaque** ([#3297](https://github.com/lushly-dev/afd/issues/3297)): those its router and task runtime make, `<prefix>-`
+   then 128 random bits as 32 hex digits, with no clock and no per-process call counter; with no random source
+   the call is refused, never given a guessable ID. Batch items keep
+   `<batch trace>-<index>`, which the batch vectors of every language rely on; item 1 keeps it from others. AFD's
+   auto trace-id middleware still draws from `SystemRandom`, which is not cryptographic; Umbel does not use it.
+3. **The sync's signals are accepted** ([#3295](https://github.com/lushly-dev/afd/issues/3295), the owner,
+   2026-11-29). After a sync and index of documents a sealed caller cannot read, it is shown that a sync ran and
+   when: `sources-status`'s `collections[].lastSync.at`, and the run's own `sources-sync` and `knowledge-index`
+   events, readable by the space, with the `cursor`, `head` and `events` count they move. They describe the
+   operator's source tree, a collection the caller may read, not another principal's document, and they keep
+   `sources-status` honest about how fresh the collection is for every reader. No hidden count, id or text moves.
+   The events name their actor, as every space-readable event does, so the caller also learns who synced.
+   `bo_is_shown_only_that_a_sync_ran_and_when` holds the signal to exactly that form; the masked differential holds
+   that nothing else moves. A readable-only form would need a per-reader sync record in the store. The first two
+   signals of the 2026-11-08 row (`limited` past 100,000 files, a run stopped at the per-call read cap) stay
+   unmeasured.
+
 ## Follow-ups
 
 | Date | Follow-up | Owner |
@@ -3132,3 +3158,7 @@ not in the task's.
 | 2026-11-29 | #3296's fix bounds events from now on: ideas events projected before it keep `space`, in the stream and on a rebuild, so a local workspace moved to a hosted mode keeps them readable by the space (GPT-6.2 Astra's review of the fix) | [#3415](https://github.com/lushly-dev/afd/issues/3415) |
 | 2026-11-29 | The plugin gate's call record (`dev.umbel/changes`, the erasure notice, the authority) is keyed by trace id, which a caller can repeat through an `afd-pipe` pipeline's id; #3296's fix moved only the event access onto the dispatch id (Claude's re-check of the fix) | [#3416](https://github.com/lushly-dev/afd/issues/3416) |
 | 2026-11-29 | A proposal staged into a private review after `default_access` turns `space` is a space-readable record naming the review and the idea (GPT-6.2 Astra's review of #3296's fix) | [#3417](https://github.com/lushly-dev/afd/issues/3417) |
+| 2026-11-29 | The 2026-11-08 and 2026-11-10 trace-id rows, measured by step 12 ([#3297](https://github.com/lushly-dev/afd/issues/3297)) | Fixed: a sealed caller is shown no other principal's trace id, and AFD's Rust MCP server trace ids carry no counter ([Amendments from #3295 and #3297](#amendments-from-3295-and-3297-what-a-sealed-caller-is-shown-of-others-events), items 1 and 2); both cases run unignored |
+| 2026-11-29 | The 2026-11-29 row "The 2026-11-08 row "Three `sources-sync` signals …"": the third signal | Accepted by the owner ([#3295](https://github.com/lushly-dev/afd/issues/3295), item 3 of [#3295 and #3297](#amendments-from-3295-and-3297-what-a-sealed-caller-is-shown-of-others-events)); its case asserts the accepted form unignored |
+| 2026-11-29 | The 2026-11-29 row "Phase 5's exit waits for the four leaks …" | All four settled: #3296 fixed (#3446), #3297's two fixed, #3295 accepted by the owner. The exit still waits on [#3415](https://github.com/lushly-dev/afd/issues/3415) and [#3406](https://github.com/lushly-dev/afd/issues/3406) |
+| 2026-11-29 | A stored record's provenance shows its writer's trace id, with a batch item's `-<index>`, through `memory-show`, `knowledge-changes`, `knowledge-describe` and `knowledge-proposal-show` (#3297's review) | [#3406](https://github.com/lushly-dev/afd/issues/3406) |

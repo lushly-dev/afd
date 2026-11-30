@@ -478,7 +478,7 @@ impl McpServer {
         }
         // With authorization, the request reached here only with verified credentials.
         let credentials = authz::check_request(self, context)?;
-        let mut base = self.base_context().with_trace_id(router::trace_id("task"));
+        let mut base = self.base_context().with_trace_id(router::trace_id("task")?);
         let mut defaults = self.inner.context_defaults.clone();
         if let Some(credentials) = &credentials {
             base.credentials = Some(Arc::clone(credentials));

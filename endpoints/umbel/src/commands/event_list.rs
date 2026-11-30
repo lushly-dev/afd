@@ -120,10 +120,37 @@ fn admits(reader: &ReaderFilter, event: &Event) -> bool {
     event_readable(reader, access_of(event))
 }
 
-/// An event as a caller whose positions are sealed sees it (`schemas/event-view.v1.json`).
-pub(crate) fn view(event: &Event, space: &SpaceId, presenter: &Presenter) -> Value {
+/// Whether a caller with reader filter `reader` wrote `event`: its effective principal is the
+/// caller's. A filter with no token list (the derivation's) wrote nothing a sealed caller reads.
+fn wrote(reader: &ReaderFilter, event: &Event) -> bool {
+    let tokens = reader.token_list().unwrap_or_default();
+    event
+        .provenance
+        .principal
+        .as_deref()
+        .is_some_and(|principal| tokens.contains(&format!("principal:{principal}")))
+}
+
+/// An event as a caller whose positions are sealed sees it (`schemas/event-view.v1.json`). The
+/// trace id of another principal's call is withheld, at the top level and in the envelope (#3297):
+/// AFD's trace ids are not promised opaque, and a batch item's is `<batch trace>-<index>`, which
+/// counts the items before it that the caller may not read.
+pub(crate) fn view(
+    event: &Event,
+    space: &SpaceId,
+    presenter: &Presenter,
+    reader: &ReaderFilter,
+) -> Value {
     let mut value = serde_json::to_value(event).unwrap_or(Value::Null);
     if let Some(map) = value.as_object_mut() {
+        if !wrote(reader, event) {
+            map.remove("traceId");
+            if let Some(provenance) = map.get_mut("provenance").and_then(Value::as_object_mut)
+                && provenance.contains_key("traceId")
+            {
+                provenance.insert("traceId".to_owned(), Value::Null);
+            }
+        }
         let cursor = presenter.cursor(space, event.seq);
         map.remove("seq");
         map.remove("journalSeq");
@@ -177,7 +204,7 @@ fn list_sealed(
     let events: Vec<Value> = scan
         .events
         .iter()
-        .map(|event| view(event, space, presenter))
+        .map(|event| view(event, space, presenter, reader))
         .collect();
     Ok(json!({
         "space": space.as_str(),
