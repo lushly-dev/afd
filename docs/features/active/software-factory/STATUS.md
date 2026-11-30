@@ -29,6 +29,29 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### Re-run a repair's required check cancelled by a body-edit race, 2026-11-30
+
+Pull request [#3505](https://github.com/lushly-dev/afd/pull/3505), for
+[#3292](https://github.com/lushly-dev/afd/issues/3292) (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549)):
+
+- `push_and_open` records `bodyEditedHead` on the queue entry when `set_open_pr_body` edited an
+  open pull request before pushing, and clears it on fresh pull requests.
+- `await_check` re-runs a `cancelled` required check once per head via `GitHub.rerun_check` when
+  `bodyEditedHead` matches the pushed head, waits through a bounded post-rerun grace window
+  (`RERUN_GRACE_MINUTES`, 2 minutes, cleared as soon as the check leaves `cancelled`) so stale
+  attempt-1 reads do not falsely pause the lane, and pauses with a message noting the prior
+  re-run on a second cancellation or expired grace window (fresh PRs and rerun failures still
+  pause immediately).
+- `GhGitHub.check_status` and `GhGitHub.rerun_check` prefer queued check runs with
+  `started_at: None` over older completed runs; `rerun_check` pages through check runs and
+  `pull_request` workflow runs, deduplicates the target workflow (never double-rerunning or
+  cancelling a newer live run), and re-runs other cancelled sibling workflows (such as `ci.yml`)
+  before the required check's workflow run. Follow-up filed in
+  [#3501](https://github.com/lushly-dev/afd/issues/3501) for a cancelled sibling workflow making
+  a surviving `ci-ok` fail. Covered by fixture tests in `test_body_check.py` and `GhGitHub` tests
+  in `test_real_world.py`.
+
 #### Experience review, before-and-after screens, run digest and `pr-preview`, 2026-11-29
 
 Pull request [#3287](https://github.com/lushly-dev/afd/pull/3287), for

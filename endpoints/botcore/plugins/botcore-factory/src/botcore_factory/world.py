@@ -282,6 +282,13 @@ class GitHub(Protocol):
         ``failure``, ``cancelled``, ``pending`` or ``missing``."""
         ...
 
+    def rerun_check(self, pr: int, name: str, head: str) -> None:
+        """Re-run cancelled required check ``name`` on ``head`` (and any other cancelled
+        ``pull_request`` workflow runs on ``head`` for ``pr``, before ``name``'s own workflow
+        run), raising WorldError if ``name`` has no cancelled workflow run to re-run or the
+        request fails."""
+        ...
+
     def merge_pr(self, pr: int, head: str) -> None:
         """Ask GitHub to squash-merge the PR, only if its head is still ``head``. Returning
         does not mean it merged: a base behind a merge queue queues it instead, and a failure

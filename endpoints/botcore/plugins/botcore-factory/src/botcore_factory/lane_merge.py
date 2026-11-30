@@ -66,6 +66,10 @@ from botcore_factory.world import LANE_HOST_VARIABLE, MergeProgress, WorldError
 #: entry nor auto-merge before it is taken to have left the queue (GitHub's reads can trail
 #: its writes).
 QUEUE_GRACE_MINUTES = 2.0
+#: How long a re-run of a body-edit-cancelled required check may still read as the old attempt's
+#: ``cancelled`` while GitHub cancels the older head's edit run and creates the new attempt's
+#: check run (lushly-dev/afd#3292).
+RERUN_GRACE_MINUTES = 2.0
 #: How long a pull request that left the queue must stay open before it is ejected. GitHub logs
 #: a merge as a removal too, a second before the pull request reads as merged, so the first
 #: read that finds the queue empty decides nothing. One whose removal says ``merged`` is never
@@ -116,7 +120,7 @@ class Merging(Advancing):
             # A repair's pull request stays open: it gets the body checked now, before the push,
             # so the run the edit starts is on the older head and the push's run supersedes it
             # (an edit after the push would cancel the push's run on the same head).
-            self.world.github.set_open_pr_body(branch, body, self.config.base_branch)
+            edited_pr = self.world.github.set_open_pr_body(branch, body, self.config.base_branch)
         except WorldError as exc:
             if PR_REFUSED.search(str(exc)):
                 self.eject(entry, "pr-failed", str(exc))
@@ -131,6 +135,13 @@ class Merging(Advancing):
             raise LaneTrouble(f"Pushing {branch} failed: {exc}") from exc
         entry["pushedHead"] = head
         entry["checkBase"] = entry["base"]  # What the required check's merge ref holds at least.
+        if edited_pr is not None:
+            entry["bodyEditedHead"] = head
+        else:
+            entry.pop("bodyEditedHead", None)
+        entry.pop("cancelledRerunHead", None)
+        entry.pop("cancelledRerunAt", None)
+        entry.pop("cancelledRerunPending", None)
         if cell:
             cell["pushedHead"] = head
         try:
@@ -291,11 +302,41 @@ class Merging(Advancing):
             self.same_head(entry, progress)
             self.enter_queue(entry, progress, progress.removed_at)
             return
+        if status != "cancelled":
+            entry.pop("cancelledRerunPending", None)
         if status == "failure":
             self.eject(entry, "ci-failed", f"{check} failed on PR {pr} at {head}")
             return
         if status == "cancelled":
+            if entry.get("bodyEditedHead") == head and entry.get("cancelledRerunHead") != head:
+                try:
+                    github.rerun_check(pr, check, head)
+                except WorldError as exc:
+                    entry["checkSince"] = self.at
+                    raise LaneTrouble(
+                        f"{check} was cancelled on PR {pr}; re-running it failed: {exc}"
+                    ) from exc
+                entry["cancelledRerunHead"] = head
+                entry["cancelledRerunAt"] = self.at
+                entry["cancelledRerunPending"] = True
+                entry["checkSince"] = self.at
+                self.actions.append(
+                    f"re-ran cancelled {check} on PR {pr} at {head} after body edit"
+                )
+                return
+            if (
+                entry.get("cancelledRerunHead") == head
+                and entry.get("cancelledRerunPending")
+                and self.minutes(entry.get("cancelledRerunAt")) <= RERUN_GRACE_MINUTES
+            ):
+                return
             entry["checkSince"] = self.at
+            entry.pop("cancelledRerunPending", None)
+            if entry.get("cancelledRerunHead") == head:
+                raise LaneTrouble(
+                    f"{check} was cancelled on PR {pr} at {head} after the lane already re-ran it "
+                    "once; re-run it, then lane-resume"
+                )
             raise LaneTrouble(f"{check} was cancelled on PR {pr}; re-run it, then lane-resume")
         if status != "success":
             limit = self.dial("lane.checkTimeoutMinutes")
