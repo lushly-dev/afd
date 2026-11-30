@@ -91,6 +91,9 @@ VALIDATION_FIELDS = (
     "screensError",
     "screensHead",
     "flaky",
+    "baselineFreeMemoryGb",
+    "minFreeMemoryGb",
+    "validationConcurrent",
 )
 
 

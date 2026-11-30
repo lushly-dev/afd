@@ -19,6 +19,7 @@ from typing import Any
 
 from afd import Recovery
 
+from botcore_factory import capacity
 from botcore_factory.cells import seated
 from botcore_factory.claims import format_time, parse_time
 from botcore_factory.intake import read_backlog
@@ -65,16 +66,24 @@ def probe(factory: Factory) -> dict[str, Any]:
     previous = mine[0] if mine else None
     # A name the operator gave stays; one that was only the record's own id is not carried over.
     kept_name = previous.name if previous and previous.name not in names else None
+    cores = world.machine.cores()
+    memory_gb = round(world.machine.memory_gb(), 1)
+    local = capacity.local_measurement(factory, cores, memory_gb)
+    if local is not None:
+        measured, suggested_slots = local
+    else:
+        # Measurement carries over: a probe reads capacity, the lane measures validations.
+        measured = previous.measured if previous else False
+        suggested_slots = previous.suggested_slots if previous else 1
     record = HostRecord(
         id=me,
         name=kept_name or me,
-        cores=world.machine.cores(),
-        memory_gb=round(world.machine.memory_gb(), 1),
+        cores=cores,
+        memory_gb=memory_gb,
         free_disk_gb=round(world.machine.free_disk_gb(str(factory.target)), 1),
         missing=tuple(readiness(factory)),
-        # Measurement carries over: a probe reads capacity, the lane measures validations.
-        measured=previous.measured if previous else False,
-        suggested_slots=previous.suggested_slots if previous else 1,
+        measured=measured,
+        suggested_slots=suggested_slots,
         probed_at=format_time(world.clock.now()),
     )
     world.git.publish_host_record(record)
