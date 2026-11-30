@@ -72,6 +72,9 @@ WORLD_KEYS = frozenset(
         "slotOutputs",
         "hostLock",
         "bodyChecks",  # Each body the adapter's body_check was run on: {cwd, body}, in order.
+        "handoffInbox",  # Pending remote handoff requests by request_id (refs/factory/inbox/*).
+        "handoffStatus",  # Published compact lane status snapshot (refs/factory/handoff/status).
+        "handoffEjected",  # Published remote ejection artifacts by branch.
     }
 )
 STATE_KEYS = frozenset(

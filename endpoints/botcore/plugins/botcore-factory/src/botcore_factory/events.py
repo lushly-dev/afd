@@ -24,6 +24,7 @@ EVENT_FIELDS = (
     "id",
     "type",
     "branch",
+    "machine",
     "reason",
     "detail",
     "lines",
@@ -36,9 +37,9 @@ EVENT_FIELDS = (
 )
 #: Which action answers which event type (event-resolve answers any of them).
 ANSWERED_BY = {
-    "ejected": ("lane-enqueue", "lane-drop"),
-    "ejection-limit": ("lane-enqueue", "lane-drop", "ejection-excuse"),
-    "gate-change-held": ("lane-enqueue", "lane-drop", "measure-approve"),
+    "ejected": ("lane-enqueue", "lane-handoff", "lane-drop"),
+    "ejection-limit": ("lane-enqueue", "lane-handoff", "lane-drop", "ejection-excuse"),
+    "gate-change-held": ("lane-enqueue", "lane-handoff", "lane-drop", "measure-approve"),
     "lane-error": ("lane-resume",),
     "queue-room": ("cell-register",),
 }

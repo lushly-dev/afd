@@ -393,6 +393,14 @@ class Git(Protocol):
         """A file in a worktree (a PR body), or None when it is not there."""
         ...
 
+    def read_git_file(self, worktree: str, name: str) -> str | None:
+        """A file in ``worktree``'s git directory (such as ``afd-review-record.json``), or None."""
+        ...
+
+    def write_git_file(self, worktree: str, name: str, content: str) -> None:
+        """Write ``content`` to ``name`` in ``worktree``'s git directory."""
+        ...
+
     def fetch_base(self, base: str) -> str:
         """Fetch origin and return the head of its ``base`` branch. Failing is the lane's
         trouble."""
@@ -483,6 +491,59 @@ class Git(Protocol):
         Refuse if the checkout no longer holds it. With ``lease`` (the head the lane last
         pushed there), a forced push that refuses if origin moved from it; without, a fast
         forward. A refusal's message says ``rejected``."""
+        ...
+
+    def push_handoff_inbox(
+        self,
+        worktree: str,
+        request_id: str,
+        branch: str,
+        head: str,
+        payload: dict[str, Any],
+    ) -> None:
+        """Push ``head`` to ``refs/factory/queue/<branch>`` and the hand-off request JSON
+        ``payload`` to ``refs/factory/inbox/<request_id>`` on origin."""
+        ...
+
+    def handoff_inbox(self) -> list[dict[str, Any]]:
+        """Pending hand-off request payloads published under ``refs/factory/inbox/*`` on origin."""
+        ...
+
+    def delete_handoff_inbox(self, request_id: str) -> None:
+        """Delete ``refs/factory/inbox/<request_id>`` on origin; absent is already done."""
+        ...
+
+    def publish_handoff_status(self, snapshot: dict[str, Any]) -> None:
+        """Publish the lane's compact status snapshot to ``refs/factory/handoff/status`` on
+        origin so remote machines can inspect the queue and their own cells without SSH."""
+        ...
+
+    def handoff_status(self) -> dict[str, Any] | None:
+        """Read ``refs/factory/handoff/status`` from origin, or None when none is published."""
+        ...
+
+    def publish_handoff_ejection(
+        self,
+        branch: str,
+        head: str,
+        payload: dict[str, Any],
+        log_text: str,
+        slot_path: str | None = None,
+    ) -> None:
+        """Publish an ejected remote branch's metadata and bounded attempt log to
+        ``refs/factory/handoff/ejected/<branch>`` on origin (and its lane commit to
+        ``refs/factory/handoff/branches/<branch>`` when ``slot_path`` holds ``head``)."""
+        ...
+
+    def fetch_handoff_sync(self, worktree: str, branch: str) -> dict[str, Any] | None:
+        """Fetch the lane's copy of ``branch`` (if published) into ``worktree`` and read its
+        ejection metadata and attempt log from ``refs/factory/handoff/ejected/<branch>``, or
+        None when no hand-off ejection is published on origin."""
+        ...
+
+    def delete_handoff_ejection(self, branch: str) -> None:
+        """Delete ``refs/factory/handoff/ejected/<branch>`` and
+        ``refs/factory/handoff/branches/<branch>`` on origin; absent is already done."""
         ...
 
 

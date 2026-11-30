@@ -465,7 +465,8 @@ def run_loop(
     count = 0
     while True:
         try:
-            step(factory)  # Turns the lane's trouble into a lane-error itself.
+            # Poll remote hand-off inbox on the first tick and every 6th tick (~30 s at 5 s poll).
+            step(factory, poll_inbox=(count % 6 == 0))
         except StateLocked:
             sleep(poll)  # A command is writing the state: the next step reads it.
             continue

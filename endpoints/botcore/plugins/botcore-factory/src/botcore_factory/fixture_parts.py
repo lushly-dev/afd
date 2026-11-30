@@ -452,6 +452,27 @@ class FixtureGit:
         val = self._worktree(worktree).get("files", {}).get(path)
         return str(val) if val is not None else None
 
+    def read_git_file(self, worktree: str, name: str) -> str | None:
+        target = self._slot(worktree) if worktree.startswith("slots/") else self._worktree(worktree)
+        raw = target.get("gitFiles", {}).get(name)
+        if raw is not None:
+            return str(raw)
+        if name == "afd-review-record.json" and isinstance(target.get("review"), dict):
+            return json.dumps(target["review"])
+        return None
+
+    def write_git_file(self, worktree: str, name: str, content: str) -> None:
+        target = self._slot(worktree) if worktree.startswith("slots/") else self._worktree(worktree)
+        target.setdefault("gitFiles", {})[name] = content
+        if name == "afd-review-record.json":
+            try:
+                parsed = json.loads(content)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                target["review"] = parsed
+        self.store.save()
+
     def fetch_base(self, base: str) -> str:
         _fail(self.store, "fetch")
         return str(self.store.data.setdefault("main", {}).get("head", "main-0"))
@@ -616,6 +637,82 @@ class FixtureGit:
             if pr["branch"] == branch and pr["state"] == "OPEN":
                 pr["head"] = head
         self.store.save()
+
+    def push_handoff_inbox(
+        self,
+        worktree: str,
+        request_id: str,
+        branch: str,
+        head: str,
+        payload: dict[str, Any],
+    ) -> None:
+        _fail(self.store, "handoffInbox", branch)
+        self.push_queue_ref(worktree, branch, head)
+        inbox = self.store.data.setdefault("handoffInbox", {})
+        inbox[request_id] = dict(payload)
+        self.store.save()
+
+    def handoff_inbox(self) -> list[dict[str, Any]]:
+        _fail(self.store, "handoffInboxRead")
+        inbox = self.store.data.get("handoffInbox", {})
+        return [dict(item) for _, item in sorted(inbox.items())]
+
+    def delete_handoff_inbox(self, request_id: str) -> None:
+        _fail(self.store, "handoffInboxDelete", request_id)
+        inbox = self.store.data.get("handoffInbox", {})
+        if request_id in inbox:
+            del inbox[request_id]
+            self.store.save()
+
+    def publish_handoff_status(self, snapshot: dict[str, Any]) -> None:
+        _fail(self.store, "handoffStatus")
+        # Reload disk first so out-of-band test rewrites on world.json are never clobbered.
+        if self.store.path.exists():
+            self.store.data = json.loads(self.store.path.read_text(encoding="utf-8"))
+        self.store.data["handoffStatus"] = dict(snapshot)
+        self.store.save()
+
+    def handoff_status(self) -> dict[str, Any] | None:
+        _fail(self.store, "handoffStatusRead")
+        raw = self.store.data.get("handoffStatus")
+        return dict(raw) if isinstance(raw, dict) else None
+
+    def publish_handoff_ejection(
+        self,
+        branch: str,
+        head: str,
+        payload: dict[str, Any],
+        log_text: str,
+        slot_path: str | None = None,
+    ) -> None:
+        _fail(self.store, "handoffEjection", branch)
+        ejected = self.store.data.setdefault("handoffEjected", {})
+        ejected[branch] = {
+            **payload,
+            "laneHead": head,
+            "logText": log_text,
+            **({"laneRef": f"refs/factory/lane/{branch}"} if slot_path else {}),
+        }
+        self.store.save()
+
+    def delete_handoff_ejection(self, branch: str) -> None:
+        _fail(self.store, "handoffEjectionDelete", branch)
+        ejected = self.store.data.get("handoffEjected", {})
+        if branch in ejected:
+            del ejected[branch]
+            self.store.save()
+
+    def fetch_handoff_sync(self, worktree: str, branch: str) -> dict[str, Any] | None:
+        self._worktree(worktree)
+        _fail(self.store, "handoffSync", branch)
+        raw = self.store.data.get("handoffEjected", {}).get(branch)
+        if not isinstance(raw, dict):
+            return None
+        wt = self._worktree(worktree)
+        if raw.get("laneHead"):
+            wt["laneHead"] = raw["laneHead"]
+            self.store.save()
+        return dict(raw)
 
 
 class FixtureWebhook:
@@ -882,7 +979,12 @@ class FixtureProcesses:
             if scripted.startswith("exit "):
                 return Completed(tuple(args), int(scripted.split()[1]), "", scripted)
             _fail(self.store, "review")
-            named = [worktrees[arg] for arg in args if arg in worktrees]
+            slots = self.store.data.get("checkouts", {})
+            named = [worktrees[arg] for arg in args if arg in worktrees] + [
+                slots[arg.removeprefix("slots/")]
+                for arg in args
+                if arg.startswith("slots/") and arg.removeprefix("slots/") in slots
+            ]
             if not named:
                 return Completed(tuple(args), 3, "", "review-record: no such worktree")
             worktree = named[0]

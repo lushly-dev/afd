@@ -27,7 +27,7 @@ from botcore_factory.body_check import BODY_REFUSED, run_body_check
 from botcore_factory.claims import format_time
 from botcore_factory.events import answer, emit
 from botcore_factory.lane_base import MERGE_QUEUED, open_index
-from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, fix_input
+from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
 from botcore_factory.world import LANE_HOST_VARIABLE, Issue, WorldError
 
 FIRST_LINES = 20
@@ -67,11 +67,11 @@ def _check_host(factory: Factory) -> None:
         raise Refusal(
             "NOT_LANE_HOST",
             f"This machine ({me}) is not the lane host: {where}",
-            f"Stop and tell the foreman: cells run on the lane host ({lane_host}) and call "
-            "lane-enqueue there, since handing a branch over from another machine is not built yet"
+            f"Use lane-handoff from this machine to hand the branch to {lane_host}, "
+            "or run lane-enqueue on the lane host"
             if lane_host
             else "Stop and tell the foreman, who chooses the lane host with lane-host-set",
-            recovery=EXTERNAL,
+            recovery=call("lane-handoff") if lane_host else EXTERNAL,
         )
 
 

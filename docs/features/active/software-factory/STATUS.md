@@ -287,6 +287,35 @@ deleted the queue ref while the pull request was still open.
 
 What a cell may take, which plan it runs on, the foreman's commands and `run-fleet`.
 
+#### Remote-machine hand-off commands and git-ref transport, 2026-11-30
+
+Pull request [#3528](https://github.com/lushly-dev/afd/pull/3528), for
+[#3515](https://github.com/lushly-dev/afd/issues/3515) (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549)):
+
+- **Commands on both hosts (`handoff.py`):** Added `lane-handoff`, `lane-handoff-status`,
+  `lane-handoff-watch` and `lane-handoff-sync` to both `factory` and `factory-cell`
+  (`CELL_COMMANDS`). `lane-enqueue`'s `NOT_LANE_HOST` refusal now points callers to `lane-handoff`.
+- **Zero-SSH git-ref transport (`handoff_git.py`, `CliGit` and `FixtureGit`):** Remote cells run
+  local pre-flight checks (`DIRTY_WORKTREE`, `REVIEW_MISSING`, `BODY_INVALID`,
+  `GATE_EDIT_IN_REPAIR`, `PREQUEUE_FAILED`, `TEST_CHANGES_FAILED`, `HEAD_MOVED`) and publish
+  commits to `refs/factory/queue/<branch>` plus request payloads (including bounded PR body text
+  up to 256 KiB and `afd-review-record.json` up to 64 KiB) to `refs/factory/inbox/<id>` on
+  `origin`. `Step.run()` ingests pending inbox entries (`handoff.ingest_inbox`, sorted by
+  `requestedAt`, idempotent on delete retry, polled every 6 ticks in the daemon), verifies remote
+  reviews through `handoff-review` + `REVIEW_SLOT`, preserves `bodyText` for `Merging.pr_body`,
+  and publishes a digest-gated public-safe status snapshot (`refs/factory/handoff/status`,
+  omitting `thread`, `foreman`, `plan` and local `worktree` paths, publishing only remote cells'
+  open events with host paths and tokens redacted). Remote ejections publish redacted metadata,
+  bounded attempt logs and the lane commit to `refs/factory/handoff/ejected/<branch>` and
+  `refs/factory/handoff/branches/<branch>` (cleaned on merge and `lane-drop`) so
+  `lane-handoff-sync` fetches them into `refs/factory/lane/<branch>` and writes sanitized
+  `attempts/` logs locally. `lane-handoff-watch` polls snapshot mode at 5 s with backoff to 15 s
+  and avoids taking `state.lock` for already-delivered events.
+- **Checks:** Job 13 (`13-hand-off-from-another-machine`) added to `test_scenarios.py`, plus unit
+  and real bare-origin `CliGit` round-trip tests in `test_handoff.py`; not yet run across two live
+  machines.
+
 #### Cells start on a Claude or Antigravity plan, never Codex, 2026-11-28
 
 Model routing of 2026-11-23 admits Neon on Antigravity plans beside Opus on Claude plans for
@@ -832,7 +861,7 @@ for the real output and re-check the fixes before shipping the branch.
 | 0. Prerequisites | Done 2026-11-13 | The proposal's [Phases](software-factory.proposal.md#phases): intake (#1100), `ci-ok` (#1123, #1136), the pre-push `pnpm verify` record (#1127), the Windows workstation (#1115, #1121, #1130, #1134) |
 | 1. The plugin, one slot | In progress | One line per piece under [Phase 1](#phase-1-the-plugin-one-slot) |
 | 2. Concurrency | Not started | After Phase 1's measured run |
-| 3. Cells on other machines | Not started | After Phase 2 |
+| 3. Cells on other machines | In progress | One line per piece under [Phase 3](#phase-3-cells-on-other-machines) |
 | 4. Lushly moves on | Not started | A Lushly adapter at parity with Lushly's `scripts/merge-lane.mjs` |
 | 5. The improvement loop | In progress (guardrail prerequisite) | One line per piece under [Phase 5](#phase-5-the-improvement-loop); loop itself starts after Phase 2 |
 
@@ -876,6 +905,15 @@ same rules as Phase 1's lines. Phase 2 starts after Phase 1's measured run (#327
 - The re-validate-on-moved-main rule: on `main`, a branch is validated again only when main moved under files it touches (#1353), and after the rerun limit its pull request's required check stands in (#1369). Not yet run live above one slot.
 
 - One measured AFD fleet run at `lane.slots` 2, its numbers reported beside Phase 1's, and `lane.slots` set to what the result supports (#3457): not done.
+
+## Phase 3. Cells on other machines
+
+One line per piece, as the [proposal](software-factory.proposal.md#phases) lists them; the
+same rules as Phase 1's lines.
+
+- Remote hand-off commands (`lane-handoff`, `lane-handoff-status`, `lane-handoff-watch`, `lane-handoff-sync`), `refs/factory/inbox/*` and `refs/factory/handoff/*` git-ref transport, lane inbox ingestion and job 13 (#3515): pull request [#3528](https://github.com/lushly-dev/afd/pull/3528), checked with `test_handoff.py` and `test_scenarios.py`; not yet run across two live machines.
+
+- One live cross-machine fleet hand-off (a remote Mac mini or laptop cell handing off to the workstation's lane): not done.
 
 ## Phase 5. The improvement loop
 

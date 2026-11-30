@@ -11,7 +11,7 @@ from typing import Any
 from afd import CommandResult, success
 from botcore.host import CommandPolicy
 
-from botcore_factory import cells, experience, foreman, lane_process, machines, report
+from botcore_factory import cells, experience, foreman, handoff, lane_process, machines, report
 from botcore_factory.commands import GIT, GITHUB, executor
 from botcore_factory.runtime import Factory
 
@@ -37,6 +37,11 @@ LANE_POLICIES: dict[str, CommandPolicy] = {
     "experience_reject": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     "pr_preview": CommandPolicy(("subprocess",), GIT),
     "owner_queue": CommandPolicy(("subprocess",), GITHUB),
+    # Remote-machine cell hand-off over origin git refs (Phase 3).
+    "lane_handoff": CommandPolicy(("subprocess", "service", "history-write"), GIT),
+    "lane_handoff_status": CommandPolicy(("subprocess",), GIT),
+    "lane_handoff_watch": CommandPolicy(("subprocess", "history-write"), GIT),
+    "lane_handoff_sync": CommandPolicy(("subprocess", "history-write"), GIT),
 }
 
 
@@ -174,4 +179,65 @@ def make_lane_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         experience_reject,
         pr_preview,
         owner_queue,
+        *_make_handoff_commands(get),
     ]
+
+
+def _make_handoff_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
+    execute = executor()
+
+    async def lane_handoff(
+        worktree: str, title: str | None = None, body_file: str | None = None
+    ) -> CommandResult[Any]:
+        """Hand a reviewed, committed branch from a remote machine to the lane host.
+
+        Args:
+            worktree: The cell's worktree; its branch must have a registered cell.
+            title: The PR title; the previous attempt's when left out.
+            body_file: The PR body file in the worktree; the previous attempt's when left out.
+        """
+
+        def body() -> CommandResult[Any]:
+            data = handoff.lane_handoff(get(), worktree, title, body_file)
+            return success(
+                data,
+                reasoning=(
+                    f"{data['branch']} {data['state']} at position {data['position']} via hand-off"
+                ),
+            )
+
+        return await execute(body)
+
+    async def lane_handoff_status(
+        limit: int | None = None, cursor: str | None = None
+    ) -> CommandResult[Any]:
+        """Read the lane's queue, active cell count and this machine's cells from another machine.
+
+        Args:
+            limit: The most entries in each list (1 to 500, default 100).
+            cursor: The nextCursor of the previous page.
+        """
+        return await execute(lambda: success(handoff.lane_handoff_status(get(), limit, cursor)))
+
+    async def lane_handoff_watch(
+        consumer: str, timeout_ms: int | None = None
+    ) -> CommandResult[Any]:
+        """Wait for open lane events belonging to this machine's cells.
+
+        Args:
+            consumer: Who reads, e.g. this machine's alias; each consumer receives an event once.
+            timeout_ms: How long to wait in milliseconds; no limit when left out.
+        """
+        return await execute(
+            lambda: success(handoff.lane_handoff_watch(get(), consumer, timeout_ms))
+        )
+
+    async def lane_handoff_sync(worktree: str) -> CommandResult[Any]:
+        """Fetch the lane's copy of an ejected branch and its attempt log into the worktree.
+
+        Args:
+            worktree: The cell's worktree for the ejected branch.
+        """
+        return await execute(lambda: success(handoff.lane_handoff_sync(get(), worktree)))
+
+    return [lane_handoff, lane_handoff_status, lane_handoff_watch, lane_handoff_sync]

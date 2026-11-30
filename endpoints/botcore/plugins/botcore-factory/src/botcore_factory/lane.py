@@ -45,7 +45,7 @@ import hashlib
 import re
 from typing import Any
 
-from botcore_factory import capacity, change_report, job, queue
+from botcore_factory import capacity, change_report, handoff, job, queue
 from botcore_factory.adapter import matches
 from botcore_factory.cells import disk_short, threads
 from botcore_factory.events import is_open
@@ -75,6 +75,10 @@ REVIEW_REFUSED = 3
 
 
 class Step(Merging, Coverage):
+    def __init__(self, factory: Factory, state: dict[str, Any], *, poll_inbox: bool = True) -> None:
+        super().__init__(factory, state)
+        self._poll_inbox = poll_inbox
+
     def run(self) -> list[str]:
         failed = False
         try:
@@ -82,6 +86,8 @@ class Step(Merging, Coverage):
             self.poll_coverage()
             self.poll_unchecked()
             if not self.lane.get("paused"):
+                if self._poll_inbox and not self.lane.get("stopRequested"):
+                    handoff.ingest_inbox(self.factory, self.state, self.at, self.actions)
                 self.queue_held()
                 self.advance_front()
                 self.sweep_kept()
@@ -96,6 +102,8 @@ class Step(Merging, Coverage):
             failed = True
             self.trouble(f"{type(exc).__name__}: {exc}")
         self._finish_host_lock(failed)
+        if not failed:
+            handoff.maybe_publish_status(self.factory, self.state, self.at)
         return self.actions
 
     def _finish_host_lock(self, failed: bool) -> None:
@@ -795,15 +803,38 @@ class Step(Merging, Coverage):
                 "The repository adapter's review_evidence must name {worktree}, so the lane can "
                 "check each cell's review with the base's verifier"
             )
-        worktree = (self.cell(entry["branch"]) or {}).get("worktree")
-        if not worktree:
-            self.eject(entry, "review-unverified", "No worktree is recorded for its cell")
-            return False
-        try:
-            self.world.git.head(worktree)
-        except WorldError as exc:
-            self.eject(entry, "review-unverified", f"Its worktree {worktree} is gone: {exc}")
-            return False
+        cell = self.cell(entry["branch"]) or {}
+        worktree: str
+        if entry.get("handoff"):
+            review_record = entry.get("reviewRecord")
+            if not review_record:
+                self.eject(entry, "review-unverified", "No review record came with the hand-off")
+                return False
+            try:
+                worktree = self.world.git.prepare_slot(
+                    "handoff-review", entry["branch"], entry["head"]
+                )
+                self.world.git.write_git_file(worktree, handoff.REVIEW_RECORD_FILE, review_record)
+            except WorldError as exc:
+                if BAD_REVISION.search(str(exc)):
+                    self.eject(
+                        entry, "review-unverified", f"Preparing hand-off review failed: {exc}"
+                    )
+                    return False
+                raise LaneTrouble(
+                    f"Preparing hand-off review for {entry['branch']} failed: {exc}"
+                ) from exc
+        else:
+            raw_worktree = cell.get("worktree")
+            if not isinstance(raw_worktree, str) or not raw_worktree:
+                self.eject(entry, "review-unverified", "No worktree is recorded for its cell")
+                return False
+            worktree = raw_worktree
+            try:
+                self.world.git.head(worktree)
+            except WorldError as exc:
+                self.eject(entry, "review-unverified", f"Its worktree {worktree} is gone: {exc}")
+                return False
         try:
             checkout = self.world.git.prepare_slot(REVIEW_SLOT, "", base)
         except WorldError as exc:
@@ -830,7 +861,7 @@ class Step(Merging, Coverage):
         return True
 
 
-def step(factory: Factory) -> list[str]:
+def step(factory: Factory, *, poll_inbox: bool = True) -> list[str]:
     """One step of the loop; what it did."""
     with factory.store.update("lane step") as state:
-        return Step(factory, state).run()
+        return Step(factory, state, poll_inbox=poll_inbox).run()

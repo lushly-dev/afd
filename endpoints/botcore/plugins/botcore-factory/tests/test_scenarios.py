@@ -35,6 +35,7 @@ JOBS = [
     "09-no-loosened-gate-in-a-repair",
     "10-merge-more-in-parallel",
     "12-finish-and-judge-the-dials",
+    "13-hand-off-from-another-machine",
     "14-triage-the-backlog",
     "14b-identify-the-standing-claimant",
     "15-judge-an-experience",

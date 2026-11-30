@@ -42,6 +42,7 @@ While a branch is in GitHub's queue:
 
 from __future__ import annotations
 
+import contextlib
 import re
 from typing import Any
 
@@ -244,7 +245,11 @@ class Merging(Advancing):
     def pr_body(self, entry: dict[str, Any]) -> str:
         cell = self.cell(entry["branch"]) or {}
         text = ""
-        if cell.get("worktree") and entry.get("bodyFile"):
+        if entry.get("bodyText") is not None:
+            text = str(entry["bodyText"])
+        elif cell.get("bodyText") is not None:
+            text = str(cell["bodyText"])
+        elif cell.get("worktree") and entry.get("bodyFile"):
             text = self.world.git.read_file(cell["worktree"], entry["bodyFile"]) or ""
         closes = "\n".join(f"Closes #{n}" for n in entry.get("issues", []))
         verified = (
@@ -639,6 +644,8 @@ class Merging(Advancing):
         # waits a step in ``merge-queued``.
         waited = entry.get("mergeQueue") if (entry.get("mergeQueue") or {}).get("queue") else None
         self.world.git.delete_queue_ref(branch, entry["head"])
+        with contextlib.suppress(WorldError):
+            self.world.git.delete_handoff_ejection(branch)
         full = len(holding_seats(self.state)) >= self.dial("cells.max")
         self.state["queue"].remove(entry)
         self.record(
@@ -668,10 +675,11 @@ class Merging(Advancing):
         )
         self.watch_unchecked(entry, pr)
         cell = self.cell(branch)
+        ev_machine = (cell or {}).get("machine") or entry.get("machine")
         if cell is not None:
             self.state["cells"].remove(cell)
         through = ", through the merge queue" if waited else ""
-        self.event("merged", branch=branch, detail=f"PR {pr}{through}")
+        self.event("merged", branch=branch, machine=ev_machine, detail=f"PR {pr}{through}")
         if without_check:
             self.event(
                 "merged-without-check",

@@ -15,7 +15,7 @@ REFUSALS = [
         {"thisMachine": "mini"},
         "wt/parser",
         "NOT_LANE_HOST",
-        "workstation) and call lane-enqueue",
+        "lane-handoff",
     ),
     (
         "running",
