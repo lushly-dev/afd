@@ -38,7 +38,14 @@
  * default: 1 on a loaded machine, where parallel suites time out (#3055).
  */
 import { execFileSync, execSync } from 'node:child_process';
-import { accessSync, appendFileSync, constants, readFileSync, statSync } from 'node:fs';
+import {
+	accessSync,
+	appendFileSync,
+	constants,
+	readFileSync,
+	realpathSync,
+	statSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_BASES, gitPath, resolveScope } from './affected/scope.mjs';
@@ -54,6 +61,7 @@ import { bashCommand } from './release/exec-tool.mjs';
 import { defaultTargets, sweep } from './rust-sweep.mjs';
 import { buildRecord, currentIdentity, recordPath, writeRecord } from './verify-record.mjs';
 import {
+	failUnlessReported,
 	groupCommands,
 	RUN_ID_ENV,
 	repositoryOf,
@@ -552,6 +560,7 @@ async function verify(scope, options) {
 
 	const before = currentIdentity(git);
 	const steps = verifySteps(plan, options);
+	const guard = failUnlessReported();
 	const runs = startRun({
 		...runsLocation(),
 		identity: before,
@@ -576,6 +585,7 @@ async function verify(scope, options) {
 			report: (ran) => {
 				console.error('');
 				for (const line of summaryLines(ran)) console.error(line);
+				guard.reported();
 			},
 		});
 	} finally {
@@ -881,9 +891,24 @@ async function main(argv) {
 	}
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	main(process.argv.slice(2)).catch((error) => {
+function isEntry() {
+	try {
+		return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+	} catch {
+		return false;
+	}
+}
+
+// Awaited at the top level, never left to a `.catch()`: Node ends a process whose event loop is
+// empty, and a `main` still pending would then exit 0 having run nothing. A top-level await that
+// never settles exits 13 instead. This closes one way a validate step could read as passed with
+// only the plan printed (#3475); `verify`'s own guard (`failUnlessReported`) covers the others
+// inside this process.
+if (process.argv[1] && isEntry()) {
+	try {
+		await main(process.argv.slice(2));
+	} catch (error) {
 		if (error.status === undefined) console.error(`affected: ${error.message}`);
 		process.exitCode = error.status || 1;
-	});
+	}
 }

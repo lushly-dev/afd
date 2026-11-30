@@ -6,6 +6,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from 'node:fs';
@@ -1988,4 +1989,34 @@ test('umbel.yml plans backends tests on linux and darwin and fails closed withou
 		platform: 'linux',
 	});
 	assert.deepEqual([...plannedTools(loamOsPlan).keys()], ['cargo']);
+});
+
+test('a verify whose work never settles exits 13, not 0 (#3475)', (t) => {
+	// The entry is copied as it stands into a module whose `main` never settles. Node ends a
+	// process whose event loop is empty, so an entry that only chains `.catch()` on `main` exits
+	// 0 with no summary printed: a validate step would read it as passed. An entry that awaits
+	// `main` at the top level exits 13, with Node's warning. The folder is a real path, since the
+	// entry compares real paths (macOS's temporary folder is behind a link).
+	const source = readFileSync(join(import.meta.dirname, 'affected.mjs'), 'utf8');
+	const start = source.lastIndexOf('\nfunction isEntry()');
+	assert.ok(start > 0, 'affected.mjs has its entry block');
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-entry-')));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, 'entry.mjs');
+	writeFileSync(
+		file,
+		[
+			"import { realpathSync } from 'node:fs';",
+			"import { fileURLToPath } from 'node:url';",
+			'async function main() {',
+			"\tconsole.log('main started');",
+			'\tawait new Promise(() => {});',
+			'}',
+			source.slice(start),
+		].join('\n')
+	);
+	const run = spawnSync(process.execPath, [file, 'verify'], { encoding: 'utf8', timeout: 30_000 });
+	assert.match(run.stdout, /main started/, `the entry ran main: ${run.stderr}`);
+	assert.equal(run.status, 13, `an unsettled verify exited ${run.status}: ${run.stderr}`);
+	assert.match(run.stderr, /unsettled top-level await/i);
 });

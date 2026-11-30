@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
 	existsSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	statSync,
 	utimesSync,
@@ -14,11 +15,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { CHECK } from './affected/suites.generated.mjs';
 import { verifySteps } from './affected.mjs';
 import { fixtureEnvironment } from './run-tooling-tests.mjs';
 import {
 	appendLine,
+	failUnlessReported,
 	groupCommands,
 	MAX_FAILURE_NAME,
 	MAX_FAILURES_STEPS,
@@ -713,6 +716,42 @@ test('pre-push, which may let a push through on the pass record, never reaches t
 		![...seen].some((file) => file.endsWith('verify-runs.mjs') || file.endsWith('affected.mjs')),
 		[...seen].join('\n')
 	);
+});
+
+test('a verify that ends before it reports fails, however it ended (#3475)', async (t) => {
+	// In process: an exit with code 0 before `reported()` is turned into 1, with a line saying so;
+	// after it, or with a code already set, nothing changes.
+	const { EventEmitter } = await import('node:events');
+	const proc = Object.assign(new EventEmitter(), { exitCode: undefined });
+	const lines = [];
+	failUnlessReported({ proc, log: (line) => lines.push(line) });
+	proc.emit('exit', 0);
+	assert.equal(proc.exitCode, 1);
+	assert.match(lines.join('\n'), /ended before it reported/);
+
+	const kept = Object.assign(new EventEmitter(), { exitCode: undefined });
+	failUnlessReported({ proc: kept, log: () => {} });
+	kept.emit('exit', 2);
+	assert.equal(kept.exitCode, undefined, 'a failing exit is left as it is');
+
+	const done = Object.assign(new EventEmitter(), { exitCode: undefined });
+	const guard = failUnlessReported({ proc: done, log: () => {} });
+	guard.reported();
+	done.emit('exit', 0);
+	assert.equal(done.exitCode, undefined, 'a verify that reported keeps its exit');
+
+	// A real process: `process.exit(0)` before the report exits 1.
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-guard-')));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, 'early.mjs');
+	const runsModule = pathToFileURL(join(import.meta.dirname, 'verify-runs.mjs')).href;
+	writeFileSync(
+		file,
+		`import { failUnlessReported } from ${JSON.stringify(runsModule)};\nfailUnlessReported();\nprocess.exit(0);\n`
+	);
+	const run = spawnSync(process.execPath, [file], { encoding: 'utf8', timeout: 30_000 });
+	assert.equal(run.status, 1, run.stderr);
+	assert.match(run.stderr, /ended before it reported/);
 });
 
 test('runIdFromEnv accepts a valid UUID (normalized lowercase) and ignores invalid values', () => {
