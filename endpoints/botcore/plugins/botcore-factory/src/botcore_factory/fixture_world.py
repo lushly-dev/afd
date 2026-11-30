@@ -43,7 +43,8 @@ WORLD_KEYS = frozenset(
         "requiredCheckOnMain",
         "now",
         "thisMachine",
-        "machineAlias",  # FACTORY_MACHINE_ALIAS on this machine, for its claim comments.
+        "machineAlias",  # This machine's public alias, when it differs from thisMachine.
+        "previousAliases",  # Aliases this machine went by before machineAlias.
         "host",
         "machines",
         "plans",
@@ -251,9 +252,16 @@ class FixtureWorld:
 
     def this_machine(self) -> dict[str, Any]:
         machine_id = self.data.get("thisMachine") or "workstation"
-        for record in self.data.get("machines", []):
-            if record.get("id") == machine_id:
-                return cast("dict[str, Any]", record)
+        # Its record is under its name, or under its alias once a probe moved it.
+        names = (
+            machine_id,
+            self.data.get("machineAlias") or machine_id,
+            *self.data.get("previousAliases", []),
+        )
+        for name in names:
+            for record in self.data.get("machines", []):
+                if record.get("id") == name:
+                    return cast("dict[str, Any]", record)
         return {"id": machine_id}
 
 

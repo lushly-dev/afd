@@ -357,8 +357,9 @@ class Merging(Advancing):
         pr, head = entry["pr"], entry["pushedHead"]
         if not self.follow_base(entry):
             return  # Never merge what main's move may have touched without validating it.
-        host, me = self.world.github.get_variable(LANE_HOST_VARIABLE), self.world.machine.id()
-        if host != me:
+        host = self.world.github.get_variable(LANE_HOST_VARIABLE)
+        me = self.world.machine.alias()
+        if host not in self.world.machine.names():
             self.lane["stopRequested"] = "not-host"
             raise LaneTrouble(f"The lane host is {host}, not {me}: this lane merges nothing more")
         github = self.world.github

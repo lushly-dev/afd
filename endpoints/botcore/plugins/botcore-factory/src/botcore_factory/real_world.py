@@ -528,6 +528,9 @@ class CliGit:
                 "fetch",
                 "--quiet",
                 "--no-tags",
+                # A record deleted on origin (a machine's host-named one, moved to its alias)
+                # leaves the local copy too; --prune touches only refs this refspec maps.
+                "--prune",
                 "origin",
                 "+refs/factory/hosts/*:refs/factory/hosts/*",
             ]
@@ -636,6 +639,13 @@ class CliGit:
         self.run(
             ["git", "push", "--quiet", f"--force-with-lease={ref}:{head}", "origin", f":{ref}"]
         )
+
+    def delete_host_record(self, host_id: str) -> None:
+        ref = f"refs/factory/hosts/{host_id}"
+        if self.run(["git", "ls-remote", "origin", ref]).strip():
+            self.run(["git", "push", "--quiet", "origin", f":{ref}"])
+        # The local copy too, so this machine stops reading it before its next fetch.
+        self.run(["git", "update-ref", "-d", ref])
 
     def publish_host_record(self, record: HostRecord) -> None:
         """A one-file commit on refs/factory/hosts/<id>, made without touching the checkout."""

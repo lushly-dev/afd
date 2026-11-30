@@ -682,6 +682,15 @@ def test_without_a_required_check_the_lane_merges_nothing(lane):
     assert "required_check" in events(lane, "lane-error")[0]["detail"]
 
 
+@pytest.mark.parametrize("lane_host", ["workstation", "host-1a2b3c4d"])
+def test_a_lane_host_under_its_old_name_or_its_alias_still_merges(make_run, lane_host):
+    lane = make_run("running", machineAlias="host-1a2b3c4d")
+    run_steps(lane, 2)
+    lane.change_world(laneHost=lane_host)
+    assert "merged feat/export-csv (PR 600)" in run_steps(lane)
+    assert lane.state()["lane"].get("stopRequested") is None
+
+
 def test_a_lane_that_is_no_longer_the_host_merges_nothing(lane):
     run_steps(lane, 2)
     lane.change_world(laneHost="mini")

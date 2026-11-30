@@ -151,7 +151,7 @@ async def test_intake_needs_the_adapter_s_labels(make_run, tmp_path):
 
 
 async def test_registering_claims_the_issue_and_assigns_the_roomiest_plan(make_run):
-    run = make_run("backlog")
+    run = make_run("backlog", machineAlias="host-fixture")
     result = await run.call(
         "cell_register", branch="fix/server-timeout", issues=[206], route="sol/high"
     )

@@ -60,6 +60,13 @@ async def test_the_refusals_name_the_files_the_stage_and_the_gate_edit(make_run)
     assert gate.error.details["paths"] == ["scripts/check-file-size.mjs"]
 
 
+@pytest.mark.parametrize("lane_host", ["workstation", "host-1a2b3c4d"])
+async def test_the_lane_host_under_its_old_name_or_its_alias_takes_a_branch(make_run, lane_host):
+    run = make_run("running", machineAlias="host-1a2b3c4d", laneHost=lane_host)
+    result = await run.call("lane_enqueue", worktree="wt/parser", title="t", body_file="pr-body.md")
+    assert result.success, result.error
+
+
 async def test_a_reviewed_branch_joins_the_queue_and_its_head_is_pushed(make_run):
     run = make_run("running")
     result = await run.call(

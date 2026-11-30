@@ -293,7 +293,6 @@ test('claim writes the factory format, then the label', () => {
 
 test("a machine goes by the operator's alias, else a random one kept in its file", () => {
 	const path = join(SCRATCH, 'fresh', 'machine-alias');
-	assert.equal(machineAlias(' always-on ', path), 'always-on');
 	const made = machineAlias(undefined, path);
 	assert.match(made, /^host-[0-9a-f]{8}$/);
 	assert.equal(readFileSync(path, 'utf8'), `${made}\n`);
@@ -301,7 +300,8 @@ test("a machine goes by the operator's alias, else a random one kept in its file
 	assert.equal(machineAlias(undefined, path), made);
 	writeFileSync(path, 'chosen-by-hand\n');
 	// A value that is not a plain ASCII name never reaches a comment.
-	for (const bad of ['', '  ', 'has space', 'a'.repeat(65), '<!--', 'café', '\uff11'])
+	const refUnsafe = ['team/mini', 'a:b', 'a..b', 'x.lock', '-lead', '.hidden'];
+	for (const bad of ['', '  ', 'has space', 'a'.repeat(65), '<!--', 'café', '\uff11', ...refUnsafe])
 		assert.equal(machineAlias(bad, path), 'chosen-by-hand', bad);
 	writeFileSync(path, 'not plain!\n');
 	const replaced = machineAlias(undefined, path);
@@ -319,12 +319,34 @@ test("a machine goes by the operator's alias, else a random one kept in its file
 	assert.match(sessionTag('thread-a'), /^s-[0-9a-f]{12}$/);
 	assert.notEqual(sessionTag('thread-a'), sessionTag('thread-b'));
 
+	// A chosen alias is kept in the file, so a process without the variable goes by it too.
+	const pinned = join(SCRATCH, 'pinned', 'machine-alias');
+	const before = machineAlias(undefined, pinned);
+	assert.equal(machineAlias(' always-on ', pinned), 'always-on');
+	assert.equal(readFileSync(pinned, 'utf8'), 'always-on\n');
+	assert.equal(machineAlias(undefined, pinned), 'always-on');
+	assert.notEqual(before, 'always-on');
+	// The alias it replaced is remembered, once, so the lane host can still be found by it.
+	assert.equal(machineAlias('always-on', pinned), 'always-on');
+	assert.equal(readFileSync(`${pinned}.previous`, 'utf8'), `${before}\n`);
+	// Back and forth: each alias is remembered once, and a file left without a final newline
+	// does not run two names together.
+	writeFileSync(`${pinned}.previous`, before);
+	assert.equal(machineAlias('renamed', pinned), 'renamed');
+	assert.equal(machineAlias('always-on', pinned), 'always-on');
+	assert.equal(readFileSync(`${pinned}.previous`, 'utf8'), `${before}\nalways-on\nrenamed\n`);
+	assert.deepEqual(readdirSync(dirname(pinned)).sort(), [
+		'machine-alias',
+		'machine-alias.previous',
+	]);
+
 	const w = world({ issues: { 8: {} } });
 	const env = { T3CODE_THREAD_ID: 'thread-a', FACTORY_MACHINE_ALIAS: 'always-on' };
-	assert.equal(run(['claim', '8'], { ...w.deps, env }), 0);
+	const aliasFile = pinned;
+	assert.equal(run(['claim', '8'], { ...w.deps, env, aliasFile }), 0);
 	assert.match(w.writes[1].comment, /"machine": "always-on"/);
 	assert.match(w.writes[1].comment, /on `always-on`/);
-	assert.equal(run(['claim', '8', '--machine', 'spare'], { ...w.deps, env }), 0);
+	assert.equal(run(['claim', '8', '--machine', 'spare'], { ...w.deps, env, aliasFile }), 0);
 	assert.match(w.writes.at(-1).comment, /"machine": "spare"/);
 });
 

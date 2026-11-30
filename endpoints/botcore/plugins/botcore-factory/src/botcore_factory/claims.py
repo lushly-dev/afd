@@ -15,6 +15,7 @@ kept in local state.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -27,7 +28,9 @@ from typing import Any
 from botcore_factory.world import Comment, WorldError
 
 ALIAS_VARIABLE = "FACTORY_MACHINE_ALIAS"
-_ALIAS = re.compile(r"^[\w.:@/+-]{1,64}$", re.ASCII)
+# A name that is also a valid ref name (refs/factory/hosts/<alias>): no "/", ":", "..", or
+# ".lock" ending, and it starts with a letter or digit.
+_ALIAS = re.compile(r"^(?!.*\.\.)(?!.*\.lock$)[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", re.ASCII)
 _MARKER = re.compile(r"<!--\s*botcore-factory:(claim|release)\s+(\{.*?\})\s*-->", re.DOTALL)
 
 
@@ -54,14 +57,25 @@ def alias_file() -> Path:
 def machine_alias(chosen: str | None, path: Path) -> str:
     """The name a claim comment gives this machine, never derived from its host name.
 
-    The operator's choice (``FACTORY_MACHINE_ALIAS``) when it is a plain ASCII name; else the
-    alias in ``path``; else a new random one (``host-`` and 8 hex digits) written there first.
-    scripts/issue-claim.mjs reads and writes the same file, so a session's claims and a cell's
-    name a machine alike, and its operator can tell which machine holds a lease by reading it.
+    The operator's choice (``FACTORY_MACHINE_ALIAS``) when it is a plain ASCII name, which is
+    written to ``path`` too, so a process started without the variable (a launchd lane) goes by
+    the same alias; else the alias in ``path``; else a new random one (``host-`` and 8 hex
+    digits) written there first. scripts/issue-claim.mjs reads and writes the same file, so a
+    session's claims and a cell's name a machine alike, its readiness record and
+    ``FACTORY_LANE_HOST`` agree across its processes, and its operator can read which it is.
     """
-    for value in (chosen, _read(path)):
-        if value and _ALIAS.match(value.strip()):
-            return value.strip()
+    kept = _read(path)
+    if chosen and _ALIAS.match(chosen.strip()):
+        alias = chosen.strip()
+        if (kept or "").strip() != alias:
+            # This process still goes by the choice if the file cannot hold it.
+            with contextlib.suppress(OSError):
+                if kept and _ALIAS.match(kept.strip()):
+                    _remember(path, kept.strip())
+                _replace(path, alias)
+        return alias
+    if kept and _ALIAS.match(kept.strip()):
+        return kept.strip()
     try:
         return _store(path, f"host-{secrets.token_hex(4)}")
     except OSError as error:
@@ -89,6 +103,41 @@ def _store(path: Path, alias: str) -> str:
         draft.unlink(missing_ok=True)
     held = _read(path)
     return held.strip() if held and _ALIAS.match(held.strip()) else alias
+
+
+def previous_aliases(path: Path) -> list[str]:
+    """The aliases this machine went by before its current one, oldest first, from
+    ``<path>.previous``: it still answers to them until ``lane-host-probe`` moves its record and
+    ``FACTORY_LANE_HOST`` off them."""
+    text = _read(path.with_name(path.name + ".previous")) or ""
+    return [line.strip() for line in text.splitlines() if _ALIAS.match(line.strip())]
+
+
+def _remember(path: Path, alias: str) -> None:
+    known = previous_aliases(path)
+    if alias not in known:
+        _write_whole(path.with_name(path.name + ".previous"), [*known, alias])
+
+
+def forget_previous_aliases(path: Path) -> None:
+    """Forget the aliases this machine went by before: once ``lane-host-probe`` has moved its
+    record and ``FACTORY_LANE_HOST`` off them, it no longer answers to them, so another machine
+    may take one."""
+    path.with_name(path.name + ".previous").unlink(missing_ok=True)
+
+
+def _write_whole(path: Path, lines: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+    draft.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    try:
+        os.replace(draft, path)
+    finally:
+        draft.unlink(missing_ok=True)
+
+
+def _replace(path: Path, alias: str) -> None:
+    _write_whole(path, [alias])
 
 
 def _read(path: Path) -> str | None:

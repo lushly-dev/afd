@@ -14,10 +14,12 @@ from botcore_factory.claims import (
     Claim,
     claim_body,
     current_claim,
+    forget_previous_aliases,
     format_time,
     live_claim_beside,
     machine_alias,
     parse_time,
+    previous_aliases,
     release_body,
 )
 from botcore_factory.real_system import LocalMachine
@@ -38,7 +40,6 @@ def test_a_claim_comment_reads_back_and_reads_well():
 
 def test_a_machine_goes_by_the_operator_s_alias_else_a_random_one_kept_in_its_file(tmp_path):
     path = tmp_path / "factory" / "machine-alias"
-    assert machine_alias(" always-on ", path) == "always-on" and not path.exists()
     made = machine_alias(None, path)
     assert re.fullmatch(r"host-[0-9a-f]{8}", made) and path.read_text() == made + "\n"
     # Kept: the next writer, this plugin or scripts/issue-claim.mjs, reads the same one.
@@ -46,7 +47,8 @@ def test_a_machine_goes_by_the_operator_s_alias_else_a_random_one_kept_in_its_fi
     path.write_text("chosen-by-hand\n")
     assert machine_alias(None, path) == "chosen-by-hand"
     # A value that is not a plain ASCII name never reaches a comment.
-    for bad in ("", "  ", "has space", "a" * 65, "<!--", "café", "\uff11"):
+    bad_names = ("", "  ", "has space", "a" * 65, "<!--", "café", "\uff11", "team/mini")
+    for bad in (*bad_names, "a:b", "a..b", "x.lock", "-lead", ".hidden"):
         assert machine_alias(bad, path) == "chosen-by-hand", bad
     path.write_text("not plain!\n")
     replaced = machine_alias(None, path)
@@ -76,14 +78,39 @@ def test_an_unwritable_home_names_the_variable_to_set(tmp_path):
         machine_alias(None, blocker / "factory" / "machine-alias")
 
 
+def test_a_chosen_alias_is_kept_in_the_file_so_every_process_agrees(tmp_path):
+    path = tmp_path / "factory" / "machine-alias"
+    made = machine_alias(None, path)
+    assert machine_alias(" always-on ", path) == "always-on"
+    assert path.read_text() == "always-on\n"
+    # A process started without the variable (a launchd lane) now goes by the same alias.
+    assert machine_alias(None, path) == "always-on" != made
+    # The alias it replaced is remembered, once, so the machine still answers to it.
+    machine_alias("always-on", path)
+    assert previous_aliases(path) == [made]
+    assert machine_alias("renamed", path) == "renamed"
+    assert previous_aliases(path) == [made, "always-on"]
+    assert machine_alias("always-on", path) == "always-on"  # back again: each kept once
+    assert previous_aliases(path) == [made, "always-on", "renamed"]
+    forget_previous_aliases(path)
+    assert previous_aliases(path) == []
+    assert sorted(p.name for p in path.parent.iterdir()) == ["machine-alias"]  # no drafts
+
+
 def test_this_machine_reads_the_variable_else_its_file_under_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.setenv(ALIAS_VARIABLE, "always-on")
-    assert LocalMachine().alias() == "always-on"
-    monkeypatch.delenv(ALIAS_VARIABLE)
+    file = tmp_path / ".config" / "factory" / "machine-alias"
+    monkeypatch.delenv(ALIAS_VARIABLE, raising=False)
     made = LocalMachine().alias()
-    assert (tmp_path / ".config" / "factory" / "machine-alias").read_text() == made + "\n"
+    assert file.read_text() == made + "\n"
+    monkeypatch.setenv(ALIAS_VARIABLE, "always-on")
+    with_variable = LocalMachine()
+    assert with_variable.alias() == "always-on"
+    assert with_variable.names() == {"always-on", made, with_variable.id()}
+    # The lane, started without the variable, answers to the same names after that.
+    monkeypatch.delenv(ALIAS_VARIABLE)
+    assert LocalMachine().names() == {"always-on", made, with_variable.id()}
 
 
 def test_earliest_live_claim_wins_and_the_latest_expired_claim_remains_reportable():

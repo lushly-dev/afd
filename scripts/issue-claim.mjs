@@ -259,7 +259,8 @@ const clean = (v) =>
 		.slice(0, 128) || 'unknown';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
-const ALIAS = /^[\w.:@/+-]{1,64}$/;
+// Also a valid ref name (botcore_factory/claims.py's _ALIAS): no "/", ":", "..", or ".lock" end.
+const ALIAS = /^(?!.*\.\.)(?!.*\.lock$)[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** Where this user's machine alias is kept (botcore_factory/claims.py's `alias_file`). */
 export const aliasFile = () => join(homedir(), '.config', 'factory', 'machine-alias');
@@ -274,14 +275,26 @@ function readAlias(path) {
 
 /**
  * The name a claim gives this machine, never derived from its host name: the operator's alias
- * when it is a plain ASCII name, else the one kept in `path`, else a new random one written
+ * when it is a plain ASCII name (written to `path` too, so every process on the machine agrees),
+ * else the one kept in `path`, else a new random one written
  * there first (botcore_factory/claims.py's `machine_alias`, which shares the file).
  */
 export function machineAlias(chosen, path) {
-	for (const value of [chosen, readAlias(path)]) {
-		const alias = value?.trim();
-		if (alias && ALIAS.test(alias)) return alias;
+	const kept = readAlias(path)?.trim();
+	const alias = chosen?.trim();
+	if (alias && ALIAS.test(alias)) {
+		// Kept in the file too, so a process started without the variable goes by it as well.
+		if (kept !== alias) {
+			try {
+				if (kept && ALIAS.test(kept)) rememberAlias(path, kept);
+				replaceAlias(path, alias);
+			} catch {
+				// This process still goes by the choice.
+			}
+		}
+		return alias;
 	}
+	if (kept && ALIAS.test(kept)) return kept;
 	try {
 		return storeAlias(path, `host-${randomBytes(4).toString('hex')}`);
 	} catch (cause) {
@@ -289,6 +302,36 @@ export function machineAlias(chosen, path) {
 			`Could not keep this machine's claim alias in ${path} (${cause.message}). Set ` +
 				'FACTORY_MACHINE_ALIAS to the name its claim comments should use.'
 		);
+	}
+}
+
+/**
+ * Keep an alias this machine is leaving in `<path>.previous`: it still answers to it until
+ * `lane-host-probe` moves its record and FACTORY_LANE_HOST (botcore_factory/claims.py's
+ * `previous_aliases`).
+ */
+function rememberAlias(path, alias) {
+	const previous = `${path}.previous`;
+	const known = (readAlias(previous) ?? '')
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => ALIAS.test(line));
+	if (!known.includes(alias)) writeWhole(previous, [...known, alias]);
+}
+
+function replaceAlias(path, alias) {
+	writeWhole(path, [alias]);
+}
+
+/** Write `lines` as the file whole, by rename, so no reader sees it half-written. */
+function writeWhole(path, lines) {
+	mkdirSync(dirname(path), { recursive: true });
+	const draft = join(dirname(path), `.${basename(path)}.${randomBytes(4).toString('hex')}`);
+	writeFileSync(draft, lines.map((line) => `${line}\n`).join(''));
+	try {
+		renameSync(draft, path);
+	} finally {
+		rmSync(draft, { force: true });
 	}
 }
 

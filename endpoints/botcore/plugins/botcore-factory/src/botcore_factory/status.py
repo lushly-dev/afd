@@ -142,8 +142,9 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
     world = factory.world
     state = factory.store.read()
     backlog = read_backlog(factory)
-    host_id = world.machine.id()
+    host_id = world.machine.alias()
     lane_host = world.github.get_variable(LANE_HOST_VARIABLE)
+    is_lane_host = lane_host in world.machine.names()
     lane = state["lane"]
     plans = plans_or_refusal(factory)  # One read, so stalePlans and canStartCell agree.
     lists = {
@@ -154,7 +155,7 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
     }
     return {
         "runId": lane.get("runId"),
-        "host": {"id": host_id, "isLaneHost": lane_host == host_id, "laneHost": lane_host},
+        "host": {"id": host_id, "isLaneHost": is_lane_host, "laneHost": lane_host},
         "running": bool(lane.get("running")),
         "paused": bool(lane.get("paused")),
         "pauseReason": lane.get("pauseReason"),
@@ -228,10 +229,15 @@ def find_dial(key: str) -> dials.Dial:
 def slots_ceiling(factory: Factory) -> tuple[int, str]:
     """The most validation slots the lane host can carry: its record's suggestedSlots."""
     world = factory.world
-    host = world.github.get_variable(LANE_HOST_VARIABLE) or world.machine.id()
-    for record in world.git.host_records():
-        if record.id == host:
-            return max(1, record.suggested_slots), host
+    host = world.github.get_variable(LANE_HOST_VARIABLE) or world.machine.alias()
+    # This machine's record may still be under its name until its next lane-host-probe.
+    same = world.machine.names() if host in world.machine.names() else frozenset({host})
+    records = sorted(
+        (record for record in world.git.host_records() if record.id in same),
+        key=lambda record: record.id != host,
+    )
+    if records:
+        return max(1, records[0].suggested_slots), host
     return 1, host  # Until a host has been measured, suggestedSlots is 1.
 
 
