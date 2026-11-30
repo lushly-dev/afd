@@ -455,6 +455,138 @@ describe('P4-E6: the inbox, after the reviews', () => {
 		expect(errors).toEqual([]);
 		await page.context().close();
 	});
+
+	it('holds an app toast timer identically muted and unmuted while hover and focus enter/leave a shell toast (#2104)', async () => {
+		for (const mute of [false, true]) {
+			const { page, errors } = await openShell(browser, site.origin);
+			await openApp(page, 'hello');
+			if (mute) {
+				await kernelCall(page, 'setting-set', {
+					section: 'loam.notifications',
+					key: 'muted',
+					value: ['hello'],
+					level: 'person',
+				});
+			}
+			await kernelCall(page, 'toast-show', { message: 'Shell hold target', durationMs: 30_000 });
+			const shellToast = page.locator('loam-toast[message="Shell hold target"]');
+			await shellToast.waitFor({ state: 'visible' });
+			const shown = await helloCall(page, 'toast-show', { message: 'App timed', durationMs: 1200 });
+			await page.evaluate((overlayId) => {
+				const shell = document.querySelector('loam-shell') as unknown as {
+					kernel: { appPort(instance: string): { waitOverlay(id: string): Promise<unknown> } };
+				};
+				const box = window as unknown as { settledHold?: unknown };
+				box.settledHold = undefined;
+				void shell.kernel
+					.appPort('hello')
+					.waitOverlay(overlayId)
+					.then((result) => {
+						box.settledHold = result;
+					});
+			}, shown.data?.overlayId as string);
+			const settled = () =>
+				page.evaluate(() => (window as unknown as { settledHold?: unknown }).settledHold ?? null);
+			await page.waitForTimeout(200);
+			// Focus enters the shell toast, then pointer hovers and leaves independently while focus stays.
+			const dismiss = shellToast.locator('button.dismiss');
+			await dismiss.focus();
+			await shellToast.hover();
+			await page.mouse.move(0, 0);
+			await page.waitForTimeout(1800);
+			expect(await settled()).toBeNull();
+			// Now hover enters again, focus leaves while hover stays -> timer remains held.
+			await shellToast.hover();
+			await dismiss.evaluate((button: HTMLElement) => button.blur());
+			await page.waitForTimeout(1800);
+			expect(await settled()).toBeNull();
+			// Pointer leaves with no focus -> timer restarts in full and settles timeout.
+			await page.mouse.move(0, 0);
+			await expect
+				.poll(settled, { timeout: 8000 })
+				.toMatchObject({ result: 'dismissed', reason: 'timeout' });
+			expect(errors).toEqual([]);
+			await page.context().close();
+		}
+	});
+
+	it('leaves another app toast untouched identically muted and unmuted when dismissing a shell toast (and on duplicate dismiss) (#2104)', async () => {
+		for (const mute of [false, true]) {
+			const { page, errors } = await openShell(browser, site.origin);
+			await openApp(page, 'hello');
+			if (mute) {
+				await kernelCall(page, 'setting-set', {
+					section: 'loam.notifications',
+					key: 'muted',
+					value: ['hello'],
+					level: 'person',
+				});
+			}
+			const shellRes = (await kernelCall(page, 'toast-show', {
+				message: 'Dismiss me',
+				durationMs: 30_000,
+			})) as { data?: { overlayId?: string } };
+			const toast = page.locator('loam-toast[message="Dismiss me"]');
+			await toast.waitFor({ state: 'visible' });
+			const appRes = await helloCall(page, 'toast-show', {
+				message: 'App stays open',
+				durationMs: 30_000,
+			});
+			await settle(page);
+			await toast.locator('button.dismiss').click();
+			await expect.poll(() => toast.count()).toBe(0);
+			// A stale/duplicate dismissal of the already-closed shell toast also affects nothing.
+			const duplicate = (await kernelCall(page, 'overlay-dismiss', {
+				overlayId: shellRes.data?.overlayId,
+				reason: 'user',
+			})) as { success: boolean };
+			expect(duplicate.success).toBe(false);
+			const appOverlays = await helloCall(page, 'overlay-list', {});
+			expect(
+				(
+					(appOverlays.data as { overlays?: Array<{ overlayId: string }> } | undefined)?.overlays ??
+					[]
+				).map((each) => each.overlayId)
+			).toEqual([appRes.data?.overlayId]);
+			expect(errors).toEqual([]);
+			await page.context().close();
+		}
+	});
+
+	it('virtually caps a muted toast when five shown toasts arrive in Chromium (#2104)', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		await openApp(page, 'hello');
+		await kernelCall(page, 'setting-set', {
+			section: 'loam.notifications',
+			key: 'muted',
+			value: ['hello'],
+			level: 'person',
+		});
+		const quiet = await helloCall(page, 'toast-show', { message: 'Quiet sticky', sticky: true });
+		await page.evaluate((overlayId) => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				kernel: { appPort(instance: string): { waitOverlay(id: string): Promise<unknown> } };
+			};
+			const box = window as unknown as { settledCap?: unknown };
+			void shell.kernel
+				.appPort('hello')
+				.waitOverlay(overlayId)
+				.then((result) => {
+					box.settledCap = result;
+				});
+		}, quiet.data?.overlayId as string);
+		for (let index = 0; index < 5; index++) {
+			await kernelCall(page, 'toast-show', { message: `Shell ${index}`, durationMs: 30_000 });
+		}
+		await expect
+			.poll(() =>
+				page.evaluate(() => (window as unknown as { settledCap?: unknown }).settledCap ?? null)
+			)
+			.toMatchObject({ result: 'dismissed', reason: 'cap' });
+		expect(await page.locator('loam-toast').count()).toBe(5);
+		expect(errors).toEqual([]);
+		await page.context().close();
+	});
 });
 
 describe("hello's own sticky toast and notice with an action (#2106)", () => {

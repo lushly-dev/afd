@@ -1060,6 +1060,7 @@ export async function createLateParts(
 					deps.summaries().find((app) => app.instance === instance)?.kind === 'native',
 				// The signed-in person's name, never an email; null for none, and the chrome says "for you" (6.6).
 				personLabel,
+				...(deps.recordOrder ? { recordOrder: deps.recordOrder } : {}),
 				// A menu offers only the owner's own commands that the palette lists (6.4): an app's, or the shell's own for
 				// the shell, never a human, owner or internal one; each item's input checked against the command's schema.
 				itemCheck: (owner, item) => {

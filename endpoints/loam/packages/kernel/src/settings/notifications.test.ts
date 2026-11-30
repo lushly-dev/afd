@@ -1385,6 +1385,170 @@ describe("a muted app's toasts and the cap (the re-check's improvement 1)", () =
 		// The hidden ones keep their own cap of five, as the app would see its own toasts kept.
 		expect(all.filter((each) => each.hidden)).toHaveLength(5);
 	});
+
+	it('evicts a muted app toast via shared age-ordered virtual cap when other toasts fill the cap (#2104)', async () => {
+		const runOnce = async (mute: boolean) => {
+			const { kernel, probe, sums } = await boot();
+			if (mute) {
+				await kernel.call('setting-set', {
+					section: 'loam.notifications',
+					key: 'muted',
+					value: ['probe'],
+					level: 'person',
+				});
+			}
+			const own = await probe.call<OverlayRefV1>('toast-show', {
+				message: 'Probe toast',
+				durationMs: 30_000,
+			});
+			const settled = probe.waitOverlay(own.data?.overlayId as string);
+			for (let index = 0; index < 5; index++) {
+				await sums.call('toast-show', { message: `sums ${index}`, durationMs: 30_000 });
+			}
+			const shown = (await overlays(kernel)).filter((each) => !each.hidden);
+			return { settled: await settled, shownCount: shown.length };
+		};
+		const unmuted = await runOnce(false);
+		const muted = await runOnce(true);
+		expect(muted.settled).toEqual(unmuted.settled);
+		expect(muted.settled).toMatchObject({ result: 'dismissed', reason: 'cap' });
+		expect(muted.shownCount).toBe(5);
+	});
+
+	it('ignores an open hidden timed danger toast in an agent retryAfterMs wait when shown toasts are all sticky (#2104)', async () => {
+		const { kernel, probe } = await boot();
+		await kernel.call('setting-set', {
+			section: 'loam.notifications',
+			key: 'muted',
+			value: ['probe'],
+			level: 'person',
+		});
+		for (let index = 0; index < 5; index++) {
+			await kernel.call('toast-show', { message: `Sticky ${index}`, sticky: true });
+		}
+		const hidden = await probe.call<OverlayRefV1>('toast-show', {
+			message: 'Short hidden danger',
+			tone: 'danger',
+			durationMs: 1000,
+		});
+		expect((await overlays(kernel)).some((each) => each.overlayId === hidden.data?.overlayId)).toBe(
+			true
+		);
+		const refused = await kernel.agent.call('toast-show', { message: 'Agent' });
+		expect(refused.error).toMatchObject({
+			code: 'RATE_LIMITED',
+			details: { limit: 5, retryAfterMs: 60_000 },
+		});
+		// The hidden danger toast stayed open across the refusal, proving `regionWait` actually skipped it.
+		expect((await overlays(kernel)).some((each) => each.overlayId === hidden.data?.overlayId)).toBe(
+			true
+		);
+	});
+
+	it('settles a landed toast identically (reason user) muted and unmuted when the person reads or archives its notice (#2104)', async () => {
+		const runOnce = async (mute: boolean) => {
+			const { kernel, probe } = await boot();
+			if (mute) {
+				await kernel.call('setting-set', {
+					section: 'loam.notifications',
+					key: 'muted',
+					value: ['probe'],
+					level: 'person',
+				});
+			}
+			const forArchive = await probe.call<OverlayRefV1>('toast-show', {
+				message: 'Sticky archive',
+				sticky: true,
+			});
+			const forRead = await probe.call<OverlayRefV1>('toast-show', {
+				message: 'Sticky read',
+				sticky: true,
+			});
+			const archiveNotice = forArchive.data?.notification as string;
+			const readNotice = forRead.data?.notification as string;
+
+			// An agent marking the notice read does not simulate a person's user close.
+			await kernel.call('autonomy-set', { level: 'workspace', mode: 'act' });
+			expect(
+				(await kernel.agent.call('notification-read', { notification: archiveNotice })).success
+			).toBe(true);
+			const afterAgentRead = (
+				await probe.call<{ overlays: OverlayV1[] }>('overlay-list')
+			).data?.overlays.map(({ overlayId }) => overlayId);
+
+			// A person archiving the notice settles the toast as `user` in both mute states.
+			const archivedWaited = probe.waitOverlay(forArchive.data?.overlayId as string);
+			expect(
+				(await kernel.call('notification-archive', { notification: archiveNotice })).success
+			).toBe(true);
+			const archivedResult = await archivedWaited;
+
+			// A person marking the notice read settles the toast as `user` in both mute states.
+			const readWaited = probe.waitOverlay(forRead.data?.overlayId as string);
+			expect((await kernel.call('notification-read', { notification: readNotice })).success).toBe(
+				true
+			);
+			const readResult = await readWaited;
+			const afterHumanMarks = (
+				await probe.call<{ overlays: OverlayV1[] }>('overlay-list')
+			).data?.overlays.map(({ overlayId }) => overlayId);
+			return { afterAgentRead, archivedResult, readResult, afterHumanMarks };
+		};
+		const unmuted = await runOnce(false);
+		const muted = await runOnce(true);
+		expect(muted).toEqual(unmuted);
+		expect(muted.afterAgentRead).toHaveLength(2);
+		expect(muted.archivedResult).toMatchObject({ result: 'dismissed', reason: 'user' });
+		expect(muted.readResult).toMatchObject({ result: 'dismissed', reason: 'user' });
+		expect(muted.afterHumanMarks).toEqual([]);
+	});
+
+	it('replays bulk notification-read with waiter-triggered overlay-list and #2104 virtual-cap paths without divergence (#2104)', async () => {
+		const { kernel, journal, probe } = await boot();
+		await kernel.call('setting-set', {
+			section: 'loam.notifications',
+			key: 'muted',
+			value: ['probe'],
+			level: 'person',
+		});
+		const refs: OverlayRefV1[] = [];
+		for (let index = 0; index < 5; index++) {
+			const res = await probe.call<OverlayRefV1>('toast-show', {
+				message: `probe ${index}`,
+				sticky: true,
+			});
+			refs.push(res.data as OverlayRefV1);
+		}
+		// App wakes on its first toast closing and immediately lists its overlays.
+		let listPromise: Promise<unknown> | undefined;
+		const firstClosed = probe.waitOverlay((refs[0] as OverlayRefV1).overlayId).then(() => {
+			listPromise = probe.call<{ overlays: OverlayV1[] }>('overlay-list');
+		});
+		expect((await kernel.call('notification-read', { all: true })).data).toEqual({ read: 5 });
+		await firstClosed;
+		const listedAfterBulk = (await listPromise) as { data?: { overlays: OverlayV1[] } };
+		// All five toasts closed together before the waiter read.
+		expect(listedAfterBulk.data?.overlays).toEqual([]);
+
+		// Exercise virtual cap + full-protected-screen agent refusal in the same journal.
+		for (let index = 0; index < 5; index++) {
+			await kernel.call('toast-show', { message: `Shell ${index}`, sticky: true });
+		}
+		await probe.call<OverlayRefV1>('toast-show', { message: 'Muted info' });
+		expect((await kernel.agent.call('toast-show', { message: 'Agent' })).error?.code).toBe(
+			'RATE_LIMITED'
+		);
+		expect((await probe.call<{ overlays: OverlayV1[] }>('overlay-list')).data?.overlays).toEqual(
+			[]
+		);
+
+		const { report } = await replayKernel(await journal.read(), {
+			deployment: probeDeployment([entry('probe'), entry('sums')]),
+			ports: ports(),
+		});
+		expect(report.diverged).toBe(false);
+		expect(report.same).toBe(report.entries.length);
+	});
 });
 
 describe('the act while it runs (the verification of ab2c36a8)', () => {

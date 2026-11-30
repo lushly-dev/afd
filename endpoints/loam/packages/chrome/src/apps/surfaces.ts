@@ -424,8 +424,9 @@ export class AppSurfaces implements ShellApps {
 			(event as KernelEvent).mainChanged ||
 			// A change of person closes every overlay (phase 4 specification, 6.2), in `local` mode with no switch.
 			/^(auth-sign-(in|out)|session-settle)$/.test(command) ||
-			// A modal of the palette's or a drawer's closing lets a toast go on, or its timer restart.
-			(this.#overlays.waiting && /^(palette-(open|close)|layout-)/.test(command))
+			// A modal of the palette's or a drawer's closing lets a toast go on, or its timer restart; inbox handling can close a hidden toast (#2104).
+			(this.#overlays.waiting &&
+				/^(palette-(open|close)|layout-|notification-(read|archive|act))/.test(command))
 		) {
 			this.#enqueue(() => this.#overlays.read());
 		}

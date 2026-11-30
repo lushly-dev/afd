@@ -229,6 +229,13 @@ export class OverlaySurfaces {
 	attach(): void {
 		const { ownerDocument: doc, shadowRoot } = this.#shell;
 		this.#region = doc.createElement('loam-toast-region') as LoamToastRegion;
+		// Hold all toast timers (shown and hidden alike) while hovering or focusing the toast region (WCAG 2.2.1, #2104).
+		const pause = () => this.#pauseToasts();
+		const resume = () => this.#resumeToasts();
+		this.#region.addEventListener('mouseenter', pause);
+		this.#region.addEventListener('focusin', pause);
+		this.#region.addEventListener('mouseleave', resume);
+		this.#region.addEventListener('focusout', () => queueMicrotask(resume));
 		this.#modal = doc.createElement('loam-modal') as LoamModal;
 		bindAnswer(this.#modal, this.#answerFor(this.#modal));
 		shadowRoot?.append(this.#region, this.#modal);
@@ -241,7 +248,8 @@ export class OverlaySurfaces {
 	dispose(): void {
 		for (const timer of this.#timers.values()) clearTimeout(timer);
 		this.#timers.clear();
-		for (const timer of this.#hidden.values()) clearTimeout(timer);
+		this.#durations.clear();
+		this.#pauseHidden();
 		this.#hidden.clear();
 		this.#shell.removeEventListener(TOAST_DISMISS_EVENT, this.#onDismiss);
 		this.#shell.removeEventListener(TOAST_INBOX_EVENT, this.#onInbox);
@@ -298,38 +306,80 @@ export class OverlaySurfaces {
 		layer.renderGlobals(strips);
 	}
 
-	/** The hidden toasts' timers, by id: a muted app's (3.7), never shown. */
-	readonly #hidden = new Map<string, ReturnType<typeof setTimeout>>();
+	/** Open hidden toasts (a muted app's, 3.7) in age order, with each timed toast's duration and active timer. */
+	readonly #hidden = new Map<
+		string,
+		{ timer?: ReturnType<typeof setTimeout>; duration?: number }
+	>();
+
+	get #regionHeld(): boolean {
+		return Boolean(this.#region?.matches?.(':hover') || this.#region?.matches?.(':focus-within'));
+	}
+
+	#pauseToasts(): void {
+		for (const timer of this.#timers.values()) clearTimeout(timer);
+		this.#timers.clear();
+		this.#pauseHidden();
+	}
+
+	#resumeToasts(): void {
+		if (this.#anyModal || this.#regionHeld) return;
+		for (const child of this.#region?.children ?? []) {
+			const { overlayId } = child as LoamToast;
+			const duration = this.#durations.get(overlayId);
+			if (duration !== undefined && !this.#timers.has(overlayId))
+				this.#startTimer(overlayId, duration);
+		}
+		this.#resumeHidden();
+	}
+
+	#pauseHidden(): void {
+		for (const entry of this.#hidden.values()) {
+			if (entry.timer !== undefined) {
+				clearTimeout(entry.timer);
+				entry.timer = undefined;
+			}
+		}
+	}
+
+	#resumeHidden(): void {
+		if (this.#anyModal || this.#regionHeld) return;
+		for (const [id, entry] of this.#hidden) {
+			if (entry.duration === undefined || entry.timer !== undefined) continue;
+			entry.timer = setTimeout(() => {
+				this.#hidden.delete(id);
+				void this.#kernel.call('overlay-dismiss', { overlayId: id, reason: 'timeout' });
+			}, entry.duration);
+		}
+	}
 
 	/**
-	 * A muted app's toasts (3.7; step 5's R2): never drawn, but a timed one times out as a shown one does, so the app
-	 * reads the same course of its toast; a sticky one stays until a switch, a change of person or its own close. Under
-	 * any modal its timer is held, as a shown toast's is, and starts again in full once the modal closes (the re-check's
-	 * B1: else an app's own modal would tell it it is muted). Run after the shown toasts, whose pass resets `waiting`.
+	 * A muted app's toasts (3.7; step 5's R2, #2104): never drawn, but a timed one uses the same modal and
+	 * toast-region hover/focus hold and restart rule as a shown toast. Run after `#renderToasts`, which resets
+	 * `waiting`.
 	 */
 	#runHidden(toasts: OverlayV1[]): void {
-		const held = this.#anyModal;
-		for (const [id, timer] of this.#hidden) {
-			if (!held && toasts.some(({ overlayId }) => overlayId === id)) continue;
-			clearTimeout(timer);
+		const open = new Set(toasts.map(({ overlayId }) => overlayId));
+		for (const [id, entry] of this.#hidden) {
+			if (open.has(id)) continue;
+			if (entry.timer !== undefined) clearTimeout(entry.timer);
 			this.#hidden.delete(id);
 		}
-		if (held) {
-			// A modal's close reads again, and the timers start then.
-			if (toasts.some(({ input }) => !(input as ToastInputV1).sticky)) this.#waiting = true;
+		for (const { overlayId, input } of toasts) {
+			if (this.#hidden.has(overlayId)) continue;
+			const { sticky, durationMs } = input as ToastInputV1;
+			this.#hidden.set(overlayId, sticky ? {} : { duration: durationMs ?? 5000 });
+		}
+		if (this.#anyModal || this.#regionHeld) {
+			this.#pauseHidden();
+			if (
+				this.#anyModal &&
+				[...this.#hidden.values()].some((entry) => entry.duration !== undefined)
+			)
+				this.#waiting = true;
 			return;
 		}
-		for (const { overlayId, input } of toasts) {
-			const { sticky, durationMs } = input as ToastInputV1;
-			if (sticky || this.#hidden.has(overlayId)) continue;
-			this.#hidden.set(
-				overlayId,
-				setTimeout(() => {
-					this.#hidden.delete(overlayId);
-					void this.#kernel.call('overlay-dismiss', { overlayId, reason: 'timeout' });
-				}, durationMs ?? 5000)
-			);
-		}
+		this.#resumeHidden();
 	}
 
 	#renderToasts(toasts: OverlayV1[]): void {
@@ -367,17 +417,15 @@ export class OverlaySurfaces {
 			region.append(toast);
 			// A sticky toast has no timer: it stays until a person dismisses it (6.1).
 			if (!sticky) this.#durations.set(overlayId, durationMs ?? 5000);
-			// A person reading or reaching for it keeps it there (WCAG 2.2.1).
-			toast.addEventListener('mouseenter', () => this.#stopTimer(overlayId));
-			toast.addEventListener('focusin', () => this.#stopTimer(overlayId));
-			const resume = () => this.#resume(toast);
-			toast.addEventListener('mouseleave', resume);
-			toast.addEventListener('focusout', () => queueMicrotask(resume));
 		}
+		const paused = held || this.#regionHeld;
 		for (const child of region.children) {
-			const toast = child as LoamToast;
-			if (held) this.#stopTimer(toast.overlayId);
-			else if (!this.#timers.has(toast.overlayId)) this.#resume(toast);
+			const { overlayId } = child as LoamToast;
+			if (paused) this.#stopTimer(overlayId);
+			else if (!this.#timers.has(overlayId)) {
+				const duration = this.#durations.get(overlayId);
+				if (duration !== undefined) this.#startTimer(overlayId, duration);
+			}
 		}
 		// An F6 stop while it holds a toast (6.7).
 		if (region.childElementCount > 0) region.dataset.part = 'toasts';
@@ -388,12 +436,6 @@ export class OverlaySurfaces {
 	async #linkOf(toast: LoamToast, link: NonNullable<ToastInputV1['link']>): Promise<void> {
 		const { toastHref } = await import('./overlays.js');
 		toast.href = await toastHref(this.#kernel, this.#shell.base, link);
-	}
-
-	#resume(toast: LoamToast): void {
-		if (!toast.isConnected || toast.matches(':hover') || toast.matches(':focus-within')) return;
-		const duration = this.#durations.get(toast.overlayId);
-		if (duration !== undefined && !this.#anyModal) this.#startTimer(toast.overlayId, duration);
 	}
 
 	#startTimer(overlayId: string, duration: number): void {

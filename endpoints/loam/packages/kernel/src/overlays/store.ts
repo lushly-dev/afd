@@ -144,11 +144,17 @@ export interface OverlayStore {
 	 */
 	land(overlayId: string, notification: string): void;
 	/**
-	 * The next toast `open` makes is a muted app's (3.7; step 5's R2): held and timed as any toast, so the app sees the
-	 * same course, but the shell does not show it. The shell's list marks it `hidden`; the app's never does. Set at
-	 * once before the call that opens it and cleared after; `open` takes it.
+	 * The next toast `open` makes is a muted app's (3.7; step 5's R2, #2104): held and timed as any toast, and
+	 * virtually capped in shared age order with shown toasts without pushing a shown toast off screen. The shell's
+	 * list marks it `hidden`; the app's never does. Set at once before the call that opens it and cleared after;
+	 * `open` takes it.
 	 */
 	hideNext(on: boolean): void;
+	/**
+	 * Close any open toast (shown or hidden) landed as `notification` with reason `'user'` (#2104): called when the
+	 * person handles that notice in the inbox so muted and unmuted toasts settle identically.
+	 */
+	closeForNotice(notification: string): boolean;
 	get(overlayId: string): OverlayV1 | undefined;
 	/** When an open toast opened, on the call's clock, for a full region's `retryAfterMs`. */
 	openedAt(overlayId: string): number | undefined;
@@ -226,15 +232,38 @@ export function createOverlayStore(): OverlayStore {
 	const waiters = new Map<string, Array<(result: OverlayResultV1, byPerson: boolean) => void>>();
 	let counter = 0;
 
+	/** Open shown toasts, ordered oldest first, for the on-screen cap of `TOAST_CAP`. */
+	const toasts = () =>
+		[...open.values()].filter((overlay) => overlay.kind === 'toast' && overlay.hidden !== true);
 	/**
-	 * The toasts a new one counts against for the cap (6.1): the shown ones for a shown toast, the hidden for a hidden
-	 * one, so a muted app's unseen toasts never push a shown one off (step 5's re-check, improvement 1). The muted app
-	 * sees no other app's overlays, so the split is nothing it can read from its own calls.
+	 * Shared, age-ordered virtual cap across shown and hidden toasts (#2104): at most `TOAST_CAP` entries, oldest
+	 * first. Each entry retains its agent-evictability metadata even if the physical on-screen cap closes a shown
+	 * toast early, so virtual eviction stays in lockstep with unmuted behavior. A hidden toast displaced from this
+	 * window closes with `reason: 'cap'`, while a displaced shown toast stays on screen until the on-screen cap
+	 * evicts it.
 	 */
-	const toasts = (hidden = false) =>
-		[...open.values()].filter(
-			(overlay) => overlay.kind === 'toast' && (overlay.hidden === true) === hidden
-		);
+	const virtual: Array<{ id: string; evictable: boolean }> = [];
+	const dropVirtual = (overlayId: string) => {
+		const index = virtual.findIndex((entry) => entry.id === overlayId);
+		if (index >= 0) virtual.splice(index, 1);
+	};
+	const agentEvictable = (overlay: OverlayV1) =>
+		owners.get(overlay.overlayId)?.kind !== 'shell' &&
+		(overlay.input as ToastInputV1).tone !== 'danger';
+	/** Make room in `virtual` for one toast; returns whether the new toast enters `virtual`. */
+	const capVirtual = (agent: boolean): boolean => {
+		if (virtual.length < TOAST_CAP) return true;
+		let index = 0;
+		if (agent) {
+			index = virtual.findIndex((entry) => entry.evictable);
+			if (index < 0) return false;
+		}
+		const [evicted] = virtual.splice(index, 1);
+		if (evicted !== undefined && evicted.id !== '' && open.get(evicted.id)?.hidden === true) {
+			store.close(evicted.id, 'dismissed', 'cap');
+		}
+		return true;
+	};
 	let nextHidden = false;
 	const move = (overlayId: string, reason: OverlayReasonV1) =>
 		moves.set(overlayId, [...(moves.get(overlayId) ?? []), reason]);
@@ -321,9 +350,12 @@ export function createOverlayStore(): OverlayStore {
 			const hidden = kind === 'toast' && nextHidden;
 			nextHidden = false;
 			if (kind === 'toast') {
-				const shownToasts = toasts(hidden);
-				const oldest = shownToasts.length >= TOAST_CAP ? shownToasts[0] : undefined;
-				if (oldest) store.close(oldest.overlayId, 'dismissed', 'cap');
+				capVirtual(false);
+				if (!hidden) {
+					const shownToasts = toasts();
+					const oldest = shownToasts.length >= TOAST_CAP ? shownToasts[0] : undefined;
+					if (oldest) store.close(oldest.overlayId, 'dismissed', 'cap');
+				}
 			}
 			if (kind === 'popover') {
 				// One on screen (6.1's "one per invoker", the review's I10): the platform shows one `auto` popover at a
@@ -334,20 +366,33 @@ export function createOverlayStore(): OverlayStore {
 			}
 			const ref = add(owner, kind, input, options);
 			if (hidden) (open.get(ref.overlayId) as OverlayV1).hidden = true;
+			if (kind === 'toast') {
+				virtual.push({
+					id: ref.overlayId,
+					evictable: owner.kind !== 'shell' && (input as ToastInputV1).tone !== 'danger',
+				});
+			}
 			return ref;
 		},
 		openAgentToast(owner, input, options) {
 			const shownToasts = toasts();
+			let evictShown: OverlayV1 | undefined;
+			let admitted = true;
 			if (shownToasts.length >= TOAST_CAP) {
-				const evictable = shownToasts.find(
-					(overlay) =>
-						owners.get(overlay.overlayId)?.kind !== 'shell' &&
-						(overlay.input as ToastInputV1).tone !== 'danger'
-				);
-				if (!evictable) return undefined;
-				store.close(evictable.overlayId, 'dismissed', 'cap');
+				evictShown = shownToasts.find(agentEvictable);
+				if (!evictShown) admitted = false;
 			}
-			return add(owner, 'toast', input, options);
+			// Decide virtual admission and eviction independently of physical refusal (#2104).
+			const trackVirtual = capVirtual(true);
+			const evictable = input.tone !== 'danger';
+			if (!admitted) {
+				if (trackVirtual) virtual.push({ id: '', evictable });
+				return undefined;
+			}
+			if (evictShown) store.close(evictShown.overlayId, 'dismissed', 'cap');
+			const ref = add(owner, 'toast', input, options);
+			if (trackVirtual) virtual.push({ id: ref.overlayId, evictable });
+			return ref;
 		},
 		land(overlayId, notification) {
 			const overlay = open.get(overlayId);
@@ -355,6 +400,16 @@ export function createOverlayStore(): OverlayStore {
 		},
 		hideNext(on) {
 			nextHidden = on;
+		},
+		closeForNotice(notification) {
+			let closedAny = false;
+			for (const overlay of [...open.values()]) {
+				if (overlay.kind === 'toast' && overlay.notification === notification) {
+					if (store.close(overlay.overlayId, 'dismissed', 'user', undefined, true))
+						closedAny = true;
+				}
+			}
+			return closedAny;
 		},
 		get(overlayId) {
 			const overlay = open.get(overlayId);
@@ -367,6 +422,8 @@ export function createOverlayStore(): OverlayStore {
 			const owner = owners.get(overlayId);
 			if (!overlay || !owner) return undefined;
 			open.delete(overlayId);
+			// On-screen `'cap'` evictions keep their virtual slot until `capVirtual` displaces it (#2104).
+			if (reason !== 'cap') dropVirtual(overlayId);
 			owners.delete(overlayId);
 			opened.delete(overlayId);
 			parked.delete(overlayId);
@@ -402,6 +459,8 @@ export function createOverlayStore(): OverlayStore {
 			// A reload is a new page: a waiting open from before it opens nothing either.
 			people++;
 			open.clear();
+			virtual.length = 0;
+			nextHidden = false;
 			owners.clear();
 			opened.clear();
 			parked.clear();
@@ -460,6 +519,8 @@ export function createOverlayStore(): OverlayStore {
 			for (const overlay of [...open.values()]) {
 				store.close(overlay.overlayId, unanswered(overlay.kind), reason);
 			}
+			// Clear ghost and physically cap-evicted entries left in `virtual` across a change of person (#2104).
+			virtual.length = 0;
 		},
 		whenClosed(overlayId) {
 			const done = closed.get(overlayId);

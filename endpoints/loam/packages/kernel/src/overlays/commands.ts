@@ -26,6 +26,7 @@ import * as z from 'zod/mini';
 import { EMPTY_INPUT_JSON, emptyInput } from '../boot-commands.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure, PAGE_DECIDED } from '../errors.js';
+import type { StoreOrderV1 } from '../journal-order.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { AGENT_PUSH_RATE, type PushRate } from './push-rate.js';
@@ -198,6 +199,8 @@ export interface OverlayCommandDeps {
 	anchorFound?(owner: OverlayOwner, anchor: OverlayAnchorV1): boolean;
 	/** `decideAccess` on a scope: whether a non-shell caller may see or dismiss a scoped overlay (#1867). */
 	allows?(actor: AccessActorV1, scope: ScopeV1): boolean;
+	/** The journal's read/write order tracker for overlay mutations and reads (#2104). */
+	recordOrder?(traceId: string, resource: string): StoreOrderV1;
 }
 
 export { ownerTitle, UNNAMED_APP } from '../owner-title.js';
@@ -276,7 +279,10 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 	const regionWait = (at: number): number => {
 		const ends = overlays
 			.list()
-			.filter((overlay) => overlay.kind === 'toast' && !(overlay.input as ToastInputV1).sticky)
+			.filter(
+				(overlay) =>
+					overlay.kind === 'toast' && !overlay.hidden && !(overlay.input as ToastInputV1).sticky
+			)
 			.map((overlay) => {
 				const opened = overlays.openedAt(overlay.overlayId) ?? at;
 				return opened + ((overlay.input as ToastInputV1).durationMs ?? TOAST_DEFAULT_MS) - at;
@@ -337,6 +343,8 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 			};
 			const scope = scopeOf(context);
 			if (opener.kind !== 'agent') {
+				if (context.traceId !== undefined)
+					deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
 				return success(
 					overlays.open(opener.owner, 'toast', shown, {
 						...(opener.kind === 'app' ? { from: appLine(opener.owner) } : {}),
@@ -357,6 +365,8 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 			const wait = deps.pushRate?.retryAfter(opener.bucket, AGENT_PUSH_RATE, at);
 			if (wait !== undefined)
 				return limited(wait, `An agent shows at most ${AGENT_PUSH_RATE} toasts a minute`);
+			if (context.traceId !== undefined)
+				deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
 			const ref = overlays.openAgentToast(opener.owner, shown, {
 				from: {
 					kind: 'agent',
@@ -666,6 +676,8 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 					});
 				}
 			}
+			if (context.traceId !== undefined)
+				deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
 			const outcome = overlays.close(
 				input.overlayId,
 				result,
@@ -686,6 +698,8 @@ export function createOverlayCommands(deps: OverlayCommandDeps): ZodCommandDefin
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler(_input, context) {
+			if (context.traceId !== undefined)
+				deps.recordOrder?.(context.traceId, 'record:overlay')?.read();
 			const opener = openerOf(context, human);
 			if (opener.kind === 'shell') {
 				return success({ overlays: overlays.list() });

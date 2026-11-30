@@ -116,7 +116,7 @@ export interface NotificationDeps {
 		input: Pick<ToastInputV1, 'sticky' | 'tone'>,
 		toastSticky: NotificationPrefsV1['toastSticky']
 	): boolean;
-	overlays: Pick<OverlayStore, 'land' | 'hideNext'>;
+	overlays: Pick<OverlayStore, 'land' | 'hideNext'> & Partial<Pick<OverlayStore, 'closeForNotice'>>;
 	/** Whose a notice is, as the shell shows it (6.6): step 3's owner line for an app or an agent, none for the shell. */
 	fromOf(source: string): OverlayFromV1 | undefined;
 	/**
@@ -841,6 +841,7 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 				}
 				const at = kit.callNow(context);
 				let count = 0;
+				const closedNotices: string[] = [];
 				// Decided and written in the person's chain, on the row as it stands there, so two marks never both count, and
 				// the second never replaces the first's time (step 6's sixth round, B8).
 				const chained = <T>(work: () => Promise<T>) =>
@@ -853,7 +854,17 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 						await store.update(NOTIFICATION_TABLE, row.id, { [field]: at } as never);
 						return true;
 					});
-					if (marked) count++;
+					if (marked) {
+						count++;
+						if (human) closedNotices.push(row.id);
+					}
+				}
+				// Apply every toast closure together after all store writes, and record the overlay write before any
+				// waiter-triggered `overlay-list` can journal ahead of this command (#2104).
+				if (closedNotices.length > 0 && deps.overlays.closeForNotice) {
+					if (context.traceId !== undefined)
+						deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
+					for (const id of closedNotices) deps.overlays.closeForNotice(id);
 				}
 				return kit.success({ [counted]: count });
 			},
@@ -1008,6 +1019,11 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 				} catch {
 					// The action ran; the notice stays `acting`, which never runs it again.
 				}
+				if (deps.overlays.closeForNotice) {
+					if (context.traceId !== undefined)
+						deps.recordOrder?.(context.traceId, 'record:overlay')?.wrote();
+					deps.overlays.closeForNotice(row.id);
+				}
 				// Step 5's shape: the action's command is the journal's private provenance, never here (sixth round, B7).
 				return kit.success({
 					state: 'done' as const,
@@ -1023,8 +1039,9 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 
 	function toastShow(original: ZodCommandDefinition): ZodCommandDefinition {
 		/**
-		 * Show it, hidden for a muted app: the store opens it hidden, so it counts against the hidden toasts' cap alone.
-		 * The original reaches `open` with no await before it on an app's path, so the flag is the one it takes.
+		 * Show it, hidden for a muted app: the store opens it hidden and caps it virtually in shared age order with
+		 * shown toasts (#2104). The original reaches `open` with no await before it on an app's path, so the flag is
+		 * the one it takes.
 		 */
 		const show = async (input: unknown, context: CommandContext, hidden = false) => {
 			deps.overlays.hideNext(hidden);
