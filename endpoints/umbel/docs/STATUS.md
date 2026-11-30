@@ -22,7 +22,7 @@ Where Umbel stands, on one screen, as of 2026-11-23. It sums up the sections bel
 | [Further first-class plugins](#further-first-class-plugins) | `components` and `ideas` specified and built in plans of their own | Each plugin's own status |
 
 - **Open now:** the steps not merged, one line each under [phase 5](#phase-5-auth-and-hosted) and [phase 6](#phase-6-backends); the [open follow-ups](#follow-ups-not-yet-issues).
-- **Owner decisions open:** phase 5's [waiting on the owner](#phase-5-auth-and-hosted) is empty since D203 (2026-11-23). The [decision log](decisions.md#open-decisions) has two open: [O4, the default embedding model for knowledge search](decisions.md#open-decisions) (answered for record lanes by D166 and D167; it gates the optional lanes after phase 2), and [O1, the first external integration](decisions.md#open-decisions) (it gates the federation specification).
+- **Owner decisions open:** phase 5's [waiting on the owner](#phase-5-auth-and-hosted) is empty since D203 (2026-11-23). The [decision log](decisions.md#open-decisions) has two open: [O4, the default embedding model for knowledge search](decisions.md#open-decisions) (answered for record lanes by D166 and D167; it gates the optional lanes after phase 2), and [O1, the first external integration](decisions.md#open-decisions) (it gates the federation specification). The [first hosted install plan](first-hosted-install-plan.md#decisions-for-the-owner) has five of its own, F1 to F5.
 - **Where a session writes:** its step's line under [Phase detail](#phase-detail), its own file in [sessions/](sessions/) ([Session log](#session-log)), and a row at the end of its area's follow-ups table for each follow-up it raises. Follow-ups: [phase 5](#follow-ups-phase-5-auth-and-hosted), [6](#follow-ups-phase-6-backends), [plugin contract](#follow-ups-the-plugin-contract-worlds-and-the-component-journal), [`components`](#follow-ups-the-components-plugin), [`ideas`](#follow-ups-the-ideas-plugin-and-its-host-records), [every other area](#follow-ups-every-other-area). The rules: [How to keep this file](#how-to-keep-this-file). History: [Archive](#archive).
 
 ## How to keep this file
@@ -93,6 +93,7 @@ What each document's row said, to 2026-11-18, is [archived](STATUS.archive-2026-
 
 - [Architecture](architecture.md), [Proposal](proposal.md) (the architecture wins where they differ), [Decision log](decisions.md), [Trajectory watch](trajectory.md), [Research](research.md), [Sources](sources.md)
 - Phase specifications: [0](phases/0-host-skeleton/spec.md), [1](phases/1-plugin-contract/spec.md) with [world 1.1.0](phases/1-plugin-contract/world-1.1.spec.md) and the [component journal](phases/1-plugin-contract/component-journal.spec.md), [2](phases/2-knowledge/spec.md), [3](phases/3-memory-context/spec.md), [4](phases/4-curator/spec.md), [5](phases/5-auth-hosted/spec.md) with [auth profiles](phases/5-auth-hosted/auth-profiles.spec.md), [6](phases/6-backends/spec.md)
+- Plans across phases: the [first hosted install](first-hosted-install-plan.md) (epic [#3622](https://github.com/lushly-dev/afd/issues/3622)), which keeps its own step lines and its decisions for the owner
 - Plugins: [components](plugins/components/spec.md); [records host](plugins/ideas/host-records.spec.md), [ideas](plugins/ideas/spec.md) and its [review host](plugins/ideas/host-review.spec.md)
 
 ## Phases
