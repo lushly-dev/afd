@@ -1,0 +1,46 @@
+{
+  "tag": "violet-confirm-dialog",
+  "summary": "Modal confirmation before an action runs, with Cancel focused first, Escape to cancel, and busy and error states while the action runs.",
+  "implements": [{ "library": "afd-defaults", "pattern": "destructive-confirm" }],
+  "usage": [
+    {
+      "id": "confirm-dialog.flow",
+      "text": "Set open or call show(). Confirm fires confirm and leaves it open: run the action with busy set, then close it on success or set error-message on failure. It knows nothing about commands; pass confirmPrompt as message.",
+      "members": ["open", "confirm", "busy", "error-message", "message"]
+    },
+    {
+      "id": "confirm-dialog.cancel",
+      "text": "Cancel and Escape close it and fire cancel; closing it yourself fires nothing. While busy, Cancel is disabled, confirm is described as \"Working\" and ignores clicks, and a close reopens it at once without cancel.",
+      "members": ["cancel", "busy"]
+    },
+    {
+      "id": "confirm-dialog.labels",
+      "text": "Name what confirming does in confirm-label (default \"Confirm\"), such as \"Delete permanently\". destructive gives the confirm button the danger appearance.",
+      "members": ["confirm-label", "cancel-label", "destructive"]
+    }
+  ],
+  "a11y": [
+    {
+      "id": "confirm-dialog.role",
+      "text": "It is a modal alertdialog named by heading and described by message and any error-message. Without heading it is named \"Dialog\", so always set heading.",
+      "members": ["heading", "message", "error-message"]
+    },
+    {
+      "id": "confirm-dialog.focus",
+      "text": "Opening focuses Cancel, not the confirm button. Closing returns focus to the element focused when it opened, so open it from the control that asked.",
+      "members": ["open"]
+    },
+    {
+      "id": "confirm-dialog.error",
+      "text": "error-message shows in a role=alert region inside the dialog, so a failure is announced without moving focus.",
+      "members": ["error-message"]
+    }
+  ],
+  "roles": [
+    {
+      "state": "open",
+      "role": "alertdialog",
+      "name": "from heading"
+    }
+  ]
+}

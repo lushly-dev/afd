@@ -6,7 +6,18 @@
 			"violations": 0
 		},
 		"role": [],
-		"statements": []
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "tool-call-card.region",
+				"text": "Outside approval-requested it is a region named \"Tool: \" and tool-name, so set tool-name. The badge is plain text; a state change is not announced."
+			},
+			{
+				"basis": "authored",
+				"id": "tool-call-card.status",
+				"text": "Pending shows a role=status element named Loading, and executing one named Running. They hold no text, so the change is rarely announced: say from the page when a long call starts or ends."
+			}
+		]
 	},
 	"api": {
 		"attributes": [
@@ -179,15 +190,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
-			"kind": "usage"
-		},
-		{
-			"kind": "a11y-statement"
-		},
-		{
 			"kind": "role"
 		},
 		{
@@ -205,6 +207,23 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Card for one tool call through its lifecycle, from preparing and running to complete, failed or cancelled, with an approval step.",
 	"tag": "violet-tool-call-card",
-	"usage": []
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "tool-call-card.state",
+			"text": "state is pending (default), approval-requested, executing, output-available, output-error or cancelled; it sets the badge text. Set it as the call moves on; the card never changes it."
+		},
+		{
+			"basis": "authored",
+			"id": "tool-call-card.approval",
+			"text": "approval-requested renders a violet-approval-card instead: summary under the tool name, input, output and default content as its detail, no tool icon or state badge. Its approve and deny carry { toolCallId }."
+		},
+		{
+			"basis": "authored",
+			"id": "tool-call-card.slots",
+			"text": "tool-name is shown in the header. summary, input, output and default-slot content form the body, hidden while pending or when all are empty; pending shows a loading shimmer instead. The icon slot replaces the settings icon."
+		}
+	]
 }

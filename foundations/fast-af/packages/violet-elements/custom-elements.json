@@ -3770,6 +3770,309 @@
     },
     {
       "kind": "javascript-module",
+      "path": "src/collection-state/violet-collection-state.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "description": "The region a list or search fills, in one of four states: loading, ready (its content shown),\nempty or error. Empty and error look and announce differently, so nothing matched never reads\nas a failure. It takes plain properties: the application maps a read's result onto state and\nthe copy, and puts the list itself in the default slot.",
+          "name": "VioletCollectionState",
+          "cssParts": [
+            {
+              "description": "The wrapper of the default slot.",
+              "name": "content"
+            },
+            {
+              "description": "The empty state.",
+              "name": "empty"
+            },
+            {
+              "description": "The error notice.",
+              "name": "error"
+            },
+            {
+              "description": "The loading placeholder.",
+              "name": "loading"
+            },
+            {
+              "description": "A visually hidden status region, present in every state but empty, holding loading-label while loading.",
+              "name": "status"
+            }
+          ],
+          "slots": [
+            {
+              "description": "The collection, shown only in the ready state.",
+              "name": ""
+            },
+            {
+              "description": "Replaces the default empty state, for example to add an action.",
+              "name": "empty"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "busy",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "busy",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "current",
+              "type": {
+                "text": "\"loading\" | \"ready\" | \"empty\" | \"error\""
+              },
+              "privacy": "public",
+              "description": "The state shown: an unknown state value shows the content, as ready does.",
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "emptyHeading",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Nothing here yet\"",
+              "attribute": "empty-heading",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "emptyMessage",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "empty-message",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "errorHeading",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "error-heading",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "errorMessage",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "error-message",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "handleRetry",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "The error notice's retry, sent on from the collection state itself."
+            },
+            {
+              "kind": "field",
+              "name": "loadingLabel",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Loading\"",
+              "attribute": "loading-label",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "retryable",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "retryable",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "retryLabel",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Retry\"",
+              "attribute": "retry-label",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "state",
+              "type": {
+                "text": "\"loading\" | \"ready\" | \"empty\" | \"error\""
+              },
+              "privacy": "public",
+              "default": "\"ready\"",
+              "attribute": "state",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "suggestion",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "suggestion",
+              "reflects": true
+            }
+          ],
+          "events": [
+            {
+              "description": "Emitted when the error state's retry button is activated, unless busy is set.",
+              "name": "retry"
+            }
+          ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Loading, ready, empty and error states for a collection, built on violet-skeleton, violet-empty-state and violet-error-notice.",
+          "attributes": [
+            {
+              "name": "state",
+              "type": {
+                "text": "\"loading\" | \"ready\" | \"empty\" | \"error\""
+              },
+              "default": "\"ready\"",
+              "fieldName": "state"
+            },
+            {
+              "name": "loading-label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Loading\"",
+              "fieldName": "loadingLabel"
+            },
+            {
+              "name": "empty-heading",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Nothing here yet\"",
+              "fieldName": "emptyHeading"
+            },
+            {
+              "name": "empty-message",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "emptyMessage"
+            },
+            {
+              "name": "error-heading",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "errorHeading"
+            },
+            {
+              "name": "error-message",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "errorMessage"
+            },
+            {
+              "name": "suggestion",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "suggestion"
+            },
+            {
+              "name": "retryable",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "retryable"
+            },
+            {
+              "name": "retry-label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Retry\"",
+              "fieldName": "retryLabel"
+            },
+            {
+              "name": "busy",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "busy"
+            }
+          ],
+          "customElement": true,
+          "tagName": "violet-collection-state"
+        },
+        {
+          "kind": "variable",
+          "name": "violetCollectionStateDefinition",
+          "default": "{ name: \"violet-collection-state\", template, styles, } satisfies PartialFASTElementDefinition",
+          "description": "The FAST definition of `<violet-collection-state>`; `defineVioletCollectionState` in `./violet-collection-state.define` registers it."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "VioletCollectionState",
+          "declaration": {
+            "name": "VioletCollectionState",
+            "module": "src/collection-state/violet-collection-state.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetCollectionStateDefinition",
+          "declaration": {
+            "name": "violetCollectionStateDefinition",
+            "module": "src/collection-state/violet-collection-state.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "src/color-picker/violet-color-picker.ts",
       "declarations": [
         {
@@ -6581,6 +6884,362 @@
           "declaration": {
             "name": "violetComboboxDefinition",
             "module": "src/combobox/violet-combobox.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "src/confirm-dialog/violet-confirm-dialog.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "description": "A modal confirmation before an action runs, with busy and error states for the action itself.\nIt takes plain properties and knows nothing about commands: the application opens it, runs the\naction on `confirm`, sets busy while it runs, then closes it or sets error-message.",
+          "name": "VioletConfirmDialog",
+          "cssParts": [
+            {
+              "description": "The Cancel button, focused when the dialog opens.",
+              "name": "cancel-button"
+            },
+            {
+              "description": "The confirm button.",
+              "name": "confirm-button"
+            },
+            {
+              "description": "The violet-dialog surface.",
+              "name": "dialog"
+            },
+            {
+              "description": "The error shown when the action failed.",
+              "name": "error"
+            },
+            {
+              "description": "The action row.",
+              "name": "footer"
+            },
+            {
+              "description": "The dialog's title, which names it.",
+              "name": "heading"
+            },
+            {
+              "description": "The consequences of confirming.",
+              "name": "message"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "#cancelButton",
+              "privacy": "private",
+              "type": {
+                "text": "HTMLElement | null"
+              },
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#confirmButton",
+              "privacy": "private",
+              "type": {
+                "text": "HTMLElement | null"
+              },
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#dialog",
+              "privacy": "private",
+              "type": {
+                "text": "VioletDialog | null"
+              },
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "#focusCancel",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Focuses Cancel, and again on the next frame when it did not take: a dialog opened in the task\nthat connected it reaches here before the button has rendered the control it delegates to."
+            },
+            {
+              "kind": "field",
+              "name": "busy",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "busy",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "cancelLabel",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Cancel\"",
+              "attribute": "cancel-label",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "confirmLabel",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Confirm\"",
+              "attribute": "confirm-label",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "destructive",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "destructive",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "errorMessage",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "error-message",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "handleCancel",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Closes through the inner dialog, as Escape does: handleOpenChange fires `cancel` from inside\nits close, which then returns focus to the opener even when a listener removed this element."
+            },
+            {
+              "kind": "method",
+              "name": "handleConfirm",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
+              "name": "handleOpenChange",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "CustomEvent<{ open: boolean }>"
+                  }
+                }
+              ],
+              "description": "Focuses Cancel on open; a close the host did not ask for is a cancel."
+            },
+            {
+              "kind": "method",
+              "name": "handleRequestClose",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "Escape closes the dialog, except while the action runs. Returns true so the FAST event binding\nleaves the event's default alone, which it would otherwise prevent."
+            },
+            {
+              "kind": "field",
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "heading",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "hide",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "field",
+              "name": "message",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "message",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "open",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "open",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "show",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            }
+          ],
+          "events": [
+            {
+              "description": "Emitted when the confirm button is activated, unless busy is set. The dialog stays open.",
+              "name": "confirm"
+            },
+            {
+              "description": "Emitted when the person cancels with the Cancel button or Escape; the dialog closes.",
+              "name": "cancel"
+            }
+          ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Confirmation dialog that focuses Cancel, cancels on Escape, and shows busy and error states, built on violet-dialog.",
+          "attributes": [
+            {
+              "name": "open",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "open"
+            },
+            {
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "heading"
+            },
+            {
+              "name": "message",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "message"
+            },
+            {
+              "name": "confirm-label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Confirm\"",
+              "fieldName": "confirmLabel"
+            },
+            {
+              "name": "cancel-label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Cancel\"",
+              "fieldName": "cancelLabel"
+            },
+            {
+              "name": "destructive",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "destructive"
+            },
+            {
+              "name": "busy",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "busy"
+            },
+            {
+              "name": "error-message",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "errorMessage"
+            }
+          ],
+          "customElement": true,
+          "tagName": "violet-confirm-dialog",
+          "slots": []
+        },
+        {
+          "kind": "variable",
+          "name": "violetConfirmDialogDefinition",
+          "default": "{ name: \"violet-confirm-dialog\", template, styles, } satisfies PartialFASTElementDefinition",
+          "description": "The FAST definition of `<violet-confirm-dialog>`; `defineVioletConfirmDialog` in `./violet-confirm-dialog.define` registers it."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "VioletConfirmDialog",
+          "declaration": {
+            "name": "VioletConfirmDialog",
+            "module": "src/confirm-dialog/violet-confirm-dialog.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetConfirmDialogDefinition",
+          "declaration": {
+            "name": "violetConfirmDialogDefinition",
+            "module": "src/confirm-dialog/violet-confirm-dialog.ts"
           }
         }
       ]
@@ -25724,6 +26383,206 @@
           "declaration": {
             "name": "violetEmptyStateDefinition",
             "module": "src/empty-state/violet-empty-state.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "src/error-notice/violet-error-notice.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "description": "A failure shown with what went wrong, what to do next and, when it can be retried, a retry\nbutton. It takes plain properties and knows nothing about where the failure came from: an\napplication maps a failed result's message, suggestion and retryable flag onto it.",
+          "name": "VioletErrorNotice",
+          "cssParts": [
+            {
+              "description": "The violet-alert surface.",
+              "name": "alert"
+            },
+            {
+              "description": "The optional heading text.",
+              "name": "heading"
+            },
+            {
+              "description": "What failed.",
+              "name": "message"
+            },
+            {
+              "description": "The retry button, shown while retryable is set.",
+              "name": "retry-button"
+            },
+            {
+              "description": "What the person can do next.",
+              "name": "suggestion"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "busy",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "busy",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "handleRetry",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Fires `retry`, unless a retry is already under way."
+            },
+            {
+              "kind": "field",
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "heading",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "message",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "message",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "retryable",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "retryable",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "retryLabel",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Retry\"",
+              "attribute": "retry-label",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "suggestion",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "suggestion",
+              "reflects": true
+            }
+          ],
+          "events": [
+            {
+              "description": "Emitted when the retry button is activated, unless busy is set.",
+              "name": "retry"
+            }
+          ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Error notice with a message, a recovery suggestion and an optional retry action, built on violet-alert.",
+          "attributes": [
+            {
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "heading"
+            },
+            {
+              "name": "message",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "message"
+            },
+            {
+              "name": "suggestion",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "suggestion"
+            },
+            {
+              "name": "retryable",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "retryable"
+            },
+            {
+              "name": "retry-label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Retry\"",
+              "fieldName": "retryLabel"
+            },
+            {
+              "name": "busy",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "busy"
+            }
+          ],
+          "customElement": true,
+          "tagName": "violet-error-notice",
+          "slots": []
+        },
+        {
+          "kind": "variable",
+          "name": "violetErrorNoticeDefinition",
+          "default": "{ name: \"violet-error-notice\", template, styles, } satisfies PartialFASTElementDefinition",
+          "description": "The FAST definition of `<violet-error-notice>`; `defineVioletErrorNotice` in `./violet-error-notice.define` registers it."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "VioletErrorNotice",
+          "declaration": {
+            "name": "VioletErrorNotice",
+            "module": "src/error-notice/violet-error-notice.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetErrorNoticeDefinition",
+          "declaration": {
+            "name": "violetErrorNoticeDefinition",
+            "module": "src/error-notice/violet-error-notice.ts"
           }
         }
       ]

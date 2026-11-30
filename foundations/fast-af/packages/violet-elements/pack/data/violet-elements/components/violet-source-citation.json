@@ -6,7 +6,18 @@
 			"violations": 0
 		},
 		"role": [],
-		"statements": []
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "source-citation.badge",
+				"text": "The index badge is hidden from assistive technology, so the number is not read. When the text refers to sources by number, put the number in source-title too."
+			},
+			{
+				"basis": "authored",
+				"id": "source-citation.new-tab",
+				"text": "The link opens in a new tab with no warning in its name. Say so nearby, or in source-title, where a new tab would surprise."
+			}
+		]
 	},
 	"api": {
 		"attributes": [
@@ -130,15 +141,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
-			"kind": "usage"
-		},
-		{
-			"kind": "a11y-statement"
-		},
-		{
 			"kind": "role"
 		},
 		{
@@ -159,6 +161,23 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Inline citation of a source: a link for a URL or a document title with an icon, with an optional numbered badge.",
 	"tag": "violet-source-citation",
-	"usage": []
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "source-citation.type",
+			"text": "type is url (default) or document. A url with an href renders a link that opens in a new tab, named by source-title or else the href. document, or a url with no href, renders source-title (else \"Document\") as text."
+		},
+		{
+			"basis": "authored",
+			"id": "source-citation.safe-href",
+			"text": "Only http, https, mailto and relative hrefs become links. Any other scheme, such as javascript:, renders source-title, else the href itself, as plain text."
+		},
+		{
+			"basis": "authored",
+			"id": "source-citation.data",
+			"text": "source-id and media-type render nothing; they are kept for your own use. Default-slot content is added after the title, not instead of it. The title is cut with an ellipsis past --violet-citation-max-width (200px)."
+		}
+	]
 }

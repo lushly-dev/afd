@@ -1,0 +1,28 @@
+{
+  "tag": "violet-reasoning-block",
+  "summary": "Collapsible block for a model's reasoning, collapsed by default, with a toggle labelled by label and a streaming indicator.",
+  "usage": [
+    {
+      "id": "reasoning-block.toggle",
+      "text": "The reasoning goes in the default slot and shows only while expanded, which is off by default. The toggle flips expanded and fires no event. label (default \"Thinking\") is the toggle's text.",
+      "members": ["expanded", "label"]
+    },
+    {
+      "id": "reasoning-block.state",
+      "text": "state is done (default) or streaming. streaming only shows a pulsing dot beside the label, which stops pulsing under reduced motion; it does not expand the block or change the label.",
+      "members": ["state"]
+    }
+  ],
+  "a11y": [
+    {
+      "id": "reasoning-block.toggle-name",
+      "text": "The toggle is a button with aria-expanded and aria-controls, named by label. The streaming dot is hidden from assistive technology, so put streaming in the label, such as \"Thinking...\", if it matters.",
+      "members": ["label", "state", "expanded"]
+    },
+    {
+      "id": "reasoning-block.region",
+      "text": "The content has role region but no accessible name, so it is not exposed as a landmark. Text streamed into it is not announced.",
+      "members": ["expanded"]
+    }
+  ]
+}

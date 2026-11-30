@@ -4,15 +4,15 @@ Written by `node scripts/pack-gaps.mjs` from the committed records in this direc
 This is the backlog of guidance and evidence the pack does not have yet. `pnpm test:stories`
 fails when it is not the report the records give.
 
-- **Components:** 77, 46 with a guide.
-- **Statements:** 232 in component guides, 2 verified by a claim's check.
+- **Components:** 80, 54 with a guide.
+- **Statements:** 270 in component guides, 2 verified by a claim's check.
 
 | Gap | Components |
 | --- | --- |
-| No summary | 31 |
-| No usage statement | 31 |
-| No accessibility statement | 31 |
-| No role, observed or authored | 45 |
+| No summary | 26 |
+| No usage statement | 26 |
+| No accessibility statement | 26 |
+| No role, observed or authored | 47 |
 | No example that mounts again on its own | 3 |
 | An attribute no case showed set | 27 |
 | A slot no case showed filled or empty | 0 |
@@ -24,16 +24,17 @@ fails when it is not the report the records give.
 | `violet-accordion-item` | - | `heading-level` | - |
 | `violet-accordion` | role | - | - |
 | `violet-alert` | role | - | - |
-| `violet-approval-card` | summary, usage, a11y-statement, role | - | - |
+| `violet-approval-card` | role | - | - |
 | `violet-badge` | role | - | - |
 | `violet-breadcrumb` | role | - | - |
-| `violet-button` | role | `aria-description`, `aria-keyshortcuts`, `aria-labelledby`, `aria-pressed` | - |
+| `violet-button` | role | `aria-keyshortcuts`, `aria-labelledby`, `aria-pressed` | - |
 | `violet-calendar` | summary, usage, a11y-statement, role | - | - |
 | `violet-card` | role | - | - |
 | `violet-carousel` | summary, usage, a11y-statement, role | - | - |
 | `violet-chat-composer` | summary, usage, a11y-statement, role | `label` | - |
 | `violet-chat-suggestions` | summary, usage, a11y-statement | - | - |
 | `violet-checkbox` | role | - | - |
+| `violet-collection-state` | role | - | - |
 | `violet-color-picker` | - | `size` | - |
 | `violet-color-swatch` | summary, usage, a11y-statement | - | - |
 | `violet-combobox` | - | `open-on-focus`, `value` | - |
@@ -49,6 +50,7 @@ fails when it is not the report the records give.
 | `violet-date-range-picker` | summary, usage, a11y-statement, role | `open` | - |
 | `violet-dialog` | - | `no-backdrop`, `padding` | - |
 | `violet-empty-state` | role | - | - |
+| `violet-error-notice` | role | - | - |
 | `violet-file-explorer` | summary, usage, a11y-statement, role, example | `load-error` | - |
 | `violet-file-upload` | - | `required`, `size` | - |
 | `violet-gantt` | summary, usage, a11y-statement, role | `aria-label`, `locale` | - |
@@ -66,12 +68,11 @@ fails when it is not the report the records give.
 | `violet-radio-group` | role | `error-text` | - |
 | `violet-radio` | role | - | - |
 | `violet-range-slider` | role | `max`, `min`, `required` | - |
-| `violet-reasoning-block` | summary, usage, a11y-statement | - | - |
 | `violet-segmented-control` | role | - | - |
 | `violet-skeleton` | role | - | - |
 | `violet-slider` | role | `min`, `required` | - |
 | `violet-snackbar` | summary, usage, a11y-statement, role | `announcement` | - |
-| `violet-source-citation` | summary, usage, a11y-statement, role | `source-id` | - |
+| `violet-source-citation` | role | `source-id` | - |
 | `violet-switch` | role | - | - |
 | `violet-tabs` | role, example | - | - |
 | `violet-teaching-tip` | summary, usage, a11y-statement, role | - | - |
@@ -81,7 +82,7 @@ fails when it is not the report the records give.
 | `violet-theme` | role | - | - |
 | `violet-time-picker` | role | `size` | - |
 | `violet-toast` | role | `announcement`, `dismissible` | - |
-| `violet-tool-call-card` | summary, usage, a11y-statement, role | `tool-call-id` | - |
-| `violet-tool-result-card` | summary, usage, a11y-statement, role | - | - |
+| `violet-tool-call-card` | role | `tool-call-id` | - |
+| `violet-tool-result-card` | role | - | - |
 | `violet-tooltip` | - | `anchor`, `open` | - |
 | `violet-tree` | role | - | - |

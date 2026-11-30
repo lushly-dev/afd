@@ -1,0 +1,40 @@
+{
+  "tag": "violet-collection-state",
+  "summary": "Region for a list or search in one of four states: loading, ready (the slotted list), empty or error, with empty and error kept distinct.",
+  "implements": [{ "library": "afd-defaults", "pattern": "collection-states" }],
+  "usage": [
+    {
+      "id": "collection-state.state",
+      "text": "state is loading, ready (default), empty or error; any other value shows the content as ready does. Put the list in the default slot: it stays in the DOM but is hidden unless ready. Map a read's result to state yourself.",
+      "members": ["state"]
+    },
+    {
+      "id": "collection-state.copy",
+      "text": "Empty shows a violet-empty-state from empty-heading (default \"Nothing here yet\") and empty-message; the empty slot replaces it. Error shows a violet-error-notice from error-heading, error-message and suggestion.",
+      "members": [
+        "empty-heading",
+        "empty-message",
+        "empty",
+        "error-heading",
+        "error-message",
+        "suggestion"
+      ]
+    },
+    {
+      "id": "collection-state.retry",
+      "text": "With retryable, the error state's retry button (retry-label) fires retry from the collection state; while busy it ignores clicks. Leaving the error state removes the focused button, so move focus to the list or a heading.",
+      "members": ["retryable", "retry-label", "retry", "busy"]
+    }
+  ],
+  "a11y": [
+    {
+      "id": "collection-state.announce",
+      "text": "A role=status region, kept in every state but empty, holds loading-label (default \"Loading\") while loading, so a change from ready or error to loading is announced. Empty has no live region and never alerts.",
+      "members": ["loading-label", "state"]
+    },
+    {
+      "id": "collection-state.list-name",
+      "text": "The slotted list keeps its own role and name, so name it, for example with label on violet-listbox."
+    }
+  ]
+}

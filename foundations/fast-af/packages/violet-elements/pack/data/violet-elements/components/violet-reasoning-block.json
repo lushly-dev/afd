@@ -12,7 +12,18 @@
 				"state": "default"
 			}
 		],
-		"statements": []
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "reasoning-block.toggle-name",
+				"text": "The toggle is a button with aria-expanded and aria-controls, named by label. The streaming dot is hidden from assistive technology, so put streaming in the label, such as \"Thinking...\", if it matters."
+			},
+			{
+				"basis": "authored",
+				"id": "reasoning-block.region",
+				"text": "The content has role region but no accessible name, so it is not exposed as a landmark. Text streamed into it is not announced."
+			}
+		]
 	},
 	"api": {
 		"attributes": [
@@ -107,17 +118,7 @@
 		}
 	],
 	"format": 2,
-	"gaps": [
-		{
-			"kind": "summary"
-		},
-		{
-			"kind": "usage"
-		},
-		{
-			"kind": "a11y-statement"
-		}
-	],
+	"gaps": [],
 	"import": "@lushly-dev/violet-elements",
 	"rules": [
 		"import.root",
@@ -127,6 +128,18 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Collapsible block for a model's reasoning, collapsed by default, with a toggle labelled by label and a streaming indicator.",
 	"tag": "violet-reasoning-block",
-	"usage": []
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "reasoning-block.toggle",
+			"text": "The reasoning goes in the default slot and shows only while expanded, which is off by default. The toggle flips expanded and fires no event. label (default \"Thinking\") is the toggle's text."
+		},
+		{
+			"basis": "authored",
+			"id": "reasoning-block.state",
+			"text": "state is done (default) or streaming. streaming only shows a pulsing dot beside the label, which stops pulsing under reduced motion; it does not expand the block or change the label."
+		}
+	]
 }

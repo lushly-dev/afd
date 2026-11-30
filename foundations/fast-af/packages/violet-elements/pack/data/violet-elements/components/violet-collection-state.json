@@ -1,0 +1,252 @@
+{
+	"a11y": {
+		"axe": {
+			"basis": "observed",
+			"exceptions": [],
+			"violations": 0
+		},
+		"role": [],
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "collection-state.announce",
+				"text": "A role=status region, kept in every state but empty, holds loading-label (default \"Loading\") while loading, so a change from ready or error to loading is announced. Empty has no live region and never alerts."
+			},
+			{
+				"basis": "authored",
+				"id": "collection-state.list-name",
+				"text": "The slotted list keeps its own role and name, so name it, for example with label on violet-listbox."
+			}
+		]
+	},
+	"api": {
+		"attributes": [
+			{
+				"basis": "observed",
+				"default": false,
+				"name": "busy",
+				"property": "busy",
+				"rules": [
+					"taxonomy.busy"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": "Nothing here yet",
+				"name": "empty-heading",
+				"property": "emptyHeading",
+				"rules": [
+					"taxonomy.empty-heading"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "empty-message",
+				"property": "emptyMessage",
+				"rules": [
+					"taxonomy.empty-message"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "error-heading",
+				"property": "errorHeading",
+				"rules": [
+					"taxonomy.error-heading"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "error-message",
+				"property": "errorMessage",
+				"rules": [
+					"taxonomy.error-message",
+					"taxonomy.error-message.not-for"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "Loading",
+				"name": "loading-label",
+				"property": "loadingLabel",
+				"rules": [
+					"taxonomy.loading-label"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "Retry",
+				"name": "retry-label",
+				"property": "retryLabel",
+				"rules": [
+					"taxonomy.retry-label"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": false,
+				"name": "retryable",
+				"property": "retryable",
+				"rules": [
+					"taxonomy.retryable"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": "ready",
+				"name": "state",
+				"property": "state",
+				"rules": [
+					"taxonomy.state"
+				],
+				"type": "\"loading\" | \"ready\" | \"empty\" | \"error\"",
+				"values": [
+					{
+						"basis": "observed",
+						"value": "loading"
+					},
+					{
+						"basis": "observed",
+						"value": "ready"
+					},
+					{
+						"basis": "observed",
+						"value": "empty"
+					},
+					{
+						"basis": "observed",
+						"value": "error"
+					}
+				]
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "suggestion",
+				"property": "suggestion",
+				"rules": [
+					"taxonomy.suggestion"
+				],
+				"type": "string"
+			}
+		],
+		"commands": [],
+		"cssProperties": [],
+		"events": [
+			{
+				"basis": "declared",
+				"description": "Emitted when the error state's retry button is activated, unless busy is set.",
+				"name": "retry"
+			}
+		],
+		"slots": [
+			{
+				"accepts": [
+					"violet-listbox"
+				],
+				"basis": "observed",
+				"description": "The collection, shown only in the ready state.",
+				"name": ""
+			},
+			{
+				"basis": "observed",
+				"description": "Replaces the default empty state, for example to add an action.",
+				"name": "empty"
+			}
+		]
+	},
+	"examples": [
+		{
+			"basis": "observed",
+			"from": "components-collection-state--empty",
+			"html": "<div style=\"max-inline-size: 28rem;\"><violet-collection-state empty-heading=\"No greetings yet\" empty-message=\"Greetings people send you will show up here.\" error-heading error-message=\"Could not load greetings: the server did not answer.\" loading-label=\"Loading greetings\" retry-label=\"Retry\" retryable state=\"empty\" suggestion=\"Check your connection, then retry.\"><violet-listbox label=\"Greetings\"><violet-option active aria-selected=\"false\" id=\"violet-option-1\" label role=\"option\">Ada Lovelace</violet-option><violet-option aria-selected=\"false\" id=\"violet-option-2\" label role=\"option\">Grace Hopper</violet-option><violet-option aria-selected=\"false\" id=\"violet-option-3\" label role=\"option\">Katherine Johnson</violet-option></violet-listbox></violet-collection-state></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-collection-state--failed",
+			"html": "<div style=\"max-inline-size: 28rem;\"><violet-collection-state empty-heading=\"No greetings yet\" empty-message=\"Greetings people send you will show up here.\" error-heading=\"Greetings are unavailable\" error-message=\"Could not load greetings: the server did not answer.\" loading-label=\"Loading greetings\" retry-label=\"Try again\" retryable state=\"error\" suggestion=\"Check your connection, then retry.\"><violet-listbox label=\"Greetings\"><violet-option active aria-selected=\"false\" id=\"violet-option-1\" label role=\"option\">Ada Lovelace</violet-option><violet-option aria-selected=\"false\" id=\"violet-option-2\" label role=\"option\">Grace Hopper</violet-option><violet-option aria-selected=\"false\" id=\"violet-option-3\" label role=\"option\">Katherine Johnson</violet-option></violet-listbox></violet-collection-state></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-collection-state--loading",
+			"html": "<div style=\"max-inline-size: 28rem;\"><violet-collection-state empty-heading=\"No greetings yet\" empty-message=\"Greetings people send you will show up here.\" error-heading error-message=\"Could not load greetings: the server did not answer.\" loading-label=\"Loading greetings\" retry-label=\"Retry\" retryable state=\"loading\" suggestion=\"Check your connection, then retry.\"><violet-listbox label=\"Greetings\"><violet-option active aria-selected=\"false\" id=\"violet-option-1\" label role=\"option\">Ada Lovelace</violet-option><violet-option aria-selected=\"false\" id=\"violet-option-2\" label role=\"option\">Grace Hopper</violet-option><violet-option aria-selected=\"false\" id=\"violet-option-3\" label role=\"option\">Katherine Johnson</violet-option></violet-listbox></violet-collection-state></div>"
+		}
+	],
+	"format": 2,
+	"gaps": [
+		{
+			"kind": "role"
+		}
+	],
+	"import": "@lushly-dev/violet-elements",
+	"patterns": [
+		{
+			"keep": [
+				{
+					"basis": "verified",
+					"id": "collection-states.keep.populated-accessible"
+				},
+				{
+					"basis": "verified",
+					"id": "collection-states.keep.empty-not-alert"
+				},
+				{
+					"basis": "verified",
+					"id": "collection-states.keep.failed-alert"
+				},
+				{
+					"basis": "ungated",
+					"id": "collection-states.keep.distinguish-empty-from-error"
+				}
+			],
+			"library": "afd-defaults",
+			"pattern": "collection-states"
+		}
+	],
+	"rules": [
+		"import.root",
+		"taxonomy.busy",
+		"taxonomy.empty-heading",
+		"taxonomy.empty-message",
+		"taxonomy.error-heading",
+		"taxonomy.error-message",
+		"taxonomy.error-message.not-for",
+		"taxonomy.loading-label",
+		"taxonomy.retry-label",
+		"taxonomy.retryable",
+		"taxonomy.state",
+		"taxonomy.suggestion",
+		"theme.install"
+	],
+	"status": "stable",
+	"summary": "Region for a list or search in one of four states: loading, ready (the slotted list), empty or error, with empty and error kept distinct.",
+	"tag": "violet-collection-state",
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "collection-state.state",
+			"text": "state is loading, ready (default), empty or error; any other value shows the content as ready does. Put the list in the default slot: it stays in the DOM but is hidden unless ready. Map a read's result to state yourself."
+		},
+		{
+			"basis": "authored",
+			"id": "collection-state.copy",
+			"text": "Empty shows a violet-empty-state from empty-heading (default \"Nothing here yet\") and empty-message; the empty slot replaces it. Error shows a violet-error-notice from error-heading, error-message and suggestion."
+		},
+		{
+			"basis": "authored",
+			"id": "collection-state.retry",
+			"text": "With retryable, the error state's retry button (retry-label) fires retry from the collection state; while busy it ignores clicks. Leaving the error state removes the focused button, so move focus to the list or a heading."
+		}
+	]
+}

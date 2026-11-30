@@ -1,0 +1,169 @@
+{
+	"a11y": {
+		"axe": {
+			"basis": "observed",
+			"exceptions": [],
+			"violations": 0
+		},
+		"role": [],
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "error-notice.announce",
+				"text": "The heading, message and suggestion are in a role=alert region, announced when the notice appears or its text changes. The retry button is outside that region, so it is not read twice."
+			},
+			{
+				"basis": "authored",
+				"id": "error-notice.heading",
+				"text": "heading renders as a p, not a heading element, so it does not change the page outline."
+			}
+		]
+	},
+	"api": {
+		"attributes": [
+			{
+				"basis": "observed",
+				"default": false,
+				"name": "busy",
+				"property": "busy",
+				"rules": [
+					"taxonomy.busy"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "heading",
+				"property": "heading",
+				"rules": [
+					"taxonomy.heading"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "message",
+				"property": "message",
+				"rules": [
+					"taxonomy.message"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "Retry",
+				"name": "retry-label",
+				"property": "retryLabel",
+				"rules": [
+					"taxonomy.retry-label"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": false,
+				"name": "retryable",
+				"property": "retryable",
+				"rules": [
+					"taxonomy.retryable"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "suggestion",
+				"property": "suggestion",
+				"rules": [
+					"taxonomy.suggestion"
+				],
+				"type": "string"
+			}
+		],
+		"commands": [],
+		"cssProperties": [],
+		"events": [
+			{
+				"basis": "declared",
+				"description": "Emitted when the retry button is activated, unless busy is set.",
+				"name": "retry"
+			}
+		],
+		"slots": []
+	},
+	"examples": [
+		{
+			"basis": "observed",
+			"from": "components-error-notice--not-retryable",
+			"html": "<div style=\"max-inline-size: 32rem;\"><violet-error-notice heading message=\"Todo todo-42 not found\" retry-label=\"Retry\" suggestion=\"Use todo-list to see available todos\"></violet-error-notice></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-error-notice--overview",
+			"html": "<div style=\"max-inline-size: 32rem;\"><violet-error-notice heading=\"Could not save the planting plan\" message=\"The nursery's stock service did not answer in time.\" retry-label=\"Retry\" retryable suggestion=\"Check your connection, then retry. Your changes are kept.\"></violet-error-notice></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-error-notice--pattern-error-recovery",
+			"html": "<div style=\"max-inline-size: 32rem;\"><violet-error-notice heading message=\"Todo todo-42 not found\" retry-label=\"Retry\" retryable suggestion=\"Use todo-list to see available todos\"></violet-error-notice></div>"
+		}
+	],
+	"format": 2,
+	"gaps": [
+		{
+			"kind": "role"
+		}
+	],
+	"import": "@lushly-dev/violet-elements",
+	"patterns": [
+		{
+			"keep": [
+				{
+					"basis": "verified",
+					"id": "error-recovery.keep.alert-role"
+				},
+				{
+					"basis": "verified",
+					"id": "error-recovery.keep.recovery-operable"
+				},
+				{
+					"basis": "verified",
+					"id": "error-recovery.keep.fits-narrow"
+				},
+				{
+					"basis": "ungated",
+					"id": "error-recovery.keep.clear-next-step"
+				}
+			],
+			"library": "afd-defaults",
+			"pattern": "error-recovery"
+		}
+	],
+	"rules": [
+		"import.root",
+		"taxonomy.busy",
+		"taxonomy.heading",
+		"taxonomy.message",
+		"taxonomy.retry-label",
+		"taxonomy.retryable",
+		"taxonomy.suggestion",
+		"theme.install"
+	],
+	"status": "stable",
+	"summary": "Failure notice with what went wrong, a recovery suggestion and an optional retry button, built on a danger violet-alert.",
+	"tag": "violet-error-notice",
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "error-notice.plain-properties",
+			"text": "It takes plain text and knows nothing about commands. Map a failed result yourself: message from error.message, suggestion from error.suggestion, retryable from error.retryable. Leave a field empty to hide it."
+		},
+		{
+			"basis": "authored",
+			"id": "error-notice.retry",
+			"text": "retryable shows a button labelled by retry-label (default \"Retry\") that fires retry. While busy it shows a spinner, is described as \"Working\", ignores clicks and keeps focus. Clear busy, and the notice, yourself."
+		}
+	]
+}

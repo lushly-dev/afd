@@ -76,7 +76,7 @@
 				"type": "string | null"
 			},
 			{
-				"basis": "declared",
+				"basis": "observed",
 				"description": "Plain-text description forwarded to the inner button.",
 				"name": "aria-description",
 				"property": "ariaDescription",
@@ -211,7 +211,8 @@
 			},
 			{
 				"accepts": [
-					"violet-icon"
+					"violet-icon",
+					"violet-spinner"
 				],
 				"basis": "observed",
 				"description": "Leading inline content such as an icon.",
@@ -240,11 +241,6 @@
 	"gaps": [
 		{
 			"kind": "role"
-		},
-		{
-			"kind": "unobserved",
-			"name": "aria-description",
-			"section": "attributes"
 		},
 		{
 			"kind": "unobserved",
