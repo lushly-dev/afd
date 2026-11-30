@@ -77,7 +77,7 @@ class CommandMetadata:
         input_schema: Pydantic model for input validation.
         output_schema: Pydantic model for output (optional).
         tags: Tags for categorization.
-        mutation: Whether this command modifies state.
+        mutation: Whether this command modifies state (``None`` is unset).
         examples: Example inputs for documentation.
     """
 
@@ -87,7 +87,7 @@ class CommandMetadata:
     input_schema: type[BaseModel] | dict[str, Any] | None = None
     output_schema: type[BaseModel] | None = None
     tags: list[str] = field(default_factory=list)
-    mutation: bool = False
+    mutation: bool | None = None
     examples: list[CommandExample] = field(default_factory=list)
     requires: list[str] = field(default_factory=list)
     contexts: list[str] = field(default_factory=list)
@@ -119,7 +119,7 @@ def define_command(
     input_schema: type[BaseModel] | dict[str, Any] | None = None,
     output_schema: type[BaseModel] | None = None,
     tags: list[str] | None = None,
-    mutation: bool = False,
+    mutation: bool | None = None,
     examples: list[ExampleInput] | None = None,
     requires: list[str] | None = None,
     contexts: list[str] | None = None,
@@ -155,7 +155,7 @@ def define_command(
         input_schema: Pydantic model class for validating input.
         output_schema: Pydantic model class for the output (optional).
         tags: Tags for categorization and filtering.
-        mutation: Whether this command modifies state (default False).
+        mutation: Whether this command modifies state (default None, unset).
         examples: Example inputs for documentation.
         requires: Related prerequisite commands (metadata only).
         contexts: Context names that scope this command.

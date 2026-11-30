@@ -16,6 +16,7 @@
 #include "detail/utf8.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 constexpr std::size_t max_condition_depth = 128;
@@ -539,16 +540,18 @@ PipelineResult finish(const PipelineRequest& request, std::vector<StepResult> st
     PipelineResult result;
     PipelineMetadata& metadata = result.metadata;
     bool any_success = false;
+    std::optional<std::size_t> last_success_index;
     double minimum = 1;
-    for (const auto& step : steps) {
+    for (std::size_t idx = 0; idx < steps.size(); ++idx) {
+        const auto& step = steps[idx];
         const StepMetadata empty;
         const StepMetadata& meta = step.metadata ? *step.metadata : empty;
         if (step.status == StepStatus::success) {
             const double confidence = meta.confidence.value_or(1.0);
             minimum = any_success ? (std::min)(minimum, confidence) : confidence;
             any_success = true;
+            last_success_index = idx;
             ++metadata.completed_steps;
-            result.data = step.data;
             metadata.confidence_breakdown.push_back(
                 {step.index, step.alias, step.command, confidence, meta.reasoning});
             if (meta.reasoning && !meta.reasoning->empty()) {
@@ -580,6 +583,9 @@ PipelineResult finish(const PipelineRequest& request, std::vector<StepResult> st
                 metadata.alternatives.push_back(std::move(tagged));
             }
         }
+    }
+    if (last_success_index) {
+        result.data = steps[*last_success_index].data;
     }
     metadata.confidence = any_success ? minimum : 0;
     metadata.execution_time_ms = detail::round2(elapsed_ms);
@@ -857,22 +863,34 @@ bool evaluate_condition(const Json& condition, const PipelineContext& context) {
     return false;
 }
 
-PipelineResult execute_pipeline(const PipelineRequest& request, const CommandExecutor& execute,
-                                const CommandContext& context, const ExecutorOptions& options) {
-    // Typed requests go through the same envelope checks as JSON ones.
-    return execute_pipeline(Json(request), execute, context, options);
+namespace {
+
+std::optional<CommandError> validate_pipeline_request(const PipelineRequest& request) {
+    for (const auto& step : request.steps) {
+        if (detail::is_blank(step.command)) {
+            return invalid_pipeline_error();
+        }
+        if (step.input && !step.input->is_object()) {
+            return invalid_pipeline_error();
+        }
+        if (step.when && !valid_condition(*step.when, 0)) {
+            return invalid_pipeline_error();
+        }
+    }
+    if (request.options && request.options->timeout_ms) {
+        const double timeout = *request.options->timeout_ms;
+        if (!std::isfinite(timeout) || timeout < 0) {
+            return invalid_pipeline_error();
+        }
+    }
+    return std::nullopt;
 }
 
-PipelineResult execute_pipeline(const Json& raw_request, const CommandExecutor& execute,
-                                const CommandContext& context, const ExecutorOptions& options) {
-    const auto clock = options.clock ? options.clock : std::make_shared<SystemClock>();
-    const double start = clock->steady_ms();
-
-    auto parsed = parse_pipeline_request(raw_request);
-    if (!parsed) {
-        return rejected(parsed.error());
-    }
-    const PipelineRequest& request = *parsed;
+PipelineResult execute_pipeline_validated(const PipelineRequest& request,
+                                          const CommandExecutor& execute,
+                                          const CommandContext& context,
+                                          const ExecutorOptions& options,
+                                          const std::shared_ptr<const Clock>& clock, double start) {
     if (request.steps.empty()) {
         return rejected(std::nullopt);
     }
@@ -905,6 +923,7 @@ PipelineResult execute_pipeline(const Json& raw_request, const CommandExecutor& 
     }
     if (unsupported) {
         std::vector<StepResult> steps;
+        steps.reserve(request.steps.size());
         for (std::size_t i = 0; i < request.steps.size(); ++i) {
             StepResult step =
                 step_result(i, request.steps[i],
@@ -947,6 +966,7 @@ PipelineResult execute_pipeline(const Json& raw_request, const CommandExecutor& 
     PipelineContext pipeline;
     pipeline.pipeline_input = request.input;
     std::vector<StepResult>& steps = pipeline.steps;
+    steps.reserve(request.steps.size());
 
     for (std::size_t i = 0; i < request.steps.size(); ++i) {
         const PipelineStep& step = request.steps[i];
@@ -1019,21 +1039,26 @@ PipelineResult execute_pipeline(const Json& raw_request, const CommandExecutor& 
         const double elapsed = detail::round2(clock->steady_ms() - step_start);
         if (result.success) {
             StepResult success = step_result(i, step, StepStatus::success);
-            success.data = result.data;
+            success.data = std::move(result.data);
             success.execution_time_ms = elapsed;
-            success.metadata = StepMetadata{result.confidence, result.reasoning,    result.warnings,
-                                            result.sources,    result.alternatives, Json::object()};
+            success.metadata = StepMetadata{result.confidence,
+                                            std::move(result.reasoning),
+                                            std::move(result.warnings),
+                                            std::move(result.sources),
+                                            std::move(result.alternatives),
+                                            Json::object()};
             steps.push_back(std::move(success));
             pipeline.previous_success = steps.size() - 1;
         } else {
-            StepResult failed = step_result(i, step, StepStatus::failure);
-            failed.error = result.error;
-            failed.execution_time_ms = elapsed;
-            steps.push_back(std::move(failed));
             const bool timed_out =
                 result.error && result.error->code == error_codes::PIPELINE_TIMEOUT;
+            std::optional<CommandError> skip_error = timed_out ? result.error : std::nullopt;
+            StepResult failed = step_result(i, step, StepStatus::failure);
+            failed.error = std::move(result.error);
+            failed.execution_time_ms = elapsed;
+            steps.push_back(std::move(failed));
             if (!pipeline_options.continue_on_failure.value_or(false) || timed_out) {
-                skip_rest(steps, i + 1, timed_out ? result.error : std::nullopt);
+                skip_rest(steps, i + 1, skip_error);
                 break;
             }
         }
@@ -1049,4 +1074,31 @@ PipelineResult execute_pipeline(const Json& raw_request, const CommandExecutor& 
     return finish(request, std::move(finished), clock->steady_ms() - start);
 }
 
+} // namespace
+
+PipelineResult execute_pipeline(const PipelineRequest& request, const CommandExecutor& execute,
+                                const CommandContext& context, const ExecutorOptions& options) {
+    const auto clock = options.clock ? options.clock : std::make_shared<SystemClock>();
+    const double start = clock->steady_ms();
+    // Snapshot the typed request once at the boundary so an executor callback mutating the
+    // caller's `PipelineRequest` cannot invalidate references or alter later validated steps.
+    const PipelineRequest snapshot = request;
+    if (auto error = validate_pipeline_request(snapshot)) {
+        return rejected(std::move(*error));
+    }
+    return execute_pipeline_validated(snapshot, execute, context, options, clock, start);
+}
+
+PipelineResult execute_pipeline(const Json& raw_request, const CommandExecutor& execute,
+                                const CommandContext& context, const ExecutorOptions& options) {
+    const auto clock = options.clock ? options.clock : std::make_shared<SystemClock>();
+    const double start = clock->steady_ms();
+    auto parsed = parse_pipeline_request(raw_request);
+    if (!parsed) {
+        return rejected(parsed.error());
+    }
+    return execute_pipeline_validated(*parsed, execute, context, options, clock, start);
+}
+
+} // namespace v0_3
 } // namespace afd

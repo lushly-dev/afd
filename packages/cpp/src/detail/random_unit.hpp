@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstddef>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// Clamps a `RandomSource::next()` sample into `[0.0, 1.0)`.
 [[nodiscard]] inline double clamp_unit_random(double value) noexcept {
@@ -30,4 +32,6 @@ namespace afd::detail {
     return index < bound ? index : bound - 1;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

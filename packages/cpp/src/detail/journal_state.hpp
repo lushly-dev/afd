@@ -11,7 +11,9 @@
 #include <optional>
 #include <string_view>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// The tape a recording clock or random source writes to, which a call that must stay off it
 /// marks truncated (spec/journal.md).
@@ -80,4 +82,6 @@ inline std::optional<Interface> parse_surface(std::string_view name) noexcept {
     return std::nullopt;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

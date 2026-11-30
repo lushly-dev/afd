@@ -319,7 +319,7 @@ async fn overrides_rename_set_effects_and_an_instance_prefix_replaces_the_domain
         .into_iter()
         .find(|c| c.name == "tk-say")
         .unwrap();
-    assert!(say.mutation, "plugin-state is a mutation");
+    assert!(say.is_mutation(), "plugin-state is a mutation");
     assert_eq!(say.confirm_prompt.as_deref(), Some("Say it?"));
     assert_eq!(say.destructive, Some(true));
     assert_eq!(
@@ -331,7 +331,15 @@ async fn overrides_rename_set_effects_and_an_instance_prefix_replaces_the_domain
         .into_iter()
         .find(|c| c.name == "tk-env-names")
         .unwrap();
-    assert!(!inspect.mutation);
+    assert_eq!(inspect.mutation, Some(false));
+    assert_eq!(
+        registry.get_tool("tk-env-names").unwrap()["annotations"]["readOnlyHint"],
+        true
+    );
+    assert_eq!(
+        registry.get_tool("tk-env-names").unwrap()["_meta"]["mutation"],
+        false
+    );
     assert_eq!(inspect.destructive, None, "not destructive unless declared");
     // Every other tool defaults to `external`.
     let other = registry
@@ -339,7 +347,7 @@ async fn overrides_rename_set_effects_and_an_instance_prefix_replaces_the_domain
         .into_iter()
         .find(|c| c.name == "tk-pid")
         .unwrap();
-    assert!(other.mutation);
+    assert!(other.is_mutation());
     let shown = show(&host, "fx").await;
     assert_eq!(shown["mount"]["prefix"], "tk");
 }

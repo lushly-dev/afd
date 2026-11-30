@@ -94,7 +94,8 @@ def command_to_mcp_tool(command: CommandDefinition) -> dict[str, Any]:
     # spec/command-metadata.md: tools/list _meta leads with the category, as TypeScript's does.
     if command.category is not None:
         meta["category"] = command.category
-    meta["mutation"] = command.mutation
+    if command.mutation is not None:
+        meta["mutation"] = command.mutation
     if command.idempotency is not None:
         meta["idempotency"] = command.idempotency
     # Planning signals only: title and confirm_prompt are display text and stay out of _meta.
@@ -133,15 +134,19 @@ def command_to_mcp_tool(command: CommandDefinition) -> dict[str, Any]:
 def command_tool_annotations(command: CommandDefinition) -> dict[str, bool] | None:
     """MCP tool annotations for a command (``spec/command-metadata.md``, "Annotations").
 
-    Only what the command declares is reported. ``mutation`` has no unset state in
-    Python, so a mutation gives ``readOnlyHint: False`` and ``destructiveHint`` from
-    ``destructive`` (``False`` when unset), and anything else gives nothing.
-    ``idempotency="natural"`` adds ``idempotentHint: True`` (``spec/idempotency.md``, D2); no
-    other value, and no default, reports it.
+    Only what the command declares is reported: ``mutation=False`` gives
+    ``readOnlyHint: True``; ``mutation=True`` gives ``readOnlyHint: False`` and
+    ``destructiveHint`` from ``destructive`` (``False`` when unset); an unset
+    ``mutation`` (``None``) gives neither. ``idempotency="natural"`` adds
+    ``idempotentHint: True`` (``spec/idempotency.md``, D2); no other value, and
+    no default, reports it.
     """
     annotations: dict[str, bool] = {}
-    if command.mutation:
-        annotations = {"readOnlyHint": False, "destructiveHint": bool(command.destructive)}
+    if command.mutation is False:
+        annotations["readOnlyHint"] = True
+    elif command.mutation is True:
+        annotations["readOnlyHint"] = False
+        annotations["destructiveHint"] = bool(command.destructive)
     if command.idempotency == "natural":
         annotations["idempotentHint"] = True
     return annotations or None

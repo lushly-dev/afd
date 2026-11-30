@@ -41,7 +41,7 @@ These keep their own work; this review only cross-references them.
 
 - [#1740](https://github.com/lushly-dev/afd/issues/1740) spec: error-code entries with retryability and profile, and a reserved prefix for hosts; merged in #1950
 
-- [#1741](https://github.com/lushly-dev/afd/issues/1741) mcp: read-only hints from Python, Rust and C++, and a typed error in every outputSchema
+- [#1741](https://github.com/lushly-dev/afd/issues/1741) mcp: read-only hints from Python, Rust and C++, and a typed error in every outputSchema; merged in #3422
 
 - [#1742](https://github.com/lushly-dev/afd/issues/1742) docs: a decision record on four hand-written implementations, a shared core or explicit tiers; merged in #3103, [decided](../implementation-strategy/proposal.md#the-owners-decisions) 2026-11-28 (follow-ups #3132, #3133, #3134)
 
@@ -109,11 +109,11 @@ These keep their own work; this review only cross-references them.
 
 - [#1766](https://github.com/lushly-dev/afd/issues/1766) cpp: the registry honours cancellation and deadlines; a cancelled queued request no longer runs
 
-- [#1767](https://github.com/lushly-dev/afd/issues/1767) cpp: fuzz the stdio server, keep a corpus, build the compiler floor, measure coverage
+- [#1767](https://github.com/lushly-dev/afd/issues/1767) cpp: fuzz the stdio server, keep a corpus, build the compiler floor, measure coverage; merged in #3422
 
-- [#1768](https://github.com/lushly-dev/afd/issues/1768) cpp: hot-path copies in pipeline resolution, CommandContext and the middleware chain
+- [#1768](https://github.com/lushly-dev/afd/issues/1768) cpp: hot-path copies in pipeline resolution, CommandContext and the middleware chain; merged in #3422
 
-- [#1769](https://github.com/lushly-dev/afd/issues/1769) cpp: an ABI and distribution strategy, and Expected that traps instead of undefined behaviour
+- [#1769](https://github.com/lushly-dev/afd/issues/1769) cpp: an ABI and distribution strategy, and Expected that traps instead of undefined behaviour; merged in #3422
 
 ### Umbel
 

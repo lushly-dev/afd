@@ -17,7 +17,7 @@ impl afd::CommandHandler for Nothing {
 
 fn command(mutation: bool) -> CommandDefinition {
     let mut command = CommandDefinition::new("job-run", "Run a job.", vec![], Nothing);
-    command.mutation = mutation;
+    command.mutation = Some(mutation);
     command
 }
 

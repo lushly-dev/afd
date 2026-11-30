@@ -13,6 +13,7 @@
 #include <string_view>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// The `_meta` key carrying the server's contract advertisement on `server/discover` and
 /// `initialize`.
@@ -69,4 +70,5 @@ build_server_contract(const std::map<std::string, std::string, std::less<>>& pro
 /// profiles.
 [[nodiscard]] std::optional<ServerContract> parse_server_contract(const Json* meta);
 
+} // namespace v0_3
 } // namespace afd

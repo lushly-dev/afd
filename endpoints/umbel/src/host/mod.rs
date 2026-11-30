@@ -88,7 +88,7 @@ fn task_refusal(command: &CommandDefinition) -> Option<&'static str> {
         None
     } else if !command.expose.mcp {
         Some("may run as a task but is not exposed to MCP: only an MCP tools/call becomes a task")
-    } else if !command.mutation {
+    } else if !command.is_mutation() {
         Some(
             "may run as a task but is not a mutation: a read's result carries content, which a task record must not keep",
         )
@@ -834,7 +834,7 @@ fn install_middleware(
     let mutations: HashSet<String> = commands
         .iter()
         .filter(|command| {
-            command.mutation
+            command.is_mutation()
                 && !middleware::UNPROJECTED_MUTATIONS.contains(&command.name.as_str())
                 && !loaded
                     .gate

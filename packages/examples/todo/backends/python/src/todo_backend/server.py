@@ -211,14 +211,18 @@ def create_app(store: Store, env: Env | None = None) -> MCPServer:
     (default: the process environment)."""
     env = os.environ if env is None else env
     commands = create_todo_commands(store, env)
+    raw_strategy = (env.get("TOOL_STRATEGY") or "").strip()
+    tool_strategy = raw_strategy or "grouped"
+    if tool_strategy not in ("grouped", "individual"):
+        raise ValueError(f'TOOL_STRATEGY must be grouped or individual, got "{tool_strategy}"')
     server = create_server(
         name="todo-app",
         version="1.0.0",
         description="A todo list manager demonstrating AFD patterns",
+        # Defaults to grouped (via TOOL_STRATEGY) for conformance's tool_list_grouped;
+        # AFD's default is "individual" since #2632.
+        tool_strategy=tool_strategy,
         middleware=create_todo_middleware(store, env),
-        # Opts into grouped tools, which conformance's tool_list_grouped checks against every
-        # backend; AFD's default is "individual" since #2632.
-        tool_strategy="grouped",
         # off (default), enforce or require-human (spec/confirmations.md).
         confirmations=env.get("CONFIRMATIONS", "off"),
         # Registers afd-context-list, -enter and -exit (todo_backend/contexts.py).

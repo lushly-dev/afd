@@ -369,9 +369,9 @@ impl CommandRegistry {
     /// maxBytes }`), the `scopes` (when not empty), `confirmationMode`, `task` and the extra tool
     /// `_meta` entries, each only when set.
     ///
-    /// A command with `mutation: true` also carries MCP `annotations`
-    /// (`readOnlyHint: false`, `destructiveHint` from `destructive`; `spec/command-metadata.md`). `mutation`
-    /// has no unset state here, so a non-mutating command claims nothing.
+    /// A command with `mutation` set also carries MCP `annotations` (`spec/command-metadata.md`):
+    /// `Some(false)` gives `readOnlyHint: true`; `Some(true)` gives `readOnlyHint: false` and
+    /// `destructiveHint` from `destructive`; `None` gives neither.
     pub fn get_tool(&self, name: &str) -> Option<serde_json::Value> {
         let commands = read_lock(&self.commands);
         let command = commands.by_name.get(name)?;
@@ -385,6 +385,12 @@ impl CommandRegistry {
         }
         if let Some(annotations) = command_tool_annotations(command) {
             tool["annotations"] = annotations;
+        }
+        if let Some(mutation) = command.mutation {
+            if !tool["_meta"].is_object() {
+                tool["_meta"] = serde_json::json!({});
+            }
+            tool["_meta"]["mutation"] = serde_json::json!(mutation);
         }
         if let Some(approval) = approval_mode(command.approval.as_ref()) {
             if !tool["_meta"].is_object() {

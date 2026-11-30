@@ -326,7 +326,7 @@ async fn group_by_names_the_grouped_tools() {
         .with_tool_strategy(ToolStrategy::Grouped)
         .with_group_by(|command| {
             command
-                .mutation
+                .is_mutation()
                 .then(|| "writes".to_owned())
                 .or_else(|| (command.name == "note-add").then(String::new))
         });

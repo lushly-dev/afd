@@ -3,6 +3,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 bool is_optional_string(const Json& actor, const char* key) {
@@ -92,4 +93,5 @@ void to_json(Json& out, const Actor& actor) {
     detail::put(out, "onBehalfOf", actor.on_behalf_of);
 }
 
+} // namespace v0_3
 } // namespace afd

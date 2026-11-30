@@ -18,6 +18,7 @@ add_executable(
     direct_client_test.cpp
     dispatch_vectors_test.cpp
     execution_controls_vectors_test.cpp
+    expected_test.cpp
     handoff_test.cpp
     human_relay_vectors_test.cpp
     helpers_test.cpp
@@ -103,6 +104,14 @@ if(EMSCRIPTEN)
 endif()
 
 add_test(NAME afd_tests COMMAND afd_tests)
+
+add_test(
+    NAME afd_expected_trap
+    COMMAND
+        ${CMAKE_COMMAND} -DAFD_TESTS_BIN=$<TARGET_FILE:afd_tests>
+        "-DAFD_EMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}"
+        -DAFD_ENABLE_EXCEPTIONS=$<BOOL:${AFD_ENABLE_EXCEPTIONS}>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_expected_trap_tests.cmake)
 
 add_test(
     NAME afd_cmake_compiler_policy

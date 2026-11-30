@@ -11,23 +11,26 @@
 #include <string_view>
 #include <utility>
 
+#include "detail/call_state.hpp"
 #include "detail/canonical_json.hpp"
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 namespace {
 
 /// Context keys a declared field cannot take: TypeScript's reserved names, the snake_case and
 /// camelCase names of `CommandContext`'s own members (the digest uses the camelCase ones), and
 /// `source`, which `DirectClient` sets in `extra`, and the engine's dispatch id (spec/dispatch.md,
 /// "The dispatch id") in both spellings.
-constexpr std::array<std::string_view, 35> reserved_context_field_names = {
+constexpr std::array<std::string_view, 36> reserved_context_field_names = {
     // TypeScript's.
     "actor", "approval", "auth", "clock", "credentials", "interface", "random", "session", "signal",
     "timeout", "traceId", "outputBudget",
     // CommandContext's own members, and the names the context digest gives them.
     "trace_id", "timeout_ms", "timeoutMs", "surface", "active_context", "activeContext",
-    "cancellation", "extra", "journal", "direct_approval", "mcp_approval_relay", "journaled_fields",
-    "output_budget", "output_budget_ask", "output_budget_meta_ask",
+    "cancellation", "extra", "call_state", "journal", "direct_approval", "mcp_approval_relay",
+    "journaled_fields", "output_budget", "output_budget_ask", "output_budget_meta_ask",
     // DirectClient's `extra` key.
     "source",
     // The engine's dispatch id.
@@ -254,12 +257,13 @@ std::optional<CommandResult> apply_context_fields(const std::vector<ContextField
 
 JournaledContextValues journaled_context_values(const CommandContext& context) {
     JournaledContextValues out;
-    if (!context.journaled_fields || !context.extra.is_object()) {
+    const CallState* call_state = read_call_state(context);
+    if (!call_state || !call_state->journaled_fields || !context.extra.is_object()) {
         return out;
     }
     Json kept = Json::object();
     std::vector<std::string> omitted;
-    for (const std::string& name : context.journaled_fields->names) {
+    for (const std::string& name : call_state->journaled_fields->names) {
         const auto found = context.extra.find(name);
         if (found == context.extra.end() || found->is_null()) {
             continue;
@@ -282,4 +286,6 @@ JournaledContextValues journaled_context_values(const CommandContext& context) {
     return out;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

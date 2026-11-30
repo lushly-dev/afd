@@ -369,6 +369,24 @@ def test_parse_cpp_exports_namespace_scope_declarations():
     assert kinds["success"] == "function"
 
 
+def test_parse_cpp_exports_sees_through_versioned_inline_namespace():
+    header = """
+    namespace afd {
+    inline namespace v0_3 {
+    struct CommandResult { bool success = false; };
+    bool is_success(const CommandResult& result) noexcept;
+    namespace error_codes { inline constexpr char NOT_FOUND[] = "NOT_FOUND"; }
+    namespace detail { struct Hidden {}; }
+    }  // namespace v0_3
+    }  // namespace afd
+    """
+    assert _cpp_names(parse_cpp_exports(header)) == [
+        "CommandResult",
+        "error_codes",
+        "is_success",
+    ]
+
+
 def test_cpp_literals_and_comments_do_not_confuse_the_scanner():
     header = (
         "namespace afd {\n"

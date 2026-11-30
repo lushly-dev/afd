@@ -19,11 +19,14 @@
 #include <utility>
 #include <vector>
 
+#include "detail/call_state.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/hmac.hpp"
 #include "detail/sha256.hpp"
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 inline constexpr std::string_view approver_meta_key = "dev.afd/approval";
 
@@ -188,7 +191,7 @@ resolve_stdio_approver(const std::function<bool(const CommandContext&)>& approve
                 },
         };
     }
-    context.approver_call =
+    mutate_call_state(context).approver_call =
         std::make_shared<ApproverCall>(carried ? std::optional<Json>(*carried_it) : std::nullopt);
     return {};
 }
@@ -241,4 +244,6 @@ inline CommandError confirmation_not_canonical(const std::vector<std::string>& n
     };
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

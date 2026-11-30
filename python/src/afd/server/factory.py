@@ -582,7 +582,7 @@ class MCPServer:
         input_schema: type[BaseModel] | dict[str, Any] | None = None,
         output_schema: type[BaseModel] | None = None,
         tags: list[str] | None = None,
-        mutation: bool = False,
+        mutation: bool | None = None,
         examples: list[CommandExample | dict[str, Any]] | None = None,
         requires: list[str] | None = None,
         contexts: list[str] | None = None,

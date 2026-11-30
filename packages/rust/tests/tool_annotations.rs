@@ -16,24 +16,40 @@ impl CommandHandler for Noop {
 }
 
 #[test]
-fn only_mutations_carry_annotations() {
+fn tri_state_mutation_controls_annotations() {
     let registry = CommandRegistry::new();
     let mut purge = CommandDefinition::new("todo-purge", "Delete all", vec![], Noop);
-    purge.mutation = true;
+    purge.mutation = Some(true);
     registry.register(purge).unwrap();
     registry
-        .register(CommandDefinition::new("todo-list", "List", vec![], Noop))
+        .register(CommandDefinition::new("todo-list", "List", vec![], Noop).with_mutation(false))
+        .unwrap();
+    registry
+        .register(CommandDefinition::new(
+            "todo-ping",
+            "Unset mutation",
+            vec![],
+            Noop,
+        ))
         .unwrap();
 
+    let purge_tool = registry.get_tool("todo-purge").unwrap();
     assert_eq!(
-        registry.get_tool("todo-purge").unwrap()["annotations"],
+        purge_tool["annotations"],
         json!({ "readOnlyHint": false, "destructiveHint": false })
     );
-    // `mutation` defaults to false and has no unset state, so nothing is claimed.
-    assert!(registry
-        .get_tool("todo-list")
-        .unwrap()
-        .get("annotations")
+    assert_eq!(purge_tool["_meta"]["mutation"], json!(true));
+
+    let list_tool = registry.get_tool("todo-list").unwrap();
+    assert_eq!(list_tool["annotations"], json!({ "readOnlyHint": true }));
+    assert_eq!(list_tool["_meta"]["mutation"], json!(false));
+
+    // Unset `mutation` claims nothing.
+    let ping_tool = registry.get_tool("todo-ping").unwrap();
+    assert!(ping_tool.get("annotations").is_none());
+    assert!(ping_tool
+        .get("_meta")
+        .and_then(|meta| meta.get("mutation"))
         .is_none());
 }
 

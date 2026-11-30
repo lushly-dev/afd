@@ -15,26 +15,38 @@ def _server():
     async def purge(input):
         return success({})
 
-    @server.command(name="todo-list", description="List", expose=MCP)
+    @server.command(name="todo-list", description="List", mutation=False, expose=MCP)
     async def listing(input):
         return success([])
+
+    @server.command(name="todo-ping", description="Unset mutation", expose=MCP)
+    async def ping(input):
+        return success({})
 
     return server
 
 
-def test_tool_definitions_carry_annotations_only_for_declared_mutations():
+def test_tool_definitions_carry_tri_state_mutation_annotations():
     tools = {tool["name"]: tool for tool in _server().get_tool_definitions()}
     assert tools["todo-purge"]["annotations"] == {"readOnlyHint": False, "destructiveHint": False}
-    # `mutation` defaults to False and has no unset state, so nothing is claimed.
-    assert "annotations" not in tools["todo-list"]
+    assert tools["todo-purge"]["_meta"]["mutation"] is True
+    assert tools["todo-list"]["annotations"] == {"readOnlyHint": True}
+    assert tools["todo-list"]["_meta"]["mutation"] is False
+    # Unset `mutation` claims nothing and omits `_meta.mutation`.
+    assert "annotations" not in tools["todo-ping"]
+    assert "mutation" not in tools["todo-ping"].get("_meta", {})
 
 
 @pytest.mark.asyncio
 async def test_annotations_reach_the_wire():
     mcp = _server()._create_mcp_server()
     tools = {tool.name: tool for tool in await mcp.list_tools()}
-    dumped = tools["todo-purge"].model_dump(by_alias=True, exclude_none=True)
-    assert dumped["annotations"] == {"readOnlyHint": False, "destructiveHint": False}
+    dumped_purge = tools["todo-purge"].model_dump(by_alias=True, exclude_none=True)
+    assert dumped_purge["annotations"] == {"readOnlyHint": False, "destructiveHint": False}
+    dumped_list = tools["todo-list"].model_dump(by_alias=True, exclude_none=True)
+    assert dumped_list["annotations"] == {"readOnlyHint": True}
+    dumped_ping = tools["todo-ping"].model_dump(by_alias=True, exclude_none=True)
+    assert "annotations" not in dumped_ping
 
 
 def _trust_server(tool_strategy="individual"):
@@ -68,7 +80,7 @@ def test_destructive_sets_destructive_hint_and_meta():
     assert clear["_meta"]["undoable"] is False
     assert "confirmPrompt" not in clear["_meta"]
     # Unset fields are omitted, never reported as null.
-    assert not {"destructive", "undoable"} & tools["todo-list"]["_meta"].keys()
+    assert not {"destructive", "undoable"} & tools["todo-list"].get("_meta", {}).keys()
 
 
 @pytest.mark.asyncio

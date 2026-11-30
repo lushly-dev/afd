@@ -24,6 +24,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// Normative default cap on reported issues per `VALIDATION_ERROR` (spec/execution-controls.md).
 inline constexpr std::size_t default_max_validation_issues = 100;
@@ -78,4 +79,5 @@ std::string format_validation_errors(const std::vector<ValidationIssue>& errors)
 /// expectedFields, unexpectedFields and missingFields (empty lists omitted).
 CommandError validation_failure_error(const ValidationFailure& failure);
 
+} // namespace v0_3
 } // namespace afd

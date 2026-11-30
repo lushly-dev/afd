@@ -580,7 +580,7 @@ fn the_read_only_forwarded_commands_match_the_sealed_registry() {
         .list()
         .iter()
         .filter(|command| {
-            command.expose.mcp && !command.mutation && !LOCAL.contains(&command.name.as_str())
+            command.expose.mcp && !command.is_mutation() && !LOCAL.contains(&command.name.as_str())
         })
         .map(|command| command.name.clone())
         .collect();

@@ -142,7 +142,7 @@ fn the_manifests_schemas_and_effects_equal_the_backends_definitions() {
             .iter()
             .map(|effect| effect.as_str().unwrap())
             .collect();
-        let expected = if definition.mutation {
+        let expected = if definition.is_mutation() {
             ["plugin-state"]
         } else {
             ["inspect"]

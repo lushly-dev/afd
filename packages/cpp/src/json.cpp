@@ -8,6 +8,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 
 namespace {
 
@@ -185,4 +186,5 @@ std::string serialize(const Json& value) {
 }
 
 } // namespace wire
+} // namespace v0_3
 } // namespace afd

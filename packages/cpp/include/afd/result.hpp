@@ -13,6 +13,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// Execution metadata. Keys other than the named ones are kept in `extra` and round-trip.
 struct ResultMetadata {
@@ -93,4 +94,5 @@ bool is_failure(const CommandResult& result) noexcept;
 CommandResult execution_failure(std::string_view message, bool dev_mode = false,
                                 std::optional<std::string> stack = std::nullopt);
 
+} // namespace v0_3
 } // namespace afd

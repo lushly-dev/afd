@@ -11,7 +11,9 @@
 #include <string>
 #include <utility>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// Fills `size` bytes at `out` with cryptographically secure random bytes; false when it could
 /// not (`CommandRegistryOptions::random_bytes`).
@@ -31,4 +33,6 @@ void system_random_bytes(std::uint8_t* out, std::size_t size);
 /// returned false or, in builds with exceptions, threw.
 std::optional<std::string> new_dispatch_id(const SecureRandomBytes& random_bytes);
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

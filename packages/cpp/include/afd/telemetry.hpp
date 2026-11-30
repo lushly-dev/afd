@@ -13,6 +13,7 @@
 #include <string_view>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// A single command execution recorded by telemetry middleware. Wire keys are camelCase and unset
 /// fields are omitted.
@@ -106,4 +107,5 @@ private:
     std::string prefix_;
 };
 
+} // namespace v0_3
 } // namespace afd

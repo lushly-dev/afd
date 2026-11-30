@@ -10,7 +10,9 @@
 
 #include "detail/utf8.hpp"
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 namespace {
 
 bool is_ascii_alpha(char c) noexcept {
@@ -202,4 +204,6 @@ std::optional<std::string> validate_advertised_input_schema(std::string_view com
     return std::nullopt;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

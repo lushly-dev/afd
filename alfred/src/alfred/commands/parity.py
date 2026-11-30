@@ -591,7 +591,8 @@ def parse_rust_exports(
 _CPP_INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"(afd/[^"]+)"', re.M)
 _CPP_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 _CPP_ATTRIBUTE_RE = re.compile(r"\[\[.*?\]\]", re.S)
-_CPP_NAMESPACE_RE = re.compile(r"\bnamespace\s+([A-Za-z_][\w:]*)?\s*$")
+_CPP_NAMESPACE_RE = re.compile(r"\b(inline\s+)?namespace\s+([A-Za-z_][\w:]*)?\s*$")
+_CPP_ABI_NAMESPACE_RE = re.compile(r"^v\d+_\d+$")
 _CPP_NOT_A_NAME = {
     "if",
     "for",
@@ -756,7 +757,11 @@ def parse_cpp_exports(
     parens = 0
 
     def in_afd() -> bool:
-        return scopes == ["afd"]
+        return scopes == ["afd"] or (
+            len(scopes) == 2
+            and scopes[0] == "afd"
+            and bool(_CPP_ABI_NAMESPACE_RE.match(scopes[1] or ""))
+        )
 
     def record(name: str, kind: str) -> None:
         if name not in _CPP_SKIP_NAMES and name not in _SKIP_NAMES:
@@ -773,8 +778,15 @@ def parse_cpp_exports(
             head = code[statement_start:i]
             namespace = _CPP_NAMESPACE_RE.search(head)
             if namespace:
-                names = (namespace.group(1) or "").split("::")
-                if in_afd() and names[0] and names[0] != "detail":
+                is_inline = bool(namespace.group(1))
+                names = (namespace.group(2) or "").split("::")
+                is_abi_ns = (
+                    is_inline
+                    and scopes == ["afd"]
+                    and len(names) == 1
+                    and bool(_CPP_ABI_NAMESPACE_RE.match(names[0]))
+                )
+                if in_afd() and not is_abi_ns and names[0] and names[0] != "detail":
                     record(names[0], "function")
                 scopes.append("::".join(names))  # `namespace a::b {` closes with one brace
             else:

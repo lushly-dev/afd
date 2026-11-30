@@ -8,6 +8,7 @@
 #include <utility>
 
 namespace afd {
+inline namespace v0_3 {
 
 FileJournalSink::FileJournalSink(std::filesystem::path path, ParseLimits limits)
     : path_(std::move(path)), limits_(limits) {}
@@ -115,4 +116,5 @@ Expected<std::vector<JournalEntry>> FileJournalSink::read(JournalRange range) {
     return select_journal_range(contents->entries, range);
 }
 
+} // namespace v0_3
 } // namespace afd

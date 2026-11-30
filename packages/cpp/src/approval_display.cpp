@@ -13,6 +13,7 @@
 #include "detail/utf8.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 
 namespace {
 
@@ -276,4 +277,5 @@ ApprovalDisplay approval_display(const Json& input) {
     return input;
 }
 
+} // namespace v0_3
 } // namespace afd

@@ -1,0 +1,109 @@
+# Package and attach the standalone afd-cpp source tarball on a `cpp-v*` tag (#1769).
+#
+# Triggers on a pushed tag matching `cpp-v*` (for example, `cpp-v0.4.0`). The tag must match
+# `project(afd VERSION ...)` in `packages/cpp/CMakeLists.txt` and its commit must sit on `main`.
+#
+# Builds `afd-cpp-<version>.tar.gz` and `.sha256`, verifies the unpacked archive builds and
+# installs standalone outside the monorepo, and attaches both assets to the GitHub Release.
+name: Publish C++ Source Archive
+
+on:
+  push:
+    tags:
+      - 'cpp-v*'
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.ref_name }}
+
+jobs:
+  package-and-verify:
+    name: Pack and verify afd-cpp source tarball
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - uses: ./.github/actions/cpp-dependencies
+
+      - name: Validate tag and pack standalone source tarball
+        id: pack
+        run: |
+          python3 packages/cpp/scripts/pack_source.py \
+            --verify-tag "$RELEASE_TAG" \
+            --output-dir "$RUNNER_TEMP/cpp-dist"
+          echo "version=${RELEASE_TAG#cpp-v}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify standalone tarball builds, installs and links consumer
+        env:
+          VERSION: ${{ steps.pack.outputs.version }}
+        run: |
+          work="$RUNNER_TEMP/tarball-smoke"
+          mkdir -p "$work"
+          tar -xzf "$RUNNER_TEMP/cpp-dist/afd-cpp-${VERSION}.tar.gz" -C "$work"
+          src="$work/afd-cpp-${VERSION}"
+          test -f "$src/CMakeLists.txt"
+          test -f "$src/LICENSE"
+          cmake -S "$src" -B "$work/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAFD_BUILD_TESTS=OFF \
+            -DAFD_BUILD_EXAMPLES=OFF \
+            -DAFD_BUILD_MCP_STDIO=ON \
+            -DAFD_WARNINGS_AS_ERRORS=ON
+          cmake --build "$work/build" --parallel
+          cmake --install "$work/build" --prefix "$work/prefix"
+          cmake -S "$src/tests/consumer" -B "$work/consumer" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$work/prefix"
+          cmake --build "$work/consumer" --parallel
+          ctest --test-dir "$work/consumer" --output-on-failure
+
+      - name: Upload source archive artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: afd-cpp-${{ steps.pack.outputs.version }}
+          path: ${{ runner.temp }}/cpp-dist/
+          if-no-files-found: error
+
+  attach-release:
+    name: Attach source archive to GitHub Release
+    needs: package-and-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified source archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: afd-cpp-${{ needs.package-and-verify.outputs.version }}
+          path: ${{ runner.temp }}/cpp-dist
+
+      - name: Attach tarball and checksum to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.package-and-verify.outputs.version }}
+        run: |
+          tarball="$RUNNER_TEMP/cpp-dist/afd-cpp-${VERSION}.tar.gz"
+          sha="$RUNNER_TEMP/cpp-dist/afd-cpp-${VERSION}.tar.gz.sha256"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$tarball" "$sha" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$tarball" "$sha" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "afd-cpp v${VERSION}" \
+              --generate-notes
+          fi

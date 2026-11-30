@@ -316,9 +316,7 @@ fn definition<C: Command>(command: C, store: &Arc<TodoStore>) -> (CommandDefinit
     .with_expose(exposure())
     .with_examples(C::examples())
     .with_returns(returns);
-    if C::MUTATION {
-        definition = definition.as_mutation();
-    }
+    definition = definition.with_mutation(C::MUTATION);
     if C::DESTRUCTIVE {
         definition = definition.with_destructive(true);
     }

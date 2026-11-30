@@ -44,7 +44,9 @@
 #include <unistd.h>
 #endif
 
-namespace afd::mcp {
+namespace afd {
+inline namespace v0_3 {
+namespace mcp {
 namespace {
 
 constexpr std::size_t max_skill_files = 512U;
@@ -1301,4 +1303,6 @@ RpcOutcome ResourceService::read_directory(std::string_view uri) const {
 }
 
 } // namespace surface
-} // namespace afd::mcp
+} // namespace mcp
+} // namespace v0_3
+} // namespace afd

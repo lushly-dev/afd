@@ -56,11 +56,12 @@
 		},
 		{
 			"name": "noexcept-nortti",
-			"displayName": "No exceptions, no RTTI, unity build, macro-hygiene prelude (GCC or Clang)",
+			"displayName": "No exceptions, no RTTI, unity build, macro-hygiene prelude",
 			"inherits": "base",
 			"cacheVariables": {
 				"CMAKE_BUILD_TYPE": "Release",
-				"CMAKE_CXX_FLAGS": "-fno-exceptions -fno-rtti -DJSON_NOEXCEPTION",
+				"AFD_ENABLE_EXCEPTIONS": "OFF",
+				"AFD_ENABLE_RTTI": "OFF",
 				"CMAKE_UNITY_BUILD": "ON",
 				"AFD_MACRO_HYGIENE_CHECK": "ON"
 			}
@@ -71,7 +72,7 @@
 			"inherits": "base",
 			"cacheVariables": {
 				"CMAKE_BUILD_TYPE": "Release",
-				"CMAKE_CXX_FLAGS": "-fno-exceptions -DJSON_NOEXCEPTION",
+				"AFD_ENABLE_EXCEPTIONS": "OFF",
 				"AFD_BUILD_MCP_STDIO": "OFF"
 			}
 		}

@@ -9,7 +9,9 @@
 #include <string>
 #include <string_view>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 using Sha256Digest = std::array<std::uint8_t, 32>;
 
@@ -87,4 +89,6 @@ inline std::string sha256_hex(std::string_view text) {
     return hex;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

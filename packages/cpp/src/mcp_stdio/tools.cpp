@@ -18,7 +18,9 @@
 #include <set>
 #include <utility>
 
-namespace afd::mcp::surface {
+namespace afd {
+inline namespace v0_3 {
+namespace mcp::surface {
 namespace {
 
 constexpr char confirm_flag[] =
@@ -550,7 +552,7 @@ CommandResult discover(const std::vector<const CommandDefinition*>& commands, co
                      {"description", truncate_description(command.description)},
                      {"category", default_command_group(command)}};
         if (include_mutation) {
-            summary["mutation"] = command.mutation;
+            summary["mutation"] = command.mutation.value_or(false);
         }
         page.push_back(std::move(summary));
     }
@@ -721,4 +723,6 @@ std::optional<CommandResult> lift_meta_argument(Json& params, Json& meta) {
     return std::nullopt;
 }
 
-} // namespace afd::mcp::surface
+} // namespace mcp::surface
+} // namespace v0_3
+} // namespace afd

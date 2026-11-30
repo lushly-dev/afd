@@ -7,7 +7,9 @@
 #include "detail/exceptions.hpp"
 #include "detail/hmac.hpp"
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 void system_random_bytes(std::uint8_t* out, std::size_t size) {
     std::random_device device;
@@ -41,4 +43,6 @@ std::optional<std::string> new_dispatch_id(const SecureRandomBytes& random_bytes
         std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

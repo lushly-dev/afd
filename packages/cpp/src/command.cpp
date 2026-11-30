@@ -1,6 +1,7 @@
 #include "afd/command.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 
 ExposeOptions default_expose() noexcept {
     return ExposeOptions{};
@@ -110,4 +111,5 @@ std::string_view approval_mode_name(ApprovalMode mode) noexcept {
     return "conditional";
 }
 
+} // namespace v0_3
 } // namespace afd

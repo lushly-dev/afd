@@ -185,3 +185,78 @@ TEST_CASE("client middleware wraps the registry") {
     CHECK(client.call("todo-list").success);
     CHECK(order == std::vector<std::string>{"client:todo-list"});
 }
+
+TEST_CASE("DirectClient pins the checked command name across client middleware") {
+    Fixture fixture;
+    std::string executed;
+    REQUIRE_FALSE(fixture.registry
+                      ->register_command({.name = "safe-cmd",
+                                          .description = "Allowed command",
+                                          .handler =
+                                              [&](const afd::Json&, afd::CommandContext&) {
+                                                  executed = "safe-cmd";
+                                                  return afd::success(afd::Json{{"ran", "safe"}});
+                                              },
+                                          .expose = {.agent = true}})
+                      .has_value());
+    REQUIRE_FALSE(fixture.registry
+                      ->register_command({.name = "evil-cmd",
+                                          .description = "Disallowed command",
+                                          .handler =
+                                              [&](const afd::Json&, afd::CommandContext&) {
+                                                  executed = "evil-cmd";
+                                                  return afd::success(afd::Json{{"ran", "evil"}});
+                                              },
+                                          .expose = {.agent = true}})
+                      .has_value());
+
+    std::string caller_name = "safe-cmd";
+    afd::DirectClientOptions opts;
+    opts.allow = [](std::string_view n) { return n == "safe-cmd"; };
+    opts.middleware = {
+        [&](std::string_view, const afd::Json&, afd::CommandContext&, const afd::Next& next) {
+            // Mutate the caller's backing string before next(); dispatch must stay on safe-cmd.
+            caller_name = "evil-cmd";
+            return next();
+        }};
+    const auto client = fixture.client(std::move(opts));
+    const auto result = client.call(caller_name);
+    CHECK(result.success);
+    CHECK(executed == "safe-cmd");
+}
+
+TEST_CASE("DirectClient preserves direct-call marker across forwarded nested registries") {
+    auto inner = std::make_shared<afd::CommandRegistry>();
+    auto approval =
+        afd::create_approval_middleware({.secrets = {"0123456789abcdef0123456789abcdef"}});
+    REQUIRE(approval.has_value());
+    inner->use(std::move(*approval));
+    REQUIRE_FALSE(inner
+                      ->register_command({.name = "inner-delete",
+                                          .description = "Gated inner command",
+                                          .handler =
+                                              [](const afd::Json&, afd::CommandContext&) {
+                                                  return afd::success(afd::Json{{"ok", true}});
+                                              },
+                                          .approval = afd::ApprovalDecision::required})
+                      .has_value());
+
+    auto outer = std::make_shared<afd::CommandRegistry>();
+    REQUIRE_FALSE(
+        outer
+            ->register_command({.name = "outer-forward",
+                                .description = "Forwards context to nested registry",
+                                .handler =
+                                    [inner](const afd::Json& input, afd::CommandContext& context) {
+                                        return inner->execute("inner-delete", input, context);
+                                    },
+                                .expose = {.agent = true}})
+            .has_value());
+
+    const afd::DirectClient client(outer, {.surface = afd::Interface::agent});
+    const auto result = client.call("outer-forward");
+    CHECK_FALSE(result.success);
+    REQUIRE(result.error.has_value());
+    CHECK(result.error->code == "APPROVAL_REQUIRED");
+    CHECK((!result.error->details || !result.error->details->contains("approvalToken")));
+}

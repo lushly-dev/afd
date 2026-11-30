@@ -209,7 +209,7 @@ pub(crate) fn plugin_new() -> Builtin {
             .with_agent(false)
             .with_cli(true),
     );
-    definition.mutation = true;
+    definition.mutation = Some(true);
     Builtin {
         definition,
         schema: json!({

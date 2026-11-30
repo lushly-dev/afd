@@ -24,7 +24,9 @@
 #include <utility>
 #include <vector>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// A call held for the human's approval, as the middleware records it.
 struct RelayHold {
@@ -224,4 +226,6 @@ private:
     std::optional<CommandError> refusal_;
 };
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

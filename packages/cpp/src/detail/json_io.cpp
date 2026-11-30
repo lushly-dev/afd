@@ -3,7 +3,9 @@
 #include <cmath>
 #include <limits>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 bool read_value(const Json& value, const std::string& path, std::string& out, std::string& error) {
     if (const auto* text = value.get_ptr<const Json::string_t*>()) {
@@ -81,4 +83,6 @@ std::string format_number(double value) {
     return wire::serialize(wire::number(value));
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

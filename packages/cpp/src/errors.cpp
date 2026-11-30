@@ -9,6 +9,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 // The suggestion TypeScript's internalError and wrapError use.
@@ -472,4 +473,5 @@ bool is_command_error(const Json& value) {
            message->is_string();
 }
 
+} // namespace v0_3
 } // namespace afd

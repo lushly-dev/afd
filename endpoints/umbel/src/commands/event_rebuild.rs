@@ -78,7 +78,7 @@ pub(crate) fn event_rebuild(workspace: Arc<Workspace>, projector: Arc<Projector>
             .with_agent(false)
             .with_cli(true),
     );
-    definition.mutation = true;
+    definition.mutation = Some(true);
     Builtin {
         definition,
         schema: json!({

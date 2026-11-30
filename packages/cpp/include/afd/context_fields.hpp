@@ -11,6 +11,7 @@
 #include <string>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// A request value a host declares: where it lands in the context, the `_meta` key a caller sends
 /// it in, how it is validated, and whether the journal keeps it. Checked when the registry is
@@ -45,4 +46,5 @@ struct ContextField {
     bool required = false;
 };
 
+} // namespace v0_3
 } // namespace afd

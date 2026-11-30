@@ -232,7 +232,7 @@ def test_task_metadata_surfaces_in_meta_grouped_actions_and_afd_detail():
     )
     cmd_never = CommandDefinition(name="job-never", description="Never", handler=noop, task="never")
 
-    assert "task" not in command_to_mcp_tool(cmd_default)["_meta"]
+    assert "task" not in command_to_mcp_tool(cmd_default).get("_meta", {})
     assert command_to_mcp_tool(cmd_opt)["_meta"]["task"] == "optional"
     assert command_to_mcp_tool(cmd_req)["_meta"]["task"] == "required"
     assert command_to_mcp_tool(cmd_never)["_meta"]["task"] == "never"

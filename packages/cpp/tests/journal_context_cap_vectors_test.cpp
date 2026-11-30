@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "detail/call_state.hpp"
 #include "detail/canonical_json.hpp"
 #include "detail/context_fields.hpp"
 #include <doctest.h>
@@ -43,8 +44,9 @@ TEST_CASE("journal context cap vectors measure and keep values as TypeScript doe
 
         afd::CommandContext context;
         context.extra[field] = *value;
-        context.journaled_fields = std::make_shared<const afd::detail::JournaledContextFields>(
-            afd::detail::JournaledContextFields{.names = {field}});
+        afd::detail::mutate_call_state(context).journaled_fields =
+            std::make_shared<const afd::detail::JournaledContextFields>(
+                afd::detail::JournaledContextFields{.names = {field}});
         const afd::detail::JournaledContextValues journaled =
             afd::detail::journaled_context_values(context);
         if (vector.at("expected") == "kept") {

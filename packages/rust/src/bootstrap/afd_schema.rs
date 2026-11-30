@@ -242,6 +242,7 @@ pub(super) fn command(handler: AfdSchemaHandler) -> CommandDefinition {
     )
     .with_category(BOOTSTRAP_CATEGORY)
     .with_tags(BOOTSTRAP_TAGS.iter().map(|s| s.to_string()).collect())
+    .with_mutation(false)
     .with_version("1.0.0")
     .with_expose(bootstrap_expose())
 }

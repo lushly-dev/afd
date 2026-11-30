@@ -738,9 +738,7 @@ impl<'a> Plan<'a> {
         if let Some(returns) = returns {
             definition = definition.with_returns(returns);
         }
-        if mutation {
-            definition = definition.as_mutation();
-        }
+        definition = definition.with_mutation(mutation);
         if stripped {
             self.advertised.insert(name.clone(), advertised);
         }

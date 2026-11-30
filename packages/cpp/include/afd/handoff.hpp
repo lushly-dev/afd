@@ -13,6 +13,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// The channel's protocol: "websocket", "webrtc", "sse", "http-stream", or any other name.
 using HandoffProtocol = std::string;
@@ -83,4 +84,5 @@ void to_json(Json& out, const HandoffCredentials& credentials);
 void to_json(Json& out, const HandoffMetadata& metadata);
 void to_json(Json& out, const HandoffResult& handoff);
 
+} // namespace v0_3
 } // namespace afd

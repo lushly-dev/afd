@@ -23,7 +23,9 @@
 #include <string_view>
 #include <vector>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 // --- reading ------------------------------------------------------------------------------
 
@@ -316,4 +318,6 @@ inline CommandResult command_timed_out(std::string_view name, double timeout_ms,
              Json{{"command", std::string(name)}, {"timeoutMs", wire::number(timeout_ms)}}}));
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

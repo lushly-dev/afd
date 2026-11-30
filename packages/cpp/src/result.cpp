@@ -3,6 +3,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 void apply(CommandResult& result, ResultOptions&& options) {
@@ -143,4 +144,5 @@ CommandResult execution_failure(std::string_view message, bool dev_mode,
                                 std::move(options)));
 }
 
+} // namespace v0_3
 } // namespace afd

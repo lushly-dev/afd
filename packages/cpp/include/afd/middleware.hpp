@@ -16,6 +16,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 struct TraceIdOptions {
     /// Generates an ID. Defaults to a random UUID v4 from `random`.
@@ -140,4 +141,5 @@ std::vector<CommandMiddleware> default_middleware(DefaultMiddlewareOptions optio
 /// A random UUID v4 ("xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx") drawn from `random`.
 std::string random_uuid(RandomSource& random);
 
+} // namespace v0_3
 } // namespace afd

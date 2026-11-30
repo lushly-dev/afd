@@ -68,8 +68,9 @@ async def _afd_docs_handler(
                 lines.append(f"**Tags:** {', '.join(f'`{tag}`' for tag in command.tags)}")
                 lines.append("")
 
-            lines.append(f"**Mutation:** {'Yes' if command.mutation else 'No (read-only)'}")
-            lines.append("")
+            if command.mutation is not None:
+                lines.append(f"**Mutation:** {'Yes' if command.mutation else 'No (read-only)'}")
+                lines.append("")
 
             if command.destructive is not None:
                 lines.append(f"**Destructive:** {'Yes' if command.destructive else 'No'}")

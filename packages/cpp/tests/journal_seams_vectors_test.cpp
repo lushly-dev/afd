@@ -5,6 +5,8 @@
 // saying so, in a build without it. A language listed in the file's `gaps` would skip every case;
 // C++ is not listed.
 #include "afd/afd.hpp"
+
+#include "detail/call_state.hpp"
 #if AFD_HAS_MCP_STDIO
 #include "afd/mcp_stdio.hpp"
 #endif
@@ -775,7 +777,7 @@ TEST_CASE("journal-seams.json: the context digest cases") {
         if (!fields.empty()) {
             auto compiled = afd::detail::compile_context_fields(fields);
             REQUIRE(compiled.has_value());
-            context.journaled_fields = compiled->journaled;
+            afd::detail::mutate_call_state(context).journaled_fields = compiled->journaled;
         }
         const afd::detail::JournaledContextValues journaled =
             afd::detail::journaled_context_values(context);
@@ -793,8 +795,9 @@ TEST_CASE("journal context values: a non-finite number is kept as null, as TypeS
     context.extra = afd::Json::object();
     context.extra["scope"] = afd::Json{{"n", std::numeric_limits<double>::infinity()}, {"m", 1}};
     context.extra["space"] = std::numeric_limits<double>::quiet_NaN();
-    context.journaled_fields = std::make_shared<const afd::detail::JournaledContextFields>(
-        afd::detail::JournaledContextFields{.names = {"scope", "space"}});
+    afd::detail::mutate_call_state(context).journaled_fields =
+        std::make_shared<const afd::detail::JournaledContextFields>(
+            afd::detail::JournaledContextFields{.names = {"scope", "space"}});
     const afd::detail::JournaledContextValues journaled =
         afd::detail::journaled_context_values(context);
     REQUIRE(journaled.context.has_value());
@@ -820,8 +823,9 @@ TEST_CASE(
     afd::CommandContext context;
     context.extra = afd::Json::object();
     context.extra["scope"] = numbers;
-    context.journaled_fields = std::make_shared<const afd::detail::JournaledContextFields>(
-        afd::detail::JournaledContextFields{.names = {"scope"}});
+    afd::detail::mutate_call_state(context).journaled_fields =
+        std::make_shared<const afd::detail::JournaledContextFields>(
+            afd::detail::JournaledContextFields{.names = {"scope"}});
     const afd::detail::JournaledContextValues journaled =
         afd::detail::journaled_context_values(context);
     REQUIRE(journaled.context.has_value());
@@ -841,8 +845,9 @@ TEST_CASE(
     afd::CommandContext context;
     context.extra = afd::Json::object();
     context.extra["scope"] = value;
-    context.journaled_fields = std::make_shared<const afd::detail::JournaledContextFields>(
-        afd::detail::JournaledContextFields{.names = {"scope"}});
+    afd::detail::mutate_call_state(context).journaled_fields =
+        std::make_shared<const afd::detail::JournaledContextFields>(
+            afd::detail::JournaledContextFields{.names = {"scope"}});
     const afd::detail::JournaledContextValues journaled =
         afd::detail::journaled_context_values(context);
     REQUIRE(journaled.context.has_value());

@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// Whether `command` is exposed to MCP (`expose.mcp`).
 bool is_mcp_exposed(const CommandDefinition& command) noexcept;
@@ -26,14 +27,15 @@ std::string_view execution_time_name(ExecutionTime time) noexcept;
 /// against T2 and omitted on meta-tools and `afd-context-*` tools), plus `category`, `requires`,
 /// `mutation`, `idempotency`, `destructive`, `undoable`, `approval`, `examples`, `outputSchema`,
 /// `contexts` and `dev.afd/outputBudget`, each only when the command sets it (meta-tools and
-/// `afd-context-*` tools never emit `dev.afd/outputBudget`). C++ booleans have no unset state, so
-/// `mutation`, `destructive` and `undoable` are reported when true. Never `confirmPrompt` or
-/// `title`, which are display text. `std::nullopt` when nothing is set.
+/// `afd-context-*` tools never emit `dev.afd/outputBudget`). `mutation` is tri-state (`true` or
+/// `false` when set, omitted when `std::nullopt`); `destructive` and `undoable` are plain booleans
+/// reported when true. Never `confirmPrompt` or `title`, which are display text. `std::nullopt`
+/// when nothing is set.
 std::optional<Json> command_tool_meta(const CommandDefinition& command);
 
-/// MCP tool annotations (spec/command-metadata.md, "Annotations"): a mutation reports
-/// `readOnlyHint: false` and `destructiveHint`. C++ cannot tell an unset `mutation` from `false`,
-/// so a command that is not a mutation claims no `readOnlyHint`. A command declaring
+/// MCP tool annotations (spec/command-metadata.md, "Annotations"): `mutation == false` reports
+/// `readOnlyHint: true`; `mutation == true` reports `readOnlyHint: false` and `destructiveHint`
+/// (from `destructive`); an unset `mutation` (`std::nullopt`) claims neither. A command declaring
 /// `IdempotencySupport::natural` adds `idempotentHint: true` (spec/idempotency.md, D2); nothing
 /// else reports it. `std::nullopt` when there is none.
 std::optional<Json> command_tool_annotations(const CommandDefinition& command);
@@ -62,4 +64,5 @@ std::vector<Json> commands_to_mcp_tools(const std::vector<CommandDefinition>& co
 /// reported when true.
 Json to_json(const CommandDefinition& command);
 
+} // namespace v0_3
 } // namespace afd

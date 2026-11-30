@@ -82,7 +82,7 @@ fn defines_exactly_the_spec_commands_with_their_metadata_and_inputs() {
         );
         let entry = &spec[name];
         let metadata = &entry["metadata"];
-        assert_eq!(json!(command.mutation), metadata["mutation"], "{name}");
+        assert_eq!(json!(command.is_mutation()), metadata["mutation"], "{name}");
         assert_eq!(
             json!(command.destructive.unwrap_or(false)),
             metadata["destructive"],
@@ -96,8 +96,12 @@ fn defines_exactly_the_spec_commands_with_their_metadata_and_inputs() {
         assert_eq!(json!(command.contexts), metadata["contexts"], "{name}");
         // Every change declares an approval policy, and what it promises about repeats, so
         // `afd validate --surface` reports no undeclared mutation (`spec/idempotency.md`, D4).
-        assert_eq!(command.approval.is_some(), command.mutation, "{name}");
-        assert_eq!(command.idempotency.is_some(), command.mutation, "{name}");
+        assert_eq!(command.approval.is_some(), command.is_mutation(), "{name}");
+        assert_eq!(
+            command.idempotency.is_some(),
+            command.is_mutation(),
+            "{name}"
+        );
         assert_eq!(json!(command.idempotency), entry["idempotency"], "{name}");
 
         // The input declares the spec's properties, those for other languages left out.

@@ -3,6 +3,7 @@
 // AFD_BUILD_MCP_STDIO, over afd::mcp::StdioServer in both MCP eras.
 #include "afd/afd.hpp"
 
+#include "detail/call_state.hpp"
 #include "detail/output_budget.hpp"
 
 #ifdef AFD_HAS_MCP_STDIO
@@ -130,8 +131,9 @@ std::optional<afd::CommandContext> in_process_ask_context(const Json& item) {
 afd::CommandContext raw_ask_context(const Json& item) {
     afd::CommandContext context;
     if (item.contains("ask") && !item["ask"].is_null()) {
-        context.output_budget_meta_ask = std::make_shared<const afd::detail::RawOutputBudgetAsk>(
-            afd::detail::RawOutputBudgetAsk{item["ask"]});
+        afd::detail::mutate_call_state(context).output_budget_meta_ask =
+            std::make_shared<const afd::detail::RawOutputBudgetAsk>(
+                afd::detail::RawOutputBudgetAsk{item["ask"]});
     }
     return context;
 }
@@ -358,8 +360,9 @@ TEST_CASE("output budgets: trusted output_budget_ask wins over raw _meta ask and
     // Trusted ask wins over a `_meta` ask.
     afd::CommandContext trusted;
     trusted.output_budget_ask = 40;
-    trusted.output_budget_meta_ask = std::make_shared<const afd::detail::RawOutputBudgetAsk>(
-        afd::detail::RawOutputBudgetAsk{Json{{"maxBytes", 128}}});
+    afd::detail::mutate_call_state(trusted).output_budget_meta_ask =
+        std::make_shared<const afd::detail::RawOutputBudgetAsk>(
+            afd::detail::RawOutputBudgetAsk{Json{{"maxBytes", 128}}});
     const afd::CommandResult r1 = registry.execute("doc-search", Json::object(), trusted);
     CHECK(r1.success);
     CHECK(seen == 40);
@@ -1413,7 +1416,7 @@ TEST_CASE("output budgets (MCP stdio): declaration surfaces, invariance and jour
         CHECK(search["_meta"][std::string(afd::output_budget_meta_key)] == expected_decl);
 
         const Json& open = find_tool(plain, "doc-open");
-        CHECK_FALSE(open.contains("_meta"));
+        CHECK(open["_meta"] == Json{{"mutation", false}});
 
         for (const char* name : {"afd-discover", "afd-detail", "afd-call", "afd-batch", "afd-pipe",
                                  "afd-context-list", "afd-context-enter", "afd-context-exit"}) {

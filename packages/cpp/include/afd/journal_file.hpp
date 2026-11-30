@@ -13,6 +13,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// A `JournalSink` that appends one JSON line per entry to `path`. Thread-safe.
 ///
@@ -49,4 +50,5 @@ private:
     std::optional<std::int64_t> last_seq_;
 };
 
+} // namespace v0_3
 } // namespace afd

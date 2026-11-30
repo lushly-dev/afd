@@ -549,8 +549,10 @@ pub struct CommandDefinition {
     /// see [`crate::contexts`]).
     pub contexts: Option<Vec<String>>,
 
-    /// Whether this command performs side effects.
-    pub mutation: bool,
+    /// Whether this command performs side effects. `None` is unset; `Some(false)` marks a
+    /// read-only command (`readOnlyHint: true` on MCP tools); `Some(true)` marks a mutation
+    /// (`readOnlyHint: false`, `destructiveHint` from `destructive`).
+    pub mutation: Option<bool>,
 
     /// What the command promises about repeating a call (`spec/idempotency.md`, D1 to D5):
     /// `None` promises nothing, and nothing is read from it. [`IdempotencySupport::Natural`]
@@ -649,7 +651,7 @@ impl CommandDefinition {
             tags: None,
             requires: None,
             contexts: None,
-            mutation: false,
+            mutation: None,
             idempotency: None,
             execution_time: None,
             expose: default_expose(),
@@ -760,10 +762,22 @@ impl CommandDefinition {
         self
     }
 
-    /// Mark as mutation.
+    /// Mark as mutation (`mutation: Some(true)`).
     pub fn as_mutation(mut self) -> Self {
-        self.mutation = true;
+        self.mutation = Some(true);
         self
+    }
+
+    /// Declare whether this command performs side effects (`Some(false)` emits `readOnlyHint: true`
+    /// on MCP tools; `Some(true)` emits `readOnlyHint: false` and `destructiveHint`).
+    pub fn with_mutation(mut self, mutation: bool) -> Self {
+        self.mutation = Some(mutation);
+        self
+    }
+
+    /// Whether this command explicitly declares `mutation: true` (defaults to `false` when unset).
+    pub fn is_mutation(&self) -> bool {
+        self.mutation == Some(true)
     }
 
     /// Declare what the command promises about repeating a call (see

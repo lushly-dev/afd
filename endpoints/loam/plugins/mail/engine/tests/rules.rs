@@ -56,7 +56,7 @@ fn the_engine_registry_keeps_its_rules() {
         .expect("mail-rebuild is registered");
     assert!(rebuild.expose.cli);
     assert!(!rebuild.expose.mcp && !rebuild.expose.agent && !rebuild.expose.palette);
-    assert!(rebuild.mutation);
+    assert!(rebuild.is_mutation());
     assert_ne!(rebuild.destructive, Some(true));
 }
 
@@ -327,7 +327,7 @@ fn mount_manifest_tools_agree_with_engine_registry() {
             cmd.expose.mcp,
             "mount tool {name} is not exposed on MCP in the engine registry"
         );
-        if cmd.mutation {
+        if cmd.is_mutation() {
             assert!(
                 effects == &vec!["store-write".to_string()]
                     || effects == &vec!["external".to_string()],
@@ -439,7 +439,7 @@ fn mutation_declarations_match_expected_store_writers() {
     let mut actual_mutations = Vec::new();
     let mut actual_reads = Vec::new();
     for command in registry.list() {
-        if command.mutation {
+        if command.is_mutation() {
             actual_mutations.push(command.name.clone());
         } else {
             actual_reads.push(command.name.clone());

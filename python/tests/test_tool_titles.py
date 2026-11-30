@@ -46,7 +46,7 @@ def test_a_commands_own_tool_carries_its_title_and_an_untitled_one_none():
     assert tools["todo-create"]["title"] == "New todo"
     assert "title" not in tools["todo-list"]
     # Display text, never in _meta.
-    assert "title" not in tools["todo-create"]["_meta"]
+    assert "title" not in tools["todo-create"].get("_meta", {})
 
 
 def test_a_first_class_tool_carries_its_title():

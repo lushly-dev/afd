@@ -184,7 +184,7 @@ impl CommandHandler for AfdHelpHandler {
                 } else {
                     None
                 },
-                mutation: if is_full { Some(cmd.mutation) } else { None },
+                mutation: if is_full { cmd.mutation } else { None },
                 idempotency: if is_full { cmd.idempotency } else { None },
                 destructive: if is_full { cmd.destructive } else { None },
                 undoable: if is_full { cmd.undoable } else { None },
@@ -265,6 +265,7 @@ pub(super) fn command(handler: AfdHelpHandler) -> CommandDefinition {
     )
     .with_category(BOOTSTRAP_CATEGORY)
     .with_tags(BOOTSTRAP_TAGS.iter().map(|s| s.to_string()).collect())
+    .with_mutation(false)
     .with_version("1.0.0")
     .with_expose(bootstrap_expose())
 }

@@ -80,15 +80,13 @@ impl AfdDocsHandler {
             lines.push(String::new());
         }
 
-        lines.push(format!(
-            "**Mutation:** {}",
-            if cmd.mutation {
-                "Yes"
-            } else {
-                "No (read-only)"
-            }
-        ));
-        lines.push(String::new());
+        if let Some(mutation) = cmd.mutation {
+            lines.push(format!(
+                "**Mutation:** {}",
+                if mutation { "Yes" } else { "No (read-only)" }
+            ));
+            lines.push(String::new());
+        }
 
         if let Some(destructive) = cmd.destructive {
             lines.push(format!(
@@ -268,6 +266,7 @@ pub(super) fn command(handler: AfdDocsHandler) -> CommandDefinition {
     )
     .with_category(BOOTSTRAP_CATEGORY)
     .with_tags(BOOTSTRAP_TAGS.iter().map(|s| s.to_string()).collect())
+    .with_mutation(false)
     .with_version("1.0.0")
     .with_expose(bootstrap_expose())
 }

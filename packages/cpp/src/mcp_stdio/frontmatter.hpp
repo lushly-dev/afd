@@ -9,7 +9,9 @@
 #include <string>
 #include <string_view>
 
-namespace afd::mcp::surface {
+namespace afd {
+inline namespace v0_3 {
+namespace mcp::surface {
 
 /// Maximum nesting depth permitted in skill frontmatter (`spec/mcp-resources.md`, S2).
 inline constexpr std::size_t max_frontmatter_depth = 64;
@@ -21,4 +23,6 @@ inline constexpr std::size_t max_frontmatter_depth = 64;
 /// strings).
 [[nodiscard]] Expected<Json> parse_skill_frontmatter(std::string_view content);
 
-} // namespace afd::mcp::surface
+} // namespace mcp::surface
+} // namespace v0_3
+} // namespace afd

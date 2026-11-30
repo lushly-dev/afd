@@ -89,7 +89,7 @@ class TestCommandDefinition:
         )
         assert cmd.name == "test-command"
         assert cmd.description == "A test command"
-        assert cmd.mutation is False
+        assert cmd.mutation is None
 
     def test_full_definition(self):
         cmd = CommandDefinition(

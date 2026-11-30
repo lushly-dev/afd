@@ -558,7 +558,7 @@ fn known_commands(inputs: &Inputs<'_>, slots: &[Slot]) -> BTreeMap<String, Known
             (
                 command.name.clone(),
                 Known {
-                    effects: (!command.mutation).then(|| vec![Effect::Inspect]),
+                    effects: (!command.is_mutation()).then(|| vec![Effect::Inspect]),
                     confirm_prompt: command.confirm_prompt.clone(),
                     destructive: command.destructive.unwrap_or(false),
                     pipeline: false,
@@ -1544,9 +1544,7 @@ fn definitions(
                 if let Some(returns) = returns {
                     definition = definition.with_returns(returns_schema(returns));
                 }
-                if command.mutation() {
-                    definition = definition.as_mutation();
-                }
+                definition = definition.with_mutation(command.mutation());
                 definition
             }
             PluginCommand::Definition {
@@ -1563,6 +1561,7 @@ fn definitions(
                 if let Some(policy) = command.approval.policy() {
                     definition = definition.with_approval(policy);
                 }
+                definition = definition.with_mutation(command.mutation());
                 definition
             }
         };
@@ -1612,10 +1611,10 @@ fn mismatch(
             "`{name}`: the definition's input schema differs from the manifest's"
         ));
     }
-    if definition.mutation != command.mutation() {
+    if definition.is_mutation() != command.mutation() {
         return Some(format!(
             "`{name}`: the definition's `mutation` ({}) disagrees with the manifest's effects",
-            definition.mutation
+            definition.is_mutation()
         ));
     }
     if definition.confirm_prompt != command.confirm_prompt {

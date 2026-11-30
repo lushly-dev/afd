@@ -11,6 +11,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// Names longer than this (in UTF-16 code units) get no suggestions and are truncated when
 /// echoed. Bounds the cost of matching an untrusted name.
@@ -30,4 +31,5 @@ std::vector<std::string> find_similar_tools(std::string_view requested_tool,
 std::string truncate_name(std::string_view name,
                           std::size_t max_length = max_similarity_input_length);
 
+} // namespace v0_3
 } // namespace afd

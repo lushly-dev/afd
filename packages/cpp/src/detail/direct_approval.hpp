@@ -6,7 +6,9 @@
 #include <optional>
 #include <string>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 struct DirectApprovalHold {
     std::string token;
@@ -58,4 +60,6 @@ inline CommandResult public_approval_result(CommandResult result) {
     return result;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

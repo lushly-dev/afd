@@ -107,9 +107,9 @@ TEST_CASE("each todo command's own tool carries its title, annotations and _meta
         CHECK(tool["_meta"].contains("outputSchema"));
         if (tool["name"] == "todo-list") {
             CHECK(tool["title"] == "List todos");
-            // Only a change carries annotations (afd::command_tool_annotations).
-            CHECK_FALSE(tool.contains("annotations"));
-            CHECK_FALSE(tool["_meta"].contains("mutation"));
+            CHECK(tool["annotations"]["readOnlyHint"] == true);
+            CHECK_FALSE(tool["annotations"].contains("destructiveHint"));
+            CHECK(tool["_meta"]["mutation"] == false);
         }
         if (tool["name"] == "todo-create") {
             CHECK(tool["annotations"]["readOnlyHint"] == false);

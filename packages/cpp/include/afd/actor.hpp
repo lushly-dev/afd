@@ -10,6 +10,7 @@
 #include <string_view>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// What kind of principal is calling: a person, an AI agent, a service, a script or a test.
 /// Wire values are the enumerator names.
@@ -52,4 +53,5 @@ bool is_actor(const Json& value) noexcept;
 void to_json(Json& out, ActorKind kind);
 void to_json(Json& out, const Actor& actor);
 
+} // namespace v0_3
 } // namespace afd

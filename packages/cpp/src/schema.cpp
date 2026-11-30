@@ -10,6 +10,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 constexpr std::array<std::string_view, 10> annotation_keywords{
@@ -1162,4 +1163,5 @@ CommandError validation_failure_error(const ValidationFailure& failure) {
                          .details = std::move(details)});
 }
 
+} // namespace v0_3
 } // namespace afd

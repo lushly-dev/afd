@@ -98,7 +98,7 @@ afd::CommandDefinition create{
 - **The input schema is a JSON Schema subset** (see `afd/schema.hpp`): `type`, `properties`, `required`, `default`, `enum`, `items`, min/max bounds, `additionalProperties`, and local `$ref`.
   - Any other keyword (`pattern`, `format`, `oneOf`, …) **fails registration**, so a schema is never silently under-enforced.
 - **`examples` are validated at registration.**
-- **Metadata fields:** `destructive`, `confirm_prompt`, `undoable`, `prerequisites`, `contexts`, `errors`, `handoff`, `handoff_protocol`, `execution_time`, `output_budget`, `tool_meta` (extra reverse-DNS or `ui` `_meta` entries validated against `spec/mcp-resources.md` T2), and `advertised_input_schema` (shown on tools, grouped actions, `afd-detail`, `afd-schema` and `afd-docs` while `input_schema` still validates calls).
+- **Metadata fields:** `mutation` (`std::optional<bool>`: unset claims nothing, `false` emits `readOnlyHint: true`, `true` emits `readOnlyHint: false` + `destructiveHint`), `destructive`, `confirm_prompt`, `undoable`, `prerequisites`, `contexts`, `errors`, `handoff`, `handoff_protocol`, `execution_time`, `output_budget`, `tool_meta` (extra reverse-DNS or `ui` `_meta` entries validated against `spec/mcp-resources.md` T2), and `advertised_input_schema` (shown on tools, grouped actions, `afd-detail`, `afd-schema` and `afd-docs` while `input_schema` still validates calls).
 
 ## Command Registry
 
@@ -214,8 +214,10 @@ if (!parsed) {
 
 ## Embedding Constraints
 
+`afd::afd` and `afd::mcp_stdio` are **static-only** (`POSITION_INDEPENDENT_CODE ON`) and version their symbols in `inline namespace v0_3` (`AFD_ABI_NAMESPACE`). Configure exception and RTTI modes with `AFD_ENABLE_EXCEPTIONS` and `AFD_ENABLE_RTTI` (both propagate `PUBLIC` flags and `JSON_NOEXCEPTION`; mismatched TUs fail with `#error`). `Expected<T, E>` provides `value_or`/`and_then` and aborts with a stderr diagnostic on wrong-side `value()`/`error()` in every build.
+
 Library code must build and pass its tests:
-- with `-fno-exceptions -fno-rtti -DJSON_NOEXCEPTION`;
+- with `AFD_ENABLE_EXCEPTIONS=OFF -DAFD_ENABLE_RTTI=OFF` (`noexcept-nortti` preset);
 - as a CMake unity build;
 - with the macro-hygiene prelude force-included.
 

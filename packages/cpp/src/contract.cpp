@@ -1,6 +1,7 @@
 #include "afd/contract.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 
 std::optional<std::string_view> supported_profile_version(std::string_view id) noexcept {
     for (const auto& entry : cpp_supported_profiles) {
@@ -60,4 +61,5 @@ std::optional<ServerContract> parse_server_contract(const Json* meta) {
     return contract;
 }
 
+} // namespace v0_3
 } // namespace afd

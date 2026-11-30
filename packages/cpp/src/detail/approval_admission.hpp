@@ -25,7 +25,9 @@
 #include <string_view>
 #include <vector>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// What an approval step admitted: the command and input it decided on.
 struct AdmittedCall {
@@ -161,4 +163,6 @@ enum class AdmissionCheck { admitted, missing, mismatch };
 AdmissionCheck take_admission(ApprovalAdmission& record, const CommandContext& context,
                               std::string_view name, const Json& input);
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

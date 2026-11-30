@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <exception>
+#include <mutex>
+#include <random>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -13,6 +15,7 @@
 #endif
 
 namespace afd {
+inline namespace v0_3 {
 
 double SystemClock::steady_ms() const {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
@@ -33,13 +36,20 @@ std::shared_ptr<ManualClock> fixed_clock(std::int64_t wall_ms) {
     return std::make_shared<ManualClock>(wall_ms);
 }
 
-SystemRandom::SystemRandom() : engine_(std::random_device{}()) {}
+struct SystemRandom::State {
+    std::mutex mutex;
+    std::mt19937_64 engine{std::random_device{}()};
+};
+
+SystemRandom::SystemRandom() : state_(std::make_unique<State>()) {}
+
+SystemRandom::~SystemRandom() = default;
 
 double SystemRandom::next() {
-    const std::lock_guard lock(mutex_);
+    const std::lock_guard lock(state_->mutex);
     // 53-bit uniform double strictly in [0.0, 1.0), avoiding LWG 2524 where
     // std::uniform_real_distribution<double>(0.0, 1.0) can return 1.0.
-    return static_cast<double>(engine_() >> 11) * 0x1.0p-53;
+    return static_cast<double>(state_->engine() >> 11) * 0x1.0p-53;
 }
 
 namespace {
@@ -160,4 +170,5 @@ void ThreadTaskRunner::run_all(std::size_t count, const std::function<void(std::
 }
 #endif
 
+} // namespace v0_3
 } // namespace afd

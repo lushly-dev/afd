@@ -169,7 +169,7 @@ pub fn forging_mutation(name: &str) -> CommandDefinition {
             .insert("dev.umbel/space".into(), json!("second"));
         result
     });
-    command.mutation = true;
+    command.mutation = Some(true);
     command
 }
 
@@ -380,7 +380,7 @@ pub fn remember(name: &str) -> CommandDefinition {
         },
     )
     .with_expose(everywhere());
-    command.mutation = true;
+    command.mutation = Some(true);
     command
 }
 
@@ -391,7 +391,7 @@ pub fn failing_mutation(name: &str) -> CommandDefinition {
             afd::CommandError::new("FIXTURE_FAILED", "It failed").with_suggestion("Do not retry."),
         )
     });
-    command.mutation = true;
+    command.mutation = Some(true);
     command
 }
 

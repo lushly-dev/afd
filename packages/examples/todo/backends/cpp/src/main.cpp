@@ -53,6 +53,20 @@ const char* or_null(const std::optional<std::string>& value) {
     return value ? value->c_str() : nullptr;
 }
 
+/// `TOOL_STRATEGY`: `grouped` (the default) or `individual`.
+std::optional<afd::mcp::ToolStrategy> tool_strategy_from_environment() {
+    const std::string strategy = environment("TOOL_STRATEGY").value_or("grouped");
+    if (strategy.empty() || strategy == "grouped") {
+        return afd::mcp::ToolStrategy::grouped;
+    }
+    if (strategy == "individual") {
+        return afd::mcp::ToolStrategy::individual;
+    }
+    std::fprintf(stderr, "TOOL_STRATEGY must be grouped or individual, got \"%s\"\n",
+                 strategy.c_str());
+    return std::nullopt;
+}
+
 /// `CONFIRMATIONS`: `off` (the default), `enforce` or `require-human`.
 std::optional<afd::mcp::ConfirmationMode> confirmations_from_environment() {
     const std::string mode = environment("CONFIRMATIONS").value_or("off");
@@ -109,16 +123,18 @@ int main(int argc, char** argv) {
         if (!confirmations) {
             return 2;
         }
-        auto server = afd::mcp::StdioServer::create(
-            **registry, {.name = "afd-todo-cpp",
-                         .version = TODO_BACKEND_VERSION,
-                         .confirmations = *confirmations,
-                         // Grouped, as conformance's
-                         // tool_list_grouped expects
-                         // (AFD's default is individual).
-                         .tool_strategy = afd::mcp::ToolStrategy::grouped,
-                         .contexts = todo::todo_contexts(),
-                         .clock = clock});
+        const auto strategy = tool_strategy_from_environment();
+        if (!strategy) {
+            return 2;
+        }
+        // Defaults to grouped (via TOOL_STRATEGY) as conformance's tool_list_grouped expects
+        // (AFD's default is individual since #2632); TOOL_STRATEGY=individual enables individual.
+        auto server = afd::mcp::StdioServer::create(**registry, {.name = "afd-todo-cpp",
+                                                                 .version = TODO_BACKEND_VERSION,
+                                                                 .confirmations = *confirmations,
+                                                                 .tool_strategy = *strategy,
+                                                                 .contexts = todo::todo_contexts(),
+                                                                 .clock = clock});
         if (!server) {
             std::fprintf(stderr, "failed to start the MCP server: %s\n", server.error().c_str());
             return 2;

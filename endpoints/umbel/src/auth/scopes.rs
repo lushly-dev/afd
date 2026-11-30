@@ -149,7 +149,7 @@ impl ScopePolicy {
                 None => Placement::Default,
             };
             let mut verbs = BTreeSet::from([ScopeVerb::Read]);
-            if definition.mutation {
+            if definition.is_mutation() {
                 verbs.insert(ScopeVerb::Write);
             }
             if !matches!(
@@ -670,7 +670,7 @@ mod tests {
             mcp: true,
             ..ExposeOptions::default()
         };
-        command.mutation = mutation;
+        command.mutation = Some(mutation);
         command
     }
 

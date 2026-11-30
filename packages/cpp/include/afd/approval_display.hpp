@@ -18,6 +18,7 @@
 #include <string_view>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// The limits of `approval_display`. Lengths count UTF-16 code units.
 struct ApprovalDisplayLimits {
@@ -79,4 +80,5 @@ bool hides_characters(std::string_view text) noexcept;
 /// key at most 200, and none hides characters. The first failure is the refusal.
 ApprovalDisplay approval_display(const Json& input);
 
+} // namespace v0_3
 } // namespace afd

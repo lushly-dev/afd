@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "detail/approver_call.hpp"
+#include "detail/call_state.hpp"
 #include "detail/dispatch_id.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/hmac.hpp"
@@ -20,6 +21,7 @@
 #include "detail/sha256.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 
 // --- the store ----------------------------------------------------------------------------
 
@@ -162,9 +164,12 @@ CommandError idempotency_outcome_unknown_error() {
                          .details = idempotency_meta_details()});
 }
 
+} // namespace v0_3
 } // namespace afd
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 // --- the key ------------------------------------------------------------------------------
 
@@ -173,7 +178,9 @@ CallIdempotencyKey resolve_idempotency_key(const CommandContext& context) {
         return {};
     }
     const std::string& raw = *context.idempotency_key;
-    if (const auto& mark = context.idempotency_key_mark; mark && mark->key == raw) {
+    const CallState* call_state = read_call_state(context);
+    if (const auto* mark = call_state ? call_state->idempotency_key_mark.get() : nullptr;
+        mark && mark->key == raw) {
         if (mark->delivered) {
             return {};
         }
@@ -188,22 +195,28 @@ CallIdempotencyKey resolve_idempotency_key(const CommandContext& context) {
 void deliver_idempotency_key(CommandContext& context, const CallIdempotencyKey& key) {
     if (key.kind != CallIdempotencyKey::Kind::key) {
         context.idempotency_key.reset();
-        context.idempotency_key_mark.reset();
+        if (const CallState* call_state = read_call_state(context);
+            call_state && call_state->idempotency_key_mark) {
+            mutate_call_state(context).idempotency_key_mark.reset();
+        }
         return;
     }
     context.idempotency_key = key.key;
-    context.idempotency_key_mark =
+    mutate_call_state(context).idempotency_key_mark =
         std::make_shared<const IdempotencyKeyMark>(IdempotencyKeyMark{key.key, true});
 }
 
 void set_engine_idempotency_key(CommandContext& context, const std::optional<std::string>& key) {
     if (!key) {
         context.idempotency_key.reset();
-        context.idempotency_key_mark.reset();
+        if (const CallState* call_state = read_call_state(context);
+            call_state && call_state->idempotency_key_mark) {
+            mutate_call_state(context).idempotency_key_mark.reset();
+        }
         return;
     }
     context.idempotency_key = *key;
-    context.idempotency_key_mark =
+    mutate_call_state(context).idempotency_key_mark =
         std::make_shared<const IdempotencyKeyMark>(IdempotencyKeyMark{*key, false});
 }
 
@@ -214,11 +227,13 @@ void derive_item_idempotency_key(const CommandContext& request, CommandContext& 
     case CallIdempotencyKey::Kind::invalid:
         // Unchanged, so the item fails K2 at its engine.
         return;
-    case CallIdempotencyKey::Kind::none:
-        if (item.idempotency_key || item.idempotency_key_mark) {
+    case CallIdempotencyKey::Kind::none: {
+        const CallState* item_state = read_call_state(item);
+        if (item.idempotency_key || (item_state && item_state->idempotency_key_mark)) {
             set_engine_idempotency_key(item, std::nullopt);
         }
         return;
+    }
     case CallIdempotencyKey::Kind::key:
         set_engine_idempotency_key(item, derive_idempotency_key(key.key, kind, index));
         return;
@@ -292,8 +307,10 @@ std::optional<std::string> idempotency_principal(const CommandContext& context,
                                                  const std::optional<Actor>& default_actor) {
     // A stdio caller with no identity of its own, as middleware left it: its keys are its
     // connection's alone (S3).
-    if (context.idempotency_connection && !has_own_identity(context, default_actor)) {
-        auto bound = canonical_json(Json{{"connection", context.idempotency_connection->id}});
+    const CallState* call_state = read_call_state(context);
+    if (call_state && call_state->idempotency_connection &&
+        !has_own_identity(context, default_actor)) {
+        auto bound = canonical_json(Json{{"connection", call_state->idempotency_connection->id}});
         return bound ? std::optional<std::string>(std::move(*bound)) : std::nullopt;
     }
     // M8's binding: the actor's kind, id and onBehalfOf (never its label), and the verified
@@ -491,10 +508,11 @@ void apply_stdio_idempotency(CommandContext& context, const Json& meta,
     // The connection tells apart a caller with no identity of its own (S3). Whether the call has
     // one is decided when the step runs, after middleware (an auth middleware may set the actor
     // or credentials), so the connection is always noted here.
-    context.idempotency_connection = connection;
-    context.idempotency_key_mark.reset();
+    CallState& call_state = mutate_call_state(context);
+    call_state.idempotency_connection = connection;
+    call_state.idempotency_key_mark.reset();
     // Where the registry notes that the step reserved the key, for this call's TIMEOUT (R3).
-    context.idempotency_note = std::make_shared<IdempotencyNote>();
+    call_state.idempotency_note = std::make_shared<IdempotencyNote>();
     if (!context.idempotency_key && meta.is_object()) {
         const auto sent = meta.find(std::string(afd_idempotency_key_meta_key));
         if (sent != meta.end() && sent->is_string()) {
@@ -521,8 +539,12 @@ std::optional<std::string> check_stdio_idempotency(const CommandRegistry& regist
 }
 
 CommandResult timed_out(std::string_view name, double timeout_ms, const CommandContext& context) {
-    const bool keyed = context.idempotency_note && context.idempotency_note->step_acted.load();
+    const CallState* call_state = read_call_state(context);
+    const bool keyed = call_state && call_state->idempotency_note &&
+                       call_state->idempotency_note->step_acted.load();
     return command_timed_out(name, timeout_ms, keyed);
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

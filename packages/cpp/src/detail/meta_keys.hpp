@@ -9,7 +9,9 @@
 #include <string>
 #include <string_view>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// Whether every number inside `value` is finite, no node is a non-JSON binary subtype, every
 /// string and object key is valid UTF-8, and (when `max_depth` is set) nesting does not exceed
@@ -32,4 +34,6 @@ validate_meta_object(std::string_view owner, const Json& meta, bool allow_ui = t
 [[nodiscard]] std::optional<std::string>
 validate_advertised_input_schema(std::string_view command_name, const Json& schema);
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

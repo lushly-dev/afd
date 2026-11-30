@@ -90,12 +90,116 @@ export const HANDSHAKE_META = 'mcp/handshake';
 
 interface ListedTool {
 	name: string;
-	annotations?: { destructiveHint?: boolean };
+	annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean };
 	inputSchema?: { properties?: { action?: { enum?: unknown } } };
+	outputSchema?: Record<string, unknown>;
 	_meta?: {
+		mutation?: unknown;
 		destructive?: unknown;
 		actions?: Array<{ command?: unknown; destructive?: unknown }>;
 	};
+}
+
+/**
+ * Check an individual-strategy MCP `tools/list` for tri-state `readOnlyHint` annotations,
+ * `_meta.mutation`, and the typed `error` shape in every advertised `outputSchema` (#1741).
+ */
+export function individualToolSurfaceProblems(
+	tools: ListedTool[],
+	readOnlyCommands: readonly string[],
+	mutationCommands: readonly string[]
+): string[] {
+	const problems: string[] = [];
+	const byName = new Map(tools.map((tool) => [tool.name, tool]));
+
+	for (const name of readOnlyCommands) {
+		const tool = byName.get(name);
+		if (!tool) {
+			problems.push(`missing read-only tool '${name}' in individual tools/list`);
+			continue;
+		}
+		if (tool.annotations?.readOnlyHint !== true) {
+			problems.push(
+				`expected ${name}.annotations.readOnlyHint to be true, got ${JSON.stringify(tool.annotations)}`
+			);
+		}
+		if (tool.annotations?.destructiveHint !== undefined) {
+			problems.push(
+				`expected ${name}.annotations.destructiveHint to be absent, got ${JSON.stringify(tool.annotations)}`
+			);
+		}
+		if (tool._meta?.mutation !== false) {
+			problems.push(
+				`expected ${name}._meta.mutation to be false, got ${JSON.stringify(tool._meta?.mutation)}`
+			);
+		}
+	}
+
+	for (const name of mutationCommands) {
+		const tool = byName.get(name);
+		if (!tool) {
+			problems.push(`missing mutation tool '${name}' in individual tools/list`);
+			continue;
+		}
+		if (tool.annotations?.readOnlyHint !== false) {
+			problems.push(
+				`expected ${name}.annotations.readOnlyHint to be false, got ${JSON.stringify(tool.annotations)}`
+			);
+		}
+		if (typeof tool.annotations?.destructiveHint !== 'boolean') {
+			problems.push(
+				`expected ${name}.annotations.destructiveHint to be boolean, got ${JSON.stringify(tool.annotations)}`
+			);
+		}
+		if (tool._meta?.mutation !== true) {
+			problems.push(
+				`expected ${name}._meta.mutation to be true, got ${JSON.stringify(tool._meta?.mutation)}`
+			);
+		}
+	}
+
+	let checkedOutputSchemas = 0;
+	for (const tool of tools) {
+		if (!tool.outputSchema) continue;
+		checkedOutputSchemas++;
+		const props = (tool.outputSchema.properties ?? {}) as Record<string, unknown>;
+		const errorSchema = props.error as
+			| {
+					type?: unknown;
+					properties?: Record<string, { type?: unknown }>;
+					required?: unknown;
+			  }
+			| undefined;
+		if (errorSchema?.type !== 'object') {
+			problems.push(`${tool.name}.outputSchema.properties.error must be an object schema`);
+			continue;
+		}
+		const errProps = errorSchema.properties ?? {};
+		for (const [field, expectedType] of [
+			['code', 'string'],
+			['message', 'string'],
+			['suggestion', 'string'],
+			['retryable', 'boolean'],
+		] as const) {
+			if (errProps[field]?.type !== expectedType) {
+				problems.push(
+					`expected ${tool.name}.outputSchema.properties.error.properties.${field}.type to be '${expectedType}', got ${JSON.stringify(errProps[field])}`
+				);
+			}
+		}
+		const req = Array.isArray(errorSchema.required) ? errorSchema.required : [];
+		for (const requiredField of ['code', 'message']) {
+			if (!req.includes(requiredField)) {
+				problems.push(
+					`expected ${tool.name}.outputSchema.properties.error.required to include '${requiredField}', got ${JSON.stringify(req)}`
+				);
+			}
+		}
+	}
+	if (checkedOutputSchemas === 0) {
+		problems.push('expected at least one individual command tool to advertise outputSchema');
+	}
+	return problems;
 }
 
 /**

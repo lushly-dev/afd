@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// What the caller does next after a failure (`spec/recovery.md`). Wire values are `call`,
 /// `fix-input`, `retry`, `external` and `stop`.
@@ -405,4 +406,5 @@ CommandError call_not_granted();
 /// Whether `value` has the shape of a CommandError: an object with string `code` and `message`.
 bool is_command_error(const Json& value);
 
+} // namespace v0_3
 } // namespace afd

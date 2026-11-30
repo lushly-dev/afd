@@ -7,13 +7,12 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <random>
 #include <string>
 #include <type_traits>
 
 namespace afd {
+inline namespace v0_3 {
 
 namespace detail {
 struct TapedClock;
@@ -80,11 +79,14 @@ public:
 class SystemRandom final : public RandomSource {
 public:
     SystemRandom();
+    ~SystemRandom() override;
+    SystemRandom(const SystemRandom&) = delete;
+    SystemRandom& operator=(const SystemRandom&) = delete;
     [[nodiscard]] double next() override;
 
 private:
-    std::mutex mutex_;
-    std::mt19937_64 engine_;
+    struct State;
+    std::unique_ptr<State> state_;
 };
 
 /// A reproducible random source: the same seed always gives the same sequence, the same one
@@ -182,4 +184,5 @@ public:
 };
 #endif
 
+} // namespace v0_3
 } // namespace afd

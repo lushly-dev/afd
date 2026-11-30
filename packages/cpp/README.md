@@ -193,15 +193,32 @@ if (!parsed) { /* parsed.error() == "error.code: expected a string", etc. */ }
 auto untrusted = afd::parse_bounded(text);                   // depth- and size-limited parse
 ```
 
-- **Reading.** `T::from_json` returns `afd::Expected<T>`, never throws, and reports the path of the first problem. `null` members read as absent, except `data` and `result`, where `null` is a value.
+- **Reading.** `T::from_json` returns `afd::Expected<T>`, never throws, and reports the path of the first problem. `null` members read as absent, except `data` and `result`, where `null` is a value. `Expected` provides `value_or` and `and_then`, and wrong-side `value()` / `operator*()` / `error()` prints a diagnostic to `stderr` and calls `std::abort()` in every build (Debug and Release alike) instead of relying on `assert`.
 - **Writing.** Converting to `afd::Json` omits unset fields. Integral numbers are written as integers, as JavaScript does.
 - **Designated initializers.** Option structs are meant for partial designated initializers, such as `{.suggestion = "…"}`. Clang, clang-cl and GCC warn about the omitted fields under their higher warning levels. afd-cpp turns the applicable warnings off for its own targets. In your own code you may want `-Wno-missing-field-initializers` and, with Clang 21 or newer, `-Wno-missing-designated-field-initializers`.
 
+## ABI and build configuration
+
+- **Static-only library with PIC.** `afd::afd` and `afd::mcp_stdio` are always built as `STATIC` libraries, ignoring a parent project's `BUILD_SHARED_LIBS`, with `POSITION_INDEPENDENT_CODE ON` so consumers can link them into their own shared libraries. Because the public API passes `std::string`, `std::vector`, `std::function`, `std::optional`, `std::shared_ptr` and `nlohmann::json` by value, a shared-library ABI across compilers or C++ runtimes is not supported.
+- **Inline ABI namespace.** Every symbol in `afd` lives in `inline namespace v0_3` (`AFD_ABI_NAMESPACE`, `v<major>_<minor>`). Callers still write `afd::CommandRegistry`, `afd::mcp::StdioServer` and so on, while linking headers from one minor version against a library compiled from another fails at link time instead of causing silent ODR corruption.
+- **Exception and RTTI interface definitions.** Configure exception and RTTI modes through `AFD_ENABLE_EXCEPTIONS` and `AFD_ENABLE_RTTI` rather than hand-passing `CMAKE_CXX_FLAGS`. Both propagate `PUBLIC` compile definitions (`AFD_ENABLE_EXCEPTIONS`, `AFD_ENABLE_RTTI`, `JSON_NOEXCEPTION`, and `_HAS_EXCEPTIONS=0` on MSVC when exceptions are off) and compiler flags (`-fno-exceptions` / `/EHs-c-`, `-fno-rtti` / `/GR-`) to consumers, and `afd/expected.hpp` refuses mismatched consumer translation units with `#error`.
+
 ## Using the package
 
-afd-cpp is not on a package registry. Get it in one of three ways, and link `afd::afd`. Use the immutable `cpp-v0.3.0` tag for the published 0.3.0 release.
+afd-cpp is not on a central package registry. Get it in one of four ways, and link `afd::afd`. Use the immutable `cpp-v0.3.0` tag for the published 0.3.0 release.
 
-**FetchContent:**
+- **Standalone source tarball (`FetchContent`):** Starting with `cpp-v0.4.0`, each `cpp-v<version>` GitHub release publishes a standalone `afd-cpp-<version>.tar.gz` (and `.sha256`, produced by `scripts/pack_source.py`) containing only `packages/cpp`, so CMake does not need to clone the whole monorepo:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(afd
+    URL https://github.com/lushly-dev/afd/releases/download/cpp-v0.4.0/afd-cpp-0.4.0.tar.gz
+    URL_HASH SHA256=<sha256-from-release-asset>)
+FetchContent_MakeAvailable(afd)
+target_link_libraries(my_app PRIVATE afd::afd)
+```
+
+**FetchContent from git:**
 
 ```cmake
 include(FetchContent)
@@ -211,6 +228,16 @@ FetchContent_Declare(afd
     SOURCE_SUBDIR packages/cpp)
 FetchContent_MakeAvailable(afd)
 target_link_libraries(my_app PRIVATE afd::afd)
+```
+
+**vcpkg overlay port:**
+
+`packages/cpp/packaging/vcpkg/ports/afd-cpp` provides a ready-to-use vcpkg overlay port (with an optional `mcp-stdio` feature):
+
+```bash
+vcpkg install afd-cpp --overlay-ports=path/to/packages/cpp/packaging/vcpkg/ports
+# or with the stdio MCP server:
+vcpkg install "afd-cpp[mcp-stdio]" --overlay-ports=path/to/packages/cpp/packaging/vcpkg/ports
 ```
 
 **An installed package:**
@@ -271,6 +298,8 @@ on CI's `linux-clang-sanitize` job, or run the preset on Linux (for example in a
 | `AFD_USE_SYSTEM_JSON` | OFF | Require `nlohmann_json` from `find_package` instead of downloading it |
 | `AFD_DEPENDENCY_CACHE` | `$AFD_DEPENDENCY_CACHE` | A directory of pre-downloaded dependency files under their upstream names (`json.tar.xz`, `doctest.h`), used instead of downloading and checked against the same hashes; CI fills it from its cache |
 | `AFD_ENABLE_THREADS` | ON (OFF for Emscripten) | Build `ThreadTaskRunner` and link `Threads::Threads` |
+| `AFD_ENABLE_EXCEPTIONS` | ON (OFF for Emscripten) | Build with C++ exceptions; OFF propagates `JSON_NOEXCEPTION` and `-fno-exceptions`/`/EHs-c-` as `PUBLIC` |
+| `AFD_ENABLE_RTTI` | ON | Build with C++ RTTI; OFF propagates `-fno-rtti`/`/GR-` as `PUBLIC` |
 | `AFD_BUILD_MCP_STDIO` | OFF (ON in presets except `emscripten`) | Build the `afd::mcp_stdio` target, an MCP server over stdio ([MCP over stdio](#mcp-over-stdio)); needs `AFD_ENABLE_THREADS` |
 | `AFD_JOURNAL_FILE` | ON | Build `FileJournalSink` (`afd/journal_file.hpp`, not in `afd/afd.hpp`), which uses `std::filesystem` |
 | `AFD_BUILD_BENCHMARKS` | OFF | Build `benchmarks/` (`afd_benchmarks`); see [Benchmarks](#benchmarks) |
@@ -294,7 +323,7 @@ Library code must be exception-free and RTTI-free:
 - Write `(std::min)(…)`.
 - Never name anything `check`, `verify`, `require` or `interface`.
 
-CI (`.github/workflows/cpp.yml`) runs the `release` preset on Linux (GCC), macOS and Windows (MSVC and checksum-verified LLVM 22.1.8 clang-cl). The clang-cl configure step asserts that CMake selected that exact Clang version with the MSVC frontend; the regression gate also rejects Clang older than 21. The `asan`, `tsan`, `noexcept-nortti` and `emscripten` presets run on Linux only. CI also checks formatting, runs the [benchmarks](#benchmarks) on the `release` preset, builds [`tests/consumer`](tests/consumer/CMakeLists.txt) on Linux and Windows, and fuzzes each target for 60 seconds on Linux.
+CI (`.github/workflows/cpp.yml`) runs the `release` preset on Linux (GCC), macOS and Windows (MSVC and checksum-verified LLVM 22.1.8 clang-cl). The clang-cl configure step asserts that CMake selected that exact Clang version with the MSVC frontend; the regression gate also rejects Clang older than 21. The `asan`, `tsan`, `noexcept-nortti` and `emscripten` presets run on Linux only. Daily and manual runs also build the Linux compiler floor (GCC 12 and Clang 16), collect a source-based `llvm-cov` report, check formatting, run the [benchmarks](#benchmarks) on the `release` preset, verify [`tests/consumer`](tests/consumer/CMakeLists.txt) (installed, `FetchContent` and standalone source tarball) on Linux and Windows, and fuzz every target including `mcp_stdio` for 60 seconds with a cached minimized corpus.
 
 ## Benchmarks
 
@@ -381,3 +410,26 @@ operation:
 
 Native ranges are three interleaved runs of each build; before, 100 KB was about 6 to 9 times
 `json_parse`, and after, within 10 percent of it.
+
+### Hot-path copy reductions (#1768)
+
+Recorded on Windows (MSVC 19.44, `release` preset) across two steady-clock interleaved runs of
+`origin/main` (`a6e4496`) and the [#1768](https://github.com/lushly-dev/afd/issues/1768) branch
+(a third interleaved pair throttled both builds equally and kept the same ratios). Median
+nanoseconds per operation:
+
+| Case | Before | After | Change |
+|---|---:|---:|---:|
+| `execute/trivial` | 1,319–1,434 | 1,078–1,095 | −18% to −25% |
+| `execute/trace_id_middleware` | 1,831–1,897 | 1,923–1,937 | +1% to +5% |
+| `execute/default_middleware` | 2,365–2,692 | 2,114–2,147 | −11% to −20% |
+| `direct_client/call` | 2,057–2,148 | 1,620–1,647 | −20% to −25% |
+| `registry_1000/execute` | 1,315–1,372 | 998–1,000 | −24% to −27% |
+| `execute_batch/n=10` | 19,742–20,899 | 16,403–17,989 | −14% to −17% |
+| `execute_batch/n=100` | 210,128–239,038 | 188,695–201,714 | −4% to −21% |
+| `execute_pipeline/n=1` | 4,643–4,851 | 3,384–3,652 | −25% to −27% |
+| `execute_pipeline/n=10` | 42,160–43,040 | 27,272–32,620 | −24% to −35% |
+| `execute_pipeline/n=100` | 420,584–430,699 | 276,500–279,090 | −34% to −35% |
+| `json_parse/1KB` (control) | 11,840–12,079 | 11,665–11,771 | −2% |
+
+Installed registry middleware is stored in a shared immutable snapshot and invoked concurrently across overlapping calls without copying per call; stateful middleware must be thread-safe.

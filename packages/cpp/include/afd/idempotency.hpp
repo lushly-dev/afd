@@ -19,6 +19,7 @@
 #include <string_view>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// The `_meta` key a caller sends an idempotency key in (K1).
 inline constexpr std::string_view afd_idempotency_key_meta_key = "dev.afd/idempotencyKey";
@@ -253,4 +254,5 @@ CommandError idempotency_outcome_unknown_error();
 /// ran and the key is not held, so the call may be repeated with the same key.
 CommandError idempotency_store_failed_error();
 
+} // namespace v0_3
 } // namespace afd

@@ -112,7 +112,7 @@ pub fn whoami() -> afd::CommandDefinition {
 /// The `fixture-touch` command: a mutation that returns `true`.
 pub fn touch() -> afd::CommandDefinition {
     let mut touch = super::fixture("fixture-touch", |_, _| afd::success(json!(true)));
-    touch.mutation = true;
+    touch.mutation = Some(true);
     touch
 }
 

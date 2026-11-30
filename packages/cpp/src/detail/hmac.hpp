@@ -12,7 +12,9 @@
 
 #include "detail/sha256.hpp"
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 inline Sha256Digest hmac_sha256(std::string_view key, std::string_view data) {
     constexpr std::size_t block_size = 64;
@@ -135,4 +137,6 @@ inline bool constant_time_equal(std::string_view a, std::string_view b) {
     return difference == 0;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd
