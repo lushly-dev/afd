@@ -75,58 +75,31 @@ def source_status(record: Record, source: str, since: datetime, until: datetime,
     return "partly"
 
 
-def evidence_report(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
-    days: int, ending_days_ago: int, by: str, filters: dict, limit: int, now: datetime
-) -> CommandResult[dict]:
-    found = workspace_repo()
-    if found is None:
-        return no_workspace()
-    root, repo = found
-    base = state_dir()
-    try:
-        here = local()
-        record = load_record(base, repo, here)
-    except (SettingsError, InvalidMachine) as exc:
-        return settings_refused(exc)
-    except OSError as exc:
-        return record_unavailable(repo_folder(base, repo), exc)
-    known = read_known(root)
-    decisions = read_decisions(root)
-    areas, units = known_areas(root, record)
-    area = filters.get("area")
+def _make_window(days: int, ending_days_ago: int, now: datetime) -> Window:
     last = now.date() - timedelta(days=ending_days_ago)
     first = last - timedelta(days=days - 1)
     since = datetime(first.year, first.month, first.day, tzinfo=UTC)
-    window = Window(first, last, since, since + timedelta(days=days))
-    seen = observed_jobs(record)
-    evidence = read_evidence(record, decisions, units, known, since, window.until, seen)
-    areas |= {finding.area for finding in evidence.findings} | {REPOSITORY}
-    if area is not None:
-        area = area.rstrip("/")
-        if area not in areas:
-            refusal = unknown_area(area, areas)
-            return error("INVALID_INPUT", refusal["message"], suggestion=refusal["suggestion"])
-    check = filters.get("check")
-    if check is not None:
-        ids = set(known.ids(seen)) | set(known.local) | seen_checks(evidence, decisions)
-        if check not in ids:
-            close = close_checks(check, ids) or difflib.get_close_matches(check, ids, n=5)
-            return error(
-                "INVALID_INPUT",
-                f"No check '{check}' is known or named by a finding or decision",
-                suggestion=(f"Closest: {'; '.join(close)}. " if close else "")
-                + f"{len(ids)} checks are known or named; pass one as its id is written, "
-                "<workflow file> / <job> / <step>, a local step as local / <name>, or a "
-                "command or test file a finding added",
-            )
-    if record.empty and not decisions.entries:
-        return error(
-            "NOT_COLLECTED",
-            f"No machine's gate outcome record holds {repo} yet",
-            suggestion="Run gate-outcome-collect from this checkout first: sources: [reviews] "
-            "reads merged pull requests' findings and this machine's proofs, [runs] its pnpm "
-            "verify runs and [main] the fix commits and the escapes they close",
-        )
+    return Window(first, last, since, since + timedelta(days=days))
+
+
+def _build_evidence_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one window
+    record: Record,
+    decisions,  # noqa: ANN001
+    units,  # noqa: ANN001
+    known,  # noqa: ANN001
+    evidence,  # noqa: ANN001
+    repo: str,
+    by: str,
+    filters: dict,
+    area: str | None,
+    check: str | None,
+    days: int,
+    ending_days_ago: int,
+    window: Window,
+    limit: int,
+    now: datetime,
+) -> tuple[dict, str]:
+    first, last, since = window.first, window.last, window.since
     statuses = {
         "reviews": source_status(record, "reviews", since, window.until, now),
         "runs": source_status(record, "runs", since, window.until, now),
@@ -264,4 +237,105 @@ def evidence_report(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
     data["warnings"] = warnings[:limit]
     if len(warnings) > limit:
         data["more"]["warnings"] = len(warnings) - limit
+    return data, reasoning
+
+
+def evidence_report(  # noqa: PLR0912, PLR0913 - one report
+    days: int,
+    ending_days_ago: int,
+    by: str,
+    filters: dict,
+    limit: int,
+    now: datetime,
+    compare_ending_days_ago: int | None = None,
+) -> CommandResult[dict]:
+    found = workspace_repo()
+    if found is None:
+        return no_workspace()
+    root, repo = found
+    base = state_dir()
+    try:
+        here = local()
+        record = load_record(base, repo, here)
+    except (SettingsError, InvalidMachine) as exc:
+        return settings_refused(exc)
+    except OSError as exc:
+        return record_unavailable(repo_folder(base, repo), exc)
+    known = read_known(root)
+    decisions = read_decisions(root)
+    areas, units = known_areas(root, record)
+    area = filters.get("area")
+    window = _make_window(days, ending_days_ago, now)
+    seen = observed_jobs(record)
+    evidence = read_evidence(record, decisions, units, known, window.since, window.until, seen)
+    before_window = (
+        _make_window(days, compare_ending_days_ago, now)
+        if compare_ending_days_ago is not None
+        else None
+    )
+    before_evidence = (
+        read_evidence(
+            record, decisions, units, known, before_window.since, before_window.until, seen
+        )
+        if before_window is not None
+        else None
+    )
+    areas |= {finding.area for finding in evidence.findings} | {REPOSITORY}
+    if before_evidence is not None:
+        areas |= {finding.area for finding in before_evidence.findings}
+    if area is not None:
+        area = area.rstrip("/")
+        if area not in areas:
+            refusal = unknown_area(area, areas)
+            return error("INVALID_INPUT", refusal["message"], suggestion=refusal["suggestion"])
+    check = filters.get("check")
+    if check is not None:
+        ids = set(known.ids(seen)) | set(known.local) | seen_checks(evidence, decisions)
+        if before_evidence is not None:
+            ids |= seen_checks(before_evidence, decisions)
+        if check not in ids:
+            close = close_checks(check, ids) or difflib.get_close_matches(check, ids, n=5)
+            return error(
+                "INVALID_INPUT",
+                f"No check '{check}' is known or named by a finding or decision",
+                suggestion=(f"Closest: {'; '.join(close)}. " if close else "")
+                + f"{len(ids)} checks are known or named; pass one as its id is written, "
+                "<workflow file> / <job> / <step>, a local step as local / <name>, or a "
+                "command or test file a finding added",
+            )
+    if record.empty and not decisions.entries:
+        return error(
+            "NOT_COLLECTED",
+            f"No machine's gate outcome record holds {repo} yet",
+            suggestion="Run gate-outcome-collect from this checkout first: sources: [reviews] "
+            "reads merged pull requests' findings and this machine's proofs, [runs] its pnpm "
+            "verify runs and [main] the fix commits and the escapes they close",
+        )
+    data, reasoning = _build_evidence_window(
+        record, decisions, units, known, evidence, repo, by, filters, area, check, days,
+        ending_days_ago, window, limit, now,
+    )  # fmt: skip
+    if (
+        compare_ending_days_ago is not None
+        and before_window is not None
+        and before_evidence is not None
+    ):
+        from botcore.commands.gate_outcome.report_compare import attach_compare
+
+        before_data, _ = _build_evidence_window(
+            record, decisions, units, known, before_evidence, repo, by, filters, area, check, days,
+            compare_ending_days_ago, before_window, limit, now,
+        )  # fmt: skip
+        attach_compare(
+            data,
+            before_data,
+            window,
+            before_window,
+            root,
+            repo,
+            here,
+            warnings_limit=limit,
+            decision_compare=by == "decision",
+        )
+        reasoning = f"{reasoning}; compared with {before_window.first} to {before_window.last}"
     return success(data, reasoning=reasoning)

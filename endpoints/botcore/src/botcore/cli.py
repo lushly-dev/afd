@@ -535,6 +535,7 @@ SHAPES: dict[str, CliShape] = {
         types={
             "days": click.IntRange(1, 365),
             "ending_days_ago": click.IntRange(0, 365),
+            "compare_ending_days_ago": click.IntRange(0, 365),
             "by": click.Choice(["workflow", "check", "area", "class", "decision"]),
             "where": click.Choice(
                 ["pull_request", "merge_group", "schedule", "push", "workflow_dispatch", "local"]
@@ -545,6 +546,8 @@ SHAPES: dict[str, CliShape] = {
         help={
             "days": "Whole UTC days in the window: 1 to 365",
             "ending_days_ago": "The window's last day is this many days before today: 0 to 365",
+            "compare_ending_days_ago": "Compare with a second window of the same length whose last "
+            "day is this many days before today: 0 to 365",
             "by": "Rows by workflow, by check (a step of a job, a command of a hook group "
             "step, or a local verify step), by area (fix commits on the default branch by unit), "
             "by class (review findings and escapes), or by decision (decision files at the tip)",

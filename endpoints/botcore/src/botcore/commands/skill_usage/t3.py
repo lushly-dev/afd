@@ -131,6 +131,8 @@ class Session:
     pull_requests: tuple[tuple[str, str | None, bool | None], ...]
     # The session it came from: the one that delegated it, or the one it was forked from
     parent: str | None = None
+    # Every model this session's own runs ran on (or its current setting when no runs are recorded)
+    models: tuple[str, ...] = ()
 
 
 @dataclass
@@ -300,18 +302,38 @@ def _parents(connection: sqlite3.Connection) -> dict[str, str]:
     return {child: parent for child, parent in rows if parent}
 
 
-def _models(connection: sqlite3.Connection) -> dict[str, str]:
-    """Run to the model it ran on. A session's own model setting is its latest, so it would
-    relabel an earlier run after a switch. A subagent's thread has no runs and cannot switch,
-    so its setting is used for it."""
-    if not _columns(connection, RUNS):
-        return {}
+def _models(connection: sqlite3.Connection) -> tuple[dict[str, str], dict[str, set[str]]]:
+    """Run to the model it ran on, and each thread's models across all its runs in `RUNS` and
+    `ITEMS`. A session's own model setting is its latest, so it would relabel an earlier run
+    after a switch. A subagent's thread has no runs and cannot switch, so its setting is used
+    for it."""
+    run_cols = _columns(connection, RUNS)
+    if not run_cols:
+        return {}, {}
     models: dict[str, str] = {}
-    for run_id, payload_json in connection.execute(f"select run_id, payload_json from {RUNS}"):
-        model = _text(_mapping(_object(payload_json).get("modelSelection")).get("model"))
-        if model:
-            models[run_id] = model
-    return models
+    thread_models: dict[str, set[str]] = {}
+    unowned_runs: set[str] = set()
+    thread_col = "thread_id" if "thread_id" in run_cols else "null"
+    for run_id, thread_id, payload_json in connection.execute(
+        f"select run_id, {thread_col}, payload_json from {RUNS}"
+    ):
+        payload = _object(payload_json)
+        model = _text(_mapping(payload.get("modelSelection")).get("model"))
+        if not model:
+            continue
+        models[run_id] = model
+        owner = _text(thread_id) or _text(payload.get("threadId"))
+        if owner:
+            thread_models.setdefault(owner, set()).add(model)
+        else:
+            unowned_runs.add(run_id)
+    if unowned_runs and "run_id" in _columns(connection, ITEMS):
+        for thread_id, run_id in connection.execute(
+            f"select distinct thread_id, run_id from {ITEMS} where run_id is not null"
+        ):
+            if run_id in unowned_runs and _text(thread_id):
+                thread_models.setdefault(thread_id, set()).add(models[run_id])
+    return models, thread_models
 
 
 class _Family:
@@ -465,7 +487,11 @@ def _says_more(link: tuple[str, str | None, bool | None]) -> tuple[int, bool, st
     return (rank, linked_at is None, linked_at or "")
 
 
-def _sessions(threads: dict[str, Thread], family: _Family) -> list[Session]:
+def _sessions(
+    threads: dict[str, Thread],
+    family: _Family,
+    thread_models: dict[str, set[str]] | None = None,
+) -> list[Session]:
     # A pull request a subagent linked is its session's: the session's own links first
     links: dict[str, dict[str, tuple[str, str | None, bool | None]]] = {}
     for thread_id in sorted(threads, key=lambda name: (family.session(name) != name, name)):
@@ -473,6 +499,7 @@ def _sessions(threads: dict[str, Thread], family: _Family) -> list[Session]:
         for link in threads[thread_id].pull_requests:
             if link[0] not in held or _says_more(link) < _says_more(held[link[0]]):
                 held[link[0]] = link
+    run_models = thread_models or {}
     sessions: list[Session] = []
     for thread_id, thread in threads.items():
         if thread_id.startswith(SUBAGENT_PREFIXES) or family.session(thread_id) != thread_id:
@@ -480,6 +507,9 @@ def _sessions(threads: dict[str, Thread], family: _Family) -> list[Session]:
         came_from = thread.remote_parent
         if not came_from and (parent := family.parent(thread_id)):
             came_from = family.session(parent)
+        used = set(run_models.get(thread_id, ()))
+        if not used and thread.model:
+            used.add(thread.model)
         sessions.append(
             Session(
                 id=thread_id,
@@ -491,6 +521,7 @@ def _sessions(threads: dict[str, Thread], family: _Family) -> list[Session]:
                 updated_at=thread.updated_at,
                 pull_requests=tuple(links.get(thread_id, {}).values()),
                 parent=came_from if came_from != thread_id else None,
+                models=tuple(sorted(used)),
             )
         )
     return sessions
@@ -551,8 +582,8 @@ def read(
     if children and not any(family.parent(thread_id) for thread_id in children):
         # every subagent would become a session of its own, and every share would shrink
         raise SchemaChanged([f"{THREADS}.payload_json lineage.parentThreadId"])
-    result.sessions = _sessions(threads, family)
-    models = _models(connection)
+    models, thread_models = _models(connection)
+    result.sessions = _sessions(threads, family, thread_models)
     if all_items:
         result.items = {
             str(row[0]) for row in connection.execute(f"select turn_item_id from {ITEMS}")

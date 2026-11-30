@@ -113,7 +113,7 @@ def _validation(message: str, suggestion: str) -> CommandResult[dict]:
 
 def _check_inputs(  # noqa: PLR0911, PLR0913 - one refusal per input
     days: int, ending_days_ago: int, by: str, where: str | None, sort: str, limit: int,
-    filters: Mapping[str, object],
+    filters: Mapping[str, object], compare_ending_days_ago: int | None = None,
 ) -> CommandResult[dict] | None:  # fmt: skip
     if type(days) is not int or not 1 <= days <= MAX_DAYS:
         return _validation(
@@ -124,6 +124,19 @@ def _check_inputs(  # noqa: PLR0911, PLR0913 - one refusal per input
         return _validation(
             f"ending_days_ago must be a whole number from 0 to {MAX_DAYS}",
             "Pass ending_days_ago from 0 (the window ends today) to 365, for example 2",
+        )
+    if compare_ending_days_ago is not None and (
+        type(compare_ending_days_ago) is not int or not 0 <= compare_ending_days_ago <= MAX_DAYS
+    ):
+        suggested = ending_days_ago + days
+        example = (
+            f"for example {suggested} (the period right before this one)"
+            if suggested <= MAX_DAYS
+            else "for example ending_days_ago + days"
+        )
+        return _validation(
+            f"compare_ending_days_ago must be a whole number from 0 to {MAX_DAYS}",
+            f"Pass compare_ending_days_ago from 0 to {MAX_DAYS}, {example}",
         )
     built = f"{', '.join(BY_BUILT[:-1])} or {BY_BUILT[-1]}"
     if by not in BY:
@@ -366,6 +379,7 @@ def verdict_workflows(root: Path, record: Record) -> tuple[set[str], list[str]]:
 async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
     days: int = 7,
     ending_days_ago: int = 0,
+    compare_ending_days_ago: int | None = None,
     by: str = "workflow",
     where: str | None = None,
     workflow: str | None = None,
@@ -385,6 +399,10 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
     Args:
         days: Whole UTC days in the window: 1 to 365 (default 7).
         ending_days_ago: The window's last day is this many days before today: 0 to 365.
+        compare_ending_days_ago: Optional second window of the same length (`days`) whose last
+            day is this many days before today: 0 to 365. Adds `compare` (including `mix`: work
+            mix by commit type and unit) and authoring-model attribution (`attributed_share`,
+            `models`) on both windows' `coverage`.
         by: `workflow`, `check` (a step of a job, or a command of a hook group step),
             `area` (the fix commits on the default branch by the unit that holds their files,
             and the escapes they close), `class` (review findings of merged pull requests and
@@ -415,19 +433,38 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
     filters = {"where": where, "workflow": workflow, "check": check, "area": area,
                "finding_class": finding_class, "decision": decision,
                "pull_request": pull_request, "due": due}  # fmt: skip
-    refused = _check_inputs(days, ending_days_ago, by, where, sort, limit, filters)
+    refused = _check_inputs(
+        days, ending_days_ago, by, where, sort, limit, filters, compare_ending_days_ago
+    )
     if refused is not None:
         return refused
     if by in EVIDENCE_BY:
         from botcore.commands.gate_outcome.report_evidence import evidence_report
 
         return await run_blocking(
-            evidence_report, days, ending_days_ago, by, filters, limit, record_module.now()
+            evidence_report,
+            days,
+            ending_days_ago,
+            by,
+            filters,
+            limit,
+            record_module.now(),
+            compare_ending_days_ago,
         )
     return await run_blocking(
-        _report_sync, days, ending_days_ago, by, where, workflow, check, sort, limit,
-        record_module.now(), area,
-    )  # fmt: skip
+        _report_sync,
+        days,
+        ending_days_ago,
+        by,
+        where,
+        workflow,
+        check,
+        sort,
+        limit,
+        record_module.now(),
+        area,
+        compare_ending_days_ago,
+    )
 
 
 @dataclass
@@ -607,59 +644,26 @@ def _totals(scan: Scan, where: str | None) -> dict:
     return data
 
 
-def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
-    days: int, ending_days_ago: int, by: str, where: str | None, workflow: str | None,
-    check: str | None, sort: str, limit: int, now: datetime, area: str | None = None,
-) -> CommandResult[dict]:  # fmt: skip
-    found = workspace_repo()
-    if found is None:
-        return no_workspace()
-    root, repo = found
-    base = state_dir()
-    try:
-        here = local()
-        record = load_record(base, repo, here)
-    except (SettingsError, InvalidMachine) as exc:
-        return settings_refused(exc)
-    except OSError as exc:
-        return record_unavailable(repo_folder(base, repo), exc)
-    known = read_known(root) if by == "check" else None
-    if check is not None and known is not None:
-        seen = observed_jobs(record)
-        ids = set(known.ids(seen, include_local=True)) | observed_ids(record, known, seen)
-        if check not in ids:
-            close = close_checks(check, ids)
-            return error(
-                "INVALID_INPUT",
-                f"No check '{check}' is known or on record",
-                suggestion=(f"Closest: {'; '.join(close)}. " if close else "")
-                + f"{len(ids)} checks are known; pass one as its id is written, "
-                "<workflow file> / <job> / <step>[ / <command>] or local / <name>, or leave "
-                "check out to list them. The legs of a job whose matrix an expression decides "
-                "are known by the names a collection has seen: run gate-outcome-collect first",
-            )
-    units = None
-    if by == "area":
-        areas, units = known_areas(root, record)
-        if area is not None and area.rstrip("/") not in areas:
-            refusal = unknown_area(area, areas)
-            return error("INVALID_INPUT", refusal["message"], suggestion=refusal["suggestion"])
-        area = area.rstrip("/") if area is not None else None
-    if record.empty:
-        return error(
-            "NOT_COLLECTED",
-            f"No machine's gate outcome record holds {repo} yet",
-            suggestion="Run gate-outcome-collect from this checkout first: sources: [ci] "
-            "reads the Actions runs from GitHub, and sources: [main] the fix commits on the "
-            "default branch",
-        )
-    wanted: set[str] | None = None
-    if workflow is not None:
-        wanted = _known_workflows(record, known).get(workflow.lower())
-        if wanted is None:
-            return _unknown_workflow(workflow, record)
-    verdicts, warnings = verdict_workflows(root, record) if by != "area" else (set(), [])
-
+def _build_report_window(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one window
+    record: Record,
+    root: Path,
+    repo: str,
+    known: Known | None,
+    units,  # noqa: ANN001
+    verdicts: set[str],
+    base_warnings: list[str],
+    days: int,
+    ending_days_ago: int,
+    by: str,
+    where: str | None,
+    wanted: set[str] | None,
+    check: str | None,
+    area: str | None,
+    sort: str,
+    limit: int,
+    now: datetime,
+) -> tuple[dict, str, Window]:
+    warnings = list(base_warnings)
     last = now.date() - timedelta(days=ending_days_ago)
     first = last - timedelta(days=days - 1)
     since = datetime(first.year, first.month, first.day, tzinfo=UTC)
@@ -839,7 +843,7 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
     }
     if by == "area":
         reasoning = by_area(data, record, units, window, area, limit, now, warnings)
-        return success(data, reasoning=reasoning)
+        return data, reasoning, window
     if by == "check":
         assert known is not None
         if where is None and sources["runs"] != "absent":
@@ -888,25 +892,127 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
                  status, window=window, runs_status=sources["runs"], root=root,
                  reviews_status=sources["reviews"])  # fmt: skip
         if where == "local":
-            return success(
-                data,
-                reasoning=f"{len(data['rows'])} of {len(data['rows']) + data['more']['rows']} "
+            reasoning = (
+                f"{len(data['rows'])} of {len(data['rows']) + data['more']['rows']} "
                 f"local check rows and {data['more']['not_observed'] + len(data['not_observed'])} "
-                f"checks not observed, {first} to {last}; runs is {sources['runs']}",
+                f"checks not observed, {first} to {last}; runs is {sources['runs']}"
             )
-        return success(
-            data,
-            reasoning=f"{len(data['rows'])} of {len(data['rows']) + data['more']['rows']} check "
-            f"rows and {data['more']['not_observed'] + len(data['not_observed'])} checks not "
-            f"observed, {first} to {last}; ci is {status} and steps_share {steps_share}",
-        )
-    return success(
-        data,
-        reasoning=(
-            f"Nothing of {first} to {last} was collected: run gate-outcome-collect"
-            if status == "absent"
-            else ""
-        )
-        or f"{total_json['runs']} finished runs of {len(ordered)} workflow and event "
-        f"rows from {first} to {last}; ci is {status} for the window",
+        else:
+            reasoning = (
+                f"{len(data['rows'])} of {len(data['rows']) + data['more']['rows']} check "
+                f"rows and {data['more']['not_observed'] + len(data['not_observed'])} checks not "
+                f"observed, {first} to {last}; ci is {status} and steps_share {steps_share}"
+            )
+        return data, reasoning, window
+    reasoning = (
+        f"Nothing of {first} to {last} was collected: run gate-outcome-collect"
+        if status == "absent"
+        else ""
+    ) or (
+        f"{total_json['runs']} finished runs of {len(ordered)} workflow and event "
+        f"rows from {first} to {last}; ci is {status} for the window"
     )
+    return data, reasoning, window
+
+
+def _check_reasoning(
+    data: dict, where: str | None, window: Window, status: str, steps_share: float | None
+) -> str:
+    rows_total = len(data["rows"]) + data["more"]["rows"]
+    not_obs_total = len(data["not_observed"]) + data["more"]["not_observed"]
+    if where == "local":
+        runs_status = data["coverage"]["sources"]["runs"]
+        return (
+            f"{len(data['rows'])} of {rows_total} local check rows and {not_obs_total} "
+            f"checks not observed, {window.first} to {window.last}; runs is {runs_status}"
+        )
+    return (
+        f"{len(data['rows'])} of {rows_total} check rows and {not_obs_total} checks not "
+        f"observed, {window.first} to {window.last}; ci is {status} and steps_share {steps_share}"
+    )
+
+
+def _report_sync(  # noqa: C901, PLR0912, PLR0913 - one report
+    days: int,
+    ending_days_ago: int,
+    by: str,
+    where: str | None,
+    workflow: str | None,
+    check: str | None,
+    sort: str,
+    limit: int,
+    now: datetime,
+    area: str | None = None,
+    compare_ending_days_ago: int | None = None,
+) -> CommandResult[dict]:
+    found = workspace_repo()
+    if found is None:
+        return no_workspace()
+    root, repo = found
+    base = state_dir()
+    try:
+        here = local()
+        record = load_record(base, repo, here)
+    except (SettingsError, InvalidMachine) as exc:
+        return settings_refused(exc)
+    except OSError as exc:
+        return record_unavailable(repo_folder(base, repo), exc)
+    known = read_known(root) if by == "check" else None
+    if check is not None and known is not None:
+        seen = observed_jobs(record)
+        ids = set(known.ids(seen, include_local=True)) | observed_ids(record, known, seen)
+        if check not in ids:
+            close = close_checks(check, ids)
+            return error(
+                "INVALID_INPUT",
+                f"No check '{check}' is known or on record",
+                suggestion=(f"Closest: {'; '.join(close)}. " if close else "")
+                + f"{len(ids)} checks are known; pass one as its id is written, "
+                "<workflow file> / <job> / <step>[ / <command>] or local / <name>, or leave "
+                "check out to list them. The legs of a job whose matrix an expression decides "
+                "are known by the names a collection has seen: run gate-outcome-collect first",
+            )
+    units = None
+    if by == "area":
+        areas, units = known_areas(root, record)
+        if area is not None and area.rstrip("/") not in areas:
+            refusal = unknown_area(area, areas)
+            return error("INVALID_INPUT", refusal["message"], suggestion=refusal["suggestion"])
+        area = area.rstrip("/") if area is not None else None
+    if record.empty:
+        return error(
+            "NOT_COLLECTED",
+            f"No machine's gate outcome record holds {repo} yet",
+            suggestion="Run gate-outcome-collect from this checkout first: sources: [ci] "
+            "reads the Actions runs from GitHub, and sources: [main] the fix commits on the "
+            "default branch",
+        )
+    wanted: set[str] | None = None
+    if workflow is not None:
+        wanted = _known_workflows(record, known).get(workflow.lower())
+        if wanted is None:
+            return _unknown_workflow(workflow, record)
+    verdicts, base_warnings = verdict_workflows(root, record) if by != "area" else (set(), [])
+
+    data, reasoning, window = _build_report_window(
+        record, root, repo, known, units, verdicts, base_warnings, days, ending_days_ago, by,
+        where, wanted, check, area, sort, limit, now,
+    )  # fmt: skip
+    if compare_ending_days_ago is not None:
+        from botcore.commands.gate_outcome.report_compare import attach_compare
+
+        before_data, _, before_window = _build_report_window(
+            record, root, repo, known, units, verdicts, base_warnings, days,
+            compare_ending_days_ago, by, where, wanted, check, area, sort, limit, now,
+        )  # fmt: skip
+        attach_compare(data, before_data, window, before_window, root, repo, here)
+        if by == "check":
+            reasoning = _check_reasoning(
+                data,
+                where,
+                window,
+                data["coverage"]["sources"]["ci"],
+                data["coverage"]["steps_share"],
+            )
+        reasoning = f"{reasoning}; compared with {before_window.first} to {before_window.last}"
+    return success(data, reasoning=reasoning)

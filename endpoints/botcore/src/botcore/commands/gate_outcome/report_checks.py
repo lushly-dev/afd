@@ -52,6 +52,26 @@ def _file(path: str) -> str:
     return path.rsplit("/", 1)[-1]
 
 
+def _run_change_key(run: dict) -> str:
+    """Stable identifier for the change a CI run tested: PR number, else head SHA, else run id."""
+    if isinstance(run.get("pr"), int):
+        return f"pr:{run['pr']}"
+    if run.get("head"):
+        return f"head:{run['head']}"
+    return f"run:{run['run']}"
+
+
+def _verify_change_key(line: dict) -> str:
+    """Stable identifier for the change a local verify run tested."""
+    if line.get("scope_id"):
+        return f"scope:{line['scope_id']}"
+    if line.get("branch"):
+        return f"branch:{line['branch']}"
+    if line.get("head"):
+        return f"head:{line['head']}"
+    return f"run:{line['run']}"
+
+
 @dataclass
 class CheckRow:
     check: str
@@ -67,6 +87,8 @@ class CheckRow:
     seconds: float = 0.0
     timed: int = 0  # runs whose seconds are known
     later: Counter = field(default_factory=Counter)
+    changes: set[str] = field(default_factory=set)
+    changes_incomplete: bool = False
     local: str | dict | None = "absent"
     pair_stats: RowPairStats | None = None
 
@@ -83,6 +105,8 @@ class CheckRow:
         if self.verdict:
             data["verdict"] = True
         data["runs"] = self.runs
+        changes_count = None if self.changes_incomplete else len(self.changes)
+        data["changes"] = changes_count
         for end in CHECK_COUNTS:
             data[end] = self.counts[end]
         if self.counts["other"]:
@@ -105,6 +129,12 @@ class CheckRow:
         data["known"] = self.known
         if self.pair_stats is not None:
             data.update(self.pair_stats.to_fields(limit=limit))
+            if changes_count is not None and changes_count >= MIN_RATE:
+                catches = (
+                    self.pair_stats.labels["confirmed-catch"]
+                    + self.pair_stats.labels["likely-catch"]
+                )
+                data["catches_per_100_changes"] = round(100 * catches / changes_count, 1)
         over = self.counts["passed"] + self.counts["failed"]
         if over < MIN_RATE:
             data["rates"] = "too-few"
@@ -387,6 +417,7 @@ class Tally:
         self.jobs_seen.update((file, job) for job, names in shape["jobs"] if names)
         self.jobs_skipped.update((file, job) for job, names in shape["jobs"] if not names)
         self.summaries.update(status or "not-asked" for status in got.summaries)
+        change_key = _run_change_key(latest)
         for identifier, (end, seconds, job, step, command) in got.checks.items():
             if self.check is not None and identifier != self.check:
                 continue
@@ -396,6 +427,8 @@ class Tally:
                 continue
             bucket = "not-run" if end == "skipped" else end
             row.counts[bucket] += 1
+            if bucket in RAN:
+                row.changes.add(change_key)
             if seconds is not None:
                 row.seconds += seconds
                 row.timed += 1
@@ -447,6 +480,10 @@ class Tally:
             row.seconds += line["seconds"]
             row.timed += line["timed"]
             row.later.update({kind: count for kind, count in line["later"].items() if count})
+            if "changes" in line:
+                row.changes.update(line["changes"])
+            elif any(line["counts"].get(end, 0) for end in RAN):
+                row.changes_incomplete = True
         for run, attempt, is_latest, created in line["examples"]:
             self.examples.setdefault(identifier, []).append({
                 "run": run, "attempt": attempt, "latest": is_latest, "where": line["event"],
@@ -461,6 +498,7 @@ class Tally:
         wanted: set[str] | None,
     ) -> None:
         """One finished local `pnpm verify` run: its checks, each with `where: local`."""
+        change_key = _verify_change_key(line)
         for ident, (end, seconds, workflow, job_name, step_label, command) in verify_outcomes(
             line, known, seen
         ).items():
@@ -487,6 +525,8 @@ class Tally:
                 continue
             bucket = "not-run" if end == "skipped" else end
             row.counts[bucket] += 1
+            if bucket in RAN:
+                row.changes.add(change_key)
             if seconds is not None:
                 row.seconds += seconds
                 row.timed += 1

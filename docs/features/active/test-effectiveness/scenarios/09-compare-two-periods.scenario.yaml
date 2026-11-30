@@ -1,6 +1,8 @@
-# JTBD scenario for the Test effectiveness proposal. The data is invented. Nothing is built, so
-# this file is checked, not run. Once built it runs against a prepared repository, a recorded
-# set of API answers and a record.
+# JTBD scenario for the Test effectiveness proposal. The data is invented. It runs in Botcore's
+# core tests (endpoints/botcore/tests/test_gate_outcome_scenarios.py) through AFD's scenario
+# runner, against a prepared repository, recorded GitHub Actions and pull request answers, local
+# pnpm verify runs, a skill-usage record, and a temporary gate-outcome record; the world it reads
+# is described in endpoints/botcore/tests/scenarios/gate_outcome/world_compare.py.
 name: Compare two periods when the models change
 description: >-
   When the models change, I want the same numbers before and after, check by check, with the

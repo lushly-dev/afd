@@ -507,6 +507,8 @@ def _rank(line: dict, machine: str) -> tuple:
         from botcore.commands.gate_outcome.pairs import tests_rank
 
         known = tests_rank(line)  # type: ignore[assignment]
+    elif line["kind"] == "folded-check":
+        known = "changes" in line
     else:
         known = line.get("status") != "unreadable"
     updated = line.get("updated") or "" if line["kind"] == "run" else ""

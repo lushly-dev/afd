@@ -598,12 +598,25 @@ first, as the limit permits. Each log read is one counted request.
   (another collection is running on this machine), `RECORD_UNAVAILABLE`,
   `MACHINE_SETTINGS_INVALID`. GitHub failing after some was read gives `partly` instead.
 
-## gate_outcome_report(days=7, ending_days_ago=0, by="workflow", where=None, workflow=None,
-##   check=None, area=None, finding_class=None, decision=None, pull_request=None, due=None,
-##   sort="minutes", limit=25)
+## gate_outcome_report(days=7, ending_days_ago=0, compare_ending_days_ago=None, by="workflow",
+##   where=None, workflow=None, check=None, area=None, finding_class=None, decision=None,
+##   pull_request=None, due=None, sort="minutes", limit=25)
 Read-only. For the window of `days` whole UTC days whose last is `ending_days_ago` days before
 today (today 25 Nov, `days: 7, ending_days_ago: 2` is 17 to 23 Nov), one row for each workflow,
 or each check, and event, a run counted once as its latest attempt, by its creation time.
+When `compare_ending_days_ago` is passed (0 to 365), evaluates a second window of the same length
+side by side and attaches `compare` (its `window`, `totals`, `rows`, `examples`/`not_observed`,
+`coverage`, `warnings`, `more`, plus `compare.mix` with `now` and `before` work mixes: `changes`,
+`by_type` where GitHub merge-commit subjects such as `Merge pull request #N from ...` are typed
+`other`, and `by_unit` where a change counts once in each unit it touches so values can sum to
+more than `changes`) and authoring-model attribution (`coverage.attributed_share`, `null` when a
+window has no changes, and `coverage.models`). A change attributes to one model only when tied to
+a single authoring session in the skill-usage record (`opened: true` on pull-request links, or
+`Factory-session:` commit trailers), excluding `delegate` reviewer sessions that loaded
+`review-code` (not editing its skill file) and repair/merge sessions whose link is not
+`opened: true`; otherwise it is `mixed` or `unknown`. Overlapping comparison windows emit a
+warning. With `by: decision`, decision rows reflect standing decision files at the default
+branch tip as of today in both windows rather than historical snapshots.
 - `by`: `workflow`, `check`, `area`, `class` or `decision`. `where`: one of `pull_request`,
   `merge_group`, `schedule`, `push`, `workflow_dispatch`, or `local` (with `by: check`, from
   the `runs` source; refused with `by: workflow`); left out, every CI event (and `local` rows
@@ -643,7 +656,9 @@ or each check, and event, a run counted once as its latest attempt, by its creat
   that calls a workflow named `<caller> / <called job>`, a matrix leg as GitHub names it (where
   an expression decides the matrix, the legs the record has seen, else the name as written),
   and a group's commands from `lefthook.yml`. A row: `check`, `workflow` (the file), `job`,
-  `step`, `command` (in a group), `where`, `runs` (passed, failed and cancelled), `passed`,
+  `step`, `command` (in a group), `where`, `runs` (passed, failed and cancelled), `changes`
+  (distinct changes that ran it: PR number, else head SHA, else run id; for local, scope id or
+  branch; `null` only when a legacy folded day predates change tracking), `passed`,
   `failed`, `cancelled`, `not-run` (GitHub skipped it or it never started: not a run; a check
   seen only as not run has a row with `runs: 0`), `other` (when any: another step conclusion),
   `result_unknown` (a command whose failed group step's summary could not be read: never
@@ -654,7 +669,9 @@ or each check, and event, a run counted once as its latest attempt, by its creat
   (deduplicated failure streaks in the window), `labels` (counts across all ten failure-to-pass
   labels when `failures > 0`, `{}` when `failures == 0`: `confirmed-catch`, `likely-catch`,
   `tests-changed`, `tests-weakened`, `repeat-passed`, `base-moved`, `mixed`, `unresolved`,
-  `superseded`, `skipped`), `catches` (`{confirmed, likely}`), and `rates` as above. When
+  `superseded`, `skipped`), `catches` (`{confirmed, likely}`), `catches_per_100_changes`
+  (confirmed + likely catches per 100 changes on 20 changes or more, else omitted), and `rates`
+  as above. When
   `reviews` is collected, each row also carries `findings_passed` (per-check count of valid
   findings in the window whose reviewed state the check ran on and passed — shared across `where`
   rows of the same check, and `null` when `runs` is absent), `review` (`review-reported`,

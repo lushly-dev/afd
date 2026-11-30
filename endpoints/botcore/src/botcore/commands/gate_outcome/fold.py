@@ -46,6 +46,7 @@ from botcore.commands.gate_outcome.record import (
 FOLD_AFTER_DAYS = 180
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SHA = re.compile(r"[0-9a-f]{40}")
+_CHANGE_KEY = re.compile(r"(?:pr:\d+|head:[0-9a-f]{40}|run:\d+)", re.ASCII)
 _NAME_MAX = 300
 # What a check's parts can hold: a step's label is its name or its command's first line, and
 # a group's command is named by lefthook.yml, neither bounded but by these
@@ -185,9 +186,18 @@ def checked_folded(line: dict) -> dict | None:  # noqa: C901, PLR0911, PLR0912 -
         if not (_count(run) and _count(attempt) and isinstance(latest, bool)
                 and parse_time(created) is not None):  # fmt: skip
             return None
-    return {**base, "check": check, "job": job, "step": step, "command": command,
-            "counts": counts, "unknown": line["unknown"], "seconds": line["seconds"],
-            "timed": line["timed"], "later": later, "examples": examples}  # fmt: skip
+    changes = line.get("changes")
+    if changes is not None and not (
+        isinstance(changes, list)
+        and all(isinstance(c, str) and _CHANGE_KEY.fullmatch(c) is not None for c in changes)
+    ):
+        return None
+    out = {**base, "check": check, "job": job, "step": step, "command": command,
+           "counts": counts, "unknown": line["unknown"], "seconds": line["seconds"],
+           "timed": line["timed"], "later": later, "examples": examples}  # fmt: skip
+    if changes is not None:
+        out["changes"] = changes
+    return out
 
 
 # ── Making the folded lines ─────────────────────────────────────────────────
@@ -258,6 +268,7 @@ def folded_lines(  # noqa: C901 - every line of a day
                 "seconds": check.seconds if check else 0,
                 "timed": check.timed if check else 0,
                 "later": {kind: check.later[kind] if check else 0 for kind in AFTER},
+                "changes": sorted(check.changes) if check else [],
                 "examples": [
                     [example["run"], example["attempt"], example["latest"], example["created"]]
                     for example in tally.examples.get(identifier, [])
