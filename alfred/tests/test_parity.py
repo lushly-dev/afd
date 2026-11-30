@@ -731,6 +731,64 @@ def test_vector_missing_suite_invalid_fixture_and_missing_dir(tmp_path):
     assert missing["gaps"] == 1
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        # The shared loader, by its own name, with the file's name and no extension.
+        "import { loadVectors } from '../test-support/vectors.js';\n"
+        "const vectors = loadVectors('new-vector');\n",
+        # Imported under another name, from another package, with type arguments over lines.
+        "import { expectNoGap, loadVectors as load } from '../../core/test-support/vectors.js';\n"
+        "const vectors = load<{\n\tcases: Array<{ name: string }>;\n}>('new-vector.json');\n",
+        # A namespace import.
+        "import * as support from '../test-support/vectors.js';\n"
+        "const vectors = support.loadVectors('new-vector');\n",
+    ],
+)
+def test_typescript_shared_loader_covers_the_file_it_names(tmp_path, source):
+    _write_vector_repo(tmp_path)
+    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    suite = tmp_path / _VECTOR_TEST_FILES["typescript"]
+    suite.write_text(suite.read_text(encoding="utf-8") + source, encoding="utf-8")
+
+    report = check_vectors(tmp_path)
+
+    assert report["uncovered"]["typescript"] == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # A function named loadVectors that is not the shared loader.
+        "const loadVectors = (name: string) => name;\nloadVectors('new-vector');\n",
+        # The same name, imported from another module.
+        "import { loadVectors } from '../fixtures/vectors.js';\nloadVectors('new-vector');\n",
+        # The shared loader, given another file's name.
+        "import { loadVectors } from '../test-support/vectors.js';\nloadVectors('other-vector');\n",
+        # The shared loader, called with the file's name in a comment only.
+        "import { loadVectors } from '../test-support/vectors.js';\n// loadVectors('new-vector');\n",
+        # A type-only import, which cannot be called.
+        "import type { loadVectors } from '../test-support/vectors.js';\nloadVectors('new-vector');\n",
+        # Another helper of the module, which loads no vector file.
+        "import { loadSpec } from '../test-support/vectors.js';\nloadSpec('new-vector.json');\n",
+        # An inline type-only member, which cannot be called either.
+        "import { type loadVectors } from '../test-support/vectors.js';\nloadVectors('new-vector');\n",
+        # A method or a longer name that ends in loadVectors, beside the real import.
+        "import { loadVectors } from '../test-support/vectors.js';\nfoo.loadVectors('new-vector');\n",
+        "import { loadVectors } from '../test-support/vectors.js';\nmyloadVectors('new-vector');\n",
+    ],
+)
+def test_typescript_shared_loader_must_be_imported_and_called_with_the_file(tmp_path, source):
+    _write_vector_repo(tmp_path)
+    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    suite = tmp_path / _VECTOR_TEST_FILES["typescript"]
+    suite.write_text(suite.read_text(encoding="utf-8") + source, encoding="utf-8")
+
+    report = check_vectors(tmp_path)
+
+    assert report["uncovered"]["typescript"] == ["new-vector.json"]
+
+
 # ─── Contract version ────────────────────────────────────────────────────────
 
 _CONTRACT_DECLARATIONS = {

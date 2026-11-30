@@ -163,3 +163,4 @@ In process, `createDirectRegistry(commands, { contexts })` takes the same defini
 
 - `pnpm -F @lushly-dev/afd-server test` runs `entry-points.test.ts`, which fails if `/define` or `/direct` gains an MCP SDK or Node import, or grows past its size budget.
 - A change to the executors or the pipeline resolver changes `spec/vectors`. Regenerate them (`spec/vectors/README.md`) and change every language in the same pull request.
+- A test of a `spec/vectors` file loads it with `packages/core/test-support/vectors.ts` (`loadVectors`, `expectNoGap`, `namedCases`, `expectResult`) and drives MCP with `packages/core/test-support/mcp-http.ts` and `packages/server/test-support/mcp-clients.ts`, rather than its own copies (#3156).

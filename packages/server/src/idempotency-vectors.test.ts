@@ -12,9 +12,6 @@
  *   `continues` case runs and the `waits`, `cancels` and `drops` cases are another engine's.
  * - `step.options`, `retry`, `timeoutRecovery` and `journal`.
  */
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import {
 	type Actor,
 	type Clock,
@@ -29,10 +26,23 @@ import {
 	success,
 } from '@lushly-dev/afd-core';
 import { canonicalJson } from '@lushly-dev/afd-core/internal/canonical-json';
-import { Client } from '@modelcontextprotocol/client';
-import { InMemoryTransport } from '@modelcontextprotocol/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import type { Client } from '@modelcontextprotocol/client';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import {
+	listen as listenHttp,
+	postModern,
+	toolResult,
+	useCleanups,
+} from '../../core/test-support/mcp-http.js';
+import {
+	caseRows,
+	expectNoGap,
+	expectResult,
+	loadVectors,
+	namedCases,
+} from '../../core/test-support/vectors.js';
+import { connectStdio } from '../test-support/mcp-clients.js';
 import { admitApproval } from './approval-admission.js';
 import { canonicalOrUndefined } from './approval-crypto.js';
 import { hostState, withHostState } from './host-state.js';
@@ -45,7 +55,6 @@ import {
 } from './idempotency-store.js';
 import { createJournalMiddleware } from './journal.js';
 import { replayJournal } from './journal-replay.js';
-import { serveModernStdio } from './mcp-modern.js';
 import { createRetryMiddleware } from './middleware.js';
 import { principalBinding } from './principal-binding.js';
 import { defineCommand, type ZodCommandDefinition } from './schema.js';
@@ -62,14 +71,12 @@ import type { RouteOutcome } from './tool-router.js';
 // biome-ignore lint/suspicious/noExplicitAny: vector JSON is read per section
 type Json = any;
 
-const vectors: Json = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/idempotency.json', import.meta.url), 'utf8')
-);
+const vectors: Json = loadVectors('idempotency');
 const META_KEY: string = vectors.metaKey;
 
 /** A section's cases as `it.each` rows: each case's description, then the case. */
-function named(cases: Json[]): [string, Json][] {
-	return cases.map((c) => [c.description as string, c]);
+function named(cases: Json[]) {
+	return caseRows(cases, { name: (c) => c.description });
 }
 
 /** The engine a TypeScript server is (S7): it keeps the call's chain running after `TIMEOUT`. */
@@ -92,10 +99,7 @@ function deferred<T = void>(): Deferred<T> {
 	return { promise, resolve };
 }
 
-const cleanups: Array<() => Promise<void> | void> = [];
-afterEach(async () => {
-	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
+const cleanups = useCleanups();
 
 /** The value an in-process route produced. */
 function routeValue(outcome: RouteOutcome): Json {
@@ -106,38 +110,17 @@ function routeValue(outcome: RouteOutcome): Json {
 
 /** A tool result's command result. */
 function toolValue(result: unknown): Json {
-	const typed = result as { structuredContent?: unknown; content?: Array<{ text: string }> };
-	return typed.structuredContent ?? JSON.parse(typed.content?.[0]?.text ?? '{}');
+	return toolResult(result, { structured: true });
 }
 
 /** A stdio connection to `runtime`, both ends in memory, in the MCP 2026-07-28 era. */
-async function stdioClient(runtime: ReturnType<typeof createSharedHttpRuntime>): Promise<Client> {
-	const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-	const handle = serveModernStdio(runtime.modernDeps, undefined, serverSide);
-	const client = new Client(
-		{ name: 'vectors', version: '0' },
-		{ versionNegotiation: { mode: 'auto' } }
-	);
-	await client.connect(clientSide);
-	cleanups.push(async () => {
-		await client.close();
-		await handle.close();
-	});
-	return client;
+function stdioClient(runtime: ReturnType<typeof createSharedHttpRuntime>): Promise<Client> {
+	return connectStdio(cleanups, runtime.modernDeps, { name: 'vectors' });
 }
 
 /** Serve `runtime` over HTTP on a free port; the `/mcp` URL. */
-async function listen(runtime: ReturnType<typeof createSharedHttpRuntime>): Promise<string> {
-	const server = createServer((req, res) => {
-		void runtime.handler(req, res);
-	});
-	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-	cleanups.push(async () => {
-		runtime.dispose();
-		server.closeAllConnections();
-		await new Promise<void>((resolve) => server.close(() => resolve()));
-	});
-	return `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+function listen(runtime: ReturnType<typeof createSharedHttpRuntime>): Promise<string> {
+	return listenHttp(cleanups, runtime.handler, { dispose: () => runtime.dispose(), path: '/mcp' });
 }
 
 /** One MCP 2026-07-28 JSON-RPC request over HTTP, with `_meta` merged into the request's. */
@@ -147,28 +130,19 @@ async function rpc(
 	params: Record<string, unknown>,
 	options: { tasks?: boolean; meta?: Record<string, unknown> } = {}
 ): Promise<Json> {
-	const meta = {
-		'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-		'io.modelcontextprotocol/clientCapabilities': options.tasks
-			? { extensions: { [TASKS_EXTENSION_ID]: {} } }
-			: {},
-		'io.modelcontextprotocol/clientInfo': { name: 'vectors', version: '0' },
-		...options.meta,
-	};
 	const name =
 		method === 'tools/call' ? String(params.name) : String(params.taskId ?? '') || undefined;
-	const response = await fetch(url, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Accept: 'application/json, text/event-stream',
-			'MCP-Protocol-Version': '2026-07-28',
-			'Mcp-Method': method,
-			...(name ? { 'Mcp-Name': name } : {}),
+	const { body } = await postModern(url, method, params, {
+		clientName: 'vectors',
+		...(name ? { name } : {}),
+		meta: {
+			...(options.tasks && {
+				'io.modelcontextprotocol/clientCapabilities': { extensions: { [TASKS_EXTENSION_ID]: {} } },
+			}),
+			...options.meta,
 		},
-		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: meta } }),
 	});
-	return response.json();
+	return body;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -177,7 +151,7 @@ async function rpc(
 
 describe('idempotency.json', () => {
 	it('no longer lists TypeScript as a documented gap', () => {
-		expect(vectors.gaps.typescript).toBeUndefined();
+		expectNoGap(vectors);
 		expect(META_KEY).toBe('dev.afd/idempotencyKey');
 	});
 
@@ -567,12 +541,13 @@ describe('idempotency.json', () => {
 				).toEqual(e.items.map((item: Json) => item.replay));
 				return;
 			}
-			if (e.success !== undefined) expect(value.success, said).toBe(e.success);
-			if (e.data !== undefined) expect(value.data, said).toEqual(e.data);
-			if (e.code !== undefined) expect(value.error?.code, said).toBe(e.code);
+			expectResult(
+				value,
+				{ success: e.success, code: e.code, data: e.data, retryable: e.retryable },
+				{ data: 'equal', label: said }
+			);
 			if (e.message !== undefined) expect(value.error?.message, said).toBe(e.message);
 			if (e.suggestion !== undefined) expect(value.error?.suggestion, said).toBe(e.suggestion);
-			if (e.retryable !== undefined) expect(value.error?.retryable, said).toBe(e.retryable);
 			if (e.recovery !== undefined) expect(value.error?.recovery, said).toEqual(e.recovery);
 			if (e.replay !== undefined) {
 				expect(value.metadata?.idempotentReplay === true, said).toBe(e.replay);
@@ -587,11 +562,12 @@ describe('idempotency.json', () => {
 
 		/** Whether a case is for this engine (S7): TypeScript keeps a call's chain running after TIMEOUT. */
 		const ours = (c: Json) => c.engine === undefined || c.engine === ENGINE;
-		for (const c of vectors.step.cases as Json[]) {
-			const title = ours(c)
-				? c.description
-				: `${c.description} (the ${c.engine} engine's; TypeScript's continues)`;
-			it.skipIf(!ours(c))(title, async () => {
+		const stepCases = namedCases(vectors.step.cases as Json[], {
+			name: (c) => c.description,
+			skipWhen: (c) => (ours(c) ? undefined : `the ${c.engine} engine's; TypeScript's continues`),
+		});
+		for (const { case: c, skip, title } of stepCases) {
+			it.skipIf(skip !== undefined)(title, async () => {
 				const h = makeHarness();
 				if (c.seed?.reservation) await seed(h, c.seed.reservation);
 
@@ -832,8 +808,7 @@ describe('idempotency.json', () => {
 				expect(hostState(context).taskRun === true).toBe(c.asTask === true);
 				result = await runtime.engine.executeCommand('thing-do', {}, context);
 			}
-			expect(result.success).toBe(c.expect.success);
-			if (c.expect.code) expect(result.error?.code).toBe(c.expect.code);
+			expectResult(result, c.expect);
 			expect(runs).toBe(c.expect.handlerRuns);
 		});
 	});
@@ -876,8 +851,7 @@ describe('idempotency.json', () => {
 				}
 			);
 			release.resolve();
-			expect(result.error?.code).toBe(c.expect.code);
-			expect(result.error?.retryable).toBe(c.expect.retryable);
+			expectResult(result, { code: c.expect.code, retryable: c.expect.retryable });
 			expect(result.error?.recovery ?? null).toEqual(c.expect.recovery);
 		});
 	});

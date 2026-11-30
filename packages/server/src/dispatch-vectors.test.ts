@@ -5,9 +5,6 @@
  * (remote MCP `afd-call` with confirmation enforcement) through every case and validates every
  * returned `CommandResult` against `spec/schema/result.json`.
  */
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import {
 	type ActorKind,
 	type CommandContext,
@@ -18,15 +15,17 @@ import {
 	success,
 } from '@lushly-dev/afd-core';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { postJsonRpc, toolResult, useCleanups } from '../../core/test-support/mcp-http.js';
+import { expectResult, loadSpec, loadVectors } from '../../core/test-support/vectors.js';
+import { serveMcp } from '../test-support/mcp-clients.js';
 import { createApprovalMiddleware } from './approval.js';
 import { createContextCommands } from './bootstrap/registry.js';
 import type { ContextField } from './context-fields.js';
 import { createContextState } from './context-scope.js';
 import { createDirectRegistry, type ExposeInterface } from './direct-registry.js';
 import { defineCommand } from './schema.js';
-import { createMcpHandler } from './server.js';
 
 interface DispatchCommandSpec {
 	name: string;
@@ -85,18 +84,14 @@ interface DispatchVectors {
 	cases: DispatchCase[];
 }
 
-const vectors = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/dispatch.json', import.meta.url), 'utf8')
-) as DispatchVectors;
+const vectors = loadVectors<DispatchVectors>('dispatch');
 
 const resultValidator = (() => {
 	const validator = new AjvJsonSchemaValidator();
-	const errorSchema = JSON.parse(
-		readFileSync(new URL('../../../spec/schema/error.json', import.meta.url), 'utf8')
-	) as Parameters<AjvJsonSchemaValidator['getValidator']>[0];
-	const resultSchema = JSON.parse(
-		readFileSync(new URL('../../../spec/schema/result.json', import.meta.url), 'utf8')
-	) as Parameters<AjvJsonSchemaValidator['getValidator']>[0];
+	const errorSchema =
+		loadSpec<Parameters<AjvJsonSchemaValidator['getValidator']>[0]>('schema/error.json');
+	const resultSchema =
+		loadSpec<Parameters<AjvJsonSchemaValidator['getValidator']>[0]>('schema/result.json');
 	validator.getValidator(errorSchema);
 	const validate = validator.getValidator(resultSchema);
 	return (value: unknown) => {
@@ -105,10 +100,7 @@ const resultValidator = (() => {
 	};
 })();
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-	await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
-});
+const cleanups = useCleanups();
 
 function inputSchemaFor(name: string): z.ZodType {
 	switch (name) {
@@ -191,47 +183,33 @@ async function callMcp(
 	middleware: CommandMiddleware[],
 	testCase: DispatchCase
 ): Promise<CommandResult> {
-	const handler = createMcpHandler({
-		name: 'dispatch-vectors',
-		version: '1.0.0',
-		host: '127.0.0.1',
-		commands,
-		middleware,
-		contexts: vectors.setup.contexts.map((name) => ({ name })),
-		confirmations: 'enforce',
-		devMode: testCase.devMode ?? false,
-	});
-	const server = createServer(handler);
-	await new Promise<void>((resolve, reject) => {
-		server.once('error', reject);
-		server.listen(0, '127.0.0.1', resolve);
-	});
-	cleanups.push(async () => {
-		handler.dispose();
-		server.closeAllConnections();
-		await new Promise<void>((resolve, reject) =>
-			server.close((error) => (error ? reject(error) : resolve()))
-		);
-	});
-	const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	const { url } = await serveMcp(
+		cleanups,
+		{
+			name: 'dispatch-vectors',
+			version: '1.0.0',
+			host: '127.0.0.1',
+			commands,
+			middleware,
+			contexts: vectors.setup.contexts.map((name) => ({ name })),
+			confirmations: 'enforce',
+			devMode: testCase.devMode ?? false,
+		},
+		{ path: '/message' }
+	);
 	const args: Record<string, unknown> = {
 		command: testCase.call.command,
 		input: testCase.call.input,
 		...(testCase.call.confirm !== undefined && { confirm: testCase.call.confirm }),
 	};
-	const response = await fetch(`${url}/message`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({
-			jsonrpc: '2.0',
-			id: 1,
-			method: 'tools/call',
-			params: { name: 'afd-call', arguments: args },
-		}),
+	const response = await postJsonRpc(url, {
+		jsonrpc: '2.0',
+		id: 1,
+		method: 'tools/call',
+		params: { name: 'afd-call', arguments: args },
 	});
 	expect(response.status).toBe(200);
-	const body = (await response.json()) as { result: { content: Array<{ text: string }> } };
-	return JSON.parse(body.result.content[0]?.text ?? 'null') as CommandResult;
+	return toolResult<CommandResult>(response.body.result, { fallback: 'null' });
 }
 
 describe('spec/vectors/dispatch.json', () => {
@@ -286,17 +264,12 @@ describe('spec/vectors/dispatch.json', () => {
 			const schemaCheck = resultValidator(JSON.parse(JSON.stringify(result)));
 			expect(schemaCheck.valid, `${testCase.id} schema: ${schemaCheck.errors}`).toBe(true);
 
-			expect(result.success).toBe(testCase.expect.success);
-			if (testCase.expect.code !== undefined) {
-				expect(result.error?.code).toBe(testCase.expect.code);
-			}
+			const { success, code, retryable } = testCase.expect;
+			expectResult(result, { success, code, retryable });
 			if (testCase.expect.recovery !== undefined) {
 				expect(result.error?.recovery, `${testCase.id} recovery`).toEqual(
 					testCase.expect.recovery ?? undefined
 				);
-			}
-			if (testCase.expect.retryable !== undefined) {
-				expect(result.error?.retryable).toBe(testCase.expect.retryable);
 			}
 			if (testCase.expect.message !== undefined) {
 				expect(result.error?.message).toBe(testCase.expect.message);

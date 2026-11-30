@@ -4,8 +4,8 @@
  * not validate input, so the one case that needs validation (`validates`) runs in the server's
  * `createDirectRegistry` test instead; every other case runs here.
  */
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { expectNoGap, expectResult, loadVectors } from '../test-support/vectors.js';
 import {
 	type CommandContext,
 	type CommandDefinition,
@@ -57,9 +57,7 @@ interface Vectors {
 	}[];
 }
 
-const vectors = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/app-calls.json', import.meta.url), 'utf8')
-) as Vectors;
+const vectors = loadVectors<Vectors>('app-calls');
 
 function registryFor(grant: 'grants' | 'none' | 'throws') {
 	const { grants } = vectors.registry;
@@ -90,18 +88,15 @@ function registryFor(grant: 'grants' | 'none' | 'throws') {
 function check(result: { success: boolean; data?: unknown; error?: unknown }, expected: Expect) {
 	if (expected.refused) {
 		expect(result).toEqual({ success: false, error: vectors.refusal });
-	} else if (expected.code) {
-		expect(result.success).toBe(false);
-		expect((result.error as { code: string }).code).toBe(expected.code);
 	} else {
-		expect(result.success).toBe(true);
-		expect(result.data).toEqual(expected.data);
+		const { code, data } = expected;
+		expectResult(result, code ? { code } : { success: true, data }, { data: 'equal' });
 	}
 }
 
 describe('spec/vectors/app-calls.json on the core registry', () => {
 	it('has no language gaps, and its refusal is the catalog code', () => {
-		expect(Object.keys(vectors.gaps)).toEqual([]);
+		expectNoGap(vectors, { everyLanguage: true });
 		expect(vectors.refusal.code).toBe(ErrorCodes.CALL_NOT_GRANTED);
 		expect(defaultExpose.apps).toBeUndefined();
 		expect(isExposedTo({ expose: defaultExpose }, 'apps')).toBe(false);

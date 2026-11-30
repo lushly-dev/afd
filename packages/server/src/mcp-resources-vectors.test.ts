@@ -5,20 +5,18 @@
  * cache hints, `Mcp-Name`, provider entries, `ui://` views, directory reads).
  */
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { success } from '@lushly-dev/afd-core';
 import {
-	Client,
+	type Client,
 	ProtocolError,
 	type ProtocolError as ProtocolErrorType,
-	StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
-import { InMemoryTransport } from '@modelcontextprotocol/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { defaultInstructions, serveModernStdio } from './mcp-modern.js';
+import { postModern, useCleanups } from '../../core/test-support/mcp-http.js';
+import { loadVectors } from '../../core/test-support/vectors.js';
+import { connectHttp, connectStdio, serveMcp } from '../test-support/mcp-clients.js';
+import { defaultInstructions } from './mcp-modern.js';
 import {
 	createResourceService,
 	MCP_APP_MIME_TYPE,
@@ -46,9 +44,7 @@ interface SpecFile {
 	};
 	catalogFailures: Array<{ name: string; skills: SpecFile['catalog']['skills']; entry: string }>;
 }
-const spec = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/mcp-resources.json', import.meta.url), 'utf8')
-) as SpecFile;
+const spec = loadVectors<SpecFile>('mcp-resources');
 
 /** The spec's skills as the catalog takes them: `text` as a string, `base64` as bytes. */
 function toSkills(skills: SpecFile['catalog']['skills']): Skill[] {
@@ -65,10 +61,7 @@ function toSkills(skills: SpecFile['catalog']['skills']): Skill[] {
 	}));
 }
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-	await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
-});
+const cleanups = useCleanups();
 
 const ERAS = ['legacy', 'modern'] as const;
 type Era = (typeof ERAS)[number];
@@ -83,7 +76,7 @@ const hello = defineCommand({
 
 async function serve(options: Partial<McpHandlerOptions> = {}) {
 	const errors: Error[] = [];
-	const handler = createMcpHandler({
+	const { url } = await serveMcp(cleanups, {
 		name: 'resources-test',
 		version: '1.0.0',
 		host: '127.0.0.1',
@@ -91,25 +84,11 @@ async function serve(options: Partial<McpHandlerOptions> = {}) {
 		onError: (error) => errors.push(error),
 		...options,
 	});
-	const http = createServer(handler);
-	await new Promise<void>((resolveListen) => http.listen(0, '127.0.0.1', resolveListen));
-	cleanups.push(async () => {
-		handler.dispose();
-		http.closeAllConnections();
-		await new Promise<void>((resolveClose) => http.close(() => resolveClose()));
-	});
-	return { url: `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`, errors };
+	return { url, errors };
 }
 
-async function connect(url: string, era: Era) {
-	const client = new Client(
-		{ name: 'resources-test-client', version: '0' },
-		era === 'modern' ? { versionNegotiation: { mode: 'auto' } } : {}
-	);
-	await client.connect(new StreamableHTTPClientTransport(new URL(url)));
-	cleanups.push(() => client.close());
-	return client;
-}
+const connect = (url: string, era: Era) =>
+	connectHttp(cleanups, url, { era, name: 'resources-test-client' });
 
 const anyResult = z.looseObject({});
 const call = (client: Client, method: string, params: Record<string, unknown> = {}) =>
@@ -126,13 +105,6 @@ async function failure(work: Promise<unknown>): Promise<ProtocolErrorType> {
 	throw new Error('expected the request to fail');
 }
 
-const MODERN = '2026-07-28';
-const META = {
-	'io.modelcontextprotocol/protocolVersion': MODERN,
-	'io.modelcontextprotocol/clientCapabilities': {},
-	'io.modelcontextprotocol/clientInfo': { name: 'test', version: '0' },
-};
-
 /** One raw modern-era request, for the wire fields an SDK client hides. */
 async function modernPost(
 	url: string,
@@ -140,26 +112,10 @@ async function modernPost(
 	params: Record<string, unknown> = {},
 	name?: string
 ) {
-	const response = await fetch(url, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Accept: 'application/json, text/event-stream',
-			'MCP-Protocol-Version': MODERN,
-			'Mcp-Method': method,
-			...(name === undefined ? {} : { 'Mcp-Name': name }),
-		},
-		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: META } }),
+	const { status, body } = await postModern<Record<string, unknown>>(url, method, params, {
+		...(name === undefined ? {} : { name }),
 	});
-	const text = await response.text();
-	const data = /^data: (.*)$/m.exec(text)?.[1] ?? text;
-	return {
-		status: response.status,
-		body: JSON.parse(data) as {
-			result?: Record<string, unknown>;
-			error?: { code: number; message: string; data?: unknown };
-		},
-	};
+	return { status, body };
 }
 
 const catalogSkills = toSkills(spec.catalog.skills);
@@ -413,23 +369,14 @@ describe('modern-era wire fields', () => {
 			contexts: [{ name: 'billing' }],
 		});
 		const plain = await modernPost(url, 'resources/list');
-		const scoped = await fetch(url, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				Accept: 'application/json, text/event-stream',
-				'MCP-Protocol-Version': MODERN,
-				'Mcp-Method': 'resources/list',
-			},
-			body: JSON.stringify({
-				jsonrpc: '2.0',
-				id: 1,
-				method: 'resources/list',
-				params: { _meta: { ...META, 'dev.afd/context': 'billing' } },
-			}),
-		});
-		const text = await scoped.text();
-		const body = JSON.parse(/^data: (.*)$/m.exec(text)?.[1] ?? text);
+		const { body } = await postModern(
+			url,
+			'resources/list',
+			{},
+			{
+				meta: { 'dev.afd/context': 'billing' },
+			}
+		);
 		expect(body.result.resources).toEqual(plain.body.result?.resources);
 	});
 
@@ -698,8 +645,8 @@ describe('a resource provider', () => {
 describe('dual-era stdio', () => {
 	async function stdioClient(era: Era, resources: Parameters<typeof createResourceService>) {
 		const service = createResourceService(...resources);
-		const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-		const handle = serveModernStdio(
+		return connectStdio(
+			cleanups,
 			{
 				name: 'stdio-resources',
 				version: '1.0.0',
@@ -710,19 +657,8 @@ describe('dual-era stdio', () => {
 				resourcesTtlMs: 300_000,
 				devMode: false,
 			},
-			undefined,
-			serverSide
+			{ era, name: 'stdio-client' }
 		);
-		const client = new Client(
-			{ name: 'stdio-client', version: '0' },
-			era === 'modern' ? { versionNegotiation: { mode: 'auto' } } : {}
-		);
-		await client.connect(clientSide);
-		cleanups.push(async () => {
-			await client.close();
-			await handle.close();
-		});
-		return client;
 	}
 
 	it.each(ERAS)('serves the fixture catalog (%s)', async (era) => {

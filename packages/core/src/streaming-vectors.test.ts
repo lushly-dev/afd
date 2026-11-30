@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { loadVectors } from '../test-support/vectors.js';
 import { executeStream } from './command-execution.js';
 import type { CommandContext, CommandResult } from './index.js';
 import {
@@ -41,9 +41,7 @@ interface StreamingVectors {
 	}>;
 }
 
-const VECTORS: StreamingVectors = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/streaming.json', import.meta.url), 'utf8')
-);
+const VECTORS: StreamingVectors = loadVectors('streaming');
 
 function toChunk(raw: Record<string, unknown>): StreamChunk<unknown> {
 	switch (raw.type) {

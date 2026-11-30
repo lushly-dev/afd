@@ -4,9 +4,6 @@
  * pipelines, the journal and replay), over Streamable HTTP (`/mcp`) and stdio in both MCP eras,
  * and on AFD's HTTP lanes (`/message`, `/rpc`, `/batch`, `/stream`).
  */
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { createDirectClient } from '@lushly-dev/afd-client/direct';
 import type { CommandResult, OutputBudget } from '@lushly-dev/afd-core';
 import {
@@ -17,19 +14,26 @@ import {
 	serializeJournal,
 	success,
 } from '@lushly-dev/afd-core';
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { InMemoryTransport } from '@modelcontextprotocol/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import type { Client } from '@modelcontextprotocol/client';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import {
+	postJsonRpc,
+	postModern,
+	toolResult,
+	useCleanups,
+} from '../../core/test-support/mcp-http.js';
+import { loadVectors } from '../../core/test-support/vectors.js';
+import { connectHttp, connectStdio, serveMcp } from '../test-support/mcp-clients.js';
 import { createDirectRegistry } from './direct-registry.js';
 import { createDirectToolSurface } from './direct-tool-surface.js';
 import { createExecutionEngine } from './execution.js';
 import { createJournalMiddleware } from './journal.js';
 import { replayJournal } from './journal-replay.js';
-import { defaultInstructions, serveModernStdio } from './mcp-modern.js';
+import { defaultInstructions } from './mcp-modern.js';
 import { measureOutputBudgetBytes } from './output-budget.js';
 import { defineCommand, defineCommandWithSchema, type ZodCommandDefinition } from './schema.js';
-import { createMcpHandler, createMcpServer } from './server.js';
+import { createMcpServer } from './server.js';
 import type { McpHandlerOptions, ToolStrategy } from './server-types.js';
 import { TASKS_EXTENSION_ID } from './tasks.js';
 import { createToolRouter } from './tool-router.js';
@@ -83,21 +87,16 @@ interface JournalCase {
 	expected: number | null;
 }
 
-const spec = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/output-budgets.json', import.meta.url), 'utf8')
-) as {
+const spec = loadVectors<{
 	declarations: DeclarationCase[];
 	asks: AskCase[];
 	measure: MeasureCase[];
 	checks: CheckCase[];
 	batch: BatchCase;
 	journal: JournalCase[];
-};
+}>('output-budgets');
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-	await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
-});
+const cleanups = useCleanups();
 
 /** Spec `checks` comparison: equal JSON, comparing `metadata` only on `dev.afd/outputBudget`. */
 function assertSameResult(actual: unknown, expected: unknown, label: string): void {
@@ -162,10 +161,10 @@ async function connectLane(
 	commands: ZodCommandDefinition[],
 	options: Partial<McpHandlerOptions> = {}
 ): Promise<Client> {
-	const mode = lane.endsWith('modern') ? 'auto' : 'legacy';
+	const era = lane.endsWith('modern') ? 'modern' : 'legacy';
 	const toolStrategy: ToolStrategy = options.toolStrategy ?? 'individual';
 	if (lane.startsWith('http')) {
-		const handler = createMcpHandler({
+		const { url } = await serveMcp(cleanups, {
 			name: 'budget-http',
 			version: '1.0.0',
 			commands,
@@ -173,21 +172,8 @@ async function connectLane(
 			toolStrategy,
 			...options,
 		});
-		const server = createServer(handler);
-		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-		const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
-		const client = new Client(
-			{ name: 'budget-client', version: '0' },
-			mode === 'auto' ? { versionNegotiation: { mode: 'auto' } } : {}
-		);
-		await client.connect(new StreamableHTTPClientTransport(new URL(url)));
-		cleanups.push(async () => {
-			await client.close();
-			handler.dispose();
-			server.closeAllConnections();
-			await new Promise<void>((resolve) => server.close(() => resolve()));
-		});
-		expect(client.getProtocolEra()).toBe(mode === 'auto' ? 'modern' : 'legacy');
+		const client = await connectHttp(cleanups, url, { era, name: 'budget-client' });
+		expect(client.getProtocolEra()).toBe(era);
 		return client;
 	}
 
@@ -210,8 +196,8 @@ async function connectLane(
 		allCommands: all,
 		exposedCommandNames: new Set(all.map((command) => command.name)),
 	});
-	const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-	const handle = serveModernStdio(
+	const client = await connectStdio(
+		cleanups,
 		{
 			name: 'budget-stdio',
 			version: '1.0.0',
@@ -224,66 +210,45 @@ async function connectLane(
 			contextFields: options.contextFields,
 			devMode: false,
 		},
-		undefined,
-		serverSide
+		{ era, name: 'budget-stdio-client' }
 	);
-	const client = new Client(
-		{ name: 'budget-stdio-client', version: '0' },
-		mode === 'auto' ? { versionNegotiation: { mode: 'auto' } } : {}
-	);
-	await client.connect(clientSide);
-	cleanups.push(async () => {
-		await client.close();
-		await handle.close();
-	});
-	expect(client.getProtocolEra()).toBe(mode === 'auto' ? 'modern' : 'legacy');
+	expect(client.getProtocolEra()).toBe(era);
 	return client;
 }
 
 function parseToolText(result: unknown): Record<string, unknown> {
-	const content = (result as { content: Array<{ text: string }> }).content;
-	return JSON.parse(content[0]?.text ?? '{}');
+	return toolResult(result);
 }
 
 async function serveHttp(
 	commands: ZodCommandDefinition[],
 	options: Partial<McpHandlerOptions> = {}
 ): Promise<string> {
-	const handler = createMcpHandler({
-		name: 'budget-http-lanes',
-		version: '1.0.0',
-		commands,
-		host: '127.0.0.1',
-		toolStrategy: 'individual',
-		...options,
-	});
-	const server = createServer(handler);
-	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-	cleanups.push(async () => {
-		handler.dispose();
-		server.closeAllConnections();
-		await new Promise<void>((resolve) => server.close(() => resolve()));
-	});
-	return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	const { url } = await serveMcp(
+		cleanups,
+		{
+			name: 'budget-http-lanes',
+			version: '1.0.0',
+			commands,
+			host: '127.0.0.1',
+			toolStrategy: 'individual',
+			...options,
+		},
+		{ path: '' }
+	);
+	return url;
 }
 
-async function postJson(url: string, body: unknown, headers: Record<string, string> = {}) {
-	const response = await fetch(url, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Accept: 'application/json, text/event-stream',
-			...headers,
-		},
-		body: JSON.stringify(body),
-	});
-	const raw = await response.text();
-	try {
-		return JSON.parse(raw);
-	} catch {
-		const data = /^data: (.*)$/m.exec(raw)?.[1];
-		return data ? JSON.parse(data) : undefined;
-	}
+/** One POST; its JSON reply, or the first `data:` line of an SSE one, as the lane answered it. */
+async function postJson(
+	url: string,
+	body: unknown,
+	headers: Record<string, string> = {}
+	// biome-ignore lint/suspicious/noExplicitAny: each lane's reply is read per test
+): Promise<any> {
+	return (
+		await postJsonRpc(url, body, { Accept: 'application/json, text/event-stream', ...headers })
+	).body;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -764,34 +729,17 @@ describe('B2–B4: asks and effective budget', () => {
 			params: Record<string, unknown>,
 			extraMeta: Record<string, unknown> = {}
 		) => {
-			const res = await fetch(mcpUrl, {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					Accept: 'application/json, text/event-stream',
-					'MCP-Protocol-Version': '2026-07-28',
-					'Mcp-Method': method,
-					'Mcp-Name':
-						method === 'tools/call' ? String(params.name ?? '') : String(params.taskId ?? ''),
-				},
-				body: JSON.stringify({
-					jsonrpc: '2.0',
-					id: 1,
-					method,
-					params: {
-						...params,
-						_meta: {
-							'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-							'io.modelcontextprotocol/clientCapabilities': {
-								extensions: { [TASKS_EXTENSION_ID]: {} },
-							},
-							'io.modelcontextprotocol/clientInfo': { name: 'budget-task-client', version: '1.0' },
-							...extraMeta,
-						},
+			const { body } = await postModern(mcpUrl, method, params, {
+				name: method === 'tools/call' ? String(params.name ?? '') : String(params.taskId ?? ''),
+				meta: {
+					'io.modelcontextprotocol/clientCapabilities': {
+						extensions: { [TASKS_EXTENSION_ID]: {} },
 					},
-				}),
+					'io.modelcontextprotocol/clientInfo': { name: 'budget-task-client', version: '1.0' },
+					...extraMeta,
+				},
 			});
-			return (await res.json()) as Record<string, unknown>;
+			return body as Record<string, unknown>;
 		};
 
 		const waitTask = async (taskId: string) => {

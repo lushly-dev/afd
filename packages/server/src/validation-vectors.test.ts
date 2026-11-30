@@ -6,11 +6,11 @@
  * derives the advertised JSON Schema and runs the inputs through the execution engine, so a change
  * in validation behavior fails here until the vectors are regenerated.
  */
-import { readFileSync } from 'node:fs';
 import { commandResultOutputSchema, type JsonSchema, success } from '@lushly-dev/afd-core';
 import { Ajv } from '@modelcontextprotocol/client/validators/ajv';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { caseRows, loadGenerator, loadVectors } from '../../core/test-support/vectors.js';
 import { createDirectRegistry } from './direct-registry.js';
 import { defineCommand, zodToJsonSchema } from './schema.js';
 import {
@@ -58,11 +58,8 @@ interface Generator {
 	runCase(testCase: unknown, server: unknown): Promise<VectorCase>;
 }
 
-const VECTORS_DIR = new URL('../../../spec/vectors/', import.meta.url);
-const vectors: { cases: VectorCase[] } = JSON.parse(
-	readFileSync(new URL('validation.json', VECTORS_DIR), 'utf8')
-);
-const generator = (await import(new URL('generate-validation.mjs', VECTORS_DIR).href)) as Generator;
+const vectors: { cases: VectorCase[] } = loadVectors('validation');
+const generator = (await loadGenerator('validation')) as Generator;
 const cases = new Map(generator.validationCases(z).map((testCase) => [testCase.id, testCase]));
 const server = { defineCommand, createDirectRegistry, success, zodToJsonSchema };
 
@@ -185,7 +182,7 @@ describe('validation vectors', () => {
 		expect(vectors.cases.map((vector) => vector.id)).toEqual([...cases.keys()]);
 	});
 
-	it.each(vectors.cases.map((vector) => [vector.id, vector] as const))(
+	it.each(caseRows(vectors.cases, { name: (vector) => vector.id }))(
 		'%s matches the TypeScript engine',
 		async (id, vector) => {
 			const actual = await generator.runCase(cases.get(id), server);

@@ -5,8 +5,8 @@
  * behavior change or a stale file. Python, Rust and C++ load the same file (see
  * `spec/vectors/README.md`).
  */
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { caseRows, loadVectors } from '../test-support/vectors.js';
 import type { PipelineCondition, PipelineContext, StepResult } from './pipeline.js';
 import { evaluateCondition, resolveVariable, resolveVariables } from './pipeline-variables.js';
 
@@ -23,9 +23,7 @@ interface Vectors {
 	conditions: Array<{ condition: PipelineCondition; expected: boolean }>;
 }
 
-const vectors: Vectors = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/pipeline-variables.json', import.meta.url), 'utf8')
-);
+const vectors: Vectors = loadVectors('pipeline-variables');
 
 function contextFrom(spec: Vectors['context']): PipelineContext {
 	const steps: StepResult[] = spec.steps.map((step) => ({
@@ -50,7 +48,7 @@ describe('spec/vectors/pipeline-variables.json', () => {
 		expect(vectors.conditions.length).toBeGreaterThanOrEqual(20);
 	});
 
-	it.each(vectors.references.map((vector) => [label(vector.reference), vector] as const))(
+	it.each(caseRows(vectors.references, { name: (vector) => label(vector.reference) }))(
 		'reference %s',
 		(_label, { reference, resolved, value }) => {
 			const result = resolveVariable(reference, context);
@@ -66,7 +64,7 @@ describe('spec/vectors/pipeline-variables.json', () => {
 		}
 	);
 
-	it.each(vectors.conditions.map((vector) => [JSON.stringify(vector.condition), vector] as const))(
+	it.each(caseRows(vectors.conditions, { name: (vector) => JSON.stringify(vector.condition) }))(
 		'condition %s',
 		(_label, { condition, expected }) => {
 			expect(evaluateCondition(condition, context)).toBe(expected);

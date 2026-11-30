@@ -6,12 +6,12 @@
  * creating one without it throws; it serves no tool surface, so the batches run on the core
  * registry's test only.
  */
-import { readFileSync } from 'node:fs';
 import { DirectClient, DirectTransport } from '@lushly-dev/afd-client';
 import type { CommandContext, ExposeOptions } from '@lushly-dev/afd-core';
 import { MemoryJournalSink, success } from '@lushly-dev/afd-core';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { expectResult, loadVectors } from '../../core/test-support/vectors.js';
 import { createAppCallRegistry } from './app-call-registry.js';
 import { createDirectRegistry, type DirectCommandRegistry } from './direct-registry.js';
 import { createDirectToolSurface } from './direct-tool-surface.js';
@@ -39,9 +39,7 @@ interface Vectors {
 	}[];
 }
 
-const vectors = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/app-calls.json', import.meta.url), 'utf8')
-) as Vectors;
+const vectors = loadVectors<Vectors>('app-calls');
 
 function fixtureCommands(onRun: () => void = () => {}) {
 	return vectors.registry.commands.map(({ name, expose }) =>
@@ -96,12 +94,9 @@ describe('spec/vectors/app-calls.json on createAppCallRegistry and createDirectR
 			const result = await registry.execute(name, input, caller === undefined ? {} : { caller });
 			if (item.expect.refused) {
 				expect(result).toEqual({ success: false, error: vectors.refusal });
-			} else if (item.expect.code) {
-				expect(result.success).toBe(false);
-				expect(result.error?.code).toBe(item.expect.code);
 			} else {
-				expect(result.success).toBe(true);
-				expect(result.data).toEqual(item.expect.data);
+				const { code, data } = item.expect;
+				expectResult(result, code ? { code } : { success: true, data }, { data: 'equal' });
 			}
 		});
 	}

@@ -3,30 +3,20 @@
  * `StreamableHttpTransport.getServerContract()`, #1927).
  */
 
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { AFD_CONTRACT_META_KEY, parseServerContract } from '@lushly-dev/afd-core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { listen, type RequestHandler, useCleanups } from '../../core/test-support/mcp-http.js';
+import { loadVectors } from '../../core/test-support/vectors.js';
 import { McpClient } from './client.js';
 import { MODERN_PROTOCOL_VERSION, StreamableHttpTransport } from './streamable-http.js';
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const VECTORS = JSON.parse(
-	readFileSync(resolve(REPO_ROOT, 'spec/vectors/contract-advertisement.json'), 'utf8')
-);
+const VECTORS = loadVectors('contract-advertisement');
 
-const cleanups: Array<() => Promise<void>> = [];
-
-afterEach(async () => {
-	await Promise.all(cleanups.splice(0).map((fn) => fn()));
-});
+const cleanups = useCleanups();
 
 /** Start a minimal mock MCP HTTP server returning `meta` on `server/discover` and `initialize`. */
-async function startMockServer(meta: Record<string, unknown> | null): Promise<string> {
-	const server = createServer(async (req, res) => {
+function startMockServer(meta: Record<string, unknown> | null): Promise<string> {
+	const mock: RequestHandler = async (req, res) => {
 		if (req.method !== 'POST') {
 			res.writeHead(405, { Allow: 'POST' });
 			res.end();
@@ -73,13 +63,8 @@ async function startMockServer(meta: Record<string, unknown> | null): Promise<st
 		}
 		res.writeHead(200, { 'Content-Type': 'application/json' });
 		res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
-	});
-	await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
-	cleanups.push(async () => {
-		server.closeAllConnections();
-		await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-	});
-	return `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+	};
+	return listen(cleanups, mock, { path: '/mcp' });
 }
 
 describe('Client contract advertisement vectors (#1927)', () => {
