@@ -10,7 +10,7 @@ This file is the index: the phases, the steps not merged yet, the open follow-up
 
 ## Overview
 
-Where Umbel stands, on one screen, as of 2026-11-23. It sums up the sections below; the [Phases](#phases) table, the step lines and the [decision log](decisions.md) win where they differ.
+Where Umbel stands, on one screen, as of 2026-11-30. It sums up the sections below; the [Phases](#phases) table, the step lines and the [decision log](decisions.md) win where they differ.
 
 | Phase | State | Waits for |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Where Umbel stands, on one screen, as of 2026-11-23. It sums up the sections bel
 | [AFD prerequisites](#afd-prerequisites) | Done but MCP prompts, as rechecked 2026-11-23 in its detail | MCP prompts, an open follow-up |
 | [5. Auth and hosted](#phase-5-auth-and-hosted) | Specification approved 2026-11-04 | Its exit, after the steps not yet done, in the plan's order |
 | [6. Backends](#phase-6-backends) | Specification approved 2026-11-09 | Its steps in the plan's order, beside phase 5's; some wait on phase 5's later steps and its exit |
-| 7. Distribution and guides | Not started | Phases 5 and 6's exits |
+| 7. Distribution and guides | Not started | Phases 5 and 6's exits; the binary and image [D234](decisions.md) brings forward wait for phase 5's exit and the [plan](first-hosted-install-plan.md)'s steps, not for phase 6 |
 | [Further first-class plugins](#further-first-class-plugins) | `components` and `ideas` specified and built in plans of their own | Each plugin's own status |
 
 - **Open now:** the steps not merged, one line each under [phase 5](#phase-5-auth-and-hosted) and [phase 6](#phase-6-backends); the [open follow-ups](#follow-ups-not-yet-issues).
@@ -108,7 +108,7 @@ What each document's row said, to 2026-11-18, is [archived](STATUS.archive-2026-
 | 4. Curator | **Done 2026-11-03: exit criterion met** ([phase detail](STATUS.archive-2026-11-phase-4-1.md#phase-4-curator)). Each step's pull request is in [the row as it stood](STATUS.archive-2026-11-phases-0-1.md#phases-rows-as-they-stood-on-2026-11-23) | Phase 4 owning agent | [Specification](phases/4-curator/spec.md) ([#749](https://github.com/lushly-dev/afd/pull/749)) | None for phase 4. Phase 7 now needs phases 5 and 6 |
 | 5. Auth and hosted | Specification approved 2026-11-04 ([spec](phases/5-auth-hosted/spec.md)), under the owner's 2026-10-31 delegation, with the owner's answers of 2026-11-04, after an independent review and a revision. Each step's state is its line under [phase detail](#phase-5-auth-and-hosted) | Phase 5 owning agent | [Specification](phases/5-auth-hosted/spec.md), on `lush/umbel-phase-5-spec` | Its exit criterion, after the steps not yet done, in the plan's order |
 | 6. Backends | Specification written 2026-11-09 ([spec](phases/6-backends/spec.md)) and revised the same day after its independent review; **approved 2026-11-09** with the owner's answers (PostgreSQL first, several servers behind one address in this phase, a 30-day default recovery window). Each step's state is its line under [phase detail](#phase-6-backends). Steps 2 and 4e wait on phase 5's steps 8 to 11 (tasks, usage, `memory-erase`, the erasure sweep), and step 11 on phase 5's exit | Phase 6 owning agent | [Specification](phases/6-backends/spec.md), on `lush/umbel-phase-6-spec-approved` | Its steps in the plan's order, beside phase 5's remaining steps |
-| 7. Distribution and guides | Not started | None | None | Phases 5 and 6 exit criteria met (phase 4's was met 2026-11-03) |
+| 7. Distribution and guides | Not started | None | None | Phases 5 and 6 exit criteria met (phase 4's was met 2026-11-03). One preview binary and image come earlier ([D234](decisions.md), 2026-11-30): they wait for phase 5's exit and the [first hosted install plan](first-hosted-install-plan.md)'s steps, not for phase 6 |
 | Further first-class plugins | Unblocked 2026-11-01 (phase 2 exit criterion met). `components` and `ideas` are specified and built in steps of their own plans; each one's state is in its own status, linked from [phase detail](#further-first-class-plugins) | `components`: its owning agent. `ideas`: the Ideas plan's owning agent | [Components specification](plugins/components/spec.md); [Ideas plugin specification](plugins/ideas/spec.md) | Each plugin's own, in its status. Others: each gets its own specification (D18, D150) |
 
 ## Phase detail
