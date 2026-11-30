@@ -105,38 +105,34 @@ impl CallServices {
         }
     }
 
+    /// Note on this invocation's ledger slot, under its dispatch id, which the plugin gate holds
+    /// a slot under while the handler runs: never its trace id, which a caller can repeat
+    /// (#3296, #3416). A call with no dispatch id (the host's own erasure sweep) notes nothing.
+    pub(super) fn note(&self, change: impl FnOnce(&super::ledger::Ledger, &str)) {
+        if let Some(call) = self.context.dispatch_id() {
+            change(&self.shared.ledger, call);
+        }
+    }
+
     pub(super) fn note_use(&self) {
-        self.shared
-            .ledger
-            .note_use(self.context.trace_id.as_deref().unwrap_or_default());
+        self.note(super::ledger::Ledger::note_use);
     }
 
     pub(super) fn note_write(&self, rev: Rev) {
-        self.shared
-            .ledger
-            .note_write(self.context.trace_id.as_deref().unwrap_or_default(), rev);
+        self.note(|ledger, call| ledger.note_write(call, rev));
         self.note_invocation_write();
-    }
-
-    /// This invocation's dispatch id, which the plugin gate holds a ledger slot under.
-    fn call_key(&self) -> Option<&str> {
-        self.context.dispatch_id()
     }
 
     /// The invocation wrote a store revision (#3296).
     pub(super) fn note_invocation_write(&self) {
-        if let Some(call) = self.call_key() {
-            self.shared.ledger.note_invocation_write(call);
-        }
+        self.note(super::ledger::Ledger::note_invocation_write);
     }
 
     /// The invocation put or decided a declared record of `space` whose stored access set is
     /// `tokens` (#3296).
     #[cfg(feature = "store-embedded")]
     pub(super) fn note_record_access(&self, space: &str, tokens: &[String]) {
-        if let Some(call) = self.call_key() {
-            self.shared.ledger.note_record_access(call, space, tokens);
-        }
+        self.note(|ledger, call| ledger.note_record_access(call, space, tokens));
     }
 
     /// The reader filter of the caller in `space`; `SPACE_NOT_READABLE` is `NotGranted`.

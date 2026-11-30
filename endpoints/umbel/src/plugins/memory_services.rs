@@ -128,21 +128,20 @@ impl CallServices {
     /// The call forgot or erased memory: the plugin gate drains the erasure log after it
     /// (phase 5 section 8.5).
     fn note_erased(&self) {
-        self.shared
-            .ledger
-            .note_erased(self.context.trace_id.as_deref().unwrap_or_default());
+        self.note(super::ledger::Ledger::note_erased);
     }
 
     fn note_memory(&self, from: Rev, to: Rev, count: u64) {
-        self.shared.ledger.note_memory(
-            self.context.trace_id.as_deref().unwrap_or_default(),
-            from,
-            to,
-            count,
-        );
+        self.note(|ledger, call| ledger.note_memory(call, from, to, count));
         if count > 0 {
             self.note_invocation_write();
         }
+    }
+
+    /// The erased principal's notice of an erase the host performed in this call (section 8.4),
+    /// which the plugin gate puts on this call's event alone (#3416).
+    pub(super) fn note_erasure(&self, notice: serde_json::Value) {
+        self.note(|ledger, call| ledger.note_erasure(call, notice));
     }
 
     fn memory_store(&self, space: &str) -> Result<Arc<dyn MemoryStore>> {
@@ -647,10 +646,7 @@ impl CallServices {
         {
             let count = (receipt.entries.len() + receipt.superseded.len()) as u64;
             self.note_memory(from, to, count);
-            self.shared.ledger.note_authority(
-                self.context.trace_id.as_deref().unwrap_or_default(),
-                authority.as_str(),
-            );
+            self.note(|ledger, call| ledger.note_authority(call, authority.as_str()));
         }
         Ok(receipt)
     }
@@ -721,10 +717,7 @@ impl CallServices {
         let meta = store.confirm(request, &filter).map_err(host_error)?;
         self.note_memory(meta.rev, meta.rev, 1);
         // The event carries the confirmation the host performed and the authority it gave.
-        let trace = self.context.trace_id.clone().unwrap_or_default();
-        self.shared
-            .ledger
-            .note_authority(&trace, Authority::Person.as_str());
+        self.note(|ledger, call| ledger.note_authority(call, Authority::Person.as_str()));
         let confirmed = store
             .history(&meta.id, &filter)
             .ok()
@@ -732,7 +725,7 @@ impl CallServices {
             .and_then(|record| record.provenance.confirmation)
             .and_then(|confirmation| serde_json::to_value(confirmation).ok());
         if let Some(confirmation) = confirmed {
-            self.shared.ledger.note_confirmation(&trace, confirmation);
+            self.note(|ledger, call| ledger.note_confirmation(call, confirmation));
         }
         Ok(meta)
     }
@@ -1076,15 +1069,12 @@ impl CallServices {
             // The erased principal's notice (section 8.4): every eraser who acted, the count, the
             // request and the plan, host-owned on the event, which the plugin sends to the erased
             // principal's own stream.
-            self.shared.ledger.note_erasure(
-                self.context.trace_id.as_deref().unwrap_or_default(),
-                serde_json::json!({
-                    "erasers": erasers,
-                    "count": receipt.erased,
-                    "request": call.request,
-                    "plan": plan,
-                }),
-            );
+            self.note_erasure(serde_json::json!({
+                "erasers": erasers,
+                "count": receipt.erased,
+                "request": call.request,
+                "plan": plan,
+            }));
         }
         Ok(EraseAnswer::Erased {
             erased: receipt.erased,

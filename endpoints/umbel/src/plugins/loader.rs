@@ -181,8 +181,9 @@ pub(crate) struct GateEntry {
     /// nothing at all makes an event only its writer reads (#3296).
     pub mutation: bool,
     /// Whether the instance holds any store write grant (`*_write`, `memory_write` included): a
-    /// result it marks `dev.umbel/no-change` itself is not believed (D224), since the host's
-    /// ledger, keyed by trace id, cannot always tell its writes from another call's.
+    /// result it marks `dev.umbel/no-change` itself is not believed (D224). D224's reason, a
+    /// ledger keyed by trace id that could not always tell its writes from another call's, is
+    /// gone since #3416 keyed the ledger by dispatch id; the rule stays, so this changes nothing.
     pub store_writer: bool,
     /// `journal.mode = "digest"`: the input keys the journal keeps (phase 3 section 7.1). A
     /// pipeline with a digest step inherits digest with no kept key.

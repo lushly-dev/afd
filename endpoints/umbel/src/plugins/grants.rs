@@ -255,12 +255,6 @@ impl Services {
     fn require(&self, grant: &str) -> Result<(), ServiceError> {
         require(&self.shared, grant)
     }
-
-    /// Release the ledger record of the call `trace`, which no plugin gate takes: the host's own
-    /// sweep (phase 5 section 8.5).
-    pub(crate) fn forget_call(&self, trace: &str) {
-        let _ = self.shared.ledger.take(trace);
-    }
 }
 
 /// A running task's space is no longer readable by its caller (phase 5 section 10.5).
