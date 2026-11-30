@@ -36,18 +36,26 @@ after(() => {
 	for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-/** A git repository holding `files`, none of them committed. */
-function fixture(files) {
+/**
+ * A git repository holding `files` in its index (none committed), and `untracked` files written
+ * after `git add`, which git lists as untracked.
+ */
+function fixture(files, untracked = {}) {
 	const root = mkdtempSync(join(tmpdir(), 'gate-discipline-'));
 	roots.push(root);
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
 	);
 	execFileSync('git', ['init', '-q'], { cwd: root, env });
-	for (const [path, text] of Object.entries(files)) {
-		mkdirSync(dirname(join(root, path)), { recursive: true });
-		writeFileSync(join(root, path), text);
-	}
+	const write = (entries) => {
+		for (const [path, text] of Object.entries(entries)) {
+			mkdirSync(dirname(join(root, path)), { recursive: true });
+			writeFileSync(join(root, path), text);
+		}
+	};
+	write(files);
+	execFileSync('git', ['add', '-A'], { cwd: root, env });
+	write(untracked);
 	return root;
 }
 
@@ -970,6 +978,126 @@ test('test discovery: catches packages and crates not started by CI, --ignore ex
 	assert.match(result.stderr, /py-unrun\/tests\/test_never_run\.py \(Python\): not claimed/);
 	assert.match(result.stderr, /crate-lib\/tests\/int_unrun\.rs \(Rust\): not claimed/);
 	assert.match(result.stderr, /unwired\/src\/never\.test\.ts \(JavaScript\): not claimed/);
+});
+
+test('test discovery: an untracked file neither keeps a runner alive nor an exemption current, but is still checked (#3168)', () => {
+	const root = fixture(
+		{
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				unrun: [
+					{
+						path: 'later/kept.test.ts',
+						owner: 'maintainer',
+						reason: 'kept out of every runner until the later suite lands',
+						issue: '#3168',
+					},
+				],
+			}),
+			'package.json': '{"scripts":{"test":"node --test tools/a.test.mjs"}}\n',
+			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+			'tools/a.test.mjs': "test('a', () => {});\n",
+		},
+		{
+			'src/new.test.ts': "it('new', () => {});\n",
+			'later/kept.test.ts': "it('kept', () => {});\n",
+			'stray/unrun.test.mjs': "test('stray', () => {});\n",
+		}
+	);
+	const result = run('check-test-discovery.mjs', root);
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(
+		result.stderr,
+		/vitest\.config\.ts: active test runner matched no tracked test file \(it matches only untracked file src\/new\.test\.ts/
+	);
+	assert.match(
+		result.stderr,
+		/unrun entry "later\/kept\.test\.ts" matches no tracked test file \(it matches only untracked file later\/kept\.test\.ts/
+	);
+	// A new test is still checked before `git add`.
+	assert.match(result.stderr, /stray\/unrun\.test\.mjs \(JavaScript\): not claimed/);
+	assert.doesNotMatch(result.stderr, /node --test.*matched no tracked/);
+});
+
+/** A committed suite with one committed test no runner claims, `orphan`, and untracked `extra`. */
+function untrackedClaim(orphan, extra) {
+	return run(
+		'check-test-discovery.mjs',
+		fixture(
+			{
+				'scripts/policy/test-discovery.json': discoveryPolicy(),
+				'package.json': '{"scripts":{"test":"node --test tools"}}\n',
+				'.github/workflows/ci.yml': [
+					'on: pull_request',
+					'jobs:',
+					'  test:',
+					'    steps:',
+					'      - run: pnpm test',
+					'      - working-directory: rust',
+					'        run: cargo test',
+				].join('\n'),
+				'tools/a.test.mjs': "test('a', () => {});\n",
+				'rust/Cargo.toml': '[package]\nname = "demo"\n',
+				'rust/src/lib.rs': '#[test]\nfn unit() {}\n',
+				...orphan,
+			},
+			extra
+		)
+	);
+}
+
+test('test discovery: an untracked Rust entry cannot claim a committed test through a `mod` (#3168)', () => {
+	const result = untrackedClaim(
+		{ 'rust/tests/it/orphan.rs': '#[test]\nfn lost() {}\n' },
+		{ 'rust/tests/it/main.rs': 'mod orphan;\n' }
+	);
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(result.stderr, /rust\/tests\/it\/orphan\.rs \(Rust\): not claimed/);
+	assert.doesNotMatch(result.stderr, /rust\/tests\/it\/main\.rs/);
+});
+
+test('test discovery: an untracked test cannot claim a committed test through an import (#3168)', () => {
+	const result = untrackedClaim(
+		{ 'orphan/committed.test.mjs': "test('orphan', () => {});\n" },
+		{ 'tools/new.test.mjs': `${'import'} '../orphan/committed.test.mjs';\n` }
+	);
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(result.stderr, /orphan\/committed\.test\.mjs \(JavaScript\): not claimed/);
+});
+
+test('test discovery: an untracked workflow switches no runner on for a committed test (#3168)', () => {
+	const result = untrackedClaim(
+		{
+			'src/b.test.ts': "it('b', () => {});\n",
+			'vitest.config.ts': config("\t\tinclude: ['src/**/*.test.ts'],"),
+		},
+		{
+			'.github/workflows/extra.yml': [
+				'on: pull_request',
+				'jobs:',
+				'  test:',
+				'    steps:',
+				'      - run: npx vitest run',
+			].join('\n'),
+		}
+	);
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(result.stderr, /src\/b\.test\.ts \(JavaScript\): not claimed/);
+});
+
+test('test discovery: an untracked runner that matches nothing is still reported dead before `git add` (#3168)', () => {
+	const result = untrackedClaim(
+		{},
+		{
+			'vitest.config.ts': config("\t\tinclude: ['nothing/**/*.test.ts'],"),
+			'.github/workflows/extra.yml':
+				'on: pull_request\njobs:\n  test:\n    steps:\n      - run: npx vitest run\n',
+		}
+	);
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(
+		result.stderr,
+		/vitest\.config\.ts: active test runner matched no tracked test file/
+	);
 });
 
 test('test discovery: reconciles both ways — fails on dead runners, unwired custom drivers, and stale or recovered exemptions', () => {

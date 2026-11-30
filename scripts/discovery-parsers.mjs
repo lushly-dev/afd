@@ -1,6 +1,7 @@
 /**
  * Pure Node parsers for `check-test-discovery.mjs`: globs, runner configs (Vitest, Vite,
- * Playwright, Jest, pytest, Cargo, CMake), workspace manifests and CI/hook shell commands.
+ * Playwright, Jest, pytest, Cargo, CMake), workspace manifests, CI/hook shell commands and the
+ * discovery register.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
@@ -971,4 +972,100 @@ export function loadPackages(root, listed, listedSet) {
 		byDir.set(dir, pkg);
 	}
 	return { packages, byName, byDir, hasWorkspace: wsPatterns !== null };
+}
+
+export function loadRegister(root, registerPath) {
+	const full = resolve(root, registerPath);
+	if (!existsSync(full)) {
+		return {
+			runners: [],
+			unrun: new Map(),
+			vitestList: new Map(),
+			issues: [
+				`${registerPath} is missing. Create it with {"unrun": []} (and optional "runners": []).`,
+			],
+		};
+	}
+	let parsed;
+	try {
+		parsed = JSON.parse(readFileSync(full, 'utf8'));
+	} catch (cause) {
+		return {
+			runners: [],
+			unrun: new Map(),
+			vitestList: new Map(),
+			issues: [`${registerPath} is not valid JSON: ${cause.message}`],
+		};
+	}
+	const issues = [];
+	const runners = [];
+	const unrun = new Map();
+	const vitestList = new Map();
+	const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
+
+	if (parsed.vitest !== undefined && !Array.isArray(parsed.vitest)) {
+		issues.push(
+			`${registerPath}: "vitest" must be an array of {"config": "<path>", "mode": "list"} entries.`
+		);
+	}
+	for (const entry of Array.isArray(parsed.vitest) ? parsed.vitest : []) {
+		const { config, mode } = entry ?? {};
+		const key = nonEmpty(config) ? gitPath(config) : '';
+		if (!key || key === '.' || mode !== 'list') {
+			issues.push(
+				`${registerPath}: malformed vitest entry ${JSON.stringify(entry)}; it needs config (a Vitest or Vite config path) and "mode": "list".`
+			);
+			continue;
+		}
+		if (vitestList.has(key))
+			issues.push(`${registerPath}: vitest entry ${config} is listed twice.`);
+		vitestList.set(key, entry);
+	}
+
+	for (const entry of parsed.runners ?? []) {
+		const { script, include, exclude } = entry ?? {};
+		if (
+			!nonEmpty(script) ||
+			!Array.isArray(include) ||
+			include.length === 0 ||
+			!include.every(nonEmpty) ||
+			(exclude !== undefined && (!Array.isArray(exclude) || !exclude.every(nonEmpty)))
+		) {
+			issues.push(
+				`${registerPath}: malformed runner entry ${JSON.stringify(entry)}; it needs script and a non-empty include array of globs.`
+			);
+			continue;
+		}
+		runners.push({
+			script: gitPath(script),
+			include: include.map(gitPath),
+			exclude: (exclude ?? []).map(gitPath),
+		});
+	}
+
+	for (const entry of parsed.unrun ?? []) {
+		const { path, owner, reason, issue } = entry ?? {};
+		if (
+			!nonEmpty(path) ||
+			!nonEmpty(owner) ||
+			!nonEmpty(reason) ||
+			reason.trim().length < 20 ||
+			!nonEmpty(issue)
+		) {
+			issues.push(
+				`${registerPath}: malformed unrun entry ${JSON.stringify(entry)}; it needs path, owner, a reason of at least 20 characters and a tracking issue.`
+			);
+			continue;
+		}
+		const key = gitPath(path);
+		if (!key || key === '.') {
+			issues.push(
+				`${registerPath}: unrun path "${path}" normalizes to the repository root; name a specific file or subdirectory.`
+			);
+			continue;
+		}
+		if (unrun.has(key)) issues.push(`${registerPath}: ${path} is listed twice.`);
+		unrun.set(key, entry);
+	}
+	return { runners, unrun, vitestList, issues };
 }

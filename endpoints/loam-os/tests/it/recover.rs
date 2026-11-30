@@ -754,11 +754,14 @@ async fn a_run_in_flight_stays_running_while_the_runtime_is_away_and_is_settled_
     eventually(
         "the rebuild settles the run once the runtime answers",
         || {
+            // The run record turns lost inside `host-recover`, before the supervisor marks the
+            // rebuild done, so wait for both rather than read `rebuild_due` in between.
             seeded
                 .records
                 .run(&run)
                 .unwrap()
                 .is_some_and(|run| run.state == RunState::Lost)
+                && !seeded.supervision.rebuild_due()
         },
     )
     .await;
@@ -768,7 +771,6 @@ async fn a_run_in_flight_stays_running_while_the_runtime_is_away_and_is_settled_
     let machine =
         ok(&seeded.host, "machine-get", json!({ "id": machine })).await["machine"].clone();
     assert_eq!(machine["state"], "ready", "{machine}");
-    assert!(!seeded.supervision.rebuild_due());
     // The host did not restart.
     let status = ok(&seeded.host, "host-status", json!({})).await;
     assert!(status["host"].get("restartedAt").is_none(), "{status}");
