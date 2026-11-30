@@ -10,7 +10,12 @@ export { fromJsonSchema, stripOwnProto } from './json-schema.js';
 export { deriveMutation, mountCommandName } from './naming.js';
 export { keyOf } from './pointers.js';
 export { readCoreManifest } from './read-core-manifest.js';
-export { DEFAULT_WORKSPACE_V2, readDeployment, workspaceNameOf } from './read-deployment.js';
+export {
+	copilotEndpointAllowed,
+	DEFAULT_WORKSPACE_V2,
+	readDeployment,
+	workspaceNameOf,
+} from './read-deployment.js';
 export { readManifest } from './read-manifest.js';
 export { readPackManifest } from './read-pack.js';
 export { readProjection } from './read-projection.js';

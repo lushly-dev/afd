@@ -47,7 +47,13 @@ export interface BootstrapInput {
 export type BootstrapOptions = BootstrapInput &
 	(
 		| { form: 'server'; server: ServerConfigV1 }
-		| { form: 'dev' /** `.loam-dev/` beside the deployment file by default. */; data?: string }
+		| {
+				form: 'dev';
+				/** `.loam-dev/` beside the deployment file by default. */
+				data?: string;
+				/** Tests only, from `startDevHost`: `[copilot.<id>]`, as the profile it bootstraps for is given it. */
+				copilot?: ServerConfigV1['copilot'];
+		  }
 	);
 
 export interface BootstrapReport {
@@ -74,7 +80,8 @@ async function freePort(): Promise<number> {
  */
 async function devConfiguration(
 	data: string,
-	deployment: string
+	deployment: string,
+	copilot?: ServerConfigV1['copilot']
 ): Promise<{ server: ServerConfigV1; sandboxOrigin: string | null }> {
 	await writePrivate(join(data, '.gitignore'), DEV_GITIGNORE);
 	const tls = await ensureCertificate(data);
@@ -97,6 +104,7 @@ async function devConfiguration(
 		certificate: tls.certificate,
 		key: tls.key,
 		secret,
+		...(copilot ? { copilot } : {}),
 	});
 	return { server, sandboxOrigin };
 }
@@ -122,6 +130,8 @@ export async function withBootstrapProvider<T>(
 				data?: string;
 				/** Tests only, from `startDevHost`: the provider's options for phase 3's step 10 (`TestOAuthV1`). */
 				testOAuth?: TestOAuthV1;
+				/** Tests only, from `startDevHost`: `[copilot.<id>]`, so the check passes as the profile's will. */
+				copilot?: ServerConfigV1['copilot'];
 		  }
 	),
 	use: (opened: BootstrapProvider) => Promise<T>
@@ -140,7 +150,7 @@ export async function withBootstrapProvider<T>(
 	try {
 		const { server, sandboxOrigin } =
 			options.form === 'dev'
-				? await devConfiguration(data, deployment)
+				? await devConfiguration(data, deployment, options.copilot)
 				: { server: options.server, sandboxOrigin: null };
 		const checked = await checkHost({
 			server,

@@ -6473,12 +6473,24 @@ export interface ServerConfigV1 {
 			client_secret_env?: string;
 		};
 	};
+	copilot?: {
+		[k: string]: {
+			key_file?: string;
+			key_env?: string;
+			endpoint?: string;
+		};
+	};
 	limits?: {
 		request_body_bytes?: number;
 		relay_response_bytes?: number;
 		relay_concurrency_per_person?: number;
 		relay_timeout_ms?: number;
 		relay_session_idle_ms?: number;
+		copilot_body_bytes?: number;
+		copilot_stream_bytes?: number;
+		copilot_stream_ms?: number;
+		copilot_concurrency_per_person?: number;
+		copilot_requests_per_minute?: number;
 	};
 	discovery?: {
 		server_card?: boolean;

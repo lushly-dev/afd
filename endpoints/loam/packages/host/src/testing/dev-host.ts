@@ -21,7 +21,7 @@ import {
 	writePrivate,
 } from '../dev-files.js';
 import type { TestOAuthV1 } from '../provider.js';
-import type { Launched, Launcher } from './launcher.js';
+import type { LaunchExtra, Launched, Launcher } from './launcher.js';
 import { registerTestClients, type TestClientV1 } from './oauth.js';
 
 /** One entry of the server's journal, as `journal.jsonl` holds it. */
@@ -70,7 +70,16 @@ export interface StartDevHostOptions {
 		/** A password account, which `methods` holding `password` needs, as the test-only auth host's people take. */
 		password?: string;
 	}[];
-	modules?: unknown[];
+	/**
+	 * `HostModule`s to mount at `<base>api/<name>/*` (phase 5's 10.2.1): each the path of an ES module whose default
+	 * export is one, so the profile's child process can load it.
+	 */
+	modules?: readonly string[];
+	/**
+	 * The server configuration's `[copilot.<id>]` tables (10.2.2), test-only as `limits` is: such as an
+	 * `openai-compatible` provider on a scripted loopback model server, so no suite reaches an external network.
+	 */
+	copilot?: ServerConfigV1['copilot'];
 	/**
 	 * OAuth clients the deployer pre-registers (phase 3's 9.4) before the profile starts, each a public native client
 	 * with one redirect, through the provider's server API by the first seeded owner with a password.
@@ -101,11 +110,6 @@ export interface StartDevHostOptions {
 	/** The child process's environment additions. */
 	env?: Record<string, string>;
 }
-
-/** The options a later step brings, refused until then rather than ignored. */
-const LATER: Record<string, string> = {
-	modules: 'the step that builds HostModule',
-};
 
 /** The provider's options for phase 3's step 10, from the suite's: none when it names none. */
 function testOAuthOf(options: StartDevHostOptions): TestOAuthV1 | undefined {
@@ -148,9 +152,6 @@ export async function createDevHost(
 	options: StartDevHostOptions,
 	launch: Launcher
 ): Promise<DevHost> {
-	for (const [key, step] of Object.entries(LATER))
-		if (options[key as keyof StartDevHostOptions] !== undefined)
-			throw new Error(`startDevHost's \`${key}\` arrives in ${step}.`);
 	const root = await mkdtemp(join(tmpdir(), 'loam-dev-host-'));
 	const logs: string[] = [];
 	let running: Launched | undefined;
@@ -177,6 +178,7 @@ export async function createDevHost(
 				slug,
 				name,
 				ownerEmail: owner ?? `owner@${slug}.invalid`,
+				...(options.copilot ? { copilot: options.copilot } : {}),
 			});
 			const people = options.people ?? [];
 			for (const person of people) {
@@ -190,6 +192,7 @@ export async function createDevHost(
 					deployment,
 					data,
 					...(testOAuth ? { testOAuth } : {}),
+					...(options.copilot ? { copilot: options.copilot } : {}),
 				};
 				await withBootstrapProvider(opened, async ({ provider }) => {
 					await seedTestPeople(
@@ -219,7 +222,19 @@ export async function createDevHost(
 			throw new Error("startDevHost's `clients` are registered in its `organization`.");
 		}
 		const env = { ...options.env, NODE_EXTRA_CA_CERTS: certificate };
-		running = await launch(deployment, env, logs, options.rateLimit, options.limits, testOAuth);
+		const extra: LaunchExtra = {
+			...(options.modules?.length ? { modules: options.modules } : {}),
+			...(options.copilot ? { copilot: options.copilot } : {}),
+		};
+		running = await launch(
+			deployment,
+			env,
+			logs,
+			options.rateLimit,
+			options.limits,
+			testOAuth,
+			extra
+		);
 		const basePath = options.basePath ?? '/';
 		const current = (): Launched => {
 			if (!running) throw new Error('The development profile is not running.');
@@ -283,7 +298,15 @@ export async function createDevHost(
 				const before = current().ready.origin;
 				await current().stop('SIGTERM');
 				running = undefined;
-				running = await launch(deployment, env, logs, options.rateLimit, options.limits, testOAuth);
+				running = await launch(
+					deployment,
+					env,
+					logs,
+					options.rateLimit,
+					options.limits,
+					testOAuth,
+					extra
+				);
 				if (running.ready.origin !== before)
 					throw new Error(
 						`The origin changed across a restart: ${before} to ${running.ready.origin}.`

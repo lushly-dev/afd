@@ -36,6 +36,12 @@ export const SERVER_LIMITS_V1: Readonly<ServerLimitsV1> = Object.freeze({
 	relay_concurrency_per_person: 16,
 	relay_timeout_ms: 60_000,
 	relay_session_idle_ms: 900_000,
+	// The hosted copilot's model route (phase 5 specification, 10.2.2), each within its schema's bounds.
+	copilot_body_bytes: 1_048_576,
+	copilot_stream_bytes: 16_777_216,
+	copilot_stream_ms: 300_000,
+	copilot_concurrency_per_person: 4,
+	copilot_requests_per_minute: 60,
 });
 
 export const SERVER_DISCOVERY_V1: Readonly<ServerDiscoveryV1> = Object.freeze({
@@ -66,6 +72,7 @@ export const SERVER_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 		'auth',
 		'mail',
 		'oidc',
+		'copilot',
 		'limits',
 		'discovery',
 	],
@@ -74,12 +81,13 @@ export const SERVER_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 	'/auth': ['secret_file', 'secret_env'],
 	'/mail': ['transport', 'from', 'smtp_url_env', 'smtp_url_file'],
 	'/oidc/*': ['issuer', 'client_id', 'client_secret_file', 'client_secret_env'],
+	'/copilot/*': ['key_file', 'key_env', 'endpoint'],
 	'/limits': Object.keys(SERVER_LIMITS_V1),
 	'/discovery': Object.keys(SERVER_DISCOVERY_V1),
 };
 
 function admittedFor(table: string): readonly string[] {
-	return SERVER_ADMITTED_KEYS_V1[table.replace(/^\/oidc\/[^/]+$/, '/oidc/*')] ?? [];
+	return SERVER_ADMITTED_KEYS_V1[table.replace(/^\/(oidc|copilot)\/[^/]+$/, '/$1/*')] ?? [];
 }
 
 function schemaRefusal(error: ValidatorError): ServerConfigRefusal {
@@ -272,6 +280,12 @@ function secretRefusals(server: ServerConfigV1): ServerConfigRefusal[] {
 	for (const [id, table] of Object.entries(server.oidc ?? {})) {
 		const found = oneOf(table, 'client_secret_file', 'client_secret_env');
 		if (found) refusals.push(secretRefusal(`oidc.${id}`, found === 'both'));
+	}
+	// A copilot table's key is optional (an `openai-compatible` server may take none), never given both ways (10.2.2);
+	// which kinds need one is the host's check, against the deployment's providers.
+	for (const [id, table] of Object.entries(server.copilot ?? {})) {
+		if (oneOf(table, 'key_file', 'key_env') === 'both')
+			refusals.push(secretRefusal(`copilot.${id}`, true));
 	}
 	const mail = server.mail;
 	if (mail?.transport === 'smtp') {

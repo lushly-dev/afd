@@ -118,14 +118,40 @@ describe('`[copilot]` in version 4 (4.1)', () => {
 			expect(copilotEndpointAllowed(endpoint), endpoint).toBe(false);
 	});
 
-	it('`COPILOT_PROVIDER_HOST`: a static or hosted deployment takes only `kind = "test"`', () => {
-		for (const kind of ['static', 'hosted']) {
-			expect(codes(file({ providers: [TEST] }, kind)), kind).toEqual([]);
-			expect(codes(file({ providers: [TEST, CLAUDE, LOCAL] }, kind)), kind).toEqual([
-				'COPILOT_PROVIDER_HOST copilot.providers[1].kind',
-				'COPILOT_PROVIDER_HOST copilot.providers[2].kind',
-			]);
-		}
+	it('`COPILOT_PROVIDER_HOST`: a static deployment takes only `kind = "test"`', () => {
+		expect(codes(file({ providers: [TEST] }, 'static'))).toEqual([]);
+		expect(codes(file({ providers: [TEST, CLAUDE, LOCAL] }, 'static'))).toEqual([
+			'COPILOT_PROVIDER_HOST copilot.providers[1].kind',
+			'COPILOT_PROVIDER_HOST copilot.providers[2].kind',
+		]);
+	});
+
+	it('P5-C4: a hosted deployment takes all four kinds as `{ id, kind, model }`, its keys and endpoints the server’s (10.2.2)', () => {
+		const bare = (provider: Record<string, unknown>) => {
+			const { key: _key, endpoint: _endpoint, ...rest } = provider;
+			return rest;
+		};
+		const GPT = { id: 'gpt', kind: 'openai', model: 'gpt-5' };
+		expect(
+			codes(
+				file({ default: 'claude', providers: [bare(CLAUDE), GPT, bare(LOCAL), TEST] }, 'hosted')
+			)
+		).toEqual([]);
+		expect(
+			codes(file({ providers: [CLAUDE, LOCAL, { ...TEST, key: { file: 'k' } }] }, 'hosted'))
+		).toEqual([
+			'DEPLOYMENT_COPILOT_INVALID copilot.providers[0].key',
+			'DEPLOYMENT_COPILOT_INVALID copilot.providers[1].endpoint',
+			'DEPLOYMENT_COPILOT_INVALID copilot.providers[2].key',
+		]);
+		expect(
+			codes(
+				file({ providers: [{ ...bare(CLAUDE), endpoint: 'https://example.com/v1' }] }, 'hosted')
+			)
+		).toEqual(['DEPLOYMENT_COPILOT_INVALID copilot.providers[0].endpoint']);
+		// The projection keeps its version 4 `host`: the browser derives `api/copilot/*` from `base`.
+		const read = readDeployment(file({ providers: [bare(CLAUDE)] }, 'hosted'));
+		expect(read.ok && read.host).toBe('hosted');
 	});
 });
 

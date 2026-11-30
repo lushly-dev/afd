@@ -23,22 +23,30 @@ interface Call {
 	certificateExisted: boolean;
 	stops: string[];
 	testOAuth?: unknown;
+	extra?: unknown;
 }
 
 /** The profile in this process: what the child runs, with this suite's small `dist`. */
 async function inProcess(): Promise<{ launch: Launcher; calls: Call[] }> {
 	const dist = await fixtureDist(await temporaryDirectory());
 	const calls: Call[] = [];
-	const launch: Launcher = async (deployment, env, logs, _rateLimit, _limits, testOAuth) => {
+	const launch: Launcher = async (deployment, env, logs, _rateLimit, _limits, testOAuth, extra) => {
 		const call: Call = {
 			deployment,
 			env,
 			certificateExisted: existsSync(env.NODE_EXTRA_CA_CERTS ?? ''),
 			stops: [],
 			...(testOAuth ? { testOAuth } : {}),
+			...(extra && Object.keys(extra).length > 0 ? { extra } : {}),
 		};
 		calls.push(call);
-		const profile = await runDev({ deployment, dist, ...(testOAuth ? { testOAuth } : {}) });
+		const profile = await runDev({
+			deployment,
+			dist,
+			...(testOAuth ? { testOAuth } : {}),
+			...(extra?.modules ? { modules: extra.modules } : {}),
+			...(extra?.copilot ? { copilot: extra.copilot } : {}),
+		});
 		logs.push(`ready ${profile.origin}`);
 		const { origin, sandboxOrigin, spki, certificate, mail, data } = profile;
 		return {
@@ -60,14 +68,41 @@ async function start(options: Partial<Parameters<typeof createDevHost>[0]> = {})
 }
 
 describe('startDevHost, in-process (5.2)', () => {
-	it.each([['modules', [], 'HostModule']])(
-		'refuses `%s` until the step that builds it',
-		async (key, value, step) => {
-			const { launch, calls } = await inProcess();
-			await expect(createDevHost({ config: CONFIG, [key]: value }, launch)).rejects.toThrow(step);
-			expect(calls).toEqual([]);
-		}
-	);
+	it('P5-C4: passes `modules` to the profile, across a restart (phase 5 specification, 10.2.1, 10.2.2)', async () => {
+		const root = await temporaryDirectory();
+		const probe = join(root, 'probe.mjs');
+		await writeFile(
+			probe,
+			"export default { name: 'probe', register: () => (_in, out) => { out.writeHead(200); out.end('probe'); } };\n"
+		);
+		const { host, calls } = await start({ config: PROVIDER, modules: [probe] });
+		expect(calls[0]?.extra).toEqual({ modules: [probe] });
+		const url = new URL(host.origin);
+		const answer = await raw(Number(url.port), '/api/probe', { tls: true, host: url.host });
+		expect(answer.status).toBe(200);
+		expect(answer.body).toBe('probe');
+		await host.restart();
+		expect(calls[1]?.extra).toEqual({ modules: [probe] });
+	});
+
+	it('P5-C4: passes `copilot` to the bootstrap and the profile alike, so a hosted `[copilot]` starts (10.2.2)', async () => {
+		const config = `${PROVIDER.replace('[apps]\n', '')}[copilot]\n\n[[copilot.providers]]\nid = "local"\nkind = "openai-compatible"\nmodel = "scripted"\n\n[apps]\n`;
+		const copilot = { local: { endpoint: 'http://127.0.0.1:9/v1' } };
+		await expect(
+			createDevHost(
+				{ config, organization: { slug: 'acme', name: 'Acme' } },
+				(await inProcess()).launch
+			)
+		).rejects.toMatchObject({ code: 'HOST_COPILOT_INVALID' });
+		const { host, calls } = await start({
+			config,
+			organization: { slug: 'acme', name: 'Acme' },
+			copilot,
+		});
+		expect(calls[0]?.extra).toEqual({ copilot });
+		// `[copilot]` needs the sandbox, with no view app (10.2.2).
+		expect(host.sandboxOrigin).toMatch(/^https:\/\/127\.0\.0\.1:\d+$/);
+	});
 
 	it('bootstraps the organization and seeds its people before the profile starts, through bootstrap --dev (5.2, 3.7)', async () => {
 		const { host, calls } = await start({

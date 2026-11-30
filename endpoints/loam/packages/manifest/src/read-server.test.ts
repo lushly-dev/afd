@@ -169,6 +169,64 @@ describe('P6-E1: the server configuration, version 1 (3.2)', () => {
 		expect(codes({ ...BASE, ...extra })).toContain(expected);
 	});
 
+	describe('P5-C4: `[copilot.<id>]` and the copilot limits (phase 5 specification, 10.2.2)', () => {
+		it('reads a key file, a key variable and an endpoint, with the copilot limits defaulted', () => {
+			const read = readServerConfig({
+				...BASE,
+				copilot: {
+					claude: { key_file: '/etc/loam/claude.key' },
+					gpt: { key_env: 'LOAM_OPENAI_KEY' },
+					local: { endpoint: 'http://127.0.0.1:11434/v1' },
+				},
+			});
+			expect(read.ok).toBe(true);
+			if (!read.ok) return;
+			expect(read.limits).toMatchObject({
+				copilot_body_bytes: 1_048_576,
+				copilot_stream_bytes: 16_777_216,
+				copilot_stream_ms: 300_000,
+				copilot_concurrency_per_person: 4,
+				copilot_requests_per_minute: 60,
+			});
+		});
+
+		it('refuses a key given both ways as HOST_SECRET_UNAVAILABLE', () => {
+			expect(
+				codes({ ...BASE, copilot: { claude: { key_file: '/k', key_env: 'LOAM_CLAUDE_KEY' } } })
+			).toEqual(['HOST_SECRET_UNAVAILABLE copilot.claude']);
+		});
+
+		it('refuses an id out of pattern, an unknown key, and more than 16 tables, by the schema', () => {
+			for (const copilot of [
+				{ Claude: { key_env: 'K' } },
+				{ '1claude': { key_env: 'K' } },
+				{ ['a'.repeat(33)]: { key_env: 'K' } },
+				{ claude: { key: 'sk-ant-the-key-itself' } },
+				{ claude: { key_env: 'not a name' } },
+				Object.fromEntries(Array.from({ length: 17 }, (_, index) => [`p${index}`, {}])),
+			]) {
+				const found = codes({ ...BASE, copilot });
+				expect(found.length, JSON.stringify(copilot)).toBeGreaterThan(0);
+				expect(found.every((code) => code.startsWith('HOST_CONFIG_INVALID copilot'))).toBe(true);
+			}
+		});
+
+		it.each([
+			['copilot_body_bytes', 65_535, 4_194_305],
+			['copilot_stream_bytes', 65_535, 16_777_217],
+			['copilot_stream_ms', 4_999, 600_001],
+			['copilot_concurrency_per_person', 0, 17],
+			['copilot_requests_per_minute', 0, 601],
+		])('holds `%s` to its bounds', (key, below, above) => {
+			for (const value of [below, above, 1.5])
+				expect(codes({ ...BASE, limits: { [key]: value } }), String(value)).toEqual([
+					`HOST_CONFIG_INVALID limits.${key}`,
+				]);
+			expect(codes({ ...BASE, limits: { [key]: below + 1 } })).toEqual([]);
+			expect(codes({ ...BASE, limits: { [key]: above - 1 } })).toEqual([]);
+		});
+	});
+
 	it.each([
 		['http:', 'http://loam-sandbox.example.net'],
 		['with a path', 'https://loam-sandbox.example.net/sandbox'],

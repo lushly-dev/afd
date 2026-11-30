@@ -23,5 +23,13 @@ export type Launcher = (
 	/** Tests only: the server configuration's `[limits]`, such as P6-H6's short relay limits. */
 	limits?: ServerConfigV1['limits'],
 	/** Tests only: phase 3's step 10's authorization server options, such as P3-H1's second resource. */
-	testOAuth?: TestOAuthV1
+	testOAuth?: TestOAuthV1,
+	/** Tests only: the `HostModule` files to mount and `[copilot.<id>]` (phase 5's 10.2.1 and 10.2.2). */
+	extra?: LaunchExtra
 ) => Promise<Launched>;
+
+/** What a launch passes the profile beyond the positional options: each is JSON, so a child can take it. */
+export interface LaunchExtra {
+	modules?: readonly string[];
+	copilot?: ServerConfigV1['copilot'];
+}

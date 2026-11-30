@@ -15,7 +15,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { membershipOf, type ServerKernel } from '@lushly-dev/loam-identity';
-import { isServerCommandCall, SERVER_NOTIFICATION_ID } from '@lushly-dev/loam-kernel';
+import {
+	isServerCommandCall,
+	SERVER_NOTIFICATION_ID,
+	type ServerCallAnswerV1,
+} from '@lushly-dev/loam-kernel';
 import { INERT_POLICY } from './headers.js';
 import type { HostProvider } from './provider.js';
 
@@ -56,7 +60,7 @@ function answer(outgoing: ServerResponse, status: number, body: unknown): void {
 }
 
 /** A header the request sent exactly once, or undefined; twice is never one value. */
-function single(incoming: IncomingMessage, name: string): string | undefined | null {
+export function single(incoming: IncomingMessage, name: string): string | undefined | null {
 	const all = incoming.headersDistinct?.[name];
 	if (all !== undefined) return all.length === 1 ? (all[0] as string) : null;
 	const one = incoming.headers[name];
@@ -140,6 +144,69 @@ export async function sessionOf(
 	return found.user.id.startsWith(AGENT_PREFIX) ? 'agent' : found;
 }
 
+/** Who a call runs as: the person, with their live standing in the workspace. */
+export interface PersonStanding {
+	person: string;
+	label?: string;
+	role: 'owner' | 'admin' | 'member' | null;
+	digest: string;
+}
+
+/** Runs one command as a person through the kernel's principal chain (6.2 rows 5 and 6). */
+export type PersonCall = (
+	who: PersonStanding,
+	command: string,
+	input: unknown,
+	scope: { workspace: string; project?: string }
+) => Promise<ServerCallAnswerV1>;
+
+/**
+ * 6.2's rows 5 and 6 over the open server kernel: a fresh principal for the person, the call through the principal chain
+ * on the palette's interface, journaled as the person, then that person's snapshot digest after it, and the principal
+ * retired whatever happened. `api/kernel/call` and the `HostModule` seam's `callAs` share it.
+ */
+export function runAsPerson(kernel: ServerKernel): PersonCall {
+	const { parts } = kernel;
+	return async (who, command, input, scope) => {
+		const admit = parts.admitPrincipal;
+		const callAs = parts.callAs;
+		if (!admit || !callAs) throw new Error('The server kernel has no principal gate');
+		const principal = admit({
+			actor: {
+				kind: 'human',
+				id: who.person,
+				...(typeof who.label === 'string' && who.label !== '' ? { label: who.label } : {}),
+			},
+			person: who.person,
+			role: who.role,
+			digest: who.digest,
+		});
+		let result: CommandResult;
+		let generation = '';
+		try {
+			// 5. The call, through the principal chain, journaled as the person.
+			result = await callAs(principal, command, input, scope);
+			// 6. That person's snapshot digest after it. A digest that fails is none: the call's own answer stands, so a
+			// committed write is never reported as one to try again.
+			const snapshot =
+				command === 'trust-record-snapshot'
+					? result
+					: await callAs(
+							principal,
+							'trust-record-snapshot',
+							{},
+							{ workspace: scope.workspace }
+						).catch(() => undefined);
+			generation = snapshot?.success
+				? String((snapshot.data as { generation?: unknown }).generation ?? '')
+				: '';
+		} finally {
+			parts.retirePrincipal?.(principal);
+		}
+		return { result: withoutSeq(result), generation };
+	};
+}
+
 export interface KernelCallOptions {
 	/** `origin` of `loam.server.toml`. */
 	origin: string;
@@ -152,7 +219,7 @@ export interface KernelCallOptions {
 /** `POST <base>api/kernel/call` (6.2), over the open server kernel and provider. */
 export function createKernelCall(options: KernelCallOptions) {
 	const { origin, maxBodyBytes, kernel, provider } = options;
-	const { parts } = kernel;
+	const run = runAsPerson(kernel);
 	const workspace = provider.workspace;
 	return async (incoming: IncomingMessage, outgoing: ServerResponse): Promise<void> => {
 		// 1. The same-origin JSON rule, before anything is read.
@@ -198,41 +265,19 @@ export function createKernelCall(options: KernelCallOptions) {
 		const person = found.user.id;
 		const adapter = (await provider.auth.$context).adapter as never;
 		const membership = await membershipOf(adapter, workspace, person);
-		const admit = parts.admitPrincipal;
-		const callAs = parts.callAs;
-		if (!admit || !callAs) throw new Error('The server kernel has no principal gate');
-		const principal = admit({
-			actor: {
-				kind: 'human',
-				id: person,
-				...(typeof found.user.name === 'string' && found.user.name !== ''
-					? { label: found.user.name }
-					: {}),
+		// 5 and 6. The call as the person, and their snapshot digest after it.
+		const answered = await run(
+			{
+				person,
+				...(typeof found.user.name === 'string' ? { label: found.user.name } : {}),
+				role: membership?.role ?? null,
+				digest: membership?.digest ?? '',
 			},
-			person,
-			role: membership?.role ?? null,
-			digest: membership?.digest ?? '',
-		});
-		let result: CommandResult;
-		let generation = '';
-		try {
-			// 5. The call, through the principal chain, journaled as the person.
-			result = await callAs(principal, request.command, request.input, request.scope);
-			// 6. That person's snapshot digest after it. A digest that fails is none: the call's own answer stands, so a
-			// committed write is never reported as one to try again.
-			const snapshot =
-				request.command === 'trust-record-snapshot'
-					? result
-					: await callAs(principal, 'trust-record-snapshot', {}, { workspace }).catch(
-							() => undefined
-						);
-			generation = snapshot?.success
-				? String((snapshot.data as { generation?: unknown }).generation ?? '')
-				: '';
-		} finally {
-			parts.retirePrincipal?.(principal);
-		}
-		answer(outgoing, 200, { result: withoutSeq(result), generation });
+			request.command,
+			request.input,
+			request.scope
+		);
+		answer(outgoing, 200, { result: answered.result, generation: answered.generation ?? '' });
 	};
 }
 

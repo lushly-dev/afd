@@ -45,6 +45,17 @@ export {
 	readLockInfo,
 } from './lock.js';
 export {
+	type HostModule,
+	type HostServices,
+	MODULE_NAME,
+	type ModulePrincipal,
+	type ModuleRouteHandler,
+	RESERVED_MODULE_NAMES,
+	SESSION_REFUSALS,
+	type SessionPrincipalResult,
+	type SessionRefusalReason,
+} from './module.js';
+export {
 	acceptsHtml,
 	type ServeSiteOptions,
 	type SiteAnswer,

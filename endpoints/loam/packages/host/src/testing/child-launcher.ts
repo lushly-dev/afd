@@ -14,7 +14,15 @@ import { lineSplitter, readChildLine } from './protocol.js';
 const CHILD = fileURLToPath(new URL('./dev-child.js', import.meta.url));
 const READY_TIMEOUT_MS = 60_000;
 
-export const childLauncher: Launcher = (deployment, env, logs, rateLimit, limits, testOAuth) => {
+export const childLauncher: Launcher = (
+	deployment,
+	env,
+	logs,
+	rateLimit,
+	limits,
+	testOAuth,
+	extra
+) => {
 	const child = spawn(
 		process.execPath,
 		[
@@ -24,6 +32,8 @@ export const childLauncher: Launcher = (deployment, env, logs, rateLimit, limits
 				...(rateLimit ? { rateLimit } : {}),
 				...(limits ? { limits } : {}),
 				...(testOAuth ? { testOAuth } : {}),
+				...(extra?.modules?.length ? { modules: extra.modules } : {}),
+				...(extra?.copilot ? { copilot: extra.copilot } : {}),
 			}),
 		],
 		{

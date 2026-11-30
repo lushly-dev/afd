@@ -43,7 +43,9 @@ import { readManifest } from '@lushly-dev/loam-manifest/validate';
 import { SqliteAdapter } from '@lushly-dev/local-db/sqlite';
 import { originAllowed } from './gate.js';
 import { INERT_POLICY } from './headers.js';
-import { createKernelCall, createRemovalHook, sessionOf } from './kernel-call.js';
+import { createKernelCall, createRemovalHook, runAsPerson, sessionOf } from './kernel-call.js';
+import type { ModuleRouteHandler } from './module.js';
+import { createHostServices, type MintedServices } from './module-services.js';
 import type { HostProvider } from './provider.js';
 import { createRelay, type Relay, type RelayInstance } from './relay/route.js';
 import { serveSite } from './site.js';
@@ -208,6 +210,18 @@ export interface HostedMcp {
 	relay(incoming: IncomingMessage, outgoing: ServerResponse, rest: string): void;
 	/** The relay itself, for the step's tests. */
 	readonly mountRelay: Relay;
+	/** The `HostModule` seam's services over this kernel (10.2.1), with the host's own check of what they minted. */
+	readonly modules: MintedServices;
+	/**
+	 * `<base>api/<name><subpath>`: one module's request, its headers already held, tracked as the handler's requests are
+	 * so `close()` waits for it, and answered 500 if the module throws before it writes.
+	 */
+	serveModule(
+		handler: ModuleRouteHandler,
+		incoming: IncomingMessage,
+		outgoing: ServerResponse,
+		subpath: string
+	): void;
 	/** `<base>mcp`: the request handed to AFD's handler at its own `/mcp`, its query kept. */
 	route(incoming: IncomingMessage, outgoing: ServerResponse, search: string): void;
 	/** RFC 9728's metadata, at one of the two paths the handler serves it from (`metadataPaths`). */
@@ -424,6 +438,14 @@ export async function openHostedMcp(options: {
 			kernel: held,
 			provider,
 		});
+		// The `HostModule` seam's services (10.2.1): a module reaches the kernel only through `callAs`.
+		const modules = createHostServices({
+			origin,
+			base: basePath,
+			limits: options.limits,
+			provider,
+			run: runAsPerson(held),
+		});
 		// The removal hook's work is tracked as a request is, so `close()` waits for it before the store closes (A4).
 		const removal = createRemovalHook(held, store);
 		provider.hearRemovals((event) => {
@@ -459,6 +481,16 @@ export async function openHostedMcp(options: {
 			commands,
 			metadataPaths,
 			mountRelay: relay,
+			modules,
+			serveModule(handler, incoming, outgoing, subpath) {
+				if (closing) return refuse(outgoing, 503, 'Service Unavailable', 'no-store');
+				const request = (async () => handler(incoming, outgoing, subpath))().catch(() => {
+					if (!outgoing.headersSent) refuse(outgoing, 500, 'Internal Server Error', 'no-store');
+					else outgoing.destroy();
+				});
+				inFlight.add(request);
+				void request.finally(() => inFlight.delete(request));
+			},
 			relay(incoming, outgoing, rest) {
 				if (closing) return refuse(outgoing, 503, 'Service Unavailable', 'no-store');
 				const request = relay.handle(incoming, outgoing, rest).catch(() => {

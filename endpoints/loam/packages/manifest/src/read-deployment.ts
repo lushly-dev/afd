@@ -212,7 +212,7 @@ function shadowsHostRoute(path: string): boolean {
 		first === 'mcp' ||
 		first === '.well-known' ||
 		folded === 'api' ||
-		/(^|\/)api\/(kernel|health)(\/|$)/.test(folded)
+		/(^|\/)api\/(kernel|health|copilot)(\/|$)/.test(folded)
 	);
 }
 
@@ -264,7 +264,7 @@ function identityRefusals(
 	if (path !== undefined && deployment.deployment_version >= 4 && shadowsHostRoute(path)) {
 		refuse(
 			'/path',
-			'`path` would take routes the hosted server answers itself: `mcp`, `.well-known`, `api`, `api/kernel` and `api/health`.',
+			'`path` would take routes the hosted server answers itself: `mcp`, `.well-known`, `api`, `api/kernel`, `api/health` and `api/copilot`.',
 			`Use \`${DEFAULT_IDENTITY_PATH}\`, or another path under \`api/\`.`
 		);
 	}
@@ -315,10 +315,11 @@ export function copilotEndpointAllowed(endpoint: string): boolean {
 }
 
 /**
- * Version 4's `[copilot]` (phase 5 specification, 4.1 and 4.2), past its schema: ids once each, a `default` naming
- * one of them, an `endpoint` for `openai-compatible` alone, a key for `anthropic` and `openai`, none for `test`,
- * and on any host but the desktop no kind but `test` (`COPILOT_PROVIDER_HOST`): only the desktop's Rust host holds
- * a key until milestone C gives the hosted server its model route.
+ * Version 4's `[copilot]` (phase 5 specification, 4.1, 4.2 and 10.2.2), past its schema: ids once each, a `default`
+ * naming one of them. On the desktop, an `endpoint` for `openai-compatible` alone, a key for `anthropic` and `openai`,
+ * none for `test`. On a hosted deployment all four kinds, each `{ id, kind, model }` only: its key and any endpoint
+ * are the server's, in `loam.server.toml`'s `[copilot.<id>]` (D63, D108). On a static host no kind but `test`
+ * (`COPILOT_PROVIDER_HOST`), since no host of its own holds a key.
  */
 function copilotRefusals(
 	deployment: DeploymentV4 | DeploymentV5,
@@ -346,6 +347,22 @@ function copilotRefusals(
 				'Give each provider its own id.'
 			);
 		seen.add(provider.id);
+		if (host === 'hosted') {
+			// The server holds the key and the endpoint (10.2.2): the browser's projection never names either.
+			if (provider.key !== undefined)
+				refuse(
+					`${at}/key`,
+					"A hosted deployment's model keys are the server's, never the deployment file's.",
+					`Remove \`key\`, and name it in \`loam.server.toml\` as \`[copilot.${provider.id}]\` with \`key_file\` (mode 0600) or \`key_env\`.`
+				);
+			if (provider.endpoint !== undefined)
+				refuse(
+					`${at}/endpoint`,
+					"A hosted deployment's model endpoints are the server's, never the deployment file's.",
+					`Remove \`endpoint\`, and name it in \`loam.server.toml\` as \`[copilot.${provider.id}] endpoint\` for an \`openai-compatible\` provider.`
+				);
+			return;
+		}
 		const compatible = provider.kind === 'openai-compatible';
 		if (compatible && provider.endpoint === undefined)
 			refuse(
@@ -377,9 +394,9 @@ function copilotRefusals(
 			refusals.push({
 				code: 'COPILOT_PROVIDER_HOST',
 				key: keyOf(`/copilot${at}/kind`),
-				message: `Only the desktop's host holds a model's key: a ${host} deployment can use only \`kind = "test"\`.`,
+				message: `A ${host} deployment has no host to hold a model's key, so it can use only \`kind = "test"\`.`,
 				suggestion:
-					'A static deployment can use only `kind = "test"`; use the desktop, or a hosted deployment once its model route exists.',
+					'A static deployment can use only `kind = "test"`; use the desktop, or a hosted deployment with the key in `loam.server.toml`.',
 			});
 	});
 	if (copilot.default !== undefined && !seen.has(copilot.default))

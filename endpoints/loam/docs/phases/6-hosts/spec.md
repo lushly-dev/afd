@@ -361,27 +361,40 @@ export interface LoamHostConfig {
 	server: ServerConfigV1;                 // read by `readServerConfig` (3.2)
 	deployment: string;                     // the path of `loam.deployment.toml`, version 4 with `[host] kind = "hosted"`
 	dist: string;                           // the web host's `vite build` output
-	modules?: readonly HostModule[];        // phase 5's copilot, and test fixtures (12)
+	modules?: readonly HostModule[];        // test fixtures and other modules (12); phase 5's copilot is the host's own
 }
 export interface HostModule {
 	/**
-	 * A path segment under `<base_path>api/`. `kernel`, `health` and the first segment of the deployment's
-	 * `identity.path` after `api/` (`auth` by default) are reserved; a module naming one refuses construction.
+	 * A path segment under `<base_path>api/`, `^[a-z][a-z0-9-]{0,31}$`. `kernel`, `health`, `copilot` (even when
+	 * `[copilot]` is off) and the first segment of the deployment's `identity.path` after `api/` (`auth` by default) are
+	 * reserved; a module naming one, or another module's name, refuses construction (`HOST_MODULE_RESERVED`).
 	 */
-	name: string;
-	routes(app: Hono<{ Bindings: HttpBindings }>, host: HostServices): void;
+	readonly name: string;
+	/** Called once; the handler answers every request under `<base>api/<name>`, `subpath` the raw rest after it. */
+	register(services: HostServices): (incoming: IncomingMessage, outgoing: ServerResponse, subpath: string) => void | Promise<void>;
+	/** Called on `close()`, before the server kernel drains and closes. */
+	close?(): Promise<void>;
 }
-/** Opaque: only `sessionPrincipal` creates one, so a module never builds a principal or holds the kernel. */
-export interface ModulePrincipal { readonly person: string; readonly brand: unique symbol }
+/** Opaque: only `sessionPrincipal` creates one, recorded in a `WeakMap` private to the host, so a copy is refused. */
+export interface ModulePrincipal { readonly [BRAND]: true; readonly person: string; readonly role: 'owner' | 'admin' | 'member' | null; readonly label?: string; readonly digest: string }
+export type SessionPrincipalResult =
+	| { readonly ok: true; readonly principal: ModulePrincipal }
+	| { readonly ok: false; readonly reason: 'not_same_origin' | 'none' | 'agent' | 'unavailable' | 'person_missing' | 'session_changed' };
 export interface HostServices {
-	/** 6.2's first and third rows, then the principal from the session, as phase 3's 9.5 builds it: always the human. */
-	sessionPrincipal(request: Request): Promise<{ ok: true; principal: ModulePrincipal } | { ok: false; response: Response }>;
-	/** Runs one command on the server kernel under that principal, through phase 3's principal chain. */
-	callAs(principal: ModulePrincipal, command: string, input: unknown, scope: ScopeV1): Promise<CommandResult>;
+	/** 6.2's first and third rows, `Loam-Person` against the session, then live membership: always the human. */
+	sessionPrincipal(incoming: IncomingMessage): Promise<SessionPrincipalResult>;
+	/** Runs one `api/kernel/call` command on the server kernel under that principal, through phase 3's principal chain. */
+	callAs(principal: ModulePrincipal, command: string, input: unknown, scope: { workspace: string; project?: string }): Promise<ServerCallAnswerV1>;
+	readonly origin: string;
+	readonly base: string;
+	readonly workspace: string;
+	readonly limits: Readonly<ServerLimitsV1>;
 }
 export function createLoamHost(config: LoamHostConfig): Promise<LoamHost>;
 export interface LoamHost { readonly origin: string; readonly sandboxOrigin: string | null; listen(): Promise<void>; close(): Promise<void> }
 ```
+
+**Refined by phase 5's [10.2.1](../5-copilot/spec.md#1021-hostmodule-hostservices-and-moduleprincipal-lushly-devloam-host)** (amendment C0, built in phase 5's step 17): the sketch's Hono `routes(app, host)`, `Request` and `CommandResult` became Node `IncomingMessage`/`ServerResponse` handlers on `host.ts`'s raw-path dispatch, a `SessionPrincipalResult` naming why no principal was minted (so a module can answer `503` for a provider outage apart from a signed-out `401`), and `ServerCallAnswerV1`'s `{ result, generation }`. A module is mounted only in a `provider` deployment; every answer under `<base>api/<name>/*` carries `Cache-Control: no-store`, the inert policy and `nosniff`, held against the module's own writes, and no CORS header.
 
 `createLoamHost` refuses to construct, with its code ([section 16](#16-failure-modes-and-error-codes)), on any refusal of 3.2 or 3.3, a locked data directory, an unreadable secret, a reserved module name, or a `provider` deployment with a `stdio` instance (D95, `DEPLOYMENT_STDIO_TEAM`). It awaits the server kernel's stage B before reading `mcpOptions()`, which is undefined until `late/` has loaded (`kernel.ts:195`, `:778`). **Only `start`** also refuses a `provider` deployment whose organization was never bootstrapped (`HOST_NOT_BOOTSTRAPPED`, naming `loam-host bootstrap`); `dev` starts, and its shell shows phase 3's `IDENTITY_ORGANIZATION_UNKNOWN` until `bootstrap --dev` runs ([5.1](#51-one-command)).
 

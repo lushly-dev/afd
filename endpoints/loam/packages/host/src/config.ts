@@ -57,6 +57,16 @@ export function withAbsolutePaths(server: ServerConfigV1, base: string): ServerC
 					),
 				}
 			: {}),
+		...(server.copilot
+			? {
+					copilot: Object.fromEntries(
+						Object.entries(server.copilot).map(([id, table]) => [
+							id,
+							{ ...table, ...(table.key_file ? { key_file: at(table.key_file) } : {}) },
+						])
+					),
+				}
+			: {}),
 	};
 }
 

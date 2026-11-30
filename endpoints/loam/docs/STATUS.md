@@ -257,7 +257,10 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - 16, shell commands over MCP (section 10.1, T33, T34, T38, P5-C1 to P5-C3, D98): merged in [#3372](https://github.com/lushly-dev/afd/pull/3372) ([its record](phases/5-copilot/spec.md#step-16--shell-commands-over-mcp-2026-11-29)).
 
-  - 17, the copilot as a `HostModule`: not started.
+  - 17, the copilot as a `HostModule` (section 10.2, T35 to T37, P5-C4 to P5-C6, P6-X1), in three parts (split 2026-11-30, one reviewable pull request each):
+    - 17a, the `HostModule` seam (branded `ModulePrincipal` with host-private `WeakMap` provenance and its session re-read, `HOST_MODULE_RESERVED`, raw-path `api/<module>/*` dispatch, held headers, shutdown order), `api/copilot` reserved, hosted `[copilot]` and `[copilot.<id>]` with their secrets and cross-check, and `[sandbox] origin` for `[copilot]` (10.2.1, 10.2.2, P5-C4): merged in [#3426](https://github.com/lushly-dev/afd/pull/3426) ([its record](phases/5-copilot/spec.md#step-17a--the-hostmodule-seam-hosted-copilot-configuration-and-the-sandbox-check-2026-11-30)).
+    - 17b, `POST <base>api/copilot/model` and the built-in copilot module (10.2.3, T35, P5-C5): not started.
+    - 17c, `POST <base>api/copilot/call`, the reserved `copilot` principal, `callAsCopilot` and the hosted browser wiring (10.2.4, 10.2.5, T36, P5-C6, P6-X1): not started. It touches first paint (`session-refresh.ts`), so it plans for its budget rows under D161.
 
   - 18, the exit: not started.
 - **Follow-ups:** in the [specification](phases/5-copilot/spec.md#follow-ups).
