@@ -60,6 +60,8 @@ class FakeGitHub:
         # `_log` is its log's text
         self.make_jobs = None
         self.logs: dict[int, str] = {}
+        self.compares: dict[tuple[str, str], dict] = {}
+        self.pulls: dict[int, dict] = {}
         self.next_job = 5000
 
     def add(  # noqa: PLR0913 - a run's facts
@@ -154,6 +156,23 @@ class FakeGitHub:
         path, query = urlsplit(endpoint).path, parse_qs(urlsplit(endpoint).query)
         if path == f"repos/{REPO}/pulls":  # the reviews source: no pull request merged
             return github.Answer(200, [])
+        if path.startswith(f"repos/{REPO}/pulls/"):
+            num = int(path.rsplit("/", 1)[-1])
+            found_pr = self.pulls.get(num)
+            return (
+                github.Answer(200, found_pr)
+                if found_pr is not None
+                else github.Answer(404, None, "Not Found (HTTP 404)")
+            )
+        if path.startswith(f"repos/{REPO}/compare/"):
+            spec = path.removeprefix(f"repos/{REPO}/compare/")
+            left, _, right = spec.partition("...")
+            found_cmp = self.compares.get((left, right))
+            return (
+                github.Answer(200, found_cmp)
+                if found_cmp is not None
+                else github.Answer(404, None, "Not Found (HTTP 404)")
+            )
         if path.startswith(f"repos/{REPO}/actions/jobs/") and path.endswith("/logs"):
             log = self.logs.get(int(path.split("/")[-2]))
             if log is None:
@@ -946,7 +965,8 @@ def test_the_answers_name_no_field_a_later_piece_builds(bench: Bench) -> None:
     collected = ok(collect_cmd(since_days=7))
     reported = ok(report_cmd(days=7))
     text = json.dumps([collected, reported])
-    for later in ("pairs", "unresolved", "superseded", "undecided"):
+    assert '"pairs"' in text and '"unresolved"' in text and '"superseded"' in text
+    for later in ("undecided",):
         assert f'"{later}"' not in text
 
 

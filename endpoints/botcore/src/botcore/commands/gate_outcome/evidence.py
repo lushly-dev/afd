@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 
 REVIEW_RULES = 1  # the version of the rules a review line is made by
 PROOF_RULES = 1
-VERIFY_RULES = 1
+VERIFY_RULES = 2  # 2: adds optional `base` commit and `failures` (lane failing test names)
 ISSUE_RULES = 1
 REVIEW_STATUS = ("reviewed", "unreviewed", "unreadable")
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:+()/-]{0,99}")
@@ -67,7 +67,7 @@ BLOCK_PROBLEMS = (
 )  # fmt: skip
 PROOF_SOURCES = ("review", "example")
 PROOF_KINDS = ("tests", "command")
-STEP_RESULTS = ("passed", "failed", "stopped")
+STEP_RESULTS = ("passed", "failed", "stopped", "skipped")
 COMMAND_ENDS = ("passed", "failed", "not-run", "unknown")  # a group command, as verify reads it
 MAX_FINDINGS = 500  # a block's findings the record keeps
 MAX_ITEMS = 200
@@ -417,6 +417,44 @@ def _step_seconds(value: object) -> bool:
     )
 
 
+def _verify_test_name_ok(value: object) -> bool:
+    from botcore.commands.gate_outcome.pairs import is_kept_test_name
+
+    return is_kept_test_name(value)
+
+
+def _verify_failures(value: object, step_count: int) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, dict) or set(value) != {"tests", "total", "by_step"}:
+        return False
+    tests, total, by_step = value["tests"], value["total"], value["by_step"]
+    if not (
+        isinstance(tests, list)
+        and len(tests) <= 50  # noqa: PLR2004
+        and all(_verify_test_name_ok(name) for name in tests)
+        and _count(total)
+        and isinstance(by_step, list)
+        and len(by_step) <= step_count
+    ):
+        return False
+    for entry in by_step:
+        if not (
+            isinstance(entry, list)
+            and len(entry) == 2  # noqa: PLR2004
+            and type(entry[0]) is int
+            and 0 <= entry[0] < step_count
+            and isinstance(entry[1], list)
+            and len(entry[1]) <= 50  # noqa: PLR2004
+            and all(_verify_test_name_ok(name) for name in entry[1])
+        ):
+            return False
+    return True
+
+
+_SCOPE_DIGEST = re.compile(r"[0-9a-f]{16}")
+
+
 def _verify(line: dict, base: dict) -> dict | None:  # noqa: PLR0911 - one check per field
     run = line.get("run")
     if not isinstance(run, str) or not _RUN.fullmatch(run) or base["id"] != f"verify:{run}":
@@ -425,7 +463,14 @@ def _verify(line: dict, base: dict) -> dict | None:  # noqa: PLR0911 - one check
         return None
     if not _opt(line.get("tree"), _tree) or not _opt(line.get("tree_at_end"), _tree):
         return None
-    if not _opt(line.get("head"), _tree) or type(line.get("clean")) is not bool:
+    if not _opt(line.get("head"), _tree) or not _opt(line.get("base"), _tree):
+        return None
+    if not _opt(
+        line.get("scope_id"),
+        lambda s: isinstance(s, str) and _SCOPE_DIGEST.fullmatch(s) is not None,
+    ):
+        return None
+    if type(line.get("clean")) is not bool:
         return None
     if not _opt(line.get("node"), lambda n: _text(n, 40)):
         return None
@@ -442,10 +487,19 @@ def _verify(line: dict, base: dict) -> dict | None:  # noqa: PLR0911 - one check
         and all(map(_step_seconds, seconds))
     ):
         return None
+    failures = line.get("failures")
+    if not _verify_failures(failures, len(steps)):
+        return None
     keys = ("run", "started", "tree", "tree_at_end", "head", "clean", "node", "status", "steps")
     out = {**base, **{key: line.get(key) for key in keys}}
+    if line.get("base") is not None:
+        out["base"] = line["base"]
+    if line.get("scope_id") is not None:
+        out["scope_id"] = line["scope_id"]
     if seconds is not None:
         out["seconds"] = seconds
+    if failures is not None:
+        out["failures"] = failures
     return out
 
 
@@ -468,6 +522,10 @@ def checked_evidence(line: dict) -> dict | None:
     if parse_time(line.get("at")) is None:
         return None
     base = {"id": identifier, "kind": line["kind"], "v": line["v"], "at": line["at"]}
+    if line["kind"] == "pair":
+        from botcore.commands.gate_outcome.pairs import checked_pair
+
+        return checked_pair(line, base)
     return {"review": _review, "proof": _proof_line, "verify": _verify, "issue": _issue}[
         line["kind"]
     ](line, base)
@@ -479,5 +537,9 @@ def evidence_rank(line: dict) -> tuple:
         read = parse_time(line["first_read"])
         return (-(read.timestamp() if read else 0.0), line["edited"])
     if line["kind"] == "verify":
-        return (line["status"] is not None, 0.0)
+        return (line["status"] is not None, line.get("failures") is not None)
+    if line["kind"] == "pair":
+        from botcore.commands.gate_outcome.pairs import pair_rank
+
+        return pair_rank(line)
     return (True, 0.0)
