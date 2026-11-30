@@ -1,11 +1,10 @@
 {
 	"about": [
 		"The fewest passing titles scripts/loam-exit-check.mjs --phase 5 [--milestone a|b|c] accepts for each of milestones A, B and C's rows (phase 5 specification, section 18), by the place its row names, so an exclude, a skipped suite or a deleted file cannot pass unnoticed.",
-		"Milestone A's and milestone B's counts were set from the manual runs on main in `observed` using --print-minimums. Milestone C's (`c`) are placeholders until step 18's manual runs on main set them; while `placeholder` lists \"c\", --milestone c and combined --phase 5 fail closed.",
+		"Milestones A, B and C's counts were set from the manual runs on main in `observed` using --print-minimums.",
 		"After that, when exit tests are added or removed on purpose, run the check on runs that have them with --print-minimums and copy the counts it prints here in the same pull request, saying why each changed."
 	],
-	"observed": "Milestone A: manual runs on main at b5efe6f6 (2026-11-26): loam.yml 45822277634, ci.yml 45822283163, loam-desktop.yml 45822288786. Each count is what --print-minimums printed, except P5-A8's desktopWindows: that run's Windows job failed one of its three P5-A8 tests on a stale element (the panel redrew its cards between finding and clicking Decline), fixed in #2657, so its minimum is the three the file holds, as on Linux. Milestone B: manual runs on main at 62bda26e (2026-11-29 Pacific / 2026-11-30 UTC; all four workflows succeeded on attempt 1 with zero retries; every job succeeded except ci.yml's Pull request title, skipped by design on workflow_dispatch): loam.yml 46335217639, ci.yml 46335220972, loam-desktop.yml 46335223999, loam-plugins.yml 46335227157; every count in `b` is what --print-minimums printed.",
-	"placeholder": ["c"],
+	"observed": "Milestone A: manual runs on main at b5efe6f6 (2026-11-26): loam.yml 45822277634, ci.yml 45822283163, loam-desktop.yml 45822288786. Each count is what --print-minimums printed, except P5-A8's desktopWindows: that run's Windows job failed one of its three P5-A8 tests on a stale element (the panel redrew its cards between finding and clicking Decline), fixed in #2657, so its minimum is the three the file holds, as on Linux. Milestone B: manual runs on main at 62bda26e (2026-11-29 Pacific / 2026-11-30 UTC; all four workflows succeeded on attempt 1 with zero retries; every job succeeded except ci.yml's Pull request title, skipped by design on workflow_dispatch): loam.yml 46335217639, ci.yml 46335220972, loam-desktop.yml 46335223999, loam-plugins.yml 46335227157; every count in `b` is what --print-minimums printed. Milestone C & Phase 5 exit: manual runs on main at 8d30b54a (2026-11-30): loam.yml 46486463628 (attempt 1, all 8 jobs success), ci.yml 46486469290 (attempt 1, Node 22/24/26 success, Pull request title skipped by design), loam-desktop.yml 46486475903 (attempt 2 after Windows D52 S1 hosted-runner noise #3592; Linux and macOS attempt 1, Windows attempt 2 all success), loam-plugins.yml 46486482132 (attempt 1, all 6 jobs success); every count in `c` is what --print-minimums printed.",
 	"minimums": {
 		"a": {
 			"A1": {
@@ -96,30 +95,30 @@
 		},
 		"c": {
 			"C1": {
-				"kernelUnits": 1,
+				"kernelUnits": 13,
 				"hostUnits": 1
 			},
 			"C2": {
-				"kernelUnits": 1,
-				"hostUnits": 1
+				"kernelUnits": 2,
+				"hostUnits": 2
 			},
 			"C3": {
-				"hostUnits": 1,
-				"identityUnits": 1
+				"hostUnits": 2,
+				"identityUnits": 6
 			},
 			"C4": {
-				"manifestUnits": 1,
+				"manifestUnits": 9,
 				"cliUnits": 1,
-				"hostUnits": 1
+				"hostUnits": 35
 			},
 			"C5": {
-				"hostUnits": 1,
-				"webUnits": 1
+				"hostUnits": 30,
+				"webUnits": 9
 			},
 			"C6": {
-				"hostUnits": 1,
-				"identityUnits": 1,
-				"kernelUnits": 1
+				"hostUnits": 7,
+				"identityUnits": 12,
+				"kernelUnits": 17
 			},
 			"X1": {
 				"hosted": 1

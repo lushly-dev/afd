@@ -2523,10 +2523,10 @@ test('Phase 5 exit: combined --phase 5 checks milestones A, B and C across all f
 	}
 });
 
-test('Milestone C: committed minimums structure, placeholder state, and P5_C_ROWS parity against spec Section 18', () => {
+test('Milestone C: committed minimums hold manual run counts, placeholder state is clear, and P5_C_ROWS matches spec Section 18', () => {
 	const { c } = readMinimums(P5_MINIMUMS_FILE);
-	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'c'), true);
-	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, ['a', 'b', 'c']), true);
+	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'c'), false);
+	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, ['a', 'b', 'c']), false);
 	assert.deepEqual(
 		Object.keys(c),
 		P5_C_ROWS.map(({ row }) => row)
