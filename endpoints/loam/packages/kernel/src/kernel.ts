@@ -703,13 +703,12 @@ export async function createKernelParts(
 				callAsCopilot(name, input, trace, asScope, agent) {
 					const made: CallOptions = { agent: agent?.id ?? 'copilot', scope: asScope, trace };
 					minted.add(made);
-					return run(
-						'agent',
-						name,
-						input,
-						made,
-						agent ? { actor: { kind: 'agent', id: agent.id, onBehalfOf: agent.onBehalfOf } } : {}
-					);
+					const fields: KernelCallFields = agent
+						? { actor: { kind: 'agent', id: agent.id, onBehalfOf: agent.onBehalfOf } }
+						: {};
+					return stageBEnded
+						? execute('agent', name, input, made, fields)
+						: run('agent', name, input, made, fields);
 				},
 				agentCommands: () => registries.agent.listCommands(),
 				paletteCommands: () => registries.palette.listCommands(),

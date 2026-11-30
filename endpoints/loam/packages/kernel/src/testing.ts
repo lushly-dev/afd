@@ -784,7 +784,8 @@ export async function replayKernel(
 				// and its suggestion (#2118). Never a nested call or the run of a recorded act.
 				const gated =
 					fromRecord &&
-					entry.context?.autonomy !== undefined &&
+					(entry.context?.autonomy !== undefined ||
+						(entry.context?.trace !== undefined && entry.result.success === true)) &&
 					entry.context?.parent === undefined &&
 					entry.context?.origin === undefined &&
 					!(entry.traceId !== undefined && recordedOrigins.has(entry.traceId));

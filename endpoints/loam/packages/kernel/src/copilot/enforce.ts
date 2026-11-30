@@ -132,6 +132,12 @@ export interface EnforcementDeps {
 	nestedRaised(trace: CopilotTraceV1, notification: string): void;
 	/** Whether the call's actor may enter the call's scope (`decideAccess`): nothing is asked or suggested otherwise. */
 	enterable(context: CommandContext): boolean;
+	/**
+	 * Whether this hosted browser defers confirmation/execution to `POST <base>api/copilot/call` (phase 5, 10.2.5):
+	 * `suggest` is still recorded locally; `ask` and `act` skip the local `confirmations.gate` so only one `sntf_*`
+	 * confirmation is raised on the server, and `call[RAISED]` is read back into `decision.notification`.
+	 */
+	deferredToServer?(name: string, input: unknown, context: CommandContext): boolean;
 	/** The unit a submit runs for (7.3): its source, which taints the submit. Absent, or undefined: no unit's submit. */
 	unitOf?(trace: CopilotTraceV1): { source: string } | undefined;
 	/** Phase 2's `PROJECT_NOT_FOUND`, byte-identical for a project that is missing and one the caller may not enter. */
@@ -486,29 +492,42 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				{ details: { command: name, ...(id !== undefined ? { suggestion: id } : {}) } }
 			);
 		}
-		const asked: ConfirmationAskedV1 = { mode: 'ask', reason, sources: [...sources], chain };
-		(call as unknown as Record<symbol, unknown>)[ENFORCED] = {
-			ask: mode === 'ask',
-			asked,
-			...(hosted?.session !== undefined ? { session: hosted.session } : {}),
-			...(trace !== undefined
-				? {
-						session: trace.session,
-						group: trace.delegation
-							? `${trace.session}/${trace.turn}/${trace.delegation}`
-							: `${trace.session}/${trace.turn}`,
-						trace: { ...trace },
-					}
-				: {}),
-		};
-		// Run in `act` without asking (6.3), a change: a read in `act` is no decision a person could be asked about, so the
-		// rates are over changes (the review's N4). A command whose own `confirm_prompt` asked is counted as asked instead.
-		// Counted before it runs, so nothing is written between its handler and its journal entry, which a read made then
-		// would see on the wrong side of it (#1936).
-		if (mode === 'act' && deps.isMutation(name) && !deps.declares(name)) await count('acted');
+		const deferred = deps.deferredToServer?.(name, input, context) === true;
+		if (!deferred) {
+			const asked: ConfirmationAskedV1 = { mode: 'ask', reason, sources: [...sources], chain };
+			(call as unknown as Record<symbol, unknown>)[ENFORCED] = {
+				ask: mode === 'ask',
+				asked,
+				...(hosted?.session !== undefined ? { session: hosted.session } : {}),
+				...(trace !== undefined
+					? {
+							session: trace.session,
+							group: trace.delegation
+								? `${trace.session}/${trace.turn}/${trace.delegation}`
+								: `${trace.session}/${trace.turn}`,
+							trace: { ...trace },
+						}
+					: {}),
+			};
+			// Run in `act` without asking (6.3), a change: a read in `act` is no decision a person could be asked about, so the
+			// rates are over changes (the review's N4). A command whose own `confirm_prompt` asked is counted as asked instead.
+			// Counted before it runs, so nothing is written between its handler and its journal entry, which a read made then
+			// would see on the wrong side of it (#1936).
+			if (mode === 'act' && deps.isMutation(name) && !deps.declares(name)) await count('acted');
+		}
 		const result = await next();
 		const raised = (call as unknown as Record<symbol, unknown>)[RAISED];
 		if (typeof raised === 'string') decision.notification = raised;
+		if (
+			deferred &&
+			mode === 'act' &&
+			deps.isMutation(name) &&
+			!deps.declares(name) &&
+			raised === undefined &&
+			result.success
+		) {
+			await count('acted');
+		}
 		return result;
 	};
 

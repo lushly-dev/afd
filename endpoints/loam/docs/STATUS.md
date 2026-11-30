@@ -262,7 +262,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
     - 17b, `POST <base>api/copilot/model` and the built-in copilot module, the hosted model transport, and the hosted `copilotCall` port's first-paint wiring that 17c's routing uses (10.2.3, 10.2.5, T35, P5-C5): merged in [#3450](https://github.com/lushly-dev/afd/pull/3450) ([its record](phases/5-copilot/spec.md#step-17b--apicopilotmodel-and-the-hosted-model-transport-2026-11-30)).
     - 17c, the copilot's server calls, in two parts:
       - 17c1, `POST <base>api/copilot/call`, the reserved `copilot` principal, `callAsCopilot`, server autonomy and taint for the copilot, its `sntf_*` confirmations in `copilot:<person>` bound to the session, and A6 on the server (10.2.4, T11, T19, T36, P5-C6's server rows): merged in [#3477](https://github.com/lushly-dev/afd/pull/3477) ([its record](phases/5-copilot/spec.md#step-17c1--apicopilotcall-and-the-copilot-principal-on-the-server-2026-11-30)).
-      - 17c2, the kernel's hosted copilot routing in the browser, the single-confirmation handoff and the `RAISED` wake, and P6-X1 in Chromium (10.2.5, P5-C6's browser rows, P6-X1): not started.
+      - 17c2, the kernel's hosted copilot routing in the browser, the single-confirmation handoff and the `RAISED` wake, and P6-X1 in Chromium (10.2.5, P5-C6's browser rows, P6-X1): merged in [#3546](https://github.com/lushly-dev/afd/pull/3546) ([its record](phases/5-copilot/spec.md#step-17c2--browser-copilot-routing-single-confirmation-handoff-and-p6-x1-2026-11-30)).
 
   - 18, the exit: not started.
 - **Follow-ups:** in the [specification](phases/5-copilot/spec.md#follow-ups).

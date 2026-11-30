@@ -192,6 +192,10 @@ export interface ServerCallRequestV1 {
 	 * session (6.2, step 5's trust review).
 	 */
 	person?: string;
+	/** Copilot session id (`cps_*`), set only for `POST <base>api/copilot/call` (phase 5, 10.2.4, 10.2.5). */
+	session?: string;
+	/** Main-frame session taint sources (1..16 unique), sent only on `POST <base>api/copilot/call` when non-empty. */
+	taint?: { sources: string[] };
 }
 
 /**

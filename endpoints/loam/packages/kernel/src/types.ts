@@ -355,6 +355,11 @@ export interface KernelPorts {
 	 * the server's `CommandResult` unchanged and the person's snapshot digest after it.
 	 */
 	serverCall?: ServerCallV1;
+	/**
+	 * Hosted copilot transport (phase 5, 10.2.5): a copilot-routed server command run on `POST <base>api/copilot/call`
+	 * as the reserved `copilot` principal for the session's person.
+	 */
+	copilotCall?: ServerCallV1;
 }
 
 /** What stage B reads: the validated projection and the ports, or why the reader refused it. */
@@ -414,7 +419,7 @@ export interface KernelOptions {
 	 */
 	identityPorts?: Pick<
 		KernelPorts,
-		'schedule' | 'readMembership' | 'watchMembership' | 'serverCall'
+		'schedule' | 'readMembership' | 'watchMembership' | 'serverCall' | 'copilotCall'
 	>;
 	/** The deployment's copilot providers, never a key or an endpoint, and the host's runner. */
 	copilot?: CopilotOptionsV1;

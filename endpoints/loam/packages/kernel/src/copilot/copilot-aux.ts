@@ -109,6 +109,75 @@ export function buildCopilotTools(
 	);
 }
 
+/** A turn's spending across its runs (4.4). */
+export interface CopilotSpent {
+	calls: number;
+	rounds: number;
+	/** Its unit composers' output tokens, within `usage` (7.3). */
+	unitOutput?: number;
+	elapsedMs: number;
+	usage: { inputTokens: number; outputTokens: number };
+}
+
+/** One turn while it runs: what 3.4 records, kept in memory until it settles. */
+export interface CopilotRunning {
+	turn: CopilotTurnV1;
+	session: CopilotSessionV1;
+	controller: AbortController;
+	revoked: boolean;
+	settled: Promise<CopilotTurnV1>;
+	resolve(turn: CopilotTurnV1): void;
+	timer?: ReturnType<typeof setTimeout>;
+	/** What the turn spent before this run: a continuation keeps the turn's limits (3.5, 4.4). */
+	spent: CopilotSpent;
+	/** Effective `copilot.turn.*` limits snapshotted when the turn started (4.4 / 9.5). */
+	limits: CopilotTurnLimitsV1;
+	/** When this run started, on the kernel's clock. */
+	startedAt: number;
+	/** The confirmations this turn raised that may still wait, with their `expiresAt` (3.5). */
+	pending: Map<string, number>;
+	/** The reply before this run, which a continuation's text follows. */
+	replyBefore: string;
+	/** Count of delegations launched during this turn (enforced against `copilot.turn.delegations`, 9.5). */
+	delegationsStarted: number;
+	/** True when this turn was started directly by `copilot-delegate` (no parent chat loop). */
+	directDelegation?: boolean;
+	/** Durable `RunV1.id` for this `copilot-turn` run (9.8). */
+	runId?: string;
+	/** Initial start timestamp of this durable run (9.8). */
+	runStartedAt?: number;
+	/** Set synchronously when `run-stop` stops this turn directly so `finish` skips duplicate `run-settle`. */
+	stoppedByRunStop?: boolean;
+	/** Synchronous live round/token reader registered by the host runner (`host.ts`, 9.8). */
+	readLiveUsage?(): {
+		rounds: number;
+		usage: { inputTokens: number; outputTokens: number };
+		unitOutput: number;
+	};
+}
+
+/** A turn that waits on the person's answers: it continues, once, when every one of them has ended (3.5). */
+export interface CopilotWaiting {
+	turn: CopilotTurnV1;
+	session: CopilotSessionV1;
+	pending: Map<string, number>;
+	spent: CopilotSpent;
+	/** Effective `copilot.turn.*` limits carried across continuations of this turn. */
+	limits: CopilotTurnLimitsV1;
+	timer?: ReturnType<typeof setTimeout>;
+	checking?: Promise<void>;
+	/** The write that made it `waiting`, which an end waits for, so its own write lands last. */
+	settling?: Promise<unknown>;
+	delegationsStarted?: number;
+	directDelegation?: boolean;
+	runId?: string;
+	runStartedAt?: number;
+	stoppedByRunStop?: boolean;
+	stoppedDelegations?: string[];
+	/** Count of child delegation `run-stop` durable writes in flight; blocks timer/observer resumption until 0. */
+	stoppingChildren?: number;
+}
+
 /** Live turn counters captured when `run-stop` cancels a running or waiting turn (9.8). */
 export interface StoppedTurnSnapshot {
 	calls: CopilotTurnV1['calls'];
@@ -120,6 +189,8 @@ export interface StoppedTurnSnapshot {
 		usage: { inputTokens: number; outputTokens: number };
 	};
 	waitSettling?: Promise<unknown>;
+	/** Tracked confirmation ids held on the cancelled turn (for server `sntf_*` withdrawal on `run-stop`). */
+	pendingIds?: string[];
 }
 
 /** Synchronously cancel a live/waiting turn in memory for `run-stop` without side-band `run-settle` (9.8). */
@@ -128,6 +199,7 @@ export function cancelTurnMapsForRunStop<
 		turn: CopilotTurnV1;
 		controller: AbortController;
 		revoked: boolean;
+		pending: Map<string, number>;
 		spent: {
 			calls: number;
 			rounds: number;
@@ -193,6 +265,7 @@ export function cancelTurnMapsForRunStop<
 				elapsedMs,
 				usage: structuredClone(usage),
 			},
+			pendingIds: [...live.pending.keys()],
 		};
 		live.controller.abort();
 		live.resolve({ ...live.turn, usage, state: 'stopped', stoppedBy: 'person' });
@@ -202,12 +275,21 @@ export function cancelTurnMapsForRunStop<
 		held.stoppedByRunStop = true;
 		waiting.delete(sessionId);
 		if (held.timer) clearTimeout(held.timer);
-		snapshot ??= {
-			calls: structuredClone(held.turn.calls),
-			usage: structuredClone(held.turn.usage),
-			spent: structuredClone(held.spent),
-			...(held.settling ? { waitSettling: held.settling } : {}),
-		};
+		const heldPending = [...held.pending.keys()];
+		if (snapshot) {
+			snapshot = {
+				...snapshot,
+				pendingIds: [...new Set([...(snapshot.pendingIds ?? []), ...heldPending])],
+			};
+		} else {
+			snapshot = {
+				calls: structuredClone(held.turn.calls),
+				usage: structuredClone(held.turn.usage),
+				spent: structuredClone(held.spent),
+				...(held.settling ? { waitSettling: held.settling } : {}),
+				pendingIds: heldPending,
+			};
+		}
 	}
 	return snapshot;
 }

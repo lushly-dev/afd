@@ -155,6 +155,10 @@ export interface CopilotDeps {
 	packSkills?(scope: ScopeV1, text: string): PackSkillContextV1[];
 	/** Whether this kernel is a principal-gated hosted server (enforces MCP agent calls, phase 5, 10.1.5). */
 	gated?: boolean;
+	/** Hosted browser: defers confirmation/execution to `POST <base>api/copilot/call` (phase 5, 10.2.5). */
+	deferredToServer?(name: string, input: unknown, context: CommandContext): boolean;
+	/** True only on a live hosted browser with `copilotCall` (false during replay): permits server `sntf_*` withdrawal from `run-stop`. */
+	canWithdrawServer?(): boolean;
 }
 
 export interface CopilotParts {
@@ -196,4 +200,13 @@ export interface CopilotParts {
 	): Promise<void>;
 	/** The person's live suggestion, and its run, for `palette-run`'s "Run it" (6.1). */
 	suggestions: Pick<Enforcement, 'suggestion' | 'ran'>;
+	/** The taint sources currently recorded on a copilot session (5.3, 10.2.5). */
+	taintOf(session: string): Promise<string[]>;
+	/**
+	 * Wake any locally waiting turn whose tracked `sntf_*` confirmation is now terminal in a refreshed snapshot
+	 * without touching shared approval-health counters (cross-tab settlement, phase 5, 10.2.5).
+	 */
+	recheck(
+		rows: ReadonlyArray<{ id: string; confirmation?: { session?: string; state?: string } }>
+	): void;
 }
