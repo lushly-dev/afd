@@ -29,7 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from botcore_factory import experience, wake
+from botcore_factory import dials, experience, lane_machine, loam_os, wake
 from botcore_factory.claims import format_time
 from botcore_factory.lane import Step, step
 from botcore_factory.lane_base import AT_THE_FRONT
@@ -131,10 +131,109 @@ def nvmrc_node(factory: Factory) -> tuple[str, str | None]:
     return spec, factory.world.machine.node_bin(spec)
 
 
+def _read_target_nvmrc(target: Path) -> str:
+    try:
+        return (target / ".nvmrc").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _read_machine_host_status(factory: Factory, then: str) -> dict[str, Any]:
+    host = factory.world.loam_os
+    if host is None:
+        raise Refusal(
+            "HOST_UNAVAILABLE",
+            "validate_in is 'machine', but no Loam OS host is configured",
+            f"Configure machine_workspace or machine_url under [plugins.factory], then {then}",
+            recovery=EXTERNAL,
+        )
+    try:
+        res = host.host_status()
+    except WorldError as exc:
+        raise Refusal(
+            "HOST_UNAVAILABLE",
+            f"Loam OS host could not be reached: {exc}",
+            f"Start the Loam OS service and check its status, then {then}",
+            recovery=EXTERNAL,
+        ) from exc
+    if not res.success:
+        hint = f" ({res.error_suggestion})" if res.error_suggestion else ""
+        raise Refusal(
+            "HOST_UNAVAILABLE",
+            f"Loam OS host-status failed ({res.error_code}): {res.error_message}{hint}",
+            f"Check the Loam OS service status, then {then}",
+            recovery=EXTERNAL,
+        )
+    return res.data
+
+
+def require_machine_host(factory: Factory, then: str) -> None:
+    """Refuse ``lane-start``/``run_loop`` unless the Loam OS host is up, has capacity for
+    ``lane.slots + 1`` machines, and its configured image satisfies the repository's pins."""
+    status = _read_machine_host_status(factory, then)
+    slots = int(dials.value(factory.store.read()["dials"], "lane.slots"))
+    cap_problem = loam_os.host_capacity_problem(status, slots)
+    if cap_problem:
+        raise Refusal(
+            "HOST_CAPACITY_TOO_LOW",
+            cap_problem,
+            f"Raise capacity.machines.max in Loam OS to at least lane.slots + 1 or lower "
+            f"lane.slots, then {then}",
+            recovery=EXTERNAL,
+            requiredSlots=slots,
+            minimumMachines=slots + 1,
+        )
+    repo_key = loam_os.repository_name(factory.config, factory.world.github.repository())
+    spec = _read_target_nvmrc(factory.target)
+    if spec and nvmrc_version(spec) is None:
+        raise Refusal(
+            "NODE_UNPINNED",
+            f"The repository's .nvmrc names {spec!r}, an alias the lane does not resolve",
+            f"Pin a version number in .nvmrc (such as 26), then {then}",
+            recovery=EXTERNAL,
+            nvmrc=spec,
+        )
+    mismatches = loam_os.machine_toolchain_mismatches(
+        status,
+        repo_key,
+        nvmrc=spec,
+        package_pins=pins(factory.target),
+        image_override=factory.config.machine_image,
+    )
+    if mismatches:
+        raise Refusal(
+            "TOOLCHAIN_MISMATCH",
+            f"The Loam OS image toolchains differ from the repository's pins: "
+            f"{'; '.join(mismatches)}",
+            f"Update the Loam OS image (or machine_image), then {then}",
+            recovery=EXTERNAL,
+            mismatches=mismatches,
+        )
+
+
 def toolchain_mismatches(factory: Factory) -> list[str]:
-    """The pins this machine misses, read as validation runs: on the ``.nvmrc`` Node, with its
-    bin directory first on ``PATH``, so ``node`` and the ``pnpm`` found there are the ones a
-    validation job runs (lushly-dev/afd#1352). Without ``.nvmrc``, the host's ``PATH``."""
+    """The pins this machine (or Loam OS image when ``validate_in = 'machine'``) misses, read as
+    validation runs: on the ``.nvmrc`` Node, with its bin directory first on ``PATH``, so ``node``
+    and the ``pnpm`` found there are the ones a validation job runs (lushly-dev/afd#1352).
+    Without ``.nvmrc``, the host's ``PATH``."""
+    if lane_machine.is_machine_mode(factory.config):
+        host = factory.world.loam_os
+        if host is None:
+            return ["Loam OS host is not configured"]
+        try:
+            res = host.host_status()
+        except WorldError as exc:
+            return [f"Loam OS host unavailable: {exc}"]
+        if not res.success:
+            return [f"Loam OS host-status failed: {res.error_code} {res.error_message}".strip()]
+        repo_key = loam_os.repository_name(factory.config, factory.world.github.repository())
+        return loam_os.machine_toolchain_mismatches(
+            res.data,
+            repo_key,
+            nvmrc=_read_target_nvmrc(factory.target),
+            package_pins=pins(factory.target),
+            image_override=factory.config.machine_image,
+        )
     spec, node = nvmrc_node(factory)
     rules = pins(factory.target)
     problems = []
@@ -158,6 +257,9 @@ def toolchain_mismatches(factory: Factory) -> list[str]:
 
 def require_toolchains(factory: Factory, then: str) -> None:
     """Refuse unless the ``.nvmrc`` Node is installed and the toolchains meet the pins."""
+    if lane_machine.is_machine_mode(factory.config):
+        require_machine_host(factory, then)
+        return
     spec, node = nvmrc_node(factory)
     if spec and nvmrc_version(spec) is None:
         raise Refusal(
@@ -276,11 +378,13 @@ def _end_run(
     lane, at = state["lane"], _now(factory)
     release_pid = pid if pid is not None else lane.get("pid")
     if kill:
+        if lane_machine.is_machine_mode(factory.config):
+            lane_machine.stop_active_runs(factory, state)
         cleanup = Step(factory, state)
         for entry in reversed([e for e in state["queue"] if e.get("state") == "validating"]):
             cleanup.requeue(entry, "restart")
         cov = lane.pop("coverage", None)
-        if isinstance(cov, dict) and cov.get("run"):
+        if isinstance(cov, dict) and cov.get("run") and not str(cov["run"]).startswith("loam-os:"):
             with contextlib.suppress(WorldError):
                 factory.world.processes.kill(cov["run"])
         if release_pid is not None and factory.world.validation_lock is not None:
@@ -374,18 +478,36 @@ def resume(factory: Factory) -> list[str]:
     merge queue included (the first step reads a queued one that has not merged)."""
     with factory.store.update("lane resume") as state:
         resumed = Step(factory, state)
+        machine_mode = lane_machine.is_machine_mode(factory.config)
+        if machine_mode:
+            lane_machine.adopt_on_resume(factory, state, resumed.actions)
         for entry in reversed([e for e in state["queue"] if e.get("state") == "validating"]):
+            if machine_mode and entry.get("machineRun"):
+                continue  # Adopted via machine-get; do not stop in-flight Loam OS runs.
             resumed.requeue(entry, "restart")  # Kills its job: never two in one slot.
-        cov = state["lane"].pop("coverage", None)
-        if isinstance(cov, dict) and cov.get("run"):
-            with contextlib.suppress(WorldError):
-                factory.world.processes.kill(cov["run"])
+        cov = state["lane"].get("coverage")
+        if not (machine_mode and isinstance(cov, dict) and cov.get("machineRun")):
+            cov = state["lane"].pop("coverage", None)
+            if (
+                isinstance(cov, dict)
+                and cov.get("run")
+                and not str(cov["run"]).startswith("loam-os:")
+            ):
+                with contextlib.suppress(WorldError):
+                    factory.world.processes.kill(cov["run"])
         state["lane"].pop("waitingOnHostLock", None)
         if factory.world.validation_lock is not None:
             with contextlib.suppress(WorldError):
                 repo = factory.world.github.repository()
                 pid = resumed.host_lock_pid()
-                factory.world.validation_lock.reconcile(repo, pid, [])
+                active = [
+                    f"slot:{entry['slot']}"
+                    for entry in state["queue"]
+                    if entry.get("state") == "validating" and entry.get("slot")
+                ]
+                if state["lane"].get("coverage"):
+                    active.append("coverage")
+                factory.world.validation_lock.reconcile(repo, pid, active)
                 factory.world.validation_lock.withdraw_waiter(repo, pid)
         for entry in [e for e in state["queue"] if e.get("state") in AT_THE_FRONT]:
             with contextlib.suppress(WorldError):  # Read again by the first step.

@@ -48,7 +48,7 @@ from typing import Any
 
 from botcore.failures import failing_tests
 
-from botcore_factory import capacity, change_report, handoff, job, queue
+from botcore_factory import capacity, change_report, handoff, job, lane_machine, loam_os, queue
 from botcore_factory.adapter import matches
 from botcore_factory.cells import disk_short, threads
 from botcore_factory.events import is_open
@@ -237,9 +237,12 @@ class Step(Merging, Coverage):
 
     def poll_validations(self) -> None:
         validating = [e for e in self.state["queue"] if e.get("state") == "validating"]
-        self._sample_validating_memory(validating)
+        self._sample_validating_memory([e for e in validating if not e.get("machineRun")])
         # In reverse, so entries a restart sends to the front keep their order there.
         for entry in reversed(validating):
+            if entry.get("machineRun"):
+                lane_machine.poll_validation(self, entry)
+                continue
             try:
                 done = self.world.processes.poll(entry["run"])
             except WorldError:
@@ -414,8 +417,8 @@ class Step(Merging, Coverage):
                 self.release_slot(reserved)
             slot = free.pop(0)
             if not self.start_validation(entry, slot):
-                free.insert(0, slot)  # Ejected before it ran (or lock raced): keep slot free.
-                if self._blocked_on_host_lock is not None:
+                free.insert(0, slot)  # Ejected before it ran (or lock/host held): keep slot free.
+                if self._blocked_on_host_lock is not None or entry.get("machineHoldSince"):
                     return
 
     def release_slot(self, entry: dict[str, Any]) -> None:
@@ -444,6 +447,7 @@ class Step(Merging, Coverage):
             return
         entry.pop("slot")
         entry["path"] = path
+        lane_machine.destroy_machine(self.world, entry, reason="slot-released", force=True)
         kept = self.lane.setdefault("keptCheckouts", [])
         if path not in kept:
             kept.append(path)
@@ -552,59 +556,152 @@ class Step(Merging, Coverage):
                     cell["testChanges"] = report
             if self.hold_for_gate_change(entry, changed, report):
                 return False
-            verify_run_id = str(uuid.uuid4())
-            steps = self.validation_steps(
-                entry, path, base, slot, extra_env={RUN_ID_ENV: verify_run_id}
-            )
-            if steps is None:
-                return False
             tree = self.world.git.tree(path)
-            tracking = self._begin_memory_tracking(entry)
-            handle = self.world.processes.start_job(
-                steps, cwd=path, log=self.absolute(log), label="validate"
-            )
-            started = True
-            entry.update(
-                state="validating",
-                slot=slot,
-                path=path,
-                base=base,
-                validatedHead=folded.head,
-                tree=tree,
-                changed=changed,
-                startedAt=self.at,
-                run=handle,
-                verifyRunId=verify_run_id,
-                logPath=log,
-                **tracking,
-                **({"testChanges": report} if report is not None else {}),
-            )
-            if acquired and lock is not None:
-                job_pid, job_started = parse_job_handle(handle)
-                lock.set_job(
-                    hold_id,
-                    self.world.github.repository(),
-                    self.host_lock_pid(),
-                    job_pid,
-                    job_started,
-                )
-            self.record(
-                "validation-started",
-                branch=branch,
-                attempt=entry["attempt"],
-                head=folded.head,
-                base=base,
-                slot=slot,
-                **({"regenerated": regenerated} if regenerated else {}),
-            )
-            if regenerated:
-                self.actions.append(f"regenerated {', '.join(regenerated)} for {branch}")
-            self.actions.append(f"validating {branch} in slot {slot}")
-            return True
+            meta: dict[str, Any] = {
+                "slot": slot,
+                "path": path,
+                "base": base,
+                "head": folded.head,
+                "tree": tree,
+                "changed": changed,
+                "report": report,
+                "regenerated": regenerated,
+                "log": log,
+            }
+            if lane_machine.is_machine_mode(self.config):
+                started = self._start_machine_validation(entry, meta)
+                return started
+            started = self._start_slot_validation(entry, meta, acquired=acquired)
+            return started
         finally:
             if acquired and not started and lock is not None:
                 with contextlib.suppress(WorldError):
                     self.release_host_hold(hold_id)
+
+    def _start_slot_validation(
+        self, entry: dict[str, Any], meta: dict[str, Any], *, acquired: bool
+    ) -> bool:
+        """Start validation in a local slot process for ``entry``."""
+        slot, path, base = meta["slot"], meta["path"], meta["base"]
+        head, tree, changed = meta["head"], meta["tree"], meta["changed"]
+        report, regenerated, log = meta["report"], meta["regenerated"], meta["log"]
+        branch = entry["branch"]
+        verify_run_id = str(uuid.uuid4())
+        steps = self.validation_steps(
+            entry, path, base, slot, extra_env={RUN_ID_ENV: verify_run_id}
+        )
+        if steps is None:
+            return False
+        tracking = self._begin_memory_tracking(entry)
+        handle = self.world.processes.start_job(
+            steps, cwd=path, log=self.absolute(log), label="validate"
+        )
+        entry.update(
+            state="validating",
+            slot=slot,
+            path=path,
+            base=base,
+            validatedHead=head,
+            tree=tree,
+            changed=changed,
+            startedAt=self.at,
+            run=handle,
+            verifyRunId=verify_run_id,
+            logPath=log,
+            **tracking,
+            **({"testChanges": report} if report is not None else {}),
+        )
+        lock = self.world.validation_lock
+        if acquired and lock is not None:
+            job_pid, job_started = parse_job_handle(handle)
+            lock.set_job(
+                f"slot:{slot}",
+                self.world.github.repository(),
+                self.host_lock_pid(),
+                job_pid,
+                job_started,
+            )
+        self.record(
+            "validation-started",
+            branch=branch,
+            attempt=entry["attempt"],
+            head=head,
+            base=base,
+            slot=slot,
+            **({"regenerated": regenerated} if regenerated else {}),
+        )
+        if regenerated:
+            self.actions.append(f"regenerated {', '.join(regenerated)} for {branch}")
+        self.actions.append(f"validating {branch} in slot {slot}")
+        return True
+
+    def _start_machine_validation(self, entry: dict[str, Any], meta: dict[str, Any]) -> bool:
+        """Start validation in a Loam OS machine for ``entry``."""
+        slot, path, base = meta["slot"], meta["path"], meta["base"]
+        head, tree, changed = meta["head"], meta["tree"], meta["changed"]
+        report, regenerated, log = meta["report"], meta["regenerated"], meta["log"]
+        branch = entry["branch"]
+        if not lane_machine.check_branch_toolchains(self, entry, path, changed):
+            return False
+        raw_steps: list[dict[str, Any]] = []
+        if self.config.install:
+            raw_steps.append(
+                {
+                    "label": "install",
+                    "args": list(self.config.install),
+                    "timeout": loam_os.DEFAULT_STEP_TIMEOUTS["install"],
+                }
+            )
+        raw_steps.append({"label": "validate", "args": list(self.config.validate_command or [])})
+        machine_id = lane_machine.ensure_machine(
+            self, entry, branch=branch, newly_seated=not bool(entry.get("machineId"))
+        )
+        if machine_id is None:
+            return False
+        run_id = lane_machine.start_run(
+            self,
+            entry,
+            machine_id=machine_id,
+            branch=branch,
+            head=head,
+            base=base,
+            steps=raw_steps,
+            include_verify_record=True,
+        )
+        if run_id is None:
+            return False
+        entry.update(
+            state="validating",
+            slot=slot,
+            path=path,
+            base=base,
+            validatedHead=head,
+            tree=tree,
+            changed=changed,
+            startedAt=self.at,
+            run=f"loam-os:{run_id}",
+            machineId=machine_id,
+            machineRun=run_id,
+            logPath=log,
+            **({"testChanges": report} if report is not None else {}),
+        )
+        self.record(
+            "validation-started",
+            branch=branch,
+            attempt=entry["attempt"],
+            head=head,
+            base=base,
+            slot=slot,
+            machineId=machine_id,
+            machineRun=run_id,
+            **({"regenerated": regenerated} if regenerated else {}),
+        )
+        if regenerated:
+            self.actions.append(f"regenerated {', '.join(regenerated)} for {branch}")
+        self.actions.append(
+            f"validating {branch} in slot {slot} (machine {machine_id}, run {run_id})"
+        )
+        return True
 
     def validation_steps(
         self,
@@ -773,6 +870,7 @@ class Step(Merging, Coverage):
             reasons += checks_less
         if not reasons:
             return False
+        lane_machine.destroy_machine(self.world, entry, reason="gate-change-held", force=True)
         self.state["queue"].remove(entry)
         for key in VALIDATION_FIELDS:
             entry.pop(key, None)

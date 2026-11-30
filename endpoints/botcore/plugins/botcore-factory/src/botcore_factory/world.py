@@ -499,11 +499,15 @@ class Git(Protocol):
         git cannot say."""
         ...
 
-    def push_head(self, path: str, branch: str, head: str, lease: str | None) -> None:
+    def push_head(
+        self, path: str, branch: str, head: str, lease: str | None, *, no_verify: bool = False
+    ) -> None:
         """Push commit ``head`` from its validated checkout ``path`` to ``branch`` on origin.
         Refuse if the checkout no longer holds it. With ``lease`` (the head the lane last
         pushed there), a forced push that refuses if origin moved from it; without, a fast
-        forward. A refusal's message says ``rejected``."""
+        forward. With ``no_verify=True``, pass ``--no-verify`` after the lane's two-part
+        machine verification check so the branch's own pre-push hook never runs on the lane
+        host. A refusal's message says ``rejected``."""
         ...
 
     def push_handoff_inbox(
@@ -794,6 +798,73 @@ class Webhook(Protocol):
 
 
 @dataclass(frozen=True)
+class HostCallResult:
+    """One AFD CommandResult returned by a Loam OS host call."""
+
+    success: bool
+    data: dict[str, Any] = field(default_factory=dict)
+    error_code: str | None = None
+    error_message: str = ""
+    error_suggestion: str = ""
+    error_details: dict[str, Any] = field(default_factory=dict)
+    retryable: bool = False
+
+
+@runtime_checkable
+class LoamOsHost(Protocol):
+    """The Loam OS host over loopback MCP (Loam OS M1 step 11, lushly-dev/afd#2923)."""
+
+    def host_status(self) -> HostCallResult: ...
+
+    def machine_create(
+        self,
+        *,
+        repository: str,
+        branch: str,
+        image: str | None = None,
+        size: str | None = None,
+        ttl_minutes: int | None = None,
+    ) -> HostCallResult: ...
+
+    def machine_get(self, machine_id: str) -> HostCallResult: ...
+
+    def machine_list(
+        self,
+        *,
+        repository: str | None = None,
+        branch: str | None = None,
+        state: str | None = None,
+    ) -> HostCallResult: ...
+
+    def machine_destroy(
+        self, machine_id: str, *, reason: str | None = None, force: bool = False
+    ) -> HostCallResult: ...
+
+    def run_start(
+        self,
+        *,
+        machine: str,
+        head: str,
+        base: str,
+        steps: Sequence[dict[str, Any]],
+        outputs: Sequence[dict[str, str]] = (),
+    ) -> HostCallResult: ...
+
+    def run_get(self, run_id: str) -> HostCallResult: ...
+
+    def run_stop(self, run_id: str, *, reason: str | None = None) -> HostCallResult: ...
+
+    def run_log(
+        self,
+        run_id: str,
+        *,
+        step: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> HostCallResult: ...
+
+
+@dataclass(frozen=True)
 class World:
     """Everything outside the plugin's own state, injected into every command."""
 
@@ -805,3 +876,4 @@ class World:
     processes: Processes
     validation_lock: ValidationLockProtocol | None = None
     webhook: Webhook | None = None
+    loam_os: LoamOsHost | None = None
