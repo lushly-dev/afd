@@ -9,6 +9,7 @@ add_executable(
     approver_client_vectors_test.cpp
     batch_test.cpp
     batch_vectors_test.cpp
+    canonical_json_vectors_test.cpp
     bootstrap_test.cpp
     command_test.cpp
     context_fields_test.cpp

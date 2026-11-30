@@ -39,6 +39,27 @@ describe('journal context cap vectors', () => {
 		expect(vectors.maxBytes).toBe(MAX_JOURNAL_CONTEXT_BYTES);
 	});
 
+	it('keeps a date as its ISO string and omits a value with no canonical JSON', () => {
+		// Only trusted code can set such a value; a call's own value is JSON (#1745).
+		const cyclic: Record<string, unknown> = {};
+		cyclic.self = cyclic;
+		const sparse: unknown[] = new Array(2);
+		sparse[1] = 1;
+		const context = {
+			at: new Date('2026-11-28T00:00:00.000Z'),
+			big: 1n,
+			cyclic,
+			map: new Map([['a', 1]]),
+			nan: [Number.NaN],
+			sparse,
+		} as unknown as CommandContext;
+		const names = ['at', 'big', 'cyclic', 'map', 'nan', 'sparse'];
+		expect(journalContextFields(context, names)).toEqual({
+			context: { at: '2026-11-28T00:00:00.000Z', sparse: [null, 1] },
+			contextOmitted: ['big', 'cyclic', 'map', 'nan'],
+		});
+	});
+
 	describe.each(vectors.cases)('$description', (vector) => {
 		const value: unknown = JSON.parse(vector.json);
 

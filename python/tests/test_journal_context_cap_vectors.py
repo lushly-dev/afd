@@ -36,3 +36,15 @@ def test_the_cap_measures_and_keeps_as_typescript_does(case: dict[str, Any]):
         assert journaled == JournalContextFields(context={FIELD: value})
     else:
         assert journaled == JournalContextFields(context_omitted=[FIELD])
+
+
+def test_a_value_with_no_canonical_json_is_omitted_not_raised():
+    # Only trusted code can set one; recording never fails the call (spec/journal.md, #1745).
+    cyclic: dict[str, Any] = {}
+    cyclic["self"] = cyclic
+    context = CommandContext(
+        extra={"cyclic": cyclic, "kept": {"b": 1, "a": 2}, "nan": [float("nan")]}
+    )
+    assert journal_context_fields(context, ["cyclic", "kept", "nan"]) == JournalContextFields(
+        context={"kept": {"a": 2, "b": 1}}, context_omitted=["cyclic", "nan"]
+    )

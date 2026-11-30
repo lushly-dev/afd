@@ -180,7 +180,11 @@
 			"version": "1.0",
 			"optIn": "A server that runs an approval step for commands with an approval policy",
 			"pages": ["spec/approvals.md"],
-			"vectors": ["spec/vectors/approval-tokens.json", "spec/vectors/approver-client.json"],
+			"vectors": [
+				"spec/vectors/approval-tokens.json",
+				"spec/vectors/approver-client.json",
+				"spec/vectors/canonical-json.json"
+			],
 			"fixtures": [],
 			"conformance": ["packages/examples/todo/spec/approval-cases.json"],
 			"errorCodes": ["APPROVAL_REQUIRED", "APPROVAL_UNAVAILABLE"],

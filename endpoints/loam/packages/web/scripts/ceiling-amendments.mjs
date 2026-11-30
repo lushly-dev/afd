@@ -74,4 +74,30 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/3430#issuecomment-7283919282',
 		approvedOn: '2026-11-30',
 	},
+	{
+		row: 'jsMinified',
+		from: 366_000,
+		to: 366_200,
+		measured: 366_136,
+		reason:
+			"#1745: the journal's context digest and context-field cap use afd-core's strict canonical JSON, which the kernel's direct registry bundles into first paint (+507 over main)",
+		amendment:
+			'endpoints/loam/docs/phases/0-kernel-chrome/spec.md#amendment-for-1745-one-canonical-json-in-the-journal',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/issues/1745#issuecomment-7272637450',
+		approvedOn: '2026-11-30',
+	},
+	{
+		row: 'kernelMinified',
+		from: 177_500,
+		to: 178_100,
+		measured: 178_004,
+		reason:
+			"#1745: the journal's context digest and context-field cap use afd-core's strict canonical JSON, which the kernel bundles through its direct registry (+772 over main)",
+		amendment:
+			'endpoints/loam/docs/phases/0-kernel-chrome/spec.md#amendment-for-1745-one-canonical-json-in-the-journal',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/issues/1745#issuecomment-7272637450',
+		approvedOn: '2026-11-30',
+	},
 ]);

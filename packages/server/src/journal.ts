@@ -25,6 +25,7 @@ import {
 	systemRandom,
 } from '@lushly-dev/afd-core';
 import { liveDispatch } from './approval-admission.js';
+import { canonicalOrUndefined } from './approval-crypto.js';
 import { JOURNALED_CONTEXT_FIELDS } from './context-fields.js';
 import {
 	DISPATCH,
@@ -41,27 +42,12 @@ import { EFFECTIVE_OUTPUT_BUDGET } from './output-budget.js';
 /** Most bytes of UTF-8 canonical JSON a journaled context field value may take (`spec/journal.md`). */
 export const MAX_JOURNAL_CONTEXT_BYTES = 4096;
 
-/** JSON with object keys sorted at every level, as the journal hashes it. */
-function canonicalJson(value: unknown): string {
-	const sort = (item: unknown): unknown => {
-		if (Array.isArray(item)) return item.map(sort);
-		if (item && typeof item === 'object') {
-			const record = item as Record<string, unknown>;
-			return Object.fromEntries(
-				Object.keys(record)
-					.sort()
-					.map((key) => [key, sort(record[key])])
-			);
-		}
-		return item;
-	};
-	return JSON.stringify(sort(JSON.parse(JSON.stringify(value) ?? 'null'))) ?? 'null';
-}
-
 /**
  * The values of the context fields `names` (those declared `journal: true`) that `context` has,
  * as an entry keeps them. A value over {@link MAX_JOURNAL_CONTEXT_BYTES} of canonical JSON is left
- * out and its name listed in `contextOmitted`. Both members are omitted when empty.
+ * out and its name listed in `contextOmitted`, as is a value canonical JSON cannot encode (a
+ * cycle, a bigint, a non-finite number or a class instance that trusted code set), since
+ * recording must never fail the call. Both members are omitted when empty.
  */
 export function journalContextFields(
 	context: CommandContext,
@@ -72,9 +58,10 @@ export function journalContextFields(
 	for (const name of [...new Set(names)].sort()) {
 		const value = context[name];
 		if (value === undefined) continue;
-		const json = canonicalJson(value);
-		if (new TextEncoder().encode(json).length > MAX_JOURNAL_CONTEXT_BYTES) omitted.push(name);
-		else kept[name] = JSON.parse(json);
+		const json = canonicalOrUndefined(value);
+		if (json === undefined || new TextEncoder().encode(json).length > MAX_JOURNAL_CONTEXT_BYTES) {
+			omitted.push(name);
+		} else kept[name] = JSON.parse(json);
 	}
 	return {
 		...(Object.keys(kept).length > 0 ? { context: kept } : {}),

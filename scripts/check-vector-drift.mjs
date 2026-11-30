@@ -48,6 +48,7 @@ export const VECTOR_MANIFEST = Object.freeze({
 		generator: 'generate-batch-controls.mjs',
 		needs: ['packages/core/dist/index.js'],
 	},
+	'canonical-json.json': { kind: 'authored' },
 	'contract-advertisement.json': { kind: 'authored' },
 	'dispatch.json': { kind: 'authored' },
 	'error-codes.json': { kind: 'authored' },

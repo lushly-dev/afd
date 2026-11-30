@@ -362,14 +362,27 @@ def _trace_id(context: Any) -> str | None:
     return trace_id if isinstance(trace_id, str) else None
 
 
+def _has_non_finite(value: Any) -> bool:
+    """Whether a JSON-ready value holds ``NaN`` or an infinity, which canonical JSON refuses."""
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(_has_non_finite(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_non_finite(item) for item in value)
+    return False
+
+
 def journal_context_fields(context: Any, names: Sequence[str]) -> JournalContextFields:
     """The values of the context fields ``names`` (those declared ``journal=True``) that
     ``context`` has in ``extra``, as an entry keeps them.
 
     Each value is kept as JSON with its object keys sorted. A value over
     :data:`MAX_JOURNAL_CONTEXT_BYTES` of canonical JSON is left out and its name
-    listed in ``context_omitted``. A value of ``None`` counts as no value. Both
-    members are ``None`` when empty.
+    listed in ``context_omitted``, as is a value with no canonical JSON form, such
+    as a cycle or a non-finite number that trusted code set, since recording never
+    fails the call (TypeScript omits cycles and non-finite numbers too). A value of
+    ``None`` counts as no value. Both members are ``None`` when empty.
     """
     extra = getattr(context, "extra", None)
     values = extra if isinstance(extra, dict) else {}
@@ -380,7 +393,14 @@ def journal_context_fields(context: Any, names: Sequence[str]) -> JournalContext
         value = values.get(name)
         if value is None:
             continue
-        text = canonical_json(_input_json(value))
+        try:
+            plain = _input_json(value)
+            if _has_non_finite(plain):
+                raise ValueError("a non-finite number has no canonical JSON form")
+            text = canonical_json(plain)
+        except (TypeError, ValueError, RecursionError):
+            omitted.append(name)
+            continue
         # canonical_json escapes lone surrogates, so the text always encodes.
         if len(text.encode("utf-8")) > MAX_JOURNAL_CONTEXT_BYTES:
             omitted.append(name)

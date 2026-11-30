@@ -114,8 +114,14 @@ Rules:
    (`toJSON` honoured, `undefined` members dropped, `undefined` array items as `null`). It accepts
    only plain objects, arrays, strings, finite numbers, booleans, `null` and values with `toJSON`;
    any other value (a bigint, a non-finite number, a map, set, regular expression, typed array or
-   class instance) fails the call rather than risk two inputs sharing a digest. Binding the
+   class instance) fails the call rather than risk two inputs sharing a digest. `toJSON` is applied
+   once, with the member's key, as `JSON.stringify` applies it, so a `toJSON` that returns a date
+   or another value it does not accept fails too; a hole in an array is `null`. Binding the
    validated input means defaults and key order do not change the digest.
+   [`vectors/canonical-json.json`](./vectors/canonical-json.json) pins its output, and all four
+   languages load it. In TypeScript it is the one implementation behind every digest and binding, and
+   the journal's context cap; the output-budget measurement (B5) uses `JSON.stringify`, since key
+   order does not change a byte length.
 4. **Short-lived and single-use by default.** A token expires (five minutes by default, at most
    24 hours) and runs the command once; a second use is `already-used`. A server may allow reuse
    until expiry instead. Single-use tracking is per middleware instance unless the instances share
