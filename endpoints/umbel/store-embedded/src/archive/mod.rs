@@ -8,14 +8,12 @@ mod checks;
 mod export;
 mod import;
 mod lane;
-mod time;
 
 use export::{
     export_changes, export_documents, export_graph, export_memory_changes, export_memory_erasures,
     export_memory_items, export_memory_keys, export_memory_receipts, export_records,
 };
 pub(crate) use import::import_items;
-pub(crate) use time::parse_rfc3339_ms;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

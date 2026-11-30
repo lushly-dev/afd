@@ -13,8 +13,8 @@ use umbel_store::state::{
     UsageStore,
 };
 
-use crate::archive::parse_rfc3339_ms;
-use crate::move_state::{ensure_dir_private, ensure_file_private};
+use crate::files::{ensure_dir_private, ensure_file_private};
+use crate::time::parse_rfc3339_ms;
 
 use super::{check_blocking, map_sql_state, open_patiently, state_failed};
 

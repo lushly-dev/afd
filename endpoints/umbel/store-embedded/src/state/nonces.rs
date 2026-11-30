@@ -8,7 +8,7 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use umbel_store::state::{MAX_KEEP_MS, MAX_KEY_BYTES, NonceStore, StateResult};
 
 use super::{check_blocking, map_sql_state, open_patiently, state_failed};
-use crate::move_state::{ensure_dir_private, ensure_file_private};
+use crate::files::{ensure_dir_private, ensure_file_private};
 
 const STORE: &str = "nonces";
 const SCHEMA_VERSION: i64 = 1;

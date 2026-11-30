@@ -37,4 +37,6 @@ mod query_syntax;
 mod readable_graph;
 mod secure_delete;
 mod sqlite;
+mod state_files;
 mod state_stores;
+mod state_tasks;

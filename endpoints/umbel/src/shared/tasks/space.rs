@@ -1,13 +1,10 @@
 //! The space a task runs in, as the shared store reads it (#3011): the one its call names, the
-//! access check's refusal of it, and the row's own, read without its result.
+//! access check's refusal of it. The row's own is read without its result by the store
+//! (`TaskStore::get`'s space check).
 
-use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use afd::CommandError;
-use afd::server::tasks::TaskStoreError;
-
-use super::sql_error;
 
 /// The access check's refusal of `caller` in `space`, if it refuses it, with its exemptions:
 /// the operator and an un-narrowed caller of mode `none` are not refused here, as the access
@@ -55,20 +52,4 @@ fn is_space_id(text: &str) -> bool {
     matches!(bytes.next(), Some(b'a'..=b'z'))
         && text.len() <= 63
         && bytes.all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-}
-
-/// The space of the task `id` of `owner_key`, read without its result, if there is one.
-pub(super) fn space_of_row(
-    connection: &Connection,
-    id: &str,
-    owner_key: &str,
-) -> Result<Option<String>, TaskStoreError> {
-    connection
-        .query_row(
-            "SELECT space FROM tasks2 WHERE id = ?1 AND owner_key = ?2",
-            params![id, owner_key],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| sql_error(&error))
 }

@@ -39,7 +39,7 @@ component = ["dep:bytes", "dep:rand", "dep:wasmtime", "dep:wasmtime-wasi", "dep:
 # `umbel::testkit`: `TestHost` and its MCP drivers, for plugin crates' tests and the host's own
 # (specification section 10.1). The specification names `tempfile` and `rmcp`; the drivers also
 # need `http` and `http-body-util` to speak to the router in process.
-testkit = ["dep:tempfile", "dep:http", "dep:http-body-util", "umbel-store-embedded?/testkit"]
+testkit = ["dep:tempfile", "dep:http", "dep:http-body-util", "umbel-store-embedded/testkit"]
 # The doctor's hosted profile (step 2c) reads certificate validity with `x509-parser` and, on
 # Linux and macOS, the file system type of `state/shared/` with `rustix`'s `statfs`; both were
 # already in the lock; on Windows, the files' owners and ACLs and the drive type of
@@ -47,7 +47,7 @@ testkit = ["dep:tempfile", "dep:http", "dep:http-body-util", "umbel-store-embedd
 # `jsonwebtoken`, AFD's own version, also already in the lock. The gateway and the HTTP layers name
 # `http` types, so `auth` enables it: `umbel-first-party` builds the library with `auth` and no loader,
 # and `cargo build -p umbel-first-party` failed without it (Component Briefs, step C5).
-auth = ["afd/server-auth", "dep:aws-lc-rs", "dep:base64", "dep:http", "dep:http-body-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rusqlite", "dep:rustix", "dep:rustls-platform-verifier", "dep:rustls-pki-types", "dep:tokio-rustls", "dep:url", "dep:x509-parser", "dep:umbel-windows"]
+auth = ["afd/server-auth", "dep:aws-lc-rs", "dep:base64", "dep:http", "dep:http-body-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rustix", "dep:rustls-platform-verifier", "dep:rustls-pki-types", "dep:tokio-rustls", "dep:url", "dep:x509-parser", "dep:umbel-windows", "umbel-store-embedded/sqlite"]
 # The mounted MCP server loader (specification section 6.3): rmcp's client over a child process's
 # stdio and Streamable HTTP, with rustls (rmcp's `reqwest` feature is what enables it). The child
 # process is spawned here rather than by rmcp's `TokioChildProcess`, which has neither
@@ -58,9 +58,12 @@ mounted = [
 ]
 
 # The embedded reference store (specification section 3.2): SQLite in WAL mode and tantivy. Without
-# it the host links neither, and every store grant answers `PLUGIN_GRANT_UNAVAILABLE`.
-# The host's write scan of memory records (phase 3 section 6.2) uses `umbel-scan` too.
-store-embedded = ["dep:umbel-store-embedded", "dep:umbel-scan"]
+# it the host links neither for a space, and every store grant answers `PLUGIN_GRANT_UNAVAILABLE`.
+# The host's write scan of memory records (phase 3 section 6.2) uses `umbel-scan` too. Every build
+# keeps its host state through `umbel-store-embedded`'s state stores, whatever its features: the
+# key and cursor files always, and with `auth` (its `sqlite` feature) the shared SQLite stores, so
+# each host-state file has one implementation (phase 6 specification, amendments from step 2).
+store-embedded = ["umbel-store-embedded/store", "dep:umbel-scan"]
 
 # Optional embedding providers for record lanes (records host specification, sections 1 and 9.2).
 # None is in `default`; `umbel-first-party` enables none.
@@ -147,7 +150,6 @@ aws-lc-rs = { version = "1.15", default-features = false, features = ["aws-lc-sy
 
 # The outbound client's TLS: the platform's roots, on the `aws-lc-rs` provider passed explicitly.
 rustls-platform-verifier = { version = "0.7", optional = true }
-rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 # The doctor's `auth.shared` (step 2c): whether `state/shared/` is on a local file system (D29),
 # from `statfs`, and the effective user that must own the hosted profile's files, without unsafe
 # code.
@@ -168,9 +170,10 @@ http-body-util = { version = "0.1", optional = true }
 rmcp = { version = "3.9", default-features = false, features = ["server", "transport-io"] }
 tempfile = { version = "3", optional = true }
 umbel-sdk = { path = "sdk" }
-# The store traits and shared types, and (feature `store-embedded`) the embedded backend.
+# The store traits and shared types, and the embedded backend: its state stores in every build, a
+# space's stores with the feature `store-embedded`.
 umbel-store = { path = "store" }
-umbel-store-embedded = { path = "store-embedded", optional = true }
+umbel-store-embedded = { path = "store-embedded", default-features = false }
 # Optional: the record lane's embedding providers (features `embed-static`, `embed-onnx`, `embed-http`).
 umbel-embed = { path = "embed", optional = true }
 # Optional: the `mounted` feature scans tool descriptions with the patterns the OKF reader shares,

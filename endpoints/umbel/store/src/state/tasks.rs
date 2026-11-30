@@ -114,8 +114,9 @@ pub struct TaskRecord {
     pub error: Option<Value>,
 }
 
-/// Canonical `TASK_LOST` `CallToolResult` JSON stored when a working task's lease runs out
-/// (matching `endpoints/umbel/src/shared/tasks.rs::finish_lost`).
+/// Canonical `TASK_LOST` `CallToolResult` JSON stored when a working task's lease runs out: AFD's
+/// `failure_result` of the host's `task_lost` error, which the host's tests compare it with
+/// (`src/shared/tasks/tests.rs`), since `umbel-store` cannot call `afd`.
 ///
 /// The task finishes with `status = TaskStatus::Completed`, `result = Some(task_lost_result(mutation))`,
 /// `error = None`, and `retryable = !mutation`.
@@ -139,6 +140,7 @@ pub fn task_lost_result(mutation: bool) -> Value {
     json!({
         "content": [{ "type": "text", "text": text }],
         "isError": true,
+        "resultType": "complete",
         "structuredContent": structured,
     })
 }
@@ -149,17 +151,23 @@ pub fn task_lost_result(mutation: bool) -> Value {
 pub enum TaskUpdate {
     /// Update the task's phase name (`statusMessage`) and `updated_ms`.
     Progress {
-        /// Validated phase name.
-        message: String,
+        /// Validated phase name, or `None` for a message the host does not keep (not a phase
+        /// name): the row is left as it is, and the write still purges.
+        message: Option<String>,
         /// Timestamp (epoch ms).
         updated_ms: i64,
     },
     /// Durably mark `cancel_requested = true` while keeping `status == Working`.
     CancelRequested,
     /// Transition to `Completed` with a sanitized `CallToolResult` payload, clearing the lease.
+    /// The store keeps `mutation_result` when the task's command changes state and `result`
+    /// otherwise, chosen inside the write that finishes the task (a notice's suggestion and
+    /// retryability depend on it).
     Completed {
-        /// Sanitized `CallToolResult` JSON object.
+        /// Sanitized `CallToolResult` JSON object, for a command that changes nothing.
         result: Value,
+        /// The same result as kept for a command that changes state.
+        mutation_result: Value,
         /// Timestamp (epoch ms).
         updated_ms: i64,
         /// Optional tightened retention TTL from `created_ms` (ms).
@@ -192,30 +200,56 @@ pub struct TaskLimits {
     pub max_total: u64,
 }
 
+/// How [`TaskStore::heartbeat`] renews a lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskRenewal {
+    /// How long a renewed lease lasts from `now_ms`.
+    pub lease_ms: i64,
+    /// Renew only when less than this is left of the lease, so a runner checking every second
+    /// writes about once a second whatever its check interval.
+    pub below_ms: i64,
+}
+
 /// Result of [`TaskStore::create`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskCreateOutcome {
     /// Record persisted durably.
     Created,
-    /// Owner's active-task cap reached (no finished task could be evicted).
+    /// The owner's cap is reached by working tasks (no finished task of the owner could be
+    /// evicted).
     OwnerLimitReached,
-    /// Store-wide active-task cap reached.
+    /// The store-wide cap is reached by working tasks (no finished task could be evicted).
     TotalLimitReached,
 }
 
+/// The clock a task store reads, in epoch milliseconds: the host's, so that tests drive leases
+/// and expiry on one injected clock. A store reads it at the moment a decision needs it (after
+/// a row is read, once a transaction holds the lock), never once for a whole call.
+pub type TaskClock<'a> = &'a (dyn Fn() -> i64 + Sync);
+
 /// Host-state durable task store trait (phase 6 section 3.1, 5.3).
+///
+/// Every lookup finds a row by its id **and** its owner digest, so another owner's task answers
+/// exactly as an unknown id does. A finished task is never changed again; a working task whose
+/// lease ran out is finished, once and atomically, as `TASK_LOST` ([`task_lost_result`]) by
+/// whichever call reads it first, with its retention tightened to at most
+/// `elapsed + DEFAULT_TASK_RETENTION_MS` and never past its initial `ttl_ms`. Every write purges
+/// the rows whose retention has ended.
 pub trait TaskStore: Send + Sync {
-    /// Durably create `record` at `now_ms`, first purging expired rows and settling expired-lease
-    /// working tasks as `Completed` with [`task_lost_result`] (so dead processes hold no slots,
-    /// #3011), and evicting oldest finished rows if needed within `limits`.
+    /// Durably create `record` (status `Working`, its lease set), committed before it returns.
+    /// First purges rows whose retention ended by `record.created_ms`; then, once the write lock
+    /// is held, reads `clock` and, at either limit, finishes expired-lease working tasks as
+    /// `TASK_LOST` (so dead processes hold no slots, #3011) and evicts the oldest finished task:
+    /// the owner's own for the owner's limit, the largest holder's for the total.
     ///
     /// # Errors
-    /// [`super::StateError`].
+    /// [`super::StateError::Conflict`] when the id is already in use (a broken random source);
+    /// otherwise [`super::StateError`].
     fn create(
         &self,
         record: &TaskRecord,
         limits: TaskLimits,
-        now_ms: i64,
+        clock: TaskClock<'_>,
     ) -> StateResult<TaskCreateOutcome>;
 
     /// Read-only lookup of the space recorded on task `id` for `owner_digest`, without decoding
@@ -225,7 +259,7 @@ pub trait TaskStore: Send + Sync {
     /// [`super::StateError`].
     fn space_of(&self, id: &str, owner_digest: &str) -> StateResult<Option<String>>;
 
-    /// Look up task `id` owned by `owner_digest` at `now_ms`.
+    /// Look up task `id` owned by `owner_digest`.
     ///
     /// When `space_allowed` is `Some(predicate)`, the backend **must** check `predicate(space)` on
     /// the row's recorded space **before** decoding `result`/`error`, purging, or settling a dead
@@ -233,11 +267,10 @@ pub trait TaskStore: Send + Sync {
     /// wait so a caller who lost access to the space cannot distinguish the task from an unknown
     /// id (#3011).
     ///
-    /// Returns `None` for an unknown id, another owner's task, a disallowed space, or an expired
-    /// task (`now_ms >= expires_ms`). If a working task's lease expired (`lease.until_ms <= now_ms`),
-    /// settles it atomically as `TaskStatus::Completed` with [`task_lost_result`] (respecting
-    /// `record.mutation` for `retryable` and `suggestion`), clearing its lease and tightening its
-    /// retention to at most `elapsed + DEFAULT_TASK_RETENTION_MS`.
+    /// Reads `clock` after the row is read: a row whose retention has ended is purged (with every
+    /// other such row) and answers `None`; a working task whose lease ran out is settled as
+    /// `TASK_LOST` and read again. The row is returned only if `clock`, read once more, still
+    /// finds it within its retention.
     ///
     /// # Errors
     /// [`super::StateError`].
@@ -245,14 +278,16 @@ pub trait TaskStore: Send + Sync {
         &self,
         id: &str,
         owner_digest: &str,
-        now_ms: i64,
+        clock: TaskClock<'_>,
         space_allowed: Option<&dyn Fn(&str) -> bool>,
     ) -> StateResult<Option<TaskRecord>>;
 
-    /// Apply `change` to working task `id` owned by `owner_digest`.
+    /// Apply `change` to working task `id` owned by `owner_digest`, then purge what has gone by
+    /// `clock`, read once the store is open and before the write lock is taken.
     ///
-    /// A terminal task is never modified (`Ok(None)`). [`TaskUpdate::CancelRequested`] sets
-    /// `cancel_requested = true` while keeping `status == Working`.
+    /// Returns whether a working task was found. A terminal task is never modified.
+    /// [`TaskUpdate::CancelRequested`] sets `cancel_requested = true` while keeping
+    /// `status == Working`. A terminal change's `ttl_ms` only ever narrows the task's retention.
     ///
     /// # Errors
     /// [`super::StateError`].
@@ -261,13 +296,14 @@ pub trait TaskStore: Send + Sync {
         id: &str,
         owner_digest: &str,
         change: &TaskUpdate,
-        now_ms: i64,
-    ) -> StateResult<Option<TaskRecord>>;
+        clock: TaskClock<'_>,
+    ) -> StateResult<bool>;
 
-    /// Renew `process`'s lease on working task `id` until `lease_until_ms` at `now_ms`.
+    /// Renew `process`'s lease on working task `id` to `now_ms + renewal.lease_ms`, when the lease
+    /// is still live at `now_ms` and less than `renewal.below_ms` of it is left.
     ///
-    /// Returns `Ok(true)` if the lease was renewed, `Ok(false)` if the task is no longer working
-    /// or its lease was lost/expired.
+    /// Returns `Ok(true)` if the lease was renewed, `Ok(false)` otherwise (not working, another
+    /// process's, already expired, or not yet due).
     ///
     /// # Errors
     /// [`super::StateError`].
@@ -276,8 +312,8 @@ pub trait TaskStore: Send + Sync {
         id: &str,
         owner_digest: &str,
         process: &str,
-        lease_until_ms: i64,
         now_ms: i64,
+        renewal: TaskRenewal,
     ) -> StateResult<bool>;
 
     /// Purge expired tasks at `now_ms`, returning how many rows were removed.

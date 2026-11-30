@@ -26,9 +26,11 @@ fourth was split off on 2026-11-29 so that each host-state file keeps one implem
    carries the records lane's and memory's own state, retire destroys only what its store recorded and
    never through a link, and `move.lock` waits are bounded. The draft's task, event, cursor and key
    stores were taken out: unwired, the event log wrote another format to the host's own files.
-3. **PR 3 (pending):** `TaskStore`, `EventLog`, `CursorStore` and `KeyStore` in `umbel-store-embedded`
-   over the host's existing files and formats, with the host's `src/shared/tasks.rs`, `src/events/`
-   and host keys going through them, so that the `state_*` groups certify the code the host runs.
+3. **PR 3 (#PR3, [session](2026-11-29-t3-umbel-store-traits-v4-host-state.md)):** `TaskStore`,
+   `CursorStore` and `KeyStore` in `umbel-store-embedded` over the host's existing files and formats,
+   with the host's `src/shared/tasks.rs`, cursor files and host keys going through them, and the
+   host's own SQLite copies deleted. `EventLog` moved to a pull request of its own, before the
+   suite's: its trait does not describe the host's journal and projection yet.
 4. **PR 4 (pending):** Conformance suite v4 (38 groups), non-ASCII/mixed-case fixtures, `assert_certified`
    and `certification.v1.json` report builder, `store/tests/conformance_v4.rs`, and embedded backend
    certification (0 failures, 0 skips). It closes #3284.

@@ -196,7 +196,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 - **Steps** ([plan](phases/6-backends/spec.md#11-implementation-plan); one line each, made before the step starts, so parallel pull requests touch different lines):
   - 1, shapes: merged 2026-11-29 in [#3219](https://github.com/lushly-dev/afd/pull/3219) ([#3197](https://github.com/lushly-dev/afd/issues/3197)).
 
-  - 2, traits version 4 and the embedded backend certified: in progress ([#3284](https://github.com/lushly-dev/afd/issues/3284), in four pull requests: [session](sessions/2026-11-29-t3-umbel-store-traits-v4.md)). PR 1 [#3328](https://github.com/lushly-dev/afd/pull/3328) merged 2026-11-29.
+  - 2, traits version 4 and the embedded backend certified: in progress ([#3284](https://github.com/lushly-dev/afd/issues/3284), in pull requests listed in the [session](sessions/2026-11-29-t3-umbel-store-traits-v4.md)). PR 1 [#3328](https://github.com/lushly-dev/afd/pull/3328) and PR 2 [#3376](https://github.com/lushly-dev/afd/pull/3376) merged 2026-11-29; PR 3, the task, cursor and key stores ([session](sessions/2026-11-29-t3-umbel-store-traits-v4-host-state.md)), in #PR3.
 
   - 3, test clusters: merged 2026-11-29 in [#3344](https://github.com/lushly-dev/afd/pull/3344) ([#3305](https://github.com/lushly-dev/afd/issues/3305)); see the [specification's amendments](phases/6-backends/spec.md#amendments-from-step-3).
 

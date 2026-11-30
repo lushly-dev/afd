@@ -489,4 +489,9 @@ fn a_memory_database_without_its_schema_records_nothing_and_resume_finishes() {
         serde_json::from_str(&std::fs::read_to_string(space_dir.join("moved.json")).unwrap())
             .unwrap();
     assert!(done.completed);
+    // Step 3 ran to its end: nothing of the store is left, the schema-less database included.
+    let left: Vec<_> = std::fs::read_dir(space_dir.join("store"))
+        .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "store/ still holds {left:?}");
 }

@@ -14,7 +14,7 @@ use umbel_store::state::{
     RenderedPage, SeenPage, StateError, StateResult, VerifiedLogin,
 };
 
-use crate::move_state::{ensure_dir_private, ensure_file_private};
+use crate::files::{ensure_dir_private, ensure_file_private};
 
 use super::{
     check_blocking, copy_before_migration_sql, map_sql_state, open_patiently, same_digest,
