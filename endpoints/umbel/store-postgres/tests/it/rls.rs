@@ -509,12 +509,14 @@ fn unfiltered_select_on_every_table_enforces_rls_for_conformance_readers_and_und
             .expect("conformance reader check");
     }
 
-    // 4. Privileged modes (`derivation`, `admin`, `rotation`, `erase`) match section 4.5's table.
+    // 4. Privileged modes (`derivation`, `admin`, `rotation`, `erase`) match section 4.5's table
+    //    (amended in step 4b: `rotation` sees `SPACE_PRIVILEGED_TABLES` so `KeyAdmin` can rotate
+    //    and reference-count their `epoch`/`wrapped_key` rows while `read` remains closed).
     let all_access_count = ACCESS_SHAPES.len() as i64;
     for (mode, sees_privileged) in [
         (TxAccess::Derivation, true),
         (TxAccess::Admin, true),
-        (TxAccess::Rotation, false),
+        (TxAccess::Rotation, true),
         (TxAccess::Erase, true),
     ] {
         let inner = pool.inner().clone();

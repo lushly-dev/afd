@@ -56,7 +56,9 @@ pub const SPACE_SHARED_TABLES: &[&str] = &[
     "index_chunks",
 ];
 
-/// Per-space tables admitted only under `derivation`, `admin` or `erase` (section 4.5).
+/// Per-space tables admitted only under `derivation`, `admin`, `rotation` or `erase`
+/// (section 4.5, amended in step 4b so `KeyAdmin`'s `rotation` mode rotates and counts their
+/// `epoch` / `wrapped_key` columns while `read` mode remains closed).
 pub const SPACE_PRIVILEGED_TABLES: &[&str] = &[
     "memory_markers",
     "memory_erase_requests",

@@ -1,0 +1,812 @@
+//! KeyService (`pkcs11` via SoftHSM and `test` under `testkit`), `PostgresKeyring`,
+//! `FilesKeyring`, `pg_control_system()` separation, 30-second generation reload + eviction,
+//! root-key rotation and period-key destruction tests (phase 6 specification, section 4.7;
+//! D138, D149).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use umbel_store::StoreError;
+use umbel_store_postgres::{
+    ATTEST_KEY, EpochState, FilesKeyring, KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION, KeyService,
+    KeyServiceError, KeyServiceKind, KeyState, Keyring, KeyringBackend, KeyringKind,
+    MigrationStatus, NAMING_KEY, PostgresKeyring, STATE_LOOKUP_KEY, TestKeyService,
+    check_keyring_separation, host_key_name, migrate_keyring,
+};
+use umbel_testkit_pg::PgCluster;
+
+use crate::support::{open_runtime_and_admin, run_with_isolated_softhsm, test_schema};
+
+#[test]
+fn pkcs11_softhsm_lifecycle_wrap_unwrap_non_extractable_and_destroy() {
+    run_with_isolated_softhsm(
+        "keyring::pkcs11_softhsm_lifecycle_wrap_unwrap_non_extractable_and_destroy",
+        |svc| {
+            let desc = svc.descriptor();
+            assert_eq!(desc.kind, KeyServiceKind::Pkcs11);
+            assert!(
+                desc.is_software_token,
+                "SoftHSM must be flagged as a software token for doctor keyring.key_service: {desc:?}"
+            );
+            assert_eq!(desc.deletion_delay_days, 0);
+
+            // Create non-extractable AES-256 key, wrap and unwrap 32-byte secret with AAD.
+            let handle = svc.create("umbel-test-period-1").expect("create key");
+            assert_eq!(svc.state(&handle).expect("state"), KeyState::Active);
+
+            // Duplicate label is refused.
+            assert!(matches!(
+                svc.create("umbel-test-period-1"),
+                Err(KeyServiceError::Invalid(_))
+            ));
+
+            let secret = [0xA5u8; 32];
+            let aad = b"umbel-keyring-epoch/1:main:us_abc:1:1";
+            let wrapped = svc.wrap(&handle, &secret, aad).expect("wrap");
+            assert_eq!(wrapped.len(), 1 + 12 + 32 + 16);
+            assert!(!wrapped.windows(8).any(|w| w == &secret[..8]));
+
+            let unwrapped = svc.unwrap(&handle, &wrapped, aad).expect("unwrap");
+            assert_eq!(&*unwrapped, &secret);
+
+            let fmt_unwrap = |r: &Result<zeroize::Zeroizing<[u8; 32]>, KeyServiceError>| match r {
+                Ok(v) => format!("Ok(<redacted>, matches_secret={})", **v == secret),
+                Err(e) => format!("Err({e:?})"),
+            };
+
+            // Wrong AAD fails closed.
+            let wrong_aad_res = svc.unwrap(&handle, &wrapped, b"wrong-aad");
+            assert!(
+                matches!(wrong_aad_res, Err(KeyServiceError::CryptoFailed(_))),
+                "expected CryptoFailed for wrong AAD, got: {}",
+                fmt_unwrap(&wrong_aad_res)
+            );
+
+            // Flipped ciphertext bit fails closed.
+            let mut tampered = wrapped.clone();
+            let last = tampered.len() - 1;
+            tampered[last] ^= 0x01;
+            let tampered_res = svc.unwrap(&handle, &tampered, aad);
+            assert!(
+                matches!(tampered_res, Err(KeyServiceError::CryptoFailed(_))),
+                "expected CryptoFailed for tampered ciphertext, got: {}",
+                fmt_unwrap(&tampered_res)
+            );
+
+            // Extractable key is refused on state, wrap and unwrap (section 4.7).
+            let extractable = svc
+                .create_extractable_key_for_test("umbel-test-extractable")
+                .expect("create extractable key fixture");
+            assert!(matches!(
+                svc.state(&extractable),
+                Err(KeyServiceError::ExtractableKey(_))
+            ));
+            assert!(matches!(
+                svc.wrap(&extractable, &secret, aad),
+                Err(KeyServiceError::ExtractableKey(_))
+            ));
+            assert!(matches!(
+                svc.unwrap(&extractable, &wrapped, aad),
+                Err(KeyServiceError::ExtractableKey(_))
+            ));
+
+            // Destroy via C_DestroyObject: unwrap and state report destroyed; destroy is idempotent.
+            let destroyed = svc.destroy(&handle).expect("destroy key");
+            assert_eq!(destroyed.state, KeyState::Destroyed);
+            assert_eq!(
+                svc.state(&handle).expect("state after destroy"),
+                KeyState::Destroyed
+            );
+            assert!(matches!(
+                svc.unwrap(&handle, &wrapped, aad),
+                Err(KeyServiceError::KeyDestroyed(_))
+            ));
+            assert_eq!(
+                svc.destroy(&handle).expect("idempotent destroy").state,
+                KeyState::Destroyed
+            );
+        },
+    );
+}
+
+#[test]
+fn postgres_keyring_separation_enforced_under_runtime_role() {
+    let content_cluster = PgCluster::start().expect("start content cluster");
+    let keyring_cluster = PgCluster::start().expect("start keyring cluster");
+    let (content_pool, _content_admin) = open_runtime_and_admin(&content_cluster);
+    let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+
+    // Same cluster passed for both content and keyring must fail closed.
+    let same_err = check_keyring_separation(&content_pool, &content_pool)
+        .expect_err("same cluster must be refused");
+    assert!(
+        matches!(same_err, StoreError::Invalid(ref msg) if msg.contains("system_identifier")),
+        "unexpected same-cluster error: {same_err}"
+    );
+
+    // Distinct clusters pass under the runtime role.
+    let report = check_keyring_separation(&content_pool, &keyring_pool)
+        .expect("separate clusters must pass");
+    assert_ne!(report.content_system_id, report.keyring_system_id);
+
+    // Revoking pg_control_system() from the runtime role must fail closed and name the grant.
+    let runtime_user = keyring_cluster.runtime().user().to_owned();
+    keyring_cluster
+        .run_sql_tcp(
+            keyring_cluster.superuser(),
+            &format!(
+                "REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC, \"{runtime_user}\""
+            ),
+        )
+        .expect("revoke pg_control_system");
+    let revoked_err = check_keyring_separation(&content_pool, &keyring_pool)
+        .expect_err("revoked pg_control_system must fail closed");
+    assert!(
+        matches!(
+            revoked_err,
+            StoreError::Invalid(ref msg) if msg.contains("GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system()")
+        ),
+        "expected grant hint in error, got: {revoked_err}"
+    );
+
+    // Restoring EXECUTE makes the check pass again.
+    keyring_cluster
+        .run_sql_tcp(
+            keyring_cluster.superuser(),
+            &format!(
+                "GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO \"{runtime_user}\""
+            ),
+        )
+        .expect("restore pg_control_system");
+    let _ = keyring_admin;
+    check_keyring_separation(&content_pool, &keyring_pool)
+        .expect("separation passes after restoring execute grant");
+}
+
+#[test]
+fn postgres_keyring_with_softhsm_root_rotation_generation_eviction_and_period_destruction() {
+    run_with_isolated_softhsm(
+        "keyring::postgres_keyring_with_softhsm_root_rotation_generation_eviction_and_period_destruction",
+        |pkcs11_svc| {
+            let ks: Arc<dyn KeyService> = Arc::new(pkcs11_svc);
+            let content_cluster = PgCluster::start().expect("content cluster");
+            let keyring_cluster = PgCluster::start().expect("keyring cluster");
+            let (content_pool, _content_admin) = open_runtime_and_admin(&content_cluster);
+            let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+
+            // Admin-only idempotent keyring migration.
+            let m1 = migrate_keyring(&keyring_admin, keyring_cluster.runtime().user())
+                .expect("migrate keyring");
+            assert_eq!(m1.schema, KEYRING_SCHEMA);
+            assert_eq!(m1.version, KEYRING_SCHEMA_VERSION);
+            assert_eq!(m1.status, MigrationStatus::Created);
+            let m2 = migrate_keyring(&keyring_admin, keyring_cluster.runtime().user())
+                .expect("idempotent migrate keyring");
+            assert_eq!(m2.status, MigrationStatus::UpToDate);
+
+            // Undeclared RLS mode sees 0 rows in umbel_keyring.schema_version.
+            let runtime_pool_clone = keyring_pool.inner().clone();
+            let undeclared_count: i64 = keyring_pool
+                .runtime()
+                .block_on(async move {
+                    let client = runtime_pool_clone.get().await.unwrap();
+                    let row = client
+                        .query_one(
+                            "SELECT pg_catalog.count(*) FROM umbel_keyring.schema_version",
+                            &[],
+                        )
+                        .await
+                        .unwrap();
+                    Ok(row.get(0))
+                })
+                .expect("undeclared query");
+            assert_eq!(
+                undeclared_count, 0,
+                "forced RLS must hide rows when mode is unset"
+            );
+
+            let pg_kr = Arc::new(
+                PostgresKeyring::open_verified(
+                    &content_pool,
+                    keyring_pool.clone(),
+                    Arc::clone(&ks),
+                )
+                .expect("open verified PostgresKeyring"),
+            );
+
+            // Simulate two Umbel server instances sharing one keyring cluster.
+            let inst_a = Keyring::with_reload_interval(
+                Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>,
+                Duration::from_millis(20),
+            );
+            let inst_b = Keyring::with_reload_interval(
+                Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>,
+                Duration::from_millis(20),
+            );
+
+            let schema = test_schema("alpha");
+            let ek1 = inst_a
+                .ensure_epoch_key("main", schema.as_str(), 1, 1)
+                .expect("create epoch 1 under period 1");
+            pg_kr
+                .mark_epoch_current("main", schema.as_str(), 1)
+                .expect("mark epoch 1 current");
+            let ek2 = inst_a
+                .ensure_epoch_key("main", schema.as_str(), 2, 2)
+                .expect("create epoch 2 under period 2");
+            pg_kr
+                .mark_epoch_current("main", schema.as_str(), 2)
+                .expect("mark epoch 2 current");
+            pg_kr
+                .mark_epoch_retired("main", schema.as_str(), 1)
+                .expect("mark epoch 1 retired");
+
+            let meta = pg_kr
+                .list_epochs("main", schema.as_str())
+                .expect("list epochs");
+            assert_eq!(meta.len(), 2);
+            assert_eq!(meta[0].state, EpochState::Retired);
+            assert_eq!(meta[1].state, EpochState::Current);
+
+            // Both instances cache epoch 1 and epoch 2.
+            assert_eq!(
+                inst_b
+                    .epoch_key("main", schema.as_str(), 1)
+                    .expect("inst_b load epoch 1")
+                    .as_bytes(),
+                ek1.as_bytes()
+            );
+            assert_eq!(
+                inst_b
+                    .epoch_key("main", schema.as_str(), 2)
+                    .expect("inst_b load epoch 2")
+                    .as_bytes(),
+                ek2.as_bytes()
+            );
+            assert!(inst_b.has_cached_epoch("main", schema.as_str(), 1));
+
+            // Capture an "old keyring backup copy" of epoch 1's wrapped bytes and period 1 handle
+            // before destruction (proving section 4.7: destroying the period key renders every old
+            // keyring copy unopenable).
+            let (p1_handle, p1_state_before) = pg_kr
+                .period_key_handle("main", 1)
+                .expect("period 1 lookup")
+                .expect("period 1 exists");
+            assert_eq!(p1_state_before, "active");
+            let pool_for_dump = keyring_pool.inner().clone();
+            let schema_str = schema.as_str().to_owned();
+            let dumped_wrapped_ek1: Vec<u8> = keyring_pool
+                .runtime()
+                .block_on(async move {
+                    let mut client = pool_for_dump.get().await.unwrap();
+                    let tx = umbel_store_postgres::begin_read_tx(
+                        &mut client,
+                        &umbel_store_postgres::TxAccess::Admin,
+                        false,
+                    )
+                    .await?;
+                    let row = tx
+                        .query_one(
+                            "SELECT wrapped_key FROM umbel_keyring.epoch_keys \
+                             WHERE backend_id = 'main' AND schema_name = $1 AND epoch = 1",
+                            &[&schema_str],
+                        )
+                        .await
+                        .unwrap();
+                    tx.commit().await.unwrap();
+                    Ok(row.get(0))
+                })
+                .expect("dump wrapped epoch 1");
+
+            // Destroy epoch 1 via instance A -> period 1 has 0 remaining epochs, so SoftHSM
+            // destroys period 1's key via C_DestroyObject.
+            let gen_before = inst_a.cached_generation();
+            let gen_after = inst_a
+                .destroy_epoch_key("main", schema.as_str(), 1)
+                .expect("destroy epoch 1");
+            assert!(gen_after > gen_before);
+            assert!(!inst_a.has_cached_epoch("main", schema.as_str(), 1));
+
+            let (_, p1_state_after) = pg_kr
+                .period_key_handle("main", 1)
+                .expect("period 1 after destroy")
+                .expect("period 1 row kept with destroyed state");
+            assert_eq!(p1_state_after, "destroyed");
+            assert_eq!(
+                ks.state(&p1_handle).expect("SoftHSM state of period 1"),
+                KeyState::Destroyed
+            );
+
+            // The old keyring backup copy cannot unwrap against SoftHSM once period 1 is destroyed.
+            let backup_aad = umbel_store::canonical_json(&serde_json::json!([
+                "umbel-keyring-epoch/1",
+                "main",
+                schema.as_str(),
+                1u64,
+                1u64,
+            ]))
+            .into_bytes();
+            assert!(matches!(
+                ks.unwrap(&p1_handle, &dumped_wrapped_ek1, &backup_aad),
+                Err(KeyServiceError::KeyDestroyed(_))
+            ));
+
+            // Wait past instance B's reload interval: instance B's next lookup sees the bumped
+            // generation, evicts & zeroizes epoch 1, and returns EpochMissing, while epoch 2 stays.
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(matches!(
+                inst_b.epoch_key("main", schema.as_str(), 1),
+                Err(StoreError::EpochMissing { epoch: 1 })
+            ));
+            assert!(!inst_b.has_cached_epoch("main", schema.as_str(), 1));
+            assert_eq!(
+                inst_b
+                    .epoch_key("main", schema.as_str(), 2)
+                    .expect("epoch 2 still readable")
+                    .as_bytes(),
+                ek2.as_bytes()
+            );
+
+            // Root-key rotation under keyring admin role preserves all long-lived keys and
+            // destroys the old root key in SoftHSM.
+            let naming_before = inst_a.long_lived_key(NAMING_KEY).expect("naming key");
+            let attest_before = inst_a.long_lived_key(ATTEST_KEY).expect("attest key");
+            let state_before = inst_a
+                .long_lived_key(STATE_LOOKUP_KEY)
+                .expect("state lookup key");
+            let host_before = inst_a
+                .long_lived_key(&host_key_name("cursor"))
+                .expect("host cursor key");
+
+            let (new_root, old_root) = pg_kr
+                .rotate_root_key(&keyring_admin)
+                .expect("rotate root key");
+            assert_ne!(new_root, old_root);
+            assert_eq!(
+                ks.state(&old_root).expect("old root state"),
+                KeyState::Destroyed
+            );
+            assert_eq!(
+                ks.state(&new_root).expect("new root state"),
+                KeyState::Active
+            );
+
+            // Force refresh on instance B and verify every long-lived key unwraps identically.
+            inst_b.force_refresh().expect("refresh after root rotate");
+            assert_eq!(*inst_b.long_lived_key(NAMING_KEY).unwrap(), *naming_before);
+            assert_eq!(*inst_b.long_lived_key(ATTEST_KEY).unwrap(), *attest_before);
+            assert_eq!(
+                *inst_b.long_lived_key(STATE_LOOKUP_KEY).unwrap(),
+                *state_before
+            );
+            assert_eq!(
+                *inst_b.long_lived_key(&host_key_name("cursor")).unwrap(),
+                *host_before
+            );
+
+            // Record backup verification timestamp.
+            pg_kr
+                .record_backup_verified(1_795_946_400_000)
+                .expect("record backup verified");
+            let root_info = pg_kr.root_key_info().expect("root key info");
+            assert_eq!(root_info.handle.as_ref(), Some(&new_root));
+            assert_eq!(root_info.last_verified_at_ms, Some(1_795_946_400_000));
+
+            // Database-enforced admin-only root rotation: runtime credentials disguised as an
+            // admin connection MUST be refused by PostgreSQL (42501 permission denied).
+            let runtime_as_admin = umbel_store_postgres::PgAdminConnection::connect_with(
+                umbel_store_postgres::PgConnectConfig::admin(
+                    umbel_store_postgres::PgEndpoint::Tcp {
+                        host: keyring_cluster.host().to_owned(),
+                        port: keyring_cluster.port(),
+                    },
+                    keyring_cluster.database(),
+                    umbel_store_postgres::PgRoleCredentials::with_password(
+                        keyring_cluster.runtime().user(),
+                        keyring_cluster.runtime().password(),
+                    ),
+                )
+                .with_ca_file(keyring_cluster.tls().ca_file()),
+                Arc::clone(keyring_pool.runtime()),
+            )
+            .expect("connect runtime creds");
+            let denied = pg_kr
+                .rotate_root_key(&runtime_as_admin)
+                .expect_err("runtime role must be refused root rotation by PostgreSQL");
+            assert!(
+                matches!(denied, StoreError::Invalid(_) | StoreError::Io(_)),
+                "unexpected runtime root-rotation error: {denied:?}"
+            );
+
+            // Durable old-root destruction resume: insert a pending root destruction (simulating
+            // a crash between commit and `ks.destroy(old_root)`) and prove
+            // `resume_pending_destructions` destroys it in SoftHSM and records `destroyed_at`.
+            let stray_root = ks
+                .create("umbel-root-crash-sim")
+                .expect("create stray root");
+            assert_eq!(ks.state(&stray_root).unwrap(), KeyState::Active);
+            let stray_str = stray_root.as_str().to_owned();
+            keyring_cluster
+                .run_sql_tcp(
+                    keyring_cluster.admin(),
+                    &format!(
+                        "SET umbel.mode = 'admin'; \
+                         INSERT INTO umbel_keyring.pending_key_destructions \
+                         (key_handle, kind, created_at) VALUES ('{stray_str}', 'root', 1000)"
+                    ),
+                )
+                .expect("seed pending root destruction");
+            let resumed = pg_kr
+                .resume_pending_destructions()
+                .expect("resume pending root destruction");
+            assert_eq!(resumed, 1);
+            assert_eq!(ks.state(&stray_root).unwrap(), KeyState::Destroyed);
+
+            let horizon = inst_a.erasure_horizon(24, 30);
+            assert_eq!(horizon.keyring_kind, KeyringKind::Postgres);
+            assert!(!horizon.unbounded_file_copies);
+            assert_eq!(horizon.key_service_delay_days, Some(0));
+            assert!(horizon.to_string().contains("key-service deletion delay"));
+        },
+    );
+}
+
+#[test]
+fn files_keyring_lifecycle_permissions_and_symlink_refusal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("keyring");
+    let files = Arc::new(FilesKeyring::open(&root).expect("open files keyring"));
+    let kr = Keyring::with_reload_interval(
+        Arc::clone(&files) as Arc<dyn KeyringBackend>,
+        Duration::from_millis(10),
+    );
+
+    let ek1 = kr
+        .ensure_epoch_key("main", "us_test", 1, 1)
+        .expect("epoch 1");
+    files
+        .mark_epoch_current("main", "us_test", 1)
+        .expect("current");
+    let ek2 = kr
+        .ensure_epoch_key("main", "us_test", 2, 2)
+        .expect("epoch 2");
+    files
+        .mark_epoch_current("main", "us_test", 2)
+        .expect("current 2");
+    files
+        .mark_epoch_retired("main", "us_test", 1)
+        .expect("retire 1");
+
+    let naming = kr.long_lived_key(NAMING_KEY).expect("naming");
+    assert_eq!(
+        *files.load_long_lived(NAMING_KEY).expect("load").unwrap(),
+        *naming
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700, "keyring dir must be 0700");
+        let key_file = root.join("epochs/main/us_test/epoch-1.key");
+        let file_mode = std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600, "epoch key file must be 0600");
+    }
+
+    kr.destroy_epoch_key("main", "us_test", 1)
+        .expect("destroy epoch 1");
+    assert!(matches!(
+        kr.epoch_key("main", "us_test", 1),
+        Err(StoreError::EpochMissing { epoch: 1 })
+    ));
+    assert_eq!(
+        kr.epoch_key("main", "us_test", 2).unwrap().as_bytes(),
+        ek2.as_bytes()
+    );
+    let _ = ek1;
+
+    let horizon = kr.erasure_horizon(24, 30);
+    assert_eq!(horizon.keyring_kind, KeyringKind::Files);
+    assert!(horizon.unbounded_file_copies);
+    assert!(horizon.to_string().contains("unbounded"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let link = dir.path().join("link-keyring");
+        std::os::unix::fs::symlink(&root, &link).expect("create symlink");
+        assert!(matches!(
+            FilesKeyring::open(&link),
+            Err(StoreError::Invalid(_))
+        ));
+
+        // Intermediate symlink inside `epochs/` must be refused.
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let intermediate = root.join("epochs").join("evil-backend");
+        std::os::unix::fs::symlink(&outside, &intermediate).expect("intermediate symlink");
+        assert!(matches!(
+            files.ensure_epoch_key("evil-backend", "us_test", 1, 1),
+            Err(StoreError::Invalid(_))
+        ));
+
+        // Overly permissive key file (0644) must be refused on read.
+        let key2 = root.join("epochs/main/us_test/epoch-2.key");
+        std::fs::set_permissions(&key2, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            files.load_epoch_key("main", "us_test", 2),
+            Err(StoreError::Invalid(_))
+        ));
+        std::fs::set_permissions(&key2, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // Recorded epoch whose key file was removed must fail closed with EpochMissing (never regenerate).
+    let key2_path = root.join("epochs/main/us_test/epoch-2.key");
+    std::fs::remove_file(&key2_path).expect("remove epoch-2 key file");
+    assert!(matches!(
+        files.ensure_epoch_key("main", "us_test", 2, 2),
+        Err(StoreError::EpochMissing { epoch: 2 })
+    ));
+
+    // Orphan key file without a state.json entry must fail closed with Corrupt (never overwrite).
+    let orphan_path = root.join("epochs/main/us_test/epoch-9.key");
+    std::fs::write(&orphan_path, [0x77u8; 32]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&orphan_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(matches!(
+        files.ensure_epoch_key("main", "us_test", 9, 9),
+        Err(StoreError::Corrupt(_))
+    ));
+
+    // Bijective filename encoding: names that differ only in `:` vs `_` must never alias.
+    let k_alias_1 = files
+        .get_or_create_long_lived("host:a:_b")
+        .expect("alias 1");
+    let k_alias_2 = files
+        .get_or_create_long_lived("host:a_:b")
+        .expect("alias 2");
+    assert_ne!(
+        *k_alias_1, *k_alias_2,
+        "distinct long-lived key names must never map to the same file"
+    );
+
+    // Two independent `FilesKeyring` handles racing on the same long-lived key must agree on the
+    // exact same 32 bytes (cross-process lock + create-once hard_link).
+    let root_a = root.clone();
+    let root_b = root.clone();
+    let h1 = std::thread::spawn(move || {
+        let f = FilesKeyring::open(&root_a).expect("open A");
+        f.get_or_create_long_lived(&host_key_name("raced"))
+            .expect("A")
+    });
+    let h2 = std::thread::spawn(move || {
+        let f = FilesKeyring::open(&root_b).expect("open B");
+        f.get_or_create_long_lived(&host_key_name("raced"))
+            .expect("B")
+    });
+    assert_eq!(*h1.join().unwrap(), *h2.join().unwrap());
+
+    // Crash recovery for `FilesKeyring` durable intent markers (`pending_create` & `destroying`):
+    // 1. Simulate a crash after `create_once_0600` published `epoch-11.key` while `state.json`
+    //    still records `pending_create` -> `ensure_epoch_key` must resume cleanly with the exact
+    //    same bytes on disk.
+    let key11_bytes = [0x42u8; 32];
+    let key11_path = root.join("epochs/main/us_test/epoch-11.key");
+    std::fs::write(&key11_path, key11_bytes).expect("write pending_create key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key11_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let state_path = root.join("state.json");
+    let mut state_val: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state_val["epochs"]["main/us_test/11"] = serde_json::json!({
+        "backendId": "main",
+        "schemaName": "us_test",
+        "epoch": 11,
+        "periodId": 11,
+        "state": "pending_create",
+        "createdAt": 1000,
+        "switchedAt": null,
+        "retiredAt": null
+    });
+    std::fs::write(&state_path, serde_json::to_vec_pretty(&state_val).unwrap()).unwrap();
+    let resumed_11 = files
+        .ensure_epoch_key("main", "us_test", 11, 11)
+        .expect("pending_create must resume cleanly");
+    assert_eq!(resumed_11.as_bytes(), &key11_bytes);
+
+    // 2. Simulate a crash after `state.json` recorded `destroying` and before `unlink`:
+    //    `load_epoch_key` must fail closed with `EpochMissing`, and `resume_pending_destructions`
+    //    must wipe + unlink the file and remove the marker.
+    let mut state_val2: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state_val2["epochs"]["main/us_test/11"]["state"] = serde_json::json!("destroying");
+    std::fs::write(&state_path, serde_json::to_vec_pretty(&state_val2).unwrap()).unwrap();
+    assert!(matches!(
+        files.load_epoch_key("main", "us_test", 11),
+        Err(StoreError::EpochMissing { epoch: 11 })
+    ));
+    assert!(key11_path.exists(), "file still on disk before recovery");
+    assert_eq!(
+        files
+            .resume_pending_destructions()
+            .expect("resume pending file destructions"),
+        1
+    );
+    assert!(
+        !key11_path.exists(),
+        "resume_pending_destructions must unlink the key file"
+    );
+
+    // 3. Ancestor symlink refusal & retained root-dir fd anchoring on Unix.
+    #[cfg(unix)]
+    {
+        let real_parent = dir.path().join("real-parent");
+        std::fs::create_dir_all(&real_parent).unwrap();
+        let sym_parent = dir.path().join("sym-parent");
+        std::os::unix::fs::symlink(&real_parent, &sym_parent).expect("ancestor symlink");
+        assert!(
+            matches!(
+                FilesKeyring::open(sym_parent.join("kr-under-sym")),
+                Err(StoreError::Invalid(_))
+            ),
+            "symlink ancestor component must be refused"
+        );
+
+        let moved_parent = dir.path().join("movable-parent");
+        let anchored_root = moved_parent.join("anchored-kr");
+        let anchored = FilesKeyring::open(&anchored_root).expect("open anchored");
+        let ek = anchored
+            .ensure_epoch_key("main", "us_anc", 1, 1)
+            .expect("create before move");
+        let relocated = dir.path().join("relocated-parent");
+        std::fs::rename(&moved_parent, &relocated).expect("rename ancestor");
+        let decoy = dir.path().join("decoy-parent");
+        std::fs::create_dir_all(decoy.join("anchored-kr")).unwrap();
+        std::os::unix::fs::symlink(&decoy, &moved_parent).expect("replace ancestor with symlink");
+        // The already-opened `FilesKeyring` stays anchored to its verified root fd.
+        assert_eq!(
+            anchored
+                .load_epoch_key("main", "us_anc", 1)
+                .expect("still reads original root fd")
+                .as_bytes(),
+            ek.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn keyring_cache_eviction_idle_expiry_and_concurrent_destroy_reconciliation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let backend = Arc::new(FilesKeyring::open(dir.path().join("kr")).expect("open"));
+    let interval = Duration::from_millis(120);
+    let inst_a =
+        Keyring::with_reload_interval(Arc::clone(&backend) as Arc<dyn KeyringBackend>, interval);
+    let inst_b =
+        Keyring::with_reload_interval(Arc::clone(&backend) as Arc<dyn KeyringBackend>, interval);
+
+    // Synchronize deterministically on the reaper entering its empty-cache wait BEFORE inserting
+    // the first key, proving `notify_reaper()` wakes the parked reaper without losing a wakeup
+    // and evicts well before `2 * interval`.
+    let park_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while inst_a.reaper_idle_park_count() < 1 {
+        assert!(
+            std::time::Instant::now() < park_deadline,
+            "reaper did not enter initial empty-cache park"
+        );
+        std::thread::yield_now();
+    }
+    let _ = inst_a.ensure_epoch_key("main", "us_s1", 1, 1).unwrap();
+    assert!(inst_a.has_cached_epoch("main", "us_s1", 1));
+    let start = std::time::Instant::now();
+    let max_wait = Duration::from_millis(220);
+    while inst_a.has_cached_epoch("main", "us_s1", 1) {
+        assert!(
+            start.elapsed() < max_wait,
+            "empty-to-first-key transition did not expire within <2x interval ({:?})",
+            start.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        start.elapsed() < max_wait,
+        "empty-to-first-key eviction elapsed {:?} exceeded bound {:?}",
+        start.elapsed(),
+        max_wait
+    );
+    assert!(
+        inst_a.reaper_idle_park_count() >= 2 || {
+            let d = std::time::Instant::now() + Duration::from_millis(200);
+            while inst_a.reaper_idle_park_count() < 2 && std::time::Instant::now() < d {
+                std::thread::yield_now();
+            }
+            inst_a.reaper_idle_park_count() >= 2
+        },
+        "reaper must return to empty-cache park after evicting epoch 1"
+    );
+
+    let _ = inst_a.ensure_epoch_key("main", "us_s1", 2, 2).unwrap();
+    let _ = inst_a.epoch_key("main", "us_s1", 1).unwrap();
+    let _ = inst_a.epoch_key("main", "us_s1", 2).unwrap();
+    assert!(inst_a.has_cached_epoch("main", "us_s1", 1));
+    assert!(inst_a.has_cached_epoch("main", "us_s1", 2));
+
+    // Instance B destroys epoch 1; instance A then destroys epoch 2 locally. Local eviction in A
+    // MUST reconcile live epochs rather than masking B's destruction by jumping generation.
+    inst_b.destroy_epoch_key("main", "us_s1", 1).unwrap();
+    inst_a.destroy_epoch_key("main", "us_s1", 2).unwrap();
+    assert!(
+        !inst_a.has_cached_epoch("main", "us_s1", 1),
+        "local eviction must not mask remote destruction of epoch 1"
+    );
+    assert!(!inst_a.has_cached_epoch("main", "us_s1", 2));
+
+    // Idle memory-erasure bound: create and cache epoch 3, then do nothing past 1× reload_interval
+    // and verify the exact-deadline reaper drops & zeroizes it before 2× reload_interval.
+    let _ = inst_a.ensure_epoch_key("main", "us_s1", 3, 3).unwrap();
+    let _ = inst_a.epoch_key("main", "us_s1", 3).unwrap();
+    assert!(inst_a.has_cached_epoch("main", "us_s1", 3));
+    let start3 = std::time::Instant::now();
+    while inst_a.has_cached_epoch("main", "us_s1", 3) {
+        assert!(
+            start3.elapsed() < max_wait,
+            "exact-deadline idle reaper did not evict epoch 3 before 2x interval ({:?})",
+            start3.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        start3.elapsed() < max_wait,
+        "epoch 3 idle eviction elapsed {:?} exceeded bound {:?}",
+        start3.elapsed(),
+        max_wait
+    );
+}
+
+#[test]
+fn test_key_service_delayed_destruction_unavailability_and_extractable_refusal() {
+    let svc = TestKeyService::with_deletion_delay_days(30);
+    assert_eq!(svc.descriptor().kind, KeyServiceKind::Test);
+    assert_eq!(svc.descriptor().deletion_delay_days, 30);
+
+    let key = svc.create("period-delayed").expect("create");
+    let secret = [0x33u8; 32];
+    let wrapped = svc.wrap(&key, &secret, b"aad").expect("wrap");
+    assert_eq!(*svc.unwrap(&key, &wrapped, b"aad").expect("unwrap"), secret);
+
+    let d = svc.destroy(&key).expect("schedule destroy");
+    assert_eq!(d.state, KeyState::Destroying);
+    assert_eq!(svc.state(&key).expect("state"), KeyState::Destroying);
+    // Retrying destroy must preserve `Destroying` until `finish_scheduled_destructions` runs.
+    let d_retry = svc.destroy(&key).expect("retry destroy");
+    assert_eq!(d_retry.state, KeyState::Destroying);
+    assert_eq!(
+        svc.state(&key).expect("state after retry"),
+        KeyState::Destroying
+    );
+    assert!(matches!(
+        svc.unwrap(&key, &wrapped, b"aad"),
+        Err(KeyServiceError::KeyDestroyed(_))
+    ));
+
+    svc.finish_scheduled_destructions();
+    assert_eq!(svc.state(&key).expect("state"), KeyState::Destroyed);
+
+    let ext = svc.insert_extractable_key("bad-ext").expect("insert ext");
+    assert!(matches!(
+        svc.wrap(&ext, &secret, b"aad"),
+        Err(KeyServiceError::ExtractableKey(_))
+    ));
+
+    svc.set_unavailable(true);
+    let err = svc.create("while-down").expect_err("unavailable");
+    assert!(matches!(
+        err.to_store_error(),
+        StoreError::Unavailable { retryable: true }
+    ));
+}

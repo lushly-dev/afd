@@ -1,24 +1,44 @@
-//! Single integration test binary for `umbel-store-postgres` (#1774, phase 6 step 4a):
+//! Single integration test binary for `umbel-store-postgres` (#1774, phase 6 steps 4a and 4b):
 //! - `connect`: sections 4.1 and 4.2 (TLS `verify-full`, SCRAM channel binding, Unix socket,
 //!   session settings, blocking guard, role privileges, `backends.pooling`, pool/connection errors)
 //! - `migrate`: sections 4.3, 4.4 and 4.10 (admin-only idempotent migrations, schema version
 //!   mismatches, `pg_temp` table shadowing, `head`-row serialisation)
 //! - `rls`: section 4.5 (deliberately unfiltered `SELECT` on every table under each conformance
 //!   reader, undeclared mode, privileged modes, and forced RLS on table owner)
+//! - `keyring`: section 4.7 (`KeyService` via SoftHSM `cryptoki` and `TestKeyService`,
+//!   `PostgresKeyring` + `FilesKeyring`, `pg_control_system()` separation under runtime role,
+//!   generation reload & zeroization, root-key rotation, period-key destruction)
+//! - `tamper`: section 4.6 (widened access, revived expiry/invalidation, changed owner, moved row,
+//!   swapped keys, wrong space/revision, swapped columns, bad padding, memory D82 v1/v2 AAD)
+//! - `rotation`: section 3.3 & 4.7 (conformance `rotation` group with `Hooks::begin_epoch`,
+//!   `Hooks::sealed_under` and multi-process `SIGKILL` `rotate_child` against PostgreSQL + SoftHSM)
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 mod connect;
+mod keyring;
 mod migrate;
 mod rls;
+mod rotation;
+mod rotation_docs;
+mod tamper;
 
 pub(crate) mod support {
+    use std::path::PathBuf;
+    use std::process::Command;
+
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     use umbel_store_postgres::{
-        PgAdminConnection, PgConnectConfig, PgEndpoint, PgPool, PgRoleCredentials, SchemaName,
+        PgAdminConnection, PgConnectConfig, PgEndpoint, PgPool, PgRoleCredentials, Pkcs11Config,
+        Pkcs11KeyService, SchemaName,
     };
-    use umbel_testkit_pg::PgCluster;
+    use umbel_testkit_pg::{PgCluster, SoftHsmToken};
+
+    pub(crate) const ENV_SOFTHSM_CHILD: &str = "UMBEL_IT_SOFTHSM_CHILD";
+    pub(crate) const ENV_SOFTHSM_MODULE: &str = "UMBEL_IT_SOFTHSM_MODULE";
+    pub(crate) const ENV_SOFTHSM_LABEL: &str = "UMBEL_IT_SOFTHSM_LABEL";
+    pub(crate) const ENV_SOFTHSM_PIN_FILE: &str = "UMBEL_IT_SOFTHSM_PIN_FILE";
 
     pub(crate) fn runtime_tcp_config(cluster: &PgCluster) -> PgConnectConfig {
         PgConnectConfig::runtime(
@@ -67,5 +87,44 @@ pub(crate) mod support {
         let mut mac = HmacSha256::new_from_slice(&[0x99u8; 32]).expect("hmac key");
         mac.update(token.as_bytes());
         mac.finalize().into_bytes().to_vec()
+    }
+
+    /// Run `body` inside a fresh child copy of this test binary with `SOFTHSM2_CONF` set to a
+    /// throwaway [`SoftHsmToken`] (zero `unsafe` `set_var`, full per-test token isolation).
+    pub(crate) fn run_with_isolated_softhsm(
+        test_exact_name: &str,
+        body: impl FnOnce(Pkcs11KeyService),
+    ) {
+        if std::env::var_os(ENV_SOFTHSM_CHILD).is_some() {
+            let module_path =
+                PathBuf::from(std::env::var_os(ENV_SOFTHSM_MODULE).expect("module env"));
+            let token_label = std::env::var(ENV_SOFTHSM_LABEL).expect("label env");
+            let pin_file =
+                PathBuf::from(std::env::var_os(ENV_SOFTHSM_PIN_FILE).expect("pin file env"));
+            let cfg = Pkcs11Config::from_pin_file(module_path, token_label, &pin_file, 0)
+                .expect("pkcs11 config");
+            let svc = Pkcs11KeyService::open(cfg).expect("open SoftHSM Pkcs11KeyService");
+            body(svc);
+            return;
+        }
+
+        let token = SoftHsmToken::new().expect("init isolated SoftHSM token");
+        let exe = std::env::current_exe().expect("current_exe");
+        let output = Command::new(exe)
+            .args(["--exact", test_exact_name, "--nocapture"])
+            .env("SOFTHSM2_CONF", token.config_path())
+            .env(ENV_SOFTHSM_CHILD, "1")
+            .env(ENV_SOFTHSM_MODULE, token.module_path())
+            .env(ENV_SOFTHSM_LABEL, token.label())
+            .env(ENV_SOFTHSM_PIN_FILE, token.pin_file())
+            .output()
+            .expect("spawn SoftHSM child test");
+        assert!(
+            output.status.success(),
+            "SoftHSM child test `{test_exact_name}` failed ({}):\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 }
