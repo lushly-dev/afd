@@ -1,4 +1,4 @@
-//! Single integration test binary for `umbel-store-postgres` (#1774, phase 6 steps 4a and 4b):
+//! Single integration test binary for `umbel-store-postgres` (#1774, phase 6 steps 4a, 4b and 4c):
 //! - `connect`: sections 4.1 and 4.2 (TLS `verify-full`, SCRAM channel binding, Unix socket,
 //!   session settings, blocking guard, role privileges, `backends.pooling`, pool/connection errors)
 //! - `migrate`: sections 4.3, 4.4 and 4.10 (admin-only idempotent migrations, schema version
@@ -10,17 +10,22 @@
 //!   generation reload & zeroization, root-key rotation, period-key destruction)
 //! - `tamper`: section 4.6 (widened access, revived expiry/invalidation, changed owner, moved row,
 //!   swapped keys, wrong space/revision, swapped columns, bad padding, memory D82 v1/v2 AAD)
-//! - `rotation`: section 3.3 & 4.7 (conformance `rotation` group with `Hooks::begin_epoch`,
-//!   `Hooks::sealed_under` and multi-process `SIGKILL` `rotate_child` against PostgreSQL + SoftHSM)
+//! - `conformance`: section 3.3 & 4.3–4.7 (all 9 step-4c `#3513` conformance groups — `documents`,
+//!   `records`, `changes`, `envelope`, `access`, `graph`, `admin`, `archive`, `rotation` — against
+//!   PostgreSQL + SoftHSM using the real `PgDocumentStore`, `PgGraphStore`, and `PgSpaceAdmin`)
+//! - `canary`: section 8.2 (canary-absent scan across `PGDATA`, `pg_wal`, and `pg_dump`)
+//! - `rotation`: section 4.7 (`index_*` and `memory_*` table rewrapping, `RotationLease`
+//!   contention, `EpochInUse` across auxiliary tables, and RLS/replay fail-closed checks)
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod canary;
+mod conformance;
 mod connect;
 mod keyring;
 mod migrate;
 mod rls;
 mod rotation;
-mod rotation_docs;
 mod tamper;
 
 pub(crate) mod support {
@@ -126,5 +131,6 @@ pub(crate) mod support {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );
+        print!("{}", String::from_utf8_lossy(&output.stdout));
     }
 }

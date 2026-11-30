@@ -156,6 +156,9 @@ pub struct SpaceShow {
     pub frozen: Option<FreezeMark>,
     /// Active retired mark, if retired after a move.
     pub retired: Option<RetiredMark>,
+    /// Number of non-expired entries in the host-side sorted-id cache (PostgreSQL only; section
+    /// 4.6).
+    pub id_cache_size: Option<usize>,
 }
 
 /// Severity of a [`CheckFinding`].

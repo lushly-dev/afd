@@ -83,10 +83,16 @@ pub struct HeadRow {
     pub live_epochs: Vec<u64>,
     /// Active move freeze id, when frozen.
     pub frozen_move_id: Option<String>,
+    /// Target backend of an active freeze, when frozen.
+    pub frozen_target: Option<String>,
+    /// Timestamp (Unix ms) when the space was frozen, when frozen.
+    pub frozen_at: Option<i64>,
     /// Active move retirement id, when retired.
     pub retired_move_id: Option<String>,
     /// Target backend of a retired move, when known.
     pub retired_target: Option<String>,
+    /// Timestamp (Unix ms) when retirement began, when retired.
+    pub retired_at: Option<i64>,
     /// Whether the retire step finished deleting data and keys.
     pub retired_complete: bool,
     /// Stable identifier of this space store.
@@ -242,6 +248,10 @@ pub async fn begin_space_write_tx<'a>(
     Ok((tx, head))
 }
 
+const HEAD_SELECT_COLS: &str = "doc_rev, memory_rev, current_epoch, live_epochs, \
+     frozen_move_id, frozen_target, frozen_at, \
+     retired_move_id, retired_target, retired_at, retired_complete, store_id";
+
 /// Lock the space's singleton `<schema>.head` row (`SELECT ... FOR UPDATE`) to serialise writes
 /// and obtain dense, commit-ordered revisions (section 4.4).
 ///
@@ -250,9 +260,28 @@ pub async fn begin_space_write_tx<'a>(
 /// negative counters, or database errors.
 pub async fn lock_head(tx: &Transaction<'_>, schema: &SchemaName) -> Result<HeadRow, StoreError> {
     let sql = format!(
-        "SELECT doc_rev, memory_rev, current_epoch, live_epochs, \
-                frozen_move_id, retired_move_id, retired_target, retired_complete, store_id \
-         FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1 FOR UPDATE",
+        "SELECT {HEAD_SELECT_COLS} FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1 FOR UPDATE",
+        s = schema.as_str()
+    );
+    let row = tx
+        .query_opt(&sql, &[])
+        .await
+        .map_err(|e| map_pg_error(&e))?
+        .ok_or_else(|| StoreError::Corrupt(format!("missing {s}.head row", s = schema.as_str())))?;
+    parse_head_row(&row)
+}
+
+/// Read `<schema>.head` without locking and without rejecting retired spaces (for admin
+/// `retire_resume` and rotation reconciliation).
+///
+/// # Errors
+/// [`StoreError::Corrupt`] if `head` is missing or malformed, or database errors.
+pub(crate) async fn read_head_raw(
+    tx: &Transaction<'_>,
+    schema: &SchemaName,
+) -> Result<HeadRow, StoreError> {
+    let sql = format!(
+        "SELECT {HEAD_SELECT_COLS} FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1",
         s = schema.as_str()
     );
     let row = tx
@@ -272,18 +301,7 @@ pub async fn check_readable_head(
     tx: &Transaction<'_>,
     schema: &SchemaName,
 ) -> Result<HeadRow, StoreError> {
-    let sql = format!(
-        "SELECT doc_rev, memory_rev, current_epoch, live_epochs, \
-                frozen_move_id, retired_move_id, retired_target, retired_complete, store_id \
-         FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1",
-        s = schema.as_str()
-    );
-    let row = tx
-        .query_opt(&sql, &[])
-        .await
-        .map_err(|e| map_pg_error(&e))?
-        .ok_or_else(|| StoreError::Corrupt(format!("missing {s}.head row", s = schema.as_str())))?;
-    let head = parse_head_row(&row)?;
+    let head = read_head_raw(tx, schema).await?;
     if head.retired_move_id.is_some() {
         return Err(StoreError::Retired {
             to: head.retired_target,
@@ -385,10 +403,13 @@ fn parse_head_row(row: &tokio_postgres::Row) -> Result<HeadRow, StoreError> {
         current_epoch,
         live_epochs,
         frozen_move_id: row.get(4),
-        retired_move_id: row.get(5),
-        retired_target: row.get(6),
-        retired_complete: row.get(7),
-        store_id: row.get(8),
+        frozen_target: row.get(5),
+        frozen_at: row.get(6),
+        retired_move_id: row.get(7),
+        retired_target: row.get(8),
+        retired_at: row.get(9),
+        retired_complete: row.get(10),
+        store_id: row.get(11),
     })
 }
 

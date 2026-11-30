@@ -1,0 +1,435 @@
+//! Canary-absent verification (phase 6 specification, section 8.2).
+//!
+//! Writes unique high-entropy canaries into every sealed field across PostgreSQL's document,
+//! record, change, and graph tables — document body, document title/frontmatter, document id,
+//! record id, record body, graph node id, graph node label, graph edge endpoints, and access
+//! token — performs an overwrite, a delete, and `forget_record_history`, flushes PostgreSQL
+//! buffers (`CHECKPOINT` + `pg_switch_wal()`), dumps the full database with `pg_dump` under the
+//! superuser role, and scans every file under `PGDATA` (table heap, indexes, `pg_wal`, stats) and
+//! the `pg_dump` output.
+//!
+//! Asserts ZERO occurrences of any canary in raw UTF-8, lowercase/uppercase hex, standard base64,
+//! or base64url, alongside a positive control proving the scan detects plain metadata columns.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use serde_json::{Map, json};
+use umbel_store::conformance::samples;
+use umbel_store::{
+    DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore, Node, Sensitivity,
+};
+use umbel_store_postgres::{
+    DEFAULT_ROTATE_HOURS, Keyring, KeyringBackend, PgDocumentStore, PgGraphStore, PgSpaceContext,
+    PostgresKeyring, SchemaName, TestKeyService, encode_hex, migrate_keyring, migrate_meta,
+    migrate_space,
+};
+use umbel_testkit_pg::PgCluster;
+
+use crate::support::open_runtime_and_admin;
+
+const CANARIES: &[(&str, &str)] = &[
+    ("doc_body", "CNRY-DOCBODY-9f8e7d6c5b4a3210-quasar"),
+    ("doc_title", "CNRY-DOCTITLE-8a7b6c5d4e3f2109-nebula"),
+    ("doc_frontmatter", "CNRY-DOCFRONT-7c6d5e4f3a2b1098-pulsar"),
+    ("doc_id", "cnry-docid-6d5e4f3a2b1c0987-zenith"),
+    ("deleted_doc_id", "cnry-delid-4a3b2c1d0e9f8765-umbra"),
+    ("deleted_doc_body", "CNRY-DELDOC-5e4f3a2b1c0d9876-eclipse"),
+    ("rec_id", "cnry-recid-4f3a2b1c0d9e8765-solstice"),
+    ("rec_body", "CNRY-RECBODY-3a2b1c0d9e8f7654-equinox"),
+    (
+        "forgotten_rec_body",
+        "CNRY-FORGOTREC-2b1c0d9e8f7a6543-apogee",
+    ),
+    ("node_id", "cnry-nodeid-1c0d9e8f7a6b5432-perigee"),
+    ("node_label", "CNRY-NODELABEL-0d9e8f7a6b5c4321-corona"),
+    ("edge_target", "cnry-edgeto-a1b2c3d4e5f60718-aurora"),
+    ("access_token", "group:cnry-acctok-b2c3d4e5f6071829-helios"),
+    ("principal", "human:cnry-princ-c3d4e5f60718293a-vega"),
+];
+
+fn encode_base64(input: &[u8], alphabet: &[u8; 64], pad: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(alphabet[((n >> 18) & 63) as usize]);
+        out.push(alphabet[((n >> 12) & 63) as usize]);
+        if chunk.len() > 1 {
+            out.push(alphabet[((n >> 6) & 63) as usize]);
+        } else if pad {
+            out.push(b'=');
+        }
+        if chunk.len() > 2 {
+            out.push(alphabet[(n & 63) as usize]);
+        } else if pad {
+            out.push(b'=');
+        }
+    }
+    out
+}
+
+fn canary_needles(label: &str, value: &str) -> Vec<(String, Vec<u8>)> {
+    const STD_ALPHA: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const URL_ALPHA: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    let raw = value.as_bytes().to_vec();
+    let hex_lower = encode_hex(&raw).into_bytes();
+    let hex_upper = encode_hex(&raw).to_ascii_uppercase().into_bytes();
+    let mut out = vec![
+        (format!("{label}:utf8"), raw.clone()),
+        (format!("{label}:hex-lower"), hex_lower),
+        (format!("{label}:hex-upper"), hex_upper),
+    ];
+    // Test all three base64 byte-alignment offsets (0, 1, 2 leading prefix bytes) and extract the
+    // invariant interior characters so a canary embedded anywhere inside a larger base64 /
+    // base64url blob is guaranteed to match regardless of surrounding bytes.
+    for (alpha_name, alphabet) in [("b64-std", STD_ALPHA), ("b64-url", URL_ALPHA)] {
+        for offset in 0..3usize {
+            let mut buf = vec![0u8; offset];
+            buf.extend_from_slice(&raw);
+            let encoded = encode_base64(&buf, alphabet, false);
+            let skip_front = if offset == 0 { 0 } else { 4 };
+            let trim_back = match (buf.len()) % 3 {
+                0 => 0,
+                1 => 2,
+                _ => 3,
+            };
+            let end = encoded.len().saturating_sub(trim_back);
+            if end > skip_front + 8 {
+                out.push((
+                    format!("{label}:{alpha_name}-off{offset}"),
+                    encoded[skip_front..end].to_vec(),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return false;
+    };
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    let last_start = haystack.len() - needle.len();
+    let mut i = 0usize;
+    while i <= last_start {
+        if haystack[i] == first && &haystack[i + 1..i + needle.len()] == rest {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn collect_files(root: &Path, out: &mut Vec<PathBuf>) {
+    let entries =
+        fs::read_dir(root).unwrap_or_else(|e| panic!("read_dir {} failed: {e}", root.display()));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| panic!("dir entry in {} failed: {e}", root.display()));
+        let path = entry.path();
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            // Transient PostgreSQL temp/stat files can vanish concurrently while the server runs.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("symlink_metadata {} failed: {e}", path.display()),
+        };
+        if meta.is_dir() {
+            collect_files(&path, out);
+        } else if meta.is_file() {
+            out.push(path);
+        }
+    }
+}
+
+fn run_pg_dump(cluster: &PgCluster) -> Vec<u8> {
+    let pg_dump = cluster
+        .binaries()
+        .pg_dump()
+        .expect("pg_dump binary must be installed alongside postgres");
+    let su = cluster.superuser();
+    let output = Command::new(pg_dump)
+        .args(["--format=plain", "--no-owner", "-h"])
+        .arg(cluster.socket_dir())
+        .args([
+            "-p",
+            &cluster.port().to_string(),
+            "-U",
+            su.user(),
+            "-d",
+            cluster.database(),
+        ])
+        .env("PGPASSWORD", su.password())
+        .env("PGSSLMODE", "disable")
+        .env("PGCONNECT_TIMEOUT", "10")
+        .output()
+        .expect("spawn pg_dump");
+    assert!(
+        output.status.success(),
+        "pg_dump failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+fn canary_absent_from_pgdata_wal_and_pg_dump() {
+    let content_cluster = PgCluster::start().expect("content cluster");
+    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
+    let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+
+    migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
+    migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
+
+    let schema = SchemaName::for_space(&[0x77u8; 32], "canary-space");
+    migrate_space(
+        &content_admin,
+        &schema,
+        content_cluster.runtime().user(),
+        "st-canary-space",
+    )
+    .expect("migrate_space");
+
+    let ks = Arc::new(TestKeyService::new());
+    let pg_kr = Arc::new(
+        PostgresKeyring::open_verified(&content_pool, keyring_pool, ks).expect("open keyring"),
+    );
+    let keyring = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
+    let ctx = PgSpaceContext::new(
+        content_pool,
+        keyring,
+        "main",
+        "canary-space",
+        schema.clone(),
+        DEFAULT_ROTATE_HOURS,
+    );
+    ctx.key_admin().initialize_epoch().expect("init epoch 1");
+
+    let docs = PgDocumentStore::new(ctx.clone());
+    let graph = PgGraphStore::new(ctx);
+
+    let canary = |key: &str| -> &'static str {
+        CANARIES
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+            .expect("canary key")
+    };
+
+    let access_tok = canary("access_token");
+    let mut env = samples::envelope(
+        &["space", access_tok],
+        "trace-canary",
+        "2026-11-30T12:00:00.000Z",
+    );
+    env.space = "canary-space".to_owned();
+    env.principal = Some(canary("principal").to_owned());
+    env.sensitivity = Some(Sensitivity::Restricted);
+
+    // 1. Live document with canaries in id, title, frontmatter record, body, and access token.
+    //    Use a distinctive plain collection name for the positive control.
+    let plain_control_collection = "plain-control-col";
+    let doc_id = format!("{plain_control_collection}/{}", canary("doc_id"));
+    let mut live_doc = samples::document(
+        &doc_id,
+        &["space", access_tok],
+        canary("doc_body"),
+        "trace-canary",
+    );
+    live_doc.space = "canary-space".to_owned();
+    live_doc.title = canary("doc_title").to_owned();
+    let mut fm = Map::new();
+    fm.insert("secret_field".to_owned(), json!(canary("doc_frontmatter")));
+    live_doc.frontmatter = fm;
+    live_doc.sensitivity = Sensitivity::Restricted;
+    live_doc.envelope = env.clone();
+    docs.put_document(live_doc, Expect::Absent)
+        .expect("put live canary document");
+
+    // 2. Deleted document canary (verifies dead tuples / WAL never contain plaintext id or body).
+    let del_doc_id = format!("notes/{}", canary("deleted_doc_id"));
+    let mut eph_doc = samples::document(
+        &del_doc_id,
+        &["space", access_tok],
+        canary("deleted_doc_body"),
+        "trace-canary",
+    );
+    eph_doc.space = "canary-space".to_owned();
+    eph_doc.sensitivity = Sensitivity::Restricted;
+    eph_doc.envelope = env.clone();
+    docs.put_document(eph_doc, Expect::Absent)
+        .expect("put ephemeral document");
+    docs.delete_document(&del_doc_id, Expect::Any, env.clone())
+        .expect("delete ephemeral document");
+
+    // 3. Record with overwritten + forgotten history.
+    let rec_id = canary("rec_id");
+    docs.put_record(
+        "plug",
+        "item",
+        rec_id,
+        json!({ "body": canary("forgotten_rec_body") }),
+        env.clone(),
+        Expect::Absent,
+    )
+    .expect("put record v1");
+    docs.put_record(
+        "plug",
+        "item",
+        rec_id,
+        json!({ "body": canary("rec_body") }),
+        env,
+        Expect::Any,
+    )
+    .expect("put record v2");
+    docs.forget_record_history("plug", "item", rec_id)
+        .expect("forget record history");
+
+    // 4. Graph nodes & edges carrying canaries in node id, node label, and edge endpoints.
+    let head = docs.head().expect("head");
+    let node_id = canary("node_id");
+    let edge_to = canary("edge_target");
+    graph
+        .apply(
+            GraphBatch {
+                entries: vec![(
+                    doc_id,
+                    Some(DocGraph {
+                        nodes: vec![
+                            Node {
+                                id: node_id.to_owned(),
+                                kind: "entity".to_owned(),
+                                label: canary("node_label").to_owned(),
+                            },
+                            Node {
+                                id: edge_to.to_owned(),
+                                kind: "entity".to_owned(),
+                                label: "Target".to_owned(),
+                            },
+                        ],
+                        edges: vec![Edge {
+                            from: node_id.to_owned(),
+                            to: edge_to.to_owned(),
+                            kind: "mentions".to_owned(),
+                            weight: 3,
+                        }],
+                    }),
+                )],
+            },
+            head,
+        )
+        .expect("graph apply");
+
+    // Force PostgreSQL to flush dirty shared buffers to PGDATA and rotate WAL so every written
+    // page and WAL record is materialized on disk before scanning.
+    content_cluster
+        .run_sql_tcp(
+            content_cluster.superuser(),
+            "CHECKPOINT; SELECT pg_catalog.pg_switch_wal();",
+        )
+        .expect("checkpoint and switch wal");
+
+    // Dump the entire database as superuser (bypasses RLS, dumps every table and column).
+    let dump_bytes = run_pg_dump(&content_cluster);
+
+    // Positive control: confirm `pg_dump` actually contains the schema name and plain `collection`
+    // column so the scanner is proven active against the real database contents.
+    assert!(
+        contains_subslice(&dump_bytes, schema.as_str().as_bytes()),
+        "positive control failed: schema name not found in pg_dump"
+    );
+    assert!(
+        contains_subslice(&dump_bytes, plain_control_collection.as_bytes()),
+        "positive control failed: plain collection column not found in pg_dump"
+    );
+
+    let mut needles = Vec::new();
+    for &(label, val) in CANARIES {
+        needles.extend(canary_needles(label, val));
+    }
+
+    // 1. Scan pg_dump output.
+    for (needle_name, needle) in &needles {
+        assert!(
+            !contains_subslice(&dump_bytes, needle),
+            "canary `{needle_name}` leaked into pg_dump output!"
+        );
+    }
+
+    // 2. Scan every file in PGDATA (heap files under `base/`, WAL segments under `pg_wal/`,
+    //    `global/`, etc.), requiring readable heap and WAL files with separate positive controls.
+    let mut pgdata_files = Vec::new();
+    collect_files(content_cluster.data_dir(), &mut pgdata_files);
+    assert!(
+        !pgdata_files.is_empty(),
+        "expected PGDATA files under {}",
+        content_cluster.data_dir().display()
+    );
+    let mut heap_files_read = 0usize;
+    let mut wal_segments_read = 0usize;
+    let mut saw_plain_control_in_heap = false;
+    let mut saw_plain_control_in_wal = false;
+    for path in &pgdata_files {
+        let is_wal = path.components().any(|c| c.as_os_str() == "pg_wal");
+        let is_base = path.components().any(|c| c.as_os_str() == "base");
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !is_wal && !is_base => continue,
+            Err(e) => panic!("failed to read PGDATA file {}: {e}", path.display()),
+        };
+        if is_base && !bytes.is_empty() {
+            heap_files_read += 1;
+            if contains_subslice(&bytes, plain_control_collection.as_bytes()) {
+                saw_plain_control_in_heap = true;
+            }
+        }
+        if is_wal && bytes.len() >= 1_048_576 {
+            wal_segments_read += 1;
+            if contains_subslice(&bytes, plain_control_collection.as_bytes()) {
+                saw_plain_control_in_wal = true;
+            }
+        }
+        for (needle_name, needle) in &needles {
+            assert!(
+                !contains_subslice(&bytes, needle),
+                "canary `{needle_name}` leaked on disk in {}!",
+                path.display()
+            );
+        }
+    }
+    assert!(
+        heap_files_read > 0,
+        "expected to read non-empty heap files under PGDATA/base"
+    );
+    assert!(
+        wal_segments_read > 0,
+        "expected to read >= 1MB WAL segments under PGDATA/pg_wal"
+    );
+    assert!(
+        saw_plain_control_in_heap,
+        "positive control failed: plain collection column not observed in PGDATA/base heap files"
+    );
+    assert!(
+        saw_plain_control_in_wal,
+        "positive control failed: plain collection column not observed in PGDATA/pg_wal segments"
+    );
+}
