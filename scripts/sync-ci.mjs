@@ -14,6 +14,7 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validateWorkflowYaml, workflowYamlProblems } from './ci/check-workflow-yaml.mjs';
 import { parseWorkflow } from './ci/parse-workflow.mjs';
 import { resolveWorkflowPaths, WORKFLOW_GRAPH } from './ci/workflow-graph.mjs';
 
@@ -842,6 +843,11 @@ export function renderSuitesModule(suites, check) {
 }
 
 export function syncCi(root, { write = false } = {}) {
+	const yamlProblems = workflowYamlProblems(root);
+	if (yamlProblems.length > 0) {
+		throw new Error(`invalid workflow YAML:\n${yamlProblems.join('\n')}`);
+	}
+
 	const wfDir = join(root, '.github/workflows');
 	const allWorkflows = readdirSync(wfDir)
 		.filter((f) => /\.ya?ml$/.test(f))
@@ -882,6 +888,14 @@ export function syncCi(root, { write = false } = {}) {
 		const { text, wf } = parsed.get(file);
 		const expectedPaths = resolveWorkflowPaths(file);
 		const updated = rewriteWorkflowPaths(text, expectedPaths);
+		if (updated !== text) {
+			const rewrittenYaml = validateWorkflowYaml(updated);
+			if (!rewrittenYaml.valid) {
+				throw new Error(
+					`${file}: rewritten workflow is invalid YAML (${rewrittenYaml.errors.join('; ')})`
+				);
+			}
+		}
 		const updatedWf = updated === text ? wf : parseWorkflow(updated);
 		const prMatches =
 			JSON.stringify(updatedWf.triggers.pull_request?.paths ?? null) ===

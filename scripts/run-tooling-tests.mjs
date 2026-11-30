@@ -72,6 +72,7 @@ export const testFiles = [
 	'scripts/cargo-target.test.mjs',
 	'scripts/rust-sweep.test.mjs',
 	'scripts/umbel-components.test.mjs',
+	'scripts/ci/check-workflow-yaml.test.mjs',
 	'scripts/ci-verdict.test.mjs',
 	'scripts/check-workflow-inputs.test.mjs',
 	'scripts/merge-group-contract.test.mjs',

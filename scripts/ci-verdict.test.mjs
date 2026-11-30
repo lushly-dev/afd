@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
+	CI_WORKFLOW,
 	EVENTS,
 	latestRuns,
 	mergeGroupWorkflows,
+	pushFailures,
 	SELF,
 	verdict,
 	waitForVerdict,
@@ -136,10 +138,11 @@ describe('mergeGroupWorkflows', () => {
 });
 
 /** A fake GitHub whose answers change with each read, and a clock that sleeping advances. */
-function harness(reads) {
+function harness(reads, { pushReads = [[]], jobs = {} } = {}) {
 	let clock = 0;
 	const urls = [];
 	let index = 0;
+	let pushIndex = 0;
 	return {
 		urls,
 		options: {
@@ -156,7 +159,15 @@ function harness(reads) {
 			log: () => {},
 			fetchImpl: async (url) => {
 				urls.push(url);
-				const answer = reads[Math.min(index++, reads.length - 1)];
+				const jobMatch = /\/actions\/runs\/(\d+)\/jobs\b/.exec(url);
+				if (jobMatch) {
+					const answer = jobs[Number(jobMatch[1])] ?? { total_count: 0, jobs: [] };
+					if (answer instanceof Error) return { ok: false, status: 502, json: async () => ({}) };
+					return { ok: true, json: async () => answer };
+				}
+				const isPush = /[?&]event=push(&|$)/.test(url);
+				const list = isPush ? pushReads : reads;
+				const answer = list[Math.min(isPush ? pushIndex++ : index++, list.length - 1)];
 				if (answer instanceof Error) return { ok: false, status: 502, json: async () => ({}) };
 				return { ok: true, json: async () => ({ workflow_runs: answer }) };
 			},
@@ -165,13 +176,15 @@ function harness(reads) {
 }
 
 describe('waitForVerdict', () => {
-	it('reads only pull-request runs of the head commit', async () => {
+	it('reads pull-request runs and checks push runs for workflow-file issues on pull requests', async () => {
 		const h = harness([[run(1, CI)]]);
 		await waitForVerdict(h.options);
 		assert.match(
 			h.urls[0],
 			/repos\/example\/repo\/actions\/runs\?head_sha=a{40}&event=pull_request/
 		);
+		assert.match(h.urls[1], /repos\/example\/repo\/actions\/runs\?head_sha=a{40}&event=push/);
+		for (const url of h.urls) assert.match(url, /event=(pull_request|push)&/);
 	});
 
 	it("reads a merge group's runs under its own event, and no other event's", async () => {
@@ -215,7 +228,7 @@ describe('waitForVerdict', () => {
 		assert.ok(lines.includes(`waiting for ${RUST}`));
 	});
 
-	it('expects nothing of a pull request, whose path filters decide what runs', async () => {
+	it('expects ci.yml on a pull request while path filters decide the remaining workflows', async () => {
 		const h = harness([[run(1, CI)]]);
 		assert.equal((await waitForVerdict(h.options)).code, 0);
 	});
@@ -256,5 +269,117 @@ describe('waitForVerdict', () => {
 	it('treats a failed read as an error, never a verdict', async () => {
 		const h = harness([new Error('502')]);
 		await assert.rejects(waitForVerdict(h.options), /GitHub returned 502/);
+	});
+
+	it('fails a pull request when a push run on the same commit failed with 0 jobs (#3330)', async () => {
+		const broken = {
+			id: 46305889118,
+			path: '.github/workflows/umbel.yml',
+			name: '.github/workflows/umbel.yml',
+			status: 'completed',
+			conclusion: 'failure',
+			html_url: 'https://example.invalid/runs/46305889118',
+		};
+		const lines = [];
+		const h = harness([[run(1, CI)]], {
+			pushReads: [[broken]],
+			jobs: { 46305889118: { total_count: 0, jobs: [] } },
+		});
+		const { code, result } = await waitForVerdict({
+			...h.options,
+			log: (entry) => lines.push(entry),
+		});
+		assert.equal(code, 1);
+		assert.equal(result.state, 'failure');
+		assert.deepEqual(
+			result.failed.map((r) => r.id),
+			[46305889118]
+		);
+		assert.ok(
+			lines.some((entry) =>
+				entry.includes(
+					'FAILED WORKFLOW FILE .github/workflows/umbel.yml: failure https://example.invalid/runs/46305889118 (push run failed with 0 jobs)'
+				)
+			),
+			lines.join('\n')
+		);
+	});
+
+	it('fails a pull request (including a fork PR) when ci.yml never starts', async () => {
+		const lines = [];
+		const h = harness([[run(6, SELF, 'in_progress')]], { pushReads: [[]] });
+		const { code, result } = await waitForVerdict({
+			...h.options,
+			startMs: 300,
+			log: (entry) => lines.push(entry),
+		});
+		assert.equal(code, 1);
+		assert.deepEqual(result.missing, [CI_WORKFLOW]);
+		assert.ok(
+			lines.includes(`NOT STARTED ${CI_WORKFLOW}: no pull_request run on ${'a'.repeat(40)}`),
+			lines.join('\n')
+		);
+	});
+
+	it('ignores a failed push run that ran real jobs, and re-checks when run_attempt advances', async () => {
+		const attempt1 = {
+			...run(99, '.github/workflows/deploy-pages.yml', 'completed', 'failure'),
+			run_attempt: 1,
+		};
+		const attempt2 = { ...attempt1, run_attempt: 2 };
+		const h = harness([[run(1, CI)], [run(1, CI)], [run(1, CI)]], {
+			pushReads: [[attempt1], [attempt1], [attempt2]],
+			jobs: { 99: { total_count: 1, jobs: [{ id: 1001 }] } },
+		});
+		const { code } = await waitForVerdict(h.options);
+		assert.equal(code, 0);
+		const jobChecks = h.urls.filter((url) => url.includes('/actions/runs/99/jobs'));
+		assert.equal(jobChecks.length, 2, 'cached for attempt 1, re-checked when attempt 2 appears');
+	});
+
+	it('does not let a newer failed push run with jobs mask an earlier 0-job failure on the same commit', async () => {
+		const zeroJobFailure = run(10, '.github/workflows/umbel.yml', 'completed', 'failure');
+		const newerJobFailure = run(20, '.github/workflows/umbel.yml', 'completed', 'failure');
+		const h = harness([[run(1, CI)]], {
+			pushReads: [[zeroJobFailure, newerJobFailure]],
+			jobs: {
+				10: { total_count: 0, jobs: [] },
+				20: { total_count: 1, jobs: [{ id: 2001 }] },
+			},
+		});
+		const { code, result } = await waitForVerdict(h.options);
+		assert.equal(code, 1);
+		assert.deepEqual(
+			result.failed.map((r) => r.id),
+			[10]
+		);
+	});
+
+	it('collects failure and startup_failure push runs and fails on push/jobs API errors', async () => {
+		const olderFailed = run(10, '.github/workflows/umbel.yml', 'completed', 'failure');
+		const newerPassed = run(20, '.github/workflows/umbel.yml', 'completed', 'success');
+		assert.deepEqual(
+			pushFailures([olderFailed, newerPassed]).map((r) => r.id),
+			[10]
+		);
+		assert.deepEqual(
+			pushFailures([
+				run(30, SELF, 'completed', 'failure'),
+				run(31, '.github/workflows/rust.yml', 'completed', 'startup_failure'),
+			]).map((r) => r.id),
+			[30, 31]
+		);
+
+		const pushErr = harness([[run(1, CI)]], { pushReads: [new Error('502')] });
+		await assert.rejects(waitForVerdict(pushErr.options), /GitHub returned 502/);
+
+		const jobsErr = harness([[run(1, CI)]], {
+			pushReads: [[olderFailed]],
+			jobs: { 10: new Error('502') },
+		});
+		await assert.rejects(
+			waitForVerdict(jobsErr.options),
+			/GitHub returned 502 for the jobs of workflow run 10/
+		);
 	});
 });

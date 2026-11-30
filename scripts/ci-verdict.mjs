@@ -6,13 +6,17 @@
  * fixed list of required checks can work. The `ci-ok` job (.github/workflows/ci-ok.yml) runs on
  * every pull request, waits for the workflow runs the same head commit started, and passes only
  * when each finished as success, skipped or neutral. A failure ends the wait at once.
+ * On a pull request it also checks `push` runs of the head commit for 0-job failures: GitHub
+ * reports an unparseable or invalid workflow file as a failed `push` run with no jobs and never
+ * starts its `pull_request` run (#3330).
  *
  * Re-running a failed workflow does not re-run this one: re-run `ci-ok` after it.
  *
  * A merge queue asks for the same verdict on the commit it built, under the `merge_group` event.
  * No path filter applies there, so every workflow with that trigger starts a run, and the verdict
  * expects one from each: a workflow that has not started is waited for, and fails the verdict if
- * it never does. A pull request has no such list, since its path filters decide what runs.
+ * it never does. On a pull request, path-filtered workflows are decided by their path filters,
+ * while the unfiltered `ci.yml` workflow is always expected to start (#3330).
  *
  * Usage (in Actions): GITHUB_TOKEN, GITHUB_REPOSITORY and HEAD_SHA set; RUN_EVENT names the event
  * whose runs to read, `pull_request` (the default) or `merge_group`;
@@ -30,7 +34,10 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SELF = '.github/workflows/ci-ok.yml';
+/** The unfiltered pull-request workflow that runs on every pull request to main. */
+export const CI_WORKFLOW = '.github/workflows/ci.yml';
 const PASSED = new Set(['success', 'skipped', 'neutral']);
+const PUSH_FILE_ISSUE_CONCLUSIONS = new Set(['failure', 'startup_failure']);
 /** The events whose runs a verdict can read. */
 export const EVENTS = ['pull_request', 'merge_group'];
 const workflowPath = (run) => run.path?.replace(/@.*$/, '');
@@ -71,6 +78,20 @@ export function latestRuns(runs) {
 		if (!current || run.id > current.id) latest.set(run.path, run);
 	}
 	return [...latest.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Every `push` run that completed with `failure` or `startup_failure`.
+ * Unlike `latestRuns`, this keeps `SELF` and does not collapse runs by workflow path:
+ * a newer failed push run with jobs must not hide an earlier 0-job workflow-file failure
+ * on the same head commit.
+ * @param {{ id: number, run_attempt?: number, path: string, name: string, status: string,
+ *   conclusion: string | null, html_url?: string }[]} runs
+ */
+export function pushFailures(runs) {
+	return runs
+		.filter((run) => run.status === 'completed' && PUSH_FILE_ISSUE_CONCLUSIONS.has(run.conclusion))
+		.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '') || a.id - b.id);
 }
 
 /**
@@ -117,6 +138,25 @@ async function readRuns({ repository, sha, event, token, fetchImpl }) {
 	throw new Error('More than 1,000 workflow runs for one commit; the list may be cut short');
 }
 
+async function readRunJobCount({ repository, runId, token, fetchImpl }) {
+	const response = await fetchImpl(
+		`https://api.github.com/repos/${repository}/actions/runs/${runId}/jobs?per_page=1`,
+		{
+			headers: {
+				Accept: 'application/vnd.github+json',
+				Authorization: `Bearer ${token}`,
+				'X-GitHub-Api-Version': '2022-11-28',
+			},
+		}
+	);
+	if (!response.ok)
+		throw new Error(`GitHub returned ${response.status} for the jobs of workflow run ${runId}`);
+	const body = await response.json();
+	if (typeof body.total_count === 'number') return body.total_count;
+	if (Array.isArray(body.jobs)) return body.jobs.length;
+	throw new Error(`GitHub returned an unexpected jobs payload for workflow run ${runId}`);
+}
+
 const line = (run) => `${run.name}: ${run.conclusion ?? run.status} ${run.html_url ?? ''}`.trim();
 
 /**
@@ -129,7 +169,7 @@ export async function waitForVerdict({
 	sha,
 	token,
 	event = 'pull_request',
-	expected = [],
+	expected = event === 'pull_request' ? [CI_WORKFLOW] : [],
 	fetchImpl = fetch,
 	sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
 	log = console.log,
@@ -143,12 +183,35 @@ export async function waitForVerdict({
 	const began = now();
 	const deadline = began + timeoutMs;
 	await sleep(settleMs);
+	const pushRunsWithJobs = new Set();
 	let succeededAt = null;
 	while (now() < deadline) {
 		const result = verdict(await readRuns({ repository, sha, event, token, fetchImpl }), expected);
 		if (result.state === 'failure') {
 			for (const run of result.failed) log(`FAILED ${line(run)}`);
 			return { code: 1, result };
+		}
+		if (event === 'pull_request') {
+			// GitHub reports an unparseable or otherwise invalid workflow file as a completed
+			// `failure` or `startup_failure` run on `push` with 0 jobs and starts no `pull_request`
+			// run for it (#3330).
+			const pushRuns = await readRuns({ repository, sha, event: 'push', token, fetchImpl });
+			const fileIssues = [];
+			for (const run of pushFailures(pushRuns)) {
+				const key = `${run.id}:${run.run_attempt ?? 1}`;
+				if (pushRunsWithJobs.has(key)) continue;
+				if ((await readRunJobCount({ repository, runId: run.id, token, fetchImpl })) === 0)
+					fileIssues.push(run);
+				else pushRunsWithJobs.add(key);
+			}
+			if (fileIssues.length > 0) {
+				for (const run of fileIssues)
+					log(`FAILED WORKFLOW FILE ${line(run)} (push run failed with 0 jobs)`);
+				return {
+					code: 1,
+					result: { ...result, state: 'failure', failed: [...result.failed, ...fileIssues] },
+				};
+			}
 		}
 		if (result.missing.length > 0 && now() - began >= startMs) {
 			for (const path of result.missing) log(`NOT STARTED ${path}: no ${event} run on ${sha}`);
@@ -177,8 +240,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 	const event = process.env.RUN_EVENT || 'pull_request';
 	let expected = null;
 	try {
-		// A merge group's verdict needs the list: an unreadable one is an error, not an empty list.
-		expected = event === 'merge_group' ? mergeGroupWorkflows(process.cwd()) : [];
+		// A merge group expects every merge_group workflow; a pull request always expects ci.yml,
+		// which has no path filter and runs the strict workflow YAML gate (#3330).
+		expected = event === 'merge_group' ? mergeGroupWorkflows(process.cwd()) : [CI_WORKFLOW];
 	} catch (error) {
 		console.error(`ci-verdict: ${error.message}`);
 	}

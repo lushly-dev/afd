@@ -32,6 +32,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { matchesFilters, readTrigger } from './affected/suites.mjs';
+import { validateWorkflowYaml } from './ci/check-workflow-yaml.mjs';
 
 export const AFD_BASE =
 	"AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}";
@@ -344,6 +345,10 @@ export function mergeGroupProblems(workflows) {
 		} catch (error) {
 			say(`unreadable (${error.message})`);
 			continue;
+		}
+		const yamlCheck = validateWorkflowYaml(text);
+		if (!yamlCheck.valid) {
+			for (const err of yamlCheck.errors) say(`invalid YAML (${err})`);
 		}
 		const { triggers, jobs, group } = workflow;
 		const queued = triggers.has('merge_group');
