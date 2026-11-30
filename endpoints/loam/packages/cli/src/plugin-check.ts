@@ -633,11 +633,30 @@ export async function pluginCheck(options: { dir?: string } = {}): Promise<Plugi
 	}
 	if (refusals.length > 0) return refused(unique(refusals), { form: found.form, manifest });
 
-	const files: BundleFile[] = [];
-	for (const { path, source: at, size, seen, dirs } of appListed) {
-		const read = await sha256Seen(at, seen, dirs);
-		if (!read.ok) return refused([readRefusal(path, path, read)], { form: found.form, manifest });
-		files.push({ path, source: at, size, sha256: read.sha256 });
+	const files = new Array<BundleFile>(appListed.length);
+	const failedByIndex = new Map<number, Finding>();
+	let next = 0;
+	const workers = Math.min(16, appListed.length);
+	await Promise.all(
+		Array.from({ length: workers }, async () => {
+			while (next < appListed.length && failedByIndex.size === 0) {
+				const index = next++;
+				const entry = appListed[index];
+				if (!entry) break;
+				const { path, source: at, size, seen, dirs } = entry;
+				const read = await sha256Seen(at, seen, dirs);
+				if (!read.ok) {
+					failedByIndex.set(index, readRefusal(path, path, read));
+					return;
+				}
+				files[index] = { path, source: at, size, sha256: read.sha256 };
+			}
+		})
+	);
+	if (failedByIndex.size > 0) {
+		const first = Math.min(...failedByIndex.keys());
+		const finding = failedByIndex.get(first);
+		if (finding) return refused([finding], { form: found.form, manifest });
 	}
 	files.push(...engineListed);
 	files.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));

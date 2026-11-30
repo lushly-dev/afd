@@ -57,6 +57,7 @@ const handler: CommandHandler = async (name, input) => {
 	return command.handler(parsed.data, {});
 };
 
+// Transforming and importing the todo example's TypeScript commands can exceed Vitest's 10 s hook default under parallel load (#3049).
 beforeAll(async () => {
 	// The example's commands start with an in-memory store until a server chooses one; the
 	// variable keeps any later store choice in memory too
@@ -65,7 +66,7 @@ beforeAll(async () => {
 	const url = pathToFileURL(join(TODO_EXAMPLE, 'backends/typescript/src/commands/index.ts')).href;
 	const example = (await import(url)) as { allCommands: ExampleCommand[] };
 	commands = example.allCommands;
-});
+}, 30_000);
 
 afterAll(() => {
 	vi.restoreAllMocks();

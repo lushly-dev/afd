@@ -296,7 +296,7 @@ describe('SqliteStore', () => {
 		expect(history).toHaveLength(writers.length * perWriter);
 		expect(history.map((change) => change.seq)).toEqual(history.map((_, index) => index + 1));
 		expect(new Set(history.map((change) => change.ids[0])).size).toBe(history.length);
-	});
+	}, 30_000); // 80 synchronous=FULL WAL commits across 4 stores can exceed Vitest's 5 s default under parallel pnpm check (#3370).
 
 	it('seeds a database it creates, and only that one', async () => {
 		const path = join(dir, 'seeded.db');

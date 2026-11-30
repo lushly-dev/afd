@@ -9,14 +9,24 @@
 let loading: Promise<void> | null = null;
 
 export function definePalette(): Promise<void> {
-	loading ??= Promise.all([import('./palette.js'), import('./resize-handle.js')]).then(
-		async ([{ LoamPalette, paletteDefinition }, { LoamResizeHandle, resizeHandleDefinition }]) => {
-			if (!customElements.get(paletteDefinition.name)) await LoamPalette.define(paletteDefinition);
-			if (!customElements.get(resizeHandleDefinition.name)) {
-				await LoamResizeHandle.define(resizeHandleDefinition);
+	loading ??= Promise.all([import('./palette.js'), import('./resize-handle.js')])
+		.then(
+			async ([
+				{ LoamPalette, paletteDefinition },
+				{ LoamResizeHandle, resizeHandleDefinition },
+			]) => {
+				if (!customElements.get(paletteDefinition.name))
+					await LoamPalette.define(paletteDefinition);
+				if (!customElements.get(resizeHandleDefinition.name)) {
+					await LoamResizeHandle.define(resizeHandleDefinition);
+				}
 			}
-		}
-	);
+		)
+		.catch((cause: unknown) => {
+			// Clear cached rejection so a subsequent preparePalette() retries the chunk load (#3109).
+			loading = null;
+			throw cause;
+		});
 	return loading;
 }
 

@@ -61,20 +61,26 @@ export class ShellPalette {
 
 	/** Load and define the palette once, and give it its host. */
 	prepare(): Promise<LoamPalette | null> {
-		this.#palette ??= this.#define().then(() => {
-			const { palette, kernel } = this.#shell;
-			if (!palette || !kernel) {
-				// Not rendered yet: try again on the next call rather than keep the miss.
+		this.#palette ??= this.#define()
+			.then(() => {
+				const { palette, kernel } = this.#shell;
+				if (!palette || !kernel) {
+					// Not rendered yet: try again on the next call rather than keep the miss.
+					this.#palette = null;
+					return null;
+				}
+				palette.host = {
+					search: (query) => this.#search(query),
+					run: (name) => this.#run(name),
+					close: () => void kernel.call('palette-close'),
+				};
+				return palette;
+			})
+			.catch((cause: unknown) => {
+				// Clear cached rejection so a subsequent prepare()/show() retries definePalette() (#3109).
 				this.#palette = null;
-				return null;
-			}
-			palette.host = {
-				search: (query) => this.#search(query),
-				run: (name) => this.#run(name),
-				close: () => void kernel.call('palette-close'),
-			};
-			return palette;
-		});
+				throw cause;
+			});
 		return this.#palette;
 	}
 
