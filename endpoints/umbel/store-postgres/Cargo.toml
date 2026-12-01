@@ -16,6 +16,8 @@ testkit = []
 
 [dependencies]
 umbel-store = { path = "../store" }
+umbel-store-lexical = { path = "../store-lexical" }
+tantivy = { version = "0.27", default-features = false }
 # Phase 6 specification, section 1 & 4.2: verified TLS 1.2/1.3 over rustls (`aws-lc-rs`),
 # SCRAM-SHA-256 with required `tls-server-end-point` channel binding, and bounded pooling.
 tokio-postgres = { version = "0.7.18" }
@@ -43,6 +45,7 @@ rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 umbel-store-postgres = { path = ".", features = ["testkit"] }
+umbel-store-embedded = { path = "../store-embedded" }
 umbel-testkit-pg = { path = "../testkit-pg" }
 umbel-store = { path = "../store", features = ["conformance"] }
 tempfile = "3"

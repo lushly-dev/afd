@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -358,6 +359,16 @@ impl SortedIdCache {
         guard.total_ids = 0;
     }
 
+    /// Whether this space has been marked retired on this instance.
+    #[must_use]
+    pub(crate) fn is_retired(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retired
+    }
+
     /// Number of non-expired cached id lists currently held (for operator `show` diagnostics).
     #[must_use]
     pub fn len(&self) -> usize {
@@ -401,8 +412,12 @@ impl SortedIdCache {
     }
 }
 
+/// Callback type invoked under `index_cache_gate.write()` to retire an opened [`crate::PgIndex`]
+/// cache and evict its in-memory handle map.
+pub(crate) type IndexRetireHook = dyn Fn() -> Result<(), StoreError> + Send + Sync;
+
 /// Shared PostgreSQL context for one space, held by [`crate::PgDocumentStore`],
-/// [`crate::PgGraphStore`] and [`crate::PgSpaceAdmin`].
+/// [`crate::PgGraphStore`], [`crate::PgIndex`] and [`crate::PgSpaceAdmin`].
 #[derive(Clone)]
 pub struct PgSpaceContext {
     pub(crate) pool: PgPool,
@@ -412,6 +427,16 @@ pub struct PgSpaceContext {
     pub(crate) schema: SchemaName,
     pub(crate) rotate_hours: u64,
     pub(crate) id_cache: Arc<SortedIdCache>,
+    pub(crate) index_cache_root: Option<PathBuf>,
+    /// Shared read/write gate serializing index-cache publication (`read`) against space
+    /// retirement cleanup (`write`, setting `*gate = true` so in-flight cold reads can never
+    /// recreate plaintext after retirement).
+    pub(crate) index_cache_gate: Arc<std::sync::RwLock<bool>>,
+    /// Every local index cache root configured on or opened against this shared context (including
+    /// clones), so `PgSpaceAdmin::new(ctx).retire()` removes every root before marking completion.
+    pub(crate) index_cache_roots: Arc<Mutex<Vec<PathBuf>>>,
+    /// Weak retire callbacks for every live `PgIndex` opened against this context.
+    pub(crate) index_retire_hooks: Arc<Mutex<Vec<std::sync::Weak<IndexRetireHook>>>>,
 }
 
 impl std::fmt::Debug for PgSpaceContext {
@@ -421,6 +446,7 @@ impl std::fmt::Debug for PgSpaceContext {
             .field("schema", &self.schema)
             .field("rotate_hours", &self.rotate_hours)
             .field("id_cache", &self.id_cache)
+            .field("index_cache_root", &self.index_cache_root)
             .finish_non_exhaustive()
     }
 }
@@ -444,7 +470,88 @@ impl PgSpaceContext {
             schema,
             rotate_hours: rotate_hours.max(1),
             id_cache: Arc::new(SortedIdCache::default()),
+            index_cache_root: None,
+            index_cache_gate: Arc::new(std::sync::RwLock::new(false)),
+            index_cache_roots: Arc::new(Mutex::new(Vec::new())),
+            index_retire_hooks: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Configure the local plaintext index cache root (`state/cache/index`) so
+    /// [`crate::PgSpaceAdmin::retire`] and retirement detection delete this space's cache
+    /// directory automatically (section 4.8).
+    #[must_use]
+    pub fn with_index_cache_root(mut self, root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        self.register_index_cache_root(&root);
+        self.index_cache_root = Some(root);
+        self
+    }
+
+    /// Register a local index cache root opened against this context (deduplicated).
+    pub(crate) fn register_index_cache_root(&self, root: &Path) {
+        let mut roots = self
+            .index_cache_roots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !roots.iter().any(|existing| existing == root) {
+            roots.push(root.to_path_buf());
+        }
+    }
+
+    /// Register a live `PgIndex` retire hook (invoked under `index_cache_gate.write()`).
+    pub(crate) fn register_index_retire_hook(&self, hook: std::sync::Weak<IndexRetireHook>) {
+        let mut hooks = self
+            .index_retire_hooks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        hooks.retain(|w| w.strong_count() > 0);
+        hooks.push(hook);
+    }
+
+    /// Snapshot every cache root registered on this context (and any clones).
+    pub(crate) fn registered_index_cache_roots(&self) -> Vec<PathBuf> {
+        let mut roots = self
+            .index_cache_roots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(primary) = &self.index_cache_root
+            && !roots.iter().any(|existing| existing == primary)
+        {
+            roots.push(primary.clone());
+        }
+        roots
+    }
+
+    /// Run every live registered index retire hook while the caller holds `index_cache_gate.write()`.
+    pub(crate) fn run_index_retire_hooks_locked(&self) -> Result<(), StoreError> {
+        let live: Vec<Arc<IndexRetireHook>> = {
+            let mut hooks = self
+                .index_retire_hooks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            hooks.retain(|w| w.strong_count() > 0);
+            hooks.iter().filter_map(std::sync::Weak::upgrade).collect()
+        };
+        let mut first_err: Option<StoreError> = None;
+        for hook in live {
+            if let Err(err) = hook()
+                && first_err.is_none()
+            {
+                first_err = Some(err);
+            }
+        }
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    /// Configured local index cache root, if any.
+    #[must_use]
+    pub fn index_cache_root(&self) -> Option<&Path> {
+        self.index_cache_root.as_deref()
     }
 
     /// Override the sorted-id cache TTL (clamped to at most 60 seconds; useful for tests).

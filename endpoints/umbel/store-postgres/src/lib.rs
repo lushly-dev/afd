@@ -25,9 +25,12 @@
 //!   lease, `EpochInUse` reference checking across all 17 epoch-bearing tables, and [`PgKeyAdmin`].
 //! - [`space`]: shared [`PgSpaceContext`] holding the pool, keyring cache, runtime, and bounded
 //!   host-side UTF-8 sorted-id cache ([`SortedIdCache`]).
-//! - [`documents`], [`graph`], [`admin`]: PostgreSQL implementations of [`umbel_store::DocumentStore`],
-//!   [`umbel_store::GraphStore`], and [`umbel_store::StoreAdmin`] (including MVCC snapshot archive
-//!   export/import and crash-safe space retirement).
+//! - [`documents`], [`graph`], [`index`], [`admin`]: PostgreSQL implementations of
+//!   [`umbel_store::DocumentStore`], [`umbel_store::GraphStore`], [`umbel_store::SearchIndex`]
+//!   (`PgIndex` over [`PgDirectory`], 1 MiB sealed chunks, CAS generation, dedicated-connection
+//!   `INDEX_WRITER_LOCK`, deferred deletion, and local mode-`0700` cache), and
+//!   [`umbel_store::StoreAdmin`] (including MVCC snapshot archive export/import and crash-safe
+//!   space retirement).
 
 pub mod admin;
 mod archive;
@@ -36,6 +39,7 @@ pub mod documents;
 mod documents_codec;
 mod error;
 pub mod graph;
+pub mod index;
 pub mod keyring;
 pub mod keyservice;
 pub mod migrate;
@@ -52,6 +56,8 @@ pub mod space;
 pub mod tx;
 
 pub use admin::PgSpaceAdmin;
+#[cfg(feature = "testkit")]
+pub use admin::{ShowBeforeBareCountHook, set_show_before_bare_count_hook};
 pub use archive::PgSpaceSnapshot;
 pub use connect::{
     DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS, DEFAULT_LOCK_TIMEOUT_MS, DEFAULT_POOL_SIZE,
@@ -61,6 +67,17 @@ pub use connect::{
 };
 pub use documents::PgDocumentStore;
 pub use graph::PgGraphStore;
+#[cfg(feature = "testkit")]
+pub use index::{
+    AfterPublishBeforeReopenHook, OpenAfterPinHook, ReloadBeforeLockHook, UploadAfterChunkHook,
+    set_after_publish_before_reopen_hook, set_open_after_pin_hook, set_reload_before_lock_hook,
+    set_upload_after_chunk_hook,
+};
+pub use index::{
+    DEFAULT_DELETE_GRACE, INDEX_CHUNK_BYTES, PgDirectory, PgIndex,
+    cleanup_unregistered_index_caches, cleanup_unregistered_index_caches_from_db,
+    remove_space_index_cache,
+};
 pub use keyring::{
     ATTEST_KEY, DEFAULT_GENERATION_CHECK_INTERVAL, EpochEntryMeta, EpochState, ErasureHorizon,
     FilesKeyring, KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION, KEYRING_TABLES, Keyring, KeyringBackend,

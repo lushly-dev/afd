@@ -32,7 +32,7 @@ use umbel_store::{
 };
 use umbel_store_postgres::{
     DEFAULT_ROTATE_HOURS, KeyService, Keyring, KeyringBackend, LookupDomain, PaddingBucket,
-    PgAdminConnection, PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore, PgPool,
+    PgAdminConnection, PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore, PgIndex, PgPool,
     PgRoleCredentials, PgSpaceAdmin, PgSpaceContext, Pkcs11Config, Pkcs11KeyService,
     PostgresKeyring, SchemaName, TestKeyService, TxAccess, ValueAad, begin_read_tx,
     check_readable_head, encode_hex, fill_random, lookup_value, migrate_keyring, migrate_meta,
@@ -309,10 +309,17 @@ fn pg_sealed_under(dir: &Path, _space: &str, row: SealedRow<'_>) -> Result<u64, 
 
 fn build_stores_from_dir(dir: &Path) -> Result<Stores, StoreError> {
     let desc = read_descriptor(dir)?;
-    let ctx = open_context(&desc)?;
-    let admin = Arc::new(PgSpaceAdmin::new(ctx.clone()));
+    let cache_root = dir.join("index-cache");
+    let ctx = open_context(&desc)?.with_index_cache_root(&cache_root);
+    let pre_admin = PgSpaceAdmin::new(ctx.clone());
     // Section 6.3: opening a space with an unfinished retire mark rolls it forward immediately.
-    admin.open_and_roll_forward()?;
+    pre_admin.open_and_roll_forward()?;
+    let index = Arc::new(PgIndex::open(
+        ctx.clone(),
+        &cache_root,
+        Duration::from_secs(5),
+    )?);
+    let admin = Arc::new(PgSpaceAdmin::new(ctx.clone()).with_index(Arc::clone(&index)));
     let docs = Arc::new(PgDocumentStore::new(ctx.clone()));
     let graph = Arc::new(PgGraphStore::new(ctx));
 
@@ -324,7 +331,7 @@ fn build_stores_from_dir(dir: &Path) -> Result<Stores, StoreError> {
     Ok(Stores {
         documents: docs,
         graph,
-        index: None,
+        index: Some(index),
         memory: None,
         memory_restore: None,
         lane: None,
@@ -485,8 +492,7 @@ fn core_conformance_groups_against_postgres_and_softhsm() {
             "access",
             "graph",
         ],
-        // `IndexStore` arrives in phase 6 step 4d (`stores.index` is `None` in step 4c).
-        &["access::the_index_honours_the_reader_filter"],
+        &[],
     );
 }
 
@@ -495,6 +501,16 @@ fn v4_conformance_groups_against_postgres_and_softhsm() {
     run_conformance_with_clusters(
         "conformance::v4_conformance_groups_against_postgres_and_softhsm",
         &["admin", "archive", "rotation"],
+        &[],
+    );
+}
+
+// --- Step 4d (#3309): PostgreSQL lexical index conformance groups (`index`, `exactness`) ---
+#[test]
+fn index_conformance_groups_against_postgres_and_softhsm() {
+    run_conformance_with_clusters(
+        "conformance::index_conformance_groups_against_postgres_and_softhsm",
+        &["index", "exactness"],
         &[],
     );
 }
