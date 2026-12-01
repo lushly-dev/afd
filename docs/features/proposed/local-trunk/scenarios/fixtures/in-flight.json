@@ -1,0 +1,43 @@
+{
+	"cells": [
+		{
+			"branch": "feat/web-table",
+			"issues": [213],
+			"thread": "thread-11",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		},
+		{
+			"branch": "fix/billing-rounding",
+			"issues": [205],
+			"thread": "thread-5",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/billing-rounding"
+		}
+	],
+	"worktrees": {
+		"wt/billing-rounding": {
+			"branch": "fix/billing-rounding",
+			"head": "0000000000000000000000000000000000009020",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["packages/billing/src/round.ts"],
+			"review": "passed",
+			"clean": true
+		}
+	},
+	"changes": [
+		{
+			"change": "c-90",
+			"branch": "feat/web-table",
+			"issues": [213],
+			"state": "validating",
+			"units": ["package:web"],
+			"stepsToFinish": 9
+		}
+	]
+}

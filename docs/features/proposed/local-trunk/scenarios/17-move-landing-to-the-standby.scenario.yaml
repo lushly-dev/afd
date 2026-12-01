@@ -1,0 +1,80 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# This runs on the standby, where the owner has started the gateway. He calls the recovery himself:
+# a caller that names a session is refused it (CONFIRMATION_REQUIRED), which the plugin's tests
+# cover. The trunk host going silent is fixture state.
+name: Move landing to the standby when the trunk host is lost
+description: >-
+  When the trunk host dies, I want to be told within minutes and to move landing to the standby
+  with main, the changes in flight and their records intact, so that losing one machine stops
+  landing only until I confirm the move and loses nothing.
+job: move-landing-to-the-standby
+tags: [t3]
+fixture:
+  file: fixtures/standby.json
+  base: trunk.json
+steps:
+  - description: The standby has raised the loss of the trunk host
+    command: lane-status
+    expect:
+      success: true
+      data:
+        openEvents:
+          - { type: trunk-lost, needsOwner: take-over }
+  - description: The trunk host reads unreachable, and the standby holds everything it acknowledged
+    command: lane-host-list
+    expect:
+      success: true
+      data:
+        machines:
+          - { id: trunk, reachable: false }
+          - { id: standby, reachable: true, ready: true, standby: { behind: 0 } }
+          - { id: laptop, ready: false }
+  - description: An ordinary move is refused, pointing to recovery
+    command: lane-host-set
+    input: { id: standby }
+    expect:
+      success: false
+      error:
+        code: LANE_BUSY
+        recovery: { kind: external }
+        suggestion: { contains: recover }
+  - description: Recovery makes the standby the trunk host under a new epoch, with nothing missing
+    command: lane-host-set
+    input: { id: standby, recover: true }
+    expect:
+      success: true
+      data:
+        host: { id: standby }
+        rebuilt: { queue: 2 }
+        trunk:
+          epoch: 4
+          main: { matches: '0120$' }
+          missingLandings: 0
+  - description: The changes in flight are still in flight, and the lane says it has no standby now
+    command: lane-status
+    expect:
+      success: true
+      data:
+        host: { id: standby, isLaneHost: true }
+        queue: { length: 2 }
+        trunk:
+          epoch: 4
+          standby: { machine: null }
+        openEvents:
+          - { type: standby-missing }
+  - description: A machine that is not ready cannot be the new standby
+    command: lane-standby-set
+    input: { id: laptop }
+    expect:
+      success: false
+      error:
+        code: HOST_NOT_READY
+        recovery: { kind: external }
+        message: disk
+  - description: A cell hands over to the new host as before
+    command: lane-enqueue
+    input: { worktree: wt/next, title: Add the regional tax table, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        state: queued

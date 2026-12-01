@@ -1,0 +1,54 @@
+{
+	"trunk": {
+		"mirror": {
+			"state": "unreachable",
+			"lastPushAt": "2030-03-04T09:10:00Z"
+		}
+	},
+	"cells": [
+		{
+			"branch": "fix/billing-rounding",
+			"issues": [205],
+			"thread": "thread-5",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/billing-rounding"
+		},
+		{
+			"branch": "feat/web-title",
+			"issues": [207],
+			"thread": "thread-14",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/web-title"
+		}
+	],
+	"worktrees": {
+		"wt/billing-rounding": {
+			"branch": "fix/billing-rounding",
+			"head": "0000000000000000000000000000000000009020",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["packages/billing/src/round.ts"],
+			"review": "passed",
+			"clean": true
+		},
+		"wt/web-title": {
+			"branch": "feat/web-title",
+			"head": "0000000000000000000000000000000000009051",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["apps/web/src/title.ts"],
+			"review": "passed",
+			"clean": true
+		}
+	},
+	"slowRuns": [
+		{
+			"at": "0000000000000000000000000000000000000102",
+			"result": "passed"
+		}
+	]
+}

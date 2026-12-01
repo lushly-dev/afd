@@ -1,0 +1,128 @@
+{
+	"app": "factory",
+	"repository": "example-org/example-repo",
+	"thisMachine": "trunk",
+	"laneHost": "trunk",
+	"lane": {
+		"running": true,
+		"paused": false,
+		"runId": "run-7"
+	},
+	"dials": {
+		"lane.slots": 4,
+		"lane.queueMax": 40,
+		"lane.replicate": true,
+		"green.maxLagMinutes": 60,
+		"lane.waitWarnMinutes": 30
+	},
+	"machines": [
+		{
+			"id": "trunk",
+			"name": "Trunk host",
+			"reachable": true,
+			"ready": true,
+			"cores": 16,
+			"memoryGb": 64,
+			"missing": []
+		},
+		{
+			"id": "standby",
+			"name": "Main agent runner",
+			"reachable": true,
+			"ready": true,
+			"cores": 10,
+			"memoryGb": 62,
+			"missing": []
+		},
+		{
+			"id": "laptop",
+			"name": "Laptop",
+			"reachable": true,
+			"ready": false,
+			"cores": 10,
+			"memoryGb": 24,
+			"missing": ["disk"]
+		}
+	],
+	"trunk": {
+		"epoch": 3,
+		"main": "0000000000000000000000000000000000000100",
+		"green": "0000000000000000000000000000000000000100",
+		"mirror": {
+			"remote": "github",
+			"ref": "main",
+			"at": "0000000000000000000000000000000000000100",
+			"state": "current",
+			"lastPushAt": "2030-03-04T10:00:00Z"
+		},
+		"standby": {
+			"machine": "standby",
+			"at": "0000000000000000000000000000000000000100",
+			"reachable": true
+		}
+	},
+	"units": [
+		{
+			"unit": "package:parser",
+			"paths": ["packages/parser/**"],
+			"dependsOn": []
+		},
+		{
+			"unit": "package:exporter",
+			"paths": ["packages/exporter/**"],
+			"dependsOn": ["package:parser"]
+		},
+		{
+			"unit": "package:web",
+			"paths": ["apps/web/**"],
+			"dependsOn": ["package:exporter"]
+		},
+		{
+			"unit": "package:billing",
+			"paths": ["packages/billing/**"],
+			"dependsOn": []
+		}
+	],
+	"sharedPaths": ["pnpm-lock.yaml", "package.json", "tsconfig.json"],
+	"checks": [
+		{
+			"check": "unit",
+			"tier": "fast"
+		},
+		{
+			"check": "final",
+			"tier": "slow"
+		}
+	],
+	"results": [
+		{
+			"unit": "package:parser",
+			"check": "unit",
+			"digest": "d-parser-100",
+			"result": "passed"
+		},
+		{
+			"unit": "package:exporter",
+			"check": "unit",
+			"digest": "d-exporter-100",
+			"result": "passed"
+		},
+		{
+			"unit": "package:web",
+			"check": "unit",
+			"digest": "d-web-100",
+			"result": "passed"
+		},
+		{
+			"unit": "package:billing",
+			"check": "unit",
+			"digest": "d-billing-100",
+			"result": "passed"
+		}
+	],
+	"changes": [],
+	"cells": [],
+	"worktrees": {},
+	"events": [],
+	"issues": []
+}

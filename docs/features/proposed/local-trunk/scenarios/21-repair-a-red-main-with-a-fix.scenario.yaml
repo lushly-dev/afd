@@ -1,0 +1,63 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# A main that fails the full suite at the lane's first start is fixture state: the fault predates
+# the trunk, so no landed change can be reverted.
+name: Repair a red main by fixing forward
+description: >-
+  When main is red and no revert repairs it, as when the fault predates the trunk or two changes
+  break only together, I want a change marked as the fix to be checked and landed while everything
+  else is held, so that a paused lane can always be brought back.
+job: repair-a-red-main-with-a-fix
+tags: [t1]
+fixture:
+  file: fixtures/red-start.json
+  base: trunk.json
+steps:
+  - description: At its first start the lane found main red, paused and set no last passed commit
+    command: lane-status
+    expect:
+      success: true
+      data:
+        paused: true
+        trunk:
+          green: null
+        openEvents:
+          - { id: ev-9, type: main-broken, needsOwner: main-red, unit: package:web }
+  - description: A fix that names no open event is refused
+    command: lane-enqueue
+    input: { worktree: wt/next, title: Add the regional tax table, body_file: change-body.md, fixes: ev-999 }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        recovery: { kind: call, command: lane-status }
+        suggestion: { contains: lane-status }
+  - description: Ordinary work is accepted and held
+    command: lane-enqueue
+    input: { worktree: wt/next, title: Add the regional tax table, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        state: held
+  - description: The change marked as the fix is queued while the lane is paused
+    command: lane-enqueue
+    input: { worktree: wt/main-fix, title: Render the export page with no rows, body_file: change-body.md, fixes: ev-9 }
+    expect:
+      success: true
+      data:
+        state: queued
+        fixes: ev-9
+  - description: The lane checks and lands the fix, the full suite passes at the new tip, and the lane resumes itself
+    command: lane-run
+    input: { steps: 4 }
+    expect:
+      success: true
+  - description: The last passed commit is set, the event is answered and the held work is queued
+    command: lane-status
+    expect:
+      success: true
+      data:
+        paused: false
+        trunk:
+          green: { matches: '0101$' }
+        openEvents: { length: 0 }
+        held: { length: 0 }

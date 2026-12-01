@@ -1,0 +1,62 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# This runs on the machine that was the trunk host before the standby took over.
+name: Refuse a returning host that lost the role
+description: >-
+  When the machine that used to be the trunk host comes back after the standby took over, I want
+  it to refuse to land, follow the new host and be made the standby, so that main never has two
+  writers and the next loss is covered again.
+job: refuse-a-returning-host
+tags: [t3]
+fixture:
+  file: fixtures/returned.json
+  base: trunk.json
+steps:
+  - description: Starting the lane here is refused, naming where the role went
+    command: lane-start
+    expect:
+      success: false
+      error:
+        code: NOT_LANE_HOST
+        recovery: { kind: call, command: lane-host-list }
+        message: standby
+        suggestion: { contains: lane-host-list }
+  - description: A lane loop left running from before lands nothing
+    command: lane-run
+    input: { steps: 1 }
+    expect:
+      success: false
+      error:
+        code: NOT_LANE_HOST
+        recovery: { kind: call, command: lane-host-list }
+        suggestion: { contains: lane-host-list }
+  - description: Status names the new host and reads its main and epoch
+    command: lane-status
+    expect:
+      success: true
+      data:
+        host: { id: trunk, isLaneHost: false, laneHost: standby }
+        trunk:
+          epoch: 4
+          main: { matches: '0124$' }
+  - description: A cell on this machine hands over to the new host as from any other machine
+    command: lane-handoff
+    input: { worktree: wt/local, title: Trim a leading space too, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        state: queued
+  - description: This machine becomes the standby once it holds the new host's main and records
+    command: lane-standby-set
+    input: { id: trunk }
+    expect:
+      success: true
+      data:
+        standby: { machine: trunk, behind: 0 }
+  - description: The lane has a standby again, and the event that said it had none is answered
+    command: lane-status
+    expect:
+      success: true
+      data:
+        trunk:
+          standby: { machine: trunk }
+        openEvents: { length: 0 }

@@ -1,0 +1,60 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# The cell that reviews the imported head, and its worktree, are fixture state.
+name: Take a pull request from a person outside the factory
+description: >-
+  When a person outside opens a pull request on GitHub, I want it brought in as a change once
+  GitHub's own runners passed it, reviewed and handed over by a cell like any other work, landed
+  with its author kept and the pull request closed with a link, so that outside work still
+  arrives and its code never runs on the trunk host unreviewed.
+job: take-an-outside-pull-request
+tags: [t4]
+fixture:
+  file: fixtures/outside.json
+  base: trunk.json
+steps:
+  - description: A pull request whose hosted check has not finished is refused for now
+    command: change-import
+    input: { pr: 502 }
+    expect:
+      success: false
+      error:
+        code: CHECKS_NOT_PASSED
+        recovery: { kind: retry }
+        message: pending
+  - description: A passed pull request becomes a change that waits for its review
+    command: change-import
+    input: { pr: 501 }
+    expect:
+      success: true
+      data:
+        change: { matches: '^c-' }
+        origin: outside
+        state: imported
+        ref: { contains: refs/factory/import/ }
+        author: { login: sample-contributor }
+  - description: The reviewed head is handed over under the change the import made
+    command: lane-enqueue
+    input: { worktree: wt/import-501, title: Trim a trailing tab too, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        change: "${{ steps[1].data.change }}"
+        state: queued
+  - description: The lane checks and lands it, and the full suite passes it
+    command: lane-run
+    input: { steps: 5 }
+    expect:
+      success: true
+  - description: It landed with its author kept, and the pull request is closed with a link
+    command: change-get
+    input: { change: "${{ steps[1].data.change }}" }
+    expect:
+      success: true
+      data:
+        state: landed
+        origin: outside
+        author: { login: sample-contributor }
+        pullRequest:
+          number: 501
+          state: closed
+          comment: { contains: landed }

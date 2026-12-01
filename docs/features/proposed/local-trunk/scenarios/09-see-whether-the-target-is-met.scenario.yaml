@@ -1,0 +1,85 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+name: See whether the landing target is met, and what limits it
+description: >-
+  When I ask how the factory is doing against its landing target, I want the rate, the time to
+  land and where that time went, the cost in checks, the collisions, the reverts and what bounded
+  the rate, so that I adjust the right thing and never read a low number as a slow lane when the
+  cells sent little.
+job: see-whether-the-target-is-met
+tags: [t1]
+fixture:
+  file: fixtures/report.json
+  base: trunk.json
+steps:
+  - description: The run's numbers as counts, under the names the telemetry gives them
+    command: lane-report
+    expect:
+      success: true
+      data:
+        run: run-7
+        landingsPerWeek: 917
+        landingsPerDay: 131
+        landingsPerHourPeak: 22
+        timeToLandMinutes:
+          p50: 6
+          p90: 19
+          parts: { waitingForSlot: 1.5, checking: 3, waitingBehind: 1, treeChecks: 0.5 }
+        conflictsAtHandOverPerLanding: 0.034
+        conflictsInFlightPerLanding: 0.01
+        checkFailedPerLanding: 0.024
+        checkCoreMinutesPerLanding: 11.5
+        reusedShare: 0.4
+        wideShare: 0.08
+        slotBusyShare: 0.31
+        slowRunMinutes: { p50: 11, p90: 13 }
+        greenLagMinutes: { p50: 14, p90: 24 }
+        revertsPerLanding: 0.007
+        mainBrokenPerWeek: 1
+        pausedMinutesPerWeek: 0
+        auditMismatches: 0
+        testsInSuite: 4812
+        mirrorLagMinutes: 15
+        ownerWaitHours: 0.5
+        wakesPer100Landings: 9
+        refusals: { CONFLICT: 31 }
+  - description: What bounded the rate is named, so a low week is not read as a slow lane
+    command: lane-report
+    expect:
+      success: true
+      data:
+        target: { perWeek: 1000, met: false, limitedBy: supply }
+  - description: The same for the last full week
+    command: lane-report
+    input: { window: week }
+    expect:
+      success: true
+      data:
+        window: week
+        landingsPerWeek: 917
+  - description: The change from the run before
+    command: lane-report
+    input: { compare: run-6 }
+    expect:
+      success: true
+      data:
+        compare: run-6
+        delta:
+          landingsPerWeek: 120
+          timeToLandMinutes: { p50: -3 }
+  - description: The change from the baseline taken on GitHub's queue
+    command: lane-report
+    input: { compare: baseline }
+    expect:
+      success: true
+      data:
+        compare: baseline
+        delta:
+          timeToLandMinutes: { p50: -32, p90: -76 }
+  - description: A run that does not exist is refused
+    command: lane-report
+    input: { run: run-99 }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        recovery: { kind: fix-input, needs: [run] }

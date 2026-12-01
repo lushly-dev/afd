@@ -1,0 +1,50 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+name: Stay in the lane when the change ahead of mine fails
+description: >-
+  When the change mine was checked on top of fails and is returned, I want mine checked again
+  without it and kept in the lane, so that another cell's failure is never counted against my
+  change or returned to me.
+job: survive-the-change-ahead-failing
+tags: [t2]
+fixture:
+  file: fixtures/ahead-fails.json
+  base: trunk.json
+steps:
+  - description: The lane checks both; the earlier change fails
+    command: lane-run
+    input: { steps: 3 }
+    expect:
+      success: true
+  - description: Only the failing change is returned
+    command: lane-wait
+    input: { consumer: foreman, timeout_ms: 1000, session: thread-foreman }
+    expect:
+      success: true
+      data:
+        events:
+          - { type: ejected, branch: fix/parser-nulls, reason: check-failed }
+  - description: The later change is being checked again without it, with no ejection on its record
+    command: change-get
+    input: { change: c-32 }
+    expect:
+      success: true
+      data:
+        state: validating
+        behind: []
+        rerun: { reason: ahead-ejected }
+        ejections: { length: 0 }
+  - description: The lane finishes that check
+    command: lane-run
+    input: { steps: 2 }
+    expect:
+      success: true
+  - description: The later change landed, and its cell was never ejected
+    command: lane-status
+    expect:
+      success: true
+      data:
+        trunk:
+          main: { matches: '0101$' }
+        cells:
+          - { branch: fix/parser-nulls, ejections: 1 }
+          - { branch: fix/reader-trim, ejections: 0 }

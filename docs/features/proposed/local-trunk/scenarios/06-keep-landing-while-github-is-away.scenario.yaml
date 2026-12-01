@@ -1,0 +1,56 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# GitHub coming back happens outside the commands; the catch-up push is for the plugin's tests.
+name: Keep landing while GitHub is unreachable
+description: >-
+  When GitHub is down or refuses the mirror push, I want changes to keep landing and the lane to
+  say once that the mirror is behind, so that an outage at GitHub costs publishing time and no
+  landing.
+job: keep-landing-while-github-is-away
+tags: [t1]
+fixture:
+  file: fixtures/mirror-away.json
+  base: trunk.json
+steps:
+  - description: A change is accepted as on any other day
+    command: lane-enqueue
+    input: { worktree: wt/billing-rounding, title: Round invoice totals half to even, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        state: queued
+  - description: So is a second
+    command: lane-enqueue
+    input: { worktree: wt/web-title, title: Show the table name in the page title, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        state: queued
+  - description: The lane checks and lands both, and the full suite passes them
+    command: lane-run
+    input: { steps: 6 }
+    expect:
+      success: true
+  - description: Both landed
+    command: change-list
+    input: { state: landed }
+    expect:
+      success: true
+      data:
+        changes: { length: 2 }
+  - description: The lane is not paused, and the mirror is two failed pushes behind with one open event
+    command: lane-status
+    expect:
+      success: true
+      data:
+        paused: false
+        trunk:
+          mirror: { state: unreachable }
+        openEvents: { length: 1 }
+  - description: That one event says the mirror is behind
+    command: lane-wait
+    input: { consumer: foreman, timeout_ms: 1000, session: thread-foreman }
+    expect:
+      success: true
+      data:
+        events:
+          - { type: mirror-behind }

@@ -1,0 +1,105 @@
+{
+	"thisMachine": "standby",
+	"machines": [
+		{
+			"id": "trunk",
+			"name": "Trunk host",
+			"reachable": false,
+			"ready": false,
+			"cores": 16,
+			"memoryGb": 64,
+			"missing": []
+		},
+		{
+			"id": "standby",
+			"name": "Main agent runner",
+			"reachable": true,
+			"ready": true,
+			"cores": 10,
+			"memoryGb": 62,
+			"missing": []
+		},
+		{
+			"id": "laptop",
+			"name": "Laptop",
+			"reachable": true,
+			"ready": false,
+			"cores": 10,
+			"memoryGb": 24,
+			"missing": ["disk"]
+		}
+	],
+	"trunk": {
+		"main": "0000000000000000000000000000000000000120",
+		"green": "0000000000000000000000000000000000000118",
+		"standby": {
+			"machine": "standby",
+			"at": "0000000000000000000000000000000000000120",
+			"reachable": true
+		}
+	},
+	"cells": [
+		{
+			"branch": "feat/a",
+			"issues": [221],
+			"thread": "thread-21",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		},
+		{
+			"branch": "feat/b",
+			"issues": [222],
+			"thread": "thread-22",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		},
+		{
+			"branch": "feat/next-thing",
+			"issues": [211],
+			"thread": "thread-9",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/next"
+		}
+	],
+	"worktrees": {
+		"wt/next": {
+			"branch": "feat/next-thing",
+			"head": "0000000000000000000000000000000000009040",
+			"base": "0000000000000000000000000000000000000120",
+			"changed": ["packages/billing/src/tax.ts"],
+			"review": "passed",
+			"clean": true
+		}
+	},
+	"changes": [
+		{
+			"change": "c-95",
+			"branch": "feat/a",
+			"issues": [221],
+			"state": "validating",
+			"units": ["package:web"]
+		},
+		{
+			"change": "c-96",
+			"branch": "feat/b",
+			"issues": [222],
+			"state": "queued",
+			"units": ["package:billing"]
+		}
+	],
+	"events": [
+		{
+			"id": "ev-31",
+			"type": "trunk-lost",
+			"open": true,
+			"detail": "No landing or heartbeat from trunk for 180 seconds"
+		}
+	]
+}

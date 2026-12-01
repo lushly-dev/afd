@@ -1,0 +1,50 @@
+{
+	"cells": [
+		{
+			"branch": "fix/parser-nulls",
+			"issues": [214],
+			"thread": "thread-12",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		},
+		{
+			"branch": "fix/reader-trim",
+			"issues": [201],
+			"thread": "thread-1",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		}
+	],
+	"changes": [
+		{
+			"change": "c-31",
+			"branch": "fix/parser-nulls",
+			"issues": [214],
+			"state": "validating",
+			"head": "0000000000000000000000000000000000009030",
+			"units": ["package:parser", "package:exporter", "package:web"]
+		},
+		{
+			"change": "c-32",
+			"branch": "fix/reader-trim",
+			"issues": [201],
+			"state": "validating",
+			"head": "0000000000000000000000000000000000009002",
+			"behind": ["c-31"],
+			"units": ["package:parser", "package:exporter", "package:web"]
+		}
+	],
+	"outcomes": [
+		{
+			"head": "0000000000000000000000000000000000009030",
+			"unit": "package:parser",
+			"check": "unit",
+			"result": "failed",
+			"detail": "reads a null field"
+		}
+	]
+}

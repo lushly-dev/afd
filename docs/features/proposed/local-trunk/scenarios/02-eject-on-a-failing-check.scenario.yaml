@@ -1,0 +1,80 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# The repair between the ejection and the second hand-over is the cell's work; the fixture gives the
+# second attempt passing results.
+name: Get a failing change back with the failing unit and its log
+description: >-
+  When a check fails for a unit my change affects, I want the change returned with the unit, the
+  failing line and the log, and main left as it was, so that I know what to repair, my repair
+  lands under the same change and nobody else's work is touched.
+job: eject-on-a-failing-check
+tags: [t1]
+fixture:
+  file: fixtures/failing.json
+  base: trunk.json
+steps:
+  - description: The change is accepted, and the result names the units it affects
+    command: lane-enqueue
+    input: { worktree: wt/export-empty, title: Export no row for an empty table, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        change: { matches: '^c-' }
+        state: queued
+        units: [package:exporter, package:web]
+  - description: The lane checks the affected units
+    command: lane-run
+    input: { steps: 3 }
+    expect:
+      success: true
+  - description: The foreman's wait returns the ejection with the unit, the failing line and the log
+    command: lane-wait
+    input: { consumer: foreman, timeout_ms: 1000, session: thread-foreman }
+    expect:
+      success: true
+      data:
+        events:
+          - type: ejected
+            branch: fix/export-empty-rows
+            reason: check-failed
+            unit: package:exporter
+            detail: { contains: exports empty rows }
+            logPath: { contains: attempts/ }
+  - description: Main did not move and nothing is left in the queue
+    command: lane-status
+    expect:
+      success: true
+      data:
+        trunk:
+          main: { matches: '0100$' }
+        queue: { length: 0 }
+  - description: The record keeps each unit's result
+    command: change-get
+    input: { branch: fix/export-empty-rows }
+    expect:
+      success: true
+      data:
+        state: ejected
+        evidence:
+          - { unit: package:exporter, check: unit, result: failed }
+          - { unit: package:web, check: unit, result: passed }
+  - description: The repaired branch is accepted under the same change
+    command: lane-enqueue
+    input: { worktree: wt/export-empty }
+    expect:
+      success: true
+      data:
+        change: "${{ steps[0].data.change }}"
+        state: queued
+  - description: The lane checks it again
+    command: lane-run
+    input: { steps: 3 }
+    expect:
+      success: true
+  - description: It landed, with the earlier ejection still on its record
+    command: change-get
+    input: { branch: fix/export-empty-rows }
+    expect:
+      success: true
+      data:
+        state: landed
+        ejections: { length: 1 }

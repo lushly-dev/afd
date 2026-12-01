@@ -1,0 +1,79 @@
+{
+	"lane": {
+		"running": true,
+		"paused": true,
+		"pauseReason": "main-broken at the first start"
+	},
+	"trunk": {
+		"main": "0000000000000000000000000000000000000100",
+		"green": null,
+		"mirror": {
+			"at": null,
+			"state": "waiting"
+		}
+	},
+	"events": [
+		{
+			"id": "ev-9",
+			"type": "main-broken",
+			"open": true,
+			"suspects": [],
+			"step": "final",
+			"unit": "package:web",
+			"detail": "renders the export page"
+		}
+	],
+	"cells": [
+		{
+			"branch": "fix/export-page-render",
+			"issues": [230],
+			"thread": "thread-40",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/main-fix"
+		},
+		{
+			"branch": "feat/next-thing",
+			"issues": [211],
+			"thread": "thread-9",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/next"
+		}
+	],
+	"worktrees": {
+		"wt/main-fix": {
+			"branch": "fix/export-page-render",
+			"head": "0000000000000000000000000000000000009090",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["apps/web/src/export.ts"],
+			"review": "passed",
+			"clean": true
+		},
+		"wt/next": {
+			"branch": "feat/next-thing",
+			"head": "0000000000000000000000000000000000009040",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["packages/billing/src/tax.ts"],
+			"review": "passed",
+			"clean": true
+		}
+	},
+	"slowRuns": [
+		{
+			"at": "0000000000000000000000000000000000000100",
+			"result": "failed",
+			"unit": "package:web",
+			"detail": "renders the export page",
+			"failsFrom": null
+		},
+		{
+			"at": "0000000000000000000000000000000000000101",
+			"result": "passed"
+		}
+	]
+}

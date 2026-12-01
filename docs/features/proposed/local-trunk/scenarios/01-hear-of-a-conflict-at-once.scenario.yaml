@@ -1,0 +1,80 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# Main moving under the accepted change happened before the first step, and the cell's rebase of it
+# is fixture state in its worktree: both are work outside the commands.
+name: Hear of a conflict at once
+description: >-
+  When my change no longer merges onto main, I want to be told as I hand it over, or within one lane
+  step if main moved afterwards, with the files and the tip to rebase on, so that I repair it while
+  I still hold the context and it lands under the same change.
+job: hear-of-a-conflict-at-once
+tags: [t1]
+fixture:
+  file: fixtures/conflict.json
+  base: trunk.json
+steps:
+  - description: A change that conflicts with the tip is refused at the hand-over, naming the file
+    command: lane-enqueue
+    input: { worktree: wt/stale, title: Trim trailing space in the reader, body_file: change-body.md }
+    expect:
+      success: false
+      error:
+        code: CONFLICT
+        recovery: { kind: external }
+        message: packages/parser/src/read.ts
+        suggestion: { contains: check-plan }
+  - description: The plan gives the tip to rebase on and every conflicting file
+    command: check-plan
+    input: { worktree: wt/stale }
+    expect:
+      success: true
+      data:
+        mergeable: false
+        tip: { matches: '0100$' }
+        conflicts: [packages/parser/src/read.ts]
+  - description: One lane step finds the accepted change that main has moved under
+    command: lane-run
+    input: { steps: 1 }
+    expect:
+      success: true
+  - description: The foreman's wait returns it with the files, so the cell is resumed at once
+    command: lane-wait
+    input: { consumer: foreman, timeout_ms: 1000, session: thread-foreman }
+    expect:
+      success: true
+      data:
+        events:
+          - type: ejected
+            change: c-102
+            branch: fix/exporter-quote
+            reason: conflict
+            detail: { contains: packages/exporter/src/quote.ts }
+  - description: A conflict is not counted against the cell
+    command: lane-status
+    expect:
+      success: true
+      data:
+        cells:
+          - { branch: fix/reader-trim }
+          - { branch: fix/exporter-quote, ejections: 1, countedEjections: 0 }
+  - description: The rebased branch is accepted again under the same change
+    command: lane-enqueue
+    input: { worktree: wt/exporter-quote }
+    expect:
+      success: true
+      data:
+        change: c-102
+        state: queued
+  - description: The lane checks and lands it
+    command: lane-run
+    input: { steps: 3 }
+    expect:
+      success: true
+  - description: It landed, and the record keeps the conflict it came back from
+    command: change-get
+    input: { change: c-102 }
+    expect:
+      success: true
+      data:
+        state: landed
+        ejections:
+          - { cause: conflict }

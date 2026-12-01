@@ -1,0 +1,51 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# Thirty-eight changes in flight, the oldest 47 minutes old, are fixture state.
+name: Hear when changes arrive faster than they land
+description: >-
+  When changes are arriving faster than they land, I want to be told once, as soon as the oldest
+  has waited past a limit, with what is bounding the rate, so that I slow the cells or fix the
+  limit before a backlog builds up unseen.
+job: hear-when-the-line-grows
+tags: [t1]
+fixture:
+  file: fixtures/backlog.json
+  base: trunk.json
+steps:
+  - description: The lane finds the oldest change past the limit
+    command: lane-run
+    input: { steps: 1 }
+    expect:
+      success: true
+  - description: The foreman's wait returns one event with the wait and what bounds the rate
+    command: lane-wait
+    input: { consumer: foreman, timeout_ms: 1000, session: thread-foreman }
+    expect:
+      success: true
+      data:
+        events:
+          - type: landing-slow
+            needsOwner: backlog
+            limitedBy: checks
+            detail: { contains: '47' }
+  - description: Status shows the line and the oldest wait
+    command: lane-status
+    input: { limit: 10 }
+    expect:
+      success: true
+      data:
+        wait: { oldestMinutes: 47, inFlight: 38 }
+        queue: { length: 10 }
+        openEvents: { length: 1 }
+  - description: The lane goes on working
+    command: lane-run
+    input: { steps: 1 }
+    expect:
+      success: true
+  - description: It says it once and no more while the line stays long
+    command: lane-status
+    input: { limit: 10 }
+    expect:
+      success: true
+      data:
+        paused: false
+        openEvents: { length: 1 }
