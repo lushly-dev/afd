@@ -1159,6 +1159,17 @@ describe('check-body on GitHub, as ci-ok runs it', () => {
 		assert.equal(undated.code, 1);
 	});
 
+	it('fails on a reply without a body field, and takes null or empty as no body', async () => {
+		const bodiless = await check({ 'pull-request': '7' }, { 7: { created_at: AFTER } });
+		assert.equal(bodiless.code, 1);
+		assert.match(bodiless.out, /no body field/);
+		for (const body of [null, ''])
+			assert.equal(
+				(await check({ 'pull-request': '7' }, { 7: { body, created_at: AFTER } })).code,
+				0
+			);
+	});
+
 	it('refuses a call it cannot place as a usage error', async () => {
 		assert.equal((await check({ 'pull-request': '0' }, {})).code, USAGE_ERROR);
 		assert.equal((await check({ 'pull-request': 'x7' }, {})).code, USAGE_ERROR);

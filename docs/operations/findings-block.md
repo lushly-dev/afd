@@ -48,8 +48,11 @@ node scripts/findings.mjs check-body --body-file body.md
   (`gh-readonly-queue/<base>/pr-<n>-<sha>`) names, with `GITHUB_TOKEN` and `GITHUB_REPOSITORY` set
   (and `GITHUB_API_URL` where it is not github.com). A pull request opened before
   `FINDINGS_SINCE` (2026-12-01) is not asked; one that cannot be read exits 1, never 0. It needs
-  no other module than `findings-lists.mjs` and no git, so `ci-ok` can run it from its checkout of
-  the base, which holds only the scripts it names.
+  no other module than `findings-lists.mjs` and no git, so `ci-ok` runs it from its checkout of
+  the base, which holds only the scripts it names, in the pull request (`--pull-request`) and the
+  merge group (`--merge-group`). Its `edited` trigger reruns it on a new body. `prove`'s module,
+  which only `prove` loads, is not in that checkout; `merge-group-contract.test.mjs` names that
+  `import()` and refuses a `ci-ok` step that runs `prove`.
 - **`show`** prints the record's state as JSON.
 
 Exit codes: 0 done, 3 refused (a line, word, body or state the script will not take), 2 a usage

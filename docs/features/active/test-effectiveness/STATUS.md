@@ -332,9 +332,14 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   `lane-enqueue`'s check of the cell's body file (`BODY_INVALID`), once the lane restarts.
   `check-body --pull-request` and `--merge-group` read the body from GitHub, for pull requests
   opened from 2026-12-01, from a folder holding only `findings.mjs` and `findings-lists.mjs`.
-  A repair's open pull request is given the checked body. Open: its step in `ci-ok`, seen
-  refusing both bad bodies on a pull request planted after then; `merge-group-contract.test.mjs`
-  follows `findings.mjs`'s lazy import of `findings-prove.mjs`, which that step must settle.
+  A repair's open pull request is given the checked body. Step two: `ci-ok` runs main's
+  `check-body --pull-request` and `--merge-group` from its base checkout, which now holds
+  `findings.mjs`; `merge-group-contract.test.mjs` follows static imports only and names the one
+  `import()` (`findings-prove.mjs`, for `prove`, which no `ci-ok` step may run): merged in #3658.
+  Seen on planted #3659 on 2026-12-01: no block
+  ([run](https://github.com/lushly-dev/afd/actions/runs/46547882929)) and a block that does not
+  parse ([run](https://github.com/lushly-dev/afd/actions/runs/46547991271)) both fail the step,
+  and a valid block passes it ([run](https://github.com/lushly-dev/afd/actions/runs/46548073546)).
 
 - The collector reading findings, proofs and decisions, and the report by class (#3188): merged
   in #3349; three points left for #3324. `gate-outcome-collect`'s `reviews` and `runs` sources and `gate-outcome-report --by
