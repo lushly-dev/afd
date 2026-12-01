@@ -177,6 +177,15 @@ const deletesOf = (session: string) =>
 	);
 
 /**
+ * What reached the legacy fixture since its log held `from` requests carrying the JSON-RPC id `id`. A probe marks its
+ * request with an id of its own: other cases' bindings share the fixture and may still be ended there meanwhile (an
+ * idle one's `DELETE`), so a count of every request would see them (#3607), and a request the relay forwarded for an
+ * unknown session would carry no session header, so only the id finds it.
+ */
+const forwardedWith = (id: string, from: number) =>
+	legacy.log.slice(from).filter((request) => request.body.includes(JSON.stringify(id)));
+
+/**
  * A case's `from` for `relayRecords`: the first millisecond after the one this is called in, so a request of an earlier
  * case, which started before it ended, never shares it, and every request of this case starts at it or later.
  */
@@ -252,12 +261,15 @@ describe('P6-H6: the hosted relay under small limits', () => {
 		const from = legacy.log.length;
 		expect(
 			codeOf(
-				await relay(cai, 'legacy', toolCall('afd-call', { command: 'legacy-echo' }, undefined, 3), {
-					'mcp-session-id': session,
-				})
+				await relay(
+					cai,
+					'legacy',
+					toolCall('afd-call', { command: 'legacy-echo' }, undefined, 'after-idle'),
+					{ 'mcp-session-id': session }
+				)
 			)
 		).toEqual({ status: 404, code: 'MOUNT_SESSION_UNKNOWN', marked: '1' });
-		expect(legacy.log.length).toBe(from);
+		expect(forwardedWith('after-idle', from)).toEqual([]);
 	});
 
 	it('P6-H6: a fifth binding evicts the least recently used idle one, with an upstream DELETE before it could expire, and never one with a request in flight', async () => {
@@ -333,12 +345,15 @@ describe('P6-H6: the hosted relay under small limits', () => {
 		const from = legacy.log.length;
 		expect(
 			codeOf(
-				await relay(cai, 'legacy', toolCall('afd-call', { command: 'legacy-echo' }, undefined, 3), {
-					'mcp-session-id': session,
-				})
+				await relay(
+					cai,
+					'legacy',
+					toolCall('afd-call', { command: 'legacy-echo' }, undefined, 'after-404'),
+					{ 'mcp-session-id': session }
+				)
 			)
 		).toEqual({ status: 404, code: 'MOUNT_SESSION_UNKNOWN', marked: '1' });
-		expect(legacy.log.length).toBe(from);
+		expect(forwardedWith('after-404', from)).toEqual([]);
 		// Dropped, not ended: the relay sent no DELETE for a session the instance had already ended.
 		expect(deletesOf(session)).toEqual([]);
 	});
