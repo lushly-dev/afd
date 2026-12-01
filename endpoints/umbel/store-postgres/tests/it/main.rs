@@ -1,4 +1,4 @@
-//! Single integration test binary for `umbel-store-postgres` (#1774, phase 6 steps 4a–4e):
+//! Single integration test binary for `umbel-store-postgres` (#1774, phase 6 steps 4a–4f):
 //! - `connect`: sections 4.1 and 4.2 (TLS `verify-full`, SCRAM channel binding, Unix socket,
 //!   session settings, blocking guard, role privileges, `backends.pooling`, pool/connection errors)
 //! - `migrate`: sections 4.3, 4.4 and 4.10 (admin-only idempotent migrations, schema version
@@ -10,10 +10,18 @@
 //!   generation reload & zeroization, root-key rotation, period-key destruction)
 //! - `tamper`: section 4.6 (widened access, revived expiry/invalidation, changed owner, moved row,
 //!   swapped keys, wrong space/revision, swapped columns, bad padding, memory D82 v1/v2 AAD)
-//! - `conformance`: section 3.3 & 4.3–4.9 (all 22 step-4c/4d/4e conformance groups —
-//!   `documents`, `records`, `changes`, `envelope`, `access`, `graph`, `admin`, `archive`,
-//!   `rotation`, `index`, `exactness`, plus all 11 memory groups — against PostgreSQL + SoftHSM
-//!   using `PgDocumentStore`, `PgGraphStore`, `PgIndex`, `PgMemoryStore`, and `PgSpaceAdmin`)
+//! - `conformance`: section 3.3 & 4.3–4.9 (full space-scope certification via `run_space` +
+//!   `assert_space_certified` across all 30 space conformance groups — 211 cases, 0 failures,
+//!   0 skips, including `concurrency`, `durability`, `instances`, `crash`, `rotation`,
+//!   `exactness`, `memory_exactness`, `memory_erase`, and the four record-lane groups — against
+//!   PostgreSQL + SoftHSM as the runtime role)
+//! - `differential`: section 3.3 (seeded 2,000-document / 5,000-memory differential corpus with
+//!   non-ASCII, CJK, combining sequences, mixed-case ids, and >32-token FTS5 snippet texts;
+//!   5,000 knowledge queries on all four passes plus memory recalls across five readers — clean
+//!   and split-memory: 100 seeded + 3 targeted by default or 5,000 seeded + 3 targeted on
+//!   scheduled/manual release runs; split-docs: 7 seeded + 3 targeted; cold split-index: 3
+//!   targeted — plus equal `knowledge-eval` reports cleanly, mid-rotation, and after a
+//!   mid-rotation `knowledge-index` rebuild)
 //! - `cache`: section 4.8 (`PgDirectory`, 1 MiB sealed chunks, CAS generation, `INDEX_WRITER_LOCK`,
 //!   deferred deletion + idle purge, tamper refusal, mid-rotation reads, retired/unregistered cache
 //!   cleanup, orphan reconciliation, and prefix-timing measurement against `TantivyIndex`)
@@ -31,6 +39,7 @@ mod cache_hardening;
 mod canary;
 mod conformance;
 mod connect;
+mod differential;
 mod keyring;
 mod lane;
 mod lane_regressions;

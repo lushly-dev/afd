@@ -467,7 +467,7 @@ jobs:
           && '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"},{"os":"macos-latest","pg":"18"}]'
           || '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"}]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: endpoints/umbel
@@ -506,6 +506,11 @@ jobs:
         run: cargo clippy --locked -p umbel-testkit-pg -p umbel-store-postgres --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --no-fail-fast -p umbel-testkit-pg -p umbel-store-postgres
+      - name: Full 5,000-recall differential (scheduled/manual, release)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          UMBEL_DIFFERENTIAL_FULL_RECALL: '1'
+        run: cargo test --locked --release -p umbel-store-postgres --test it differential::differential_corpus_and_queries_match_embedded_including_mid_rotation -- --exact --nocapture
 
   # The todo example's conformance suite against Umbel, and AFD's own clients (specification
   # section 13, exit runs 3 and 4 and the external client check).

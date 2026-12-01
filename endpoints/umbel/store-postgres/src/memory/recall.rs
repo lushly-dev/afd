@@ -881,7 +881,7 @@ impl PgMemoryStore {
                             .then_with(|| a.3.mirror.record_id.cmp(&b.3.mirror.record_id))
                     });
 
-                    // Prepare positive body phrases + reader-scoped IDFs for snippet highlighting.
+                    // Prepare positive body phrases + reader-scoped IDFs for FTS5-compatible snippet highlighting.
                     let mut snippet_phrases: Vec<(&CompiledPhrase, f64)> = Vec::new();
                     for (phrase, &df_count) in bm25_phrases.iter().zip(&corpus.holding) {
                         let is_excluded = must_not_phrases.iter().any(|ex| {
@@ -1106,18 +1106,105 @@ fn scan_token_spans(text: &str) -> Vec<TokenSpan> {
         .collect()
 }
 
-/// Build an FTS5-style snippet of `text` marking matching terms with `**...**`, capped at
-/// [`SNIPPET_MAX_TOKENS`] tokens, using `…` when truncated.
+/// Identify token positions that begin a sentence, matching SQLite FTS5's `fts5SentenceFinderCb`.
+fn fts5_sentence_starts(text: &str, spans: &[TokenSpan]) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut starts = Vec::new();
+    for (pos, span) in spans.iter().enumerate() {
+        if pos == 0 {
+            starts.push(0);
+            continue;
+        }
+        let mut idx = span.start;
+        let mut sep = 0u8;
+        while idx > 0 {
+            idx -= 1;
+            let c = bytes[idx];
+            if !matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+                sep = c;
+                break;
+            }
+        }
+        if idx + 1 != span.start && matches!(sep, b'.' | b':') {
+            starts.push(pos);
+        }
+    }
+    starts
+}
+
+/// Score a candidate window `[i_pos, i_pos + n_token)` over sorted `instances`, matching SQLite
+/// FTS5's `fts5SnippetScore` in `O(log M + window_matches)` time without per-window allocations.
+///
+/// Returns `(score, adjusted_start)`.
+fn fts5_snippet_score(
+    n_docsize: usize,
+    instances: &[(usize, usize, usize)],
+    i_pos: usize,
+    n_token: usize,
+    compute_adj: bool,
+    seen_gen: &mut [u32],
+    gen_counter: &mut u32,
+) -> (i64, usize) {
+    *gen_counter = gen_counter.wrapping_add(1);
+    if *gen_counter == 0 {
+        seen_gen.fill(0);
+        *gen_counter = 1;
+    }
+    let mark = *gen_counter;
+    let start_idx = instances.partition_point(|&(io, _, _)| io < i_pos);
+    let i_end = i_pos.saturating_add(n_token);
+    let mut score = 0i64;
+    let mut i_first: Option<usize> = None;
+    let mut i_last = 0usize;
+    for &(io, ip, plen) in &instances[start_idx..] {
+        if io >= i_end {
+            break;
+        }
+        score += if seen_gen[ip] == mark { 1 } else { 1000 };
+        seen_gen[ip] = mark;
+        if i_first.is_none() {
+            i_first = Some(io);
+        }
+        i_last = io + plen;
+    }
+    let adj = if compute_adj {
+        let first = i_first.map_or(-1isize, |v| v as isize);
+        let span = (i_last as isize) - first;
+        let mut a = first - ((n_token as isize) - span) / 2;
+        if a + (n_token as isize) > (n_docsize as isize) {
+            a = (n_docsize as isize) - (n_token as isize);
+        }
+        if a < 0 {
+            a = 0;
+        }
+        a as usize
+    } else {
+        i_pos
+    };
+    (score, adj)
+}
+
+/// Build an FTS5-compatible snippet of `text` marking matching phrases with `**...**`, capped at
+/// [`SNIPPET_MAX_TOKENS`] (32) tokens, using `…` when truncated.
+///
+/// Mirrors SQLite FTS5's `fts5SnippetFunction`, `fts5SnippetScore`, `fts5SentenceFinderCb`, and
+/// `fts5HighlightCb` (bundled `libsqlite3-sys 0.40.0`):
+/// - Window scoring awards 1000 per first occurrence of a distinct query phrase and 1 per repeat,
+///   centres non-sentence windows with `iFirst - (nToken - (iLast - iFirst)) / 2`, and gives
+///   sentence starts a +120 (position 0) or +100 bonus when `n > SNIPPET_MAX_TOKENS`.
+/// - Strictly overlapping phrase hits coalesce while adjacent non-overlapping hits stay separate.
+/// - Any coalesced hit starting before `win_start` is skipped (`while (iter.iStart < iBestStart)`).
 pub(crate) fn build_snippet(text: &str, phrases: &[(&CompiledPhrase, f64)]) -> String {
     let spans = scan_token_spans(text);
     if spans.is_empty() {
         return text.to_owned();
     }
     let n = spans.len();
-    let mut weights = vec![0.0f64; n];
-    let mut matched = vec![false; n];
+    let n_token = SNIPPET_MAX_TOKENS;
 
-    for (phrase, phrase_idf) in phrases {
+    let mut instances: Vec<(usize, usize, usize)> = Vec::new();
+    let mut raw_intervals: Vec<(usize, usize)> = Vec::new();
+    for (ip, (phrase, _idf)) in phrases.iter().enumerate() {
         let plen = phrase.tokens.len();
         if plen == 0 || n < plen {
             continue;
@@ -1132,36 +1219,89 @@ pub(crate) fn build_snippet(text: &str, phrases: &[(&CompiledPhrase, f64)]) -> S
                 }
             });
             if hit {
-                for j in start..start + plen {
-                    matched[j] = true;
-                    weights[j] = weights[j].max(*phrase_idf);
+                instances.push((start, ip, plen));
+                raw_intervals.push((start, start + plen));
+            }
+        }
+    }
+    instances.sort_unstable();
+
+    // Window selection (SQLite FTS5 `fts5SnippetFunction`), scoring each distinct `io` and each
+    // distinct sentence start at most once while preserving FTS5's exact tie order (`>`).
+    let sentence_starts = fts5_sentence_starts(text, &spans);
+    let mut seen_gen = vec![0u32; phrases.len()];
+    let mut gen_counter = 0u32;
+    let mut best_start = 0usize;
+    let mut best_score = 0i64;
+    let mut last_io: Option<usize> = None;
+    let mut last_sentence: Option<usize> = None;
+    let mut sent_idx = 0usize;
+    for &(io, _, _) in &instances {
+        if last_io == Some(io) {
+            continue;
+        }
+        last_io = Some(io);
+        let (score, adj) = fts5_snippet_score(
+            n,
+            &instances,
+            io,
+            n_token,
+            true,
+            &mut seen_gen,
+            &mut gen_counter,
+        );
+        if score > best_score {
+            best_score = score;
+            best_start = adj;
+        }
+        if !sentence_starts.is_empty() && n > n_token {
+            while sent_idx + 1 < sentence_starts.len() && sentence_starts[sent_idx + 1] <= io {
+                sent_idx += 1;
+            }
+            let s_pos = sentence_starts[sent_idx];
+            if s_pos < io && last_sentence != Some(s_pos) {
+                last_sentence = Some(s_pos);
+                let (mut s_score, _) = fts5_snippet_score(
+                    n,
+                    &instances,
+                    s_pos,
+                    n_token,
+                    false,
+                    &mut seen_gen,
+                    &mut gen_counter,
+                );
+                s_score += if s_pos == 0 { 120 } else { 100 };
+                if s_score > best_score {
+                    best_score = s_score;
+                    best_start = s_pos;
                 }
             }
         }
     }
 
-    let win_len = n.min(SNIPPET_MAX_TOKENS);
-    let (win_start, win_end) = if n <= SNIPPET_MAX_TOKENS {
-        (0, n)
-    } else {
-        let mut best_start = 0usize;
-        let mut best_score = -1.0f64;
-        for s in 0..=n - win_len {
-            let score: f64 = weights[s..s + win_len].iter().sum();
-            if score > best_score {
-                best_score = score;
-                best_start = s;
-            }
+    // Coalesce strictly overlapping phrase hits (`io <= last_end_inclusive`), keeping adjacent
+    // non-overlapping term matches separate (`**banyan** **prism**`).
+    raw_intervals.sort_unstable();
+    let mut intervals: Vec<(usize, usize)> = Vec::with_capacity(raw_intervals.len());
+    for (s, e) in raw_intervals {
+        if let Some(last) = intervals.last_mut()
+            && s < last.1
+        {
+            last.1 = last.1.max(e);
+        } else {
+            intervals.push((s, e));
         }
-        (best_start, best_start + win_len)
-    };
+    }
+
+    let win_start = best_start;
+    let win_end = (win_start + n_token).min(n);
 
     let slice_start = if win_start == 0 {
         0
     } else {
         spans[win_start].start
     };
-    let slice_end = if win_end == n {
+    let slice_end = if win_start + n_token >= n {
         text.len()
     } else {
         spans[win_end - 1].end
@@ -1172,26 +1312,129 @@ pub(crate) fn build_snippet(text: &str, phrases: &[(&CompiledPhrase, f64)]) -> S
         out.push('…');
     }
     let mut cursor = slice_start;
-    for i in win_start..win_end {
-        let sp = &spans[i];
-        if sp.start < cursor {
+    for (iv_start, iv_end) in intervals {
+        // Match FTS5: skip any coalesced hit whose start precedes `iBestStart`.
+        if iv_start < win_start || iv_start >= win_end {
             continue;
         }
-        out.push_str(&text[cursor..sp.start]);
-        if matched[i] {
-            out.push_str("**");
-            out.push_str(&text[sp.start..sp.end]);
-            out.push_str("**");
-        } else {
-            out.push_str(&text[sp.start..sp.end]);
+        let s = iv_start;
+        let e = iv_end.min(win_end);
+        let byte_start = spans[s].start;
+        let byte_end = spans[e - 1].end;
+        if byte_start < cursor {
+            continue;
         }
-        cursor = sp.end;
+        out.push_str(&text[cursor..byte_start]);
+        out.push_str("**");
+        out.push_str(&text[byte_start..byte_end]);
+        out.push_str("**");
+        cursor = byte_end;
     }
     if cursor < slice_end {
         out.push_str(&text[cursor..slice_end]);
     }
-    if win_end < n {
+    if win_start + n_token < n {
         out.push('…');
     }
     out
+}
+
+#[cfg(test)]
+mod snippet_tests {
+    use super::*;
+    use umbel_store::memory::MemoryQuery;
+
+    fn snippet_for(text: &str, query: &str) -> String {
+        let parsed = MemoryQuery::parse(query).expect("parse query");
+        let compiled: Vec<CompiledPhrase> = parsed
+            .terms()
+            .iter()
+            .filter(|t| t.occur != Occur::MustNot)
+            .map(CompiledPhrase::of)
+            .collect();
+        let refs: Vec<(&CompiledPhrase, f64)> = compiled.iter().map(|p| (p, 1.0)).collect();
+        build_snippet(text, &refs)
+    }
+
+    #[test]
+    fn snippet_matches_fts5_phrase_and_adjacent_term_boundaries() {
+        assert_eq!(
+            snippet_for("notes naïve verbena alongside", "\"naïve verbena\""),
+            "notes **naïve verbena** alongside"
+        );
+        assert_eq!(
+            snippet_for("notes banyan prism alongside", "banyan prism"),
+            "notes **banyan** **prism** alongside"
+        );
+        assert_eq!(snippet_for("red_fox jumps", "fox"), "red_**fox** jumps");
+        assert_eq!(
+            snippet_for("alpha beta gamma delta", "\"alpha beta\" \"beta gamma\""),
+            "**alpha beta gamma** delta"
+        );
+    }
+
+    #[test]
+    fn snippet_matches_fts5_windowing_and_crossing_phrase_over_32_tokens() {
+        // 40 `pad` + 35 `red` + 5 `end`, quoted 35-token phrase: FTS5 centers window at 41..73
+        // and skips the phrase starting at 40 < 41, returning 32 unhighlighted `red` tokens.
+        let mut words = Vec::with_capacity(80);
+        words.extend(std::iter::repeat_n("pad", 40));
+        words.extend(std::iter::repeat_n("red", 35));
+        words.extend(std::iter::repeat_n("end", 5));
+        let text = words.join(" ");
+        let phrase_query = format!("\"{}\"", vec!["red"; 35].join(" "));
+        let expected = format!("…{}…", vec!["red"; 32].join(" "));
+        assert_eq!(snippet_for(&text, &phrase_query), expected);
+
+        // 40 tokens with one match at token 35 (0-indexed): FTS5 centers & clamps to start=8.
+        let late: Vec<String> = (0..40)
+            .map(|i| {
+                if i == 35 {
+                    "beacon".to_owned()
+                } else {
+                    format!("w{i:02}")
+                }
+            })
+            .collect();
+        let late_snip = snippet_for(&late.join(" "), "beacon");
+        assert!(
+            late_snip.starts_with("…w08 ")
+                && late_snip.contains("**beacon**")
+                && !late_snip.ends_with('…'),
+            "unexpected late-match snippet: {late_snip}"
+        );
+
+        // 40 tokens with match at token 20: FTS5 gives position 0 (+120) priority when token 20
+        // fits inside 0..32.
+        let mid: Vec<String> = (0..40)
+            .map(|i| {
+                if i == 20 {
+                    "beacon".to_owned()
+                } else {
+                    format!("w{i:02}")
+                }
+            })
+            .collect();
+        let mid_snip = snippet_for(&mid.join(" "), "beacon");
+        assert!(
+            mid_snip.starts_with("w00 ")
+                && mid_snip.contains("**beacon**")
+                && mid_snip.ends_with("w31…"),
+            "unexpected position-0 bonus snippet: {mid_snip}"
+        );
+    }
+
+    #[test]
+    fn snippet_selection_stays_fast_on_8000_repeated_matches() {
+        let text = vec!["red"; 8_000].join(" ");
+        let started = std::time::Instant::now();
+        let snip = snippet_for(&text, "red");
+        let elapsed = started.elapsed();
+        let expected = format!("{}…", vec!["**red**"; 32].join(" "));
+        assert_eq!(snip, expected);
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "8,000-match snippet took {elapsed:?} (should be sub-quadratic)"
+        );
+    }
 }

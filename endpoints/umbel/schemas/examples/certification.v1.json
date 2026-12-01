@@ -1,10 +1,11 @@
 {
 	"version": 1,
+	"scope": "space",
 	"backend": {
 		"kind": "postgres",
 		"crate": "umbel-store-postgres",
 		"crateVersion": "0.1.0",
-		"schema": 1
+		"schema": 2
 	},
 	"server": {
 		"product": "PostgreSQL",
@@ -14,14 +15,14 @@
 	},
 	"role": "runtime",
 	"suite": {
-		"storeTraits": 3,
-		"suiteVersion": 3,
-		"groups": 34,
-		"cases": 448
+		"storeTraits": 4,
+		"suiteVersion": 4,
+		"groups": 30,
+		"cases": 211
 	},
 	"outcome": "passed",
 	"failures": [],
 	"skipped": [],
-	"at": "2026-11-09T10:00:00.000Z",
+	"at": "2026-12-01T10:00:00.000Z",
 	"mac": "hmac-sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 }

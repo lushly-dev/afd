@@ -252,6 +252,8 @@ fn a_certification_report_passes_only_with_no_failure_and_no_skip() {
         "certification.v1",
         &[
             set(&passed, "/version", json!(2)),
+            set(&passed, "/scope", json!("state")),
+            set(&passed, "/scope", json!("partial")),
             // passed with a failure or a skip; failed with neither.
             set(&passed, "/failures", case.clone()),
             set(&passed, "/skipped", case),
@@ -273,11 +275,29 @@ fn a_certification_report_passes_only_with_no_failure_and_no_skip() {
 
 #[test]
 fn the_suites_certification_report_is_the_schemas() {
-    use umbel_store::conformance::{CaseReport, GroupReport, Outcome, Report, suite_cases};
-    use umbel_store::{BackendDescriptor, BackendKind};
+    use umbel_store::conformance::{
+        CaseReport, Certification, CertificationScope, GroupReport, Outcome, Report,
+        space_suite_cases, suite_cases,
+    };
+    use umbel_store::{BackendDescriptor, BackendKind, ServerInfo};
     let validator = validator("certification.v1");
     let run = |outcome: Outcome| Report {
         groups: suite_cases()
+            .into_iter()
+            .map(|(name, cases)| GroupReport {
+                name,
+                cases: cases
+                    .into_iter()
+                    .map(|name| CaseReport {
+                        name,
+                        outcome: outcome.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    let run_space_only = |outcome: Outcome| Report {
+        groups: space_suite_cases()
             .into_iter()
             .map(|(name, cases)| GroupReport {
                 name,
@@ -299,13 +319,49 @@ fn the_suites_certification_report_is_the_schemas() {
         server: None,
         has_epochs: false,
     };
+    let postgres = BackendDescriptor {
+        kind: BackendKind::Postgres,
+        crate_name: "umbel-store-postgres".to_owned(),
+        crate_version: "0.1.0".to_owned(),
+        schema_version: 2,
+        server: Some(ServerInfo {
+            product: "PostgreSQL".to_owned(),
+            major: 18,
+            version: "18.1".to_owned(),
+            system_identifier: "7431289012345678901".to_owned(),
+        }),
+        has_epochs: true,
+    };
     let at = 1_795_946_400_000;
     let passed = run(Outcome::Passed)
         .assert_certified(&embedded, at)
         .sign(b"attest");
     assert!(validator.is_valid(&passed), "{passed}");
+    assert_eq!(passed["scope"], "full");
     assert_eq!(passed["suite"]["storeTraits"], 4);
     assert_eq!(passed["suite"]["groups"], 38);
+    assert!(Certification::verify_signed_for_scope(
+        &passed,
+        b"attest",
+        CertificationScope::Full
+    ));
+    let space_passed = run_space_only(Outcome::Passed)
+        .assert_space_certified(&postgres, at)
+        .sign(b"attest");
+    assert!(validator.is_valid(&space_passed), "{space_passed}");
+    assert_eq!(space_passed["scope"], "space");
+    assert_eq!(space_passed["suite"]["storeTraits"], 4);
+    assert_eq!(space_passed["suite"]["groups"], 30);
+    assert!(Certification::verify_signed_for_scope(
+        &space_passed,
+        b"attest",
+        CertificationScope::Space
+    ));
+    assert!(!Certification::verify_signed_for_scope(
+        &space_passed,
+        b"attest",
+        CertificationScope::Full
+    ));
     let empty = Report { groups: Vec::new() };
     for failed in [
         run(Outcome::Failed("a leak".to_owned())),
@@ -316,4 +372,48 @@ fn the_suites_certification_report_is_the_schemas() {
         assert_eq!(failed["outcome"], "failed");
         assert!(validator.is_valid(&failed), "{failed}");
     }
+}
+
+#[test]
+fn a_signed_certification_report_rejects_uppercase_mac_hex() {
+    use umbel_store::conformance::{
+        CaseReport, Certification, CertificationScope, GroupReport, Outcome, Report, suite_cases,
+    };
+    use umbel_store::{BackendDescriptor, BackendKind};
+    let embedded = BackendDescriptor {
+        kind: BackendKind::Embedded,
+        crate_name: "umbel-store-embedded".to_owned(),
+        crate_version: "0.1.0".to_owned(),
+        schema_version: 3,
+        server: None,
+        has_epochs: false,
+    };
+    let report = Report {
+        groups: suite_cases()
+            .into_iter()
+            .map(|(name, cases)| GroupReport {
+                name,
+                cases: cases
+                    .into_iter()
+                    .map(|name| CaseReport {
+                        name,
+                        outcome: Outcome::Passed,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    let signed = report
+        .assert_certified(&embedded, 1_795_946_400_000)
+        .sign(b"attest");
+    let orig_mac = signed["mac"].as_str().expect("mac string");
+    let hex_part = orig_mac.strip_prefix("hmac-sha256:").expect("mac prefix");
+    let upper_hex = hex_part.to_ascii_uppercase();
+    assert_ne!(upper_hex, hex_part, "signed MAC must include hex letters");
+    let mut upper_mac = signed.clone();
+    upper_mac["mac"] = json!(format!("hmac-sha256:{upper_hex}"));
+    assert!(
+        !Certification::verify_signed_for_scope(&upper_mac, b"attest", CertificationScope::Full),
+        "uppercase hex in mac violates certification.v1.json and must be rejected"
+    );
 }

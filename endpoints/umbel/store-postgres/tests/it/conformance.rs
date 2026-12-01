@@ -1,16 +1,21 @@
-//! Conformance suite v4 (`#3513`, phase 6 section 3.3) against real PostgreSQL (separate content
-//! and keyring clusters), SoftHSM (`Pkcs11KeyService`), and the production [`PgDocumentStore`],
-//! [`PgGraphStore`], and [`PgSpaceAdmin`] implementations.
+//! Conformance suite v4 (`#3513`, phase 6 section 3.3, step 4f `#3311`, D235) against real
+//! PostgreSQL (separate content and keyring clusters), SoftHSM (`Pkcs11KeyService`), and the
+//! production [`PgDocumentStore`], [`PgGraphStore`], [`PgIndex`], [`PgMemoryStore`], and
+//! [`PgSpaceAdmin`] implementations.
 //!
-//! Runs all nine step-4c conformance groups:
-//! - Core groups: `documents`, `records`, `changes`, `envelope`, `access`, `graph`
-//! - v4 groups: `admin`, `archive`, `rotation`
+//! Runs `run_space` + `Report::assert_space_certified` as the runtime role across all 30 space
+//! conformance groups (211 cases, 0 failures, 0 skips — including `concurrency`, `durability`,
+//! `instances`, `crash`, `rotation`, `exactness`, `memory_exactness`, `memory_erase`, and the four
+//! record-lane groups `lane`, `standing`, `matching`, `quota`), and signs the `certification.v1.json`
+//! report under the keyring's `attest` key. The eight `state_*` groups move to `Full` scope in
+//! phase 6 step 9 (`#3317`) once `store-postgres/src/state/` is built.
 //!
 //! Plus focused PostgreSQL integration tests covering the 60-second host-side sorted-id cache,
 //! held documents, `forget_record_history` fresh-DataKey re-sealing, graph-origin access sync on
 //! document access change and deletion, `show` sizes and cross-epoch endpoint filtering,
 //! `check` tamper detection (revived/rolled-back/withheld rows), import integrity validation,
-//! deterministic old-epoch replacement, export-vs-retire coordination, and live reopen key checks.
+//! deterministic old-epoch replacement, export-vs-retire coordination, live reopen key checks,
+//! and SoftHSM multi-process open serialization.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -25,21 +30,23 @@ use serde_json::json;
 use umbel_store::admin::{KeyAdmin, RetiredMark, StoreAdmin};
 use umbel_store::archive::ArchiveItem;
 use umbel_store::conformance::{
-    BeginEpoch, CarryKeys, Damage, ENV_COUNT, ENV_ID, ENV_KIND, ENV_WRITER, Hooks, LaneOpen,
-    SealedRow, SealedUnder, SeededFault, Stores, WROTE_PREFIX, run_child, run_groups, samples,
+    BeginEpoch, CarryKeys, Certification, CertificationScope, Damage, ENV_COUNT, ENV_ID, ENV_KIND,
+    ENV_WRITER, Hooks, LaneOpen, SPACE_GROUP_NAMES, SealedRow, SealedUnder, SeededFault, Stores,
+    WROTE_PREFIX, run_child, run_space, samples, space_suite_cases,
 };
 use umbel_store::lane::LaneLimits;
 use umbel_store::{
-    ContentHash, DocGraph, DocumentStore, DocumentWrite, Edge, Envelope, Expect, GraphBatch,
-    GraphStore, ListQuery, Node, ReaderFilter, StoreError,
+    BackendDescriptor, BackendKind, ContentHash, DocGraph, DocumentStore, DocumentWrite, Edge,
+    Envelope, Expect, GraphBatch, GraphStore, ListQuery, Node, ReaderFilter, StoreError,
 };
 use umbel_store_postgres::{
-    DEFAULT_ROTATE_HOURS, KeyService, Keyring, KeyringBackend, LookupDomain, PaddingBucket,
-    PgAdminConnection, PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore, PgIndex,
-    PgMemoryStore, PgPool, PgRoleCredentials, PgSpaceAdmin, PgSpaceContext, Pkcs11Config,
-    Pkcs11KeyService, PostgresKeyring, SchemaName, TestKeyService, TxAccess, ValueAad,
-    begin_read_tx, carry_memory_keys_after_import, check_readable_head, encode_hex, fill_random,
-    lookup_value, migrate_keyring, migrate_meta, migrate_space, open_value, unwrap_data_key,
+    ATTEST_KEY, DEFAULT_ROTATE_HOURS, KeyService, Keyring, KeyringBackend, LookupDomain,
+    PaddingBucket, PgAdminConnection, PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore,
+    PgIndex, PgMemoryStore, PgPool, PgRoleCredentials, PgSpaceAdmin, PgSpaceContext, Pkcs11Config,
+    Pkcs11KeyService, PostgresKeyring, SCHEMA_VERSION, SchemaName, TestKeyService, TxAccess,
+    ValueAad, begin_read_tx, carry_memory_keys_after_import, check_readable_head, encode_hex,
+    fill_random, lookup_value, migrate_keyring, migrate_meta, migrate_space, open_value,
+    unwrap_data_key,
 };
 use umbel_testkit_pg::PgCluster;
 
@@ -480,165 +487,240 @@ fn writer_child() {
     run_child(&stores).expect("conformance writer child");
 }
 
-fn run_conformance_with_clusters(test_exact_name: &str, groups: &[&str], expected_skips: &[&str]) {
-    run_with_isolated_softhsm(test_exact_name, |pkcs11_svc| {
-        let _keep_alive = pkcs11_svc;
-        let content_cluster = PgCluster::start().expect("content cluster");
-        let keyring_cluster = PgCluster::start().expect("keyring cluster");
-        let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
-        let (_keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+/// Certify `umbel-store-postgres` at [`CertificationScope::Space`] (all 30 space groups,
+/// 0 failures, 0 skips — including `concurrency`, `durability`, `instances`, `crash`, `rotation`,
+/// `exactness`, `memory_exactness`, `memory_erase`, and the four record-lane groups) running as
+/// the runtime role against separate PostgreSQL content and keyring clusters with SoftHSM
+/// (`Pkcs11KeyService`).
+#[test]
+fn the_suite_certifies_the_postgres_backend_at_space_scope() {
+    run_with_isolated_softhsm(
+        "conformance::the_suite_certifies_the_postgres_backend_at_space_scope",
+        |pkcs11_svc| {
+            let content_cluster = PgCluster::start().expect("content cluster");
+            let keyring_cluster = PgCluster::start().expect("keyring cluster");
+            let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
+            let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
 
-        migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
-        migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
+            migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
+            migrate_keyring(&keyring_admin, keyring_cluster.runtime().user())
+                .expect("migrate_keyring");
 
-        let secrets_dir = tempfile::tempdir().expect("secrets dir");
-        let content_pw = secrets_dir.path().join("content.pw");
-        let content_su_pw = secrets_dir.path().join("content-su.pw");
-        let keyring_pw = secrets_dir.path().join("keyring.pw");
-        write_secret_file(&content_pw, content_cluster.runtime().password());
-        write_secret_file(&content_su_pw, content_cluster.superuser().password());
-        write_secret_file(&keyring_pw, keyring_cluster.runtime().password());
+            let server_info = content_pool
+                .probe_server_info()
+                .expect("probe server info as runtime role");
+            let attest_kr = Keyring::new(Arc::new(
+                PostgresKeyring::open_verified(&content_pool, keyring_pool, Arc::new(pkcs11_svc))
+                    .expect("open verified keyring for attest key"),
+            ));
+            let attest_key = attest_kr
+                .long_lived_key(ATTEST_KEY)
+                .expect("mint/load attest key");
 
-        let content_ref = ClusterRef {
-            host: content_cluster.host().to_owned(),
-            port: content_cluster.port(),
-            database: content_cluster.database().to_owned(),
-            user: content_cluster.runtime().user().to_owned(),
-            password_file: content_pw,
-            ca_file: content_cluster.tls().ca_file().to_path_buf(),
-        };
-        let content_su_ref = ClusterRef {
-            host: content_cluster.host().to_owned(),
-            port: content_cluster.port(),
-            database: content_cluster.database().to_owned(),
-            user: content_cluster.superuser().user().to_owned(),
-            password_file: content_su_pw,
-            ca_file: content_cluster.tls().ca_file().to_path_buf(),
-        };
-        let keyring_ref = ClusterRef {
-            host: keyring_cluster.host().to_owned(),
-            port: keyring_cluster.port(),
-            database: keyring_cluster.database().to_owned(),
-            user: keyring_cluster.runtime().user().to_owned(),
-            password_file: keyring_pw,
-            ca_file: keyring_cluster.tls().ca_file().to_path_buf(),
-        };
-        let module_path = PathBuf::from(std::env::var_os(ENV_SOFTHSM_MODULE).expect("module env"));
-        let label = std::env::var(ENV_SOFTHSM_LABEL).expect("label env");
-        let pin_file = PathBuf::from(std::env::var_os(ENV_SOFTHSM_PIN_FILE).expect("pin file env"));
+            let secrets_dir = tempfile::tempdir().expect("secrets dir");
+            let content_pw = secrets_dir.path().join("content.pw");
+            let content_su_pw = secrets_dir.path().join("content-su.pw");
+            let keyring_pw = secrets_dir.path().join("keyring.pw");
+            write_secret_file(&content_pw, content_cluster.runtime().password());
+            write_secret_file(&content_su_pw, content_cluster.superuser().password());
+            write_secret_file(&keyring_pw, keyring_cluster.runtime().password());
 
-        let admin_for_factory = PgAdminConnection::connect_with(
-            admin_tcp_config(&content_cluster),
-            Arc::clone(content_pool.runtime()),
-        )
-        .expect("content admin");
+            let content_ref = ClusterRef {
+                host: content_cluster.host().to_owned(),
+                port: content_cluster.port(),
+                database: content_cluster.database().to_owned(),
+                user: content_cluster.runtime().user().to_owned(),
+                password_file: content_pw,
+                ca_file: content_cluster.tls().ca_file().to_path_buf(),
+            };
+            let content_su_ref = ClusterRef {
+                host: content_cluster.host().to_owned(),
+                port: content_cluster.port(),
+                database: content_cluster.database().to_owned(),
+                user: content_cluster.superuser().user().to_owned(),
+                password_file: content_su_pw,
+                ca_file: content_cluster.tls().ca_file().to_path_buf(),
+            };
+            let keyring_ref = ClusterRef {
+                host: keyring_cluster.host().to_owned(),
+                port: keyring_cluster.port(),
+                database: keyring_cluster.database().to_owned(),
+                user: keyring_cluster.runtime().user().to_owned(),
+                password_file: keyring_pw,
+                ca_file: keyring_cluster.tls().ca_file().to_path_buf(),
+            };
+            let module_path =
+                PathBuf::from(std::env::var_os(ENV_SOFTHSM_MODULE).expect("module env"));
+            let label = std::env::var(ENV_SOFTHSM_LABEL).expect("label env");
+            let pin_file =
+                PathBuf::from(std::env::var_os(ENV_SOFTHSM_PIN_FILE).expect("pin file env"));
 
-        let _ = LIVE_ENV.set(LiveEnv {
-            content: content_ref,
-            content_superuser: content_su_ref,
-            psql_bin: content_cluster.binaries().psql().to_path_buf(),
-            keyring: keyring_ref,
-            content_admin: admin_for_factory,
-            content_runtime_user: content_cluster.runtime().user().to_owned(),
-            pkcs11_module: module_path,
-            pkcs11_label: label,
-            pkcs11_pin_file: pin_file,
-        });
+            let admin_for_factory = PgAdminConnection::connect_with(
+                admin_tcp_config(&content_cluster),
+                Arc::clone(content_pool.runtime()),
+            )
+            .expect("content admin");
 
-        let factory = |dir: &Path, space: &str| -> Result<Stores, StoreError> {
-            let meta_path = dir.join(SPACE_META_FILE);
-            if !meta_path.exists() {
-                let env = LIVE_ENV.get().expect("live env");
-                let mut rand = [0u8; 8];
-                fill_random(&mut rand)?;
-                let unique_space = format!("{space}-{}", encode_hex(&rand));
-                let schema = SchemaName::for_space(&[0x51u8; 32], &unique_space);
-                migrate_space(
-                    &env.content_admin,
-                    &schema,
-                    &env.content_runtime_user,
-                    &format!("st-{unique_space}"),
-                )?;
-                let desc = SpaceDescriptor {
-                    backend_id: "main".to_owned(),
-                    space_id: space.to_owned(),
-                    schema_name: schema.as_str().to_owned(),
-                    content: env.content.clone(),
-                    content_superuser: env.content_superuser.clone(),
-                    psql_bin: env.psql_bin.clone(),
-                    keyring: env.keyring.clone(),
-                    pkcs11_module: env.pkcs11_module.clone(),
-                    pkcs11_label: env.pkcs11_label.clone(),
-                    pkcs11_pin_file: env.pkcs11_pin_file.clone(),
-                };
-                let json = serde_json::to_vec(&desc).unwrap();
-                fs::write(&meta_path, json).map_err(|e| StoreError::Io(e.to_string()))?;
-                let ctx = open_context(&desc)?;
-                ctx.key_admin().initialize_epoch()?;
-            }
-            build_stores_from_dir(dir)
-        };
+            let _ = LIVE_ENV.set(LiveEnv {
+                content: content_ref,
+                content_superuser: content_su_ref,
+                psql_bin: content_cluster.binaries().psql().to_path_buf(),
+                keyring: keyring_ref,
+                content_admin: admin_for_factory,
+                content_runtime_user: content_cluster.runtime().user().to_owned(),
+                pkcs11_module: module_path,
+                pkcs11_label: label,
+                pkcs11_pin_file: pin_file,
+            });
 
-        let report = run_groups(&factory, Some(spawn_writer_child), groups);
-        println!("{report}");
-        report.assert_passed();
-        let actual_skips = report.skipped();
-        assert_eq!(
-            actual_skips.len(),
-            expected_skips.len(),
-            "unexpected skipped cases ({actual_skips:?}):\n{report}"
-        );
-        for (actual, expected_prefix) in actual_skips.iter().zip(expected_skips) {
-            assert!(
-                actual.starts_with(expected_prefix),
-                "unexpected skip `{actual}` (expected prefix `{expected_prefix}`):\n{report}"
+            let factory = |dir: &Path, space: &str| -> Result<Stores, StoreError> {
+                let meta_path = dir.join(SPACE_META_FILE);
+                if !meta_path.exists() {
+                    let env = LIVE_ENV.get().expect("live env");
+                    let mut rand = [0u8; 8];
+                    fill_random(&mut rand)?;
+                    let unique_space = format!("{space}-{}", encode_hex(&rand));
+                    let mut naming_key = [0u8; 32];
+                    fill_random(&mut naming_key)?;
+                    let schema = SchemaName::for_space(&naming_key, &unique_space);
+                    migrate_space(
+                        &env.content_admin,
+                        &schema,
+                        &env.content_runtime_user,
+                        &format!("st-{unique_space}"),
+                    )?;
+                    let desc = SpaceDescriptor {
+                        backend_id: "main".to_owned(),
+                        space_id: space.to_owned(),
+                        schema_name: schema.as_str().to_owned(),
+                        content: env.content.clone(),
+                        content_superuser: env.content_superuser.clone(),
+                        psql_bin: env.psql_bin.clone(),
+                        keyring: env.keyring.clone(),
+                        pkcs11_module: env.pkcs11_module.clone(),
+                        pkcs11_label: env.pkcs11_label.clone(),
+                        pkcs11_pin_file: env.pkcs11_pin_file.clone(),
+                    };
+                    let json = serde_json::to_vec(&desc).unwrap();
+                    fs::write(&meta_path, json).map_err(|e| StoreError::Io(e.to_string()))?;
+                    let ctx = open_context(&desc)?;
+                    ctx.key_admin().initialize_epoch()?;
+                }
+                build_stores_from_dir(dir)
+            };
+
+            let started = Instant::now();
+            let report = run_space(&factory, Some(spawn_writer_child));
+            println!("{report}");
+            println!(
+                "postgres space certification: {} groups, {} cases, {} skipped, {} failed (PG {}, {:.2}s)",
+                report.groups.len(),
+                report.cases(),
+                report.skipped().len(),
+                report.failures().len(),
+                server_info.version,
+                started.elapsed().as_secs_f64()
             );
-        }
-    });
-}
 
-#[test]
-fn core_conformance_groups_against_postgres_and_softhsm() {
-    run_conformance_with_clusters(
-        "conformance::core_conformance_groups_against_postgres_and_softhsm",
-        &[
-            "documents",
-            "records",
-            "changes",
-            "envelope",
-            "access",
-            "graph",
-        ],
-        &[],
-    );
-}
+            report.assert_passed();
+            assert!(
+                report.skipped().is_empty(),
+                "unexpected skipped cases ({:?}):\n{report}",
+                report.skipped()
+            );
 
-#[test]
-fn v4_conformance_groups_against_postgres_and_softhsm() {
-    run_conformance_with_clusters(
-        "conformance::v4_conformance_groups_against_postgres_and_softhsm",
-        &["admin", "archive", "rotation"],
-        &[],
-    );
-}
+            let backend = BackendDescriptor {
+                kind: BackendKind::Postgres,
+                crate_name: "umbel-store-postgres".to_owned(),
+                crate_version: env!("CARGO_PKG_VERSION").to_owned(),
+                schema_version: SCHEMA_VERSION,
+                server: Some(server_info),
+                has_epochs: true,
+            };
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| {
+                    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+                });
+            let certification = report.assert_space_certified(&backend, at);
+            let expected_cases: usize = space_suite_cases().iter().map(|(_, c)| c.len()).sum();
+            assert_eq!(report.groups.len(), SPACE_GROUP_NAMES.len());
+            assert_eq!(certification.scope, CertificationScope::Space);
+            assert_eq!(certification.suite.groups, 30);
+            assert_eq!(certification.suite.cases as usize, expected_cases);
+            assert_eq!(certification.suite.cases as usize, report.cases());
+            assert_eq!(certification.suite.store_traits, 4);
+            assert!(certification.passed());
+            assert!(certification.satisfies(CertificationScope::Space));
+            assert!(
+                !certification.satisfies(CertificationScope::Full),
+                "space-scope certification must never satisfy a Full / deployment.state check"
+            );
+            assert!(
+                std::panic::catch_unwind(|| report.assert_certified(&backend, at)).is_err(),
+                "space-only run must not pass full assert_certified"
+            );
+            assert!(
+                certification.server.is_some(),
+                "postgres certification must name its server"
+            );
 
-// --- Step 4d (#3309): PostgreSQL lexical index conformance groups (`index`, `exactness`) ---
-#[test]
-fn index_conformance_groups_against_postgres_and_softhsm() {
-    run_conformance_with_clusters(
-        "conformance::index_conformance_groups_against_postgres_and_softhsm",
-        &["index", "exactness"],
-        &[],
-    );
-}
+            for group in MEMORY_CONFORMANCE_GROUPS {
+                assert!(
+                    report.group(group).is_some(),
+                    "memory group `{group}` must run in space certification"
+                );
+            }
+            for (group, cases) in [
+                ("lane", 18),
+                ("standing", 17),
+                ("matching", 18),
+                ("quota", 7),
+                ("exactness", 7),
+                ("admin", 7),
+                ("archive", 5),
+                ("instances", 6),
+                ("crash", 6),
+                ("rotation", 5),
+                ("memory_erase", 8),
+                ("memory_exactness", 3),
+            ] {
+                let found = report.group(group).unwrap_or_else(|| panic!("{group} ran"));
+                assert_eq!(found.cases.len(), cases, "{found:?}");
+            }
 
-// --- #3655: PostgreSQL record-lane conformance groups (`lane`, `standing`, `matching`, `quota`) ---
-#[test]
-fn lane_conformance_groups_against_postgres_and_softhsm() {
-    run_conformance_with_clusters(
-        "conformance::lane_conformance_groups_against_postgres_and_softhsm",
-        &["lane", "standing", "matching", "quota"],
-        &[],
+            let signed = certification.sign(attest_key.as_slice());
+            assert_eq!(signed["outcome"], "passed");
+            assert_eq!(signed["scope"], "space");
+            assert_eq!(signed["suite"]["cases"], report.cases());
+            assert!(Certification::verify_signed_for_scope(
+                &signed,
+                attest_key.as_slice(),
+                CertificationScope::Space
+            ));
+            assert!(
+                !Certification::verify_signed_for_scope(
+                    &signed,
+                    attest_key.as_slice(),
+                    CertificationScope::Full
+                ),
+                "signed space-scope report must not verify for Full scope"
+            );
+            let mut tampered = signed.clone();
+            tampered["scope"] = json!("full");
+            assert!(
+                !Certification::verify_signed_for_scope(
+                    &tampered,
+                    attest_key.as_slice(),
+                    CertificationScope::Full
+                ),
+                "tampering scope from space to full must break MAC verification"
+            );
+            if let Ok(path) = std::env::var("UMBEL_PG_CERTIFICATION_OUT") {
+                let text = serde_json::to_string_pretty(&signed).expect("the report as JSON");
+                fs::write(&path, format!("{text}\n")).expect("writing the report");
+            }
+        },
     );
 }
 
@@ -1623,16 +1705,7 @@ fn pg_review_regressions_tamper_reopen_export_and_old_epoch_replace() {
     }
 }
 
-// === Step 4e (#3310): PostgreSQL memory conformance groups ===
-
-#[test]
-fn memory_conformance_groups_against_postgres_and_softhsm() {
-    run_conformance_with_clusters(
-        "conformance::memory_conformance_groups_against_postgres_and_softhsm",
-        MEMORY_CONFORMANCE_GROUPS,
-        &[],
-    );
-}
+// === Step 4e (#3310): SoftHSM open serialization regression ===
 
 /// Kills and reaps an uncollected child process on drop so unwinding assertions never leave live
 /// children talking to PostgreSQL clusters during fixture teardown.
