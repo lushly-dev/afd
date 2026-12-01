@@ -18,6 +18,7 @@ fn log_while_a_step_ends(input: Value, before_b: &str, then: &'static str) -> (V
         args: vec!["true".to_owned()],
         env: None,
         timeout_seconds: None,
+        pass_line: None,
         network: "none".to_owned(),
         host_env: None,
         code: None,

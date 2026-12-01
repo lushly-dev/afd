@@ -272,6 +272,13 @@ class FactoryConfig(BaseModel):
         default_factory=dict,
         description="Per-step Loam OS timeouts in seconds (1 to 21600)",
     )
+    machine_step_pass_lines: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Per-step lines a Loam OS step must print to pass, sent as its passLine: an exit "
+            "of 0 without the line fails (e.g. validate='[verify] summary', lushly-dev/afd#3475)"
+        ),
+    )
     machine_verify_record: str | None = Field(
         default=".git/afd-verify-record.json",
         description=(
@@ -315,6 +322,24 @@ class FactoryConfig(BaseModel):
         if parsed.scheme != "http" or not is_loopback_host(parsed.hostname) or not parsed.port:
             raise ValueError("machine_url must be a loopback http:// URL with an explicit port")
         return value
+
+    @field_validator("machine_step_pass_lines")
+    @classmethod
+    def _step_pass_lines_one_line(cls, value: dict[str, str]) -> dict[str, str]:
+        for step_label, line in value.items():
+            if (
+                not step_label.strip()
+                or not isinstance(line, str)
+                or not line.strip()
+                or len(line) > 200
+                or "\n" in line
+                or "\r" in line
+            ):
+                raise ValueError(
+                    "machine_step_pass_lines must map non-empty step labels to one line of "
+                    "1 to 200 characters"
+                )
+        return {k.strip(): v for k, v in value.items()}
 
     @field_validator("machine_step_policies")
     @classmethod

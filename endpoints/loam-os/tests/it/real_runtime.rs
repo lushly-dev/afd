@@ -681,7 +681,7 @@ min_free_disk_gb = 50
             "base": head,
             "steps": [
                 { "label": "install", "args": ["bash", "-c", INSTALL], "network": "registries", "timeoutSeconds": 3600 },
-                { "label": "validate", "args": ["pnpm", "verify", "--all", "--keep-going"], "network": "none", "timeoutSeconds": 21600 },
+                { "label": "validate", "args": ["pnpm", "verify", "--all", "--keep-going"], "network": "none", "timeoutSeconds": 21600, "passLine": "[verify] summary" },
             ],
         }),
     )

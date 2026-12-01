@@ -130,3 +130,78 @@ fn a_settles_reason_is_cut_to_what_run_settle_takes() {
         REASON_MAX
     );
 }
+
+#[test]
+fn a_pass_line_is_found_only_at_a_lines_start_and_within_the_steps_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("run.log");
+    // A long first line ends just past the reader's 8 KB, so the pass line straddles a refill.
+    let before = format!("{}\n", "x".repeat(8190));
+    let text = format!("{before}[verify] summary\n  pass  1s  check\nmid [verify] summary\n");
+    std::fs::write(&log, &text).unwrap();
+    let end = text.len() as u64;
+    assert!(printed(&log, 0, end, "[verify] summary").unwrap());
+    // Only the step's own bytes count: the same line before `start` is not its.
+    let after = before.len() as u64 + "[verify] summary\n".len() as u64;
+    assert!(!printed(&log, after, end, "[verify] summary").unwrap());
+    // Not at a line's start, it does not count; nor does a line cut short by `end`.
+    assert!(!printed(&log, 0, before.len() as u64 + 8, "[verify] summary").unwrap());
+    assert!(!printed(&log, 0, end, "summary").unwrap());
+}
+
+#[test]
+fn a_pass_line_ending_in_crlf_counts_and_an_unreadable_log_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("run.log");
+    std::fs::write(&log, "plan\r\n[verify] summary\r\n").unwrap();
+    assert!(printed(&log, 0, 64, "[verify] summary").unwrap());
+    assert!(printed(&dir.path().join("missing.log"), 0, 64, "[verify] summary").is_err());
+}
+
+#[test]
+fn a_missing_pass_line_is_the_branchs_unless_the_machine_cannot_be_reached() {
+    let observed = || Observed {
+        state: RunState::Running,
+        fault: None,
+        failed: None,
+        limit: None,
+        usage: None,
+        reason: None,
+        stop_unconfirmed: false,
+        tree: None,
+        steps: Vec::new(),
+        outputs: Vec::new(),
+        log: PathBuf::new(),
+    };
+    let step = crate::records::StepRecord {
+        label: "validate".to_owned(),
+        args: vec!["pnpm".to_owned(), "verify".to_owned()],
+        env: None,
+        timeout_seconds: None,
+        pass_line: Some("[verify] summary".to_owned()),
+        network: "none".to_owned(),
+        code: Some(0),
+        timed_out: None,
+        duration_ms: None,
+        log_start: None,
+        log_end: None,
+        host_env: None,
+        connections: None,
+    };
+    let mut branch = observed();
+    pass_line::settle(&mut branch, &step, None);
+    assert_eq!(branch.state, RunState::Failed);
+    assert_eq!(branch.fault, Some("branch"));
+    assert_eq!(branch.failed.as_deref(), Some("validate"));
+    assert!(branch.reason.unwrap().contains("`[verify] summary`"));
+
+    let mut host = observed();
+    pass_line::settle(
+        &mut host,
+        &step,
+        Some(RuntimeError::new("no such container")),
+    );
+    assert_eq!(host.state, RunState::Failed);
+    assert_eq!(host.fault, Some("host"));
+    assert!(host.reason.unwrap().contains("no such container"));
+}

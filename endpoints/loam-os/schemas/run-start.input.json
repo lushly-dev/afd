@@ -46,6 +46,13 @@
 						"minimum": 1,
 						"description": "How long the step may run before it is killed; the host's maximum when absent, and at most it"
 					},
+					"passLine": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 200,
+						"pattern": "^[^\\r\\n]+$",
+						"description": "A line the step must print to pass: an exit of 0 counts only when a line of its own output starts with this text (#3475)"
+					},
 					"env": {
 						"type": "object",
 						"additionalProperties": { "type": "string", "maxLength": 32768 },

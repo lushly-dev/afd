@@ -139,7 +139,8 @@ fn left_in_flight(records: &dyn Records, in_flight: &BTreeSet<String>) -> bool {
 /// How a run in flight is settled from the exit codes the runtime kept of its steps: `None` when
 /// its record names no step (nothing says which steps it had), or the runtime kept no code for one
 /// of them (that step had not ended); otherwise `failed` at the first step that exited non-zero,
-/// in the record's order, or `passed`.
+/// in the record's order, or `passed`, except that a step with a pass line proves no pass
+/// (`None`), since a kept code does not say it printed the line.
 fn from_kept(run: &RunRecord, kept: &BTreeMap<String, i32>) -> Option<(RunState, Option<String>)> {
     if run.steps.is_empty() || run.steps.iter().any(|step| !kept.contains_key(&step.label)) {
         return None;
@@ -148,10 +149,12 @@ fn from_kept(run: &RunRecord, kept: &BTreeMap<String, i32>) -> Option<(RunState,
         .steps
         .iter()
         .find(|step| kept.get(&step.label).is_some_and(|code| *code != 0));
-    Some(match failed {
-        Some(step) => (RunState::Failed, Some(step.label.clone())),
-        None => (RunState::Passed, None),
-    })
+    match failed {
+        Some(step) => Some((RunState::Failed, Some(step.label.clone()))),
+        // A kept 0 says a step exited 0, not that it printed its pass line: no pass (#3475).
+        None if run.steps.iter().any(|step| step.pass_line.is_some()) => None,
+        None => Some((RunState::Passed, None)),
+    }
 }
 
 fn unavailable(runtime: &dyn Runtime, error: &RuntimeError) -> Outcome {
@@ -696,6 +699,7 @@ mod tests {
                     args: vec!["true".to_owned()],
                     env: None,
                     timeout_seconds: None,
+                    pass_line: None,
                     network: "none".to_owned(),
                     code: None,
                     timed_out: None,
@@ -747,5 +751,21 @@ mod tests {
         // proves no pass.
         assert_eq!(from_kept(&run(&[]), &kept(&[])), None);
         assert_eq!(from_kept(&run(&[]), &kept(&[("install", 0)])), None);
+    }
+
+    #[test]
+    fn kept_codes_of_0_prove_no_pass_for_a_step_with_a_pass_line() {
+        // A kept code says the step exited 0, not that it printed its pass line (#3475).
+        let mut lined = run(&["install", "validate"]);
+        lined.steps[1].pass_line = Some("[verify] summary".to_owned());
+        assert_eq!(
+            from_kept(&lined, &kept(&[("install", 0), ("validate", 0)])),
+            None
+        );
+        // A non-zero code still settles it as failed.
+        assert_eq!(
+            from_kept(&lined, &kept(&[("install", 0), ("validate", 1)])),
+            Some((RunState::Failed, Some("validate".to_owned())))
+        );
     }
 }

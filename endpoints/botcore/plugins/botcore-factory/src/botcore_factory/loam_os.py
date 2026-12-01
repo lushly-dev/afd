@@ -508,7 +508,7 @@ def translate_steps(steps: Sequence[dict[str, Any]], config: FactoryConfig) -> l
 
     Drops host ``path`` and ``CARGO_TARGET_DIR`` (the image supplies tools and Loam OS mounts
     ``/loam/build``), translates ``timeout`` to ``timeoutSeconds`` (sized up to 6 hours), and
-    attaches each step's network policy.
+    attaches each step's network policy and, when configured, its pass line.
     """
     translated: list[dict[str, Any]] = []
     for raw in steps:
@@ -537,6 +537,9 @@ def translate_steps(steps: Sequence[dict[str, Any]], config: FactoryConfig) -> l
             "network": policy,
             "timeoutSeconds": timeout_seconds,
         }
+        pass_line = config.machine_step_pass_lines.get(label)
+        if pass_line:
+            entry["passLine"] = pass_line
         raw_env = raw.get("env")
         if isinstance(raw_env, dict):
             kept_env = {str(k): str(v) for k, v in raw_env.items() if str(k) != "CARGO_TARGET_DIR"}

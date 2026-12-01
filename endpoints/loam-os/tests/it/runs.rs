@@ -406,6 +406,7 @@ async fn a_refused_secret_is_written_nowhere_and_an_intent_keeps_only_the_commit
     for place in [
         json!({ "env": { "GH_TOKEN": SECRET } }),
         json!({ "args": ["pnpm", "verify", format!("--token={SECRET}")] }),
+        json!({ "passLine": format!("[verify] {SECRET}") }),
     ] {
         let mut input = validate(PASSES, &id);
         for (key, value) in place.as_object().unwrap() {
@@ -784,4 +785,87 @@ async fn a_kept_key_holds_only_an_ids_shape_so_a_secret_there_is_refused_before_
     }
     let ahead = serde_json::to_string(&seeded.storage.ahead()).unwrap();
     assert!(!ahead.contains(SECRET), "{ahead}");
+}
+
+/// A run whose `validate` step names `[verify] summary` as its pass line, and plays `scripts`.
+async fn with_pass_line(scripts: Vec<crate::support::fakes::StepScript>, steps: Value) -> Value {
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/pass-line").await;
+    let container = loam_os_host::runtime::container_name(&id);
+    seeded.runtime.script(&container, scripts);
+    run_to_end(
+        &seeded,
+        json!({ "machine": id, "head": PASSES, "steps": steps }),
+    )
+    .await
+}
+
+fn script(log: &[&str]) -> crate::support::fakes::StepScript {
+    crate::support::fakes::StepScript {
+        log: log.iter().map(|line| (*line).to_owned()).collect(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_step_that_exits_0_without_its_pass_line_fails_as_the_branchs() {
+    // #3475: a validate step exited 0 having printed only verify's plan. With a pass line, the
+    // host does not take that exit for a pass.
+    let run = with_pass_line(
+        vec![script(&["[verify] check (ci.yml): all 66 packages"])],
+        json!([{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "passLine": "[verify] summary" }]),
+    )
+    .await;
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(run["fault"], "branch", "{run}");
+    assert_eq!(run["failed"], "validate", "{run}");
+    assert_eq!(run["steps"][0]["code"], 0, "{run}");
+    assert_eq!(run["steps"][0]["passLine"], "[verify] summary", "{run}");
+    let reason = run["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("[verify] summary"), "{run}");
+}
+
+#[tokio::test]
+async fn a_step_that_prints_its_pass_line_and_exits_0_passes() {
+    let run = with_pass_line(
+        vec![script(&["[verify] plan", "", "[verify] summary", "  pass  1s  check (ci.yml)"])],
+        json!([{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "passLine": "[verify] summary" }]),
+    )
+    .await;
+    assert_eq!(run["state"], "passed", "{run}");
+}
+
+#[tokio::test]
+async fn a_pass_line_printed_by_an_earlier_step_does_not_count() {
+    let run = with_pass_line(
+        vec![script(&["[verify] summary"]), script(&["nothing else"])],
+        json!([
+            { "label": "install", "args": ["pnpm", "install"], "network": "none" },
+            { "label": "validate", "args": ["pnpm", "verify"], "network": "none", "passLine": "[verify] summary" },
+        ]),
+    )
+    .await;
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(run["failed"], "validate", "{run}");
+}
+
+#[tokio::test]
+async fn an_empty_or_multi_line_pass_line_is_refused() {
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/pass-line").await;
+    let long = "x".repeat(201);
+    for line in ["", "   ", "a\nb", "a\rb", long.as_str()] {
+        let result = call(
+            &seeded.host,
+            "run-start",
+            json!({
+                "machine": id,
+                "head": PASSES,
+                "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "passLine": line }],
+            }),
+        )
+        .await;
+        assert!(!result.success, "{line:?}: {result:?}");
+        assert_eq!(result.error.unwrap().code, "VALIDATION_ERROR", "{line:?}");
+    }
 }

@@ -48,6 +48,9 @@ const LINE_MAX: usize = 2_000;
 /// How much of a log the tail reads back from its end.
 const TAIL_BYTES: u64 = 64 * 1024;
 
+/// The longest pass line a step may name, in characters.
+const PASS_LINE_MAX: usize = 200;
+
 /// The most lines one `run-log` page holds, and the default; and the most bytes it reads.
 const PAGE_MAX: usize = 1_000;
 const PAGE_DEFAULT: usize = 200;
@@ -62,6 +65,7 @@ struct StepInput {
     network: String,
     timeout_seconds: Option<u64>,
     env: Option<BTreeMap<String, String>>,
+    pass_line: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -219,6 +223,9 @@ fn secret_at(input: &StartInput, rules: &[regex::Regex]) -> Option<String> {
         if let Some(arg) = step.args.iter().position(|arg| hit(arg)) {
             return Some(format!("steps[{index}].args[{arg}]"));
         }
+        if step.pass_line.as_deref().is_some_and(hit) {
+            return Some(format!("steps[{index}].passLine"));
+        }
         for (name, value) in step.env.iter().flatten() {
             if hit(name) {
                 return Some(format!(
@@ -308,6 +315,9 @@ pub(crate) fn view(run: &RunRecord, machine: Option<&MachineRecord>) -> Value {
             }
             if let Some(timeout) = step.timeout_seconds {
                 value["timeoutSeconds"] = json!(timeout);
+            }
+            if let Some(line) = &step.pass_line {
+                value["passLine"] = json!(line);
             }
             if let Some(code) = step.code {
                 value["code"] = json!(code);
@@ -532,6 +542,18 @@ impl Runs<'_> {
                     "policies": config.policies.keys().collect::<Vec<_>>(),
                 })));
             }
+            if step.pass_line.as_ref().is_some_and(|line| {
+                line.trim().is_empty()
+                    || line.chars().count() > PASS_LINE_MAX
+                    || line.contains(['\r', '\n'])
+            }) {
+                return Err(failure(
+                    "VALIDATION_ERROR",
+                    &format!("steps[{index}].passLine is blank, longer than {PASS_LINE_MAX} characters or more than one line"),
+                    "Give passLine as the start of one line the step prints when it passes, such as `[verify] summary`.",
+                )
+                .with_error_details(json!({ "step": index })));
+            }
             if step.timeout_seconds.is_some_and(|timeout| timeout > max) {
                 return Err(failure(
                     "VALIDATION_ERROR",
@@ -750,6 +772,7 @@ impl Runs<'_> {
                     args: step.args,
                     env: step.env,
                     timeout_seconds: step.timeout_seconds,
+                    pass_line: step.pass_line,
                     network: step.network,
                     code: None,
                     timed_out: None,
