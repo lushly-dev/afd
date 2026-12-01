@@ -9,8 +9,8 @@ pull request bodies and comments carry today.
 
 This is the plan for growth. The first step, already planned in Lushly, unblocks Lushly within
 days and may carry the present target alone. The trunk is built alongside it and is not held for
-a trigger: the owner asked on 2026-11-30 whether there was a reason to wait, and
-[Phases](#phases) gives the answer for him to confirm.
+a trigger. The owner asked on 2026-11-30 whether there was a reason to wait, and decided the
+same day to build it from the start ([Phases](#phases)).
 
 ## Status
 
@@ -82,12 +82,14 @@ The owner's answers of 2026-11-30.
 | The first step | Lushly's queue-final-speed plan goes ahead unchanged on the new machine | T0 |
 | Telemetry | The plan includes telemetry good enough to monitor and adjust, and an agent will review the process about every 12 hours and make fixes where they help | [Telemetry](#telemetry): the trunk's records and measures join the factory's improvement loop |
 | The gateway's machine | It moves to the trunk host, beside the lane | A hand-over depends on one machine ([Standby, restore and the machines](#standby-restore-and-the-machines)) |
+| When the trunk is built | Alongside T0, with no trigger to wait for | T1 starts at once. Cutting Lushly over stays a separate step of the owner's, taken with T0's baseline in hand ([Phases](#phases)) |
+| The 12-hour review | One review covers Lushly and AFD and improves them together where it can | Three rules keep that sound ([Reading it and acting on it](#reading-it-and-acting-on-it)) |
+| The standby | The main agent runner | The App's key and the copies sit on a machine that also runs cells, under users of their own ([Security](#security)) |
 
-He also asked two questions that day, which this proposal answers with a recommendation for him
-to confirm ([For the owner](#for-the-owner)): whether there is a reason not to build the trunk
-from the start ([Phases](#phases)), and whether the 12-hour review should cover both
-repositories and improve them together
-([Reading it and acting on it](#reading-it-and-acting-on-it)).
+The last three rows began as this proposal's recommendations. The first two answered questions
+he asked that day: whether there was a reason not to build the trunk from the start, and
+whether the 12-hour review should cover both repositories and improve them together. He agreed
+to all three the same day, after the proposal had merged.
 
 ## The problem
 
@@ -553,11 +555,12 @@ the lane did not push. Other `mirror-behind` events and `hold-stale` go to the f
   hold those branches.
 - **The machines.** The dedicated Linux lane host of the owner's host-role decisions (16 cores,
   32 threads, 64 GB and a separate build drive) is the trunk host. The main agent runner (10
-  cores, 20 threads, 62 GB) is the proposed standby and the first extra machine for check
-  runs. It also carries cells, so T2 measures what check runs cost them before the lane sends
-  any there. The workstation and the laptop carry no fleet load under those decisions and have
-  no role here, and the always-on Mac has left lane work. A network storage box takes the
-  nightly copy; it serves files and runs no services, so no repository in use lives on it.
+  cores, 20 threads, 62 GB) is the standby, by the owner's decision of 2026-11-30, and is
+  proposed as the first extra machine for check runs. It also carries cells, so T2 measures
+  what check runs cost them before the lane sends any there. The workstation and the laptop
+  carry no fleet load under those decisions and have no role here, and the always-on Mac has
+  left lane work. A network storage box takes the nightly copy; it serves files and runs no
+  services, so no repository in use lives on it.
   GitHub holds `green` on someone else's hardware.
 - **The gateway.** Every hand-over, `mirror-push`, `issue-close` and `pr-close` goes through it,
   so it moves to the trunk host, beside the lane as the owner decided on 2026-11-15, and a
@@ -714,8 +717,8 @@ suite that shrinks or a stored result that no longer holds is a finding.
 A change to code, a check or a gate goes through the lane like any other change, and a gate
 change still needs `gate-allow`.
 
-**One review for both repositories** (recommended; the owner asked on 2026-11-30 whether the
-review should cover both and improve them together). The lane, the gateway and the tooling
+**One review for both repositories** (the owner's decision of 2026-11-30, after he asked whether
+the review should cover both and improve them together). The lane, the gateway and the tooling
 around the checks are one codebase, so one review reads Lushly's and AFD's numbers side by side
 in the same measures: the trunk's records where a repository is on the trunk, and the
 [baseline](#a-baseline-first) queries where it is still on GitHub's queue, as AFD is until T4.
@@ -830,7 +833,8 @@ is a second target for `mirror-push`, drafted with T4's jobs. The scenarios also
 
 T0 goes ahead now, and T1 is built alongside it. An earlier draft held T1 until T0's numbers
 crossed a threshold. The owner asked on 2026-11-30 whether there was a reason not to build the
-trunk from the start. There is one, and it is weaker than the reasons to start.
+trunk from the start. There is one, and it is weaker than the reasons to start. He decided the
+same day to build the trunk now ([Decisions](#decisions)).
 
 **The reason to wait.** T0 may be enough for the present target. Lushly's measured waits were
 for one slow final on a weak runner, which T0 replaces, and with full batches T0's rate is
@@ -860,8 +864,7 @@ lost.
 
 The published accounts support the design and say nothing about when to build it at this
 volume ([What others have published](#what-others-have-published)). T2 keeps its trigger, which
-is read from `lane-report`, a report T1 brings. The owner confirms this or restores T1's
-trigger ([For the owner](#for-the-owner)).
+is read from `lane-report`, a report T1 brings.
 
 ### T0: the new machine as Lushly's queue runner
 
@@ -872,8 +875,9 @@ land and conflict removals on Lushly's queue once the runner is in place.
 
 ### T1: the trunk, landing and two tiers
 
-**Starts:** at once, alongside T0 (recommended). It cuts a repository over once the three
-things named below are in place.
+**Starts:** at once, alongside T0 (the owner's decision of 2026-11-30). It cuts a repository
+over once the four things named below are in place and the owner changes the ruleset
+([For the owner](#for-the-owner)).
 
 Bare repositories on the trunk host; hand-overs through the gateway; the lane lands with a
 compare-and-swap; the second form of `units` with digests, unit checks and tree checks; the slow
@@ -955,12 +959,12 @@ records stay publicly readable is decided then ([For the owner](#for-the-owner))
   the current epoch's host, so a host that lost the role cannot acknowledge a landing. Until
   the gateway's G4, that confirmation rests on what the caller says about itself
   ([Commands](#commands-draft)).
-- **The standby also runs cells.** As proposed it is an agent runner, and it would hold the
-  App's key and the copies. T3 sets up the trunk host's separation there too: the key is
+- **The standby also runs cells.** It is the main agent runner, and it holds the App's key
+  and the copies. T3 sets up the trunk host's separation there too: the key is
   readable only by the gateway's service user, and the copies and the records are writable only
   by the user the lane's standby mode runs as. Cells, which run as the owner's user until G4,
-  and check runs get neither. A machine that carries no cells would not need this
-  ([For the owner](#for-the-owner)).
+  and check runs get neither. A machine that carried no cells would not need this. The owner
+  chose the runner with that stated ([Decisions](#decisions)).
 - **GitHub credentials.** The gateway keeps them. The lane's GitHub writes are `mirror-push`,
   `issue-close`, `pr-close` and the release of a claim. `lane-host-set` writes the host
   variable with `variable-set`, as now.
@@ -1015,7 +1019,7 @@ at all, and the third drew its conclusion at about 200 times the target here
   queue carries the present target on paper and costs nothing new to build. It is the first step
   here for that reason. Results stay keyed to commits, conflicts are still found at the end of
   the line, and its ceiling is 144 finals a day at T0's estimate. [Phases](#phases) gives the
-  reasons not to wait.
+  reasons not to wait, and the owner decided not to.
 - **A source-control system of our own, or a rebuilt git backend.** Two of the published accounts
   did one or the other ([What others have published](#what-others-have-published)). Both answer
   the cost of serving a very large repository to millions of checkouts a day, which is not what
@@ -1269,29 +1273,22 @@ Thresholds marked proposed are for the owner to set.
 ## For the owner
 
 1. **Jobs.** Cut, add and rank the twenty-two. The order above is the proposed build order.
-2. **The trunk from the start.** Confirm that T1 is built alongside T0 (recommended,
-   [Phases](#phases)), or restore the trigger an earlier draft proposed: T1 starts after T0 only
-   if a week's median time to land is over 20 minutes, more than one enqueue in ten is removed
-   for a conflict, or the runner is busy over 70% of the time. Either way the cut-over of
-   Lushly stays a separate step of yours, taken with T0's baseline in hand.
-3. **A figure for 2027.** [Capacity](#capacity) plans for seven times the target as a figure of
+2. **A figure for 2027.** [Capacity](#capacity) plans for seven times the target as a figure of
    its own. Replace it with yours.
-4. **The ruleset.** T1 needs Lushly's `main` to drop its merge-queue rule and accept pushes only
-   from the factory's App. That switch is yours to make.
-5. **What GitHub shows.** `green` as GitHub's `main` (recommended, and what this proposal
+3. **The ruleset and the cut-over.** T1 needs Lushly's `main` to drop its merge-queue rule and
+   accept pushes only from the factory's App. That switch cuts Lushly over to the trunk. It is
+   yours to make, with T0's baseline in hand.
+4. **What GitHub shows.** `green` as GitHub's `main` (recommended, and what this proposal
    assumes), or the trunk's `main` with `green` as a second branch.
-6. **The standby.** The main agent runner as the standby and the first extra machine for check
-   runs (recommended: your host-role decisions keep the workstation free of fleet load, and the
-   runner is a Linux machine already in the fleet), or another machine. It would carry cells
-   and the copy at once, so the App's key and the copies there need users of their own
-   ([Security](#security)); a machine with no cells would not.
-7. **The dials.** `green.maxLagMinutes` 60, `lane.waitWarnMinutes` 30 and
+5. **The dials.** `green.maxLagMinutes` 60, `lane.waitWarnMinutes` 30 and
    `trunk.lostAfterSeconds` 180 are proposals; the first is tuned once the final is timed on the
    new machine.
-8. **One review for both repositories.** Confirm that the 12-hour review covers Lushly and AFD
-   together, under the three rules in
-   [Reading it and acting on it](#reading-it-and-acting-on-it) (recommended), or keep a review
-   for each.
-9. **AFD's public record (T4).** AFD's review findings are public today in pull request bodies.
+6. **The first extra machine for check runs (T2).** The main agent runner, once T2 has measured
+   what check runs cost the cells there (proposed), or another machine.
+7. **AFD's public record (T4).** AFD's review findings are public today in pull request bodies.
    Once records live on the trunk host, choose how outside readers see them: the findings block
    in the landed commit's message, or records published with the repository.
+
+Three decisions left this list on 2026-11-30, when you made them ([Decisions](#decisions)): the
+trunk is built alongside T0, the main agent runner is the standby, and one 12-hour review
+covers both repositories.
