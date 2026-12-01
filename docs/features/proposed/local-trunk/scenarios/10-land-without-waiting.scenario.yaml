@@ -1,0 +1,56 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+name: Land without waiting behind unrelated work
+description: >-
+  When my change affects units nothing in flight affects, I want it checked and landed while the
+  other changes are still being checked, so that the time to land is the time my own checks take.
+job: land-without-waiting
+tags: [t2]
+fixture:
+  file: fixtures/in-flight.json
+  base: trunk.json
+steps:
+  - description: The change is accepted behind nothing, though another change is being checked
+    command: lane-enqueue
+    input: { worktree: wt/billing-rounding, title: Round invoice totals half to even, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        state: queued
+        units: [package:billing]
+        behind: []
+  - description: Both changes are in flight, neither ordered behind the other
+    command: lane-status
+    expect:
+      success: true
+      data:
+        queue:
+          - { change: c-90, state: validating, units: [package:web], behind: [] }
+          - { branch: fix/billing-rounding, units: [package:billing], behind: [] }
+  - description: The lane checks and lands the new change
+    command: lane-run
+    input: { steps: 2 }
+    expect:
+      success: true
+  - description: It landed
+    command: change-get
+    input: { branch: fix/billing-rounding }
+    expect:
+      success: true
+      data:
+        state: landed
+        landed:
+          commit: { matches: '0101$' }
+  - description: The landing woke nobody
+    command: lane-wait
+    input: { consumer: foreman, timeout_ms: 1000, session: thread-foreman }
+    expect:
+      success: true
+      data:
+        events: { length: 0 }
+  - description: The earlier change is still being checked
+    command: lane-status
+    expect:
+      success: true
+      data:
+        queue:
+          - { change: c-90, state: validating }

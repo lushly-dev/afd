@@ -1,0 +1,92 @@
+{
+	"trunk": {
+		"main": "0000000000000000000000000000000000000112",
+		"green": "0000000000000000000000000000000000000104",
+		"greenLagMinutes": 75,
+		"mirror": {
+			"at": "0000000000000000000000000000000000000104"
+		},
+		"standby": {
+			"at": "0000000000000000000000000000000000000112"
+		}
+	},
+	"cells": [
+		{
+			"branch": "feat/next-thing",
+			"issues": [211],
+			"thread": "thread-9",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/next"
+		},
+		{
+			"branch": "feat/in-flight",
+			"issues": [212],
+			"thread": "thread-10",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		}
+	],
+	"worktrees": {
+		"wt/next": {
+			"branch": "feat/next-thing",
+			"head": "0000000000000000000000000000000000009040",
+			"base": "0000000000000000000000000000000000000112",
+			"changed": ["packages/billing/src/tax.ts"],
+			"review": "passed",
+			"clean": true
+		}
+	},
+	"changes": [
+		{
+			"change": "c-72",
+			"branch": "feat/export-streams",
+			"issues": [208],
+			"state": "landed",
+			"commit": "0000000000000000000000000000000000000108",
+			"units": ["package:exporter", "package:web"]
+		},
+		{
+			"change": "c-73",
+			"branch": "fix/web-locale",
+			"issues": [209],
+			"state": "landed",
+			"commit": "0000000000000000000000000000000000000110",
+			"units": ["package:web"]
+		},
+		{
+			"change": "c-74",
+			"branch": "fix/billing-rounding",
+			"issues": [205],
+			"state": "landed",
+			"commit": "0000000000000000000000000000000000000112",
+			"units": ["package:billing"]
+		},
+		{
+			"change": "c-79",
+			"branch": "feat/in-flight",
+			"issues": [212],
+			"state": "validating",
+			"units": ["package:parser", "package:exporter", "package:web"]
+		}
+	],
+	"slowRuns": [
+		{
+			"at": "0000000000000000000000000000000000000112",
+			"result": "failed",
+			"unit": "package:web",
+			"detail": "renders the export page",
+			"failsFrom": null,
+			"suspects": ["c-72", "c-73"],
+			"logPath": "slow/run-40/final.log"
+		},
+		{
+			"at": "0000000000000000000000000000000000000113",
+			"result": "passed"
+		}
+	]
+}

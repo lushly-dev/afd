@@ -1,0 +1,88 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# The cells that review the imported heads, and their worktrees, are fixture state.
+name: Take a Dependabot update
+description: >-
+  When Dependabot opens a pull request on GitHub, I want it brought in as a change once GitHub's
+  own runners passed it, reviewed and handed over by a cell like any other work, landed with
+  Dependabot as its author and the pull request closed with a link, so that dependency updates
+  keep arriving when only the factory may push main.
+job: take-a-dependabot-update
+tags: [t1]
+fixture:
+  file: fixtures/bot.json
+  base: trunk.json
+steps:
+  - description: An update whose hosted check has not finished is refused for now
+    command: change-import
+    input: { pr: 512 }
+    expect:
+      success: false
+      error:
+        code: CHECKS_NOT_PASSED
+        recovery: { kind: retry }
+        message: pending
+  - description: A passed update becomes a change that waits for its review
+    command: change-import
+    input: { pr: 511 }
+    expect:
+      success: true
+      data:
+        change: { matches: '^c-' }
+        origin: bot
+        state: imported
+        ref: { contains: refs/factory/import/ }
+        author:
+          login: 'dependabot[bot]'
+  - description: Importing it again is refused
+    command: change-import
+    input: { pr: 511 }
+    expect:
+      success: false
+      error:
+        code: ALREADY_EXISTS
+        recovery: { kind: call, command: change-get }
+        suggestion: { contains: change-get }
+  - description: A second passed update is imported
+    command: change-import
+    input: { pr: 513 }
+    expect:
+      success: true
+      data:
+        state: imported
+  - description: Its cell cannot hand it over without a review of the head
+    command: lane-enqueue
+    input: { worktree: wt/import-513, title: Bump the date library, body_file: change-body.md }
+    expect:
+      success: false
+      error:
+        code: REVIEW_MISSING
+        recovery: { kind: external }
+        suggestion: { contains: review }
+  - description: The reviewed one is handed over under the change the import made
+    command: lane-enqueue
+    input: { worktree: wt/import-511, title: Bump the test runner, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        change: "${{ steps[1].data.change }}"
+        state: queued
+        wide: true
+  - description: The lane checks and lands it, and the full suite passes it
+    command: lane-run
+    input: { steps: 5 }
+    expect:
+      success: true
+  - description: It landed with Dependabot as its author, and the pull request is closed with a link
+    command: change-get
+    input: { change: "${{ steps[1].data.change }}" }
+    expect:
+      success: true
+      data:
+        state: landed
+        origin: bot
+        author:
+          login: 'dependabot[bot]'
+        pullRequest:
+          number: 511
+          state: closed
+          comment: { contains: landed }

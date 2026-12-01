@@ -1,0 +1,47 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+name: Keep my place behind a change in the same unit
+description: >-
+  When my change affects a unit a change ahead of mine also affects, I want mine checked on top of
+  that one and landed straight after it, so that two changes to one unit cost one check each and
+  the later one is never starved by reruns.
+job: keep-order-in-a-shared-unit
+tags: [t2]
+fixture:
+  file: fixtures/shared.json
+  base: trunk.json
+steps:
+  - description: The change is accepted behind the one that shares its units
+    command: lane-enqueue
+    input: { worktree: wt/reader-trim, title: Trim trailing space in the reader, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        state: queued
+        units: [package:parser, package:exporter, package:web]
+        behind: [c-31]
+  - description: Both are checked at once, the later one on top of the earlier
+    command: lane-run
+    input: { steps: 3 }
+    expect:
+      success: true
+  - description: The earlier change landed first
+    command: change-get
+    input: { change: c-31 }
+    expect:
+      success: true
+      data:
+        state: landed
+        landed:
+          commit: { matches: '0101$' }
+  - description: The later one landed next, on the results it got on top of the earlier
+    command: change-get
+    input: { branch: fix/reader-trim }
+    expect:
+      success: true
+      data:
+        state: landed
+        reruns: 0
+        landed:
+          commit: { matches: '0102$' }
+        evidence:
+          - { unit: package:parser, result: passed, onTopOf: [c-31] }

@@ -1,0 +1,74 @@
+{
+	"trunk": {
+		"main": "0000000000000000000000000000000000000106",
+		"green": "0000000000000000000000000000000000000102",
+		"mirror": {
+			"at": "0000000000000000000000000000000000000102"
+		},
+		"standby": {
+			"at": "0000000000000000000000000000000000000106"
+		}
+	},
+	"issues": [
+		{
+			"number": 204,
+			"state": "open",
+			"claim": "held"
+		},
+		{
+			"number": 205,
+			"state": "open",
+			"claim": "held"
+		},
+		{
+			"number": 206,
+			"state": "open",
+			"claim": "held"
+		},
+		{
+			"number": 207,
+			"state": "open",
+			"claim": "held"
+		}
+	],
+	"changes": [
+		{
+			"change": "c-61",
+			"branch": "fix/export-empty-rows",
+			"issues": [204],
+			"state": "landed",
+			"commit": "0000000000000000000000000000000000000103",
+			"units": ["package:exporter", "package:web"]
+		},
+		{
+			"change": "c-62",
+			"branch": "fix/billing-rounding",
+			"issues": [205],
+			"state": "landed",
+			"commit": "0000000000000000000000000000000000000104",
+			"units": ["package:billing"]
+		},
+		{
+			"change": "c-63",
+			"branch": "docs/parser-notes",
+			"issues": [206],
+			"state": "landed",
+			"commit": "0000000000000000000000000000000000000105",
+			"units": []
+		},
+		{
+			"change": "c-64",
+			"branch": "feat/web-title",
+			"issues": [207],
+			"state": "landed",
+			"commit": "0000000000000000000000000000000000000106",
+			"units": ["package:web"]
+		}
+	],
+	"slowRuns": [
+		{
+			"at": "0000000000000000000000000000000000000106",
+			"result": "passed"
+		}
+	]
+}

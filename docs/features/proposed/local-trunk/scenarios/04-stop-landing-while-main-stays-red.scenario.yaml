@@ -1,0 +1,102 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# The failed run, the search that named no single change and the 75-minute lag are fixture state.
+name: Stop landing while main stays red
+description: >-
+  When the full suite keeps failing on main and no single change explains it, I want the lane to
+  stop landing once the last passed commit is too far behind, hold what arrives and hand me the
+  suspects, so that a red main never grows past what can be untangled.
+job: stop-landing-while-main-stays-red
+tags: [t1]
+fixture:
+  file: fixtures/red-unknown.json
+  base: trunk.json
+steps:
+  - description: The lane finds the lag past its limit and pauses itself
+    command: lane-run
+    input: { steps: 2 }
+    expect:
+      success: true
+  - description: Status says why, and one event carries the failing unit and the suspects
+    command: lane-status
+    expect:
+      success: true
+      data:
+        paused: true
+        pauseReason: { contains: green }
+        trunk:
+          greenLag: { minutes: 75 }
+        openEvents:
+          - { type: main-broken, needsOwner: main-red, unit: package:web, suspects: [c-72, c-73] }
+  - description: Every landing since the last passed commit can be listed
+    command: change-list
+    input: { since_green: true }
+    expect:
+      success: true
+      data:
+        changes: { length: 3 }
+  - description: A finished change is still accepted and held, so its cell can end its turn
+    command: lane-enqueue
+    input: { worktree: wt/next, title: Add the regional tax table, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        state: held
+  - description: Resuming without repairing main is refused, naming the way forward
+    command: lane-resume
+    input: { reason: Try again }
+    expect:
+      success: false
+      error:
+        code: MAIN_BROKEN
+        recovery: { kind: call, command: lane-revert }
+        suggestion: { contains: lane-revert }
+  - description: A change that never landed cannot be reverted
+    command: lane-revert
+    input: { changes: [c-79], reason: Suspected of breaking the export page }
+    expect:
+      success: false
+      error:
+        code: NOT_LANDED
+        recovery: { kind: call, command: change-get }
+        suggestion: { contains: change-get }
+  - description: The foreman cannot revert a landed change the event does not name
+    command: lane-revert
+    input: { changes: [c-74], reason: Landed in the same batch, session: thread-foreman }
+    expect:
+      success: false
+      error:
+        code: CONFIRMATION_REQUIRED
+        recovery: { kind: external }
+        suggestion: { contains: owner }
+  - description: The foreman reverts a suspect, and the revert lands as a change while the lane is paused
+    command: lane-revert
+    input: { changes: [c-72], reason: Suspected of breaking the export page, session: thread-foreman }
+    expect:
+      success: true
+      data:
+        reverts:
+          - { change: c-72, by: { matches: '^c-' } }
+  - description: Reverting it again is refused
+    command: lane-revert
+    input: { changes: [c-72], reason: Suspected of breaking the export page }
+    expect:
+      success: false
+      error:
+        code: ALREADY_REVERTED
+        recovery: { kind: call, command: change-get }
+        suggestion: { contains: change-get }
+  - description: The full suite passes on the revert, and the lane resumes itself
+    command: lane-run
+    input: { steps: 3 }
+    expect:
+      success: true
+  - description: Main is green, the event is answered and the held change is queued
+    command: lane-status
+    expect:
+      success: true
+      data:
+        paused: false
+        trunk:
+          greenLag: { changes: 0 }
+        openEvents: { length: 0 }
+        held: { length: 0 }

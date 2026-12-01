@@ -1,0 +1,59 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+name: Land a change that affects every unit
+description: >-
+  When my change edits the lockfile, a toolchain pin or shared configuration, I want it to take
+  its turn behind what was already in flight and what arrives later to wait for its result, so
+  that it lands once and no other change is checked on a base that may be thrown away.
+job: land-a-workspace-wide-change
+tags: [t2]
+fixture:
+  file: fixtures/wide.json
+  base: trunk.json
+steps:
+  - description: The wide change is accepted behind the change already in flight
+    command: lane-enqueue
+    input: { worktree: wt/bump-deps, title: Update the workspace dependencies, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        state: queued
+        wide: true
+        units: ['*']
+        behind: [c-40]
+  - description: A change that arrives later is accepted behind the wide one
+    command: lane-enqueue
+    input: { worktree: wt/web-title, title: Show the table name in the page title, body_file: change-body.md }
+    expect:
+      success: true
+      data:
+        state: queued
+        units: [package:web]
+  - description: The later change waits for the wide change's result before it is checked
+    command: lane-status
+    expect:
+      success: true
+      data:
+        queue:
+          - { change: c-40, state: validating }
+          - { branch: chore/bump-deps, wide: true, behind: [c-40] }
+          - { branch: feat/web-title, state: queued, waitingOn: wide-change }
+  - description: The earlier change lands, then the wide one is checked across every unit and lands
+    command: lane-run
+    input: { steps: 5 }
+    expect:
+      success: true
+  - description: The wide change landed once
+    command: change-get
+    input: { branch: chore/bump-deps }
+    expect:
+      success: true
+      data:
+        state: landed
+        reruns: 0
+  - description: The later change is now checked on the tip that holds it
+    command: lane-status
+    expect:
+      success: true
+      data:
+        queue:
+          - { branch: feat/web-title, state: validating, behind: [] }

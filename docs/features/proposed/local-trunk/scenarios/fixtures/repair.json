@@ -1,0 +1,92 @@
+{
+	"cells": [
+		{
+			"branch": "feat/invoice-export",
+			"issues": [215],
+			"thread": "thread-18",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 1,
+			"worktree": "wt/invoice-export"
+		},
+		{
+			"branch": "docs/parser-notes",
+			"issues": [206],
+			"thread": "thread-19",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/docs-only"
+		},
+		{
+			"branch": "fix/half-done",
+			"issues": [220],
+			"thread": "thread-20",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/half-done"
+		}
+	],
+	"worktrees": {
+		"wt/invoice-export": {
+			"branch": "feat/invoice-export",
+			"head": "0000000000000000000000000000000000009061",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["packages/billing/src/invoice.ts", "packages/exporter/src/invoice.ts"],
+			"review": "passed",
+			"clean": true
+		},
+		"wt/docs-only": {
+			"branch": "docs/parser-notes",
+			"head": "0000000000000000000000000000000000009062",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["docs/parser.md"],
+			"review": "passed",
+			"clean": true
+		},
+		"wt/half-done": {
+			"branch": "fix/half-done",
+			"head": "0000000000000000000000000000000000009063",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["packages/parser/src/read.ts"],
+			"review": "passed",
+			"clean": false
+		}
+	},
+	"results": [
+		{
+			"unit": "package:parser",
+			"check": "unit",
+			"digest": "d-parser-100",
+			"result": "passed"
+		},
+		{
+			"unit": "package:exporter",
+			"check": "unit",
+			"digest": "d-exporter-100",
+			"result": "passed"
+		},
+		{
+			"unit": "package:web",
+			"check": "unit",
+			"digest": "d-web-100",
+			"result": "passed"
+		},
+		{
+			"unit": "package:billing",
+			"check": "unit",
+			"digest": "d-billing-100",
+			"result": "passed"
+		},
+		{
+			"unit": "package:billing",
+			"check": "unit",
+			"digest": "d-billing-9061",
+			"result": "passed"
+		}
+	]
+}

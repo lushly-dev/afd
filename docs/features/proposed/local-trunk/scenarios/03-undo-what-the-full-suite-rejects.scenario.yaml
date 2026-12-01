@@ -1,0 +1,83 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# The full suite's failed run on main is fixture state: the slow tier runs between commands.
+name: Undo a landed change the full suite rejects
+description: >-
+  When the full suite fails on main after my change landed on its fast checks, I want the lane to
+  find the change that broke it, land its revert and return it to its cell with the log and its
+  issue still open and claimed, so that main is green again without a person tracing it and the
+  work is not marked done.
+job: undo-what-the-full-suite-rejects
+tags: [t1]
+fixture:
+  file: fixtures/red.json
+  base: trunk.json
+steps:
+  - description: Main is four landings ahead of the last commit the full suite passed
+    command: lane-status
+    expect:
+      success: true
+      data:
+        trunk:
+          main: { matches: '0106$' }
+          green: { matches: '0102$' }
+          greenLag: { changes: 4 }
+  - description: The lane reruns the failing test over the batch, lands the revert and runs the suite again
+    command: lane-run
+    input: { steps: 4 }
+    expect:
+      success: true
+  - description: The change that broke main is reverted, and its issue stays open and claimed
+    command: change-get
+    input: { change: c-61 }
+    expect:
+      success: true
+      data:
+        state: reverted
+        revertedBy: c-65
+        claim: held
+        issues:
+          - { number: 204, state: open }
+        ejections:
+          - cause: slow-check-failed
+            detail: { contains: exports empty rows }
+            logPath: { contains: slow/ }
+  - description: The revert is a landed change of its own
+    command: change-get
+    input: { change: c-65 }
+    expect:
+      success: true
+      data:
+        state: landed
+        reverts: c-61
+        landed:
+          commit: { matches: '0107$' }
+  - description: A change in the same batch that did not cause the failure is done, and its issue closed
+    command: change-get
+    input: { change: c-62 }
+    expect:
+      success: true
+      data:
+        state: landed
+        claim: released
+        issues:
+          - { number: 205, state: closed }
+  - description: The foreman's wait returns the reverted change for its cell
+    command: lane-wait
+    input: { consumer: foreman, timeout_ms: 1000, session: thread-foreman }
+    expect:
+      success: true
+      data:
+        events:
+          - type: ejected
+            change: c-61
+            branch: fix/export-empty-rows
+            reason: slow-check-failed
+  - description: The last passed commit is the revert, and the lane never paused
+    command: lane-status
+    expect:
+      success: true
+      data:
+        paused: false
+        trunk:
+          green: { matches: '0107$' }
+          greenLag: { changes: 0 }

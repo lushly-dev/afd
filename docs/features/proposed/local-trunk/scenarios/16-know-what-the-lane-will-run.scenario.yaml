@@ -1,0 +1,52 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+name: Know what the lane will run before handing over
+description: >-
+  When I am about to hand over a change, I want to see which units it affects, which of their
+  checks already passed for these exact inputs and which will run, so that I know what the
+  hand-over will cost and what an earlier attempt already settled.
+job: know-what-the-lane-will-run
+tags: [t1]
+fixture:
+  file: fixtures/repair.json
+  base: trunk.json
+steps:
+  - description: A repaired change keeps the result of the unit the repair did not touch
+    command: check-plan
+    input: { worktree: wt/invoice-export }
+    expect:
+      success: true
+      data:
+        tip: { matches: '0100$' }
+        mergeable: true
+        units:
+          - { unit: package:billing, result: passed }
+          - { unit: package:exporter, result: unknown }
+          - { unit: package:web, result: unknown }
+        reused: [package:billing]
+        toRun: [package:exporter, package:web]
+  - description: A change that affects no unit has nothing to run
+    command: check-plan
+    input: { worktree: wt/docs-only }
+    expect:
+      success: true
+      data:
+        mergeable: true
+        units: { length: 0 }
+        toRun: { length: 0 }
+  - description: Uncommitted work is refused, since the plan is for a commit
+    command: check-plan
+    input: { worktree: wt/half-done }
+    expect:
+      success: false
+      error:
+        code: DIRTY_WORKTREE
+        recovery: { kind: external }
+        suggestion: { contains: commit }
+  - description: A worktree that does not exist is refused
+    command: check-plan
+    input: { worktree: wt/missing }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        recovery: { kind: fix-input, needs: [worktree] }

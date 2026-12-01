@@ -1,0 +1,61 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# The full suite passing at the tip happens inside the lane's steps here.
+name: Publish only what the full suite passed
+description: >-
+  When I cut a release, deploy or read the repository on GitHub, I want GitHub's main to end at a
+  commit the full suite passed and an issue to close only then, so that nothing is shipped,
+  published or marked done on fast checks alone.
+job: publish-only-green
+tags: [t1]
+fixture:
+  file: fixtures/ahead.json
+  base: trunk.json
+steps:
+  - description: GitHub holds the last passed commit while main is four landings ahead
+    command: lane-status
+    expect:
+      success: true
+      data:
+        trunk:
+          main: { matches: '0106$' }
+          green: { matches: '0102$' }
+          mirror:
+            remote: github
+            ref: main
+            at: { matches: '0102$' }
+            state: current
+  - description: A landed change's issue is still open while the full suite has not passed it
+    command: change-get
+    input: { change: c-62 }
+    expect:
+      success: true
+      data:
+        state: landed
+        claim: held
+        issues:
+          - { number: 205, state: open }
+  - description: The full suite passes at the tip
+    command: lane-run
+    input: { steps: 2 }
+    expect:
+      success: true
+  - description: The last passed commit advanced, and GitHub followed it
+    command: lane-status
+    expect:
+      success: true
+      data:
+        trunk:
+          green: { matches: '0106$' }
+          greenLag: { changes: 0 }
+          mirror:
+            at: { matches: '0106$' }
+            behind: 0
+  - description: Now the issue is closed and its claim released
+    command: change-get
+    input: { change: c-62 }
+    expect:
+      success: true
+      data:
+        claim: released
+        issues:
+          - { number: 205, state: closed }

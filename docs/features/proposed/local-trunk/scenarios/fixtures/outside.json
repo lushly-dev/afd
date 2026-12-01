@@ -1,0 +1,48 @@
+{
+	"pullRequests": [
+		{
+			"number": 501,
+			"author": {
+				"login": "sample-contributor",
+				"type": "User",
+				"association": "NONE"
+			},
+			"head": "0000000000000000000000000000000000009080",
+			"requiredCheck": "passed",
+			"changed": ["packages/parser/src/trim.ts"]
+		},
+		{
+			"number": 502,
+			"author": {
+				"login": "sample-contributor",
+				"type": "User",
+				"association": "NONE"
+			},
+			"head": "0000000000000000000000000000000000009081",
+			"requiredCheck": "pending",
+			"changed": ["packages/billing/src/tax.ts"]
+		}
+	],
+	"cells": [
+		{
+			"branch": "import/pr-501",
+			"issues": [501],
+			"thread": "thread-30",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/import-501"
+		}
+	],
+	"worktrees": {
+		"wt/import-501": {
+			"branch": "import/pr-501",
+			"head": "0000000000000000000000000000000000009080",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["packages/parser/src/trim.ts"],
+			"review": "passed",
+			"clean": true
+		}
+	}
+}

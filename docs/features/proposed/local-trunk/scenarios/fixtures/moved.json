@@ -1,0 +1,32 @@
+{
+	"trunk": {
+		"main": "0000000000000000000000000000000000000101",
+		"green": "0000000000000000000000000000000000000100"
+	},
+	"changes": [
+		{
+			"change": "c-20",
+			"branch": "fix/parser-nulls",
+			"issues": [214],
+			"state": "landed",
+			"commit": "0000000000000000000000000000000000000101",
+			"units": ["package:parser", "package:exporter", "package:web"]
+		},
+		{
+			"change": "c-21",
+			"branch": "fix/billing-rounding",
+			"issues": [205],
+			"state": "ready",
+			"base": "0000000000000000000000000000000000000100",
+			"units": ["package:billing"]
+		},
+		{
+			"change": "c-22",
+			"branch": "feat/invoice-export",
+			"issues": [215],
+			"state": "ready",
+			"base": "0000000000000000000000000000000000000100",
+			"units": ["package:billing", "package:exporter", "package:web"]
+		}
+	]
+}

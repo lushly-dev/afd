@@ -1,0 +1,78 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+name: Leave word on a change for the next agent
+description: >-
+  When I hand a change on, split its scope or know something the next agent will need, I want to
+  leave a typed note on the change itself, so that whoever reads the change next finds it there
+  and no pull request thread is needed to carry it.
+job: leave-word-for-the-next-agent
+tags: [t1]
+fixture:
+  file: fixtures/records.json
+  base: trunk.json
+steps:
+  - description: A hand-over note is recorded on the change
+    command: change-note
+    input:
+      change: c-81
+      kind: handoff
+      text: The XML writer is here. Its exporter tests move to a follow-up under the same issue.
+      dedupe_key: c-81-handoff-1
+    expect:
+      success: true
+      data:
+        change: c-81
+        deduplicated: false
+        note:
+          id: { matches: '^n-' }
+          kind: handoff
+  - description: The same call again writes nothing twice
+    command: change-note
+    input:
+      change: c-81
+      kind: handoff
+      text: The XML writer is here. Its exporter tests move to a follow-up under the same issue.
+      dedupe_key: c-81-handoff-1
+    expect:
+      success: true
+      data:
+        deduplicated: true
+  - description: The change can be named by its branch
+    command: change-note
+    input: { branch: feat/export-xml, kind: context, text: The fixture table has four rows. }
+    expect:
+      success: true
+      data:
+        change: c-81
+  - description: A kind the record does not know is refused, listing the kinds
+    command: change-note
+    input: { change: c-81, kind: chatter, text: Looks good to me. }
+    expect:
+      success: false
+      error:
+        code: VALIDATION_ERROR
+        recovery: { kind: fix-input, needs: [kind] }
+        suggestion: { contains: handoff }
+  - description: Text holding a credential is refused and not stored
+    command: change-note
+    input: { change: c-81, kind: context, text: 'Use the token ghp_exampleexampleexampleexample0000 to reproduce.' }
+    expect:
+      success: false
+      error:
+        code: SECRET_IN_BODY
+        recovery: { kind: fix-input, needs: [text] }
+  - description: A change that does not exist is refused, with where to look
+    command: change-note
+    input: { change: c-999, kind: context, text: The fixture table has four rows. }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        recovery: { kind: call, command: change-list }
+        suggestion: { contains: change-list }
+  - description: The record holds the two notes
+    command: change-get
+    input: { change: c-81 }
+    expect:
+      success: true
+      data:
+        notes: { length: 2 }

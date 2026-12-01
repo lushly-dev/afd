@@ -1,0 +1,90 @@
+{
+	"issues": [
+		{
+			"number": 210,
+			"state": "open"
+		},
+		{
+			"number": 211,
+			"state": "closed"
+		}
+	],
+	"cells": [
+		{
+			"branch": "feat/schema-v2",
+			"issues": [217],
+			"thread": "thread-15",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		},
+		{
+			"branch": "feat/use-schema-v2",
+			"issues": [218],
+			"thread": "thread-16",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		},
+		{
+			"branch": "feat/schema-docs",
+			"issues": [219],
+			"thread": "thread-17",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		},
+		{
+			"branch": "feat/after-211",
+			"issues": [224],
+			"thread": "thread-24",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		}
+	],
+	"changes": [
+		{
+			"change": "c-51",
+			"branch": "feat/schema-v2",
+			"issues": [217],
+			"state": "validating",
+			"units": ["package:exporter", "package:web"]
+		},
+		{
+			"change": "c-52",
+			"branch": "feat/use-schema-v2",
+			"issues": [218],
+			"state": "queued",
+			"units": ["package:billing"]
+		},
+		{
+			"change": "c-53",
+			"branch": "feat/schema-docs",
+			"issues": [219],
+			"state": "queued",
+			"units": []
+		},
+		{
+			"change": "c-54",
+			"branch": "feat/after-211",
+			"issues": [224],
+			"state": "blocked",
+			"units": ["package:billing"],
+			"holds": [
+				{
+					"id": "h-1",
+					"until": {
+						"issue": 211
+					},
+					"state": "active",
+					"reason": "Waits for the decision in issue 211"
+				}
+			]
+		}
+	]
+}

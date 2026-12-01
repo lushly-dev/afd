@@ -1,0 +1,55 @@
+{
+	"cells": [
+		{
+			"branch": "fix/reader-trim",
+			"issues": [201],
+			"thread": "thread-1",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/stale"
+		},
+		{
+			"branch": "fix/exporter-quote",
+			"issues": [203],
+			"thread": "thread-3",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0,
+			"worktree": "wt/exporter-quote"
+		}
+	],
+	"worktrees": {
+		"wt/stale": {
+			"branch": "fix/reader-trim",
+			"head": "0000000000000000000000000000000000009001",
+			"base": "0000000000000000000000000000000000000098",
+			"changed": ["packages/parser/src/read.ts"],
+			"review": "passed",
+			"clean": true,
+			"conflictsWithTip": ["packages/parser/src/read.ts"]
+		},
+		"wt/exporter-quote": {
+			"branch": "fix/exporter-quote",
+			"head": "0000000000000000000000000000000000009004",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["packages/exporter/src/quote.ts"],
+			"review": "passed",
+			"clean": true
+		}
+	},
+	"changes": [
+		{
+			"change": "c-102",
+			"branch": "fix/exporter-quote",
+			"issues": [203],
+			"state": "queued",
+			"head": "0000000000000000000000000000000000009003",
+			"base": "0000000000000000000000000000000000000099",
+			"units": ["package:exporter", "package:web"],
+			"conflictsWithTip": ["packages/exporter/src/quote.ts"]
+		}
+	]
+}

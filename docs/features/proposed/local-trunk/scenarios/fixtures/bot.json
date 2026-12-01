@@ -1,0 +1,77 @@
+{
+	"pullRequests": [
+		{
+			"number": 511,
+			"author": {
+				"login": "dependabot[bot]",
+				"type": "Bot",
+				"association": "NONE"
+			},
+			"head": "0000000000000000000000000000000000009090",
+			"requiredCheck": "passed",
+			"changed": ["pnpm-lock.yaml", "package.json"]
+		},
+		{
+			"number": 512,
+			"author": {
+				"login": "dependabot[bot]",
+				"type": "Bot",
+				"association": "NONE"
+			},
+			"head": "0000000000000000000000000000000000009091",
+			"requiredCheck": "pending",
+			"changed": ["pnpm-lock.yaml", "packages/billing/package.json"]
+		},
+		{
+			"number": 513,
+			"author": {
+				"login": "dependabot[bot]",
+				"type": "Bot",
+				"association": "NONE"
+			},
+			"head": "0000000000000000000000000000000000009092",
+			"requiredCheck": "passed",
+			"changed": ["pnpm-lock.yaml", "apps/web/package.json"]
+		}
+	],
+	"cells": [
+		{
+			"branch": "import/pr-511",
+			"issues": [511],
+			"thread": "thread-32",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/import-511"
+		},
+		{
+			"branch": "import/pr-513",
+			"issues": [513],
+			"thread": "thread-33",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/import-513"
+		}
+	],
+	"worktrees": {
+		"wt/import-511": {
+			"branch": "import/pr-511",
+			"head": "0000000000000000000000000000000000009090",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["pnpm-lock.yaml", "package.json"],
+			"review": "passed",
+			"clean": true
+		},
+		"wt/import-513": {
+			"branch": "import/pr-513",
+			"head": "0000000000000000000000000000000000009092",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["pnpm-lock.yaml", "apps/web/package.json"],
+			"review": null,
+			"clean": true
+		}
+	}
+}

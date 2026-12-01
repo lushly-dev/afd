@@ -1,0 +1,311 @@
+{
+	"wait": {
+		"oldestMinutes": 47
+	},
+	"changes": [
+		{
+			"change": "c-200",
+			"branch": "feat/work-0",
+			"issues": [300],
+			"state": "validating",
+			"units": ["package:parser"],
+			"waitedMinutes": 47
+		},
+		{
+			"change": "c-201",
+			"branch": "feat/work-1",
+			"issues": [301],
+			"state": "validating",
+			"units": ["package:exporter"],
+			"waitedMinutes": 46
+		},
+		{
+			"change": "c-202",
+			"branch": "feat/work-2",
+			"issues": [302],
+			"state": "validating",
+			"units": ["package:web"],
+			"waitedMinutes": 45
+		},
+		{
+			"change": "c-203",
+			"branch": "feat/work-3",
+			"issues": [303],
+			"state": "validating",
+			"units": ["package:billing"],
+			"waitedMinutes": 44
+		},
+		{
+			"change": "c-204",
+			"branch": "feat/work-4",
+			"issues": [304],
+			"state": "queued",
+			"units": ["package:parser"],
+			"waitedMinutes": 43
+		},
+		{
+			"change": "c-205",
+			"branch": "feat/work-5",
+			"issues": [305],
+			"state": "queued",
+			"units": ["package:exporter"],
+			"waitedMinutes": 42
+		},
+		{
+			"change": "c-206",
+			"branch": "feat/work-6",
+			"issues": [306],
+			"state": "queued",
+			"units": ["package:web"],
+			"waitedMinutes": 41
+		},
+		{
+			"change": "c-207",
+			"branch": "feat/work-7",
+			"issues": [307],
+			"state": "queued",
+			"units": ["package:billing"],
+			"waitedMinutes": 40
+		},
+		{
+			"change": "c-208",
+			"branch": "feat/work-8",
+			"issues": [308],
+			"state": "queued",
+			"units": ["package:parser"],
+			"waitedMinutes": 39
+		},
+		{
+			"change": "c-209",
+			"branch": "feat/work-9",
+			"issues": [309],
+			"state": "queued",
+			"units": ["package:exporter"],
+			"waitedMinutes": 38
+		},
+		{
+			"change": "c-210",
+			"branch": "feat/work-10",
+			"issues": [310],
+			"state": "queued",
+			"units": ["package:web"],
+			"waitedMinutes": 37
+		},
+		{
+			"change": "c-211",
+			"branch": "feat/work-11",
+			"issues": [311],
+			"state": "queued",
+			"units": ["package:billing"],
+			"waitedMinutes": 36
+		},
+		{
+			"change": "c-212",
+			"branch": "feat/work-12",
+			"issues": [312],
+			"state": "queued",
+			"units": ["package:parser"],
+			"waitedMinutes": 35
+		},
+		{
+			"change": "c-213",
+			"branch": "feat/work-13",
+			"issues": [313],
+			"state": "queued",
+			"units": ["package:exporter"],
+			"waitedMinutes": 34
+		},
+		{
+			"change": "c-214",
+			"branch": "feat/work-14",
+			"issues": [314],
+			"state": "queued",
+			"units": ["package:web"],
+			"waitedMinutes": 33
+		},
+		{
+			"change": "c-215",
+			"branch": "feat/work-15",
+			"issues": [315],
+			"state": "queued",
+			"units": ["package:billing"],
+			"waitedMinutes": 32
+		},
+		{
+			"change": "c-216",
+			"branch": "feat/work-16",
+			"issues": [316],
+			"state": "queued",
+			"units": ["package:parser"],
+			"waitedMinutes": 31
+		},
+		{
+			"change": "c-217",
+			"branch": "feat/work-17",
+			"issues": [317],
+			"state": "queued",
+			"units": ["package:exporter"],
+			"waitedMinutes": 30
+		},
+		{
+			"change": "c-218",
+			"branch": "feat/work-18",
+			"issues": [318],
+			"state": "queued",
+			"units": ["package:web"],
+			"waitedMinutes": 29
+		},
+		{
+			"change": "c-219",
+			"branch": "feat/work-19",
+			"issues": [319],
+			"state": "queued",
+			"units": ["package:billing"],
+			"waitedMinutes": 28
+		},
+		{
+			"change": "c-220",
+			"branch": "feat/work-20",
+			"issues": [320],
+			"state": "queued",
+			"units": ["package:parser"],
+			"waitedMinutes": 27
+		},
+		{
+			"change": "c-221",
+			"branch": "feat/work-21",
+			"issues": [321],
+			"state": "queued",
+			"units": ["package:exporter"],
+			"waitedMinutes": 26
+		},
+		{
+			"change": "c-222",
+			"branch": "feat/work-22",
+			"issues": [322],
+			"state": "queued",
+			"units": ["package:web"],
+			"waitedMinutes": 25
+		},
+		{
+			"change": "c-223",
+			"branch": "feat/work-23",
+			"issues": [323],
+			"state": "queued",
+			"units": ["package:billing"],
+			"waitedMinutes": 24
+		},
+		{
+			"change": "c-224",
+			"branch": "feat/work-24",
+			"issues": [324],
+			"state": "queued",
+			"units": ["package:parser"],
+			"waitedMinutes": 23
+		},
+		{
+			"change": "c-225",
+			"branch": "feat/work-25",
+			"issues": [325],
+			"state": "queued",
+			"units": ["package:exporter"],
+			"waitedMinutes": 22
+		},
+		{
+			"change": "c-226",
+			"branch": "feat/work-26",
+			"issues": [326],
+			"state": "queued",
+			"units": ["package:web"],
+			"waitedMinutes": 21
+		},
+		{
+			"change": "c-227",
+			"branch": "feat/work-27",
+			"issues": [327],
+			"state": "queued",
+			"units": ["package:billing"],
+			"waitedMinutes": 20
+		},
+		{
+			"change": "c-228",
+			"branch": "feat/work-28",
+			"issues": [328],
+			"state": "queued",
+			"units": ["package:parser"],
+			"waitedMinutes": 19
+		},
+		{
+			"change": "c-229",
+			"branch": "feat/work-29",
+			"issues": [329],
+			"state": "queued",
+			"units": ["package:exporter"],
+			"waitedMinutes": 18
+		},
+		{
+			"change": "c-230",
+			"branch": "feat/work-30",
+			"issues": [330],
+			"state": "queued",
+			"units": ["package:web"],
+			"waitedMinutes": 17
+		},
+		{
+			"change": "c-231",
+			"branch": "feat/work-31",
+			"issues": [331],
+			"state": "queued",
+			"units": ["package:billing"],
+			"waitedMinutes": 16
+		},
+		{
+			"change": "c-232",
+			"branch": "feat/work-32",
+			"issues": [332],
+			"state": "queued",
+			"units": ["package:parser"],
+			"waitedMinutes": 15
+		},
+		{
+			"change": "c-233",
+			"branch": "feat/work-33",
+			"issues": [333],
+			"state": "queued",
+			"units": ["package:exporter"],
+			"waitedMinutes": 14
+		},
+		{
+			"change": "c-234",
+			"branch": "feat/work-34",
+			"issues": [334],
+			"state": "queued",
+			"units": ["package:web"],
+			"waitedMinutes": 13
+		},
+		{
+			"change": "c-235",
+			"branch": "feat/work-35",
+			"issues": [335],
+			"state": "queued",
+			"units": ["package:billing"],
+			"waitedMinutes": 12
+		},
+		{
+			"change": "c-236",
+			"branch": "feat/work-36",
+			"issues": [336],
+			"state": "queued",
+			"units": ["package:parser"],
+			"waitedMinutes": 11
+		},
+		{
+			"change": "c-237",
+			"branch": "feat/work-37",
+			"issues": [337],
+			"state": "queued",
+			"units": ["package:exporter"],
+			"waitedMinutes": 10
+		}
+	]
+}

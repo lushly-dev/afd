@@ -1,0 +1,51 @@
+{
+	"cells": [
+		{
+			"branch": "fix/export-empty-rows",
+			"issues": [204],
+			"thread": "thread-4",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/export-empty"
+		}
+	],
+	"worktrees": {
+		"wt/export-empty": {
+			"branch": "fix/export-empty-rows",
+			"head": "0000000000000000000000000000000000009010",
+			"base": "0000000000000000000000000000000000000100",
+			"changed": ["packages/exporter/src/rows.ts"],
+			"review": "passed",
+			"clean": true
+		}
+	},
+	"outcomes": [
+		{
+			"attempt": 1,
+			"unit": "package:exporter",
+			"check": "unit",
+			"result": "failed",
+			"detail": "exports empty rows: expected 0 rows, received 1"
+		},
+		{
+			"attempt": 1,
+			"unit": "package:web",
+			"check": "unit",
+			"result": "passed"
+		},
+		{
+			"attempt": 2,
+			"unit": "package:exporter",
+			"check": "unit",
+			"result": "passed"
+		},
+		{
+			"attempt": 2,
+			"unit": "package:web",
+			"check": "unit",
+			"result": "passed"
+		}
+	]
+}

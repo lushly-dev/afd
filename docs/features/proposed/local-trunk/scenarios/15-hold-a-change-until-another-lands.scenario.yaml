@@ -1,0 +1,100 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# Issue 211 closing before the first step is fixture state.
+name: Hold a change until another one lands
+description: >-
+  When my change must not land before another change or before an issue is closed, I want to say
+  so once and have the lane enforce and lift the hold itself, so that the order is kept without an
+  agent noticing a note and nobody watching for the moment to let it go.
+job: hold-a-change-until-another-lands
+tags: [t2]
+fixture:
+  file: fixtures/holds.json
+  base: trunk.json
+steps:
+  - description: A hold on another change is recorded
+    command: change-hold
+    input: { change: c-52, until: { change: c-51 }, reason: Uses the schema that c-51 adds }
+    expect:
+      success: true
+      data:
+        change: c-52
+        created: true
+        hold:
+          id: { matches: '^h-' }
+          state: active
+  - description: The same call again adds no second hold
+    command: change-hold
+    input: { change: c-52, until: { change: c-51 }, reason: Uses the schema that c-51 adds }
+    expect:
+      success: true
+      data:
+        created: false
+  - description: A hold that would make the two wait on each other is refused
+    command: change-hold
+    input: { change: c-51, until: { change: c-52 }, reason: Wants the caller in first }
+    expect:
+      success: false
+      error:
+        code: HOLD_CYCLE
+        recovery: { kind: fix-input, needs: [until] }
+        message: c-52
+  - description: A hold can also wait on an open issue
+    command: change-hold
+    input: { change: c-53, until: { issue: 210 }, reason: Documents a decision issue 210 has not made }
+    expect:
+      success: true
+      data:
+        hold: { state: active }
+  - description: The lane checks the held changes but does not land them
+    command: lane-run
+    input: { steps: 2 }
+    expect:
+      success: true
+  - description: Status shows what it waits on
+    command: lane-status
+    expect:
+      success: true
+      data:
+        queue:
+          - { change: c-51, state: validating }
+          - { change: c-52, state: blocked, waitingOn: c-51 }
+          - { change: c-53, state: blocked }
+          - { change: c-54 }
+  - description: The first change lands and the lane lifts the hold itself
+    command: lane-run
+    input: { steps: 3 }
+    expect:
+      success: true
+  - description: The held change landed after it
+    command: change-get
+    input: { change: c-52 }
+    expect:
+      success: true
+      data:
+        state: landed
+        holds:
+          - { state: released, releasedBy: landing }
+  - description: A hold on an issue was lifted by the lane when the issue closed
+    command: change-get
+    input: { change: c-54 }
+    expect:
+      success: true
+      data:
+        holds:
+          - { state: released, releasedBy: issue-closed }
+  - description: The foreman lifts the hold on the issue, whose reason went away
+    command: change-release
+    input: { change: c-53, reason: Issue 210 was cut from the epic }
+    expect:
+      success: true
+      data:
+        released: 1
+  - description: Lifting it again is refused
+    command: change-release
+    input: { change: c-53, reason: Issue 210 was cut from the epic }
+    expect:
+      success: false
+      error:
+        code: NOT_HELD
+        recovery: { kind: call, command: change-get }
+        suggestion: { contains: change-get }

@@ -1,0 +1,61 @@
+{
+	"cells": [
+		{
+			"branch": "feat/export-xml",
+			"issues": [205],
+			"thread": "thread-6",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "queued",
+			"ejections": 0
+		}
+	],
+	"changes": [
+		{
+			"change": "c-66",
+			"branch": "fix/parser-empty-input-first-try",
+			"issues": [204],
+			"state": "ejected",
+			"units": ["package:parser", "package:exporter", "package:web"]
+		},
+		{
+			"change": "c-80",
+			"branch": "fix/parser-empty-input",
+			"issues": [204],
+			"state": "landed",
+			"commit": "0000000000000000000000000000000000000100",
+			"units": ["package:parser", "package:exporter", "package:web"],
+			"title": "Accept empty parser input",
+			"body": "## Summary\n\nThe parser accepts empty input.\n\n## Review\n\n```afd-findings\n{\"format\":\"afd-findings\",\"version\":1,\"findings\":6}\n```\n",
+			"findings": {
+				"total": 6,
+				"valid": 5,
+				"declined": 1
+			},
+			"ejections": [
+				{
+					"attempt": 1,
+					"cause": "check-failed",
+					"detail": "parses empty input",
+					"log": "attempts/c-80/1/unit.log"
+				}
+			],
+			"notes": [
+				{
+					"id": "n-1",
+					"kind": "scope",
+					"by": "thread-3",
+					"text": "The exporter change moved to its own issue."
+				}
+			]
+		},
+		{
+			"change": "c-81",
+			"branch": "feat/export-xml",
+			"issues": [205],
+			"state": "validating",
+			"units": ["package:exporter", "package:web"],
+			"notes": []
+		}
+	]
+}

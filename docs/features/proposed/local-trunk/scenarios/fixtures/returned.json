@@ -1,0 +1,44 @@
+{
+	"laneHost": "standby",
+	"local": {
+		"epoch": 3,
+		"main": "0000000000000000000000000000000000000120"
+	},
+	"trunk": {
+		"epoch": 4,
+		"main": "0000000000000000000000000000000000000124",
+		"green": "0000000000000000000000000000000000000122",
+		"standby": {
+			"machine": null
+		}
+	},
+	"events": [
+		{
+			"id": "ev-32",
+			"type": "standby-missing",
+			"open": true
+		}
+	],
+	"cells": [
+		{
+			"branch": "feat/local-work",
+			"issues": [223],
+			"thread": "thread-23",
+			"plan": "plan-a",
+			"route": "opus/high",
+			"state": "working",
+			"ejections": 0,
+			"worktree": "wt/local"
+		}
+	],
+	"worktrees": {
+		"wt/local": {
+			"branch": "feat/local-work",
+			"head": "0000000000000000000000000000000000009070",
+			"base": "0000000000000000000000000000000000000124",
+			"changed": ["packages/parser/src/trim.ts"],
+			"review": "passed",
+			"clean": true
+		}
+	}
+}

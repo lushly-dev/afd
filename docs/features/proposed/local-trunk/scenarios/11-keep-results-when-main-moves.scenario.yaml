@@ -1,0 +1,40 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+# Main moving by one landing in the parser is fixture state.
+name: Keep the results main did not touch
+description: >-
+  When main moves under my checked change, I want each unit's result kept where the move left that
+  unit's inputs alone and only the others run again, so that a busy main costs me reruns only
+  where it could have changed the answer.
+job: keep-results-when-main-moves
+tags: [t1]
+fixture:
+  file: fixtures/moved.json
+  base: trunk.json
+steps:
+  - description: The lane reads the new tip
+    command: lane-run
+    input: { steps: 1 }
+    expect:
+      success: true
+  - description: A change in a unit the move did not reach landed on the results it had
+    command: change-get
+    input: { change: c-21 }
+    expect:
+      success: true
+      data:
+        state: landed
+        reruns: 0
+        evidence:
+          - { unit: package:billing, result: passed, reused: true }
+  - description: A change that reads the moved unit runs again only where it does
+    command: change-get
+    input: { change: c-22 }
+    expect:
+      success: true
+      data:
+        state: validating
+        rerun:
+          reason: main-moved
+          units: [package:exporter, package:web]
+        evidence:
+          - { unit: package:billing, result: passed, reused: true }

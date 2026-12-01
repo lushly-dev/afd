@@ -1,0 +1,62 @@
+# Draft JTBD scenario for the Local Trunk proposal. Commands and shapes are proposals; the data is invented.
+name: Read what happened to a change
+description: >-
+  When I pick up an issue, review a landed commit or ask why a change came back, I want its whole
+  record from the issue, the branch or the commit, so that I learn what was reviewed, checked,
+  said and decided without a pull request to read.
+job: read-what-happened-to-a-change
+tags: [t1]
+fixture:
+  file: fixtures/records.json
+  base: trunk.json
+steps:
+  - description: From the issue, the newest change's record, and the other change that worked on it
+    command: change-get
+    input: { issue: 204 }
+    expect:
+      success: true
+      data:
+        change: c-80
+        state: landed
+        title: Accept empty parser input
+        branch: fix/parser-empty-input
+        landed:
+          commit: { matches: '0100$' }
+        findings: { total: 6, declined: 1 }
+        ejections:
+          - { attempt: 1, cause: check-failed }
+        notes:
+          - { kind: scope }
+        others:
+          - { change: c-66, state: ejected }
+  - description: From a commit on main, the same record
+    command: change-get
+    input: { commit: '0000000000000000000000000000000000000100' }
+    expect:
+      success: true
+      data:
+        change: c-80
+  - description: The body the cell handed over is returned only when asked for
+    command: change-get
+    input: { change: c-80, include: [body] }
+    expect:
+      success: true
+      data:
+        body:
+          text: { contains: afd-findings }
+  - description: A branch with no change is refused, with where to look
+    command: change-get
+    input: { branch: feat/never-queued }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        recovery: { kind: call, command: change-list }
+        suggestion: { contains: change-list }
+  - description: A call that names nothing is refused
+    command: change-get
+    expect:
+      success: false
+      error:
+        code: VALIDATION_ERROR
+        recovery: { kind: fix-input, needs: [change] }

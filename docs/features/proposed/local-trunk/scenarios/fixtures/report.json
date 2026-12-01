@@ -1,0 +1,74 @@
+{
+	"runs": [
+		{
+			"run": "run-6",
+			"landingsPerWeek": 797,
+			"landingsPerDay": 114,
+			"timeToLandMinutes": {
+				"p50": 9,
+				"p90": 31
+			}
+		},
+		{
+			"run": "run-7",
+			"landingsPerWeek": 917,
+			"landingsPerDay": 131,
+			"landingsPerHourPeak": 22,
+			"timeToLandMinutes": {
+				"p50": 6,
+				"p90": 19,
+				"parts": {
+					"waitingForSlot": 1.5,
+					"checking": 3,
+					"waitingBehind": 1,
+					"treeChecks": 0.5
+				}
+			},
+			"conflictsAtHandOverPerLanding": 0.034,
+			"conflictsInFlightPerLanding": 0.01,
+			"checkFailedPerLanding": 0.024,
+			"checkCoreMinutesPerLanding": 11.5,
+			"reusedShare": 0.4,
+			"wideShare": 0.08,
+			"slotBusyShare": 0.31,
+			"slowRunMinutes": {
+				"p50": 11,
+				"p90": 13
+			},
+			"greenLagMinutes": {
+				"p50": 14,
+				"p90": 24
+			},
+			"revertsPerLanding": 0.007,
+			"mainBrokenPerWeek": 1,
+			"pausedMinutesPerWeek": 0,
+			"auditMismatches": 0,
+			"testsInSuite": 4812,
+			"mirrorLagMinutes": 15,
+			"ownerWaitHours": 0.5,
+			"wakesPer100Landings": 9,
+			"refusals": {
+				"CONFLICT": 31,
+				"REVIEW_MISSING": 4
+			},
+			"target": {
+				"perWeek": 1000,
+				"met": false,
+				"limitedBy": "supply"
+			}
+		}
+	],
+	"windows": [
+		{
+			"window": "week",
+			"landingsPerWeek": 917
+		}
+	],
+	"baseline": {
+		"landingsPerWeek": 310,
+		"timeToLandMinutes": {
+			"p50": 38,
+			"p90": 95
+		}
+	}
+}
