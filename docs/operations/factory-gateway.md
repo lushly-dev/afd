@@ -413,14 +413,15 @@ configuration change.
 ## Install from nothing
 
 1. **The App.** In the organization's settings, create a GitHub App with no webhook and these
-   repository permissions: actions, commit statuses and metadata read; actions variables, checks,
+   repository permissions: commit statuses and metadata read; actions, actions variables, checks,
    contents, issues, pull requests and workflows read and write. Install it on the repositories the
    gateway serves only. Note the App ID and the installation ID (the number at the end of the
    installation's settings URL).
-   *(Upgrading an existing installation: add **Commit statuses: read** under Repository permissions
-   and accept the permission update on the installation so `pr-merge` with `enqueue_only` can read
-   legacy commit statuses on private repositories; without it, the gateway surfaces `GITHUB_REFUSED`
-   naming the missing permission.)*
+   *(Upgrading an existing installation: add **Commit statuses: read** and upgrade **Actions** to
+   **Read and write** under Repository permissions and accept the permission update on the
+   installation so `pr-merge` with `enqueue_only` can read legacy commit statuses and `/lane`
+   `workflow-rerun` can re-run cancelled PR workflows on open bot PRs; without them, the gateway
+   surfaces `GITHUB_REFUSED` naming the missing permission.)*
 2. **The key.** On the App's settings page, under Credentials, then Key pairs, generate a
    private key. GitHub downloads a `.pem` file. It never goes into chat, a pull request or a
    repository: an agent that installs the gateway takes it through its harness's secret prompt.

@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 
 from afd import CommandResult
 from botcore.host import CommandPolicy
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
 from botcore_factory.gateway import issue_tree, records
 from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
@@ -34,6 +34,8 @@ Name = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 HostName = Annotated[str, StringConstraints(pattern=r"^\S{1,255}$")]
 #: An issue's number.
 Number = Annotated[int, Field(ge=1)]
+#: A strictly positive integer (never coercing JSON booleans).
+StrictPositiveInt = Annotated[StrictInt, Field(ge=1)]
 
 
 class Holder(BaseModel):
@@ -89,6 +91,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "verification-record",
         "pr-merge",
         "pr-revert",
+        "workflow-rerun",
         "gateway-wait",
         "lane-heartbeat",
     ),
@@ -471,6 +474,26 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         """
         return await write(lambda: get().pr_revert(repo, numbers, reason))
 
+    async def workflow_rerun(
+        repo: Repo,
+        number: StrictPositiveInt,
+        head: Sha,
+        run_ids: Annotated[list[StrictPositiveInt], Field(min_length=1, max_length=50)],
+    ) -> CommandResult[Any]:
+        """Re-run cancelled pull_request workflows on an open bot-authored PR's current head.
+
+        Restricted to the lane and owner routes; validates PR state, bot authorship, exact head,
+        and run eligibility before posting any re-run. Already-live runs are skipped so retries
+        are idempotent.
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            number: The open bot-authored pull request.
+            head: The full 40-character SHA of the pull request's current head.
+            run_ids: Workflow run IDs to re-run, in order (cancelled siblings before target).
+        """
+        return await write(lambda: get().workflow_rerun(repo, number, head, run_ids))
+
     async def variable_set(repo: Repo, name: Name, value: str) -> CommandResult[Any]:
         """Set a repository variable the gateway is allowed to set (FACTORY_LANE_HOST).
 
@@ -582,6 +605,7 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         "verification-record": verification_record,
         "pr-merge": pr_merge,
         "pr-revert": pr_revert,
+        "workflow-rerun": workflow_rerun,
         "variable-set": variable_set,
         "gateway-audit": gateway_audit,
         "review-record": review_record,

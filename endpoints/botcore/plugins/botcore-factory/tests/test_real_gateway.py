@@ -2299,3 +2299,854 @@ def test_heartbeat_bridge_clears_cached_client_on_unauthorized(tmp_path, monkeyp
     tok.write_text("rotated-token\n", encoding="utf-8")
     assert bridge.report("lushly-dev/afd", "workstation", True, 0) is True
     assert seen_tokens == ["old-token", "rotated-token"]
+
+
+def test_rerun_check_routes_through_gateway_and_fails_closed(tmp_path, monkeypatch):
+    """#3609: GhGitHub.rerun_check and rerun_check_if_cancelled_siblings route POST reruns
+    through FakeGatewayHarness workflow-rerun with zero gh POST calls, and fail closed with
+    GatewayUnavailable when the gateway is unconfigured."""
+    for var in (
+        "FACTORY_GATEWAY_URL",
+        "FACTORY_GATEWAY_ROUTE",
+        "FACTORY_GATEWAY_TOKEN",
+        "FACTORY_GATEWAY_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    head = "e" * 40
+    checks_cmd = f"gh api repos/o/r/commits/{head}/check-runs?per_page=100&page=1"
+    runs_cmd = (
+        f"gh api repos/o/r/actions/runs?head_sha={head}&event=pull_request&per_page=100&page=1"
+    )
+
+    def _run_payload(ci_ok_conclusion: str) -> RecordingRun:
+        return RecordingRun(
+            {
+                checks_cmd: json.dumps(
+                    {
+                        "total_count": 1,
+                        "check_runs": [
+                            {
+                                "id": 10,
+                                "name": "ci-ok",
+                                "status": "completed",
+                                "conclusion": ci_ok_conclusion,
+                                "started_at": "2030-01-01T09:01:00Z",
+                                "check_suite": {"id": 2000},
+                                "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+                            }
+                        ],
+                    }
+                ),
+                runs_cmd: json.dumps(
+                    {
+                        "total_count": 2,
+                        "workflow_runs": [
+                            {
+                                "id": 150,
+                                "workflow_id": 1,
+                                "check_suite_id": 1500,
+                                "status": "completed",
+                                "conclusion": "cancelled",
+                                "pull_requests": [{"number": 51}],
+                            },
+                            {
+                                "id": 200,
+                                "workflow_id": 2,
+                                "check_suite_id": 2000,
+                                "status": "completed",
+                                "conclusion": ci_ok_conclusion,
+                                "pull_requests": [{"number": 51}],
+                            },
+                        ],
+                    }
+                ),
+            }
+        )
+
+    # 1. Fail-closed when gateway is unconfigured: raises GatewayUnavailable, zero gh POST calls.
+    unconfigured_run = _run_payload("cancelled")
+    with pytest.raises(GatewayUnavailable):
+        GhGitHub(unconfigured_run, repository="o/r").rerun_check(51, "ci-ok", head)
+    assert not any("POST" in args for args, _ in unconfigured_run.calls)
+
+    # 2. End-to-end #3501 sibling-cancelled rerun through FakeGatewayHarness on /lane.
+    gw = FakeGatewayHarness(
+        tmp_path / "rerun-e2e",
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 51,
+                    "state": "open",
+                    "branch": "fix/rerun",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 2000,
+                            "queuedAt": "2030-01-01T09:01:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/999",
+                        }
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [51],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [51],
+                },
+            ],
+        },
+    )
+    run = _run_payload("failure")
+    gh = GhGitHub(run, gateway=gw.client("lane"), repository="o/r")
+    assert gh.rerun_check_if_cancelled_siblings(51, "ci-ok", head) is True
+    assert not any("POST" in args for args, _ in run.calls)
+    assert gw.world_data()["reranWorkflows"] == [150, 200]
+    assert any(r == "lane" and cmd == "workflow-rerun" for r, cmd, _ in gw.calls)
+
+
+def test_rerun_check_excludes_empty_pull_requests_end_to_end_through_gateway(tmp_path):
+    """Astra Pass 2 B1 (#3609): caller applies the gateway's positive-PR-membership rule so a
+    run with pull_requests=[] on the same head never causes the gateway to reject the batch."""
+    head = "f" * 40
+    checks_cmd = f"gh api repos/o/r/commits/{head}/check-runs?per_page=100&page=1"
+    runs_cmd = (
+        f"gh api repos/o/r/actions/runs?head_sha={head}&event=pull_request&per_page=100&page=1"
+    )
+    run = RecordingRun(
+        {
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 1,
+                    "check_runs": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "started_at": "2030-01-01T09:00:00Z",
+                            "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+                        }
+                    ],
+                }
+            ),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 3,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "pull_requests": [{"number": 51}],
+                        },
+                        {
+                            "id": 160,
+                            "workflow_id": 5,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "pull_requests": [],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 3,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "pull_requests": [{"number": 51}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    gw = FakeGatewayHarness(
+        tmp_path / "empty-pr-e2e",
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 51,
+                    "state": "open",
+                    "branch": "fix/empty-pr-skip",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [51],
+                },
+                {
+                    "id": 160,
+                    "workflowId": 5,
+                    "checkSuiteId": 1600,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 3,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [51],
+                },
+            ],
+        },
+    )
+    GhGitHub(run, gateway=gw.client("lane"), repository="o/r").rerun_check(51, "ci-ok", head)
+    assert gw.world_data()["reranWorkflows"] == [150, 200]
+
+
+def test_rerun_check_refuses_unassociated_target_before_gateway_batch(tmp_path):
+    """Astra Pass 3 B1 (#3609): when the target run has pull_requests=[], the caller refuses
+    before submitting any batch rather than restoring target_run_id and letting the gateway reject
+    the whole batch."""
+    from botcore_factory.world import WorldError
+
+    head = "a" * 40
+    checks_cmd = f"gh api repos/o/r/commits/{head}/check-runs?per_page=100&page=1"
+    runs_cmd = (
+        f"gh api repos/o/r/actions/runs?head_sha={head}&event=pull_request&per_page=100&page=1"
+    )
+
+    def _make_run(ci_ok_conclusion: str) -> RecordingRun:
+        return RecordingRun(
+            {
+                checks_cmd: json.dumps(
+                    {
+                        "total_count": 1,
+                        "check_runs": [
+                            {
+                                "id": 10,
+                                "name": "ci-ok",
+                                "status": "completed",
+                                "conclusion": ci_ok_conclusion,
+                                "started_at": "2030-01-01T09:01:00Z",
+                                "check_suite": {"id": 2000},
+                                "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+                            }
+                        ],
+                    }
+                ),
+                runs_cmd: json.dumps(
+                    {
+                        "total_count": 2,
+                        "workflow_runs": [
+                            {
+                                "id": 150,
+                                "workflow_id": 1,
+                                "check_suite_id": 1500,
+                                "status": "completed",
+                                "conclusion": "cancelled",
+                                "pull_requests": [{"number": 51}],
+                            },
+                            {
+                                "id": 200,
+                                "workflow_id": 3,
+                                "check_suite_id": 2000,
+                                "status": "completed",
+                                "conclusion": ci_ok_conclusion,
+                                "pull_requests": [],
+                            },
+                        ],
+                    }
+                ),
+            }
+        )
+
+    gw = FakeGatewayHarness(
+        tmp_path / "unassociated-target",
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 51,
+                    "state": "open",
+                    "branch": "fix/unassociated-target",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [51],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 3,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [],
+                },
+            ],
+        },
+    )
+    # 1. rerun_check refuses locally with WorldError (never submits [150, 200] to the gateway).
+    gh_cancel = GhGitHub(_make_run("cancelled"), gateway=gw.client("lane"), repository="o/r")
+    with pytest.raises(WorldError, match="not positively associated"):
+        gh_cancel.rerun_check(51, "ci-ok", head)
+    assert gw.calls == []
+
+    # 2. rerun_check_if_cancelled_siblings returns False without calling the gateway.
+    gh_fail = GhGitHub(_make_run("failure"), gateway=gw.client("lane"), repository="o/r")
+    assert gh_fail.rerun_check_if_cancelled_siblings(51, "ci-ok", head) is False
+    assert gw.calls == []
+
+
+def test_rerun_check_if_cancelled_siblings_returns_false_through_gateway_for_ineligible_cases(
+    tmp_path,
+):
+    """Astra Pass 3 B2 (#3609): ineligible #3501 recoveries (same-named ci-ok failure in another
+    check suite, missing retry timestamp on a passing sibling, or target already at run_attempt=2)
+    return False through the real gateway bridge instead of raising GatewayError."""
+    head = "b" * 40
+    checks_cmd = f"gh api repos/o/r/commits/{head}/check-runs?per_page=100&page=1"
+    runs_cmd = (
+        f"gh api repos/o/r/actions/runs?head_sha={head}&event=pull_request&per_page=100&page=1"
+    )
+
+    # Case 1: separate failing check also named ci-ok in another check suite (9999 vs 2000).
+    gw1 = FakeGatewayHarness(
+        tmp_path / "other-ci-ok-e2e",
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 52,
+                    "state": "open",
+                    "branch": "fix/other-ci-ok",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 9,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 9999,
+                            "queuedAt": "2030-01-01T09:00:00Z",
+                        },
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 2000,
+                            "queuedAt": "2030-01-01T09:05:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                        },
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [52],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [52],
+                },
+            ],
+        },
+    )
+    run1 = RecordingRun(
+        {
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 2,
+                    "check_runs": [
+                        {
+                            "id": 9,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2030-01-01T09:00:00Z",
+                            "check_suite": {"id": 9999},
+                        },
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2030-01-01T09:05:00Z",
+                            "check_suite": {"id": 2000},
+                            "details_url": "https://github.com/o/r/actions/runs/200/job/1",
+                        },
+                    ],
+                }
+            ),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 2,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "check_suite_id": 1500,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "run_attempt": 1,
+                            "pull_requests": [{"number": 52}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 2,
+                            "check_suite_id": 2000,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "run_attempt": 1,
+                            "pull_requests": [{"number": 52}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    gh1 = GhGitHub(run1, gateway=gw1.client("lane"), repository="o/r")
+    assert gh1.rerun_check_if_cancelled_siblings(52, "ci-ok", head) is False
+    assert gw1.calls == []
+
+    # Case 2: passing attempt-2 sibling missing its retry timestamp -> False, zero gateway calls.
+    gw2 = FakeGatewayHarness(
+        tmp_path / "missing-ts-e2e",
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 53,
+                    "state": "open",
+                    "branch": "fix/missing-ts",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 2000,
+                            "queuedAt": "2030-01-01T09:01:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "runAttempt": 2,
+                    "pullRequests": [53],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [53],
+                },
+            ],
+        },
+    )
+    run2 = RecordingRun(
+        {
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 1,
+                    "check_runs": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2030-01-01T09:01:00Z",
+                            "check_suite": {"id": 2000},
+                            "details_url": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                }
+            ),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 2,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "check_suite_id": 1500,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "run_attempt": 2,
+                            "pull_requests": [{"number": 53}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 2,
+                            "check_suite_id": 2000,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "run_attempt": 1,
+                            "pull_requests": [{"number": 53}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    gh2 = GhGitHub(run2, gateway=gw2.client("lane"), repository="o/r")
+    assert gh2.rerun_check_if_cancelled_siblings(53, "ci-ok", head) is False
+    assert gw2.calls == []
+
+    # Case 3: failed target already at run_attempt=2 -> False, zero gateway calls.
+    run3 = RecordingRun(
+        {
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 1,
+                    "check_runs": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2030-01-01T09:01:00Z",
+                            "check_suite": {"id": 2000},
+                            "details_url": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                }
+            ),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 2,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "check_suite_id": 1500,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "run_attempt": 1,
+                            "pull_requests": [{"number": 53}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 2,
+                            "check_suite_id": 2000,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "run_attempt": 2,
+                            "pull_requests": [{"number": 53}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    gh3 = GhGitHub(run3, gateway=gw2.client("lane"), repository="o/r")
+    assert gh3.rerun_check_if_cancelled_siblings(53, "ci-ok", head) is False
+    assert gw2.calls == []
+
+
+def test_rerun_check_if_cancelled_siblings_reruns_sibling_when_newer_live_target_in_new_suite(
+    tmp_path,
+):
+    """Astra Pass 4 B1 (#3609): when a failed target in suite 2000 is superseded by a newer live
+    run of the same workflow in suite 2001, skip the failed-target suite check (since the live
+    target will not be submitted) and still recover cancelled sibling 150."""
+    head = "c" * 40
+    checks_cmd = f"gh api repos/o/r/commits/{head}/check-runs?per_page=100&page=1"
+    runs_cmd = (
+        f"gh api repos/o/r/actions/runs?head_sha={head}&event=pull_request&per_page=100&page=1"
+    )
+    gw = FakeGatewayHarness(
+        tmp_path / "live-target-new-suite",
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 54,
+                    "state": "open",
+                    "branch": "fix/live-suite",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [54],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 3,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [54],
+                },
+                {
+                    "id": 201,
+                    "workflowId": 3,
+                    "checkSuiteId": 2001,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "runAttempt": 1,
+                    "pullRequests": [54],
+                },
+            ],
+        },
+    )
+    run = RecordingRun(
+        {
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 1,
+                    "check_runs": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2030-01-01T09:01:00Z",
+                            "check_suite": {"id": 2000},
+                            "details_url": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                }
+            ),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 3,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "check_suite_id": 1500,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "run_attempt": 1,
+                            "pull_requests": [{"number": 54}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 3,
+                            "check_suite_id": 2000,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "run_attempt": 1,
+                            "pull_requests": [{"number": 54}],
+                        },
+                        {
+                            "id": 201,
+                            "workflow_id": 3,
+                            "check_suite_id": 2001,
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "run_attempt": 1,
+                            "pull_requests": [{"number": 54}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    gh = GhGitHub(run, gateway=gw.client("lane"), repository="o/r")
+    assert gh.rerun_check_if_cancelled_siblings(54, "ci-ok", head) is True
+    assert gw.world_data()["reranWorkflows"] == [150]
+
+
+def test_rerun_check_if_cancelled_siblings_returns_false_when_failed_target_lacks_check_suite_id(
+    tmp_path,
+):
+    """Astra Pass 4 B2 (#3609): when a failed target workflow run lacks check_suite_id, the caller
+    returns False before calling the gateway rather than submitting [150, 200] and raising
+    GatewayError: WORKFLOW_RUN_NOT_RERUNNABLE."""
+    head = "d" * 40
+    checks_cmd = f"gh api repos/o/r/commits/{head}/check-runs?per_page=100&page=1"
+    runs_cmd = (
+        f"gh api repos/o/r/actions/runs?head_sha={head}&event=pull_request&per_page=100&page=1"
+    )
+    gw = FakeGatewayHarness(
+        tmp_path / "missing-suite-id",
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 55,
+                    "state": "open",
+                    "branch": "fix/missing-suite",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "queuedAt": "2030-01-01T09:01:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [55],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [55],
+                },
+            ],
+        },
+    )
+    run = RecordingRun(
+        {
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 1,
+                    "check_runs": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2030-01-01T09:01:00Z",
+                            "details_url": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                }
+            ),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 2,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "check_suite_id": 1500,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "run_attempt": 1,
+                            "pull_requests": [{"number": 55}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 2,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "run_attempt": 1,
+                            "pull_requests": [{"number": 55}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    gh = GhGitHub(run, gateway=gw.client("lane"), repository="o/r")
+    assert gh.rerun_check_if_cancelled_siblings(55, "ci-ok", head) is False
+    assert gw.calls == []

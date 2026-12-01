@@ -1,0 +1,77 @@
+# JTBD scenario for the Factory Gateway (#3609).
+# Runs against the lane endpoint. When a pull-request body edit cancels CI workflows on a
+# bot-authored pull request's current head, the lane re-runs the cancelled sibling workflow and
+# the required check through the gateway, never touching human PRs, stale heads, or non-PR runs.
+name: Re-run cancelled PR workflows on a bot pull request head
+description: >-
+  When a pull-request body edit cancels a sibling workflow on an open bot-authored pull request
+  head, I want the lane to re-run only the affected pull_request workflow runs through the gateway
+  so that it never needs local gh write credentials and never touches non-bot PRs or non-PR runs.
+job: rerun-cancelled-workflows
+tags: [mvp]
+fixture:
+  file: fixtures/workflow-rerun.json
+steps:
+  - description: Non-bot pull requests are refused before touching Actions
+    command: workflow-rerun
+    input:
+      repo: example-org/example-repo
+      number: 52
+      head: b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1
+      run_ids: [300]
+    expect:
+      success: false
+      error:
+        code: NOT_GATEWAY_PR
+  - description: A stale head SHA is refused
+    command: workflow-rerun
+    input:
+      repo: example-org/example-repo
+      number: 51
+      head: "0000000000000000000000000000000000000000"
+      run_ids: [150]
+    expect:
+      success: false
+      error:
+        code: HEAD_MOVED
+  - description: Non-pull_request workflow runs are refused even on the matching head
+    command: workflow-rerun
+    input:
+      repo: example-org/example-repo
+      number: 51
+      head: a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0
+      run_ids: [250]
+    expect:
+      success: false
+      error:
+        code: WORKFLOW_RUN_NOT_FOUND
+  - description: The lane re-runs the cancelled sibling workflow before the failed required check
+    command: workflow-rerun
+    input:
+      repo: example-org/example-repo
+      number: 51
+      head: a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0
+      run_ids: [150, 200]
+    expect:
+      success: true
+      data:
+        number: 51
+        head: a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0
+        rerun: [150, 200]
+        skipped: []
+        changed: true
+  - description: Retrying the same call while the runs are already queued is an idempotent no-op
+    command: workflow-rerun
+    input:
+      repo: example-org/example-repo
+      number: 51
+      head: a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0
+      run_ids: [150, 200]
+    expect:
+      success: true
+      data:
+        number: 51
+        head: a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0
+        rerun: []
+        skipped: [150, 200]
+        changed: false

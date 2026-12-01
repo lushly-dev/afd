@@ -1,12 +1,11 @@
 """Gateway client bridge for ``real_world`` (``GhGitHub`` and ``CliGit``).
 
-Routes the factory plugin's GitHub issue/PR/variable writes (claims, releases, labels, assignees,
-comments, issues, pull requests, verification records, merges, reverts, variables) and
-branch/queue-ref pushes through the factory gateway's HTTP client
-(``botcore.host_client.HostClient``) on the caller's route. An unreachable or unconfigured gateway
-raises ``GatewayUnavailable`` (surfaced as ``GATEWAY_UNAVAILABLE``); nothing falls back to ``gh``
-or ``git push`` for those writes. (Host-record refs move to ``lane-heartbeat`` in #3467; queue-ref
-deletion and handoff inbox refs are tracked in #3608; Actions reruns in #3609.)
+Routes the factory plugin's GitHub issue/PR/variable/Actions-rerun writes (claims, releases,
+labels, assignees, comments, issues, pull requests, verification records, merges, reverts,
+variables, cancelled-workflow re-runs) and branch/queue/handoff-ref pushes and deletions through
+the factory gateway's HTTP client (``botcore.host_client.HostClient``) on the caller's route. An
+unreachable or unconfigured gateway raises ``GatewayUnavailable`` (surfaced as
+``GATEWAY_UNAVAILABLE``); nothing falls back to ``gh`` or ``git push`` for those writes.
 """
 
 from __future__ import annotations

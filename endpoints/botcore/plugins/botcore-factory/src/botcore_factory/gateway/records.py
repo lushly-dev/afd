@@ -36,6 +36,7 @@ WRITE_COMMANDS = {
     "verification-record",
     "pr-merge",
     "pr-revert",
+    "workflow-rerun",
     "variable-set",
     "review-record",
 }
@@ -47,7 +48,7 @@ EVENT_KINDS = (
     "owner-commented",
     "outside-write",
 )
-_PULL_COMMANDS = {"pr-open", "pr-merge"}
+_PULL_COMMANDS = {"pr-open", "pr-merge", "workflow-rerun"}
 
 
 def _targets(entry: JournalEntry, heads: dict[str, int]) -> list[str]:

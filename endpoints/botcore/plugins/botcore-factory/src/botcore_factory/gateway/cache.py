@@ -46,6 +46,7 @@ WRITES = frozenset(
         "dequeue_pull",
         "create_revert",
         "create_check_run",
+        "rerun_workflow",
         "set_variable",
     }
 )

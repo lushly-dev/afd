@@ -4060,3 +4060,1240 @@ def test_ref_publish_binds_inbox_session_mode_to_authenticated_route(tmp_path):
     )
     assert stored["gatewayRoute"] == "session"
     assert stored["session"] is True
+
+
+def test_workflow_rerun_route_restrictions_and_guards(tmp_path):
+    """#3609: workflow-rerun is served on /lane and /owner only, rejects booleans, enforces
+    open bot-authored PRs, exact head, pull_request run membership, latest-run and eligibility
+    guards atomically before posting any rerun, skips live runs idempotently, and audits under
+    pr#<n>."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.gateway.commands import ROUTES
+
+    assert "workflow-rerun" in ROUTES["lane"] and "workflow-rerun" in ROUTES["owner"]
+    for forbidden in ("cell", "session", "foreman", "heartbeat"):
+        assert "workflow-rerun" not in ROUTES[forbidden]
+
+    head = "a" * 40
+    other_head = "b" * 40
+    gw = FakeGatewayHarness(
+        tmp_path / "wf-rerun",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 51,
+                    "state": "open",
+                    "branch": "fix/bot",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 2000,
+                            "queuedAt": "2030-01-01T09:01:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                },
+                {
+                    "number": 52,
+                    "state": "open",
+                    "branch": "fix/human",
+                    "head": head,
+                    "author": "owner",
+                },
+                {
+                    "number": 53,
+                    "state": "closed",
+                    "branch": "fix/closed",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                },
+                {
+                    "number": 54,
+                    "state": "merged",
+                    "branch": "fix/merged",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                },
+            ],
+            "workflowRuns": [
+                # Cancelled sibling workflow 1 on PR 51.
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [51],
+                },
+                # Superseded older run of workflow 2 + newer passing run of workflow 2.
+                {
+                    "id": 160,
+                    "workflowId": 2,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [51],
+                },
+                {
+                    "id": 161,
+                    "workflowId": 2,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "runAttempt": 1,
+                    "pullRequests": [51],
+                },
+                # Failed required check workflow 3 (eligible via #3501 with sibling 150 cancelled).
+                {
+                    "id": 200,
+                    "workflowId": 3,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [51],
+                },
+                # Non-PR push workflow run on same head.
+                {
+                    "id": 250,
+                    "workflowId": 4,
+                    "headSha": head,
+                    "event": "push",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [],
+                },
+                # Another PR's cancelled run on same head.
+                {
+                    "id": 260,
+                    "workflowId": 5,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [52],
+                },
+            ],
+        },
+    )
+    lane = gw.client("lane")
+
+    # Non-bot PR -> NOT_GATEWAY_PR.
+    res = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 52, "head": head, "run_ids": [260]}
+    )
+    assert not res["success"] and res["error"]["code"] == "NOT_GATEWAY_PR"
+
+    # Closed and merged PRs -> PR_CLOSED.
+    for pr_num in (53, 54):
+        res = lane.call(
+            "workflow-rerun", {"repo": gw.repo, "number": pr_num, "head": head, "run_ids": [150]}
+        )
+        assert not res["success"] and res["error"]["code"] == "PR_CLOSED"
+
+    # Stale head -> HEAD_MOVED.
+    res = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 51, "head": other_head, "run_ids": [150]}
+    )
+    assert not res["success"] and res["error"]["code"] == "HEAD_MOVED"
+
+    # Non-pull_request event -> WORKFLOW_RUN_NOT_FOUND.
+    res = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 51, "head": head, "run_ids": [250]}
+    )
+    assert not res["success"] and res["error"]["code"] == "WORKFLOW_RUN_NOT_FOUND"
+
+    # Another PR's run -> WORKFLOW_RUN_MISMATCH.
+    res = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 51, "head": head, "run_ids": [260]}
+    )
+    assert not res["success"] and res["error"]["code"] == "WORKFLOW_RUN_MISMATCH"
+
+    # Superseded older run -> WORKFLOW_RUN_SUPERSEDED.
+    res = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 51, "head": head, "run_ids": [160]}
+    )
+    assert not res["success"] and res["error"]["code"] == "WORKFLOW_RUN_SUPERSEDED"
+
+    # Atomic pre-validation: batch [150 (valid), 161 (success)] refuses WITHOUT rerunning 150!
+    res = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 51, "head": head, "run_ids": [150, 161]}
+    )
+    assert not res["success"] and res["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+    assert gw.world_data().get("reranWorkflows", []) == []
+
+    # StrictInt rejects booleans in run_ids and number.
+    bad_bool = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 51, "head": head, "run_ids": [True]}
+    )
+    assert not bad_bool["success"]
+
+    # Valid #3501 batch [150, 200, 150] deduplicates in order and reruns [150, 200].
+    ok = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 51, "head": head, "run_ids": [150, 200, 150]}
+    )
+    assert ok["success"]
+    assert ok["data"] == {
+        "number": 51,
+        "head": head,
+        "rerun": [150, 200],
+        "skipped": [],
+        "changed": True,
+    }
+    assert gw.world_data()["reranWorkflows"] == [150, 200]
+
+    # Idempotent retry while both runs are queued skips them without re-posting or spending budget.
+    retry = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 51, "head": head, "run_ids": [150, 200]}
+    )
+    assert retry["success"]
+    assert retry["data"] == {
+        "number": 51,
+        "head": head,
+        "rerun": [],
+        "skipped": [150, 200],
+        "changed": False,
+    }
+    assert gw.world_data()["reranWorkflows"] == [150, 200]
+
+    # gateway-audit indexes workflow-rerun under pr#51.
+    audit = gw.client("owner").call("gateway-audit", {"repo": gw.repo, "pr": 51})
+    assert audit["success"]
+    assert any(entry["command"] == "workflow-rerun" for entry in audit["data"]["entries"])
+
+
+def test_workflow_rerun_refuses_unaccompanied_or_real_failure(tmp_path):
+    """#3609 (Astra Pass 2 B5): a failed required-check workflow with an owned ci-ok check is
+    still refused WORKFLOW_RUN_NOT_RERUNNABLE by the sibling guard when only a passing attempt-1
+    sibling exists or when another sibling workflow also failed."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "c" * 40
+    owned_ci_ok = [
+        {
+            "id": 10,
+            "name": "ci-ok",
+            "status": "completed",
+            "conclusion": "failure",
+            "checkSuiteId": 2000,
+            "queuedAt": "2030-01-01T09:01:00Z",
+            "detailsUrl": "https://github.com/o/r/actions/runs/20/job/1",
+        }
+    ]
+    # Case 1: owned failed ci-ok with only a passing run_attempt=1 sibling (sibling guard refuses).
+    gw1 = FakeGatewayHarness(
+        tmp_path / "real-fail-1",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 61,
+                    "state": "open",
+                    "branch": "fix/a",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": owned_ci_ok,
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 10,
+                    "workflowId": 1,
+                    "checkSuiteId": 1000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "runAttempt": 1,
+                    "pullRequests": [61],
+                },
+                {
+                    "id": 20,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [61],
+                },
+            ],
+        },
+    )
+    r1 = gw1.client("lane").call(
+        "workflow-rerun", {"repo": gw1.repo, "number": 61, "head": head, "run_ids": [20]}
+    )
+    assert not r1["success"] and r1["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+
+    # Case 2: owned failed ci-ok alongside BOTH a cancelled sibling AND a separate failing sibling.
+    gw2 = FakeGatewayHarness(
+        tmp_path / "real-fail-2",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 62,
+                    "state": "open",
+                    "branch": "fix/b",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": owned_ci_ok,
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 10,
+                    "workflowId": 1,
+                    "checkSuiteId": 1000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [62],
+                },
+                {
+                    "id": 15,
+                    "workflowId": 2,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [62],
+                },
+                {
+                    "id": 20,
+                    "workflowId": 3,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [62],
+                },
+            ],
+        },
+    )
+    r2 = gw2.client("lane").call(
+        "workflow-rerun", {"repo": gw2.repo, "number": 62, "head": head, "run_ids": [10, 20]}
+    )
+    assert not r2["success"] and r2["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+    assert gw2.world_data().get("reranWorkflows", []) == []
+
+
+def test_github_app_workflow_runs_and_rerun_http_handling(tmp_path):
+    """#3609 (Astra I1, Opus I3): GitHubApp.workflow_runs sends head_sha & event=pull_request,
+    follows Link pagination and preserves timestamps; GitHubApp.rerun_workflow adds the Actions:
+    Write hint only for permission/integration denials, never for non-permission 403s."""
+    import httpx
+
+    from botcore_factory.gateway.github import GitHubRefused
+    from botcore_factory.gateway.github_app import GitHubApp
+
+    head = "d" * 40
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, str(request.url)))
+        if request.method == "POST" and request.url.path.endswith("/access_tokens"):
+            return httpx.Response(
+                201, json={"token": "ghs_test", "expires_at": "2099-01-01T00:00:00Z"}
+            )
+        if request.method == "GET" and request.url.path == "/repos/o/r/actions/runs":
+            page = request.url.params.get("page")
+            if page != "2":
+                assert request.url.params.get("head_sha") == head
+                assert request.url.params.get("event") == "pull_request"
+                next_url = (
+                    f"https://api.github.com/repos/o/r/actions/runs"
+                    f"?head_sha={head}&event=pull_request&per_page=100&page=2"
+                )
+                return httpx.Response(
+                    200,
+                    headers={"Link": f'<{next_url}>; rel="next"'},
+                    json={
+                        "workflow_runs": [
+                            {
+                                "id": 77,
+                                "workflow_id": 5,
+                                "check_suite_id": 500,
+                                "path": ".github/workflows/ci.yml",
+                                "head_sha": head,
+                                "event": "pull_request",
+                                "status": "completed",
+                                "conclusion": "cancelled",
+                                "run_attempt": 1,
+                                "updated_at": "2030-01-01T09:05:00Z",
+                                "run_started_at": "2030-01-01T09:00:00Z",
+                                "pull_requests": [{"number": 9}],
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "workflow_runs": [
+                        {
+                            "id": 78,
+                            "workflow_id": 6,
+                            "path": ".github/workflows/ci-ok.yml",
+                            "head_sha": head,
+                            "event": "pull_request",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "run_attempt": 1,
+                            "updated_at": "2030-01-01T09:06:00Z",
+                            "run_started_at": "2030-01-01T09:02:00Z",
+                            "pull_requests": [{"number": 9}],
+                        }
+                    ]
+                },
+            )
+        if request.method == "POST" and request.url.path == "/repos/o/r/actions/runs/77/rerun":
+            return httpx.Response(201)
+        if request.method == "POST" and request.url.path == "/repos/o/r/actions/runs/88/rerun":
+            return httpx.Response(403, json={"message": "Resource not accessible by integration"})
+        if request.method == "POST" and request.url.path == "/repos/o/r/actions/runs/89/rerun":
+            return httpx.Response(403, json={"message": "This workflow run is already in progress"})
+        return httpx.Response(404)
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem_text = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("utf-8")
+    app = GitHubApp(
+        app_id=1,
+        installation_id=2,
+        private_key=pem_text,
+        bot="factory-bot[bot]",
+        data_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    runs = app.workflow_runs("o/r", head)
+    assert runs == [
+        {
+            "id": 77,
+            "workflowId": 5,
+            "checkSuiteId": 500,
+            "path": ".github/workflows/ci.yml",
+            "headSha": head,
+            "event": "pull_request",
+            "status": "completed",
+            "conclusion": "cancelled",
+            "runAttempt": 1,
+            "pullRequests": [9],
+            "updatedAt": "2030-01-01T09:05:00Z",
+            "runStartedAt": "2030-01-01T09:00:00Z",
+        },
+        {
+            "id": 78,
+            "workflowId": 6,
+            "path": ".github/workflows/ci-ok.yml",
+            "headSha": head,
+            "event": "pull_request",
+            "status": "completed",
+            "conclusion": "failure",
+            "runAttempt": 1,
+            "pullRequests": [9],
+            "updatedAt": "2030-01-01T09:06:00Z",
+            "runStartedAt": "2030-01-01T09:02:00Z",
+        },
+    ]
+    app.rerun_workflow("o/r", 77)
+    with pytest.raises(GitHubRefused, match="grant Actions: Write on the gateway App") as exc:
+        app.rerun_workflow("o/r", 88)
+    assert exc.value.status == 403
+    with pytest.raises(GitHubRefused, match="already in progress") as exc_running:
+        app.rerun_workflow("o/r", 89)
+    assert exc_running.value.status == 403
+    assert "Actions: Write" not in exc_running.value.message
+
+
+def test_workflow_rerun_refuses_empty_pull_requests_on_target_and_sibling(tmp_path):
+    """Astra B1 (#3609): empty pullRequests=[] is never admitted as either a target run or
+    sibling evidence, preventing cross-PR reruns when two PRs share a head SHA."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "1" * 40
+    gw = FakeGatewayHarness(
+        tmp_path / "empty-prs",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 71,
+                    "state": "open",
+                    "branch": "fix/bot",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 2000,
+                            "queuedAt": "2030-01-01T09:01:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [71],
+                },
+            ],
+        },
+    )
+    lane = gw.client("lane")
+    # 1. Target with empty pullRequests=[] is refused WORKFLOW_RUN_MISMATCH.
+    r_target = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 71, "head": head, "run_ids": [150]}
+    )
+    assert not r_target["success"] and r_target["error"]["code"] == "WORKFLOW_RUN_MISMATCH"
+    # 2. Failed required check whose only cancelled sibling has pullRequests=[] is refused.
+    r_sib = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 71, "head": head, "run_ids": [200]}
+    )
+    assert not r_sib["success"] and r_sib["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+    assert gw.world_data().get("reranWorkflows", []) == []
+
+
+def test_workflow_rerun_failure_requires_owned_required_check_and_clean_check_runs(tmp_path):
+    """Astra B2 (#3609): a failed workflow run is eligible ONLY when it owns the configured
+    required check (ci-ok) AND no other check run (including a fail-fast job inside a cancelled
+    workflow or an external check) had a real failure."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "2" * 40
+    # Case 1: failed workflow 200 does NOT own ci-ok (ci-ok is owned by run 300).
+    gw1 = FakeGatewayHarness(
+        tmp_path / "wrong-owner",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 72,
+                    "state": "open",
+                    "branch": "fix/a",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 3000,
+                            "queuedAt": "2030-01-01T09:01:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/300/job/1",
+                        }
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [72],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [72],
+                },
+            ],
+        },
+    )
+    r1 = gw1.client("lane").call(
+        "workflow-rerun", {"repo": gw1.repo, "number": 72, "head": head, "run_ids": [200]}
+    )
+    assert not r1["success"] and r1["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+
+    # Case 2: fail-fast job inside cancelled workflow 150 failed -> refuse rerunning ci-ok 200.
+    gw2 = FakeGatewayHarness(
+        tmp_path / "fail-fast-job",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 73,
+                    "state": "open",
+                    "branch": "fix/b",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 2000,
+                            "queuedAt": "2030-01-01T09:01:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                        },
+                        {
+                            "id": 11,
+                            "name": "Unit tests",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 1500,
+                            "queuedAt": "2030-01-01T09:00:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/150/job/2",
+                        },
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [73],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [73],
+                },
+            ],
+        },
+    )
+    r2 = gw2.client("lane").call(
+        "workflow-rerun", {"repo": gw2.repo, "number": 73, "head": head, "run_ids": [150, 200]}
+    )
+    assert not r2["success"] and r2["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+    assert gw2.world_data().get("reranWorkflows", []) == []
+
+
+def test_workflow_rerun_refuses_stale_sibling_attempt_and_retried_failed_target(tmp_path):
+    """Astra B3 & Opus I1 (#3609): passing sibling attempt 2 that finished before ci-ok started
+    does not qualify; a failed target already at runAttempt > 1 is refused."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "3" * 40
+    # Case 1: sibling attempt 2 finished at 08:50, BEFORE ci-ok started at 09:01 -> refused.
+    gw1 = FakeGatewayHarness(
+        tmp_path / "stale-sibling",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 74,
+                    "state": "open",
+                    "branch": "fix/stale",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 2000,
+                            "queuedAt": "2030-01-01T09:01:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "runAttempt": 2,
+                    "updatedAt": "2030-01-01T08:50:00Z",
+                    "pullRequests": [74],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [74],
+                },
+            ],
+        },
+    )
+    r1 = gw1.client("lane").call(
+        "workflow-rerun", {"repo": gw1.repo, "number": 74, "head": head, "run_ids": [200]}
+    )
+    assert not r1["success"] and r1["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+
+    # Case 2: sibling attempt 2 finished AFTER ci-ok started, but target 200 already at attempt 2.
+    gw2 = FakeGatewayHarness(
+        tmp_path / "retried-target",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 75,
+                    "state": "open",
+                    "branch": "fix/cap",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 2000,
+                            "queuedAt": "2030-01-01T09:01:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "runAttempt": 2,
+                    "updatedAt": "2030-01-01T09:05:00Z",
+                    "pullRequests": [75],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 2,
+                    "pullRequests": [75],
+                },
+            ],
+        },
+    )
+    r2 = gw2.client("lane").call(
+        "workflow-rerun", {"repo": gw2.repo, "number": 75, "head": head, "run_ids": [200]}
+    )
+    assert not r2["success"] and r2["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+
+
+def test_workflow_rerun_spends_per_run_budget_atomically(tmp_path):
+    """Astra B4 & Opus I2 (#3609): a batch reserves len(to_rerun) hourly writes before posting
+    any rerun; a 2-run batch with 1 allowance left refuses WRITE_BUDGET_EXCEEDED and posts none."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "4" * 40
+    gw = FakeGatewayHarness(
+        tmp_path / "budget-cap",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 76,
+                    "state": "open",
+                    "branch": "fix/budget",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [76],
+                },
+                {
+                    "id": 160,
+                    "workflowId": 2,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [76],
+                },
+            ],
+        },
+    )
+    gw.config.writes_per_hour["lane"] = 1
+    lane = gw.client("lane")
+
+    refused = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 76, "head": head, "run_ids": [150, 160]}
+    )
+    assert not refused["success"] and refused["error"]["code"] == "WRITE_BUDGET_EXCEEDED"
+    assert gw.world_data().get("reranWorkflows", []) == []
+
+    # With budget 2, the 2-run batch succeeds and spends 2; an all-skipped retry spends 0.
+    gw.config.writes_per_hour["lane"] = 2
+    ok = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 76, "head": head, "run_ids": [150, 160]}
+    )
+    assert ok["success"] and ok["data"]["rerun"] == [150, 160]
+    retry = lane.call(
+        "workflow-rerun", {"repo": gw.repo, "number": 76, "head": head, "run_ids": [150, 160]}
+    )
+    assert retry["success"] and retry["data"]["changed"] is False
+    assert retry["data"]["skipped"] == [150, 160]
+
+
+def test_workflow_rerun_refuses_spoofed_details_url_without_matching_check_suite_id(tmp_path):
+    """Astra Pass 2 B2 (#3609): ownership uses GitHub-issued check_suite_id, never trusting a
+    publisher-supplied details_url pointing at the target workflow run."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "5" * 40
+    gw = FakeGatewayHarness(
+        tmp_path / "spoof-url",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 81,
+                    "state": "open",
+                    "branch": "fix/spoof",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 9999,
+                            "queuedAt": "2030-01-01T09:01:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                        }
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [81],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [81],
+                },
+            ],
+        },
+    )
+    res = gw.client("lane").call(
+        "workflow-rerun", {"repo": gw.repo, "number": 81, "head": head, "run_ids": [200]}
+    )
+    assert not res["success"] and res["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+
+
+def test_workflow_rerun_evaluates_other_suite_failing_check_with_required_name(tmp_path):
+    """Astra Pass 2 B3 (#3609): a separate failing check also named ci-ok in another check suite
+    still vetoes recovery even when the target workflow's ci-ok is newer."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "6" * 40
+    gw = FakeGatewayHarness(
+        tmp_path / "other-suite-ci-ok",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 82,
+                    "state": "open",
+                    "branch": "fix/other-ci-ok",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "checks": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 9999,
+                            "queuedAt": "2030-01-01T09:00:00Z",
+                        },
+                        {
+                            "id": 11,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "checkSuiteId": 2000,
+                            "queuedAt": "2030-01-01T09:05:00Z",
+                            "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                        },
+                    ],
+                }
+            ],
+            "workflowRuns": [
+                {
+                    "id": 150,
+                    "workflowId": 1,
+                    "checkSuiteId": 1500,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "runAttempt": 1,
+                    "pullRequests": [82],
+                },
+                {
+                    "id": 200,
+                    "workflowId": 2,
+                    "checkSuiteId": 2000,
+                    "headSha": head,
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "runAttempt": 1,
+                    "pullRequests": [82],
+                },
+            ],
+        },
+    )
+    res = gw.client("lane").call(
+        "workflow-rerun", {"repo": gw.repo, "number": 82, "head": head, "run_ids": [150, 200]}
+    )
+    assert not res["success"] and res["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+    assert gw.world_data().get("reranWorkflows", []) == []
+
+
+def test_workflow_rerun_refuses_missing_or_unparseable_timestamps_on_passing_sibling_retry(
+    tmp_path,
+):
+    """Astra Pass 2 B4 (#3609): a completed passing sibling retry requires two valid comparable
+    timestamps; missing or unparseable timestamps must fail closed."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "7" * 40
+    for idx, (sib_ts, target_ts) in enumerate(
+        (
+            (None, "2030-01-01T09:01:00Z"),
+            ("not-a-timestamp", "2030-01-01T09:01:00Z"),
+            ("2030-01-01T09:05:00Z", None),
+        )
+    ):
+        gw = FakeGatewayHarness(
+            tmp_path / f"missing-ts-{idx}",
+            fixture={
+                "pullRequests": [
+                    {
+                        "number": 83 + idx,
+                        "state": "open",
+                        "branch": f"fix/ts-{idx}",
+                        "head": head,
+                        "author": "factory-bot[bot]",
+                        "checks": [
+                            {
+                                "id": 10,
+                                "name": "ci-ok",
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "checkSuiteId": 2000,
+                                **({"queuedAt": target_ts} if target_ts else {}),
+                                "detailsUrl": "https://github.com/o/r/actions/runs/200/job/1",
+                            }
+                        ],
+                    }
+                ],
+                "workflowRuns": [
+                    {
+                        "id": 150,
+                        "workflowId": 1,
+                        "checkSuiteId": 1500,
+                        "headSha": head,
+                        "event": "pull_request",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "runAttempt": 2,
+                        **({"updatedAt": sib_ts} if sib_ts else {}),
+                        "pullRequests": [83 + idx],
+                    },
+                    {
+                        "id": 200,
+                        "workflowId": 2,
+                        "checkSuiteId": 2000,
+                        "headSha": head,
+                        "event": "pull_request",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "runAttempt": 1,
+                        "pullRequests": [83 + idx],
+                    },
+                ],
+            },
+        )
+        res = gw.client("lane").call(
+            "workflow-rerun",
+            {"repo": gw.repo, "number": 83 + idx, "head": head, "run_ids": [200]},
+        )
+        assert not res["success"] and res["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+
+
+def test_workflow_rerun_refuses_conflicting_run_id_in_details_url_with_query_or_fragment(tmp_path):
+    """Astra Pass 3 B3 (#3609): URL path parsing extracts run IDs even when followed directly by
+    a query string or fragment, refusing a conflicting run ID even when checkSuiteId matches."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "8" * 40
+    for idx, url in enumerate(
+        (
+            "https://github.com/o/r/actions/runs/999?check_suite_focus=true",
+            "https://github.com/o/r/actions/runs/999#step:3:1",
+        )
+    ):
+        gw = FakeGatewayHarness(
+            tmp_path / f"conflict-url-{idx}",
+            fixture={
+                "pullRequests": [
+                    {
+                        "number": 90 + idx,
+                        "state": "open",
+                        "branch": f"fix/url-{idx}",
+                        "head": head,
+                        "author": "factory-bot[bot]",
+                        "checks": [
+                            {
+                                "id": 10,
+                                "name": "ci-ok",
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "checkSuiteId": 2000,
+                                "queuedAt": "2030-01-01T09:01:00Z",
+                                "detailsUrl": url,
+                            }
+                        ],
+                    }
+                ],
+                "workflowRuns": [
+                    {
+                        "id": 150,
+                        "workflowId": 1,
+                        "checkSuiteId": 1500,
+                        "headSha": head,
+                        "event": "pull_request",
+                        "status": "completed",
+                        "conclusion": "cancelled",
+                        "runAttempt": 1,
+                        "pullRequests": [90 + idx],
+                    },
+                    {
+                        "id": 200,
+                        "workflowId": 2,
+                        "checkSuiteId": 2000,
+                        "headSha": head,
+                        "event": "pull_request",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "runAttempt": 1,
+                        "pullRequests": [90 + idx],
+                    },
+                ],
+            },
+        )
+        res = gw.client("lane").call(
+            "workflow-rerun",
+            {"repo": gw.repo, "number": 90 + idx, "head": head, "run_ids": [200]},
+        )
+        assert not res["success"] and res["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+        assert gw.world_data().get("reranWorkflows", []) == []
+
+
+def test_github_app_check_shape_preserves_html_url_and_policy_refuses_conflicting_run(tmp_path):
+    """Astra Pass 4 B3 (#3609): GitHubApp.check_runs preserves both detailsUrl and htmlUrl so a
+    non-Actions details_url never masks a conflicting run ID in html_url."""
+    import httpx
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.gateway.github_app import GitHubApp
+
+    head = "9" * 40
+    for idx, details_url in enumerate(
+        (
+            "https://external.example/status/10",
+            "https://github.com/o/r/actions/runs/200/job/1",
+        )
+    ):
+
+        def handler(request: httpx.Request, *, _details: str = details_url) -> httpx.Response:
+            if request.method == "POST" and request.url.path.endswith("/access_tokens"):
+                return httpx.Response(
+                    201, json={"token": "ghs_test", "expires_at": "2099-01-01T00:00:00Z"}
+                )
+            if (
+                request.method == "GET"
+                and request.url.path == f"/repos/o/r/commits/{head}/check-runs"
+            ):
+                return httpx.Response(
+                    200,
+                    json={
+                        "check_runs": [
+                            {
+                                "id": 10,
+                                "name": "ci-ok",
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "started_at": "2030-01-01T09:01:00Z",
+                                "completed_at": "2030-01-01T09:02:00Z",
+                                "app": {"slug": "github-actions"},
+                                "check_suite": {"id": 2000},
+                                "details_url": _details,
+                                "html_url": "https://github.com/o/r/actions/runs/999/job/1",
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(404)
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem_text = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode("utf-8")
+        app = GitHubApp(
+            app_id=1,
+            installation_id=2,
+            private_key=pem_text,
+            bot="factory-bot[bot]",
+            data_dir=tmp_path / f"app-{idx}",
+            transport=httpx.MockTransport(handler),
+        )
+        normalized = app.check_runs("o/r", head)
+        assert len(normalized) == 1
+        assert normalized[0]["detailsUrl"] == details_url
+        assert normalized[0]["htmlUrl"] == "https://github.com/o/r/actions/runs/999/job/1"
+
+        gw = FakeGatewayHarness(
+            tmp_path / f"adapter-to-policy-{idx}",
+            repo="o/r",
+            fixture={
+                "pullRequests": [
+                    {
+                        "number": 95 + idx,
+                        "state": "open",
+                        "branch": f"fix/html-url-{idx}",
+                        "head": head,
+                        "author": "factory-bot[bot]",
+                        "checks": normalized,
+                    }
+                ],
+                "workflowRuns": [
+                    {
+                        "id": 150,
+                        "workflowId": 1,
+                        "checkSuiteId": 1500,
+                        "headSha": head,
+                        "event": "pull_request",
+                        "status": "completed",
+                        "conclusion": "cancelled",
+                        "runAttempt": 1,
+                        "pullRequests": [95 + idx],
+                    },
+                    {
+                        "id": 200,
+                        "workflowId": 2,
+                        "checkSuiteId": 2000,
+                        "headSha": head,
+                        "event": "pull_request",
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "runAttempt": 1,
+                        "pullRequests": [95 + idx],
+                    },
+                ],
+            },
+        )
+        res = gw.client("lane").call(
+            "workflow-rerun",
+            {"repo": gw.repo, "number": 95 + idx, "head": head, "run_ids": [200]},
+        )
+        assert not res["success"] and res["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
+        assert gw.world_data().get("reranWorkflows", []) == []

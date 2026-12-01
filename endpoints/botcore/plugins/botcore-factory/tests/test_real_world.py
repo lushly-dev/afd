@@ -709,10 +709,34 @@ def test_check_status_prefers_queued_run_with_no_started_at_over_older_cancelled
     )
 
 
+class _RerunGatewayStub:
+    """Recording GatewayClient stub for unit-testing GitHubRerunMixin's workflow-rerun calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, object]]] = []
+
+    def call(
+        self,
+        command: str,
+        arguments: dict[str, object] | None = None,
+        *,
+        on_behalf_of: str | None = None,
+    ) -> dict[str, object]:
+        self.calls.append((command, dict(arguments or {})))
+        raw_ids = (arguments or {}).get("run_ids", [])
+        return {
+            "success": True,
+            "data": {"rerun": list(raw_ids) if isinstance(raw_ids, list) else []},
+        }
+
+    def upload(self, data: bytes, params: dict[str, object] | None = None) -> dict[str, object]:
+        return {"id": "unused"}
+
+
 def test_rerun_check_reruns_other_cancelled_pr_workflows_before_the_required_check():
-    """lushly-dev/afd#3292: ci.yml and ci-ok.yml both trigger on PR edits; re-run ci.yml first so
-    ci-ok sees it queued/running instead of immediately failing on a still-cancelled ci.yml.
-    Also skips a superseded cancelled sibling workflow and keeps runs with pull_requests=[]."""
+    """lushly-dev/afd#3292 & #3609: ci.yml and ci-ok.yml both trigger on PR edits; re-run ci.yml
+    first so ci-ok sees it queued/running instead of immediately failing on a still-cancelled
+    ci.yml. Also skips a superseded cancelled sibling workflow and runs with pull_requests=[]."""
     checks_cmd = "gh api repos/o/r/commits/abc/check-runs?per_page=100&page=1"
     runs_cmd = "gh api repos/o/r/actions/runs?head_sha=abc&event=pull_request&per_page=100&page=1"
     run = FakeRun(
@@ -784,12 +808,14 @@ def test_rerun_check_reruns_other_cancelled_pr_workflows_before_the_required_che
             ),
         }
     )
-    GhGitHub(run).rerun_check(612, "ci-ok", "abc")
-    reruns = [args for args, _ in run.calls if "--method" in args and "POST" in args]
-    assert reruns == [
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/150/rerun"],
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/160/rerun"],
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/200/rerun"],
+    gw = _RerunGatewayStub()
+    GhGitHub(run, gateway=gw).rerun_check(612, "ci-ok", "abc")
+    assert [args for args, _ in run.calls if "--method" in args and "POST" in args] == []
+    assert gw.calls == [
+        (
+            "workflow-rerun",
+            {"repo": "o/r", "number": 612, "head": "abc", "run_ids": [150, 200]},
+        )
     ]
 
 
@@ -841,9 +867,11 @@ def test_rerun_check_deduplicates_target_workflow_and_never_cancels_a_newer_live
             ),
         }
     )
-    GhGitHub(both_cancelled).rerun_check(612, "ci-ok", "abc")
-    assert [args for args, _ in both_cancelled.calls if "POST" in args] == [
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/201/rerun"]
+    gw_both = _RerunGatewayStub()
+    GhGitHub(both_cancelled, gateway=gw_both).rerun_check(612, "ci-ok", "abc")
+    assert [args for args, _ in both_cancelled.calls if "POST" in args] == []
+    assert gw_both.calls == [
+        ("workflow-rerun", {"repo": "o/r", "number": 612, "head": "abc", "run_ids": [201]})
     ]
     # Case 2: newer run R2 is already queued (or R1 itself is in_progress after a crash) ->
     # do NOT POST a rerun for ci-ok.yml (would cancel the live run or error).
@@ -881,8 +909,10 @@ def test_rerun_check_deduplicates_target_workflow_and_never_cancels_a_newer_live
                 runs_cmd: json.dumps({"total_count": len(wf_runs), "workflow_runs": wf_runs}),
             }
         )
-        GhGitHub(live).rerun_check(612, "ci-ok", "abc")
+        gw_live = _RerunGatewayStub()
+        GhGitHub(live, gateway=gw_live).rerun_check(612, "ci-ok", "abc")
         assert [args for args, _ in live.calls if "POST" in args] == []
+        assert gw_live.calls == []
 
 
 def test_rerun_check_pages_across_multiple_pages_of_check_and_workflow_runs():
@@ -952,10 +982,11 @@ def test_rerun_check_pages_across_multiple_pages_of_check_and_workflow_runs():
             ),
         }
     )
-    GhGitHub(run).rerun_check(612, "ci-ok", "abc")
-    assert [args for args, _ in run.calls if "POST" in args] == [
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/250/rerun"],
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/300/rerun"],
+    gw = _RerunGatewayStub()
+    GhGitHub(run, gateway=gw).rerun_check(612, "ci-ok", "abc")
+    assert [args for args, _ in run.calls if "POST" in args] == []
+    assert gw.calls == [
+        ("workflow-rerun", {"repo": "o/r", "number": 612, "head": "abc", "run_ids": [250, 300]})
     ]
 
 
@@ -1007,6 +1038,7 @@ def test_rerun_check_if_cancelled_siblings_reruns_cancelled_siblings_before_fail
                             "status": "completed",
                             "conclusion": "failure",
                             "started_at": "2030-01-01T09:01:00Z",
+                            "check_suite": {"id": 2000},
                             "details_url": "https://github.com/o/r/actions/runs/200/job/999",
                         },
                         {
@@ -1041,6 +1073,7 @@ def test_rerun_check_if_cancelled_siblings_reruns_cancelled_siblings_before_fail
                         {
                             "id": 200,
                             "workflow_id": 3,
+                            "check_suite_id": 2000,
                             "status": "completed",
                             "conclusion": "failure",
                             "pull_requests": [{"number": 612}],
@@ -1050,10 +1083,11 @@ def test_rerun_check_if_cancelled_siblings_reruns_cancelled_siblings_before_fail
             ),
         }
     )
-    assert GhGitHub(run).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
-    assert [args for args, _ in run.calls if "POST" in args] == [
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/150/rerun"],
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/200/rerun"],
+    gw = _RerunGatewayStub()
+    assert GhGitHub(run, gateway=gw).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
+    assert [args for args, _ in run.calls if "POST" in args] == []
+    assert gw.calls == [
+        ("workflow-rerun", {"repo": "o/r", "number": 612, "head": "abc", "run_ids": [150, 200]})
     ]
 
 
@@ -1213,9 +1247,16 @@ def test_rerun_check_if_cancelled_siblings_skips_live_target_and_raises_on_raced
             ),
         }
     )
-    assert GhGitHub(live_target).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
-    assert [args for args, _ in live_target.calls if "POST" in args] == [
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/150/rerun"]
+    gw_live = _RerunGatewayStub()
+    assert (
+        GhGitHub(live_target, gateway=gw_live).rerun_check_if_cancelled_siblings(
+            612, "ci-ok", "abc"
+        )
+        is True
+    )
+    assert [args for args, _ in live_target.calls if "POST" in args] == []
+    assert gw_live.calls == [
+        ("workflow-rerun", {"repo": "o/r", "number": 612, "head": "abc", "run_ids": [150]})
     ]
     for status, conclusion in (
         ("in_progress", None),
@@ -1257,6 +1298,7 @@ def test_rerun_check_if_cancelled_siblings_does_not_shadow_same_job_name_across_
         "status": "completed",
         "conclusion": "failure",
         "started_at": "2030-01-01T09:03:00Z",
+        "check_suite": {"id": 2000},
         "details_url": "https://github.com/o/r/actions/runs/200/job/999",
     }
     # loam.yml (run 150) failed Affected units, then violet.yml (run 160) passed Affected units
@@ -1370,6 +1412,7 @@ def test_rerun_check_if_cancelled_siblings_does_not_shadow_same_job_name_across_
                         {
                             "id": 200,
                             "workflow_id": 3,
+                            "check_suite_id": 2000,
                             "status": "completed",
                             "conclusion": "failure",
                             "pull_requests": [{"number": 612}],
@@ -1379,10 +1422,16 @@ def test_rerun_check_if_cancelled_siblings_does_not_shadow_same_job_name_across_
             ),
         }
     )
-    assert GhGitHub(same_run_retried).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
-    assert [args for args, _ in same_run_retried.calls if "POST" in args] == [
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/150/rerun"],
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/200/rerun"],
+    gw_retried = _RerunGatewayStub()
+    assert (
+        GhGitHub(same_run_retried, gateway=gw_retried).rerun_check_if_cancelled_siblings(
+            612, "ci-ok", "abc"
+        )
+        is True
+    )
+    assert [args for args, _ in same_run_retried.calls if "POST" in args] == []
+    assert gw_retried.calls == [
+        ("workflow-rerun", {"repo": "o/r", "number": 612, "head": "abc", "run_ids": [150, 200]})
     ]
 
 
@@ -1401,6 +1450,7 @@ def test_rerun_check_if_cancelled_siblings_recovers_after_partial_rerun_on_resum
                     "status": "completed",
                     "conclusion": "failure",
                     "started_at": "2030-01-01T09:01:00Z",
+                    "check_suite": {"id": 2000},
                     "details_url": "https://github.com/o/r/actions/runs/200/job/999",
                 }
             ],
@@ -1439,6 +1489,7 @@ def test_rerun_check_if_cancelled_siblings_recovers_after_partial_rerun_on_resum
                             {
                                 "id": 200,
                                 "workflow_id": 3,
+                                "check_suite_id": 2000,
                                 "status": "completed",
                                 "conclusion": "failure",
                                 "pull_requests": [{"number": 612}],
@@ -1448,9 +1499,16 @@ def test_rerun_check_if_cancelled_siblings_recovers_after_partial_rerun_on_resum
                 ),
             }
         )
-        assert GhGitHub(resumed).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
-        assert [args for args, _ in resumed.calls if "POST" in args] == [
-            ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/200/rerun"]
+        gw_resumed = _RerunGatewayStub()
+        assert (
+            GhGitHub(resumed, gateway=gw_resumed).rerun_check_if_cancelled_siblings(
+                612, "ci-ok", "abc"
+            )
+            is True
+        )
+        assert [args for args, _ in resumed.calls if "POST" in args] == []
+        assert gw_resumed.calls == [
+            ("workflow-rerun", {"repo": "o/r", "number": 612, "head": "abc", "run_ids": [200]})
         ]
 
     # Case 3: a sibling re-run that finished BEFORE ci-ok started is not a partial rerun.
@@ -1526,6 +1584,7 @@ def test_rerun_check_if_cancelled_siblings_edge_cases():
         "status": "completed",
         "conclusion": "failure",
         "started_at": "2030-01-01T09:01:00Z",
+        "check_suite": {"id": 2000},
         "details_url": "https://github.com/o/r/actions/runs/200/job/999",
     }
     # In-progress sibling alongside cancelled sibling still reruns cancelled sibling + target.
@@ -1554,6 +1613,7 @@ def test_rerun_check_if_cancelled_siblings_edge_cases():
                         {
                             "id": 200,
                             "workflow_id": 3,
+                            "check_suite_id": 2000,
                             "status": "completed",
                             "conclusion": "failure",
                             "pull_requests": [{"number": 612}],
@@ -1563,10 +1623,14 @@ def test_rerun_check_if_cancelled_siblings_edge_cases():
             ),
         }
     )
-    assert GhGitHub(in_progress).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
-    assert [args for args, _ in in_progress.calls if "POST" in args] == [
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/150/rerun"],
-        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/200/rerun"],
+    gw_ip = _RerunGatewayStub()
+    assert (
+        GhGitHub(in_progress, gateway=gw_ip).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc")
+        is True
+    )
+    assert [args for args, _ in in_progress.calls if "POST" in args] == []
+    assert gw_ip.calls == [
+        ("workflow-rerun", {"repo": "o/r", "number": 612, "head": "abc", "run_ids": [150, 200]})
     ]
 
     # Another PR's cancelled workflow on the same SHA is ignored.

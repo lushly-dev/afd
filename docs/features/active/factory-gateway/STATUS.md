@@ -1016,9 +1016,17 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   `/session` hand-offs (`lane_handoff(..., session=True)` / `lane_enqueue(..., session=True)`,
   unseated session entries not counted toward `cells.max`, landing via `pr-merge(enqueue_only=True)`
   behind GitHub's merge queue as sole writer to `main`) plus runbook and factory docs
-  ([#3467](https://github.com/lushly-dev/afd/issues/3467), code on
-  `lush/gateway-lane-heartbeat-session-3467`; live gateway-host deploy and `/heartbeat` token
-  issuance held until owner confirmation).
+  ([#3467](https://github.com/lushly-dev/afd/issues/3467), merged in
+  [#3682](https://github.com/lushly-dev/afd/pull/3682); live gateway-host deploy and `/heartbeat`
+  token issuance held until owner confirmation).
+- 2026-11-30: Added `/lane` & `/owner`-only `workflow-rerun` gateway command restricted to open
+  bot-authored PR heads (verifying PR open state, bot authorship, exact head SHA, `pull_request`
+  workflow run membership, latest run per workflow, and cancelled or sibling-cancelled eligibility
+  with idempotent skipping of already-live runs and audit indexing under `pr#<n>`) and routed
+  `GitHubRerunMixin._post_reruns` through `GatewayBridge` with fail-closed `GatewayUnavailable`
+  ([#3609](https://github.com/lushly-dev/afd/issues/3609), code on
+  `lush/gateway-workflow-rerun-3609`; live App `actions: write` grant and gateway-host deploy held
+  until owner confirmation).
 
 ## Follow-ups not yet issues
 

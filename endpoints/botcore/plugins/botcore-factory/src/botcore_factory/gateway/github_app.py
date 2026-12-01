@@ -474,6 +474,47 @@ class GitHubApp:
         )
         return None if body is None else str(body["value"])
 
+    def workflow_runs(self, repo: str, head: str) -> list[dict[str, Any]]:
+        rows = self._pages(
+            f"/repos/{repo}/actions/runs",
+            {"head_sha": head, "event": "pull_request"},
+            items_key="workflow_runs",
+            denied_hint="grant Actions: Read on the gateway App",
+        )
+        return [
+            {
+                "id": int(row["id"]),
+                "workflowId": row.get("workflow_id"),
+                "path": row.get("path"),
+                "headSha": str(row.get("head_sha") or head),
+                "event": str(row.get("event") or "pull_request"),
+                "status": str(row.get("status") or ""),
+                "conclusion": row.get("conclusion"),
+                "runAttempt": int(row.get("run_attempt") or 1),
+                "pullRequests": [
+                    int(pr["number"])
+                    for pr in (row.get("pull_requests") or [])
+                    if isinstance(pr, dict)
+                    and isinstance(pr.get("number"), int)
+                    and not isinstance(pr.get("number"), bool)
+                ],
+                **({"updatedAt": str(row["updated_at"])} if row.get("updated_at") else {}),
+                **(
+                    {"runStartedAt": str(row["run_started_at"])}
+                    if row.get("run_started_at")
+                    else {}
+                ),
+                **(
+                    {"checkSuiteId": int(row["check_suite_id"])}
+                    if isinstance(row.get("check_suite_id"), int)
+                    and not isinstance(row.get("check_suite_id"), bool)
+                    else {}
+                ),
+            }
+            for row in rows
+            if isinstance(row.get("id"), int) and not isinstance(row.get("id"), bool)
+        ]
+
     def issue_events(self, repo: str) -> list[dict[str, Any]]:
         rows = self._pages(f"/repos/{repo}/issues/events", limit=FEED_SIZE)
         return [
@@ -882,6 +923,18 @@ class GitHubApp:
             },
         )
 
+    def rerun_workflow(self, repo: str, run_id: int) -> None:
+        response = self._send("POST", f"/repos/{repo}/actions/runs/{run_id}/rerun")
+        if response.status_code not in (200, 201, 204):
+            message = _message(response)
+            lowered = message.lower()
+            if response.status_code == 401 or (
+                response.status_code == 403
+                and ("resource not accessible by integration" in lowered or "permission" in lowered)
+            ):
+                message = f"grant Actions: Write on the gateway App: {message}"
+            raise GitHubRefused(response.status_code, message)
+
     def set_variable(self, repo: str, name: str, value: str) -> None:
         response = self._send(
             "PATCH",
@@ -984,6 +1037,9 @@ def _pull_shape(node: dict[str, Any], bot: str) -> dict[str, Any]:
 
 def _check_shape(row: dict[str, Any]) -> dict[str, Any]:
     status = row["status"]
+    details_url = row.get("details_url")
+    html_url = row.get("html_url")
+    suite_id = (row.get("check_suite") or {}).get("id")
     return {
         "id": row["id"],
         "name": row["name"],
@@ -993,6 +1049,9 @@ def _check_shape(row: dict[str, Any]) -> dict[str, Any]:
         "queuedAt": row.get("started_at"),
         "completedAt": row.get("completed_at"),
         "runner": None if status == "queued" else "assigned",
+        **({"detailsUrl": str(details_url)} if details_url else {}),
+        **({"htmlUrl": str(html_url)} if html_url else {}),
+        **({"checkSuiteId": suite_id} if suite_id is not None else {}),
     }
 
 

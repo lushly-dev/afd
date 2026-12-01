@@ -33,7 +33,7 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
 - lane: reads, claims, issue-comment, issue-create, branch-push (refs/heads/*,
   refs/factory/queue/*, refs/factory/handoff/branches/*), ref-publish (inbox, handoff status,
   ejected), ref-delete (queue, inbox, handoff ejected/branches), pr-open, verification-record,
-  pr-merge, pr-revert, gateway-wait, lane-heartbeat.
+  pr-merge, pr-revert, workflow-rerun, gateway-wait, lane-heartbeat.
 - owner: everything, and issue-release with force.
 - heartbeat: gateway-status and lane-heartbeat only, for the token a lane's loop reads: a
   lane runs queued branches' code as its own process, so its health token must open nothing
@@ -128,7 +128,13 @@ is triage's rule, not the gateway's.
    author with the bot as committer (lushly-dev/afd#1809). A queue that squashes a pull
    request the App opened may credit the owner as a co-author, which a base that refuses
    co-authors (AFD's ci-ok) removes from the queue.
-6. lane-heartbeat {host, running, queued, last_merge_at?}: from the lane's loop, every minute
+6. workflow-rerun {number, head, run_ids[]}: restricted to open bot-authored pull requests at
+   their exact current head (PR_CLOSED, NOT_GATEWAY_PR, HEAD_MOVED). Re-runs only the latest
+   `pull_request` workflow runs on that head that were cancelled (or a failed check accompanied by
+   a cancelled/retried sibling with no other failing workflow); unknown, mismatched, superseded, or
+   non-eligible runs are refused before any re-run is posted, and already-live runs are skipped so
+   retries are idempotent. Needs `Actions: Read and write` on the gateway App.
+7. lane-heartbeat {host, running, queued, last_merge_at?}: from the lane's loop, every minute
    or so. gateway-status lists each repository's lane in lanes[] {repo, host, running, stale,
    queued, lastMergeAt, reportedAt, otherHosts[]?}: running only while a report says so and
    is younger than laneStaleMinutes (5), so a lane that stopped or hangs reads as not
