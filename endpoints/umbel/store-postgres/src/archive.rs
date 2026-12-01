@@ -148,6 +148,10 @@ impl PgSpaceSnapshot {
                         )
                         .await
                         .map_err(|e| map_pg_error(&e))?;
+                    let mut captured_lane = crate::lane::archive::capture_lane_standings(
+                        &tx, &schema_c, &space_c, keys_ref,
+                    )
+                    .await?;
                     let mem_captured = if head.memory_rev > 0 {
                         Some(
                             crate::memory::archive::capture_memory_snapshot(
@@ -205,15 +209,65 @@ impl PgSpaceSnapshot {
                     doc_items.sort_by(|a, b| a.0.cmp(&b.0));
 
                     // 2. Records in UTF-8 byte order by (ns, kind, id).
-                    let mut rec_items: Vec<((String, String, String), ArchiveItem)> =
-                        Vec::with_capacity(rec_rows.len());
+                    let mut decoded_recs = Vec::with_capacity(rec_rows.len());
                     for row in rec_rows {
                         let (rec, _mirror, meta, _, _) =
                             open_record_full(&row, &space_c, keys_ref)?;
+                        let sort_key = (rec.ns.clone(), rec.kind.clone(), rec.id.clone());
+                        decoded_recs.push((sort_key, rec, meta));
+                    }
+                    decoded_recs.sort_by(|a, b| a.0.cmp(&b.0));
+
+                    // Build one snapshot-level `(decl, stale)` per `(ns, kind)` so a mid-rebuild
+                    // snapshot (where chunk 1 has the new declaration in `record_kinds` and
+                    // pending legacy records still carry the old declaration in `sealed_meta`)
+                    // never emits two conflicting declarations for the same kind, AND a plain
+                    // sibling record in a pre-rebuild v1 space (without its own `meta.standing`)
+                    // exports `"unindexed": true` under the same stale declaration so immediate
+                    // restore keeps an identical `archive_digest`.
+                    let mut snapshot_kind_decls: HashMap<(String, String), (Value, bool)> =
+                        captured_lane.kinds.clone();
+                    for (_, rec, meta) in &decoded_recs {
+                        let nk = (rec.ns.clone(), rec.kind.clone());
+                        if !snapshot_kind_decls.contains_key(&nk)
+                            && let Some(decl_val) =
+                                meta.standing.as_ref().and_then(|s| s.get("decl")).cloned()
+                        {
+                            snapshot_kind_decls.insert(nk, (decl_val, true));
+                        }
+                    }
+
+                    let mut rec_items: Vec<((String, String, String), ArchiveItem)> =
+                        Vec::with_capacity(decoded_recs.len());
+                    for (sort_key, rec, meta) in decoded_recs {
                         let env_val = serde_json::to_value(&rec.envelope).map_err(|e| {
                             StoreError::Corrupt(format!("record envelope json: {e}"))
                         })?;
-                        let sort_key = (rec.ns.clone(), rec.kind.clone(), rec.id.clone());
+                        let nk = (rec.ns.clone(), rec.kind.clone());
+                        let standing = if let Some(st) = captured_lane.standings.remove(&sort_key) {
+                            Some(st)
+                        } else if let Some(Value::Object(mut map)) = meta.standing {
+                            // Normalize legacy v1 standing so every stale record exports explicit
+                            // `kindStale: true`, `laneWordingHash`, `laneMatchDigest`, and the
+                            // snapshot's single declaration for the kind (while honoring original
+                            // bindings and clearing unproven evidence/vectors fail-closed).
+                            let snap_decl = snapshot_kind_decls.get(&nk).map(|(d, _)| d);
+                            crate::lane::archive::normalize_legacy_standing_for_export(
+                                &rec.body, &mut map, snap_decl,
+                            );
+                            Some(Value::Object(map))
+                        } else if let Some((decl_val, stale)) = snapshot_kind_decls.get(&nk) {
+                            // Preserve declaration and ready/stale state for unindexed records
+                            // of a declared (or legacy-v1) kind even when decision history is
+                            // empty or the sibling carried no `meta.standing`.
+                            Some(crate::lane::archive::unindexed_standing_json(
+                                decl_val,
+                                *stale,
+                                Vec::new(),
+                            ))
+                        } else {
+                            None
+                        };
                         rec_items.push((
                             sort_key,
                             ArchiveItem::Record {
@@ -223,11 +277,10 @@ impl PgSpaceSnapshot {
                                 rev: rec.rev,
                                 body: rec.body,
                                 envelope: env_val,
-                                standing: meta.standing,
+                                standing,
                             },
                         ));
                     }
-                    rec_items.sort_by(|a, b| a.0.cmp(&b.0));
 
                     // 3. Changes in revision order. Normalize `at` to exact UTC milliseconds
                     //    (YYYY-MM-DDTHH:MM:SS.mmmZ) so any accepted RFC 3339 timestamp round-trips
@@ -429,7 +482,7 @@ struct PreparedRecord {
     hash: ContentHash,
     body: Value,
     envelope: Envelope,
-    standing: Option<Value>,
+    standing: Option<(RecordDecl, Value)>,
 }
 
 struct PreparedChange {
@@ -485,6 +538,7 @@ pub(crate) fn import_items(
     let mut mem_erasures = Vec::new();
     let mut mem_receipts = Vec::new();
     let mut doc_access: HashMap<String, Vec<String>> = HashMap::new();
+    let mut seen_kind_decls: HashMap<(String, String), ContentHash> = HashMap::new();
     let mut max_change_rev: Rev = 0;
     let mut max_graph_rev: Rev = 0;
 
@@ -503,7 +557,7 @@ pub(crate) fn import_items(
                 held,
             } => {
                 if let Some(own_val) = &own {
-                    check_archived_own(own_val)?;
+                    crate::lane::archive::check_own(own_val)?;
                 }
                 let raw_bytes = base64url_decode(&bytes)?;
                 let mut obj = metadata
@@ -536,9 +590,25 @@ pub(crate) fn import_items(
                 envelope,
                 standing,
             } => {
-                if let Some(standing_val) = &standing {
-                    check_archived_standing(&record_kind, standing_val)?;
-                }
+                let parsed_standing = match standing {
+                    Some(standing_val) => {
+                        let decl =
+                            crate::lane::archive::check_standing(&record_kind, &standing_val)?;
+                        let decl_hash = decl.hash();
+                        let nk = (ns.clone(), record_kind.clone());
+                        if let Some(prev_hash) = seen_kind_decls.get(&nk) {
+                            if *prev_hash != decl_hash {
+                                return Err(StoreError::invalid(format!(
+                                    "archive contains conflicting declarations for record kind `{ns}/{record_kind}`"
+                                )));
+                            }
+                        } else {
+                            seen_kind_decls.insert(nk, decl_hash);
+                        }
+                        Some((decl, standing_val))
+                    }
+                    None => None,
+                };
                 let env: Envelope = serde_json::from_value(envelope)
                     .map_err(|e| StoreError::invalid(format!("record envelope: {e}")))?;
                 check_record(&ns, &record_kind, &id, &body, &env, &ctx.space_id)?;
@@ -551,7 +621,7 @@ pub(crate) fn import_items(
                     hash,
                     body,
                     envelope: env,
-                    standing,
+                    standing: parsed_standing,
                 });
             }
             ArchiveItem::Change {
@@ -842,8 +912,32 @@ pub(crate) fn import_items(
                 )
                 .await
                 .map_err(|e| map_pg_error(&e))?;
+
+                let standing_own =
+                    crate::lane::codec::StoredDocOwn::from_opt_value(item.own.as_ref())?;
+                let held = item.held_hash.as_deref() == Some(item.doc.content_hash.as_str());
+                crate::lane::codec::upsert_doc_standing(
+                    &tx,
+                    &schema_c,
+                    &space_c,
+                    head.current_epoch,
+                    ek,
+                    lk,
+                    &head.live_epochs,
+                    keys_ref,
+                    &crate::lane::codec::StoredDocStanding {
+                        doc_id: item.doc.id.clone(),
+                        rev: item.rev,
+                        collection: item.doc.collection.clone(),
+                        content_hash: item.doc.content_hash.as_str().to_owned(),
+                        held,
+                        own: standing_own,
+                    },
+                )
+                .await?;
             }
 
+            let mut kinds_with_missing_standing: HashSet<(&str, &str)> = HashSet::new();
             for item in recs_ref {
                 let sealed = seal_record_row(
                     &space_c,
@@ -857,33 +951,64 @@ pub(crate) fn import_items(
                     &item.hash,
                     &item.body,
                     &item.envelope,
-                    item.standing.clone(),
+                    None,
                 )?;
-                tx.execute(
-                    &format!(
-                        "INSERT INTO {s}.records \
-                         (ns, kind, id_lookup, rev, epoch, updated_at, trace_id, access, \
-                          wrapped_key, sealed_id, sealed_body, sealed_meta, sealed_mirror) \
-                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"
-                    ),
-                    &[
-                        &sealed.ns,
-                        &sealed.kind,
-                        &sealed.id_lookup,
-                        &sealed.rev_i64,
-                        &sealed.epoch_i64,
-                        &sealed.updated_at,
-                        &sealed.trace_id,
-                        &sealed.access,
-                        &sealed.wrapped_key,
-                        &sealed.sealed_id,
-                        &sealed.sealed_body,
-                        &sealed.sealed_meta,
-                        &sealed.sealed_mirror,
-                    ],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
+                let rec_uid: i64 = tx
+                    .query_one(
+                        &format!(
+                            "INSERT INTO {s}.records \
+                             (ns, kind, id_lookup, rev, epoch, updated_at, trace_id, access, \
+                              wrapped_key, sealed_id, sealed_body, sealed_meta, sealed_mirror) \
+                             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) \
+                             RETURNING rec_uid"
+                        ),
+                        &[
+                            &sealed.ns,
+                            &sealed.kind,
+                            &sealed.id_lookup,
+                            &sealed.rev_i64,
+                            &sealed.epoch_i64,
+                            &sealed.updated_at,
+                            &sealed.trace_id,
+                            &sealed.access,
+                            &sealed.wrapped_key,
+                            &sealed.sealed_id,
+                            &sealed.sealed_body,
+                            &sealed.sealed_meta,
+                            &sealed.sealed_mirror,
+                        ],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?
+                    .get(0);
+
+                if let Some((decl, standing_val)) = &item.standing {
+                    let access_plain = canonical_access_tokens(&item.envelope.access);
+                    crate::lane::archive::import_standing(
+                        &tx,
+                        &schema_c,
+                        &space_c,
+                        head.current_epoch,
+                        ek,
+                        lk,
+                        rec_uid,
+                        &item.ns,
+                        &item.id,
+                        item.rev,
+                        &item.body,
+                        &item.envelope.observed_at,
+                        &access_plain,
+                        item.envelope.principal.as_deref(),
+                        decl,
+                        standing_val,
+                    )
+                    .await?;
+                } else {
+                    kinds_with_missing_standing.insert((item.ns.as_str(), item.kind.as_str()));
+                }
+            }
+            for (ns, kind) in kinds_with_missing_standing {
+                crate::lane::mark_kind_stale_on_undeclared_put(&tx, &schema_c, ns, kind).await?;
             }
 
             for item in changes_ref {
@@ -980,7 +1105,11 @@ async fn is_space_tx_empty(
     let s = schema.as_str();
     for table in [
         "documents",
+        "doc_standing",
         "records",
+        "record_kinds",
+        "record_lane",
+        "record_decisions",
         "changes",
         "graph_nodes",
         "graph_edges",
@@ -1005,121 +1134,4 @@ async fn is_space_tx_empty(
         .map_err(|e| map_pg_error(&e))?
         .get(0);
     Ok(graph_rev == 0)
-}
-
-fn check_archived_own(own: &Value) -> Result<(), StoreError> {
-    let obj = own
-        .as_object()
-        .ok_or_else(|| StoreError::invalid("archived `own` must be a JSON object"))?;
-    for key in ["docHash", "by", "at"] {
-        if !obj.get(key).is_some_and(Value::is_string) {
-            return Err(StoreError::invalid(format!(
-                "archived `own.{key}` must be a string"
-            )));
-        }
-    }
-    if !obj.get("rev").is_some_and(Value::is_i64) {
-        return Err(StoreError::invalid("archived `own.rev` must be an integer"));
-    }
-    if !obj.contains_key("assurance") {
-        return Err(StoreError::invalid("archived `own` has no `assurance`"));
-    }
-    Ok(())
-}
-
-fn check_archived_standing(kind: &str, standing: &Value) -> Result<(), StoreError> {
-    let decl_val = standing
-        .get("decl")
-        .ok_or_else(|| StoreError::invalid("archived standing has no `decl`"))?;
-    let decl = RecordDecl::from_json(decl_val)?;
-    if decl.kind != kind {
-        return Err(StoreError::invalid(
-            "archived standing declares another kind than its record's",
-        ));
-    }
-    if !standing.get("createdRev").is_some_and(Value::is_i64) {
-        return Err(StoreError::invalid(
-            "archived standing `createdRev` must be an integer",
-        ));
-    }
-    if !standing.get("createdAt").is_some_and(Value::is_string) {
-        return Err(StoreError::invalid(
-            "archived standing `createdAt` must be a string",
-        ));
-    }
-    if !standing.get("flags").is_some_and(Value::is_array) {
-        return Err(StoreError::invalid(
-            "archived standing `flags` must be an array",
-        ));
-    }
-    if let Some(evidence) = standing.get("evidence").filter(|v| !v.is_null()) {
-        for name in ["doc", "docHash", "rule"] {
-            if !evidence.get(name).is_some_and(Value::is_string) {
-                return Err(StoreError::invalid(format!(
-                    "archived evidence `{name}` must be a string"
-                )));
-            }
-        }
-        if !evidence.get("units").is_some_and(Value::is_array) {
-            return Err(StoreError::invalid(
-                "archived evidence `units` must be an array",
-            ));
-        }
-    }
-    for name in ["vectors", "decisions"] {
-        if !standing.get(name).is_some_and(Value::is_array) {
-            return Err(StoreError::invalid(format!(
-                "archived standing `{name}` must be an array"
-            )));
-        }
-    }
-    for vector in standing
-        .get("vectors")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if !vector.get("model").is_some_and(Value::is_string) {
-            return Err(StoreError::invalid(
-                "archived vector `model` must be a string",
-            ));
-        }
-        let raw = vector
-            .get("vector")
-            .and_then(Value::as_str)
-            .ok_or_else(|| StoreError::invalid("archived vector `vector` must be a string"))?;
-        base64url_decode(raw)?;
-    }
-    for decision in standing
-        .get("decisions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if !decision.get("seq").is_some_and(Value::is_i64) {
-            return Err(StoreError::invalid(
-                "archived decision `seq` must be an integer",
-            ));
-        }
-        let choice = decision
-            .get("decision")
-            .and_then(Value::as_str)
-            .ok_or_else(|| StoreError::invalid("archived decision `decision` must be a string"))?;
-        if choice != "affirm" && choice != "withdraw" {
-            return Err(StoreError::invalid(
-                "an archived decision is affirm or withdraw",
-            ));
-        }
-        for name in ["wordingHash", "by", "at"] {
-            if !decision.get(name).is_some_and(Value::is_string) {
-                return Err(StoreError::invalid(format!(
-                    "archived decision `{name}` must be a string"
-                )));
-            }
-        }
-        if decision.get("assurance").is_none() {
-            return Err(StoreError::invalid("archived decision has no `assurance`"));
-        }
-    }
-    Ok(())
 }

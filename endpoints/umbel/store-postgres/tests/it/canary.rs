@@ -19,13 +19,17 @@ use std::time::Duration;
 
 use serde_json::{Map, json};
 use umbel_store::conformance::samples;
+use umbel_store::lane::{
+    Decision, Evidence, LaneWrite, OwnMark, Pointer, RecordDecision, RecordDecl, Standing,
+    StandingView,
+};
 use umbel_store::memory::{
     Erase, Forget, ForgetSelector, Invalidate, InvalidationReason, MemoryClass, MemoryStore,
     erase_plan,
 };
 use umbel_store::{
-    Actor, ActorKind, DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore, Node, Origin,
-    ReaderFilter, SearchIndex, Sensitivity,
+    Actor, ActorKind, Assurance, DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore,
+    ModelId, Node, Origin, ReaderFilter, SearchIndex, Sensitivity,
 };
 use umbel_store_postgres::{
     DEFAULT_ROTATE_HOURS, Keyring, KeyringBackend, PgDocumentStore, PgGraphStore, PgIndex,
@@ -72,6 +76,33 @@ const CANARIES: &[(&str, &str)] = &[
     (
         "mem_erased_owner",
         "human:cnry-memown-a0b1c2d3e4f50617-mira",
+    ),
+    ("lane_rec_id", "cnry-laneid-b1c2d3e4f5061728-cassiopeia"),
+    ("lane_term", "cnrylanetermc2d3e4f506172839andromeda"),
+    ("lane_text", "CNRY-LANETEXT-d3e4f5061728394a-cygnus"),
+    ("lane_key_val", "cnry-lanekey-e4f5061728394a5b-perseus"),
+    ("lane_match_text", "CNRY-LANEMATCH-f5061728394a5b6c-draco"),
+    ("lane_ev_rule", "cnry-lanerule-061728394a5b6c7d-aquila"),
+    (
+        "lane_ev_speaker",
+        "human:cnry-lanespk-1728394a5b6c7d8e-taurus",
+    ),
+    ("lane_dec_by", "human:cnry-lanedec-28394a5b6c7d8e9f-gemini"),
+    (
+        "lane_own_by",
+        "human:cnry-laneown-4a5b6c7d8e9fa0b1-scorpius",
+    ),
+    (
+        "lane_own_speaker",
+        "human:cnry-laneospk-5b6c7d8e9fa0b1c2-libra",
+    ),
+    (
+        "lane_charged_principal",
+        "human:cnry-lanechg-6c7d8e9fa0b1c2d3-pegasus",
+    ),
+    (
+        "lane_overwritten_text",
+        "CNRY-LANEOVER-7d8e9fa0b1c2d3e4-hydra",
     ),
 ];
 
@@ -287,8 +318,10 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
     live_doc.frontmatter = fm;
     live_doc.sensitivity = Sensitivity::Restricted;
     live_doc.envelope = env.clone();
-    docs.put_document(live_doc, Expect::Absent)
+    let live_doc_meta = docs
+        .put_document(live_doc, Expect::Absent)
         .expect("put live canary document");
+    let live_doc_hash = live_doc_meta.content_hash;
 
     // 2. Deleted document canary (verifies dead tuples / WAL never contain plaintext id or body).
     let del_doc_id = format!("notes/{}", canary("deleted_doc_id"));
@@ -328,6 +361,142 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
     .expect("put record v2");
     docs.forget_record_history("plug", "item", rec_id)
         .expect("forget record history");
+
+    // 3b. Declared record-lane rows (`record_lane`, `record_terms`, `record_keys`,
+    //     `record_vectors`, `record_evidence`, `record_decisions`, `record_charges`,
+    //     `doc_standing`), including overwritten text and own-mark/unmark history.
+    let lane_decl = RecordDecl {
+        kind: "idea".to_owned(),
+        standing: true,
+        text: vec![
+            Pointer::parse("/summary").expect("ptr"),
+            Pointer::parse("/detail").expect("ptr"),
+            Pointer::parse("/match_text").expect("ptr"),
+        ],
+        keys: vec![Pointer::parse("/tag").expect("ptr")],
+        matched: Some(2),
+    };
+    let lane_reader = ReaderFilter::tokens(vec!["space".to_owned(), access_tok.to_owned()])
+        .expect("lane canary reader");
+    let lane_view = StandingView {
+        own: Vec::new(),
+        command_writable: Vec::new(),
+        person: vec![
+            canary("lane_dec_by").to_owned(),
+            canary("lane_own_by").to_owned(),
+        ],
+        admit: vec![Standing::Affirmed, Standing::Attested, Standing::Unverified],
+        levels: Vec::new(),
+    };
+    let mut lane_env = samples::envelope(
+        &["space", access_tok],
+        "trace-lane-canary",
+        "2026-11-30T12:05:00.000Z",
+    );
+    lane_env.space = "canary-space".to_owned();
+    lane_env.principal = Some(canary("lane_charged_principal").to_owned());
+    lane_env.sensitivity = Some(Sensitivity::Restricted);
+
+    let lane_rec_id = canary("lane_rec_id");
+    let lane_ev = Evidence {
+        doc: doc_id.clone(),
+        doc_hash: live_doc_hash.clone(),
+        units: vec![1],
+        rule: format!("{}/1", canary("lane_ev_rule")),
+        speaker: Some(canary("lane_ev_speaker").to_owned()),
+        verbatim: true,
+    };
+    let initial_body = json!({
+        "summary": format!("{} {}", canary("lane_text"), canary("lane_term")),
+        "detail": canary("lane_overwritten_text"),
+        "tag": canary("lane_key_val"),
+        "match_text": canary("lane_match_text"),
+    });
+    let initial_write = LaneWrite {
+        evidence: Some(lane_ev.clone()),
+        ..LaneWrite::default()
+    };
+    docs.put_declared_record(
+        "ideas",
+        &lane_decl,
+        lane_rec_id,
+        initial_body,
+        lane_env.clone(),
+        Expect::Absent,
+        initial_write,
+        &lane_reader,
+    )
+    .expect("put initial declared canary record");
+
+    // Overwrite record so overwritten detail text enters dead tuples / WAL (must keep wording
+    // text fields equal for a standing record; update non-text/extra field and re-put evidence).
+    let updated_body = json!({
+        "summary": format!("{} {}", canary("lane_text"), canary("lane_term")),
+        "detail": canary("lane_overwritten_text"),
+        "tag": canary("lane_key_val"),
+        "match_text": canary("lane_match_text"),
+        "extra": canary("lane_term"),
+    });
+    let updated_write = LaneWrite {
+        evidence: Some(lane_ev),
+        ..LaneWrite::default()
+    };
+    docs.put_declared_record(
+        "ideas",
+        &lane_decl,
+        lane_rec_id,
+        updated_body,
+        lane_env,
+        Expect::Any,
+        updated_write,
+        &lane_reader,
+    )
+    .expect("update declared canary record");
+
+    let match_digest =
+        umbel_store::lane::match_digest(canary("lane_match_text")).expect("match digest");
+    let model = ModelId::parse("test-embed@0123456789abcdef").expect("model id");
+    docs.put_record_vector(
+        "ideas",
+        &lane_decl,
+        lane_rec_id,
+        &match_digest,
+        &model,
+        vec![0.6, 0.8, 0.0],
+    )
+    .expect("put canary record vector");
+
+    docs.decide_record(
+        "ideas",
+        &lane_decl,
+        lane_rec_id,
+        RecordDecision {
+            decision: Decision::Affirm,
+            by: canary("lane_dec_by").to_owned(),
+            at: "2026-11-30T12:06:00.000Z".to_owned(),
+            assurance: Assurance::terminal(),
+            trace_id: Some("trace-lane-dec".to_owned()),
+        },
+        &lane_view,
+        &lane_reader,
+    )
+    .expect("decide canary record");
+
+    docs.mark_document_own(
+        OwnMark {
+            doc: doc_id.clone(),
+            doc_hash: live_doc_hash,
+            speaker: Some(canary("lane_own_speaker").to_owned()),
+            by: canary("lane_own_by").to_owned(),
+            at: "2026-11-30T12:07:00.000Z".to_owned(),
+            assurance: Assurance::terminal(),
+            trace_id: Some("trace-lane-own".to_owned()),
+        },
+        &lane_reader,
+    )
+    .expect("mark canary doc own");
+    docs.reindex_records("ideas", &lane_decl, &|_| Vec::new(), None, false)
+        .expect("reindex canary lane");
 
     // 4. Graph nodes & edges carrying canaries in node id, node label, and edge endpoints.
     let head = docs.head().expect("head");

@@ -10,8 +10,9 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use umbel_store::StoreError;
 
-/// PostgreSQL schema version supported by this build (section 4.10, D148).
-pub const SCHEMA_VERSION: u32 = 1;
+/// PostgreSQL schema version supported by this build (section 4.10, D148; v2 adds the
+/// declared record lane tables for #3655).
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Shared metadata schema name (section 4.3).
 pub const META_SCHEMA: &str = "umbel_meta";
@@ -43,6 +44,12 @@ pub const SPACE_ACCESS_TABLES: &[&str] = &[
     "memory_partitions",
     "memory_terms",
     "memory_changes",
+    "record_lane",
+    "record_terms",
+    "record_keys",
+    "record_vectors",
+    "record_evidence",
+    "record_decisions",
 ];
 
 /// Per-space tables with no per-row access, admitted under any declared mode (`read`,
@@ -54,6 +61,9 @@ pub const SPACE_SHARED_TABLES: &[&str] = &[
     "index_atomic",
     "index_files",
     "index_chunks",
+    "record_kinds",
+    "record_lane_meta",
+    "doc_standing",
 ];
 
 /// Per-space tables admitted only under `derivation`, `admin`, `rotation` or `erase`
@@ -63,6 +73,7 @@ pub const SPACE_PRIVILEGED_TABLES: &[&str] = &[
     "memory_markers",
     "memory_erase_requests",
     "memory_erasure_outbox",
+    "record_charges",
 ];
 
 /// Lowercase RFC 4648 base32 alphabet (`a-z`, `2-7`), 26 characters = 130 bits.
@@ -328,8 +339,10 @@ CREATE TABLE IF NOT EXISTS {s}.records (
     sealed_body   bytea            NOT NULL,
     sealed_meta   bytea            NOT NULL,
     sealed_mirror bytea            NOT NULL,
+    rec_uid       bigint           GENERATED ALWAYS AS IDENTITY NOT NULL,
     PRIMARY KEY (ns, kind, id_lookup)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS records_rec_uid_uidx ON {s}.records (rec_uid);
 CREATE INDEX IF NOT EXISTS records_access_gin ON {s}.records USING gin (access);
 CREATE INDEX IF NOT EXISTS records_epoch_idx ON {s}.records (epoch);
 
@@ -579,6 +592,149 @@ CREATE TABLE IF NOT EXISTS {s}.memory_erasure_outbox (
 );
 CREATE INDEX IF NOT EXISTS memory_erasure_outbox_pending_idx ON {s}.memory_erasure_outbox (instance_id, seq) WHERE swept_at IS NULL;
 CREATE INDEX IF NOT EXISTS memory_erasure_outbox_epoch_idx ON {s}.memory_erasure_outbox (epoch);
+
+CREATE TABLE IF NOT EXISTS {s}.record_kinds (
+    ns          text COLLATE "C" NOT NULL,
+    kind        text COLLATE "C" NOT NULL,
+    decl_hash   text COLLATE "C" NOT NULL,
+    decl_json   text COLLATE "C" NOT NULL,
+    stale       boolean          NOT NULL DEFAULT false,
+    generation  bigint           NOT NULL DEFAULT 1,
+    postings    bigint           NOT NULL DEFAULT 0 CHECK (postings >= 0),
+    updated_rev bigint           NOT NULL DEFAULT 0 CHECK (updated_rev >= 0),
+    PRIMARY KEY (ns, kind)
+);
+
+CREATE TABLE IF NOT EXISTS {s}.record_lane_meta (
+    id        smallint PRIMARY KEY CHECK (id = 1),
+    next_lane bigint   NOT NULL DEFAULT 0 CHECK (next_lane >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS {s}.doc_standing (
+    id_lookup     bytea  PRIMARY KEY,
+    epoch         bigint NOT NULL,
+    wrapped_key   bytea  NOT NULL,
+    sealed_attest bytea  NOT NULL,
+    sealed_mirror bytea  NOT NULL
+);
+CREATE INDEX IF NOT EXISTS doc_standing_epoch_idx ON {s}.doc_standing (epoch);
+
+CREATE TABLE IF NOT EXISTS {s}.record_lane (
+    lane                bigint           PRIMARY KEY,
+    rec_uid             bigint           NOT NULL UNIQUE REFERENCES {s}.records (rec_uid) ON DELETE CASCADE,
+    ns                  text COLLATE "C" NOT NULL,
+    kind                text COLLATE "C" NOT NULL,
+    id_lookup           bytea            NOT NULL,
+    epoch               bigint           NOT NULL,
+    rev                 bigint           NOT NULL,
+    created_rev         bigint           NOT NULL,
+    created_at          bigint           NOT NULL,
+    updated_at          bigint           NOT NULL,
+    match_digest_lookup bytea,
+    n0                  integer          NOT NULL DEFAULT 0,
+    n1                  integer          NOT NULL DEFAULT 0,
+    n2                  integer          NOT NULL DEFAULT 0,
+    n3                  integer          NOT NULL DEFAULT 0,
+    affirmed_seq        bigint,
+    access              bytea[]          NOT NULL,
+    wrapped_key         bytea            NOT NULL,
+    sealed_lane         bytea            NOT NULL,
+    sealed_mirror       bytea            NOT NULL,
+    UNIQUE (ns, kind, id_lookup)
+);
+CREATE INDEX IF NOT EXISTS record_lane_kind_match_idx ON {s}.record_lane (ns, kind, match_digest_lookup) WHERE match_digest_lookup IS NOT NULL;
+CREATE INDEX IF NOT EXISTS record_lane_kind_recent_idx ON {s}.record_lane (ns, kind, created_rev DESC, lane DESC);
+CREATE INDEX IF NOT EXISTS record_lane_access_gin ON {s}.record_lane USING gin (access);
+CREATE INDEX IF NOT EXISTS record_lane_epoch_idx ON {s}.record_lane (epoch);
+
+CREATE TABLE IF NOT EXISTS {s}.record_terms (
+    ns          text COLLATE "C" NOT NULL,
+    kind        text COLLATE "C" NOT NULL,
+    field       smallint         NOT NULL,
+    term_lookup bytea            NOT NULL,
+    lane        bigint           NOT NULL REFERENCES {s}.record_lane (lane) ON DELETE CASCADE,
+    tf          integer          NOT NULL,
+    epoch       bigint           NOT NULL,
+    access      bytea[]          NOT NULL,
+    PRIMARY KEY (ns, kind, field, term_lookup, lane)
+);
+CREATE INDEX IF NOT EXISTS record_terms_lane_idx ON {s}.record_terms (lane);
+CREATE INDEX IF NOT EXISTS record_terms_access_gin ON {s}.record_terms USING gin (access);
+CREATE INDEX IF NOT EXISTS record_terms_epoch_idx ON {s}.record_terms (epoch);
+
+CREATE TABLE IF NOT EXISTS {s}.record_keys (
+    ns           text COLLATE "C" NOT NULL,
+    kind         text COLLATE "C" NOT NULL,
+    key_pos      smallint         NOT NULL,
+    value_lookup bytea            NOT NULL,
+    lane         bigint           NOT NULL REFERENCES {s}.record_lane (lane) ON DELETE CASCADE,
+    epoch        bigint           NOT NULL,
+    access       bytea[]          NOT NULL,
+    PRIMARY KEY (ns, kind, key_pos, value_lookup, lane)
+);
+CREATE INDEX IF NOT EXISTS record_keys_lane_idx ON {s}.record_keys (lane);
+CREATE INDEX IF NOT EXISTS record_keys_access_gin ON {s}.record_keys USING gin (access);
+CREATE INDEX IF NOT EXISTS record_keys_epoch_idx ON {s}.record_keys (epoch);
+
+CREATE TABLE IF NOT EXISTS {s}.record_vectors (
+    lane          bigint           NOT NULL REFERENCES {s}.record_lane (lane) ON DELETE CASCADE,
+    model         text COLLATE "C" NOT NULL,
+    epoch         bigint           NOT NULL,
+    dims          integer          NOT NULL,
+    access        bytea[]          NOT NULL,
+    wrapped_key   bytea            NOT NULL,
+    sealed_vector bytea            NOT NULL,
+    sealed_mirror bytea            NOT NULL,
+    PRIMARY KEY (lane, model)
+);
+CREATE INDEX IF NOT EXISTS record_vectors_access_gin ON {s}.record_vectors USING gin (access);
+CREATE INDEX IF NOT EXISTS record_vectors_epoch_idx ON {s}.record_vectors (epoch);
+
+CREATE TABLE IF NOT EXISTS {s}.record_evidence (
+    lane            bigint   PRIMARY KEY REFERENCES {s}.record_lane (lane) ON DELETE CASCADE,
+    epoch           bigint   NOT NULL,
+    doc_lookup      bytea    NOT NULL,
+    verbatim        boolean  NOT NULL,
+    access          bytea[]  NOT NULL,
+    wrapped_key     bytea    NOT NULL,
+    sealed_evidence bytea    NOT NULL,
+    sealed_mirror   bytea    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS record_evidence_doc_idx ON {s}.record_evidence (doc_lookup);
+CREATE INDEX IF NOT EXISTS record_evidence_access_gin ON {s}.record_evidence USING gin (access);
+CREATE INDEX IF NOT EXISTS record_evidence_epoch_idx ON {s}.record_evidence (epoch);
+
+CREATE TABLE IF NOT EXISTS {s}.record_decisions (
+    seq             bigint           PRIMARY KEY,
+    ns              text COLLATE "C" NOT NULL,
+    kind            text COLLATE "C" NOT NULL,
+    id_lookup       bytea            NOT NULL,
+    epoch           bigint           NOT NULL,
+    decision        text COLLATE "C" NOT NULL CHECK (decision IN ('affirm', 'withdraw')),
+    by_lookup       bytea            NOT NULL,
+    at              bigint           NOT NULL,
+    trace_id        text COLLATE "C",
+    access          bytea[]          NOT NULL,
+    wrapped_key     bytea            NOT NULL,
+    sealed_decision bytea            NOT NULL,
+    sealed_mirror   bytea            NOT NULL
+);
+CREATE INDEX IF NOT EXISTS record_decisions_record_idx ON {s}.record_decisions (ns, kind, id_lookup, seq);
+CREATE INDEX IF NOT EXISTS record_decisions_access_gin ON {s}.record_decisions USING gin (access);
+CREATE INDEX IF NOT EXISTS record_decisions_epoch_idx ON {s}.record_decisions (epoch);
+
+CREATE TABLE IF NOT EXISTS {s}.record_charges (
+    lane             bigint           PRIMARY KEY REFERENCES {s}.record_lane (lane) ON DELETE CASCADE,
+    ns               text COLLATE "C" NOT NULL,
+    kind             text COLLATE "C" NOT NULL,
+    principal_lookup bytea            NOT NULL,
+    postings         bigint           NOT NULL CHECK (postings >= 0),
+    epoch            bigint           NOT NULL,
+    wrapped_key      bytea            NOT NULL,
+    sealed_mirror    bytea            NOT NULL
+);
+CREATE INDEX IF NOT EXISTS record_charges_principal_idx ON {s}.record_charges (ns, kind, principal_lookup);
+CREATE INDEX IF NOT EXISTS record_charges_epoch_idx ON {s}.record_charges (epoch);
 "#
     )
 }
@@ -627,11 +783,11 @@ mod tests {
     #[test]
     fn space_tables_count_matches_spec_section_4_3_and_4_5() {
         assert_eq!(META_TABLES.len(), 6);
-        assert_eq!(SPACE_ACCESS_TABLES.len(), 11);
-        assert_eq!(SPACE_SHARED_TABLES.len(), 6);
-        assert_eq!(SPACE_PRIVILEGED_TABLES.len(), 3);
-        assert_eq!(all_space_tables().len(), 20);
-        // Zero jsonb columns anywhere in v1 DDL (section 4.3, I1).
+        assert_eq!(SPACE_ACCESS_TABLES.len(), 17);
+        assert_eq!(SPACE_SHARED_TABLES.len(), 9);
+        assert_eq!(SPACE_PRIVILEGED_TABLES.len(), 4);
+        assert_eq!(all_space_tables().len(), 30);
+        // Zero jsonb columns anywhere in v2 DDL (section 4.3, I1).
         let sample = SchemaName::for_space(&[0u8; 32], "sample");
         let meta_lower = meta_tables_ddl().to_ascii_lowercase();
         let space_lower = space_tables_ddl(&sample).to_ascii_lowercase();

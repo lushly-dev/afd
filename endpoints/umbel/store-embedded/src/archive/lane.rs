@@ -45,7 +45,7 @@ fn optional_str<'a>(object: &'a Value, name: &str) -> Option<&'a str> {
     object.get(name).and_then(Value::as_str)
 }
 
-/// A record's lane state, or `None` when it has no lane row (an undeclared kind's record).
+/// A record's lane state, or `None` when it has neither a lane row nor retained decisions.
 pub(super) fn export_standing(
     conn: &Connection,
     ns: &str,
@@ -54,7 +54,8 @@ pub(super) fn export_standing(
 ) -> Result<Option<Value>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT l.lane, l.created_rev, l.created_at, l.flags, l.affirmed_seq, k.decl, k.stale
+            "SELECT l.lane, l.created_rev, l.created_at, l.flags, l.affirmed_seq,
+                    l.wording_hash, l.match_digest, k.decl, k.stale
              FROM record_lane l JOIN record_kinds k ON k.ns = l.ns AND k.kind = l.kind
              WHERE l.ns = ?1 AND l.kind = ?2 AND l.id = ?3",
             params![ns, kind, id],
@@ -65,15 +66,55 @@ pub(super) fn export_standing(
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, Option<i64>>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, i64>(6)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<Vec<u8>>>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
                 ))
             },
         )
         .optional()
         .map_err(sql)?;
-    let Some((lane, created_rev, created_at, flags, affirmed_seq, decl, stale)) = row else {
-        return Ok(None);
+    let Some((
+        lane,
+        created_rev,
+        created_at,
+        flags,
+        affirmed_seq,
+        wording_hash,
+        match_digest,
+        decl,
+        stale,
+    )) = row
+    else {
+        // Preserve the kind's declaration, ready/stale state, and any retained `record_decisions`
+        // for unindexed records of a declared kind (even when `decisions` is empty, so a ready
+        // kind with only unindexed records does not restore as stale). `createdRev: 0` and
+        // `createdAt: "1970-01-01T00:00:00.000Z"` are constant placeholders ignored by import.
+        let kind_row = conn
+            .query_row(
+                "SELECT decl, stale FROM record_kinds WHERE ns = ?1 AND kind = ?2",
+                params![ns, kind],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(sql)?;
+        let Some((decl, stale)) = kind_row else {
+            return Ok(None);
+        };
+        let decisions = export_decisions(conn, ns, kind, id)?;
+        return Ok(Some(json!({
+            "decl": parse("record kind declaration", &decl)?,
+            "kindStale": stale != 0,
+            "unindexed": true,
+            "createdRev": 0,
+            "createdAt": "1970-01-01T00:00:00.000Z",
+            "flags": [],
+            "affirmedSeq": Value::Null,
+            "evidence": Value::Null,
+            "vectors": [],
+            "decisions": decisions,
+        })));
     };
     let evidence = conn
         .query_row(
@@ -114,7 +155,7 @@ pub(super) fn export_standing(
         let vector: Vec<u8> = row.get(1).map_err(sql)?;
         vectors.push(json!({ "model": model, "vector": base64url_encode(&vector) }));
     }
-    Ok(Some(json!({
+    let out = json!({
         "decl": parse("record kind declaration", &decl)?,
         "kindStale": stale != 0,
         "createdRev": created_rev,
@@ -124,7 +165,10 @@ pub(super) fn export_standing(
         "evidence": evidence,
         "vectors": vectors,
         "decisions": export_decisions(conn, ns, kind, id)?,
-    })))
+        "laneWordingHash": wording_hash,
+        "laneMatchDigest": match_digest.as_ref().map(|d| base64url_encode(d)),
+    });
+    Ok(Some(out))
 }
 
 fn export_decisions(
@@ -246,6 +290,29 @@ pub(super) fn check_standing(kind: &str, standing: &Value) -> Result<RecordDecl,
         }
         member(decision, "assurance")?;
     }
+    if let Some(wording_val) = standing.get("laneWordingHash")
+        && !wording_val.is_null()
+    {
+        let raw = wording_val.as_str().ok_or_else(|| {
+            StoreError::invalid("archived standing `laneWordingHash` must be a string or null")
+        })?;
+        umbel_store::ContentHash::parse(raw).map_err(|e| {
+            StoreError::invalid(format!("archived standing `laneWordingHash`: {e}"))
+        })?;
+    }
+    if let Some(digest_val) = standing.get("laneMatchDigest")
+        && !digest_val.is_null()
+    {
+        let raw = digest_val.as_str().ok_or_else(|| {
+            StoreError::invalid("archived standing `laneMatchDigest` must be a string or null")
+        })?;
+        let bytes = base64url_decode(raw)?;
+        if bytes.len() != 32 {
+            return Err(StoreError::invalid(
+                "archived standing `laneMatchDigest` must decode to 32 bytes",
+            ));
+        }
+    }
     Ok(decl)
 }
 
@@ -262,6 +329,95 @@ pub(super) fn import_standing(
     standing: &Value,
 ) -> Result<(), Fail> {
     let affirmed = standing.get("affirmedSeq").and_then(Value::as_i64);
+    let kind_stale = member(standing, "kindStale")?.as_bool() == Some(true);
+    let unindexed = standing.get("unindexed").and_then(Value::as_bool) == Some(true);
+
+    if unindexed {
+        // If an `unindexed: true` record's body now extracts cleanly (e.g. edited on legacy v1
+        // without clearing `unindexed`), promote the kind to stale so `reindex_records` indexes it
+        // rather than reporting `Ready` while omitting an indexable record.
+        let effective_stale = kind_stale || umbel_store::lane::extract(decl, body).is_ok();
+        let hash = decl.hash();
+        tx.execute(
+            "INSERT OR IGNORE INTO record_kinds (ns, kind, decl_hash, decl, stale)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                ns,
+                decl.kind,
+                hash.as_str(),
+                umbel_store::canonical_json(&decl.to_json()),
+                i64::from(effective_stale),
+            ],
+        )?;
+        if effective_stale {
+            tx.execute(
+                "UPDATE record_kinds SET stale = 1 WHERE ns = ?1 AND kind = ?2",
+                params![ns, decl.kind],
+            )?;
+        }
+        for decision in member(standing, "decisions")?
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            tx.execute(
+                "INSERT INTO record_decisions (seq, ns, kind, id, decision, wording_hash, by, at, assurance, trace_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    member_i64(decision, "seq")?,
+                    ns,
+                    decl.kind,
+                    id,
+                    member_str(decision, "decision")?,
+                    member_str(decision, "wordingHash")?,
+                    member_str(decision, "by")?,
+                    member_str(decision, "at")?,
+                    text(member(decision, "assurance")?)?,
+                    optional_str(decision, "traceId"),
+                ],
+            )?;
+        }
+        return Ok(());
+    }
+
+    // Always establish wording/match bindings before retaining evidence, affirmations, vectors,
+    // or scan flags (even when `kindStale: false`, so a direct restore of a legacy PostgreSQL
+    // schema-v1 backup whose `put_record` edited a body—including making it unindexable or adding
+    // scannable text—promotes the kind to stale and fails closed until `reindex_records` runs).
+    let resolved = umbel_store::lane::resolve_stale_bindings(decl, body, standing)?;
+    let body_ex = umbel_store::lane::extract(decl, body).ok();
+    let wording_verified = resolved.wording_bound
+        && body_ex.as_ref().is_some_and(|ex| {
+            resolved.wording_hash.as_deref() == ex.wording_hash.as_ref().map(|h| h.as_str())
+        });
+    let match_verified = resolved.match_bound
+        && body_ex
+            .as_ref()
+            .is_some_and(|ex| resolved.match_digest == ex.match_digest);
+    let effective_kind_stale = kind_stale || body_ex.is_none() || !wording_verified;
+    let (
+        effective_affirmed,
+        keep_evidence,
+        keep_vectors,
+        lane_wording_override,
+        lane_match_override,
+    ) = if effective_kind_stale {
+        let eff_aff = if resolved.wording_bound {
+            affirmed
+        } else {
+            None
+        };
+        (
+            eff_aff,
+            resolved.wording_bound,
+            resolved.match_bound,
+            Some(resolved.wording_hash),
+            Some(resolved.match_digest),
+        )
+    } else {
+        (affirmed, true, match_verified, None, None)
+    };
+
     let lane = import_lane_row(
         tx,
         ns,
@@ -273,15 +429,18 @@ pub(super) fn import_standing(
             .map_err(|_| StoreError::invalid("archived standing `createdRev` is negative"))?,
         member_str(standing, "createdAt")?,
         &text(member(standing, "flags")?)?,
-        affirmed,
+        effective_affirmed,
+        effective_kind_stale,
+        lane_wording_override.as_ref().map(|opt| opt.as_deref()),
+        lane_match_override,
     )?;
-    if member(standing, "kindStale")?.as_bool() == Some(true) {
+    if effective_kind_stale {
         tx.execute(
             "UPDATE record_kinds SET stale = 1 WHERE ns = ?1 AND kind = ?2",
             params![ns, decl.kind],
         )?;
     }
-    if let Some(evidence) = standing.get("evidence").filter(|v| !v.is_null()) {
+    if keep_evidence && let Some(evidence) = standing.get("evidence").filter(|v| !v.is_null()) {
         tx.execute(
             "INSERT INTO record_evidence (lane, doc, doc_hash, units, rule, speaker, verbatim)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -296,19 +455,21 @@ pub(super) fn import_standing(
             ],
         )?;
     }
-    for vector in member(standing, "vectors")?
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        tx.execute(
-            "INSERT INTO record_vectors (lane, model, vector) VALUES (?1, ?2, ?3)",
-            params![
-                lane,
-                member_str(vector, "model")?,
-                base64url_decode(member_str(vector, "vector")?)?
-            ],
-        )?;
+    if keep_vectors {
+        for vector in member(standing, "vectors")?
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            tx.execute(
+                "INSERT INTO record_vectors (lane, model, vector) VALUES (?1, ?2, ?3)",
+                params![
+                    lane,
+                    member_str(vector, "model")?,
+                    base64url_decode(member_str(vector, "vector")?)?
+                ],
+            )?;
+        }
     }
     for decision in member(standing, "decisions")?
         .as_array()

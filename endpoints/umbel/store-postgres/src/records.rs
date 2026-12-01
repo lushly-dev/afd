@@ -115,15 +115,29 @@ pub(crate) fn put_record_impl(
                             "duplicate record `{ns_c}/{kind_c}/{id_c}` across live epochs"
                         )));
                     }
-                    existing = Some((rec.content_hash, meta.standing, old_lookup));
+                    existing = Some((rec.content_hash, rec.body, meta.standing, old_lookup));
                 }
             }
 
-            let (current_hash, prev_standing, prev_lookup) = match existing {
-                Some((h, st, lk)) => (Some(h.as_str().to_owned()), st, Some(lk)),
-                None => (None, None, None),
+            let (current_hash, old_body, mut prev_standing, prev_lookup) = match existing {
+                Some((h, b, st, lk)) => (Some(h.as_str().to_owned()), Some(b), st, Some(lk)),
+                None => (None, None, None, None),
             };
             check_expect(&expect_c, current_hash.as_deref())?;
+            if current_hash.as_deref() != Some(hash_c.as_str())
+                && let Some(serde_json::Value::Object(map)) = prev_standing.as_mut()
+            {
+                // Mark legacy v1 standing stale and capture its original wording/match bindings
+                // from `old_body` before overwriting (using text-only extraction so a temporary
+                // invalid key never invalidates valid standing). Unproven bindings clear their
+                // dependent evidence/vectors fail-closed; valid bindings stay bound until
+                // `reindex_records` compares them against the final body.
+                if let Some(old_b) = old_body.as_ref() {
+                    crate::lane::archive::normalize_legacy_standing_for_export(old_b, map, None);
+                } else {
+                    map.insert("kindStale".to_owned(), serde_json::Value::Bool(true));
+                }
+            }
 
             let (rev, _) = next_doc_rev(&tx, &schema_c).await?;
             let (cur_ek, cur_lk) =
@@ -147,56 +161,68 @@ pub(crate) fn put_record_impl(
                 prev_standing,
             )?;
 
-            if let Some(old_lookup) = prev_lookup
-                && old_lookup != sealed.id_lookup
-            {
+            if let Some(old_lookup) = prev_lookup {
+                // Update in place (even across epochs) so `records.rec_uid` stays stable and
+                // `record_lane`'s `ON DELETE CASCADE` FK never fires on legitimate overwrites.
                 tx.execute(
                     &format!(
-                        "DELETE FROM {s}.records \
-                         WHERE ns OPERATOR(pg_catalog.=) $1 \
-                           AND kind OPERATOR(pg_catalog.=) $2 \
-                           AND id_lookup OPERATOR(pg_catalog.=) $3"
+                        "UPDATE {s}.records \
+                         SET id_lookup = $1, rev = $2, epoch = $3, updated_at = $4, \
+                             trace_id = $5, access = $6, wrapped_key = $7, sealed_id = $8, \
+                             sealed_body = $9, sealed_meta = $10, sealed_mirror = $11 \
+                         WHERE ns OPERATOR(pg_catalog.=) $12 \
+                           AND kind OPERATOR(pg_catalog.=) $13 \
+                           AND id_lookup OPERATOR(pg_catalog.=) $14"
                     ),
-                    &[&ns_c, &kind_c, &old_lookup],
+                    &[
+                        &sealed.id_lookup,
+                        &sealed.rev_i64,
+                        &sealed.epoch_i64,
+                        &sealed.updated_at,
+                        &sealed.trace_id,
+                        &sealed.access,
+                        &sealed.wrapped_key,
+                        &sealed.sealed_id,
+                        &sealed.sealed_body,
+                        &sealed.sealed_meta,
+                        &sealed.sealed_mirror,
+                        &sealed.ns,
+                        &sealed.kind,
+                        &old_lookup,
+                    ],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            } else {
+                tx.execute(
+                    &format!(
+                        "INSERT INTO {s}.records \
+                         (ns, kind, id_lookup, rev, epoch, updated_at, trace_id, access, \
+                          wrapped_key, sealed_id, sealed_body, sealed_meta, sealed_mirror) \
+                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"
+                    ),
+                    &[
+                        &sealed.ns,
+                        &sealed.kind,
+                        &sealed.id_lookup,
+                        &sealed.rev_i64,
+                        &sealed.epoch_i64,
+                        &sealed.updated_at,
+                        &sealed.trace_id,
+                        &sealed.access,
+                        &sealed.wrapped_key,
+                        &sealed.sealed_id,
+                        &sealed.sealed_body,
+                        &sealed.sealed_meta,
+                        &sealed.sealed_mirror,
+                    ],
                 )
                 .await
                 .map_err(|e| map_pg_error(&e))?;
             }
 
-            tx.execute(
-                &format!(
-                    "INSERT INTO {s}.records \
-                     (ns, kind, id_lookup, rev, epoch, updated_at, trace_id, access, \
-                      wrapped_key, sealed_id, sealed_body, sealed_meta, sealed_mirror) \
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) \
-                     ON CONFLICT (ns, kind, id_lookup) DO UPDATE SET \
-                      rev = EXCLUDED.rev, epoch = EXCLUDED.epoch, \
-                      updated_at = EXCLUDED.updated_at, trace_id = EXCLUDED.trace_id, \
-                      access = EXCLUDED.access, wrapped_key = EXCLUDED.wrapped_key, \
-                      sealed_id = EXCLUDED.sealed_id, sealed_body = EXCLUDED.sealed_body, \
-                      sealed_meta = EXCLUDED.sealed_meta, \
-                      sealed_mirror = EXCLUDED.sealed_mirror"
-                ),
-                &[
-                    &sealed.ns,
-                    &sealed.kind,
-                    &sealed.id_lookup,
-                    &sealed.rev_i64,
-                    &sealed.epoch_i64,
-                    &sealed.updated_at,
-                    &sealed.trace_id,
-                    &sealed.access,
-                    &sealed.wrapped_key,
-                    &sealed.sealed_id,
-                    &sealed.sealed_body,
-                    &sealed.sealed_meta,
-                    &sealed.sealed_mirror,
-                ],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-
             let target = record_target(&ns_c, &kind_c, &id_c);
+            crate::lane::mark_kind_stale_on_undeclared_put(&tx, &schema_c, &ns_c, &kind_c).await?;
             let change = seal_change_row(
                 &space_c,
                 head.current_epoch,

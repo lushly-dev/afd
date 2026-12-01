@@ -234,6 +234,12 @@ pub enum LookupDomain {
     MemoryPrefix,
     /// Shared host-state random key lookup (`state_lookup`, section 5.3).
     StateKey,
+    /// Record-lane extracted term (`record_terms.term_lookup`).
+    LaneTerm,
+    /// Record-lane extracted key value (`record_keys.value_lookup`).
+    LaneKeyValue,
+    /// Record-lane normalised match digest (`record_lane.match_digest_lookup`).
+    LaneMatchDigest,
 }
 
 impl LookupDomain {
@@ -260,6 +266,9 @@ impl LookupDomain {
             Self::MemoryTerm => "umbel-lookup/1:memory_term",
             Self::MemoryPrefix => "umbel-lookup/1:memory_prefix",
             Self::StateKey => "umbel-lookup/1:state_key",
+            Self::LaneTerm => "umbel-lookup/1:lane_term",
+            Self::LaneKeyValue => "umbel-lookup/1:lane_key_value",
+            Self::LaneMatchDigest => "umbel-lookup/1:lane_match_digest",
         }
     }
 }

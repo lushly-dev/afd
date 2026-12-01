@@ -63,6 +63,7 @@ pub(crate) struct OpenedDocumentHead {
     pub(crate) mirror: DocumentMirror,
     pub(crate) meta: StoredDocumentMeta,
     pub(crate) id_lookup: Vec<u8>,
+    pub(crate) epoch: u64,
     pub(crate) dk: DataKey,
 }
 
@@ -384,6 +385,7 @@ pub(crate) fn open_document_head(
         mirror,
         meta,
         id_lookup,
+        epoch,
         dk,
     })
 }

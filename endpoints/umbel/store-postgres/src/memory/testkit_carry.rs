@@ -28,8 +28,17 @@ use crate::index::codec::{
     seal_index_atomic_row,
 };
 use crate::keyring::PostgresKeyring;
+use crate::lane::codec::{
+    DOC_STANDING_SELECT, RECORD_CHARGE_SELECT, RECORD_DECISION_SELECT, RECORD_EVIDENCE_SELECT,
+    RECORD_LANE_SELECT, RECORD_VECTOR_SELECT, insert_record_decision, open_doc_standing_row,
+    open_record_charge_row, open_record_decision_row, open_record_evidence_row,
+    open_record_lane_row, open_record_vector_row, upsert_doc_standing, write_lane_charge,
+    write_lane_evidence, write_lane_keys, write_lane_terms, write_lane_vector,
+};
+use crate::lane::rotation::retokenize_texts;
 use crate::seal::{
-    EpochKey, LookupDomain, LookupKey, derive_space_lookup_key, lookup_value, wrap_data_key,
+    EpochKey, LookupDomain, LookupKey, access_lookups, derive_space_lookup_key, lookup_value,
+    wrap_data_key,
 };
 use crate::space::{EpochKeyMap, PgSpaceContext};
 use crate::tx::{TxMode, begin_space_write_tx};
@@ -204,63 +213,56 @@ async fn rewrap_imported_non_memory_tables(
         }
     }
 
-    // 2. records
+    // 2. records — update IN PLACE by `rec_uid` so `record_lane.rec_uid` FK never cascades.
     let rec_rows = tx
         .query(
-            &format!("SELECT {RECORD_FULL_SELECT} FROM {s}.records"),
+            &format!("SELECT {RECORD_FULL_SELECT}, rec_uid FROM {s}.records"),
             &[],
         )
         .await
         .map_err(|e| map_pg_error(&e))?;
-    if !rec_rows.is_empty() {
-        let mut rebuilt = Vec::with_capacity(rec_rows.len());
-        for row in rec_rows {
-            let (rec, _, meta, _, _) = open_record_full(&row, space_id, old_keys)?;
-            rebuilt.push(seal_record_row(
-                space_id,
-                new_ep,
-                new_ek,
-                new_lk,
-                &rec.ns,
-                &rec.kind,
-                &rec.id,
-                rec.rev,
-                &rec.content_hash,
-                &rec.body,
-                &rec.envelope,
-                meta.standing,
-            )?);
-        }
-        tx.execute(&format!("DELETE FROM {s}.records"), &[])
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-        for r in rebuilt {
-            tx.execute(
-                &format!(
-                    "INSERT INTO {s}.records \
-                     (ns, kind, id_lookup, rev, epoch, updated_at, trace_id, access, \
-                      wrapped_key, sealed_id, sealed_body, sealed_meta, sealed_mirror) \
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"
-                ),
-                &[
-                    &r.ns,
-                    &r.kind,
-                    &r.id_lookup,
-                    &r.rev_i64,
-                    &r.epoch_i64,
-                    &r.updated_at,
-                    &r.trace_id,
-                    &r.access,
-                    &r.wrapped_key,
-                    &r.sealed_id,
-                    &r.sealed_body,
-                    &r.sealed_meta,
-                    &r.sealed_mirror,
-                ],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-        }
+    for row in rec_rows {
+        let (rec, _, meta, _, _) = open_record_full(&row, space_id, old_keys)?;
+        let rec_uid: i64 = row.get(13);
+        let r = seal_record_row(
+            space_id,
+            new_ep,
+            new_ek,
+            new_lk,
+            &rec.ns,
+            &rec.kind,
+            &rec.id,
+            rec.rev,
+            &rec.content_hash,
+            &rec.body,
+            &rec.envelope,
+            meta.standing,
+        )?;
+        tx.execute(
+            &format!(
+                "UPDATE {s}.records \
+                 SET id_lookup = $1, rev = $2, epoch = $3, updated_at = $4, trace_id = $5, \
+                     access = $6, wrapped_key = $7, sealed_id = $8, sealed_body = $9, \
+                     sealed_meta = $10, sealed_mirror = $11 \
+                 WHERE rec_uid OPERATOR(pg_catalog.=) $12"
+            ),
+            &[
+                &r.id_lookup,
+                &r.rev_i64,
+                &r.epoch_i64,
+                &r.updated_at,
+                &r.trace_id,
+                &r.access,
+                &r.wrapped_key,
+                &r.sealed_id,
+                &r.sealed_body,
+                &r.sealed_meta,
+                &r.sealed_mirror,
+                &rec_uid,
+            ],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
     }
 
     // 3. changes
@@ -560,6 +562,223 @@ async fn rewrap_imported_non_memory_tables(
         )
         .await
         .map_err(|e| map_pg_error(&e))?;
+    }
+
+    // 7. doc_standing
+    let ds_rows = tx
+        .query(
+            &format!("SELECT {DOC_STANDING_SELECT} FROM {s}.doc_standing"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    if !ds_rows.is_empty() {
+        let mut attests = Vec::with_capacity(ds_rows.len());
+        for row in ds_rows {
+            attests.push(open_doc_standing_row(&row, space_id, old_keys)?.attest);
+        }
+        tx.execute(&format!("DELETE FROM {s}.doc_standing"), &[])
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        let empty_keys = HashMap::new();
+        for attest in attests {
+            upsert_doc_standing(
+                tx,
+                schema,
+                space_id,
+                new_ep,
+                new_ek,
+                new_lk,
+                &[],
+                &empty_keys,
+                &attest,
+            )
+            .await?;
+        }
+    }
+
+    // 8. record_lane + record_terms + record_keys
+    let lane_rows = tx
+        .query(
+            &format!("SELECT {RECORD_LANE_SELECT} FROM {s}.record_lane ORDER BY lane ASC"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    for row in lane_rows {
+        let opened = open_record_lane_row(&row, space_id, old_keys)?;
+        let lane = opened.mirror.lane;
+        let new_id_lookup =
+            lookup_value(new_lk, LookupDomain::RecordId, opened.mirror.id.as_bytes());
+        let new_digest_lookup = opened
+            .mirror
+            .match_digest
+            .as_ref()
+            .map(|d| lookup_value(new_lk, LookupDomain::LaneMatchDigest, d));
+        let new_access = access_lookups(new_lk, &opened.mirror.access);
+        let pk_bytes = lane.to_be_bytes();
+        let new_wrapped = wrap_data_key(
+            new_ek,
+            space_id,
+            new_ep,
+            "record_lane",
+            &pk_bytes,
+            &opened.dk,
+        )?;
+        tx.execute(
+            &format!(
+                "UPDATE {s}.record_lane \
+                 SET id_lookup = $1, epoch = $2, match_digest_lookup = $3, \
+                     access = $4, wrapped_key = $5 \
+                 WHERE lane OPERATOR(pg_catalog.=) $6"
+            ),
+            &[
+                &new_id_lookup,
+                &new_ep_i64,
+                &new_digest_lookup,
+                &new_access,
+                &new_wrapped,
+                &lane,
+            ],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+
+        let terms = retokenize_texts(&opened.payload.texts);
+        let _ = write_lane_terms(
+            tx,
+            schema,
+            &opened.mirror.ns,
+            &opened.mirror.kind,
+            lane,
+            new_ep,
+            new_lk,
+            &opened.mirror.access,
+            &terms,
+            false,
+        )
+        .await?;
+        write_lane_keys(
+            tx,
+            schema,
+            &opened.mirror.ns,
+            &opened.mirror.kind,
+            lane,
+            new_ep,
+            new_lk,
+            &opened.mirror.access,
+            &opened.payload.keys,
+        )
+        .await?;
+    }
+
+    // 9. record_vectors
+    let vec_rows = tx
+        .query(
+            &format!("SELECT {RECORD_VECTOR_SELECT} FROM {s}.record_vectors"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    for row in vec_rows {
+        let opened = open_record_vector_row(&row, space_id, old_keys)?;
+        write_lane_vector(
+            tx,
+            schema,
+            space_id,
+            new_ep,
+            new_ek,
+            new_lk,
+            opened.mirror.lane,
+            &opened.mirror.model,
+            &opened.vector_bytes,
+            &opened.mirror.access,
+        )
+        .await?;
+    }
+
+    // 10. record_evidence
+    let ev_rows = tx
+        .query(
+            &format!("SELECT {RECORD_EVIDENCE_SELECT} FROM {s}.record_evidence"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    for row in ev_rows {
+        let opened = open_record_evidence_row(&row, space_id, old_keys)?;
+        write_lane_evidence(
+            tx,
+            schema,
+            space_id,
+            new_ep,
+            new_ek,
+            new_lk,
+            opened.mirror.lane,
+            &opened.mirror.access,
+            &opened.payload,
+        )
+        .await?;
+    }
+
+    // 11. record_charges
+    let charge_rows = tx
+        .query(
+            &format!("SELECT {RECORD_CHARGE_SELECT} FROM {s}.record_charges"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    for row in charge_rows {
+        let opened = open_record_charge_row(&row, space_id, old_keys)?;
+        write_lane_charge(
+            tx,
+            schema,
+            space_id,
+            new_ep,
+            new_ek,
+            new_lk,
+            opened.mirror.lane,
+            &opened.mirror.ns,
+            &opened.mirror.kind,
+            Some(&opened.mirror.principal),
+            opened.mirror.postings,
+        )
+        .await?;
+    }
+
+    // 12. record_decisions
+    let dec_rows = tx
+        .query(
+            &format!("SELECT {RECORD_DECISION_SELECT} FROM {s}.record_decisions ORDER BY seq ASC"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    if !dec_rows.is_empty() {
+        let mut rebuilt = Vec::with_capacity(dec_rows.len());
+        for row in dec_rows {
+            rebuilt.push(open_record_decision_row(&row, space_id, old_keys)?);
+        }
+        tx.execute(&format!("DELETE FROM {s}.record_decisions"), &[])
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        for opened in rebuilt {
+            insert_record_decision(
+                tx,
+                schema,
+                space_id,
+                new_ep,
+                new_ek,
+                new_lk,
+                opened.mirror.seq,
+                &opened.mirror.ns,
+                &opened.mirror.kind,
+                &opened.mirror.access,
+                &opened.payload,
+            )
+            .await?;
+        }
     }
 
     Ok(())

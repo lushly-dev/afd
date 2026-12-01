@@ -564,6 +564,9 @@ pub(crate) fn import_lane_row(
     created_at: &str,
     flags_json: &str,
     affirmed_seq: Option<i64>,
+    kind_stale: bool,
+    lane_wording_hash: Option<Option<&str>>,
+    lane_match_digest: Option<Option<[u8; 32]>>,
 ) -> Result<i64, Fail> {
     let hash = decl.hash();
     tx.execute(
@@ -575,7 +578,31 @@ pub(crate) fn import_lane_row(
             canonical_json(&decl.to_json())
         ],
     )?;
-    let found = extract(decl, body)?;
+    let mut found = if kind_stale {
+        extract(decl, body).unwrap_or_else(|_| Extracted {
+            texts: [None, None, None, None],
+            keys: Vec::new(),
+            terms: Vec::new(),
+            lengths: [0; 4],
+            match_digest: None,
+            wording_hash: None,
+        })
+    } else {
+        extract(decl, body)?
+    };
+    if kind_stale {
+        if let Some(opt_wording) = lane_wording_hash {
+            found.wording_hash = match opt_wording {
+                Some(raw) => Some(ContentHash::parse(raw).map_err(|e| {
+                    StoreError::invalid(format!("archived standing `laneWordingHash`: {e}"))
+                })?),
+                None => None,
+            };
+        }
+        if let Some(opt_digest) = lane_match_digest {
+            found.match_digest = opt_digest;
+        }
+    }
     let values = LaneValues::of(&found);
     let lane_id = insert_lane(
         tx,

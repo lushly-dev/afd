@@ -151,6 +151,7 @@ pub(crate) fn import_items(
     }
 
     let mut prepared_records = Vec::with_capacity(records.len());
+    let mut seen_kind_decls: HashMap<(String, String), ContentHash> = HashMap::new();
     for item in records {
         let ArchiveItem::Record {
             ns,
@@ -167,6 +168,19 @@ pub(crate) fn import_items(
         let lane = standing
             .map(|standing| check_standing(&record_kind, &standing).map(|decl| (decl, standing)))
             .transpose()?;
+        if let Some((ref decl, _)) = lane {
+            let decl_hash = decl.hash();
+            let nk = (ns.clone(), record_kind.clone());
+            if let Some(prev_hash) = seen_kind_decls.get(&nk) {
+                if *prev_hash != decl_hash {
+                    return Err(StoreError::invalid(format!(
+                        "archive contains conflicting declarations for record kind `{ns}/{record_kind}`"
+                    )));
+                }
+            } else {
+                seen_kind_decls.insert(nk, decl_hash);
+            }
+        }
         let env: Envelope = serde_json::from_value(envelope.clone())
             .map_err(|e| StoreError::invalid(format!("record envelope: {e}")))?;
         check_record(&ns, &record_kind, &id, &body, &env, space)?;
@@ -284,6 +298,8 @@ pub(crate) fn import_items(
             }
         }
         // Lane rows hang from `records` and `doc_own` from `documents`, so both follow them.
+        let mut kinds_with_missing_standing: std::collections::HashSet<(&str, &str)> =
+            std::collections::HashSet::new();
         for record in &prepared_records {
             if let Some((decl, standing)) = &record.lane {
                 import_standing(
@@ -295,7 +311,17 @@ pub(crate) fn import_items(
                     decl,
                     standing,
                 )?;
+            } else {
+                kinds_with_missing_standing.insert((record.ns.as_str(), record.kind.as_str()));
             }
+        }
+        // Any declared kind that also has a sibling record without archived `standing` (e.g. from
+        // a legacy schema-v1 backup) must stay stale until `reindex_records` indexes the sibling.
+        for (ns, kind) in kinds_with_missing_standing {
+            tx.execute(
+                "UPDATE record_kinds SET stale = 1 WHERE ns = ?1 AND kind = ?2",
+                params![ns, kind],
+            )?;
         }
         for (doc, _, _, _, _, _, (own, held)) in &prepared_docs {
             if let Some(own) = own {

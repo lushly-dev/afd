@@ -296,6 +296,61 @@ async fn migrate_space_tx(
         .await
         .map_err(|e| map_pg_error(&e))?
         .get(0);
+    const V2_TABLES: [&str; 10] = [
+        "record_kinds",
+        "record_lane_meta",
+        "doc_standing",
+        "record_lane",
+        "record_terms",
+        "record_keys",
+        "record_vectors",
+        "record_evidence",
+        "record_decisions",
+        "record_charges",
+    ];
+    let had_v2_tables: bool = if existed {
+        let v2_names: Vec<&str> = V2_TABLES.to_vec();
+        let existing_v2_count: i64 = tx
+            .query_one(
+                "SELECT pg_catalog.count(*)::bigint FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace \
+                 WHERE n.nspname OPERATOR(pg_catalog.=) $1 \
+                   AND c.relname OPERATOR(pg_catalog.=) ANY($2) \
+                   AND c.relkind OPERATOR(pg_catalog.=) 'r'",
+                &[&s, &v2_names],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .get(0);
+        let has_rec_uid: bool = tx
+            .query_one(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM pg_catalog.pg_attribute a \
+                     JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) a.attrelid \
+                     JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace \
+                     WHERE n.nspname OPERATOR(pg_catalog.=) $1 \
+                       AND c.relname OPERATOR(pg_catalog.=) 'records' \
+                       AND a.attname OPERATOR(pg_catalog.=) 'rec_uid' \
+                       AND NOT a.attisdropped \
+                 )",
+                &[&s],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .get(0);
+        match (existing_v2_count, has_rec_uid) {
+            (0, false) => false,
+            (10, true) => true,
+            _ => {
+                return Err(StoreError::Corrupt(format!(
+                    "existing space schema `{s}` has a partial v2 lane schema \
+                     ({existing_v2_count}/10 tables, rec_uid={has_rec_uid})"
+                )));
+            }
+        }
+    } else {
+        false
+    };
 
     let role_q = quote_ident(runtime_role);
     tx.batch_execute(&format!(
@@ -306,6 +361,19 @@ async fn migrate_space_tx(
     ))
     .await
     .map_err(|e| map_pg_error(&e))?;
+
+    // Upgrade existing v1 `{s}.records` table in place with a stable surrogate parent identity
+    // (`rec_uid`) BEFORE creating v2 `record_lane` (which references `records(rec_uid) ON DELETE
+    // CASCADE`). PostgreSQL automatically backfills unique `rec_uid` values for existing rows.
+    if existed && !had_v2_tables {
+        tx.batch_execute(&format!(
+            "ALTER TABLE {s}.records \
+                 ADD COLUMN IF NOT EXISTS rec_uid bigint GENERATED ALWAYS AS IDENTITY NOT NULL;\n\
+             CREATE UNIQUE INDEX IF NOT EXISTS records_rec_uid_uidx ON {s}.records (rec_uid);"
+        ))
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    }
 
     tx.batch_execute(&space_tables_ddl(schema))
         .await
@@ -369,8 +437,67 @@ async fn migrate_space_tx(
     )
     .await
     .map_err(|e| map_pg_error(&e))?;
+    if existed && had_v2_tables {
+        // Existing v2 space: fail closed if `record_lane_meta` is missing or regressed below any
+        // allocated `record_lane.lane`, so re-running migration can never reset `next_lane` to 0.
+        let meta_next: Option<i64> = tx
+            .query_opt(
+                &format!(
+                    "SELECT next_lane FROM {s}.record_lane_meta WHERE id OPERATOR(pg_catalog.=) 1"
+                ),
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .map(|r| r.get(0));
+        let Some(next_lane) = meta_next else {
+            return Err(StoreError::Corrupt(format!(
+                "existing v2 space schema `{s}` is missing its singleton record_lane_meta row"
+            )));
+        };
+        let max_lane: i64 = tx
+            .query_one(
+                &format!("SELECT COALESCE(pg_catalog.max(lane), 0)::bigint FROM {s}.record_lane"),
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .get(0);
+        if next_lane < max_lane {
+            return Err(StoreError::Corrupt(format!(
+                "existing v2 space schema `{s}` has regressed record_lane_meta.next_lane ({next_lane} < max lane {max_lane})"
+            )));
+        }
+    } else {
+        tx.execute(
+            &format!(
+                "INSERT INTO {s}.record_lane_meta (id, next_lane) \
+                 VALUES (1, 0) ON CONFLICT (id) DO NOTHING"
+            ),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        // On v1 -> v2 upgrade, seed stale sentinels in `record_kinds` for every `(ns, kind)`
+        // already present in `records` so reader-mode readiness resolves solely from
+        // `record_kinds` identically for all readers.
+        if existed {
+            tx.execute(
+                &format!(
+                    "INSERT INTO {s}.record_kinds \
+                     (ns, kind, decl_hash, decl_json, stale, generation, postings, updated_rev) \
+                     SELECT DISTINCT ns, kind, '', '', true, 1, 0, 0 FROM {s}.records \
+                     ON CONFLICT (ns, kind) DO NOTHING"
+                ),
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        }
+    }
 
-    // Least-privilege runtime grants on all 20 space tables (never CREATE, never ownership).
+    // Least-privilege runtime grants on all 30 space tables and identity sequences (never CREATE,
+    // never ownership).
     for table in all_space_tables() {
         tx.batch_execute(&format!(
             "REVOKE ALL ON TABLE {s}.{table} FROM PUBLIC, {role_q};\n\
@@ -379,14 +506,22 @@ async fn migrate_space_tx(
         .await
         .map_err(|e| map_pg_error(&e))?;
     }
+    tx.batch_execute(&format!(
+        "REVOKE ALL ON ALL SEQUENCES IN SCHEMA {s} FROM PUBLIC, {role_q};\n\
+         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {s} TO {role_q};"
+    ))
+    .await
+    .map_err(|e| map_pg_error(&e))?;
 
     Ok(MigrationReport {
         schema: s.to_owned(),
         version: SCHEMA_VERSION,
-        status: if existed {
-            MigrationStatus::UpToDate
-        } else {
+        status: if !existed {
             MigrationStatus::Created
+        } else if !had_v2_tables {
+            MigrationStatus::Upgraded { from: 1 }
+        } else {
+            MigrationStatus::UpToDate
         },
     })
 }

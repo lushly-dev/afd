@@ -23,8 +23,8 @@ use crate::seal::{
     unwrap_data_key, wrap_data_key,
 };
 
-/// All 17 space tables carrying an `epoch` column (counted by `remaining_rows` and
-/// `destroy_epoch`'s `EpochInUse` reference check, section 4.7).
+/// All 25 space tables carrying an `epoch` column (counted by `remaining_rows` and
+/// `destroy_epoch`'s `EpochInUse` reference check, section 4.7; v2 adds 8 record-lane tables).
 pub const EPOCH_BEARING_TABLES: &[&str] = &[
     "documents",
     "records",
@@ -43,6 +43,14 @@ pub const EPOCH_BEARING_TABLES: &[&str] = &[
     "memory_markers",
     "memory_erase_requests",
     "memory_erasure_outbox",
+    "doc_standing",
+    "record_lane",
+    "record_terms",
+    "record_keys",
+    "record_vectors",
+    "record_evidence",
+    "record_decisions",
+    "record_charges",
 ];
 
 /// Count every row across all 17 epoch-bearing tables in `schema` with `epoch = target_epoch`.
@@ -183,8 +191,12 @@ pub(crate) async fn rewrap_batch(
     step_table!(rewrap_memory_changes);
     step_table!(rewrap_memory_markers);
     step_table!(rewrap_memory_erase_requests);
+    step_table!(rewrap_memory_erasure_outbox);
+    step_table!(crate::lane::rotation::rewrap_doc_standing);
+    step_table!(crate::lane::rotation::rewrap_record_decisions);
     if remaining > 0 {
-        rotated += rewrap_memory_erasure_outbox(tx, ctx, remaining).await?;
+        let n = crate::lane::rotation::rewrap_lane_units(tx, ctx, remaining, rotated == 0).await?;
+        rotated += n;
     }
 
     Ok(rotated)
