@@ -956,7 +956,13 @@ class Step(Merging, Coverage):
         if entry.get("handoff"):
             review_record = entry.get("reviewRecord")
             if not review_record:
-                self.eject(entry, "review-unverified", "No review record came with the hand-off")
+                detail = (
+                    "Lane host recovered without the hand-off's review record; re-run "
+                    "lane-handoff from the originating machine"
+                    if entry.get("recovered")
+                    else "No review record came with the hand-off"
+                )
+                self.eject(entry, "review-unverified", detail)
                 return False
             try:
                 worktree = self.world.git.prepare_slot(

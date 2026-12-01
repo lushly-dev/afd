@@ -210,7 +210,25 @@ def ref_publish(
                 f"{ref} accepts only request.json",
                 "Pass files={'request.json': '<json object>'}",
             )
-        _require_json_object(gw, "request.json", files["request.json"], _MAX_INBOX_BYTES)
+        parsed = _require_json_object(gw, "request.json", files["request.json"], _MAX_INBOX_BYTES)
+        if gw.route == "cell" and parsed.get("session") is True:
+            raise refuse(
+                "FORBIDDEN",
+                "Route /cell cannot publish session handoff requests",
+                "Use /session for interactive session hand-offs, or omit session for fleet cells",
+                ref=ref,
+            )
+        claimed_route = parsed.get("gatewayRoute")
+        if claimed_route is not None and claimed_route != gw.route:
+            raise refuse(
+                "FORBIDDEN",
+                f"gatewayRoute must match the authenticated route ({gw.route!r})",
+                "Omit gatewayRoute so the gateway records the authenticated route",
+                ref=ref,
+            )
+        stamped = json.dumps({**parsed, "gatewayRoute": gw.route}, indent=2, sort_keys=True) + "\n"
+        _check_file(gw, "request.json", stamped, _MAX_INBOX_BYTES)
+        files = {"request.json": stamped}
     elif ref == HANDOFF_STATUS_REF:
         if gw.route not in ("lane", "owner"):
             raise refuse(

@@ -2190,3 +2190,112 @@ def test_load_token_opens_once_with_nonblock_and_fstat_without_reopening(tmp_pat
         assert flags & os.O_NONBLOCK
     assert fstat_fds == [fd]
     assert read_fds and all(rfd == fd for rfd in read_fds)
+
+
+def test_heartbeat_bridge_opt_in_resolution_and_gateway_status_round_trip(tmp_path, monkeypatch):
+    """#3467: HeartbeatBridge stays quietly unconfigured without URL or heartbeat.token, never
+    falls back to FACTORY_GATEWAY_TOKEN, expands ~ on both POSIX and Windows, rejects unusable
+    configured token files, and reports running/stopped to /heartbeat -> gateway-status."""
+    from botcore_factory.real_gateway import HeartbeatBridge
+    from botcore_factory.real_github import GhGitHub
+    from botcore_factory.world import GatewayUnavailable
+
+    for var in (
+        "FACTORY_GATEWAY_URL",
+        "FACTORY_GATEWAY_ROUTE",
+        "FACTORY_GATEWAY_TOKEN",
+        "FACTORY_GATEWAY_TOKEN_FILE",
+        "FACTORY_GATEWAY_HEARTBEAT_TOKEN",
+        "FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    # 1. No URL -> quiet no-op (False), even if FACTORY_GATEWAY_TOKEN is present.
+    monkeypatch.setenv("FACTORY_GATEWAY_TOKEN", "lane-token-must-not-be-used")
+    assert HeartbeatBridge().report("lushly-dev/afd", "workstation", True, 0) is False
+
+    # 2. URL set, no default heartbeat.token -> still quiet no-op (never reuses lane token).
+    monkeypatch.setenv("FACTORY_GATEWAY_URL", "http://127.0.0.1:8787")
+    assert HeartbeatBridge().report("lushly-dev/afd", "workstation", True, 0) is False
+
+    # 3. Explicitly configured unreadable heartbeat token file -> raises GatewayUnavailable.
+    monkeypatch.setenv("FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE", str(tmp_path / "missing.token"))
+    with pytest.raises(GatewayUnavailable):
+        HeartbeatBridge().report("lushly-dev/afd", "workstation", True, 0)
+
+    # 4. Tilde-expanded default ~/.config/factory-gateway/heartbeat.token opens /heartbeat.
+    monkeypatch.delenv("FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE")
+    default_tok = home / ".config" / "factory-gateway" / "heartbeat.token"
+    default_tok.parent.mkdir(parents=True)
+    default_tok.write_text("hb-secret-token\n", encoding="utf-8")
+    bridge = HeartbeatBridge()
+    resolved = bridge._resolve()
+    assert resolved is not None
+    assert resolved.route == "heartbeat"
+    assert resolved.token == "hb-secret-token"
+
+    # 5. End-to-end GhGitHub.lane_heartbeat against FakeGatewayHarness updates gateway-status.
+    gw = FakeGatewayHarness(tmp_path / "gw")
+    gh = GhGitHub(
+        RecordingRun({}),
+        gateway=gw.client("lane"),
+        heartbeat_client=gw.client("heartbeat"),
+        repository=gw.repo,
+    )
+    assert gh.lane_heartbeat("workstation", True, 2, "2030-01-01T11:55:00Z") is True
+    status_up = gw.client("owner").call("gateway-status", {})
+    assert status_up["success"]
+    lanes_up = [row for row in status_up["data"]["lanes"] if row["repo"] == gw.repo]
+    assert len(lanes_up) == 1
+    assert lanes_up[0]["host"] == "workstation"
+    assert lanes_up[0]["running"] is True
+    assert lanes_up[0]["stale"] is False
+    assert lanes_up[0]["queued"] == 2
+    assert lanes_up[0]["lastMergeAt"] == "2030-01-01T11:55:00Z"
+
+    assert gh.lane_heartbeat("workstation", False, 0, "2030-01-01T11:55:00Z") is True
+    status_down = gw.client("owner").call("gateway-status", {})
+    lanes_down = [row for row in status_down["data"]["lanes"] if row["repo"] == gw.repo]
+    assert lanes_down[0]["running"] is False
+    assert lanes_down[0]["stale"] is False
+
+
+def test_heartbeat_bridge_clears_cached_client_on_unauthorized(tmp_path, monkeypatch):
+    """#3467: Rotating heartbeat.token on disk recovers after UNAUTHORIZED without restarting."""
+    from botcore_factory.real_gateway import HeartbeatBridge
+    from botcore_factory.world import GatewayError
+
+    tok = tmp_path / "heartbeat.token"
+    tok.write_text("old-token\n", encoding="utf-8")
+    monkeypatch.setenv("FACTORY_GATEWAY_URL", "http://127.0.0.1:8787")
+    monkeypatch.setenv("FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE", str(tok))
+
+    seen_tokens: list[str] = []
+
+    class FakeHostClient:
+        def __init__(self, _url, route, token, **_kw):
+            self.route = route
+            self.token = token
+
+        def call(self, _command, _args=None):
+            seen_tokens.append(self.token)
+            if self.token == "old-token":
+                return {
+                    "success": False,
+                    "error": {"code": "UNAUTHORIZED", "message": "revoked"},
+                }
+            return {"success": True, "data": {"lane": {"running": True}}}
+
+    monkeypatch.setattr("botcore_factory.real_gateway.HostClient", FakeHostClient)
+    bridge = HeartbeatBridge()
+    with pytest.raises(GatewayError) as exc_info:
+        bridge.report("lushly-dev/afd", "workstation", True, 0)
+    assert exc_info.value.code == "UNAUTHORIZED"
+
+    tok.write_text("rotated-token\n", encoding="utf-8")
+    assert bridge.report("lushly-dev/afd", "workstation", True, 0) is True
+    assert seen_tokens == ["old-token", "rotated-token"]

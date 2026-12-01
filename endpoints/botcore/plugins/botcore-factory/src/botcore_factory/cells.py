@@ -199,19 +199,25 @@ def no_plan_reason(
 
 
 def waits_on_owner(cell: dict[str, Any], overrides: dict[str, Any]) -> bool:
-    """An ejected cell whose own failures reached ``cells.maxEjections``: its foreman stops
+    """An ejected fleet cell whose own failures reached ``cells.maxEjections``: its foreman stops
     and the owner decides (an ``ejection-excuse``, a re-enqueue or a drop), so it frees its
-    seat until then (lushly-dev/afd#1593). An ejected cell under the limit, which its foreman
-    is repairing, keeps its seat; an excuse that brings it under the limit seats it again."""
+    seat until then (lushly-dev/afd#1593). Interactive session hand-offs are unseated and never
+    count as waiting on the owner's fleet ceiling."""
+    if cell.get("session"):
+        return False
     return cell.get("state") == "ejected" and counted_ejections(cell) >= dials.value(
         overrides, "cells.maxEjections"
     )
 
 
 def seated(state: dict[str, Any]) -> list[dict[str, Any]]:
-    """The cells still active: not parked. The lane is idle, and its host free to move, only
-    with none."""
-    return [cell for cell in state["cells"] if cell.get("state", "working") in SEATED_STATES]
+    """The fleet cells still active: not parked and not interactive session hand-offs.
+    The lane is idle, and its host free to move, only with none (and empty queue/held)."""
+    return [
+        cell
+        for cell in state["cells"]
+        if not cell.get("session") and cell.get("state", "working") in SEATED_STATES
+    ]
 
 
 def holding_seats(state: dict[str, Any]) -> list[dict[str, Any]]:
@@ -910,7 +916,9 @@ def drop(
         _ensure_not_merge_queued(factory, state, branch, "lane-drop")
         was_full = len(holding_seats(state)) >= dials.value(state["dials"], "cells.max")
         held_seat = cell in holding_seats(state)
-        released = _release(factory, cell, reason)
+        # Interactive sessions manage their own /session issue claims; dropping a session entry
+        # only dequeues the branch and retires its hand-off refs without failing on NOT_HOLDER.
+        released = [] if cell.get("session") else _release(factory, cell, reason)
         _dequeue_branch(factory, state, branch)
         with contextlib.suppress(WorldError):
             factory.world.git.delete_handoff_ejection(branch)

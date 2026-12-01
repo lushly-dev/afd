@@ -11,7 +11,12 @@ from typing import Any
 
 from botcore_factory.claims import Claim
 from botcore_factory.github_rerun import GitHubRerunMixin, _latest_check_run
-from botcore_factory.real_gateway import GatewayBridge, GatewayClient, strip_closing_lines
+from botcore_factory.real_gateway import (
+    GatewayBridge,
+    GatewayClient,
+    HeartbeatBridge,
+    strip_closing_lines,
+)
 from botcore_factory.real_run import Run, parse_json
 from botcore_factory.world import (
     Comment,
@@ -85,10 +90,12 @@ class GhGitHub(GitHubRerunMixin):
         run: Run,
         *,
         gateway: GatewayBridge | GatewayClient | None = None,
+        heartbeat_client: GatewayClient | None = None,
         repository: str | None = None,
     ) -> None:
         self.run = run
         self._gateway = gateway if isinstance(gateway, GatewayBridge) else GatewayBridge(gateway)
+        self._heartbeat = HeartbeatBridge(heartbeat_client)
         self._repository: str | None = repository
 
     def repository(self) -> str:
@@ -524,6 +531,15 @@ class GhGitHub(GitHubRerunMixin):
         path = f"repos/{self.repository()}/commits/{commit}"
         data = parse_json(self.run(["gh", "api", path]), "gh api commit")
         return str((data.get("commit") or {}).get("message") or "")
+
+    def lane_heartbeat(
+        self,
+        host: str,
+        running: bool,
+        queued: int,
+        last_merge_at: str | None = None,
+    ) -> bool:
+        return self._heartbeat.report(self.repository(), host, running, queued, last_merge_at)
 
     def merge_commit(self, pr: int) -> str | None:
         data = parse_json(self.run(["gh", "pr", "view", str(pr), "--json", "mergeCommit"]), "gh pr")

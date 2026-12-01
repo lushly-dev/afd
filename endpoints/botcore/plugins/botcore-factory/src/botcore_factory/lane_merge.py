@@ -540,6 +540,14 @@ class Merging(Advancing):
         try:
             if before.queue_required:
                 github.enqueue_pr(pr, head)  # Never auto-merge: the check passed on this head.
+            elif entry.get("session") or (self.cell(entry["branch"]) or {}).get("session"):
+                self.eject(
+                    entry,
+                    "merge-failed",
+                    f"PR {pr} cannot be direct-merged for an interactive session: GitHub's "
+                    "merge queue is required on the base branch",
+                )
+                return
             else:
                 github.merge_pr(pr, head)
         except WorldError as exc:
@@ -828,8 +836,9 @@ class Merging(Advancing):
                     else f"PR {pr} merged without {self.config.required_check} green"
                 ),
             )
-        if full:
+        if full and not (cell or {}).get("session"):
             self.event("queue-room", detail=f"A seat is free: {branch} merged")
+        self.lane["lastMergeAt"] = self.at
         run = self.current_run()
         if run is not None:
             run.setdefault("prs", []).append(

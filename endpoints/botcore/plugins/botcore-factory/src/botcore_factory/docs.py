@@ -293,18 +293,24 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   cache is out of date, or whose instance T3 Code's settings no longer list or turn off: never
   assigned), `canStartCell` with `plan` (with its `pace`) and
   `nextIssue`, or `reason`. `slots.busy` leaves out a validated branch that gave its slot up.
-- `lane_enqueue(worktree, title?, body_file?)` -> `state` (`queued` or `held`), `position`,
-  `head`, `attempt`, `prequeue {stages[]}`, `answered[]`, `holdReason` when held (`queue-full`,
-  or `gate-change` with `holdReasons` and `holdDetail` when an `area:factory` branch edits
-  `gate_paths` or reports test-change findings, or when any branch adds a narrowing gate decision
-  entry (`trigger-narrowed`, `moved-to-daily`, `retired`) in `scripts/policy/gate-decisions/`),
-  `testChanges` when the adapter configures
-  `test_changes`. A repaired
+- `lane_enqueue(worktree, title?, body_file?, session?, issues?)` -> `state` (`queued` or `held`),
+  `position`, `head`, `attempt`, `prequeue {stages[]}`, `answered[]`, `holdReason` when held
+  (`queue-full`, or `gate-change` with `holdReasons` and `holdDetail` when an `area:factory` branch
+  edits `gate_paths` or reports test-change findings, or when any branch adds a narrowing gate
+  decision entry (`trigger-narrowed`, `moved-to-daily`, `retired`) in
+  `scripts/policy/gate-decisions/`), `testChanges` when the adapter configures
+  `test_changes`. Pass `session=True` from an interactive `/session` without a registered fleet
+  cell (optional `issues` list; otherwise standalone `Closes #N` lines in `body_file` are inferred,
+  and an explicit `issues=[]` clears prior issues on repair); the entry is unseated and always
+  enqueued behind GitHub's merge queue. A repaired
   (ejected) branch goes to the front; a full queue (`lane.queueMax`) holds the branch, and a
   `gate-change` hold stays held for the owner even when queue space opens. The head
   is pushed to `refs/factory/queue/<branch>` on origin. Refusals, in this order: `NOT_FOUND` (no
   worktree), `IGNORED_BRANCH` (`ignore_branches`), `BODY_FILE_OUTSIDE` (`body_file` must be a
-  relative path inside the worktree), `NOT_FOUND` (no cell for its branch), `NOT_LANE_HOST`,
+  relative path inside the worktree), `FORBIDDEN` (when `session=True` is called from a `/cell`
+  route), `VALIDATION_ERROR` / `ALREADY_EXISTS` (when a session targets the base branch or a fleet
+  cell's branch, or `issues` is invalid), `NOT_FOUND` (no cell for its branch when `session=False`),
+  `NOT_LANE_HOST`,
   `DIRTY_WORKTREE` (names the files), `NOT_CONFIGURED` (no `review_evidence`), `REVIEW_MISSING`
   (no review recorded for the exact head; advisory, since it runs the branch's own verifier: the
   lane checks again with the base's before each validation and ejects as `review-unverified`),
@@ -326,14 +332,28 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   command failed or printed invalid JSON), `MERGE_QUEUED` (the branch's pull request is in
   GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the worktree changed while the checks
   ran; they run outside the state lock), `WRITE_FAILED`. A refusal writes nothing.
-- `lane_handoff(worktree, title?, body_file?)` -> as `lane_enqueue`, from a machine that is not
-  the lane host (on the lane host it delegates to `lane_enqueue`). Runs the same local checks,
-  pushes the head to `refs/factory/queue/<branch>` and the request (with bounded PR body text) to
-  `refs/factory/inbox/<id>` on origin so the lane host ingests it without SSH. Refuses
-  `HOST_NOT_SET` when no lane host is configured, plus the `lane_enqueue` refusals (`NOT_FOUND`,
-  `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`, `DIRTY_WORKTREE`, `NOT_CONFIGURED`, `REVIEW_MISSING`,
-  `BODY_INVALID`, `BODY_CHECK_FAILED`, `GATE_EDIT_IN_REPAIR`, `GATE_CHECK_FAILED`,
-  `PREQUEUE_FAILED`, `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`, `WRITE_FAILED`).
+- `lane_handoff(worktree, title?, body_file?, session?, issues?)` -> as `lane_enqueue`, from a
+  machine that is not the lane host (on the lane host it delegates to `lane_enqueue`). Runs the
+  same local checks, pushes the head to `refs/factory/queue/<branch>` (via gateway `branch-push`)
+  and the request (with bounded PR body text) to `refs/factory/inbox/<id>` (via gateway
+  `ref-publish`) so the lane host ingests it without SSH. Pass `session=True` from an interactive
+  `/session` without a registered fleet cell (optional `issues` list; otherwise standalone
+  `Closes #N` lines in `body_file` are inferred); the lane ingests it as an unseated session
+  entry (not counted toward `cells.max`), validates it, folds the commit with the owner as author,
+  opens the PR through the gateway App, and enqueues it via `pr-merge(enqueue_only=True)` behind
+  GitHub's merge queue (never direct-merging a session branch). Refuses `HOST_NOT_SET` when no
+  lane host is configured, `FORBIDDEN` when `session=True` is called from a `/cell` route
+  (ordinary fleet hand-offs still use `/cell`), `VALIDATION_ERROR` /
+  `ALREADY_EXISTS` when a session targets the base branch or a fleet cell's branch, plus the
+  `lane_enqueue` refusals (`NOT_FOUND`, `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`, `DIRTY_WORKTREE`,
+  `REVIEW_MISSING`, `BODY_INVALID`, `BODY_CHECK_FAILED`, `GATE_EDIT_IN_REPAIR`,
+  `GATE_CHECK_FAILED`, `PREQUEUE_FAILED`, `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`,
+  `WRITE_FAILED`).
+- Lane heartbeat reporting: `run_loop` and `lane_stop` report `lane-heartbeat` on the gateway's
+  `/heartbeat` route using `FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE` (or
+  `~/.config/factory-gateway/heartbeat.token`) alongside `FACTORY_GATEWAY_URL` (optional
+  `FACTORY_GATEWAY_HEARTBEAT_HOST` override when the token actor's host differs from the machine
+  alias). Unconfigured or failing heartbeats never pause or stop the lane.
 - `lane_handoff_status(limit?, cursor?)` -> `host {id, isLaneHost, laneHost}`, `running`, `paused`,
   `pauseReason`, `draining`, `cellsActive`, `queue[]` and this machine's `cells[]`, read from
   `refs/factory/handoff/status` on origin (or the shared store when no snapshot ref is published).

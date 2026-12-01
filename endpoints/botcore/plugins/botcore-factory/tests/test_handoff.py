@@ -367,10 +367,11 @@ def test_real_cli_git_handoff_refs_round_trip(tmp_path: Path, monkeypatch: pytes
     assert cell_git.handoff_status() == snapshot
 
     # 2. Remote pushes handoff inbox + queue ref; lane reads and deletes it.
+    # The gateway stamps the authenticated route into the published request.json.
     payload = {"id": "req-1", "branch": "fix/remote-branch", "head": head, "machine": "host-cell"}
     cell_git.push_handoff_inbox(str(cell_repo), "req-1", "fix/remote-branch", head, payload)
     inbox = lane_git.handoff_inbox()
-    assert inbox == [payload]
+    assert inbox == [{**payload, "gatewayRoute": "cell"}]
     assert lane_git.queue_refs() == [{"branch": "fix/remote-branch", "head": head}]
     lane_git.delete_handoff_inbox("req-1")
     assert lane_git.handoff_inbox() == []
@@ -1488,3 +1489,1495 @@ def test_verifier_eject_publishes_redacted_diagnostic_not_earlier_passing_log(
     assert "Validation passed" not in meta["detail"]
     assert secret not in meta["detail"]
     assert "<redacted>" in meta["detail"]
+
+
+def test_interactive_session_handoff_through_session_route_lands_behind_merge_queue(
+    make_run, tmp_path, monkeypatch
+):
+    """#3467: An interactive session (no pre-registered fleet cell) hands off via /session
+    (branch-push to refs/factory/queue/* + ref-publish to refs/factory/inbox/*), is ingested as an
+    unseated session entry (cellsActive stays 0), validates, opens its PR with Closes #42 inferred
+    from body_file, enqueues via pr-merge(enqueue_only=True) behind GitHub's merge queue, and
+    lands cleanly while recording lastMergeAt."""
+    from dataclasses import replace
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.cells import seated
+    from botcore_factory.lane import step
+    from botcore_factory.runtime import Refusal
+
+    _clean_git_env(monkeypatch)
+    origin, session_wt, lane_wt = (
+        tmp_path / "origin.git",
+        tmp_path / "session-wt",
+        tmp_path / "lane-wt",
+    )
+    init = make_runner(str(tmp_path))
+    init(["git", "init", "--bare", str(origin)])
+    init(["git", "clone", str(origin), str(session_wt)])
+    session_run = make_runner(str(session_wt))
+    session_run(["git", "config", "user.name", "Jason Falk"])
+    session_run(["git", "config", "user.email", "owner@example.com"])
+    review_script = Path(__file__).resolve().parents[5] / "scripts" / "review-record.mjs"
+    (session_wt / "scripts").mkdir(parents=True, exist_ok=True)
+    (session_wt / "scripts" / "review-record.mjs").write_bytes(review_script.read_bytes())
+    (session_wt / "README.md").write_text("base\n", encoding="utf-8")
+    session_run(["git", "add", "README.md", "scripts/review-record.mjs"])
+    session_run(["git", "commit", "-m", "base"])
+    session_run(["git", "branch", "-M", "main"])
+    session_run(["git", "push", "-u", "origin", "main"])
+    session_run(["git", "checkout", "-b", "feat/session-handoff"])
+    (session_wt / "feature.txt").write_text("interactive session work\n", encoding="utf-8")
+    (session_wt / "pr-body.md").write_text(
+        "## Summary\n\nInteractive session change.\n\nCloses #42\n", encoding="utf-8"
+    )
+    session_run(["git", "add", "feature.txt", "pr-body.md"])
+    session_run(["git", "commit", "-m", "feat: interactive session change"])
+    session_head = session_run(["git", "rev-parse", "HEAD"]).strip()
+    session_run(
+        [
+            "node",
+            "scripts/review-record.mjs",
+            "write",
+            "--lanes",
+            '[{"lane":"general","model":"fixture","effort":"high","verdict":"pass"}]',
+        ]
+    )
+
+    init(["git", "clone", str(origin), str(lane_wt)])
+    lane_run_cmd = make_runner(str(lane_wt))
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        origin=origin,
+        owner_emails=["owner@example.com"],
+        fixture={"issues": [{"number": 42, "title": "Session issue", "state": "open"}]},
+    )
+    gw_mirror = gw.data_dir / "mirrors" / (gw.repo.replace("/", "__") + ".git")
+    gw_mirror.parent.mkdir(parents=True, exist_ok=True)
+    init(["git", "clone", "--bare", str(origin), str(gw_mirror)])
+
+    # Session uses /session gateway client ONLY (cannot write refs/heads/* or call pr-open).
+    session_git = CliGit(
+        session_run, str(session_wt), gateway=gw.client("session"), repository=gw.repo
+    )
+    lane_git = CliGit(lane_run_cmd, str(lane_wt), gateway=gw.client("lane"), repository=gw.repo)
+
+    # Publish initial status snapshot from lane host so session runs in remote snapshot mode.
+    lane_fixture = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        mergeQueue={"required": True},
+        issues=[{"number": 42, "title": "Session issue", "state": "open", "labels": []}],
+    )
+    lane_base_factory = lane_fixture.factory()
+    lane_fixture_git = lane_base_factory.world.git
+    for name in (
+        "handoff_inbox",
+        "delete_handoff_inbox",
+        "publish_handoff_status",
+        "handoff_status",
+    ):
+        monkeypatch.setattr(lane_fixture_git, name, getattr(lane_git, name))
+    lane_git.publish_handoff_status(
+        handoff.build_status_snapshot(
+            lane_base_factory, lane_fixture.state(), "2030-01-01T12:00:00Z", lane_host="workstation"
+        )
+    )
+    remote_fixture = make_run(
+        laneHost="workstation",
+        thisMachine="laptop",
+        worktrees={
+            str(session_wt): {
+                "branch": "feat/session-handoff",
+                "head": session_head,
+                "review": {"head": session_head},
+                "prequeue": {"lint": "pass", "typecheck": "pass"},
+            }
+        },
+        issues=[{"number": 42, "title": "Session issue", "state": "open", "labels": []}],
+    )
+    remote_factory = replace(
+        remote_fixture.factory(),
+        world=replace(remote_fixture.factory().world, git=session_git),
+    )
+
+    with pytest.raises(Refusal) as refused_plain:
+        handoff.lane_handoff(
+            remote_factory, str(session_wt), title="Session PR", body_file="pr-body.md"
+        )
+    assert refused_plain.value.code == "NOT_FOUND"
+
+    handed = handoff.lane_handoff(
+        remote_factory,
+        str(session_wt),
+        title="feat: interactive session change",
+        body_file="pr-body.md",
+        session=True,
+    )
+    assert handed["handedOff"] is True and handed["session"] is True
+    assert handed["branch"] == "feat/session-handoff" and handed["head"] == session_head
+    assert any(r == "session" and cmd == "branch-push" for r, cmd, _ in gw.calls)
+    assert any(r == "session" and cmd == "ref-publish" for r, cmd, _ in gw.calls)
+    assert gw.raw_github.ref(gw.repo, "refs/factory/queue/feat/session-handoff") == session_head
+
+    with lane_fixture.store.update("ingest-session") as state:
+        ingested = handoff.ingest_inbox(lane_base_factory, state, "2030-01-01T12:01:00Z", [])
+    assert ingested == 1
+    lane_state = lane_fixture.state()
+    assert seated(lane_state) == []
+    session_cell = next(c for c in lane_state["cells"] if c["branch"] == "feat/session-handoff")
+    assert session_cell["session"] is True and session_cell["route"] == "session"
+    assert session_cell["issues"] == [42] and lane_state["queue"][0]["issues"] == [42]
+
+    lane_base_factory.world.github.store.data["outcomes"] = {
+        "validate": {"feat/session-handoff": "pass"},
+        "checks": {"feat/session-handoff": "success"},
+    }
+    lane_base_factory.world.github.store.save()
+    for _ in range(3):
+        step(lane_base_factory)
+    queued_entry = lane_fixture.state()["queue"][0]
+    assert queued_entry["state"] == "merge-queued"
+    pr_entry = lane_base_factory.world.github.store.data["prs"][str(queued_entry["pr"])]
+    pr_entry["state"] = "MERGED"
+    pr_entry["queue"] = None
+    lane_base_factory.world.github.store.save()
+    step(lane_base_factory)
+    final_state = lane_fixture.state()
+    assert final_state["queue"] == [] and not any(
+        c["branch"] == "feat/session-handoff" for c in final_state["cells"]
+    )
+    assert final_state["lane"].get("lastMergeAt") is not None
+    assert any(
+        e["type"] == "merged"
+        and e.get("branch") == "feat/session-handoff"
+        and e.get("machine") == "laptop"
+        for e in final_state["events"]
+    )
+
+
+async def test_session_handoff_guards_base_branch_and_fleet_cells(make_run):
+    """#3467: session=True refuses targeting the base branch or hijacking a registered fleet cell,
+    both in lane_handoff/lane_enqueue and in ingest_inbox."""
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        worktrees={
+            "wt/main": {"branch": "main", "head": "a" * 40},
+            "wt/fleet": {"branch": "fix/fleet-owned", "head": "b" * 40},
+            "wt/session": {
+                "branch": "feat/local-session",
+                "head": "c" * 40,
+                "review": {"head": "c" * 40},
+                "prequeue": {"lint": "pass", "typecheck": "pass"},
+            },
+        },
+        issues=[{"number": 99, "title": "Local session issue", "state": "open", "labels": []}],
+        cells=[
+            {
+                "branch": "fix/fleet-owned",
+                "issues": [10],
+                "route": "codex:gpt-6",
+                "state": "working",
+            }
+        ],
+    )
+    res_base = await run.call("lane_handoff", worktree="wt/main", session=True)
+    assert not res_base.success and res_base.error.code == "VALIDATION_ERROR"
+
+    res_fleet = await run.call("lane_handoff", worktree="wt/fleet", session=True)
+    assert not res_fleet.success and res_fleet.error.code == "ALREADY_EXISTS"
+
+    # Local lane-host session=True delegates to queue.enqueue cleanly without taking a fleet seat.
+    res_ok = await run.call(
+        "lane_handoff",
+        worktree="wt/session",
+        title="feat: local session",
+        session=True,
+        issues=[99],
+    )
+    assert res_ok.success, res_ok.error
+    assert res_ok.data["session"] is True
+    assert res_ok.data["branch"] == "feat/local-session"
+    from botcore_factory.cells import seated
+
+    assert [c["branch"] for c in seated(run.state())] == ["fix/fleet-owned"]
+
+    # Legacy session=False on an existing session branch returns NOT_FOUND (never strips session).
+    res_legacy = await run.call("lane_handoff", worktree="wt/session", session=False)
+    assert not res_legacy.success and res_legacy.error.code == "NOT_FOUND"
+
+    # Crafted inbox requests with session=True targeting base branch or a fleet cell are dropped.
+    run.change_world(
+        handoffInbox={
+            "bad-base": {
+                "id": "bad-base",
+                "branch": "main",
+                "head": "a" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "requestedAt": "2030-01-01T12:00:00Z",
+            },
+            "bad-fleet": {
+                "id": "bad-fleet",
+                "branch": "fix/fleet-owned",
+                "head": "b" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "requestedAt": "2030-01-01T12:00:01Z",
+            },
+        }
+    )
+    with run.store.update("ingest-guards") as state:
+        actions: list[str] = []
+        ingested = handoff.ingest_inbox(run.factory(), state, "2030-01-01T12:02:00Z", actions)
+    assert ingested == 0
+    assert any("disallowed session branch main" in a for a in actions)
+    assert any("belongs to a fleet cell" in a for a in actions)
+
+
+async def test_session_repair_preserves_explicit_issues_without_closes_lines(make_run):
+    """Opus Pass 1 B2 / Astra Pass 1 B7 (#3467): repairing an ejected session whose inherited
+    non-empty PR body has no Closes #N lines preserves the prior explicit issues list."""
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        worktrees={
+            "wt/sess": {
+                "branch": "feat/repair-issues",
+                "head": "a" * 40,
+                "review": {"head": "a" * 40},
+                "prequeue": {"lint": "pass", "typecheck": "pass"},
+                "files": {"pr-body.md": "## Summary\n\nFix without closing line.\n"},
+            }
+        },
+        issues=[{"number": 42, "title": "Track me", "state": "open", "labels": []}],
+    )
+    first = await run.call(
+        "lane_handoff",
+        worktree="wt/sess",
+        title="feat: fix",
+        body_file="pr-body.md",
+        session=True,
+        issues=[42],
+    )
+    assert first.success, first.error
+    with run.store.update("eject-session") as state:
+        state["queue"].clear()
+        state["cells"][0]["state"] = "ejected"
+    repaired = await run.call("lane_handoff", worktree="wt/sess", session=True)
+    assert repaired.success, repaired.error
+    assert run.state()["cells"][0]["issues"] == [42]
+    assert run.state()["queue"][0]["issues"] == [42]
+
+
+def test_session_rejects_direct_merge_when_merge_queue_disabled(make_run):
+    """Astra Pass 1 B1 (#3467): interactive session entries require GitHub's merge queue and
+    eject with merge-failed instead of direct-merging when queue_required is false."""
+    from botcore_factory.lane import step
+
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        mergeQueue={"required": False},
+        outcomes={
+            "validate": {"feat/session-no-mq": "pass"},
+            "checks": {"feat/session-no-mq": "success"},
+        },
+        cells=[
+            {
+                "branch": "feat/session-no-mq",
+                "issues": [],
+                "route": "session",
+                "plan": "session",
+                "session": True,
+                "machine": "workstation",
+                "state": "queued",
+                "ejections": 0,
+                "excused": 0,
+            }
+        ],
+        queue=[
+            {
+                "branch": "feat/session-no-mq",
+                "head": "a" * 40,
+                "base": "main-0",
+                "validatedHead": "a" * 40,
+                "pushedHead": "a" * 40,
+                "pr": 55,
+                "attempt": 1,
+                "state": "merging",
+                "title": "feat: session no mq",
+                "issues": [],
+                "session": True,
+            }
+        ],
+        prs={"55": {"branch": "feat/session-no-mq", "head": "a" * 40, "state": "OPEN"}},
+    )
+    step(run.factory())
+    assert run.state()["queue"] == []
+    assert run.state()["cells"][0]["state"] == "ejected"
+    prs = run.world_data().get("prs", {})
+    assert all(p.get("state") != "MERGED" for p in prs.values())
+    assert any(
+        e["type"] == "ejected"
+        and e.get("branch") == "feat/session-no-mq"
+        and e.get("reason") == "merge-failed"
+        for e in run.state()["events"]
+    )
+
+
+def test_ingest_inbox_hardening_for_session_requests(make_run, monkeypatch):
+    """Astra Pass 1 B2/B3/B4/B5/B10 (#3467): ingest_inbox validates unhashable issues without
+    crashing, checks eligibility before superseding valid fleet handoffs, enforces ignore_branches,
+    requires authenticated session gatewayRoute, and never mutates cell['issues'] on deferred
+    MERGE_QUEUED or same-head duplicates."""
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        cells=[
+            {
+                "branch": "fix/fleet-owned",
+                "issues": [10],
+                "route": "codex:gpt-6",
+                "plan": "p1",
+                "machine": "laptop",
+                "state": "working",
+            },
+            {
+                "branch": "feat/queued-session",
+                "issues": [42],
+                "route": "session",
+                "plan": "session",
+                "session": True,
+                "machine": "laptop",
+                "state": "queued",
+            },
+        ],
+        queue=[
+            {
+                "branch": "feat/queued-session",
+                "head": "d" * 40,
+                "attempt": 1,
+                "state": "merge-queued",
+                "issues": [42],
+                "session": True,
+                "pr": 700,
+            }
+        ],
+        handoffInbox={
+            "bad-unhashable": {
+                "id": "bad-unhashable",
+                "branch": "feat/unhashable",
+                "head": "1" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "issues": [{"bad": 1}],
+                "requestedAt": "2030-01-01T12:00:00Z",
+            },
+            "bad-ignored": {
+                "id": "bad-ignored",
+                "branch": "changeset-release/main",
+                "head": "2" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "requestedAt": "2030-01-01T12:00:01Z",
+            },
+            "bad-unauth-route": {
+                "id": "bad-unauth-route",
+                "branch": "feat/spoofed",
+                "head": "3" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "cell",
+                "requestedAt": "2030-01-01T12:00:02Z",
+            },
+            "fleet-valid-older": {
+                "id": "fleet-valid-older",
+                "branch": "fix/fleet-owned",
+                "head": "4" * 40,
+                "machine": "laptop",
+                "gatewayRoute": "cell",
+                "requestedAt": "2030-01-01T12:00:03Z",
+            },
+            "session-collision-newer": {
+                "id": "session-collision-newer",
+                "branch": "fix/fleet-owned",
+                "head": "5" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "requestedAt": "2030-01-01T12:00:04Z",
+            },
+            "deferred-mq-mutation": {
+                "id": "deferred-mq-mutation",
+                "branch": "feat/queued-session",
+                "head": "6" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "issues": [999],
+                "requestedAt": "2030-01-01T12:00:05Z",
+            },
+        },
+    )
+    factory = run.factory()
+    monkeypatch.setattr(factory.config, "ignore_branches", ("changeset-release/*",))
+    with run.store.update("ingest-hardening") as state:
+        actions: list[str] = []
+        ingested = handoff.ingest_inbox(factory, state, "2030-01-01T12:05:00Z", actions)
+    assert ingested == 1
+    # Valid older fleet handoff survived the newer colliding session request and was ingested.
+    assert any(
+        e["branch"] == "fix/fleet-owned" and e["head"] == "4" * 40 for e in run.state()["queue"]
+    )
+    # Ineligible session requests were dropped cleanly.
+    assert any("malformed issues" in a for a in actions)
+    assert any("disallowed session branch changeset-release/main" in a for a in actions)
+    assert any("unauthenticated session route" in a for a in actions)
+    assert any("belongs to a fleet cell" in a for a in actions)
+    # Deferred MERGE_QUEUED request did not mutate cell['issues'].
+    sess_cell = next(c for c in run.state()["cells"] if c["branch"] == "feat/queued-session")
+    assert sess_cell["issues"] == [42]
+
+
+async def test_session_drop_skips_claim_release_and_unblocks_cross_machine_drop(
+    make_run, monkeypatch
+):
+    """Astra Pass 1 B6 (#3467): dropping a remote session entry on the lane host dequeues and
+    forgets it without trying to release the session's own /session issue claims."""
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        cells=[
+            {
+                "branch": "feat/remote-sess",
+                "issues": [42],
+                "route": "session",
+                "plan": "session",
+                "session": True,
+                "machine": "laptop",
+                "claimMachine": "laptop",
+                "state": "queued",
+            }
+        ],
+        queue=[
+            {
+                "branch": "feat/remote-sess",
+                "head": "a" * 40,
+                "attempt": 1,
+                "state": "queued",
+                "issues": [42],
+                "session": True,
+            }
+        ],
+    )
+    from botcore_factory.world import GatewayError
+
+    def refuse_release(*_a, **_kw):
+        raise GatewayError("NOT_HOLDER", "held by laptop")
+
+    factory = run.factory()
+    monkeypatch.setattr(factory.world.github, "release_issue", refuse_release)
+    from botcore_factory import cells
+
+    dropped = cells.drop(factory, "feat/remote-sess", "session abandoned")
+    assert dropped["released"] == []
+    assert run.state()["queue"] == []
+    assert run.state()["cells"] == []
+
+
+async def test_session_commands_reject_bool_zero_over_limit_and_cell_route(make_run, monkeypatch):
+    """Astra Pass 1 B8 / B2 (#3467): public lane_enqueue/lane_handoff reject bools in issues,
+    #0, >50 issues (explicit and inferred from body), and session=True under /cell."""
+    many_closes = "\n".join(f"Closes #{i}" for i in range(1, 52)) + "\n"
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        worktrees={
+            "wt/s": {
+                "branch": "feat/strict-issues",
+                "head": "a" * 40,
+                "review": {"head": "a" * 40},
+                "prequeue": {"lint": "pass", "typecheck": "pass"},
+                "files": {"zero.md": "Closes #0\n", "many.md": many_closes},
+            }
+        },
+    )
+    res_bool = await run.call("lane_handoff", worktree="wt/s", session=True, issues=[True])
+    assert not res_bool.success
+    res_zero = await run.call("lane_enqueue", worktree="wt/s", session=True, issues=[0])
+    assert not res_zero.success and res_zero.error.code == "VALIDATION_ERROR"
+    res_many = await run.call(
+        "lane_enqueue", worktree="wt/s", session=True, issues=list(range(1, 52))
+    )
+    assert not res_many.success and res_many.error.code == "VALIDATION_ERROR"
+    res_body_zero = await run.call(
+        "lane_handoff", worktree="wt/s", body_file="zero.md", session=True
+    )
+    assert not res_body_zero.success and res_body_zero.error.code == "VALIDATION_ERROR"
+    res_body_many = await run.call(
+        "lane_handoff", worktree="wt/s", body_file="many.md", session=True
+    )
+    assert not res_body_many.success and res_body_many.error.code == "VALIDATION_ERROR"
+
+    monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "cell")
+    res_cell_route = await run.call("lane_handoff", worktree="wt/s", session=True)
+    assert not res_cell_route.success and res_cell_route.error.code == "FORBIDDEN"
+
+
+async def test_lane_handoff_watch_reads_local_events_on_lane_host(make_run):
+    """Astra Pass 1 B11 (#3467): on the lane host, lane_handoff_watch reads local events even
+    when a published handoffStatus snapshot exists (which omits host-local events)."""
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        handoffStatus={
+            "laneHost": "workstation",
+            "running": True,
+            "queue": [],
+            "cells": [],
+            "events": [],
+        },
+        events=[
+            {
+                "id": "ev-local-1",
+                "type": "merged",
+                "branch": "feat/local-session",
+                "machine": "workstation",
+                "detail": "PR 88, through the merge queue",
+                "open": True,
+                "at": "2030-01-01T12:00:00Z",
+            }
+        ],
+    )
+    watched = await run.call("lane_handoff_watch", consumer="workstation", timeout_ms=0)
+    assert watched.success, watched.error
+    assert [e["id"] for e in watched.data["events"]] == ["ev-local-1"]
+
+
+def test_session_ejection_merge_and_recovery_keep_sessions_unseated(make_run):
+    """Opus Pass 1 I1 / I2 / Astra Pass 1 I3 (#3467): session ejections skip ejection-limit and
+    waits_on_owner, session merges skip queue-room, and host recovery keeps session=True."""
+    from botcore_factory import cells, machines
+    from botcore_factory.lane_base import StepBase
+    from botcore_factory.lane_merge import Merging
+
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        dials={"cells.max": 1, "cells.maxEjections": 1},
+        cells=[
+            {"branch": "fix/fleet-1", "issues": [1], "route": "r", "state": "working"},
+            {
+                "branch": "feat/sess-ej",
+                "issues": [],
+                "route": "session",
+                "plan": "session",
+                "session": True,
+                "machine": "workstation",
+                "state": "queued",
+                "ejections": 0,
+                "excused": 0,
+            },
+        ],
+        queue=[
+            {
+                "branch": "feat/sess-ej",
+                "head": "a" * 40,
+                "attempt": 1,
+                "state": "queued",
+                "issues": [],
+                "session": True,
+            }
+        ],
+    )
+    with run.store.update("eject-session-limit") as state:
+        StepBase(run.factory(), state).eject(state["queue"][0], "final-failed", "test failed\n")
+    st = run.state()
+    sess = next(c for c in st["cells"] if c["branch"] == "feat/sess-ej")
+    assert cells.waits_on_owner(sess, st["dials"]) is False
+    assert not any(e["type"] in ("ejection-limit", "queue-room") for e in st["events"])
+
+    # Session merge at full cells.max emits no queue-room.
+    run2 = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        dials={"cells.max": 1},
+        cells=[
+            {"branch": "fix/fleet-1", "issues": [1], "route": "r", "state": "working"},
+            {
+                "branch": "feat/sess-land",
+                "issues": [],
+                "route": "session",
+                "plan": "session",
+                "session": True,
+                "machine": "workstation",
+                "state": "queued",
+            },
+        ],
+        queue=[
+            {
+                "branch": "feat/sess-land",
+                "head": "a" * 40,
+                "pushedHead": "a" * 40,
+                "attempt": 1,
+                "pr": 101,
+                "state": "merge-queued",
+                "issues": [],
+                "session": True,
+            }
+        ],
+        prs={"101": {"branch": "feat/sess-land", "head": "a" * 40, "state": "MERGED"}},
+    )
+    with run2.store.update("land-session") as state:
+        Merging(run2.factory(), state).land(state["queue"][0], merged_head="a" * 40)
+    assert not any(e["type"] == "queue-room" for e in run2.state()["events"])
+
+    # _recover preserves session=True from handoff_status so recovered sessions stay unseated.
+    run3 = make_run("host-offline", laneHost="workstation", thisMachine="workstation")
+    recovered_branch = run3.factory().world.git.queue_refs()[0]["branch"]
+    run3.change_world(
+        handoffStatus={
+            "cells": [{"branch": recovered_branch, "session": True, "machine": "laptop"}]
+        }
+    )
+    with run3.store.update("recover-session") as state:
+        state["cells"] = []
+        machines._recover(run3.factory(), state)
+    rec = next(c for c in run3.state()["cells"] if c["branch"] == recovered_branch)
+    assert rec["session"] is True
+    assert all(c["branch"] != recovered_branch for c in cells.seated(run3.state()))
+
+
+def _setup_e2e_session_repos(tmp_path: Path) -> tuple[Path, Path, Path, str]:
+    """Create bare origin + session_wt (with AFD's real review-record.mjs and two owner-authored
+    commits) + lane_wt for full real-step() session gateway tests."""
+    origin, session_wt, lane_wt = (
+        tmp_path / "origin.git",
+        tmp_path / "session-wt",
+        tmp_path / "lane-wt",
+    )
+    review_script = Path(__file__).resolve().parents[5] / "scripts" / "review-record.mjs"
+    init = make_runner(str(tmp_path))
+    init(["git", "init", "--bare", str(origin)])
+    init(["git", "clone", str(origin), str(session_wt)])
+    session_run = make_runner(str(session_wt))
+    session_run(["git", "config", "user.name", "Jason Falk"])
+    session_run(["git", "config", "user.email", "owner@example.com"])
+    (session_wt / "scripts").mkdir(parents=True, exist_ok=True)
+    (session_wt / "scripts" / "review-record.mjs").write_bytes(review_script.read_bytes())
+    (session_wt / "README.md").write_text("base\n", encoding="utf-8")
+    session_run(["git", "add", "README.md", "scripts/review-record.mjs"])
+    session_run(["git", "commit", "-m", "base"])
+    session_run(["git", "branch", "-M", "main"])
+    session_run(["git", "push", "-u", "origin", "main"])
+
+    session_run(["git", "checkout", "-b", "feat/e2e-session"])
+    (session_wt / "work.txt").write_text("session work\n", encoding="utf-8")
+    session_run(["git", "add", "work.txt"])
+    session_run(["git", "commit", "-m", "feat: e2e session work"])
+    (session_wt / "pr-body.md").write_text(
+        "## Summary\n\nSession e2e work.\n\nCloses #42\n", encoding="utf-8"
+    )
+    session_run(["git", "add", "pr-body.md"])
+    session_run(["git", "commit", "-m", "docs: add pr body"])
+    head = session_run(["git", "rev-parse", "HEAD"]).strip()
+    session_run(
+        [
+            "node",
+            "scripts/review-record.mjs",
+            "write",
+            "--lanes",
+            '[{"lane":"general","model":"fixture","effort":"high","verdict":"pass"}]',
+        ]
+    )
+
+    init(["git", "clone", str(origin), str(lane_wt)])
+    lane_run = make_runner(str(lane_wt))
+    lane_run(["git", "config", "user.name", "Lane Host"])
+    lane_run(["git", "config", "user.email", "lane@localhost"])
+    return origin, session_wt, lane_wt, head
+
+
+def test_session_end_to_end_gateway_pr_open_and_enqueue_only_merge(make_run, tmp_path, monkeypatch):
+    """Astra Pass 1 B14 / Pass 2 B4 (#3467): full lane step() end-to-end with AFD's real
+    scripts/review-record.mjs writer & verifier, real CliGit, real GhGitHub, real OsProcesses, and
+    FakeGatewayHarness. /session calls lane_handoff; the lane ingests, verifies the review record
+    against origin/main, folds with owner authorship, pushes via /lane branch-push, opens the PR
+    via /lane pr-open, enqueues via /lane pr-merge(enqueue_only=True), and lands on merge."""
+    import time
+    from dataclasses import replace
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.real_github import GhGitHub
+    from botcore_factory.real_system import OsProcesses
+
+    _clean_git_env(monkeypatch)
+    init = make_runner(str(tmp_path))
+    origin, session_wt, lane_wt, head = _setup_e2e_session_repos(tmp_path)
+    session_run = make_runner(str(session_wt))
+    lane_run = make_runner(str(lane_wt))
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        origin=origin,
+        owner_emails=["owner@example.com"],
+        fixture={
+            "mergeQueue": {"required": True},
+            "issues": [{"number": 42, "title": "E2E session", "state": "open"}],
+        },
+    )
+    gw_mirror = gw.data_dir / "mirrors" / (gw.repo.replace("/", "__") + ".git")
+    gw_mirror.parent.mkdir(parents=True, exist_ok=True)
+    init(["git", "clone", "--bare", str(origin), str(gw_mirror)])
+
+    session_git = CliGit(
+        session_run, str(session_wt), gateway=gw.client("session"), repository=gw.repo
+    )
+    lane_git = CliGit(
+        lane_run,
+        str(lane_wt),
+        gateway=gw.client("lane"),
+        repository=gw.repo,
+    )
+    lane_gh = GhGitHub(lane_run, gateway=gw.client("lane"), repository=gw.repo)
+    session_gh = GhGitHub(session_run, gateway=gw.client("session"), repository=gw.repo)
+    # Stub only the read-only gh-CLI methods (no live GitHub remote in tmp_path); all writes and
+    # gateway reads (open_pr, record_verification, check_status, enqueue_pr, merge_progress,
+    # get_issue) run through real GhGitHub -> FakeGatewayHarness.
+    for gh in (lane_gh, session_gh):
+        monkeypatch.setattr(
+            gh, "get_variable", lambda name: "workstation" if name == "FACTORY_LANE_HOST" else None
+        )
+        monkeypatch.setattr(gh, "open_pull_requests", lambda: [])
+        monkeypatch.setattr(gh, "_open_pr_info", lambda _branch, _base: None)
+        monkeypatch.setattr(gh, "merge_commit", lambda _pr: None)
+    real_procs = OsProcesses()
+
+    # 1. Lane publishes initial status snapshot so remote session runs in snapshot mode.
+    lane_fixture = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        mergeQueue={"required": True},
+        issues=[{"number": 42, "title": "E2E session", "state": "open"}],
+    )
+    lane_config = lane_fixture.factory().config.model_copy(
+        update={
+            "review_evidence": [
+                "node",
+                "scripts/review-record.mjs",
+                "verify",
+                "--head",
+                "{head}",
+                "--worktree",
+                "{worktree}",
+            ],
+            "validate_command": ["true"],
+            "prequeue": [],
+            "body_check": [],
+            "test_changes": [],
+            "required_check": "ci-ok",
+        }
+    )
+    lane_factory = replace(
+        lane_fixture.factory(),
+        config=lane_config,
+        world=replace(
+            lane_fixture.factory().world,
+            git=lane_git,
+            github=lane_gh,
+            processes=real_procs,
+        ),
+    )
+    lane_git.publish_handoff_status(
+        handoff.build_status_snapshot(
+            lane_factory, lane_fixture.state(), "2030-01-01T12:00:00Z", lane_host="workstation"
+        )
+    )
+
+    # 2. Remote /session calls lane_handoff -> pushes queue ref + inbox request with real review.
+    remote_fixture = make_run(laneHost="workstation", thisMachine="laptop")
+    remote_factory = replace(
+        remote_fixture.factory(),
+        config=lane_config,
+        world=replace(
+            remote_fixture.factory().world,
+            git=session_git,
+            github=session_gh,
+            processes=real_procs,
+        ),
+    )
+    handed = handoff.lane_handoff(
+        remote_factory,
+        str(session_wt),
+        title="feat: e2e session work",
+        body_file="pr-body.md",
+        session=True,
+    )
+    assert handed["handedOff"] is True and handed["session"] is True
+    assert any(r == "session" and cmd == "branch-push" for r, cmd, _ in gw.calls)
+    assert any(r == "session" and cmd == "ref-publish" for r, cmd, _ in gw.calls)
+
+    # 3. Drive the real lane through step(): ingest -> verify real review -> validate -> fold ->
+    #    push owner-authored commit via /lane branch-push -> open PR via /lane pr-open.
+    step(lane_factory)
+    opened_entry = None
+    for _ in range(40):
+        step(lane_factory)
+        q = lane_factory.store.read()["queue"]
+        if q and q[0].get("state") == "merging":
+            opened_entry = q[0]
+            break
+        time.sleep(0.05)
+    assert opened_entry is not None, (
+        lane_factory.store.read()["queue"],
+        lane_factory.store.read()["events"],
+        lane_factory.store.read()["lane"],
+    )
+    pr_num = opened_entry["pr"]
+    folded_head = opened_entry["pushedHead"]
+    assert isinstance(pr_num, int) and isinstance(folded_head, str) and len(folded_head) == 40
+    assert folded_head != head  # Two session commits were folded into a new owner-authored head.
+
+    # 4. CI goes green and mergeQueue.required is True -> next step() enqueues via enqueue_only.
+    def _green_checks(data):
+        for pr in data.get("pullRequests", []):
+            if pr["number"] == pr_num:
+                pr["mergeQueue"] = {"required": True}
+                pr["checks"] = [{"name": "ci-ok", "status": "completed", "conclusion": "success"}]
+
+    gw.edit_world(_green_checks)
+    step(lane_factory)
+    assert lane_factory.store.read()["queue"][0]["state"] == "merge-queued"
+
+    # Verify gateway calls and owner authorship on the folded head pushed to origin.
+    assert any(
+        r == "lane"
+        and cmd == "branch-push"
+        and args["ref"] == "refs/heads/feat/e2e-session"
+        and args["head"] == folded_head
+        for r, cmd, args in gw.calls
+    )
+    assert any(
+        r == "lane" and cmd == "pr-open" and args["closes"] == [42] for r, cmd, args in gw.calls
+    )
+    assert any(
+        r == "lane"
+        and cmd == "pr-merge"
+        and args["number"] == pr_num
+        and args["head"] == folded_head
+        and args.get("enqueue_only") is True
+        for r, cmd, args in gw.calls
+    )
+    author = init(
+        [
+            "git",
+            "--git-dir",
+            str(origin),
+            "show",
+            "-s",
+            "--format=%an <%ae>",
+            "refs/heads/feat/e2e-session",
+        ]
+    ).strip()
+    assert author == "Jason Falk <owner@example.com>"
+    assert (
+        init(["git", "--git-dir", str(origin), "rev-parse", "refs/heads/feat/e2e-session"]).strip()
+        == folded_head
+    )
+
+    # 5. Merge queue lands the PR -> next step() removes session cell and records lastMergeAt.
+    def _mark_merged(data):
+        for pr in data.get("pullRequests", []):
+            if pr["number"] == pr_num:
+                pr["state"] = "merged"
+                pr["merged"] = True
+                pr["mergeQueueEntry"] = None
+
+    gw.edit_world(_mark_merged)
+    step(lane_factory)
+    final_state = lane_factory.store.read()
+    assert final_state["queue"] == []
+    assert not any(c["branch"] == "feat/e2e-session" for c in final_state["cells"])
+    assert final_state["lane"].get("lastMergeAt") is not None
+    assert any(
+        e["type"] == "merged"
+        and e.get("branch") == "feat/e2e-session"
+        and e.get("machine") == "laptop"
+        for e in final_state["events"]
+    )
+
+
+def test_remote_session_repair_clears_issues_when_empty_list_explicit(make_run):
+    """Astra Pass 2 B1 (#3467): remote session repair with explicit issues=[] clears prior issues
+    on the session cell and queue entry, while omitting issues preserves prior issues."""
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        cells=[
+            {
+                "branch": "feat/sess-clear",
+                "issues": [42],
+                "plan": "session",
+                "route": "session",
+                "session": True,
+                "machine": "laptop",
+                "state": "ejected",
+                "ejections": 1,
+            }
+        ],
+    )
+
+    # 1. Omitted issues preserves [42].
+    run.change_world(
+        handoffInbox={
+            "req-keep-1": {
+                "id": "req-keep-1",
+                "branch": "feat/sess-clear",
+                "head": "1" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "requestedAt": "2030-01-01T12:00:00Z",
+            }
+        }
+    )
+    with run.store.update("ingest-keep") as state:
+        assert handoff.ingest_inbox(run.factory(), state, "2030-01-01T12:00:01Z", []) == 1
+    assert run.state()["cells"][0]["issues"] == [42]
+    assert run.state()["queue"][0]["issues"] == [42]
+
+    # 2. Explicit issues=[] clears [42] on both the cell and the new queue entry.
+    with run.store.update("eject-again") as state:
+        state["queue"] = []
+        state["cells"][0]["state"] = "ejected"
+    run.change_world(
+        handoffInbox={
+            "req-clear-2": {
+                "id": "req-clear-2",
+                "branch": "feat/sess-clear",
+                "head": "2" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "issues": [],
+                "requestedAt": "2030-01-01T12:01:00Z",
+            }
+        }
+    )
+    with run.store.update("ingest-clear") as state:
+        assert handoff.ingest_inbox(run.factory(), state, "2030-01-01T12:01:01Z", []) == 1
+    assert run.state()["cells"][0]["issues"] == []
+    assert run.state()["queue"][0]["issues"] == []
+
+
+def test_recover_refuses_when_handoff_status_read_fails(make_run, monkeypatch):
+    """Astra Pass 2 B2 (#3467): a transient handoff_status read failure during recovery refuses
+    with READ_FAILED before changing FACTORY_LANE_HOST or converting sessions into fleet cells."""
+    from botcore_factory import machines
+    from botcore_factory.runtime import Refusal
+
+    run = make_run("host-offline", thisMachine="mini")
+    factory = run.factory()
+    before_host = factory.world.github.get_variable("FACTORY_LANE_HOST")
+    before_state = run.state()
+
+    def boom():
+        raise WorldError("origin unreachable")
+
+    monkeypatch.setattr(factory.world.git, "handoff_status", boom)
+    with pytest.raises(Refusal) as exc:
+        machines.host_set(factory, "mini", drain=False, recover=True)
+    assert exc.value.code == "READ_FAILED"
+    assert factory.world.github.get_variable("FACTORY_LANE_HOST") == before_host
+    assert run.state()["cells"] == before_state["cells"]
+    assert run.state()["queue"] == before_state["queue"]
+
+
+def test_recover_rebuilds_unclaimed_session_and_routes_rehandoff_ejection(make_run):
+    """Astra Pass 2 B3 (#3467): recovery rebuilds queued sessions from the status snapshot even
+    when they hold no GitHub issue claim, keeps them unseated, and delivers a re-handoff ejection
+    to the originating machine instead of dropping them with no cell."""
+    from botcore_factory import cells, machines
+
+    run = make_run(
+        "host-offline",
+        thisMachine="mini",
+        issues=[],
+        claims=[],
+    )
+    run.change_world(
+        originQueueRefs=[{"branch": "feat/unclaimed-session", "head": "c" * 40}],
+        handoffStatus={
+            "cells": [
+                {
+                    "branch": "feat/unclaimed-session",
+                    "session": True,
+                    "route": "session",
+                    "machine": "laptop",
+                    "issues": [],
+                    "title": "feat: unclaimed session",
+                }
+            ]
+        },
+    )
+    with run.store.update("clear-before-recover") as state:
+        state["cells"] = []
+        state["queue"] = []
+    factory = run.factory()
+    machines.host_set(factory, "mini", drain=False, recover=True)
+
+    recovered = run.state()
+    rec_cell = next(
+        (c for c in recovered["cells"] if c["branch"] == "feat/unclaimed-session"), None
+    )
+    assert rec_cell is not None
+    assert rec_cell["session"] is True and rec_cell["route"] == "session"
+    assert rec_cell["machine"] == "laptop" and rec_cell["recovered"] is True
+    assert cells.seated(recovered) == []
+    assert recovered["queue"][0]["session"] is True
+    assert recovered["queue"][0]["handoff"] is True
+    assert recovered["queue"][0]["machine"] == "laptop"
+
+    # Stepping the recovered lane ejects with an explicit re-handoff message routed to "laptop".
+    step(factory)
+    after = run.state()
+    ejected = [
+        e
+        for e in after["events"]
+        if e["type"] == "ejected" and e.get("branch") == "feat/unclaimed-session"
+    ]
+    assert len(ejected) == 1
+    assert ejected[0]["machine"] == "laptop"
+    assert "lane-handoff" in ejected[0]["detail"]
+    assert "No worktree is recorded" not in ejected[0]["detail"]
+
+
+def test_remote_repair_omitted_issues_does_not_overwrite_lane_with_stale_snapshot(make_run):
+    """Astra Pass 3 B1 (#3467): omitting issues on remote repair without body Closes lines must
+    not copy stale snapshot issues into the inbox request and overwrite the lane's newer list."""
+    remote = make_run(
+        laneHost="workstation",
+        thisMachine="laptop",
+        issues=[{"number": 42, "title": "Old issue", "state": "open"}],
+        worktrees={
+            "wt/sess": {
+                "branch": "feat/sess-stale",
+                "head": "a" * 40,
+                "review": {"head": "a" * 40},
+                "prequeue": {"lint": "pass", "typecheck": "pass"},
+                "files": {"body.md": "## Summary\n\nNo closing line.\n"},
+            }
+        },
+        handoffStatus={
+            "laneHost": "workstation",
+            "cells": [
+                {
+                    "branch": "feat/sess-stale",
+                    "session": True,
+                    "route": "session",
+                    "machine": "laptop",
+                    "issues": [42],
+                    "state": "ejected",
+                }
+            ],
+            "events": [],
+        },
+    )
+    remote_factory = remote.factory()
+    handoff.lane_handoff(
+        remote_factory,
+        "wt/sess",
+        title="repair",
+        body_file="body.md",
+        session=True,
+    )
+    inbox_reqs = remote_factory.world.git.handoff_inbox()
+    assert len(inbox_reqs) == 1
+    assert "issues" not in inbox_reqs[0]
+
+    # Lane host currently has [84]; ingesting the omitted-issues request preserves [84].
+    lane = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        cells=[
+            {
+                "branch": "feat/sess-stale",
+                "issues": [84],
+                "plan": "session",
+                "route": "session",
+                "session": True,
+                "machine": "laptop",
+                "state": "ejected",
+                "ejections": 1,
+            }
+        ],
+    )
+    lane.change_world(handoffInbox={inbox_reqs[0]["id"]: inbox_reqs[0]})
+    with lane.store.update("ingest-omitted") as state:
+        assert handoff.ingest_inbox(lane.factory(), state, "2030-01-01T12:00:01Z", []) == 1
+    assert lane.state()["cells"][0]["issues"] == [84]
+    assert lane.state()["queue"][0]["issues"] == [84]
+
+
+def test_recover_preserves_session_machine_and_issues_over_overlapping_claim(make_run):
+    """Astra Pass 3 B3a (#3467): when a session snapshot names laptop and [104, 108] while an
+    overlapping claim for #104 is held by workstation, recovery restores laptop and [104, 108]
+    and retains the claim holder separately."""
+    from botcore_factory import machines
+
+    run = make_run(
+        "host-offline",
+        thisMachine="mini",
+        issues=[
+            {"number": 104, "title": "First", "state": "OPEN", "labels": ["status:in-progress"]},
+            {"number": 108, "title": "Second", "state": "OPEN"},
+        ],
+        claims=[
+            {
+                "number": 104,
+                "branch": "feat/sess-overlap",
+                "machine": "workstation",
+                "leaseUntil": "2099-01-01T00:00:00Z",
+            }
+        ],
+    )
+    run.change_world(
+        originQueueRefs=[{"branch": "feat/sess-overlap", "head": "b" * 40}],
+        handoffStatus={
+            "cells": [
+                {
+                    "branch": "feat/sess-overlap",
+                    "session": True,
+                    "route": "session",
+                    "machine": "laptop",
+                    "issues": [104, 108],
+                }
+            ]
+        },
+    )
+    with run.store.update("clear") as state:
+        state["cells"] = []
+        state["queue"] = []
+    factory = run.factory()
+    machines.host_set(factory, "mini", drain=False, recover=True)
+
+    rec = next(c for c in run.state()["cells"] if c["branch"] == "feat/sess-overlap")
+    assert rec["machine"] == "laptop"
+    assert rec["claimMachine"] == "workstation"
+    assert rec["issues"] == [104, 108]
+    assert run.state()["queue"][0]["machine"] == "laptop"
+    assert run.state()["queue"][0]["issues"] == [104, 108]
+
+    step(factory)
+    ejected = [
+        e
+        for e in run.state()["events"]
+        if e["type"] == "ejected" and e.get("branch") == "feat/sess-overlap"
+    ]
+    assert len(ejected) == 1 and ejected[0]["machine"] == "laptop"
+
+
+def test_recover_reconciles_existing_parked_fleet_cell_with_published_session(make_run):
+    """Astra Pass 3 B3b (#3467): if the recovery host already holds a parked fleet cell for the
+    same branch, _recover reconciles it with the published session so it stays unseated and routes
+    ejections to the session's machine."""
+    from botcore_factory import cells, machines
+
+    run = make_run(
+        "host-offline",
+        thisMachine="mini",
+        issues=[],
+        claims=[],
+    )
+    run.change_world(
+        originQueueRefs=[{"branch": "feat/sess-reconcile", "head": "c" * 40}],
+        handoffStatus={
+            "cells": [
+                {
+                    "branch": "feat/sess-reconcile",
+                    "session": True,
+                    "route": "session",
+                    "machine": "laptop",
+                    "issues": [42],
+                }
+            ]
+        },
+    )
+    with run.store.update("seed-parked") as state:
+        state["cells"] = [
+            {
+                "branch": "feat/sess-reconcile",
+                "issues": [99],
+                "plan": "claude",
+                "machine": "old-fleet",
+                "state": "parked",
+                "ejections": 0,
+            }
+        ]
+        state["queue"] = []
+    factory = run.factory()
+    machines.host_set(factory, "mini", drain=False, recover=True)
+
+    rec = next(c for c in run.state()["cells"] if c["branch"] == "feat/sess-reconcile")
+    assert rec["session"] is True and rec["machine"] == "laptop" and rec["issues"] == [42]
+    assert cells.seated(run.state()) == []
+
+    step(factory)
+    ejected = [
+        e
+        for e in run.state()["events"]
+        if e["type"] == "ejected" and e.get("branch") == "feat/sess-reconcile"
+    ]
+    assert len(ejected) == 1 and ejected[0]["machine"] == "laptop"
+    assert cells.seated(run.state()) == []
+
+
+def test_recover_preserves_check_failed_through_rehandoff_ejection(make_run):
+    """Astra Pass 3 B3c (#3467): recovery preserves checkFailed from the published session snapshot
+    so queue.repair_since() still recognizes the failing check after the recovery ejection."""
+    from botcore_factory import machines, queue
+
+    run = make_run("host-offline", thisMachine="mini", issues=[], claims=[])
+    run.change_world(
+        originQueueRefs=[{"branch": "feat/sess-cf", "head": "d" * 40}],
+        handoffStatus={
+            "cells": [
+                {
+                    "branch": "feat/sess-cf",
+                    "session": True,
+                    "route": "session",
+                    "machine": "laptop",
+                    "issues": [],
+                    "checkFailed": {"head": "d" * 40, "cause": "ci-failed", "attempt": 2},
+                }
+            ]
+        },
+    )
+    with run.store.update("clear") as state:
+        state["cells"] = []
+        state["queue"] = []
+    factory = run.factory()
+    machines.host_set(factory, "mini", drain=False, recover=True)
+    step(factory)
+
+    after = run.state()
+    rec = next(c for c in after["cells"] if c["branch"] == "feat/sess-cf")
+    assert rec.get("checkFailed") == {"head": "d" * 40, "cause": "ci-failed", "attempt": 2}
+    assert queue.repair_since(factory, "feat/sess-cf", rec, after, "e" * 40) == (
+        "ci-failed",
+        "d" * 40,
+    )
+
+
+def test_recover_restores_published_ejected_session_without_queue_ref_or_claim(make_run):
+    """Astra Pass 4 B1 (#3467): recovery restores published ejected sessions even when an ordinary
+    ejection already deleted their queue ref and they hold no GitHub claim, reconciling any parked
+    fleet cell and preserving issues and checkFailed for the incoming repair."""
+    from botcore_factory import cells, machines, queue
+
+    # 1. Empty recovery host: ejected session is restored so a subsequent repair preserves #42 and
+    #    checkFailed.
+    run1 = make_run("host-offline", thisMachine="mini", issues=[], claims=[])
+    run1.change_world(
+        originQueueRefs=[],
+        handoffStatus={
+            "cells": [
+                {
+                    "branch": "feat/ejected-no-ref",
+                    "session": True,
+                    "route": "session",
+                    "state": "ejected",
+                    "machine": "laptop",
+                    "issues": [42],
+                    "checkFailed": {"head": "a" * 40, "cause": "ci-failed", "attempt": 1},
+                }
+            ]
+        },
+    )
+    with run1.store.update("clear") as state:
+        state["cells"] = []
+        state["queue"] = []
+    f1 = run1.factory()
+    machines.host_set(f1, "mini", drain=False, recover=True)
+    rec1 = next((c for c in run1.state()["cells"] if c["branch"] == "feat/ejected-no-ref"), None)
+    assert rec1 is not None and rec1["state"] == "ejected" and rec1["issues"] == [42]
+    assert cells.seated(run1.state()) == []
+
+    run1.change_world(
+        handoffInbox={
+            "rep-1": {
+                "id": "rep-1",
+                "branch": "feat/ejected-no-ref",
+                "head": "b" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "requestedAt": "2030-01-01T12:00:00Z",
+            }
+        }
+    )
+    with run1.store.update("ingest-repair") as state:
+        assert handoff.ingest_inbox(run1.factory(), state, "2030-01-01T12:00:01Z", []) == 1
+    after1 = run1.state()
+    assert after1["queue"][0]["issues"] == [42]
+    assert queue.repair_since(f1, "feat/ejected-no-ref", after1["cells"][0], after1, "b" * 40) == (
+        "ci-failed",
+        "a" * 40,
+    )
+
+    # 2. Recovery host with a parked fleet cell of the same branch reconciles it to the session.
+    run2 = make_run("host-offline", thisMachine="mini", issues=[], claims=[])
+    run2.change_world(
+        originQueueRefs=[],
+        handoffStatus={
+            "cells": [
+                {
+                    "branch": "feat/ejected-no-ref",
+                    "session": True,
+                    "route": "session",
+                    "state": "ejected",
+                    "machine": "laptop",
+                    "issues": [42],
+                }
+            ]
+        },
+    )
+    with run2.store.update("seed-parked") as state:
+        state["cells"] = [
+            {
+                "branch": "feat/ejected-no-ref",
+                "issues": [99],
+                "plan": "claude",
+                "machine": "old-fleet",
+                "state": "parked",
+                "ejections": 0,
+            }
+        ]
+        state["queue"] = []
+    machines.host_set(run2.factory(), "mini", drain=False, recover=True)
+    run2.change_world(
+        handoffInbox={
+            "rep-2": {
+                "id": "rep-2",
+                "branch": "feat/ejected-no-ref",
+                "head": "c" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "requestedAt": "2030-01-01T12:01:00Z",
+            }
+        }
+    )
+    with run2.store.update("ingest-repair-2") as state:
+        assert handoff.ingest_inbox(run2.factory(), state, "2030-01-01T12:01:01Z", []) == 1
+    assert run2.state()["queue"][0]["issues"] == [42]
+
+
+def test_recover_preserves_session_excused_and_last_ejection_history(make_run):
+    """Astra Pass 4 B2 / Pass 5 B1 (#3467): rebuilding/reconciling a session cell preserves
+    excused count and the full lastEjection record (including excusedAt from ejection_excuse) so
+    status reports the original countedEjections and history."""
+    from botcore_factory import cells, machines, status
+
+    # 1. Manual ejection_excuse -> build_status_snapshot -> recover onto empty host preserves full
+    #    lastEjection record including excusedAt.
+    src = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        now="2030-01-02T12:00:00Z",
+        cells=[
+            {
+                "branch": "feat/sess-excused",
+                "session": True,
+                "route": "session",
+                "plan": "session",
+                "state": "ejected",
+                "machine": "laptop",
+                "issues": [],
+                "ejections": 1,
+                "excused": 0,
+                "lastEjection": {
+                    "attempt": 1,
+                    "cause": "ci-failed",
+                    "at": "2030-01-02T11:00:00Z",
+                    "excused": None,
+                },
+            }
+        ],
+    )
+    cells.ejection_excuse(src.factory(), "feat/sess-excused", "transient flake")
+    snap = handoff.build_status_snapshot(
+        src.factory(), src.state(), "2030-01-02T12:00:00Z", lane_host="workstation"
+    )
+    snap_cell = next(c for c in snap["cells"] if c["branch"] == "feat/sess-excused")
+    expected_last_ej = snap_cell["lastEjection"]
+    assert expected_last_ej["excusedAt"] == "2030-01-02T12:00:00Z"
+
+    dst = make_run("host-offline", thisMachine="mini", issues=[], claims=[])
+    dst.change_world(originQueueRefs=[], handoffStatus=snap)
+    with dst.store.update("clear-dst") as state:
+        state["cells"] = []
+        state["queue"] = []
+    machines.host_set(dst.factory(), "mini", drain=False, recover=True)
+    rec_dst = next(c for c in dst.state()["cells"] if c["branch"] == "feat/sess-excused")
+    assert rec_dst["lastEjection"] == expected_last_ej
+    dst_view = status._cell_view(rec_dst)
+    assert dst_view["countedEjections"] == 0 and dst_view["lastEjection"] == expected_last_ej
+
+    # 2. Reconciling an existing local queued session preserves 3 ejections / 2 excused.
+    last_ej = {
+        "attempt": 3,
+        "cause": "conflict",
+        "at": "2030-01-01T11:00:00Z",
+        "excused": "main moved",
+    }
+    run = make_run("host-offline", thisMachine="mini", issues=[], claims=[])
+    run.change_world(
+        originQueueRefs=[{"branch": "feat/sess-hist", "head": "e" * 40}],
+        handoffStatus={
+            "cells": [
+                {
+                    "branch": "feat/sess-hist",
+                    "session": True,
+                    "route": "session",
+                    "state": "queued",
+                    "machine": "laptop",
+                    "issues": [],
+                    "ejections": 3,
+                    "excused": 2,
+                    "lastEjection": last_ej,
+                }
+            ]
+        },
+    )
+    with run.store.update("seed-local") as state:
+        state["cells"] = [
+            {
+                "branch": "feat/sess-hist",
+                "session": True,
+                "route": "session",
+                "plan": "session",
+                "state": "queued",
+                "machine": "laptop",
+                "issues": [],
+                "ejections": 3,
+                "excused": 2,
+                "lastEjection": last_ej,
+            }
+        ]
+        state["queue"] = []
+    factory = run.factory()
+    machines.host_set(factory, "mini", drain=False, recover=True)
+
+    rec = next(c for c in run.state()["cells"] if c["branch"] == "feat/sess-hist")
+    assert rec["ejections"] == 3 and rec["excused"] == 2
+    assert rec["lastEjection"] == last_ej
+    view = status._cell_view(rec)
+    assert view["countedEjections"] == 1 and view["lastEjection"] == last_ej

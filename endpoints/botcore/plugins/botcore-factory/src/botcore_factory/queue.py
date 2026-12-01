@@ -17,6 +17,7 @@ repairs is answered and an ``enqueued`` record is written.
 
 from __future__ import annotations
 
+import os
 import shlex
 from pathlib import PurePosixPath
 from typing import Any
@@ -27,10 +28,12 @@ from botcore_factory.body_check import BODY_REFUSED, run_body_check
 from botcore_factory.claims import format_time
 from botcore_factory.events import answer, emit
 from botcore_factory.lane_base import MERGE_QUEUED, open_index
+from botcore_factory.real_gateway import strip_closing_lines
 from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
 from botcore_factory.world import LANE_HOST_VARIABLE, GatewayUnavailable, Issue, WorldError
 
 FIRST_LINES = 20
+MAX_SESSION_ISSUES = 50
 REVIEW_TIMEOUT = 120  # Seconds; the verifier only reads a record.
 
 
@@ -364,37 +367,240 @@ def _admit(
 
 def _find_cell(state: dict[str, Any], branch: str) -> dict[str, Any]:
     cell = next((c for c in state["cells"] if c.get("branch") == branch), None)
-    if cell is None:
+    if cell is None or cell.get("session"):
         raise Refusal(
             "NOT_FOUND",
             f"No cell is registered for {branch}",
             "The foreman registers a cell with cell-register before starting it; a branch "
-            "without one cannot be queued",
+            "without one cannot be queued (interactive sessions pass session=True)",
             recovery=EXTERNAL,
         )
     cell_dict: dict[str, Any] = cell
     return cell_dict
 
 
+def resolve_session_issues(
+    issues: list[int] | None,
+    body_text: str | None,
+    existing_issues: list[int] | None = None,
+) -> list[int]:
+    """Validate explicit ``issues`` for an interactive session hand-off or extract standalone
+    ``Closes #<n>`` numbers from ``body_text``, preserving prior explicit issues on repair when
+    neither replacement issues nor ``Closes #N`` lines are provided."""
+    if issues is not None:
+        if any(not isinstance(n, int) or isinstance(n, bool) or n < 1 for n in issues):
+            raise Refusal(
+                "VALIDATION_ERROR",
+                "issues must be positive issue numbers",
+                "Pass positive integer issue numbers in issues, or omit it to infer from Closes #N",
+                recovery=fix_input("issues"),
+            )
+        deduped = list(dict.fromkeys(issues))
+        if len(deduped) > MAX_SESSION_ISSUES:
+            raise Refusal(
+                "VALIDATION_ERROR",
+                f"issues lists {len(deduped)} numbers; at most {MAX_SESSION_ISSUES} are allowed",
+                "List only the issues this pull request closes",
+                recovery=fix_input("issues"),
+            )
+        return deduped
+    if body_text:
+        _, extracted = strip_closing_lines(body_text)
+        if any(n < 1 for n in extracted):
+            raise Refusal(
+                "VALIDATION_ERROR",
+                "PR body contains a non-positive Closes #<n> issue number",
+                "Use positive issue numbers in Closes #N lines",
+                recovery=EXTERNAL,
+            )
+        if len(extracted) > MAX_SESSION_ISSUES:
+            raise Refusal(
+                "VALIDATION_ERROR",
+                f"PR body lists {len(extracted)} Closes #N issues; at most "
+                f"{MAX_SESSION_ISSUES} are allowed",
+                "List only the issues this pull request closes",
+                recovery=EXTERNAL,
+            )
+        if extracted:
+            return extracted
+    if existing_issues:
+        return [
+            n
+            for n in dict.fromkeys(existing_issues)
+            if isinstance(n, int) and not isinstance(n, bool) and n >= 1
+        ][:MAX_SESSION_ISSUES]
+    return []
+
+
+def check_session_route() -> None:
+    """Refuse local ``session=True`` hand-offs when the caller is bound to ``/cell``."""
+    route = (os.environ.get("FACTORY_GATEWAY_ROUTE") or "").strip().strip("/")
+    if route == "cell" or os.environ.get("FACTORY_CELL") == "1":
+        raise Refusal(
+            "FORBIDDEN",
+            "Factory cells cannot submit interactive session=True hand-offs",
+            "Use lane-handoff without session=True on a registered cell branch, or run from "
+            "an interactive /session",
+            recovery=EXTERNAL,
+        )
+
+
+def check_session_branch(factory: Factory, branch: str, existing: dict[str, Any] | None) -> None:
+    """Guard an interactive session hand-off against targeting the base branch or a fleet cell."""
+    check_session_route()
+    if branch == factory.config.base_branch:
+        raise Refusal(
+            "VALIDATION_ERROR",
+            f"Cannot hand off the base branch {branch}",
+            "Switch to a feature branch before handing off to the lane",
+            recovery=EXTERNAL,
+        )
+    if existing is not None and not existing.get("session"):
+        raise Refusal(
+            "ALREADY_EXISTS",
+            f"{branch} is already registered as a fleet cell",
+            "Hand off a fleet cell without session=True, or use a separate branch for a session",
+            recovery=EXTERNAL,
+        )
+
+
+def make_session_cell(
+    branch: str,
+    *,
+    machine: str,
+    issues: list[int],
+    at: str,
+    title: str | None = None,
+    body_file: str | None = None,
+) -> dict[str, Any]:
+    """Create an unseated cell record for an interactive ``/session`` hand-off."""
+    return {
+        "branch": branch,
+        "issues": list(issues),
+        "route": "session",
+        "plan": "session",
+        "session": True,
+        "machine": machine,
+        "claimMachine": machine,
+        "state": "queued",
+        "ejections": 0,
+        "excused": 0,
+        "registeredAt": at,
+        **({"title": title} if title is not None else {}),
+        **({"bodyFile": body_file} if body_file is not None else {}),
+    }
+
+
+def _read_body_text_quiet(factory: Factory, worktree: str, body_file: str | None) -> str | None:
+    if not body_file:
+        return None
+    try:
+        return factory.world.git.read_file(worktree, body_file)
+    except WorldError:
+        return None
+
+
+def _resolve_enqueue_cell(
+    factory: Factory,
+    snapshot_state: dict[str, Any],
+    worktree: str,
+    branch: str,
+    title: str | None,
+    body_file: str | None,
+    *,
+    session: bool,
+    issues: list[int] | None,
+) -> tuple[dict[str, Any], list[int]]:
+    if not session:
+        return _find_cell(snapshot_state, branch), []
+    existing = next((c for c in snapshot_state["cells"] if c.get("branch") == branch), None)
+    check_session_branch(factory, branch, existing)
+    resolved_body_file = body_file or (existing or {}).get("bodyFile")
+    body_text = _read_body_text_quiet(factory, worktree, resolved_body_file)
+    session_issues = resolve_session_issues(
+        issues, body_text, (existing or {}).get("issues") if existing else None
+    )
+    cell = (
+        {**existing, "issues": session_issues}
+        if existing is not None
+        else make_session_cell(
+            branch,
+            machine=factory.world.machine.alias(),
+            issues=session_issues,
+            at=format_time(factory.world.clock.now()),
+            title=title,
+            body_file=resolved_body_file,
+        )
+    )
+    return cell, session_issues
+
+
+def _ensure_locked_cell(
+    factory: Factory,
+    state: dict[str, Any],
+    branch: str,
+    now: str,
+    title: str | None,
+    body_file: str | None,
+    *,
+    session: bool,
+    session_issues: list[int],
+) -> dict[str, Any]:
+    if not session:
+        return _find_cell(state, branch)
+    existing = next((c for c in state["cells"] if c.get("branch") == branch), None)
+    check_session_branch(factory, branch, existing)
+    if existing is None:
+        created = make_session_cell(
+            branch,
+            machine=factory.world.machine.alias(),
+            issues=session_issues,
+            at=now,
+            title=title,
+            body_file=body_file,
+        )
+        state["cells"].append(created)
+        return created
+    existing["issues"] = list(session_issues)
+    existing_dict: dict[str, Any] = existing
+    return existing_dict
+
+
 def enqueue(
-    factory: Factory, worktree: str, title: str | None, body_file: str | None
+    factory: Factory,
+    worktree: str,
+    title: str | None,
+    body_file: str | None,
+    *,
+    session: bool = False,
+    issues: list[int] | None = None,
 ) -> dict[str, Any]:
     """The checks run outside the state lock (the cheap stages take minutes); the worktree is
     read again under it, so what joins the queue is the head that was checked."""
     branch, head = _worktree(factory, worktree)
     _check_inputs(factory, branch, body_file)
-    cell = _find_cell(factory.store.read(), branch)
+    snapshot_state = factory.store.read()
+    cell, session_issues = _resolve_enqueue_cell(
+        factory,
+        snapshot_state,
+        worktree,
+        branch,
+        title,
+        body_file,
+        session=session,
+        issues=issues,
+    )
     _check_host(factory)
     _check_clean(factory, worktree)
     _check_review(factory, worktree, head)
     _check_body(factory, worktree, body_file or cell.get("bodyFile"))
-    _check_gate(factory, worktree, branch, head, cell, factory.store.read())
+    _check_gate(factory, worktree, branch, head, cell, snapshot_state)
     stages = _prequeue(factory, worktree)
-    issues = [factory.world.github.get_issue(number) for number in cell.get("issues", [])]
-    profile = _profile_from_issues(issues)
+    issue_rows = [factory.world.github.get_issue(number) for number in cell.get("issues", [])]
+    profile = _profile_from_issues(issue_rows)
     report, base = _read_test_changes(factory, worktree, branch, head)
     hold_reasons: list[str] = []
-    is_factory = change_report.is_factory_branch(issues, cell)
+    is_factory = change_report.is_factory_branch(issue_rows, cell)
     if base is None:
         try:
             base = factory.world.git.fetch_base(factory.config.base_branch)
@@ -426,7 +632,17 @@ def enqueue(
         if reason not in hold_reasons:
             hold_reasons.append(reason)
     with factory.store.update(f"lane-enqueue {branch}") as state:
-        cell = _find_cell(state, branch)
+        now = format_time(factory.world.clock.now())
+        cell = _ensure_locked_cell(
+            factory,
+            state,
+            branch,
+            now,
+            title,
+            body_file,
+            session=session,
+            session_issues=session_issues,
+        )
         if hold_reasons and change_report.is_gate_change_approved(cell, head):
             hold_reasons = []
         waiting = next((e for e in state["queue"] if e.get("branch") == branch), None)
@@ -457,7 +673,6 @@ def enqueue(
                 "Nothing was queued. Check the network and origin, then lane-enqueue again",
                 recovery=EXTERNAL,
             ) from exc
-        now = format_time(factory.world.clock.now())
         attempt = factory.store.next_attempt(branch)
         first_enqueued_at = factory.store.first_enqueued(branch) or now
         repaired = cell.get("state") == "ejected"
@@ -471,6 +686,7 @@ def enqueue(
             "title": title,
             "bodyFile": body_file,
             "issues": cell.get("issues", []),
+            **({"session": True} if session else {}),
             **({"testChanges": report} if report is not None else {}),
         }
         gate_hold = change_report.GATE_CHANGE_HOLD if hold_reasons else None
@@ -522,6 +738,7 @@ def enqueue(
         "attempt": attempt,
         "prequeue": {"stages": stages},
         "answered": answered,
+        **({"session": True} if session else {}),
     }
     if hold_reason is not None:
         result["holdReason"] = hold_reason

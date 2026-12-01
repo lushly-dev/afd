@@ -4010,3 +4010,53 @@ def test_ref_publish_rejects_unpaired_utf16_surrogates_with_validation_error(tmp
             },
         )
         assert not res["success"] and res["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_ref_publish_binds_inbox_session_mode_to_authenticated_route(tmp_path):
+    """Opus Pass 1 I4 / Astra Pass 1 B2 (#3467): /cell cannot publish session=true inbox
+    requests, callers cannot spoof gatewayRoute, and the gateway stamps gatewayRoute from the
+    authenticated route."""
+    import json
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "route-bind")
+    cell_sess = gw.client("cell").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/inbox/req-cell-spoof",
+            "files": {"request.json": '{"branch": "feat/x", "session": true}'},
+            "message": "spoof session",
+        },
+    )
+    assert not cell_sess["success"] and cell_sess["error"]["code"] == "FORBIDDEN"
+
+    spoof_route = gw.client("session").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/inbox/req-route-spoof",
+            "files": {
+                "request.json": '{"branch": "feat/x", "session": true, "gatewayRoute": "owner"}'
+            },
+            "message": "spoof route",
+        },
+    )
+    assert not spoof_route["success"] and spoof_route["error"]["code"] == "FORBIDDEN"
+
+    ok = gw.client("session").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/inbox/req-sess-ok",
+            "files": {"request.json": '{"branch": "feat/x", "session": true}'},
+            "message": "valid session",
+        },
+    )
+    assert ok["success"]
+    stored = json.loads(
+        gw.world_data()["refFiles"]["refs/factory/inbox/req-sess-ok"]["request.json"]
+    )
+    assert stored["gatewayRoute"] == "session"
+    assert stored["session"] is True
