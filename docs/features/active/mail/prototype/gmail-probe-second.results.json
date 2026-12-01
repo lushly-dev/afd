@@ -1,0 +1,13 @@
+{
+	"tool_version": 1,
+	"observed_at": "2026-12-01T17:00:15.894234+00:00",
+	"scope_asked": "https://www.googleapis.com/auth/gmail.readonly",
+	"complete": false,
+	"errors": [],
+	"refresh_token": {
+		"issued_at": "2026-11-24T01:43:20.642681+00:00",
+		"age_hours": 183.28,
+		"outcome": "refused",
+		"detail": "the token endpoint refused: {\"http\": 400, \"error\": \"invalid_grant\", \"description\": \"Token has been expired or revoked.\"}"
+	}
+}
