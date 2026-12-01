@@ -12,7 +12,7 @@ use afd::CommandResult;
 use loam_os_host::records::{
     FileRecords, MachineRecord, MachineState, RECORD_VERSION, Records, RunRecord, RunState,
 };
-use loam_os_host::runtime::{Runtime, cache_volume_name, container_name, machine_volumes};
+use loam_os_host::runtime::{cache_volume_name, container_name, machine_volumes};
 use loam_os_host::{JOURNAL_POLICIES, LoamOs, MANIFEST, REQUIRED_KEEP_ALLOWED};
 use serde_json::{Value, json};
 use umbel::JournalPolicy;
@@ -117,7 +117,7 @@ async fn a_machine_is_a_labelled_container_and_volumes_with_no_credential() {
     // repository's shared cache carries the cache's label.
     let container = container_name(id);
     assert_eq!(seeded.runtime.machine_of(&container).as_deref(), Some(id));
-    let volumes = machine_volumes(id, "example-repo");
+    let volumes = machine_volumes(id, "example-repo", crate::support::fixture::HOST_ID);
     assert_eq!(
         seeded.runtime.machine_of(&volumes["work"]).as_deref(),
         Some(id)
@@ -129,7 +129,10 @@ async fn a_machine_is_a_labelled_container_and_volumes_with_no_credential() {
     assert_eq!(
         seeded
             .runtime
-            .machine_of(&cache_volume_name("example-repo"))
+            .machine_of(&cache_volume_name(
+                "example-repo",
+                crate::support::fixture::HOST_ID
+            ))
             .as_deref(),
         Some("cache")
     );
@@ -182,7 +185,7 @@ async fn asking_again_for_a_branch_returns_its_machine_and_makes_nothing() {
     .await;
     assert_eq!(named["created"], false);
     assert_eq!(seeded.runtime.specs().len(), 1);
-    assert_eq!(seeded.runtime.labelled().unwrap().containers.len(), 1);
+    assert_eq!(seeded.runtime.listed().containers.len(), 1);
     // Another branch is another machine.
     let other = create(&seeded.host, "fix/parser").await;
     assert_ne!(other["machine"]["id"], first["machine"]["id"]);
@@ -431,9 +434,15 @@ async fn a_create_that_fails_part_way_leaves_nothing_of_the_machine() {
     assert_eq!(error.code, "RUNTIME_UNAVAILABLE");
     assert!(error.message.contains("no such image"), "{}", error.message);
     // The machine's own volumes went again; the repository's shared cache stays for the next.
-    let labelled = seeded.runtime.labelled().unwrap();
+    let labelled = seeded.runtime.listed();
     assert!(labelled.containers.is_empty(), "{labelled:?}");
-    assert_eq!(labelled.volumes, [cache_volume_name("example-repo")]);
+    assert_eq!(
+        labelled.volumes,
+        [cache_volume_name(
+            "example-repo",
+            crate::support::fixture::HOST_ID
+        )]
+    );
     assert_eq!(
         seeded.records.machines().unwrap().len(),
         1,
@@ -451,7 +460,7 @@ async fn a_create_that_fails_part_way_leaves_nothing_of_the_machine() {
     .await;
     assert_eq!(error.code, "RECORDS_UNWRITABLE");
     assert_eq!(error.retryable, Some(true));
-    assert!(seeded.runtime.labelled().unwrap().containers.is_empty());
+    assert!(seeded.runtime.listed().containers.is_empty());
     seeded.records.set_unwritable(None);
     assert_eq!(create(&seeded.host, "fix/x").await["created"], true);
 }
@@ -471,8 +480,7 @@ async fn a_broken_machine_is_destroyed_and_replaced_not_returned() {
     assert!(
         !seeded
             .runtime
-            .labelled()
-            .unwrap()
+            .listed()
             .containers
             .contains(&container_name("m-08"))
     );
@@ -502,12 +510,13 @@ async fn destroying_removes_the_machine_and_its_own_volumes_and_keeps_the_record
         json!({ "container": true, "volumes": ["work", "build"] })
     );
     assert!(data["freedGb"].as_f64().is_some());
-    let labelled = seeded.runtime.labelled().unwrap();
+    let labelled = seeded.runtime.listed();
     assert_eq!(labelled.containers, [container_name(&other)]);
     // The other machine's volumes and the shared cache stay.
-    let mut expected: Vec<String> = machine_volumes(&other, "example-repo")
-        .into_values()
-        .collect();
+    let mut expected: Vec<String> =
+        machine_volumes(&other, "example-repo", crate::support::fixture::HOST_ID)
+            .into_values()
+            .collect();
     expected.sort();
     assert_eq!(labelled.volumes, expected);
 
@@ -580,7 +589,9 @@ fn run(id: &str, machine: &str, state: RunState, started: &str) -> RunRecord {
         started_at: Some(started.to_owned()),
         ended_at: None,
         dispatch_id: None,
+        log_expired: None,
         stop_unconfirmed: None,
+        stop: None,
     }
 }
 
@@ -599,7 +610,7 @@ async fn a_machine_with_a_run_active_is_destroyed_only_by_force_and_its_run_ends
     assert_eq!(error.code, "RUN_ACTIVE");
     assert!(error.suggestion.as_deref().unwrap().contains("force"));
     assert_eq!(details(&error)["runs"], json!(["r-1"]));
-    assert_eq!(seeded.runtime.labelled().unwrap().containers.len(), 1);
+    assert_eq!(seeded.runtime.listed().containers.len(), 1);
 
     let data = ok(
         &seeded.host,
@@ -795,7 +806,12 @@ fn each_command_has_its_policy_and_a_required_intent_keeps_no_secret() {
         // plugin-show list it; a read stays `inspect`.
         let changes_the_runtime = matches!(
             name,
-            "machine-create" | "machine-destroy" | "run-start" | "run-stop" | "host-recover"
+            "machine-create"
+                | "machine-destroy"
+                | "run-start"
+                | "run-stop"
+                | "host-prune"
+                | "host-recover"
         );
         assert_eq!(
             command.effects.contains(&Effect::External),
@@ -833,8 +849,8 @@ async fn mcp_lists_the_ordinary_path_and_leaves_the_rest_to_discovery() {
         })
         .collect();
     ours.sort_unstable();
-    // The proposal's eight; run-log and machine-list are left to discovery, and run-settle is
-    // on no surface.
+    // The proposal's eight; run-log, machine-list and host-prune are left to discovery, and
+    // run-settle is on no surface.
     assert_eq!(
         ours,
         [
@@ -865,7 +881,12 @@ async fn mcp_lists_the_ordinary_path_and_leaves_the_rest_to_discovery() {
             .await,
     );
     let text = discovered.to_string();
-    for name in ["machine-list", "machine-create", "host-status"] {
+    for name in [
+        "machine-list",
+        "machine-create",
+        "host-status",
+        "host-prune",
+    ] {
         assert!(
             text.contains(&format!("\"{name}\"")),
             "{name} not discovered: {text}"
@@ -923,10 +944,9 @@ async fn machines_are_kept_in_the_workspace_and_outlive_the_host() {
     assert_eq!(status["unlisted"]["containers"], 0);
     assert!(
         runtime
-            .labelled()
-            .unwrap()
+            .listed()
             .volumes
-            .contains(&cache_volume_name("afd"))
+            .contains(&record.volumes["downloads"])
     );
 }
 
@@ -1025,7 +1045,7 @@ async fn a_forced_destroy_that_cannot_write_finishes_when_called_again() {
     assert_eq!(error.code, "RECORDS_UNWRITABLE");
     assert_eq!(error.retryable, Some(true));
     // The container went; the records still say active, so a repeat is not a no-op.
-    assert!(seeded.runtime.labelled().unwrap().containers.is_empty());
+    assert!(seeded.runtime.listed().containers.is_empty());
     assert_eq!(
         seeded.records.machine(&id).unwrap().unwrap().state,
         MachineState::Ready
@@ -1062,9 +1082,15 @@ async fn the_shared_cache_outlives_the_last_machine_and_is_not_unlisted() {
     let seeded = seeded();
     let id = create(&seeded.host, "fix/tokens").await["machine"]["id"].clone();
     ok(&seeded.host, "machine-destroy", json!({ "id": id })).await;
-    let labelled = seeded.runtime.labelled().unwrap();
+    let labelled = seeded.runtime.listed();
     assert!(labelled.containers.is_empty());
-    assert_eq!(labelled.volumes, [cache_volume_name("example-repo")]);
+    assert_eq!(
+        labelled.volumes,
+        [cache_volume_name(
+            "example-repo",
+            crate::support::fixture::HOST_ID
+        )]
+    );
     let status = ok(&seeded.host, "host-status", json!({})).await;
     assert_eq!(status["capacity"]["machines"]["active"], 0);
     assert_eq!(
@@ -1072,9 +1098,11 @@ async fn the_shared_cache_outlives_the_last_machine_and_is_not_unlisted() {
         json!({ "containers": 0, "volumes": 0, "error": null })
     );
     // A container that takes the cache's name is not accounted for by it.
-    seeded
-        .runtime
-        .hold_container(&cache_volume_name("example-repo"), "unknown", 0);
+    seeded.runtime.hold_container(
+        &cache_volume_name("example-repo", crate::support::fixture::HOST_ID),
+        "unknown",
+        0,
+    );
     let status = ok(&seeded.host, "host-status", json!({})).await;
     assert_eq!(status["unlisted"]["containers"], 1);
 }
@@ -1153,7 +1181,7 @@ async fn a_create_that_cannot_clean_up_names_what_it_left() {
     assert_eq!(result.error.as_ref().unwrap().code, "RUNTIME_UNAVAILABLE");
     let warnings = serde_json::to_value(&result.warnings).unwrap().to_string();
     assert!(warnings.contains("MACHINE_LEFT_ON_RUNTIME"), "{warnings}");
-    let left = seeded.runtime.labelled().unwrap().volumes;
+    let left = seeded.runtime.listed().volumes;
     let work = left
         .iter()
         .find(|name| name.ends_with("-work"))

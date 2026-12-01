@@ -21,23 +21,24 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// A file, how many of its steps run in order, and the steps that run alone (see the module).
 ///
-/// As of M1 step 7 (#2919), `host-status`, the machine commands with `machine-inspect` and the
-/// run commands are built, with the supervisor running beside the host as `main` runs it,
-/// measuring each running step's machine and stopping it at its limits, each step's connections
-/// going through the host's own proxy, which the fake runtime's relay reaches with what the
-/// fixture says a step tried, every change naming its record for the event log, and the
-/// supervisor's rebuild from the records and the runtime at the host's start, which each file
-/// waits for before its first step, as a host's first callers after a restart would:
+/// As of M1 step 8 (#2920), `host-status`, `host-prune`, the machine commands with
+/// `machine-inspect` and the run commands are built, with the supervisor running beside the host
+/// as `main` runs it, measuring each running step's machine and stopping it at its limits, each
+/// step's connections going through the host's own proxy, which the fake runtime's relay reaches
+/// with what the fixture says a step tried, every change naming its record for the event log, and
+/// the supervisor's rebuild from the records and the runtime at the host's start (step 7), which
+/// each file waits for before its first step, as a host's first callers after a restart would:
 ///
-/// - 01 to 11, 14, 15, 17 and 18 run in full. 10 at step 7: the host starts over the fixture's
-///   records with two runs in flight, says when it restarted, settles the one whose exit codes the
-///   fake runtime kept as `recovered`, and the one whose machine is gone as `lost`, with that
-///   machine `broken`. 14 and 17 complete at step 4, not at step 7: the journal's refusals and
-///   buffered stops were built in steps 1 and 3, the runtime's refusals in steps 3 and 4, and a
-///   failed run with no recorded fault reads as the branch's, the proposal's rule. Their fixtures
-///   hold nothing in flight, so no rebuild runs there (`tests/it/recover.rs` tests it).
-/// - 16: a host short of disk, measured whole, refuses a machine and says how full it is; then
-///   `host-prune` (step 8).
+/// - 01 to 11 and 14 to 18 run in full. 10 at step 7: the host starts over the fixture's records
+///   with two runs in flight, says when it restarted, settles the one whose exit codes the fake
+///   runtime kept as `recovered`, and the one whose machine is gone as `lost`, with that machine
+///   `broken`. 16 at step 8: a host short of disk, measured whole, refuses a machine and says how
+///   full it is, then `host-prune` clears what no record lists and the records past their time;
+///   the reaper's schedule, which its clock cannot show, has tests of its own (`clearing.rs`). 14
+///   and 17 complete at step 4, not at step 7: the journal's refusals and buffered stops were
+///   built in steps 1 and 3, the runtime's refusals in steps 3 and 4, and a failed run with no
+///   recorded fault reads as the branch's, the proposal's rule. Their fixtures hold nothing in
+///   flight, so no rebuild runs there (`tests/it/recover.rs` tests it).
 const SCENARIOS: [(&str, usize, &[usize]); 16] = [
     ("01-validate-a-head-in-a-machine", 5, &[]),
     ("02-give-a-machine-no-credential", 5, &[]),
@@ -52,7 +53,7 @@ const SCENARIOS: [(&str, usize, &[usize]); 16] = [
     ("11-see-what-ran-and-who-asked", 6, &[]),
     ("14-keep-stopping-when-the-record-is-down", 6, &[]),
     ("15-see-inside-without-touching", 6, &[]),
-    ("16-clear-leftovers-and-old-records", 2, &[]),
+    ("16-clear-leftovers-and-old-records", 7, &[]),
     ("17-tell-host-trouble-from-a-branch-failure", 5, &[]),
     ("18-reproduce-a-failure-in-a-machine", 9, &[]),
 ];
@@ -538,7 +539,6 @@ fn a_fixture_merges_over_its_base_key_by_key_and_lists_replace() {
 async fn a_seeded_host_holds_the_fixtures_records_and_objects() {
     let seeded = fixture::seed(&fixture::load("fixtures/full.json", Some("host.json")));
     use loam_os_host::records::Records;
-    use loam_os_host::runtime::Runtime;
     let machines = seeded.records.machines().unwrap();
     assert_eq!(
         machines.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
@@ -546,12 +546,12 @@ async fn a_seeded_host_holds_the_fixtures_records_and_objects() {
     );
     // Each ready machine's container and its own two volumes are on the runtime, with the
     // repository's one shared cache; the destroyed one's are not.
-    let labelled = seeded.runtime.labelled().unwrap();
+    let labelled = seeded.runtime.listed();
     assert_eq!(labelled.containers, ["loam-os-m-01", "loam-os-m-02"]);
     assert_eq!(
         labelled.volumes,
         [
-            "loam-os-cache-example-repo",
+            "loam-os-cache-h-0000000000000001-example-repo",
             "loam-os-m-01-build",
             "loam-os-m-01-work",
             "loam-os-m-02-build",

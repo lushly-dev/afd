@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{SUPERVISOR, Shared, Supervision, Supervisor, locked};
+use super::{Job, SUPERVISOR, Shared, StopNote, Supervision, Supervisor, locked};
 use crate::records::Records;
 
 /// The longest wait between two rebuilds that the runtime refused.
@@ -76,6 +76,7 @@ impl Supervision {
 
     /// The rebuild has settled the run `id`.
     pub(crate) fn forget_deferred(&self, id: &str) {
+        locked(&self.shared).deferred_stops.remove(id);
         locked(&self.shared).deferred.remove(id);
     }
 
@@ -179,7 +180,9 @@ impl Supervision {
 
     /// The run `id`'s thread has finished with it: settled, or refused for good.
     pub(super) fn finish(&self, id: &str) {
-        locked(&self.shared).in_flight.remove(id);
+        let mut shared = locked(&self.shared);
+        shared.in_flight.remove(id);
+        shared.numbers.remove(id);
     }
 
     /// The run `id`'s end was not seen (`reason`, one of [`crate::recover`]'s): it stays running
@@ -187,6 +190,7 @@ impl Supervision {
     pub(super) fn defer(&self, id: &str, reason: &'static str) {
         let mut shared = locked(&self.shared);
         shared.in_flight.remove(id);
+        shared.numbers.remove(id);
         shared.deferred.insert(id.to_owned(), reason);
         Self::request(&mut shared);
     }
@@ -277,8 +281,8 @@ impl Supervisor {
                         .data
                         .as_ref()
                         .map_or_else(String::new, |data| format!(
-                            "runs {}, machines {}, removed {}",
-                            data["runs"], data["machines"], data["removed"]
+                            "runs {}, machines {}, removed {}, unowned {}",
+                            data["runs"], data["machines"], data["removed"], data["unowned"]
                         ))
                 ),
             }
@@ -290,4 +294,26 @@ impl Supervisor {
 /// Whether a refusal says to try again.
 pub(super) fn retryable(result: &afd::CommandResult<Value>) -> bool {
     result.error.as_ref().and_then(|error| error.retryable) == Some(true)
+}
+
+/// Leave the run to the rebuild, unsettled and still running in its record, for `reason`, with
+/// why a stop of its container did not go ahead, which the rebuild keeps on it.
+pub(super) fn let_go(
+    job: &Job,
+    supervision: &Supervision,
+    reason: &'static str,
+    stop: Option<StopNote>,
+) {
+    supervision.set_step(&job.run.id, None);
+    supervision.keep_unsettled(&job.run.id);
+    if let Some((code, message)) = stop {
+        locked(&supervision.shared).deferred_stops.insert(
+            job.run.id.clone(),
+            crate::records::StopRecord {
+                code: code.to_owned(),
+                message,
+            },
+        );
+    }
+    supervision.defer(&job.run.id, reason);
 }

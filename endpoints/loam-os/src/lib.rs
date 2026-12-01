@@ -1,7 +1,7 @@
 //! The Loam OS host's plugin: the commands that govern machines, compiled into the `loam-os`
 //! binary on Umbel's host library (the [Loam OS proposal](../../docs/features/active/loam-os/loam-os.proposal.md)).
 //!
-//! It ships `host-status`, the configuration checks `workspace-doctor` runs, the machine
+//! It ships `host-status` and `host-prune`, the configuration checks `workspace-doctor` runs, the machine
 //! commands (`machine-create`, `machine-get`, `machine-list`, `machine-inspect`,
 //! `machine-destroy`) and the run
 //! commands (`run-start`, `run-get`, `run-wait`, `run-stop`, `run-log`, and the supervisor's own
@@ -9,7 +9,8 @@
 //! which `host-recover`, the supervisor's own and on no surface too, rebuilds from the runtime
 //! after a restart ([`recover`]).
 //! The runs themselves are worked by the [`supervisor`], which the binary's `main` runs beside
-//! the server. The plugin owns the `host`, `machine`, `run` and `checkpoint` domains; their other
+//! the server, and so is the [`reaper`], which destroys idle machines past their time and prunes on
+//! a schedule. The plugin owns the `host`, `machine`, `run` and `checkpoint` domains; their other
 //! commands arrive in the later steps of M1 and in M2.
 //!
 //! The plugin drives the container runtime's command line with no `http` grant, and a caller's
@@ -19,11 +20,14 @@
 pub mod config;
 mod disk;
 pub mod forward;
+pub mod host_id;
 mod inspect;
 mod machines;
 pub mod network;
 mod outputs;
 mod policy_guard;
+mod prune;
+pub mod reaper;
 pub mod records;
 pub mod recover;
 mod runs;
@@ -64,7 +68,7 @@ pub const HOST_NAME: &str = "loam-os";
 pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Each command's journal policy (Umbel D208, D221, D224): what starts something is
-/// `required`, what stops something `buffered`, and reads `droppable`. Every command the plugin
+/// `required`, what stops or clears something `buffered`, and reads `droppable`. Every command the plugin
 /// serves has one, set as the command is added, in the manifest's order. Every command is
 /// journaled in digest mode too ([`DIGEST_KEEP`]), so no result enters the journal.
 ///
@@ -72,8 +76,9 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// the handler has judged them (D224), so it keeps only values of a fixed shape no caller can
 /// write words into ([`REQUIRED_KEEP_ALLOWED`]): `machine-create` its time to live, and
 /// `run-start` its commits (`head`, `base`), so a refused `run-start` writes its steps nowhere.
-pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 13] = [
+pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 14] = [
     ("host-status", JournalPolicy::Droppable),
+    ("host-prune", JournalPolicy::Buffered),
     ("machine-create", JournalPolicy::Required),
     ("machine-get", JournalPolicy::Droppable),
     ("machine-list", JournalPolicy::Droppable),
@@ -87,6 +92,8 @@ pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 13] = [
     ("run-settle", JournalPolicy::Buffered),
     ("host-recover", JournalPolicy::Buffered),
 ];
+
+pub use prune::PRUNE_BUDGET;
 
 /// The input keys a `required` command's intent may keep. The intent is written before the
 /// handler has judged anything, so what it keeps is the caller's to the letter, refused or not: only
@@ -102,8 +109,9 @@ pub const REQUIRED_KEEP_ALLOWED: [&str; 3] = ["ttlMinutes", "head", "base"];
 /// command's are [`REQUIRED_KEEP_ALLOWED`]'s; the others' entries are written after the handler,
 /// and keep no input when it refused, so theirs are a record id, a state or a number the call was
 /// answered for. A test holds the manifest to this list, command by command.
-pub const DIGEST_KEEP: [(&str, &[&str]); 13] = [
+pub const DIGEST_KEEP: [(&str, &[&str]); 14] = [
     ("host-status", &[]),
+    ("host-prune", &["dryRun"]),
     ("machine-create", &["ttlMinutes"]),
     ("machine-get", &["id"]),
     ("machine-list", &["state", "limit"]),
@@ -144,6 +152,16 @@ pub struct LoamOs {
     state: Option<PathBuf>,
     /// Held while a repository's mirror fetches.
     mirrors: Arc<Mutex<()>>,
+    /// The workspace's id, given, or read from (or made in) its state at the first call.
+    host_id: Option<String>,
+    /// The ids read from (or made in) workspaces' state, by state folder: a clone installed in
+    /// another workspace reads that workspace's own, and only an id that was had is kept, so a
+    /// repaired file is read again at the next call.
+    resolved_host: Arc<Mutex<std::collections::BTreeMap<PathBuf, String>>>,
+    /// How long one `host-prune` removes things; [`PRUNE_BUDGET`] when unset.
+    prune_budget: Option<Duration>,
+    /// What the last prune could not remove, tried after the rest by the next (src/prune.rs).
+    prune_memory: Arc<Mutex<std::collections::BTreeMap<String, prune::PruneMemory>>>,
     /// Machine ids to draw before any random one, for a test that needs a known id.
     drawn: Arc<Mutex<std::collections::VecDeque<String>>>,
 }
@@ -235,6 +253,51 @@ impl LoamOs {
     pub fn with_state(mut self, state: impl Into<PathBuf>) -> Self {
         self.state = Some(state.into());
         self
+    }
+
+    /// The plugin, labelling what it makes with the workspace id `id` instead of the one kept in
+    /// the workspace's state ([`host_id`]).
+    #[must_use]
+    pub fn with_host_id(mut self, id: impl Into<String>) -> Self {
+        self.host_id = Some(id.into());
+        self
+    }
+
+    /// The plugin, letting one `host-prune` remove things for at most `budget` instead of
+    /// [`PRUNE_BUDGET`].
+    #[must_use]
+    pub fn with_prune_budget(mut self, budget: Duration) -> Self {
+        self.prune_budget = Some(budget);
+        self
+    }
+
+    /// The workspace's id: the one given, or the one in its state, made there the first time.
+    fn host(&self) -> Result<String, Outcome> {
+        if let Some(id) = &self.host_id {
+            return Ok(id.clone());
+        }
+        let resolved = match &self.state {
+            Some(state) => {
+                let mut cache = self
+                    .resolved_host
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match cache.get(state) {
+                    Some(id) => Ok(id.clone()),
+                    None => host_id::read_or_make(state).inspect(|id| {
+                        cache.insert(state.clone(), id.clone());
+                    }),
+                }
+            }
+            None => Err("the host was built with no state directory".to_owned()),
+        };
+        resolved.map_err(|message| {
+            failure(
+                "HOST_STATE_UNREADABLE",
+                &format!("the workspace's id cannot be had: {message}"),
+                "Check that state/loamos under the workspace is writable and that state/loamos/host-id holds h- and 16 hexadecimal digits, then call again.",
+            )
+        })
     }
 
     fn source(&self, config: &Config) -> Option<Arc<dyn Source>> {
@@ -394,11 +457,16 @@ impl Plugin for LoamOs {
                 self.records.as_deref(),
                 self.journal.as_ref(),
                 (&self.disk, disk_wait),
+                self.host(),
                 self.supervision
                     .as_ref()
                     .and_then(|supervision| supervision.restarted_at()),
             );
         }
+        let host = match self.host() {
+            Ok(host) => host,
+            Err(refusal) => return refusal,
+        };
         let Some(records_arc) = self.records.clone() else {
             return failure(
                 "RECORDS_UNREADABLE",
@@ -407,6 +475,24 @@ impl Plugin for LoamOs {
             );
         };
         let records = records_arc.as_ref();
+        if name == "host-prune" {
+            return prune::Prune {
+                config: &config,
+                runtime: &runtime,
+                records,
+                source: self.source(&config),
+                dirs: self.state.as_deref().map(Dirs::in_state),
+                disk: &self.disk,
+                disk_wait,
+                trimmer: &self.trimmer,
+                lock: &self.machines,
+                host: &host,
+                budget: self.prune_budget.unwrap_or(PRUNE_BUDGET),
+                memory: &self.prune_memory,
+                supervision: self.supervision.as_ref(),
+            }
+            .prune(input, cx);
+        }
         if name == "host-recover" {
             return recover::Recover {
                 config: &config,
@@ -416,6 +502,7 @@ impl Plugin for LoamOs {
                 supervision: self.supervision.as_ref(),
                 lock: &self.machines,
                 disk: &self.disk,
+                host: &host,
             }
             .recover(input, cx);
         }
@@ -435,6 +522,7 @@ impl Plugin for LoamOs {
                 supervision: self.supervision.as_ref(),
                 dirs: self.state.as_deref().map(Dirs::in_state),
                 lock: &self.machines,
+                host: &host,
             };
             return match name {
                 "run-start" => runs.start(input, cx),
@@ -459,6 +547,7 @@ impl Plugin for LoamOs {
             trimmer: &self.trimmer,
             lock: &self.machines,
             supervision: self.supervision.as_ref(),
+            host: &host,
             drawn: &self.drawn,
         };
         match name {
@@ -473,6 +562,7 @@ impl Plugin for LoamOs {
                 disk: &self.disk,
                 disk_wait,
                 supervision: self.supervision.as_ref(),
+                host: &host,
             }
             .inspect(input),
             other => failure(

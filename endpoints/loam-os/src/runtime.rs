@@ -17,6 +17,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 mod measure;
+mod names;
+mod parse;
+
+pub use names::{
+    CACHE_LABEL, HOST_LABEL, LABEL, MADE_BY_LABEL, MOUNTS, SHARED_MOUNT, cache_volume_name,
+    container_name, machine_volumes, volume_name,
+};
+pub use names::{
+    CONTAINER_FOREIGN, CONTAINER_UNOWNED, ContainerOwner, OwnedContainer, Owner, SameStop,
+    StopError, not_ours, stop_container, stop_owned, stop_same,
+};
+use names::{owned_by, unlabelled_value};
+pub use parse::parse_size;
+use parse::{parse_disk, parse_usage};
 
 /// The most of a runtime's output the host reads from one call: its answers are a version, one
 /// name per line, or one JSON document of disk use.
@@ -41,64 +55,6 @@ const MISSING: [&str; 4] = [
     "no container with name or id",
 ];
 
-/// The label on every container and volume the host makes; its value is the machine's id, or
-/// [`CACHE_LABEL`] on a repository's shared cache.
-pub const LABEL: &str = "dev.lushly.loam-os";
-
-/// The value of [`LABEL`] on a repository's shared `downloads` volume, which no one machine owns.
-pub const CACHE_LABEL: &str = "cache";
-
-/// The label `machine-create` puts on a machine's container and its own volumes, whose value is
-/// the call's dispatch id (the host's draw, never a caller's text): after a crash between the
-/// runtime and the record, the rebuild finds exactly what that call made, and nothing of another
-/// workspace's host on the same runtime ([`Runtime::made_by`], M1 step 7). Never on the shared
-/// cache, which no one call owns.
-pub const MADE_BY_LABEL: &str = "dev.lushly.loam-os.made-by";
-
-/// A machine's mounts, in the order the host makes them: the checkout, build output kept while
-/// the machine lives, and package caches (the proposal's [A machine]).
-///
-/// [A machine]: ../../docs/features/active/loam-os/loam-os.proposal.md#a-machine
-pub const MOUNTS: [&str; 3] = ["work", "build", "downloads"];
-
-/// The mount whose volume a repository's machines share until M2 retires it: package caches,
-/// which `machine-destroy` leaves for the repository's next machine (the proposal's
-/// [Warm starts (M2)] and job 08).
-///
-/// [Warm starts (M2)]: ../../docs/features/active/loam-os/loam-os.proposal.md#warm-starts-m2
-pub const SHARED_MOUNT: &str = "downloads";
-
-/// The name of a machine's container.
-pub fn container_name(machine: &str) -> String {
-    format!("loam-os-{machine}")
-}
-
-/// The name of one of a machine's own volumes.
-pub fn volume_name(machine: &str, mount: &str) -> String {
-    format!("loam-os-{machine}-{mount}")
-}
-
-/// The name of a repository's shared `downloads` volume. A machine's id starts `m-`, so this
-/// never names one of a machine's own.
-pub fn cache_volume_name(repository: &str) -> String {
-    format!("loam-os-cache-{repository}")
-}
-
-/// A machine's volumes by mount: its own `work` and `build`, and its repository's shared cache.
-pub fn machine_volumes(machine: &str, repository: &str) -> BTreeMap<String, String> {
-    MOUNTS
-        .iter()
-        .map(|mount| {
-            let name = if *mount == SHARED_MOUNT {
-                cache_volume_name(repository)
-            } else {
-                volume_name(machine, mount)
-            };
-            ((*mount).to_owned(), name)
-        })
-        .collect()
-}
-
 /// Why the runtime did not do what it was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeError {
@@ -106,6 +62,12 @@ pub struct RuntimeError {
     pub message: String,
     /// Whether the runtime answered that the object it was asked about does not exist.
     missing: bool,
+    /// Whether the host itself refused: an object by the name is another workspace's, so the
+    /// host made nothing on it and removed what it had made for it ([`Self::is_foreign`]).
+    foreign: bool,
+    /// The warning's code when nothing was stopped because the container is not this
+    /// workspace's ([`stop_container`]).
+    warning: Option<&'static str>,
 }
 
 impl RuntimeError {
@@ -114,6 +76,8 @@ impl RuntimeError {
         Self {
             message: message.into(),
             missing: false,
+            foreign: false,
+            warning: None,
         }
     }
 
@@ -123,7 +87,43 @@ impl RuntimeError {
         Self {
             message: message.into(),
             missing: true,
+            foreign: false,
+            warning: None,
         }
+    }
+
+    /// An error saying `message`, from the host's own refusal of an object by the name that is
+    /// not the workspace's, after which nothing it made for it is left ([`Self::is_foreign`]).
+    pub fn foreign(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            missing: false,
+            foreign: true,
+            warning: None,
+        }
+    }
+
+    /// An error saying `message`: nothing was stopped, as the container is not this workspace's,
+    /// with the warning's `code` ([`Self::warning`]).
+    pub fn not_ours(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            missing: false,
+            foreign: false,
+            warning: Some(code),
+        }
+    }
+
+    /// The warning's code when nothing was stopped because the container is not this
+    /// workspace's (`CONTAINER_UNOWNED`, `CONTAINER_FOREIGN`).
+    pub fn warning(&self) -> Option<&'static str> {
+        self.warning
+    }
+
+    /// Whether the host refused because an object by the name is another workspace's, and left
+    /// nothing it made for it: an end the host saw, not the runtime's going.
+    pub fn is_foreign(&self) -> bool {
+        self.foreign
     }
 
     /// Whether the runtime ran and answered that the object it was asked about does not exist,
@@ -141,13 +141,23 @@ impl std::fmt::Display for RuntimeError {
 
 impl std::error::Error for RuntimeError {}
 
-/// What carries the host's label, by name, each list sorted.
+/// What carries the host's label, by name, each list sorted: this workspace's own (its
+/// [`HOST_LABEL`] is the workspace's id), and those of another workspace or of a host from before
+/// the workspace's id, which no command touches.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Labelled {
-    /// Labelled containers, running or not.
+    /// This workspace's labelled containers, running or not.
     pub containers: Vec<String>,
-    /// Labelled volumes.
+    /// This workspace's labelled volumes.
     pub volumes: Vec<String>,
+    /// Labelled containers that are not this workspace's.
+    pub other_containers: Vec<String>,
+    /// Labelled volumes that are not this workspace's.
+    pub other_volumes: Vec<String>,
+    /// Of [`Self::other_containers`], those that carry no workspace's id at all: made by a host
+    /// from before the id (M1 step 8), so possibly a machine this workspace's records own, which
+    /// nothing may take as gone ([`crate::recover`]).
+    pub unlabelled_containers: Vec<String>,
 }
 
 /// One volume mounted in a container.
@@ -168,6 +178,8 @@ pub struct ContainerSpec {
     pub name: String,
     /// The machine's id, the value of its [`LABEL`].
     pub machine: String,
+    /// The workspace's id, the value of its [`HOST_LABEL`].
+    pub host: String,
     /// The image, by digest (`<name>@sha256:<hex>`).
     pub image: String,
     /// Processors.
@@ -194,7 +206,8 @@ pub struct StepSpec {
     pub env: BTreeMap<String, String>,
     /// The working directory inside the container, when not the image's own.
     pub workdir: Option<String>,
-    /// How long the step may run before its processes are killed.
+    /// How long the step may run before its `exec` is ended; what it left in the container is
+    /// the caller's to stop ([`stop_container`]).
     pub timeout: Duration,
 }
 
@@ -246,8 +259,8 @@ pub struct StepExit {
     pub timed_out: bool,
     /// How long it ran.
     pub duration: Duration,
-    /// Why its processes could not be stopped at its timeout, when they could not: the step may
-    /// still be running.
+    /// Why its processes could not be stopped at its timeout, when a runtime that stops them
+    /// itself could not. [`CliRuntime`] leaves the stop to its caller, and answers `None`.
     pub stop_error: Option<String>,
 }
 
@@ -359,28 +372,33 @@ pub trait Runtime: Send + Sync {
     /// A [`RuntimeError`] when it does not answer.
     fn version(&self) -> Result<String, RuntimeError>;
 
-    /// What carries the host's label.
+    /// What carries the host's label, the workspace `host`'s apart from the rest.
     ///
     /// # Errors
     /// A [`RuntimeError`] when it does not answer.
-    fn labelled(&self) -> Result<Labelled, RuntimeError>;
+    fn labelled(&self, host: &str) -> Result<Labelled, RuntimeError>;
 
-    /// What `machine-create`'s call with dispatch id `dispatch` made: what carries that value of
-    /// [`MADE_BY_LABEL`].
+    /// What `machine-create`'s call with dispatch id `dispatch` made in the workspace `host`: what
+    /// carries that value of [`MADE_BY_LABEL`] and the workspace's [`HOST_LABEL`], so a rebuild
+    /// never touches another workspace's objects even under the same dispatch id.
     ///
     /// # Errors
     /// A [`RuntimeError`] when it does not answer.
-    fn made_by(&self, dispatch: &str) -> Result<Labelled, RuntimeError>;
+    fn made_by(&self, dispatch: &str, host: &str) -> Result<Labelled, RuntimeError>;
 
-    /// Make the volume `name`, labelled for `machine`, and with [`MADE_BY_LABEL`] when `made_by`
-    /// names the `machine-create` call that makes it.
+    /// Make the volume `name`, labelled for `machine` and the workspace `host`, and with
+    /// [`MADE_BY_LABEL`] when `made_by` names the `machine-create` call that makes it. One that
+    /// exists already is kept when it is the workspace's own, so a repository's shared cache
+    /// serves its next machine; one that is not is never mounted.
     ///
     /// # Errors
-    /// A [`RuntimeError`] when it was not made.
+    /// A [`RuntimeError`] when it was not made, or one by the name exists and is not the
+    /// workspace's.
     fn create_volume(
         &self,
         name: &str,
         machine: &str,
+        host: &str,
         made_by: Option<&str>,
     ) -> Result<(), RuntimeError>;
 
@@ -391,18 +409,21 @@ pub trait Runtime: Send + Sync {
     /// A [`RuntimeError`] when it was not made or did not start.
     fn create_container(&self, spec: &ContainerSpec) -> Result<(), RuntimeError>;
 
-    /// Remove the container `name` with everything running in it. `false` when the runtime
-    /// answered that there was none.
+    /// Remove the container `name` with everything running in it, if it is the workspace
+    /// `host`'s. `false` when the runtime answered that there was none, or the one by that name
+    /// is not the workspace's.
     ///
     /// # Errors
     /// A [`RuntimeError`] when it is still there.
-    fn remove_container(&self, name: &str) -> Result<bool, RuntimeError>;
+    fn remove_container(&self, name: &str, host: &str) -> Result<bool, RuntimeError>;
 
-    /// Remove the volume `name`. `false` when the runtime answered that there was none.
+    /// Remove the volume `name`, if it is the workspace `host`'s when asked just before. `false`
+    /// when the runtime answered that there was none, or the one by that name is not the
+    /// workspace's.
     ///
     /// # Errors
     /// A [`RuntimeError`] when it is still there.
-    fn remove_volume(&self, name: &str) -> Result<bool, RuntimeError>;
+    fn remove_volume(&self, name: &str, host: &str) -> Result<bool, RuntimeError>;
 
     /// Run `step` in the container `container`, appending what it writes (standard output and
     /// standard error together) to the file `log`, and stop its processes at its timeout.
@@ -436,12 +457,22 @@ pub trait Runtime: Send + Sync {
     /// A [`RuntimeError`] when the runtime does not answer, or has no such container.
     fn running(&self, container: &str) -> Result<bool, RuntimeError>;
 
+    /// The container named `name`: its id and whose labels it carries ([`Owner`]), from one
+    /// inspection, so a stop names that id and never a container made under the name since.
+    ///
+    /// # Errors
+    /// A [`RuntimeError`] when the runtime does not answer, or has no such container
+    /// ([`RuntimeError::is_missing`]).
+    fn container_owner(&self, name: &str) -> Result<ContainerOwner, RuntimeError>;
+
     /// Kill every process a step started in the container, from outside: the code is not asked
-    /// to stop. The container and its volumes stay.
+    /// to stop. The container and its volumes stay. It takes only a container one inspection
+    /// found this workspace's, by its id ([`OwnedContainer`]); every stop goes through
+    /// [`stop_container`] or [`stop_owned`].
     ///
     /// # Errors
     /// A [`RuntimeError`] when the runtime did not do it.
-    fn stop_steps(&self, container: &str) -> Result<(), RuntimeError>;
+    fn restart(&self, container: &OwnedContainer) -> Result<(), RuntimeError>;
 
     /// What the container uses now.
     ///
@@ -644,8 +675,62 @@ impl CliRuntime {
             RuntimeError {
                 message: format!("{} exited with {status}: {first}", self.describe(args)),
                 missing: MISSING.iter().any(|phrase| lower.contains(phrase)),
+                foreign: false,
+                warning: None,
             }
         }
+    }
+
+    /// Podman's listings, which have no `.Label` in their templates (its volume reporter exposes
+    /// only `.Labels`): their JSON, each entry's name and labels. Untried on a Podman host.
+    fn labelled_podman(&self, host: &str) -> Result<Labelled, RuntimeError> {
+        let filter = format!("label={LABEL}");
+        let containers = self.run(&["ps", "--all", "--filter", &filter, "--format", "json"])?;
+        let volumes = self.run(&["volume", "ls", "--filter", &filter, "--format", "json"])?;
+        let read = |out: &str, what: &str, name: &dyn Fn(&serde_json::Value) -> Option<String>| {
+            let entries: Vec<serde_json::Value> = if out.trim().is_empty() {
+                Vec::new()
+            } else {
+                serde_json::from_str(out).map_err(|error| {
+                    RuntimeError::new(format!(
+                        "`{} {what} --format json` gave a listing the host cannot read: {error}",
+                        self.program
+                    ))
+                })?
+            };
+            let (mut own, mut other, mut unlabelled) = (Vec::new(), Vec::new(), Vec::new());
+            for entry in &entries {
+                let Some(name) = name(entry) else { continue };
+                let value = entry["Labels"][HOST_LABEL].as_str().unwrap_or("");
+                if owned_by(value, host) {
+                    own.push(name);
+                } else {
+                    if unlabelled_value(value) {
+                        unlabelled.push(name.clone());
+                    }
+                    other.push(name);
+                }
+            }
+            own.sort();
+            other.sort();
+            unlabelled.sort();
+            Ok::<_, RuntimeError>((own, other, unlabelled))
+        };
+        // A container's `Names` is a list, a volume's `Name` a string.
+        let (containers, other_containers, unlabelled_containers) =
+            read(&containers, "ps", &|entry| {
+                entry["Names"][0].as_str().map(str::to_owned)
+            })?;
+        let (volumes, other_volumes, _) = read(&volumes, "volume ls", &|entry| {
+            entry["Name"].as_str().map(str::to_owned)
+        })?;
+        Ok(Labelled {
+            containers,
+            volumes,
+            other_containers,
+            other_volumes,
+            unlabelled_containers,
+        })
     }
 
     fn names(&self, args: &[&str]) -> Result<Vec<String>, RuntimeError> {
@@ -720,36 +805,92 @@ impl Runtime for CliRuntime {
         Ok(version.to_owned())
     }
 
-    fn labelled(&self) -> Result<Labelled, RuntimeError> {
+    fn labelled(&self, host: &str) -> Result<Labelled, RuntimeError> {
+        if self.kind == "podman" {
+            return self.labelled_podman(host);
+        }
         let filter = format!("label={LABEL}");
+        // Each name with its workspace's id. The label's name is a raw string (backticks), so no
+        // quote reaches a batch file standing in for the runtime.
+        let container_format = format!("{{{{.Names}}}}|{{{{.Label `{HOST_LABEL}`}}}}");
+        let containers = self.names(&[
+            "ps",
+            "--all",
+            "--filter",
+            &filter,
+            "--format",
+            &container_format,
+        ])?;
+        let volume_format = format!("{{{{.Name}}}}|{{{{.Label `{HOST_LABEL}`}}}}");
+        let volumes = self.names(&[
+            "volume",
+            "ls",
+            "--filter",
+            &filter,
+            "--format",
+            &volume_format,
+        ])?;
+        let split = |lines: Vec<String>| {
+            let (mut own, mut other, mut unlabelled) = (Vec::new(), Vec::new(), Vec::new());
+            for line in lines {
+                let (name, value) = line.split_once('|').unwrap_or((line.as_str(), ""));
+                if owned_by(value, host) {
+                    own.push(name.to_owned());
+                } else {
+                    if unlabelled_value(value) {
+                        unlabelled.push(name.to_owned());
+                    }
+                    other.push(name.to_owned());
+                }
+            }
+            own.sort();
+            other.sort();
+            unlabelled.sort();
+            (own, other, unlabelled)
+        };
+        let (containers, other_containers, unlabelled_containers) = split(containers);
+        let (volumes, other_volumes, _) = split(volumes);
         Ok(Labelled {
-            containers: self.names(&[
-                "ps",
-                "--all",
-                "--filter",
-                &filter,
-                "--format",
-                "{{.Names}}",
-            ])?,
-            volumes: self.names(&["volume", "ls", "--filter", &filter, "--format", "{{.Name}}"])?,
+            containers,
+            volumes,
+            other_containers,
+            other_volumes,
+            unlabelled_containers,
         })
     }
 
     /// A volume that exists already is kept and the call succeeds, as a repository's shared
     /// cache needs on its second machine: Docker's `volume create` does that by itself, and
     /// Podman's needs `--ignore`.
-    fn made_by(&self, dispatch: &str) -> Result<Labelled, RuntimeError> {
-        let filter = format!("label={MADE_BY_LABEL}={dispatch}");
+    fn made_by(&self, dispatch: &str, host: &str) -> Result<Labelled, RuntimeError> {
+        // Both filters must match: a runtime answers only what carries every label asked for.
+        let made = format!("label={MADE_BY_LABEL}={dispatch}");
+        let owner = format!("label={HOST_LABEL}={host}");
+        if host.is_empty() {
+            return Ok(Labelled::default());
+        }
         Ok(Labelled {
             containers: self.names(&[
                 "ps",
                 "--all",
                 "--filter",
-                &filter,
+                &made,
+                "--filter",
+                &owner,
                 "--format",
                 "{{.Names}}",
             ])?,
-            volumes: self.names(&["volume", "ls", "--filter", &filter, "--format", "{{.Name}}"])?,
+            volumes: self.names(&[
+                "volume",
+                "ls",
+                "--filter",
+                &made,
+                "--filter",
+                &owner,
+                "--format",
+                "{{.Name}}",
+            ])?,
+            ..Labelled::default()
         })
     }
 
@@ -757,24 +898,38 @@ impl Runtime for CliRuntime {
         &self,
         name: &str,
         machine: &str,
+        host: &str,
         made_by: Option<&str>,
     ) -> Result<(), RuntimeError> {
         let label = format!("{LABEL}={machine}");
+        let owner = format!("{HOST_LABEL}={host}");
         let made = made_by.map(|dispatch| format!("{MADE_BY_LABEL}={dispatch}"));
         let mut args = vec!["volume", "create"];
         if self.kind == "podman" {
             args.push("--ignore");
         }
-        args.extend(["--label", &label]);
+        args.extend(["--label", &label, "--label", &owner]);
         if let Some(made) = &made {
             args.extend(["--label", made]);
         }
         args.push(name);
-        self.run(&args).map(drop)
+        self.run(&args)?;
+        // `volume create` keeps a volume that exists with the labels it has: one another
+        // workspace or client made under the name is refused, never mounted.
+        let format = format!("{{{{index .Labels `{HOST_LABEL}`}}}}");
+        let out = self.run(&["volume", "inspect", "--format", &format, name])?;
+        if owned_by(&out, host) {
+            Ok(())
+        } else {
+            Err(RuntimeError::foreign(format!(
+                "volume `{name}` exists and is not this workspace's, so it is not mounted"
+            )))
+        }
     }
 
     fn create_container(&self, spec: &ContainerSpec) -> Result<(), RuntimeError> {
         let label = format!("{LABEL}={}", spec.machine);
+        let owner = format!("{HOST_LABEL}={}", spec.host);
         let made = spec
             .made_by
             .as_ref()
@@ -792,13 +947,15 @@ impl Runtime for CliRuntime {
                 )
             })
             .collect();
+        // Made stopped, so nothing runs in it until every volume it holds is checked.
         let mut args: Vec<&str> = vec![
-            "run",
-            "--detach",
+            "create",
             "--name",
             &spec.name,
             "--label",
             &label,
+            "--label",
+            &owner,
             // No network at all: a step reaches the host's proxy only through its relay, over
             // the runtime's own `exec` (M1 step 6, the network module).
             "--network",
@@ -839,21 +996,84 @@ impl Runtime for CliRuntime {
         // through `PATH`, whose first directories the machine's user owns: a restart (every
         // stop from outside) starts it again, and must never start a branch's own `sleep`.
         args.extend(["--entrypoint", SLEEP, &spec.image, "infinity"]);
-        self.run(&args).map(drop)
+        // `create` answers the new container's id, which names it from here on: a container
+        // another client makes under the name meanwhile is never started or removed.
+        let created = self.run(&args)?;
+        let id = created.trim().to_owned();
+        if id.is_empty() || id.contains(char::is_whitespace) {
+            return Err(RuntimeError::new(format!(
+                "`{} create` did not answer the container's id for `{}`",
+                self.program, spec.name
+            )));
+        }
+        // The engine resolved each volume by name: while the stopped container holds them, none
+        // can be removed and made again under its name, so each is checked now, and the
+        // container starts only when every one is the workspace's.
+        let format = format!("{{{{index .Labels `{HOST_LABEL}`}}}}");
+        for mount in &spec.mounts {
+            // `true` with the error when the label was read and names no workspace of this one:
+            // the host's own refusal. An inspection that failed read nothing, and is the runtime's.
+            let checked = match self.run(&["volume", "inspect", "--format", &format, &mount.volume])
+            {
+                Ok(out) if owned_by(&out, &spec.host) => Ok(()),
+                Ok(_) => Err((
+                    RuntimeError::new(format!("volume `{}` is not this workspace's", mount.volume)),
+                    true,
+                )),
+                Err(error) => Err((error, false)),
+            };
+            if let Err((error, foreign)) = checked {
+                return Err(match self.run(&["rm", "--force", &id]) {
+                    Ok(_) if foreign => RuntimeError::foreign(format!(
+                        "{}, so the container that would mount it was removed unstarted",
+                        error.message
+                    )),
+                    Ok(_) => RuntimeError::new(format!(
+                        "{}, so the container that would mount it was removed unstarted",
+                        error.message
+                    )),
+                    Err(left) => RuntimeError::new(format!(
+                        "{}, and the container that would mount it, made unstarted, could not be removed: {}",
+                        error.message, left.message
+                    )),
+                });
+            }
+        }
+        self.run(&["start", &id]).map(drop)
     }
 
-    fn remove_container(&self, name: &str) -> Result<bool, RuntimeError> {
+    fn remove_container(&self, name: &str, host: &str) -> Result<bool, RuntimeError> {
         // `rm --force` exits 0 for a name that does not exist (Docker 29.9.3, 2026-11-27), so ask
-        // first: a missing one is answered "No such object".
-        match self.run(&["container", "inspect", "--format", "{{.Id}}", name]) {
-            Ok(_) => self.remove(&["rm", "--force", name]),
+        // first: a missing one is answered "No such object". The answer gives the container's id
+        // and the workspace's label on it, and the removal names that id: a container another
+        // client made under the name meanwhile, or another workspace's, is never removed. Docker
+        // 29.9.3 answers `<no value>` for a label the container does not carry. The label's name
+        // is a raw string (backticks), so no quote reaches a batch file standing in for it.
+        let format = format!("{{{{.Id}}}}|{{{{index .Config.Labels `{HOST_LABEL}`}}}}");
+        match self.run(&["container", "inspect", "--format", &format, name]) {
+            Ok(out) => {
+                let (id, value) = out.trim().split_once('|').unwrap_or((out.trim(), ""));
+                if id.is_empty() || !owned_by(value, host) {
+                    return Ok(false);
+                }
+                self.remove(&["rm", "--force", id])
+            }
             Err(error) if error.is_missing() => Ok(false),
             Err(error) => Err(error),
         }
     }
 
-    fn remove_volume(&self, name: &str) -> Result<bool, RuntimeError> {
-        self.remove(&["volume", "rm", name])
+    /// A volume has no id to remove it by, and `volume rm` has no condition, so its label is
+    /// asked just before and the name removed only when it is the workspace's: a volume another
+    /// client makes under the name between the two calls is the window left.
+    fn remove_volume(&self, name: &str, host: &str) -> Result<bool, RuntimeError> {
+        let format = format!("{{{{index .Labels `{HOST_LABEL}`}}}}");
+        match self.run(&["volume", "inspect", "--format", &format, name]) {
+            Ok(out) if owned_by(&out, host) => self.remove(&["volume", "rm", name]),
+            Ok(_) => Ok(false),
+            Err(error) if error.is_missing() => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn run_step(
@@ -915,14 +1135,13 @@ impl Runtime for CliRuntime {
                 stop_error: None,
             }),
             Ok(None) => {
-                // Killing `exec` leaves the step's processes running in the container. A stop that
-                // fails is reported beside the timeout, never instead of it.
-                let stop_error = self.stop_steps(container).err().map(|error| error.message);
+                // Killing `exec` leaves the step's processes running in the container: the caller
+                // stops them, with the one stop that whatever else wanted it shares.
                 Ok(StepExit {
                     code: None,
                     timed_out: true,
                     duration: started.elapsed(),
-                    stop_error,
+                    stop_error: None,
                 })
             }
             Err(error) => Err(RuntimeError::new(format!(
@@ -967,12 +1186,39 @@ impl Runtime for CliRuntime {
         }
     }
 
-    fn stop_steps(&self, container: &str) -> Result<(), RuntimeError> {
+    fn container_owner(&self, name: &str) -> Result<ContainerOwner, RuntimeError> {
+        // Docker answers `<no value>` for a label the container does not carry. The labels'
+        // names are raw strings (backticks), so no quote reaches a batch file standing in for it.
+        let format = format!(
+            "{{{{.Id}}}}|{{{{index .Config.Labels `{LABEL}`}}}}|{{{{index .Config.Labels `{HOST_LABEL}`}}}}"
+        );
+        let out = self.run(&["container", "inspect", "--format", &format, name])?;
+        let mut parts = out.trim().splitn(3, '|');
+        let id = parts.next().unwrap_or("").trim().to_owned();
+        let loam = parts.next().unwrap_or("");
+        let workspace = parts.next().unwrap_or("");
+        if id.is_empty() || id.contains(char::is_whitespace) {
+            return Err(RuntimeError::new(format!(
+                "`{} container inspect` did not answer the id of `{name}`",
+                self.program
+            )));
+        }
+        let owner = if unlabelled_value(loam) {
+            Owner::NotLoam
+        } else if unlabelled_value(workspace) {
+            Owner::Unlabelled
+        } else {
+            Owner::Workspace(workspace.trim().to_owned())
+        };
+        Ok(ContainerOwner { id, owner })
+    }
+
+    fn restart(&self, container: &OwnedContainer) -> Result<(), RuntimeError> {
         // Restarting with no grace kills the container's first process, and with it every
         // process in its namespace; the container comes back idle with its volumes.
         // `-t`: Docker 29 deprecates `--time` for `--timeout`, Podman keeps `--time`, and both
         // take `-t`.
-        self.run(&["restart", "-t", "0", container]).map(drop)
+        self.run(&["restart", "-t", "0", container.id()]).map(drop)
     }
 
     fn usage(&self, container: &str) -> Result<Usage, RuntimeError> {
@@ -1219,85 +1465,6 @@ fn mebibytes(gb: f64) -> u64 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let mib = (gb * 1024.0).round().max(1.0) as u64;
     mib
-}
-
-/// A size as the runtime prints it (`8.44GB`, `1.5GiB`, `0B`), in bytes. Docker's disk sizes are
-/// decimal and its memory sizes binary; both are read.
-pub fn parse_size(text: &str) -> Option<u64> {
-    let text = text.trim();
-    let split = text
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(text.len());
-    let (number, unit) = text.split_at(split);
-    let number: f64 = number.parse().ok()?;
-    let scale: f64 = match unit.trim() {
-        "" | "B" => 1.0,
-        "kB" | "KB" | "k" => 1e3,
-        "MB" | "M" => 1e6,
-        "GB" | "G" => 1e9,
-        "TB" | "T" => 1e12,
-        "KiB" => 1024.0,
-        "MiB" => 1024.0 * 1024.0,
-        "GiB" => 1024.0 * 1024.0 * 1024.0,
-        "TiB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
-        _ => return None,
-    };
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let bytes = (number * scale).round() as u64;
-    Some(bytes)
-}
-
-/// `stats`' `<used> / <limit>|<cpu>%`.
-fn parse_usage(out: &str) -> Option<Usage> {
-    let line = out.lines().find(|line| !line.trim().is_empty())?;
-    let (memory, cpu) = line.split_once('|')?;
-    let used = memory.split('/').next()?;
-    Some(Usage {
-        memory_bytes: parse_size(used)?,
-        cpu_percent: cpu.trim().trim_end_matches('%').trim().parse().ok()?,
-    })
-}
-
-/// Whether a `Labels` field (`k=v,k=v`) carries [`LABEL`].
-fn carries_label(labels: &str) -> bool {
-    labels
-        .split(',')
-        .any(|pair| pair.split('=').next() == Some(LABEL))
-}
-
-/// `system df --verbose --format json`: the labelled volumes and containers' sizes.
-fn parse_disk(out: &str) -> Result<Disk, String> {
-    let document: serde_json::Value = serde_json::from_str(out.trim())
-        .map_err(|error| format!("not one JSON document ({error})"))?;
-    let mut disk = Disk::default();
-    let entries = |key: &str| {
-        document[key]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .to_vec()
-    };
-    for (key, name_key) in [("Volumes", "Name"), ("Containers", "Names")] {
-        for entry in entries(key) {
-            if !entry["Labels"].as_str().is_some_and(carries_label) {
-                continue;
-            }
-            let name = entry[name_key]
-                .as_str()
-                .ok_or_else(|| format!("a labelled entry of {key} has no {name_key}"))?;
-            let size = entry["Size"]
-                .as_str()
-                .and_then(parse_size)
-                .ok_or_else(|| format!("{key} `{name}` has no size the host can read"))?;
-            let into = if key == "Volumes" {
-                &mut disk.volumes
-            } else {
-                &mut disk.containers
-            };
-            into.insert(name.to_owned(), size);
-        }
-    }
-    Ok(disk)
 }
 
 /// Read at most [`MAX_OUTPUT_BYTES`] of `pipe`, lossily as UTF-8.

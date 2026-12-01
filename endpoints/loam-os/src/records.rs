@@ -248,6 +248,9 @@ pub struct SettlingRecord {
     /// When it ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,
+    /// Why a stop of its machine's container did not go ahead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<StopRecord>,
 }
 
 impl SettlingRecord {
@@ -261,6 +264,7 @@ impl SettlingRecord {
             limit: run.limit.clone(),
             reason: run.reason.clone(),
             ended_at: run.ended_at.clone(),
+            stop: run.stop.clone(),
         }
     }
 }
@@ -408,11 +412,28 @@ pub struct RunRecord {
     /// record written before M1 step 9, which reads as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
+    /// Whether `host-prune` removed its log past `retention.logs_days`, keeping the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_expired: Option<bool>,
     /// True when `run-stop` cancelled this run's record without runtime confirmation that its
     /// processes stopped (`STOP_UNCONFIRMED`). While true on a live machine, `run-start` retains
     /// the repository's shared-cache policy guard (#3240).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_unconfirmed: Option<bool>,
+    /// Why a stop of its machine's container did not go ahead, apart from its verdict (M1 step
+    /// 8): the warning's code and message. Absent when every stop took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<StopRecord>,
+}
+
+/// Why a stop did not go ahead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopRecord {
+    /// `CONTAINER_UNOWNED`, `CONTAINER_FOREIGN` or `STOP_UNCONFIRMED`.
+    pub code: String,
+    /// What it said.
+    pub message: String,
 }
 
 /// Whether `run` still constrains its repository's shared-cache network policy: either still
@@ -420,6 +441,12 @@ pub struct RunRecord {
 #[must_use]
 pub fn is_policy_active(run: &RunRecord) -> bool {
     run.state == RunState::Running || run.stop_unconfirmed == Some(true)
+}
+
+/// An instant as a record keeps it, to the second in UTC (`2030-02-03T10:00:00Z`), for epoch
+/// milliseconds `ms`.
+pub fn instant_text(ms: i64) -> String {
+    crate::machines::iso(ms)
 }
 
 /// The run that the call with dispatch id `dispatch` made, if any: how an unsettled `run-start`
@@ -504,6 +531,20 @@ pub trait Records: Send + Sync {
     /// A [`RecordsError`] when it may not be durable. The old record, if any, stands, except when
     /// only the sync after the rename failed: the new one may then stand.
     fn put_run(&self, record: &RunRecord) -> Result<(), RecordsError>;
+
+    /// Remove the run `id`'s record, past its keeping time (`host-prune`). `false` when there was
+    /// none.
+    ///
+    /// # Errors
+    /// A [`RecordsError`] when it is still there.
+    fn remove_run(&self, id: &str) -> Result<bool, RecordsError>;
+
+    /// Remove the machine `id`'s record, past its keeping time (`host-prune`). `false` when there
+    /// was none.
+    ///
+    /// # Errors
+    /// A [`RecordsError`] when it is still there.
+    fn remove_machine(&self, id: &str) -> Result<bool, RecordsError>;
 }
 
 /// The host's records on disk (see the module's documentation for the layout).
@@ -603,6 +644,25 @@ impl FileRecords {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(RecordsError::new(format!(
                 "{} cannot be read: {error}",
+                path.display()
+            ))),
+        }
+    }
+
+    /// Remove the record file `path` of `kind` `id`. Hold `self.lock.write()`.
+    fn remove_locked(path: &Path, kind: &str, id: &str) -> Result<bool, RecordsError> {
+        match fs::remove_file(path) {
+            Ok(()) => {
+                // On Unix the directory is synced, so the removal itself is durable.
+                #[cfg(unix)]
+                if let Some(dir) = path.parent() {
+                    let _ = fs::File::open(dir).and_then(|dir| dir.sync_all());
+                }
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(RecordsError::new(format!(
+                "the {kind} record `{id}` was not removed from {}: {error}",
                 path.display()
             ))),
         }
@@ -785,6 +845,48 @@ impl FileRecords {
         Ok(())
     }
 
+    /// Drop from `machine`'s active index each entry the durable run records no longer back: a
+    /// run whose file is gone (a crash at its start, between the entry and the file), or whose
+    /// record is final with no hold (a crash at its end, between the file and the entry's
+    /// removal). Hold `self.lock.write()`; done before anything is removed, so neither crash
+    /// window blocks retention for good.
+    fn reconcile_active_locked(&self, machine: &str) -> Result<(), RecordsError> {
+        let Some(index) = self.read_index_unlocked(ACTIVE_BY_MACHINE, machine)? else {
+            return Ok(());
+        };
+        let mut kept = Vec::new();
+        for id in &index.runs {
+            if let Some(run) = self.read_unlocked::<RunRecord>(&self.file(RUNS, id)?)?
+                && run.machine == machine
+                && is_policy_active(&run)
+            {
+                kept.push(id.clone());
+            }
+        }
+        if kept == index.runs {
+            return Ok(());
+        }
+        let path = self.file(ACTIVE_BY_MACHINE, machine)?;
+        if kept.is_empty() {
+            Self::remove_locked(&path, ACTIVE_BY_MACHINE, machine)?;
+            return Ok(());
+        }
+        let bytes = serialize_record(
+            ACTIVE_BY_MACHINE,
+            machine,
+            &MachineRunsIndex {
+                v: RECORD_VERSION,
+                runs: kept,
+            },
+        )?;
+        write_atomically(&path, &bytes).map_err(|error| {
+            RecordsError::new(format!(
+                "the active runs index `{machine}` was not written to {}: {error}",
+                path.display()
+            ))
+        })
+    }
+
     fn read_index_unlocked(
         &self,
         kind: &str,
@@ -792,7 +894,7 @@ impl FileRecords {
     ) -> Result<Option<MachineRunsIndex>, RecordsError> {
         let path = self.file(kind, machine)?;
         match fs::read(&path) {
-            Ok(bytes) => parse(&path, &bytes).map(Some),
+            Ok(bytes) => parse_as(&path, &bytes, false).map(Some),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(RecordsError::new(format!(
                 "{} cannot be read: {error}",
@@ -973,6 +1075,86 @@ impl Records for FileRecords {
         }
         Ok(())
     }
+
+    /// The run's file goes first, then its id from its machine's index (#3247): a crash between
+    /// leaves the index naming a missing file, which [`Records::machine_runs`] skips. A run the
+    /// active index names, or that is still policy-active, is never removed.
+    fn remove_run(&self, id: &str) -> Result<bool, RecordsError> {
+        let run_path = self.file(RUNS, id)?;
+        let _guard = self
+            .lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(run) = self.read_unlocked::<RunRecord>(&run_path)? else {
+            return Ok(false);
+        };
+        self.ensure_index_locked()?;
+        self.reconcile_active_locked(&run.machine)?;
+        let active = self
+            .read_index_unlocked(ACTIVE_BY_MACHINE, &run.machine)?
+            .is_some_and(|index| index.runs.contains(&run.id));
+        if active || is_policy_active(&run) {
+            return Err(RecordsError::new(format!(
+                "the run `{id}` is still active on machine `{}` (running, or stopped without the runtime confirming it), so its record is kept",
+                run.machine
+            )));
+        }
+        let removed = Self::remove_locked(&run_path, RUNS, id)?;
+        let index_path = self.file(BY_MACHINE, &run.machine)?;
+        if let Some(mut index) = self.read_index_unlocked(BY_MACHINE, &run.machine)? {
+            index.runs.retain(|listed| listed != id);
+            if index.runs.is_empty() {
+                Self::remove_locked(&index_path, BY_MACHINE, &run.machine)?;
+            } else {
+                let bytes = serialize_record(BY_MACHINE, &run.machine, &index)?;
+                write_atomically(&index_path, &bytes).map_err(|error| {
+                    RecordsError::new(format!(
+                        "the machine runs index `{}` was not written to {}: {error}",
+                        run.machine,
+                        index_path.display()
+                    ))
+                })?;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// The machine's record and its index files go together (#3247), and only when no run's
+    /// record of it is left and no active entry names it.
+    fn remove_machine(&self, id: &str) -> Result<bool, RecordsError> {
+        let path = self.file(MACHINES, id)?;
+        let _guard = self
+            .lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.ensure_index_locked()?;
+        self.reconcile_active_locked(id)?;
+        let active = self
+            .read_index_unlocked(ACTIVE_BY_MACHINE, id)?
+            .is_some_and(|index| !index.runs.is_empty());
+        let listed = self
+            .read_index_unlocked(BY_MACHINE, id)?
+            .map_or_else(Vec::new, |index| index.runs);
+        let mut left = Vec::new();
+        for run in &listed {
+            if self
+                .read_unlocked::<RunRecord>(&self.file(RUNS, run)?)?
+                .is_some()
+            {
+                left.push(run.as_str());
+            }
+        }
+        if active || !left.is_empty() {
+            return Err(RecordsError::new(format!(
+                "machine `{id}` still has runs' records ({}), so its record is kept",
+                left.join(", ")
+            )));
+        }
+        let removed = Self::remove_locked(&path, MACHINES, id)?;
+        Self::remove_locked(&self.file(BY_MACHINE, id)?, BY_MACHINE, id)?;
+        Self::remove_locked(&self.file(ACTIVE_BY_MACHINE, id)?, ACTIVE_BY_MACHINE, id)?;
+        Ok(removed)
+    }
 }
 
 /// An id is a file name: lowercase letters, digits and `-`, at most 64, starting with a letter
@@ -1003,6 +1185,17 @@ pub fn is_record_id(id: &str) -> bool {
 }
 
 fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T, RecordsError> {
+    parse_as(path, bytes, true)
+}
+
+/// [`parse`], for a file that names no record of its own when `named` is false: a machine's run
+/// index (#3247), whose name is its machine's id and which holds only run ids, each checked when
+/// its run's own file is read.
+fn parse_as<T: DeserializeOwned>(
+    path: &Path,
+    bytes: &[u8],
+    named: bool,
+) -> Result<T, RecordsError> {
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| {
         RecordsError::new(format!("{} is not a record: {error}", path.display()))
     })?;
@@ -1012,6 +1205,15 @@ fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T, RecordsErr
             "{} is a record of version {}, and this host reads version {RECORD_VERSION}",
             path.display(),
             version.map_or_else(|| "none".to_owned(), |v| v.to_string())
+        )));
+    }
+    // A record names itself by its file: an id inside it that differs (a hand edit, a copied
+    // file) would let a command that makes paths from records act on another record's files.
+    let stem = path.file_stem().and_then(|stem| stem.to_str());
+    if named && value.get("id").and_then(serde_json::Value::as_str) != stem {
+        return Err(RecordsError::new(format!(
+            "{} holds a record whose id is not its file's name",
+            path.display()
         )));
     }
     serde_json::from_value(value)
@@ -1079,352 +1281,4 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn machine(id: &str, state: MachineState) -> MachineRecord {
-        MachineRecord {
-            v: RECORD_VERSION,
-            id: id.to_owned(),
-            repository: "example-repo".to_owned(),
-            branch: "fix/tokens".to_owned(),
-            size: Some("standard".to_owned()),
-            limits: None,
-            image: Some(ImageRecord {
-                name: "example-image".to_owned(),
-                digest: format!("sha256:{}", "a".repeat(64)),
-            }),
-            state,
-            created_at: Some("2030-02-03T10:00:00Z".to_owned()),
-            expires_at: None,
-            destroyed_at: None,
-            destroyed_by: None,
-            reason: None,
-            container: Some(crate::runtime::container_name(id)),
-            volumes: crate::runtime::machine_volumes(id, "example-repo"),
-            dispatch_id: None,
-            stop_pending: false,
-            last_run: None,
-            settling: None,
-        }
-    }
-
-    fn run(id: &str, state: RunState) -> RunRecord {
-        RunRecord {
-            v: RECORD_VERSION,
-            id: id.to_owned(),
-            machine: "m-01".to_owned(),
-            head: "3f9a2c4e5b6d7081928374a5b6c7d8e9f0a1b2c3".to_owned(),
-            base: Some("0f".repeat(20)),
-            tree: None,
-            state,
-            fault: None,
-            failed: None,
-            limit: None,
-            usage: None,
-            reason: None,
-            recovered: None,
-            steps: vec![StepRecord {
-                label: "validate".to_owned(),
-                args: vec!["pnpm".to_owned(), "verify".to_owned()],
-                env: None,
-                timeout_seconds: Some(5400),
-                pass_line: None,
-                network: "none".to_owned(),
-                code: None,
-                timed_out: None,
-                duration_ms: None,
-                log_start: None,
-                log_end: None,
-                host_env: None,
-                connections: None,
-            }],
-            branch: None,
-            size: None,
-            image: None,
-            outputs: Vec::new(),
-            log: None,
-            started_at: Some("2030-02-03T10:00:00Z".to_owned()),
-            ended_at: None,
-            dispatch_id: None,
-            stop_unconfirmed: None,
-        }
-    }
-
-    #[test]
-    fn records_survive_a_new_host_process() {
-        let dir = tempfile::tempdir().unwrap();
-        let records = FileRecords::in_state(dir.path());
-        assert!(records.machines().unwrap().is_empty());
-        assert_eq!(records.run("r-1").unwrap(), None);
-        records
-            .put_machine(&machine("m-01", MachineState::Ready))
-            .unwrap();
-        records
-            .put_machine(&machine("m-02", MachineState::Busy))
-            .unwrap();
-        records.put_run(&run("r-1", RunState::Running)).unwrap();
-        // Replacing a record keeps one file for it.
-        let mut passed = run("r-1", RunState::Passed);
-        passed.ended_at = Some("2030-02-03T10:10:00Z".to_owned());
-        records.put_run(&passed).unwrap();
-        drop(records);
-
-        let again = FileRecords::in_state(dir.path());
-        assert_eq!(
-            again.root(),
-            dir.path().join("loamos").join("records").as_path()
-        );
-        let machines = again.machines().unwrap();
-        assert_eq!(
-            machines.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-            ["m-01", "m-02"]
-        );
-        assert_eq!(machines[1], machine("m-02", MachineState::Busy));
-        assert_eq!(again.runs().unwrap(), vec![passed.clone()]);
-        assert_eq!(again.run("r-1").unwrap(), Some(passed));
-        assert_eq!(
-            fs::read_dir(again.root().join("runs")).unwrap().count(),
-            1,
-            "no temporary file is left"
-        );
-    }
-
-    #[test]
-    fn a_record_is_camel_case_json_with_its_version() {
-        let dir = tempfile::tempdir().unwrap();
-        let records = FileRecords::new(dir.path());
-        records
-            .put_machine(&machine("m-01", MachineState::Ready))
-            .unwrap();
-        let text = fs::read_to_string(dir.path().join("machines").join("m-01.json")).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["v"], 1);
-        assert_eq!(value["for"], "fix/tokens");
-        assert_eq!(value["createdAt"], "2030-02-03T10:00:00Z");
-        assert_eq!(value["volumes"]["work"], "loam-os-m-01-work");
-        assert!(value.get("destroyedBy").is_none());
-        assert!(text.ends_with('\n'));
-    }
-
-    #[test]
-    fn a_crash_before_the_rename_leaves_the_old_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let records = FileRecords::new(dir.path());
-        let old = machine("m-01", MachineState::Busy);
-        records.put_machine(&old).unwrap();
-        // What a crash between the temporary file's write and its rename leaves: a torn
-        // temporary file beside the record.
-        fs::write(
-            dir.path().join("machines").join(".m-01.json.1.0.tmp"),
-            b"{\"v\":1,\"id\":\"m-01\",\"sta",
-        )
-        .unwrap();
-        assert_eq!(records.machines().unwrap(), vec![old.clone()]);
-        assert_eq!(records.machine("m-01").unwrap(), Some(old));
-    }
-
-    #[test]
-    fn a_record_that_is_not_one_is_an_error_that_names_its_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let records = FileRecords::new(dir.path());
-        fs::create_dir_all(dir.path().join("runs")).unwrap();
-        fs::write(dir.path().join("runs").join("r-1.json"), b"{\"v\":1").unwrap();
-        let error = records.runs().unwrap_err();
-        assert!(error.message.contains("r-1.json"), "{error}");
-        fs::write(
-            dir.path().join("runs").join("r-1.json"),
-            b"{\"v\":2,\"id\":\"r-1\"}",
-        )
-        .unwrap();
-        let error = records.run("r-1").unwrap_err();
-        assert!(error.message.contains("version 2"), "{error}");
-    }
-
-    #[test]
-    fn an_id_is_never_a_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let records = FileRecords::new(dir.path());
-        for bad in [
-            "",
-            "../m-01",
-            "m/01",
-            ".m-01",
-            "m_01",
-            "M-01",
-            "con",
-            "nul",
-            "m01",
-            &format!("m-{}", "1".repeat(63)),
-        ] {
-            assert!(records.machine(bad).is_err(), "{bad}");
-            assert!(
-                records
-                    .put_machine(&machine(bad, MachineState::Ready))
-                    .is_err(),
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_write_that_fails_leaves_no_temporary_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let records = FileRecords::new(dir.path());
-        let old = machine("m-01", MachineState::Ready);
-        records.put_machine(&old).unwrap();
-        // A directory where the record's file goes cannot be renamed over.
-        let blocked = FileRecords::new(dir.path().join("blocked"));
-        fs::create_dir_all(
-            dir.path()
-                .join("blocked")
-                .join("machines")
-                .join("m-01.json"),
-        )
-        .unwrap();
-        assert!(blocked.put_machine(&old).is_err());
-        let left: Vec<_> = fs::read_dir(dir.path().join("blocked").join("machines"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(left, ["m-01.json"]);
-    }
-
-    #[test]
-    fn states_read_as_the_commands_name_them() {
-        assert_eq!(
-            serde_json::to_value(RunState::TimedOut).unwrap(),
-            "timed-out"
-        );
-        assert_eq!(
-            serde_json::to_value(RunState::OverLimit).unwrap(),
-            "over-limit"
-        );
-        assert_eq!(
-            serde_json::to_value(MachineState::Destroyed).unwrap(),
-            "destroyed"
-        );
-        assert!(!MachineState::Destroyed.is_active());
-        assert!(MachineState::Broken.is_active());
-        assert!(RunState::Lost.is_final());
-        assert!(!RunState::Running.is_final());
-    }
-
-    #[test]
-    fn machine_runs_reads_only_that_machines_runs_with_many_retained_runs() {
-        let dir = tempfile::tempdir().unwrap();
-        let records = FileRecords::new(dir.path());
-        for machine_idx in 0..20 {
-            let m = format!("m-other{machine_idx:02}");
-            for run_idx in 0..10 {
-                let mut r = run(
-                    &format!("r-o{machine_idx:02}-{run_idx:02}"),
-                    RunState::Passed,
-                );
-                r.machine.clone_from(&m);
-                records.put_run(&r).unwrap();
-            }
-        }
-        let mut mine_a = run("r-mine01", RunState::Passed);
-        mine_a.machine = "m-target".to_owned();
-        let mut mine_b = run("r-mine02", RunState::Running);
-        mine_b.machine = "m-target".to_owned();
-        records.put_run(&mine_a).unwrap();
-        records.put_run(&mine_b).unwrap();
-
-        // Reading `m-target` reads only its 2 runs, not the 200 retained runs on other machines.
-        let before = records.record_reads();
-        let found = records.machine_runs("m-target").unwrap();
-        let after = records.record_reads();
-        assert_eq!(found, vec![mine_a, mine_b]);
-        assert_eq!(after - before, 2);
-
-        // Reading a machine with no runs does 0 run record reads.
-        let before = records.record_reads();
-        assert!(records.machine_runs("m-empty").unwrap().is_empty());
-        assert_eq!(records.record_reads() - before, 0);
-    }
-
-    #[test]
-    fn an_unindexed_workspace_backfills_once_and_skips_missing_files() {
-        let dir = tempfile::tempdir().unwrap();
-        // Write raw run files without a `by-machine/` directory (upgraded workspace).
-        let runs_dir = dir.path().join("runs");
-        fs::create_dir_all(&runs_dir).unwrap();
-        let mut r1 = run("r-legacy1", RunState::Passed);
-        r1.machine = "m-01".to_owned();
-        let mut r2 = run("r-legacy2", RunState::Passed);
-        r2.machine = "m-02".to_owned();
-        fs::write(
-            runs_dir.join("r-legacy1.json"),
-            serde_json::to_vec_pretty(&r1).unwrap(),
-        )
-        .unwrap();
-        fs::write(
-            runs_dir.join("r-legacy2.json"),
-            serde_json::to_vec_pretty(&r2).unwrap(),
-        )
-        .unwrap();
-
-        let records = FileRecords::new(dir.path());
-        assert_eq!(records.machine_runs("m-01").unwrap(), vec![r1.clone()]);
-        assert!(dir.path().join("by-machine").is_dir());
-
-        // Subsequent look reads only m-01's 1 run.
-        let before = records.record_reads();
-        assert_eq!(records.machine_runs("m-01").unwrap(), vec![r1]);
-        assert_eq!(records.record_reads() - before, 1);
-
-        // Removing a run file (as host-prune or a mid-write crash does) is skipped cleanly.
-        fs::remove_file(runs_dir.join("r-legacy1.json")).unwrap();
-        assert!(records.machine_runs("m-01").unwrap().is_empty());
-        records.rebuild_index().unwrap();
-        assert!(!dir.path().join("by-machine").join("m-01.json").exists());
-        assert_eq!(records.machine_runs("m-02").unwrap(), vec![r2]);
-    }
-
-    #[test]
-    fn an_interrupted_backfill_retries_until_ready_marker_exists() {
-        let dir = tempfile::tempdir().unwrap();
-        let runs_dir = dir.path().join("runs");
-        fs::create_dir_all(&runs_dir).unwrap();
-        // Simulate a crash right after creating `by-machine/` before writing its `.ready` marker.
-        fs::create_dir_all(dir.path().join("by-machine")).unwrap();
-        let mut r1 = run("r-legacy1", RunState::Running);
-        r1.machine = "m-01".to_owned();
-        let mut r2 = run("r-legacy2", RunState::Passed);
-        r2.machine = "m-02".to_owned();
-        fs::write(
-            runs_dir.join("r-legacy1.json"),
-            serde_json::to_vec_pretty(&r1).unwrap(),
-        )
-        .unwrap();
-        fs::write(
-            runs_dir.join("r-legacy2.json"),
-            serde_json::to_vec_pretty(&r2).unwrap(),
-        )
-        .unwrap();
-
-        let records = FileRecords::new(dir.path());
-        assert_eq!(records.machine_runs("m-01").unwrap(), vec![r1.clone()]);
-        assert_eq!(
-            records.active_machine_runs("m-01").unwrap(),
-            vec![r1.clone()]
-        );
-        assert_eq!(records.machine_runs("m-02").unwrap(), vec![r2]);
-        assert!(records.active_machine_runs("m-02").unwrap().is_empty());
-        assert_eq!(
-            fs::read(dir.path().join("by-machine").join(".ready")).unwrap(),
-            b"v2\n"
-        );
-
-        // An older v1 `.ready` marker (`1\n`) without `active/` also triggers a full backfill.
-        let _ = fs::remove_dir_all(dir.path().join("active"));
-        fs::write(dir.path().join("by-machine").join(".ready"), b"1\n").unwrap();
-        assert_eq!(records.active_machine_runs("m-01").unwrap(), vec![r1]);
-        assert_eq!(
-            fs::read(dir.path().join("by-machine").join(".ready")).unwrap(),
-            b"v2\n"
-        );
-    }
-}
+mod tests;

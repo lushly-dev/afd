@@ -11,7 +11,7 @@ use std::sync::Arc;
 use loam_os_host::LoamOs;
 use loam_os_host::records::{
     ActorRecord, ImageRecord, MachineRecord, MachineState, RECORD_VERSION, Records, RunRecord,
-    RunState, StepRecord,
+    RunState, StepRecord, instant_text,
 };
 use loam_os_host::runtime::{CACHE_LABEL, SHARED_MOUNT, container_name, machine_volumes};
 use serde_json::{Map, Value, json};
@@ -90,7 +90,7 @@ pub(crate) enum Use {
 
 /// Each part of a fixture, as a path of keys (`*` for any key, `[]` for any item of a list),
 /// and what the harness does with it. The longest matching path decides.
-pub(crate) const PARTS: [(&str, Use); 53] = [
+pub(crate) const PARTS: [(&str, Use); 55] = [
     ("/app", Use::Note),
     ("/now", Use::Applied("the host's clock")),
     ("/host/name", Use::Note),
@@ -210,7 +210,17 @@ pub(crate) const PARTS: [(&str, Use); 53] = [
     ),
     ("/runtime/note", Use::Note),
     ("/records/note", Use::Note),
-    ("/records/expired", Use::Later("step 8")),
+    (
+        "/records/expired/runs",
+        Use::Applied("runs' records past recordsDays on the fixture's destroyed machine"),
+    ),
+    (
+        "/records/expired/logs",
+        Use::Applied("as many of those runs with a log on the host's disk"),
+    ),
+    // What the logs hold: the harness writes small ones, so the prune's `freedGb` is the
+    // leftovers' and theirs.
+    ("/records/expired/logsGb", Use::Note),
 ];
 
 /// Every leaf of `value` as a path of keys: a scalar, or a list of scalars.
@@ -403,7 +413,9 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
         ended_at: None,
         // A test's own fixture may name the call that made it; the scenarios' do not.
         dispatch_id: text(&run["dispatchId"]),
+        log_expired: None,
         stop_unconfirmed: None,
+        stop: None,
     }
 }
 
@@ -457,11 +469,60 @@ fn head_steps(head: &Value, allowed_host: Option<&str>) -> BTreeMap<String, Step
                 until_stopped: step["exceeds"] == json!("disk"),
                 requests: requests(&step["connections"], allowed_host),
                 ends_relay: false,
+                starts_late_ms: 0,
+                leaves_process: false,
                 stall_relay: None,
             };
             (text(&step["label"]).unwrap(), script)
         })
         .collect()
+}
+
+/// The fixture's `records.expired`: runs that ended ten days past `retention.recordsDays` before
+/// `now`, on the fixture's destroyed machine, and a log on the host's disk for as many as it
+/// says, where the host keeps them (`state/loamos/logs`).
+fn seed_expired(
+    fixture: &Value,
+    records: &MemoryRecords,
+    root: &std::path::Path,
+    now: Option<afd::ClockInstant>,
+) {
+    let expired = &fixture["records"]["expired"];
+    let runs = expired["runs"].as_u64().unwrap_or(0);
+    if runs == 0 {
+        return;
+    }
+    let logs = expired["logs"].as_u64().unwrap_or(0);
+    let machine = records
+        .machines()
+        .unwrap()
+        .into_iter()
+        .find(|machine| machine.state == MachineState::Destroyed)
+        .expect("a fixture's expired runs need a destroyed machine to have run on");
+    let days = fixture["retention"]["recordsDays"].as_i64().unwrap() + 10;
+    let ended = now
+        .expect("a fixture with expired runs sets now")
+        .as_millis()
+        - days * 86_400_000;
+    let head = fixture["branches"]["main"].as_str().unwrap();
+    let log_dir = root.join("state").join("loamos").join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    for n in 1..=runs {
+        let id = format!("r-old-{n:02}");
+        let run = run_record(
+            &machine.id,
+            &json!({ "id": id, "head": head, "base": head, "state": "passed" }),
+        );
+        let mut run = run;
+        run.started_at = Some(instant_text(ended));
+        run.ended_at = Some(instant_text(ended));
+        if n <= logs {
+            let log = log_dir.join(format!("{id}.log"));
+            std::fs::write(&log, format!("the log of an old run, {id}\n")).unwrap();
+            run.log = Some(log.to_string_lossy().into_owned());
+        }
+        records.put_run(&run).unwrap();
+    }
 }
 
 /// A fresh host seeded from a fixture, with handles on its fakes.
@@ -481,6 +542,8 @@ pub(crate) struct Seeded {
     pub(crate) storage: FlakyStorage,
     /// What the host's proxy reaches an allowed host through.
     pub(crate) dialer: Arc<FakeDialer>,
+    /// The host's clock, stopped at the fixture's `now`, which a test may move.
+    pub(crate) clock: Option<afd::ManualClock>,
     /// What the plugin shares with the supervisor.
     pub(crate) supervision: Arc<loam_os_host::supervisor::Supervision>,
     _dir: tempfile::TempDir,
@@ -509,6 +572,9 @@ pub(crate) const RECOVER_EVERY: std::time::Duration = std::time::Duration::from_
 
 /// The version the fake runtime answers with.
 pub(crate) const RUNTIME_VERSION: &str = "29.9.3";
+
+/// The workspace id a seeded host labels what it makes with.
+pub(crate) const HOST_ID: &str = "h-0000000000000001";
 
 /// A fresh host from `fixture` (already merged over its base).
 pub(crate) fn seed(fixture: &Value) -> Seeded {
@@ -663,7 +729,7 @@ fn seed_from(
         let present = machine["runtime"]["present"] != json!(false);
         let container = active.then(|| container_name(&id));
         let volumes: BTreeMap<String, String> = if active {
-            machine_volumes(&id, &repository)
+            machine_volumes(&id, &repository, HOST_ID)
         } else {
             BTreeMap::new()
         };
@@ -751,6 +817,11 @@ fn seed_from(
         if let Some(dispatch) = object["madeBy"].as_str() {
             runtime.label_made_by(name, dispatch);
         }
+        // And which workspace's it is: the tests' own unless it says, `null` for the host's label
+        // alone, from before the id.
+        if let Some(owner) = object.get("owner") {
+            runtime.label_owner(name, owner.as_str());
+        }
     }
 
     // The data disk is the operator's figure, and holds what the fixture says it does.
@@ -768,6 +839,7 @@ fn seed_from(
         .map(|now| afd::ClockInstant::parse(now).unwrap_or_else(|error| panic!("now: {error}")));
     prepare(&runtime);
     let (dir, root) = super::workspace(&umbel_toml(fixture));
+    seed_expired(fixture, &records, &root, now);
     // The host's own proxy, which reaches only the test's listener.
     let dialer = FakeDialer::new();
     let proxy = Arc::new(loam_os_host::network::Proxy::new(dialer.clone()));
@@ -779,9 +851,16 @@ fn seed_from(
             .with_runtime(runtime.clone())
             .with_source(source.clone())
             .with_records(records.clone())
-            .with_supervision(Arc::clone(&supervision)),
+            .with_supervision(Arc::clone(&supervision))
+            .with_host_id(HOST_ID),
     );
-    let host = Arc::new(super::host(&root, plugin, Some(storage.clone()), now));
+    let clock = now.map(afd::fixed_clock);
+    let host = Arc::new(super::host_on(
+        &root,
+        plugin,
+        Some(storage.clone()),
+        clock.clone(),
+    ));
     // The host starts over the fixture's records, as a host that restarted does; the harness
     // waits for its rebuild ([`Seeded::started`]).
     super::supervise(&host, supervisor);
@@ -793,6 +872,7 @@ fn seed_from(
         records,
         storage,
         dialer,
+        clock,
         supervision,
         _dir: dir,
     }

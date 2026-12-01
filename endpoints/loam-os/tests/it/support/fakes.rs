@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 
 use loam_os_host::records::{MachineRecord, Records, RecordsError, RunRecord};
 use loam_os_host::runtime::{
-    CHECKOUT_LABEL, ContainerSpec, Copied, Disk, DiskUsage, Labelled, MachineDisk, Memory,
-    Omission, Process, RelayIo, Runtime, RuntimeError, StepExit, StepSpec, Usage,
+    CHECKOUT_LABEL, ContainerOwner, ContainerSpec, Copied, Disk, DiskUsage, Labelled, MachineDisk,
+    Memory, Omission, OwnedContainer, Owner, Process, RelayIo, Runtime, RuntimeError, StepExit,
+    StepSpec, Usage,
 };
 
+use super::fixture::HOST_ID;
 use super::network::{self, Relay};
 use loam_os_host::source::{Prepared, Source, SourceError};
 use umbel::JournalStorage;
@@ -52,6 +54,12 @@ pub(crate) struct StepScript {
     pub(crate) requests: Vec<String>,
     /// Whether its relay ends while it runs, after its requests, as one that crashed would.
     pub(crate) ends_relay: bool,
+    /// How long its `exec` takes to start its process in the container, as a slow runtime's
+    /// does: a restart before then does not reach it.
+    pub(crate) starts_late_ms: u64,
+    /// Whether it leaves a process running when it exits, as a step that backgrounds one does:
+    /// only a restart of the container ends it.
+    pub(crate) leaves_process: bool,
     /// Open a connection for this `CONNECT` request and flood its queue while keeping the fake
     /// carrier alive on undrained output, as Docker/Podman `exec` do (#3374).
     pub(crate) stall_relay: Option<String>,
@@ -59,6 +67,9 @@ pub(crate) struct StepScript {
 
 #[derive(Debug, Clone)]
 struct FakeContainer {
+    /// Its own id, as the runtime answers an inspection: a new container at the same name has
+    /// a new one.
+    id: String,
     machine: String,
     memory_bytes: u64,
     /// The commit its checkout put in `work`.
@@ -83,7 +94,12 @@ struct FakeContainer {
 
 impl FakeContainer {
     fn new(machine: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            id: format!(
+                "cid-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ),
             machine: machine.to_owned(),
             memory_bytes: 0,
             head: None,
@@ -117,10 +133,25 @@ struct RuntimeState {
     labelled_error: Option<String>,
     containers: BTreeMap<String, FakeContainer>,
     volumes: BTreeMap<String, String>,
+    /// The workspace id each container and volume carries (`HOST_LABEL`); one held with none
+    /// is any workspace's, as a fixture seeds it, and one with an empty id carries the host's
+    /// label alone, as a host from before the workspace's id made it.
+    container_owners: BTreeMap<String, Option<String>>,
+    volume_owners: BTreeMap<String, Option<String>>,
+    /// Removals of these names that take this long, then fail.
+    slow_failures: BTreeMap<String, Duration>,
+    /// How many removals of each name were asked for.
+    removal_attempts: BTreeMap<String, usize>,
     sizes: BTreeMap<String, u64>,
     scripts: BTreeMap<String, VecDeque<StepScript>>,
     stopped: Vec<String>,
     container_error: Option<String>,
+    inspect_error: Option<String>,
+    /// How many of the next inspections fail, as ones that time out do.
+    inspections_to_fail: u32,
+    /// Containers that carry no Loam OS label at all: not listed as labelled.
+    unrelated: BTreeSet<String>,
+    copy_error: Option<String>,
     specs: Vec<ContainerSpec>,
     disk_delay: Option<Duration>,
     disk_calls: usize,
@@ -199,6 +230,10 @@ struct RuntimeState {
     /// Whether stopping what a step left running waits until [`FakeRuntime::release_stops`],
     /// and how many stops are waiting: the gap between two steps, held open.
     hold_stops: bool,
+    /// Whether a container's make waits until [`FakeRuntime::release_creates`], and how many
+    /// are waiting.
+    hold_creates: bool,
+    held_creates: usize,
     held_stops: usize,
     /// Every caller's step's environment, as `(container, label, env)`, and every request a
     /// step made with the proxy's status, as `(label, request, status)`.
@@ -211,10 +246,11 @@ struct RuntimeState {
 }
 
 /// A container runtime that answers what it is told, or that it cannot be reached.
-#[derive(Debug)]
 pub(crate) struct FakeRuntime {
     kind: String,
     state: Mutex<RuntimeState>,
+    /// Run once at the start of the next removal of anything.
+    before_removal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Woken when steps are released or stopped.
     wake: Condvar,
 }
@@ -229,6 +265,7 @@ impl FakeRuntime {
                 ..RuntimeState::default()
             }),
             wake: Condvar::new(),
+            before_removal: Mutex::new(None),
         }
     }
 
@@ -241,6 +278,7 @@ impl FakeRuntime {
                 ..RuntimeState::default()
             }),
             wake: Condvar::new(),
+            before_removal: Mutex::new(None),
         }
     }
 
@@ -385,6 +423,36 @@ impl FakeRuntime {
         true
     }
 
+    /// Hold every container's make, after its volumes are made, until
+    /// [`Self::release_creates`].
+    pub(crate) fn hold_creates(&self) {
+        locked(&self.state).hold_creates = true;
+    }
+
+    /// Let held makes, and every later one, finish.
+    pub(crate) fn release_creates(&self) {
+        locked(&self.state).hold_creates = false;
+        self.wake.notify_all();
+    }
+
+    /// Wait at most `within` until a container's make is held.
+    pub(crate) fn wait_for_a_held_create(&self, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        let mut state = locked(&self.state);
+        while state.held_creates == 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .wake
+                .wait_timeout(state, left.min(Duration::from_millis(20)))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+
     /// Hold every stop of what a step left running, which the supervisor makes between two
     /// steps, until [`Self::release_stops`].
     pub(crate) fn hold_stops(&self) {
@@ -515,12 +583,27 @@ impl FakeRuntime {
     }
 
     /// Hold a labelled container for `machine` that the host may or may not have recorded,
-    /// using `bytes` of disk.
+    /// using `bytes` of disk, carrying the tests' workspace id ([`HOST_ID`]).
     pub(crate) fn hold_container(&self, name: &str, machine: &str, bytes: u64) {
+        self.hold_container_of(name, machine, bytes, Some(HOST_ID));
+    }
+
+    /// [`Self::hold_container`], carrying `owner` as its workspace's id, or none at all: what a
+    /// host from before the workspace's id made (M1 step 8).
+    pub(crate) fn hold_container_of(
+        &self,
+        name: &str,
+        machine: &str,
+        bytes: u64,
+        owner: Option<&str>,
+    ) {
         let mut state = locked(&self.state);
         state
             .containers
             .insert(name.to_owned(), FakeContainer::new(machine));
+        state
+            .container_owners
+            .insert(name.to_owned(), owner.map(str::to_owned));
         state.sizes.insert(name.to_owned(), bytes);
     }
 
@@ -532,10 +615,121 @@ impl FakeRuntime {
             .insert(name.to_owned(), dispatch.to_owned());
     }
 
+    /// Put a container that is not Loam OS's (no label of it) at `name`, in place of whatever
+    /// was there, as another client that removed one and made its own under the name leaves it.
+    pub(crate) fn hold_unrelated_container(&self, name: &str) {
+        let mut state = locked(&self.state);
+        state
+            .containers
+            .insert(name.to_owned(), FakeContainer::new("unrelated"));
+        state.container_owners.insert(name.to_owned(), None);
+        state.unrelated.insert(name.to_owned());
+    }
+
+    /// Remove the container `name` from outside the host, as an operator's `docker rm` does.
+    pub(crate) fn forget_container(&self, name: &str) {
+        let mut state = locked(&self.state);
+        state.containers.remove(name);
+        state.container_owners.remove(name);
+        state.unrelated.remove(name);
+        state.sizes.remove(name);
+    }
+
+    /// Label the container or volume `name` as the workspace `owner`'s, or with no workspace's
+    /// id at all.
+    pub(crate) fn label_owner(&self, name: &str, owner: Option<&str>) {
+        let mut state = locked(&self.state);
+        let owner = owner.map(str::to_owned);
+        if state.containers.contains_key(name) {
+            state
+                .container_owners
+                .insert(name.to_owned(), owner.clone());
+        }
+        if state.volumes.contains_key(name) {
+            state.volume_owners.insert(name.to_owned(), owner);
+        }
+    }
+
+    /// Hold a labelled volume for `machine`, using `bytes` of disk, carrying the tests'
+    /// workspace id ([`HOST_ID`]).
     pub(crate) fn hold_volume(&self, name: &str, machine: &str, bytes: u64) {
         let mut state = locked(&self.state);
         state.volumes.insert(name.to_owned(), machine.to_owned());
+        state
+            .volume_owners
+            .insert(name.to_owned(), Some(HOST_ID.to_owned()));
         state.sizes.insert(name.to_owned(), bytes);
+    }
+
+    /// Hold a labelled container and volume of `owner`'s workspace (an empty `owner`: the host's
+    /// label alone), using `bytes` of disk each.
+    pub(crate) fn hold_owned(&self, container: &str, volume: &str, owner: &str, bytes: u64) {
+        let mut state = locked(&self.state);
+        state
+            .containers
+            .insert(container.to_owned(), FakeContainer::new("m-other"));
+        state
+            .container_owners
+            .insert(container.to_owned(), Some(owner.to_owned()));
+        state
+            .volumes
+            .insert(volume.to_owned(), "m-other".to_owned());
+        state
+            .volume_owners
+            .insert(volume.to_owned(), Some(owner.to_owned()));
+        state.sizes.insert(container.to_owned(), bytes);
+        state.sizes.insert(volume.to_owned(), bytes);
+    }
+
+    /// Make the volume `name` another workspace's, as a client that removed it and made it
+    /// again under its name would leave it.
+    pub(crate) fn give_volume_to(&self, name: &str, owner: &str) {
+        locked(&self.state)
+            .volume_owners
+            .insert(name.to_owned(), Some(owner.to_owned()));
+    }
+
+    /// Run `then` at the start of the next removal of anything: what happens between a prune's
+    /// snapshot and its later steps.
+    pub(crate) fn before_next_removal(&self, then: impl FnOnce() + Send + 'static) {
+        *self
+            .before_removal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(then));
+    }
+
+    /// Let removals of `name` succeed again.
+    pub(crate) fn succeed_removal_of(&self, name: &str) {
+        locked(&self.state).slow_failures.remove(name);
+    }
+
+    /// How many times a removal of `name` was asked for.
+    pub(crate) fn removal_attempts(&self, name: &str) -> usize {
+        locked(&self.state)
+            .removal_attempts
+            .get(name)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Make every removal of `name` take `delay`, then fail, as an object the runtime is slow to
+    /// refuse.
+    pub(crate) fn fail_removal_of(&self, name: &str, delay: Duration) {
+        locked(&self.state)
+            .slow_failures
+            .insert(name.to_owned(), delay);
+    }
+
+    /// Everything labelled, whichever workspace's: what a test looks at the runtime by.
+    pub(crate) fn listed(&self) -> Labelled {
+        let state = locked(&self.state);
+        Labelled {
+            containers: state.containers.keys().cloned().collect(),
+            volumes: state.volumes.keys().cloned().collect(),
+            other_containers: Vec::new(),
+            other_volumes: Vec::new(),
+            unlabelled_containers: Vec::new(),
+        }
     }
 
     /// Play `steps`, in order, for the next steps run in `container`.
@@ -560,6 +754,32 @@ impl FakeRuntime {
     /// Make every container create fail with `message`, or succeed again with `None`.
     pub(crate) fn fail_containers(&self, message: Option<&str>) {
         locked(&self.state).container_error = message.map(str::to_owned);
+    }
+
+    /// How many processes still run in the container `name`: a step's, until it ends or the
+    /// container is restarted.
+    pub(crate) fn processes_in(&self, name: &str) -> u64 {
+        locked(&self.state)
+            .containers
+            .get(name)
+            .map_or(0, |found| found.running)
+    }
+
+    /// Make the next `count` inspections of a container's owner fail, as ones that time out do.
+    pub(crate) fn fail_next_inspections(&self, count: u32) {
+        locked(&self.state).inspections_to_fail = count;
+    }
+
+    /// Make every inspection of a container's owner fail with `message` while the runtime
+    /// answers, as one that timed out does, or answer again with `None`.
+    pub(crate) fn fail_inspections(&self, message: Option<&str>) {
+        locked(&self.state).inspect_error = message.map(str::to_owned);
+    }
+
+    /// Make every copy into a machine fail with `message`, its container still running, or copy
+    /// again with `None`.
+    pub(crate) fn fail_copies(&self, message: Option<&str>) {
+        locked(&self.state).copy_error = message.map(str::to_owned);
     }
 
     /// Make each disk measure take `delay` before it answers, as a cold `system df` does, or
@@ -708,6 +928,36 @@ impl FakeRuntime {
     }
 }
 
+impl FakeRuntime {
+    /// A removal of `name` that [`Self::fail_removal_of`] made slow and failing.
+    fn slow_failure(&self, name: &str) -> Result<(), RuntimeError> {
+        let hook = self
+            .before_removal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        let delay = {
+            let mut state = locked(&self.state);
+            *state.removal_attempts.entry(name.to_owned()).or_default() += 1;
+            state.slow_failures.get(name).copied()
+        };
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+            return Err(RuntimeError::new(format!("{name} is in use")));
+        }
+        Ok(())
+    }
+}
+
+/// Whether the object `name` carries the workspace `host`'s id, as `CliRuntime` reads its label:
+/// one with no workspace's id at all is no workspace's.
+fn owned(owners: &BTreeMap<String, Option<String>>, name: &str, host: &str) -> bool {
+    !host.is_empty() && owners.get(name).and_then(Option::as_deref) == Some(host)
+}
+
 impl Runtime for FakeRuntime {
     fn kind(&self) -> &str {
         &self.kind
@@ -718,24 +968,57 @@ impl Runtime for FakeRuntime {
         Ok(state.version.clone().unwrap_or_default())
     }
 
-    fn labelled(&self) -> Result<Labelled, RuntimeError> {
+    fn labelled(&self, host: &str) -> Result<Labelled, RuntimeError> {
         let state = self.reach()?;
         if let Some(message) = &state.labelled_error {
             return Err(RuntimeError::new(message.clone()));
         }
-        Ok(Labelled {
-            containers: state.containers.keys().cloned().collect(),
-            volumes: state.volumes.keys().cloned().collect(),
-        })
+        let mut listed = Labelled::default();
+        for name in state
+            .containers
+            .keys()
+            .filter(|name| !state.unrelated.contains(*name))
+        {
+            if owned(&state.container_owners, name, host) {
+                listed.containers.push(name.clone());
+            } else {
+                if matches!(state.container_owners.get(name), None | Some(None)) {
+                    listed.unlabelled_containers.push(name.clone());
+                }
+                listed.other_containers.push(name.clone());
+            }
+        }
+        for name in state.volumes.keys() {
+            if owned(&state.volume_owners, name, host) {
+                listed.volumes.push(name.clone());
+            } else {
+                listed.other_volumes.push(name.clone());
+            }
+        }
+        Ok(listed)
     }
 
-    fn made_by(&self, dispatch: &str) -> Result<Labelled, RuntimeError> {
+    fn made_by(&self, dispatch: &str, host: &str) -> Result<Labelled, RuntimeError> {
+        // Both labels, as `CliRuntime` filters by both.
         let state = self.reach()?;
         let carries =
             |name: &&String| state.made_by.get(*name).map(String::as_str) == Some(dispatch);
         Ok(Labelled {
-            containers: state.containers.keys().filter(carries).cloned().collect(),
-            volumes: state.volumes.keys().filter(carries).cloned().collect(),
+            containers: state
+                .containers
+                .keys()
+                .filter(carries)
+                .filter(|name| owned(&state.container_owners, name, host))
+                .cloned()
+                .collect(),
+            volumes: state
+                .volumes
+                .keys()
+                .filter(carries)
+                .filter(|name| owned(&state.volume_owners, name, host))
+                .cloned()
+                .collect(),
+            ..Labelled::default()
         })
     }
 
@@ -743,10 +1026,11 @@ impl Runtime for FakeRuntime {
         &self,
         name: &str,
         machine: &str,
+        host: &str,
         made_by: Option<&str>,
     ) -> Result<(), RuntimeError> {
-        // As Docker's `volume create`: a local volume that exists already is kept, and the call
-        // succeeds.
+        // As Docker's `volume create`: a local volume that exists already is kept, with its own
+        // labels; then, as `CliRuntime` does, one that is not the workspace's is refused.
         let mut state = self.reach()?;
         if let Some((planted, dispatch)) = state.planted_volume.take() {
             state
@@ -756,6 +1040,9 @@ impl Runtime for FakeRuntime {
             state.sizes.insert(planted, 0);
         }
         if !state.volumes.contains_key(name) {
+            state
+                .volume_owners
+                .insert(name.to_owned(), Some(host.to_owned()));
             state.volumes.insert(name.to_owned(), machine.to_owned());
             if let Some(dispatch) = made_by {
                 state.made_by.insert(name.to_owned(), dispatch.to_owned());
@@ -763,10 +1050,31 @@ impl Runtime for FakeRuntime {
             state.sizes.insert(name.to_owned(), 0);
             *state.made.entry(name.to_owned()).or_default() += 1;
         }
+        if !owned(&state.volume_owners, name, host) {
+            return Err(RuntimeError::foreign(format!(
+                "volume `{name}` exists and is not this workspace's, so it is not mounted"
+            )));
+        }
         Ok(())
     }
 
     fn create_container(&self, spec: &ContainerSpec) -> Result<(), RuntimeError> {
+        {
+            // Held between the volumes and the container, as a slow make is.
+            let mut state = locked(&self.state);
+            if state.hold_creates {
+                state.held_creates += 1;
+                self.wake.notify_all();
+                while state.hold_creates {
+                    state = self
+                        .wake
+                        .wait_timeout(state, Duration::from_millis(20))
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .0;
+                }
+                state.held_creates -= 1;
+            }
+        }
         let mut state = self.reach()?;
         state.specs.push(spec.clone());
         if let Some(message) = &state.container_error {
@@ -799,29 +1107,60 @@ impl Runtime for FakeRuntime {
             .find(|mount| mount.volume.ends_with("-work"))
             .map(|mount| mount.volume.clone());
         state.containers.insert(spec.name.clone(), container);
+        state
+            .container_owners
+            .insert(spec.name.clone(), Some(spec.host.clone()));
         if let Some(dispatch) = &spec.made_by {
             state.made_by.insert(spec.name.clone(), dispatch.clone());
         }
         state.sizes.insert(spec.name.clone(), 0);
+        // As `CliRuntime` does: made stopped, each volume it holds checked, then started; one
+        // that is another workspace's has the container removed unstarted.
+        if let Some(foreign) = spec
+            .mounts
+            .iter()
+            .find(|mount| !owned(&state.volume_owners, &mount.volume, &spec.host))
+        {
+            let volume = foreign.volume.clone();
+            state.containers.remove(&spec.name);
+            state.container_owners.remove(&spec.name);
+            state.sizes.remove(&spec.name);
+            return Err(RuntimeError::foreign(format!(
+                "volume `{volume}` is not this workspace's, so the container that would mount it was removed unstarted"
+            )));
+        }
         Ok(())
     }
 
-    fn remove_container(&self, name: &str) -> Result<bool, RuntimeError> {
+    /// As `CliRuntime` does: only a container carrying the workspace's id is removed.
+    fn remove_container(&self, name: &str, host: &str) -> Result<bool, RuntimeError> {
+        self.slow_failure(name)?;
         let mut state = self.reach()?;
         if let Some(message) = &state.removal_error {
             return Err(RuntimeError::new(message.clone()));
         }
+        if !owned(&state.container_owners, name, host) {
+            return Ok(false);
+        }
         state.sizes.remove(name);
+        state.container_owners.remove(name);
         Ok(state.containers.remove(name).is_some())
     }
 
-    fn remove_volume(&self, name: &str) -> Result<bool, RuntimeError> {
+    /// As `CliRuntime` does: the volume's label is asked first, and only one carrying the
+    /// workspace's id is removed.
+    fn remove_volume(&self, name: &str, host: &str) -> Result<bool, RuntimeError> {
+        self.slow_failure(name)?;
         let mut state = self.reach()?;
         if let Some(message) = &state.removal_error {
             return Err(RuntimeError::new(message.clone()));
         }
+        if !owned(&state.volume_owners, name, host) {
+            return Ok(false);
+        }
         state.sizes.remove(name);
         state.planted.remove(name);
+        state.volume_owners.remove(name);
         Ok(state.volumes.remove(name).is_some())
     }
 
@@ -911,6 +1250,11 @@ impl Runtime for FakeRuntime {
                     .cloned()
             })
             .unwrap_or_default();
+        if script.starts_late_ms > 0 {
+            drop(state);
+            std::thread::sleep(Duration::from_millis(script.starts_late_ms));
+            state = locked(&self.state);
+        }
         if let Some(memory) = script.memory_bytes
             && let Some(found) = state.containers.get_mut(container)
         {
@@ -1003,11 +1347,16 @@ impl Runtime for FakeRuntime {
                 .0;
         }
         state.hanging.remove(container);
+        // A step past its timeout leaves its process running, as one whose `exec` the runtime
+        // ended does: only a restart of the container ends it.
+        let left_running = (waits || script.leaves_process) && !killed && !gone;
         if let Some(found) = state.containers.get_mut(container) {
-            found.running = found.running.saturating_sub(1);
-            let command = step.args.join(" ");
-            if let Some(at) = found.commands.iter().position(|known| *known == command) {
-                found.commands.remove(at);
+            if !left_running {
+                found.running = found.running.saturating_sub(1);
+                let command = step.args.join(" ");
+                if let Some(at) = found.commands.iter().position(|known| *known == command) {
+                    found.commands.remove(at);
+                }
             }
             if script.oom && !killed {
                 found.oom_kills += 1;
@@ -1058,16 +1407,15 @@ impl Runtime for FakeRuntime {
                 stop_error: None,
             });
         }
-        if waits {
-            // Killed at its timeout from outside, as the runtime's own `run_step` does.
-            locked(&self.state).stopped.push(container.to_owned());
-        }
+        // At its timeout, as the runtime's own `run_step` does, only the step's `exec` ends: what
+        // it left is the caller's to stop.
+        let timeout_stop_error = None;
         Ok(if waits {
             StepExit {
                 code: None,
                 timed_out: true,
                 duration: step.timeout,
-                stop_error: None,
+                stop_error: timeout_stop_error,
             }
         } else if script.oom {
             // Killed with its process, or, with a code, a step that survived the kill.
@@ -1114,7 +1462,31 @@ impl Runtime for FakeRuntime {
             .unwrap_or_default())
     }
 
-    fn stop_steps(&self, container: &str) -> Result<(), RuntimeError> {
+    fn container_owner(&self, name: &str) -> Result<ContainerOwner, RuntimeError> {
+        let mut state = self.reach()?;
+        if let Some(message) = &state.inspect_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
+        if state.inspections_to_fail > 0 {
+            state.inspections_to_fail -= 1;
+            return Err(RuntimeError::new("container inspect timed out"));
+        }
+        let Some(found) = state.containers.get(name) else {
+            return Err(RuntimeError::missing(format!("no such container: {name}")));
+        };
+        let id = found.id.clone();
+        let owner = if state.unrelated.contains(name) {
+            Owner::NotLoam
+        } else {
+            match state.container_owners.get(name).cloned().flatten() {
+                Some(id) => Owner::Workspace(id),
+                None => Owner::Unlabelled,
+            }
+        };
+        Ok(ContainerOwner { id, owner })
+    }
+
+    fn restart(&self, owned: &OwnedContainer) -> Result<(), RuntimeError> {
         let mut state = self.reach()?;
         if state.hold_stops {
             state.held_stops += 1;
@@ -1151,6 +1523,20 @@ impl Runtime for FakeRuntime {
         if let Some(message) = &state.stop_error {
             return Err(RuntimeError::new(message.clone()));
         }
+        // By the inspected id, found after any hold above: a container made at the name since
+        // the inspection is another, with an id of its own.
+        let Some(container) = state
+            .containers
+            .iter()
+            .find(|(_, found)| found.id == owned.id())
+            .map(|(name, _)| name.clone())
+        else {
+            return Err(RuntimeError::missing(format!(
+                "no such container: {}",
+                owned.id()
+            )));
+        };
+        let container = container.as_str();
         if state.vanish_on_stop {
             state.vanish_on_stop = false;
             state.containers.remove(container);
@@ -1161,8 +1547,10 @@ impl Runtime for FakeRuntime {
             )));
         };
         found.stops += 1;
-        // A restart from outside starts a stopped container again.
+        // A restart from outside starts a stopped container again, with nothing running in it.
         found.down = false;
+        found.running = 0;
+        found.commands.clear();
         state.stopped.push(container.to_owned());
         drop(state);
         self.wake.notify_all();
@@ -1191,6 +1579,9 @@ impl Runtime for FakeRuntime {
 
     fn copy_in(&self, container: &str, source: &Path, target: &str) -> Result<(), RuntimeError> {
         let mut state = self.reach()?;
+        if let Some(message) = &state.copy_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
         if !state.containers.contains_key(container) {
             return Err(RuntimeError::new(format!("no such container: {container}")));
         }
@@ -1363,10 +1754,20 @@ impl Runtime for FakeRuntime {
     fn processes(&self, container: &str) -> Result<Vec<Process>, RuntimeError> {
         let mut state = self.reach()?;
         state.listings += 1;
-        let found = state
-            .containers
-            .get(container)
-            .ok_or_else(|| RuntimeError::missing(format!("no such container: {container}")))?;
+        // By name or by id, as `docker top` takes either: an id names only the container it was
+        // given to, so one made later at the same name does not answer to it.
+        let name = if state.containers.contains_key(container) {
+            container.to_owned()
+        } else {
+            state
+                .containers
+                .iter()
+                .find(|(_, found)| found.id == container)
+                .map(|(name, _)| name.clone())
+                .ok_or_else(|| RuntimeError::missing(format!("no such container: {container}")))?
+        };
+        let container = name.as_str();
+        let found = &state.containers[container];
         let mut listed: Vec<Process> = found
             .commands
             .iter()
@@ -1417,16 +1818,69 @@ struct Repository {
 }
 
 /// The repositories' configured sources, as a fixture's `branches` and `heads` say.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct FakeSource {
     repositories: Mutex<BTreeMap<String, Repository>>,
     prepared: Mutex<Vec<(String, String, String)>>,
+    /// The commits each repository's mirror keeps, as `prepare` fetched them.
+    mirrored: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    /// Why pruning the mirrors fails, when it does.
+    prune_error: Mutex<Option<String>>,
+    /// Run once at the start of the next prune of a mirror, before it reads what to keep.
+    before_prune: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// How long a prune of each mirror takes, where it is slow.
+    slow_prunes: Mutex<BTreeMap<String, Duration>>,
+    /// Mirrors whose every prune fails, after the delay given.
+    failing_prunes: Mutex<BTreeMap<String, Duration>>,
+}
+
+impl std::fmt::Debug for FakeSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeSource").finish_non_exhaustive()
+    }
 }
 
 impl FakeSource {
     /// Every run the mirror fetched, as `(repository, head, base)`.
     pub(crate) fn prepared(&self) -> Vec<(String, String, String)> {
         locked(&self.prepared).clone()
+    }
+
+    /// The commits `repository`'s mirror keeps.
+    pub(crate) fn mirror_commits(&self, repository: &str) -> BTreeSet<String> {
+        locked(&self.mirrored)
+            .get(repository)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// `repository`'s mirror keeps `commit`, as a fetch would have left it.
+    pub(crate) fn mirror(&self, repository: &str, commit: &str) {
+        locked(&self.mirrored)
+            .entry(repository.to_owned())
+            .or_default()
+            .insert(commit.to_owned());
+    }
+
+    /// Run `then` at the start of the next prune of a mirror, before it reads what to keep: a run
+    /// admitted and fetched after the prune's snapshot of the records.
+    pub(crate) fn before_next_prune(&self, then: impl FnOnce() + Send + 'static) {
+        *locked(&self.before_prune) = Some(Box::new(then));
+    }
+
+    /// Make every prune of `repository`'s mirror take `delay`, then fail.
+    pub(crate) fn fail_prune_of(&self, repository: &str, delay: Duration) {
+        locked(&self.failing_prunes).insert(repository.to_owned(), delay);
+    }
+
+    /// Make every prune of `repository`'s mirror take `delay`.
+    pub(crate) fn slow_prune(&self, repository: &str, delay: Duration) {
+        locked(&self.slow_prunes).insert(repository.to_owned(), delay);
+    }
+
+    /// Make every prune of the mirrors fail with `message`, or answer again with `None`.
+    pub(crate) fn fail_prunes(&self, message: Option<&str>) {
+        *locked(&self.prune_error) = message.map(str::to_owned);
     }
 }
 
@@ -1487,9 +1941,56 @@ impl Source for FakeSource {
         std::fs::write(bundle, format!("{head}\n{base}\n"))
             .map_err(|error| SourceError::new(error.to_string()))?;
         locked(&self.prepared).push((repository.to_owned(), head.to_owned(), base.to_owned()));
+        self.mirror(repository, head);
+        self.mirror(repository, base);
         Ok(Prepared {
             tree: tree_of(head),
         })
+    }
+
+    fn prune_commits(
+        &self,
+        repository: &str,
+        keep: &dyn Fn() -> Result<BTreeSet<String>, String>,
+        dry_run: bool,
+    ) -> Result<usize, SourceError> {
+        if let Some(message) = locked(&self.prune_error).clone() {
+            return Err(SourceError::new(message));
+        }
+        let failing = locked(&self.failing_prunes).get(repository).copied();
+        if let Some(delay) = failing {
+            std::thread::sleep(delay);
+            return Err(SourceError::new(format!(
+                "the mirror of {repository} is locked"
+            )));
+        }
+        let delay = locked(&self.slow_prunes).get(repository).copied();
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+        }
+        // What happens between the prune's snapshot and its taking the mirror's lock.
+        let before = locked(&self.before_prune).take();
+        if let Some(before) = before {
+            before();
+        }
+        // The fake's mirror lock: what `keep` answers is read while it is held.
+        let mut mirrored = locked(&self.mirrored);
+        let keep = keep().map_err(SourceError::new)?;
+        let keep = &keep;
+        let Some(commits) = mirrored.get_mut(repository) else {
+            return Ok(0);
+        };
+        let unnamed: Vec<String> = commits.difference(keep).cloned().collect();
+        if !dry_run {
+            for commit in &unnamed {
+                commits.remove(commit);
+            }
+        }
+        Ok(unnamed.len())
+    }
+
+    fn mirrored(&self) -> Result<Vec<String>, SourceError> {
+        Ok(locked(&self.mirrored).keys().cloned().collect())
     }
 }
 
@@ -1505,12 +2006,25 @@ struct RecordsState {
 }
 
 /// The host's records in memory, seeded by a test and made unreadable on demand.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct MemoryRecords {
     state: Mutex<RecordsState>,
+    /// Run once just after the next run's record is removed.
+    after_run_removal: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl std::fmt::Debug for MemoryRecords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryRecords").finish_non_exhaustive()
+    }
 }
 
 impl MemoryRecords {
+    /// Run `then` just after the next run's record is removed.
+    pub(crate) fn after_next_run_removal(&self, then: impl FnOnce() + Send + 'static) {
+        *locked(&self.after_run_removal) = Some(Box::new(then));
+    }
+
     /// Make every read and write fail with `message`, or answer again with `None`.
     pub(crate) fn set_unreadable(&self, message: Option<&str>) {
         locked(&self.state).unreadable = message.map(str::to_owned);
@@ -1550,6 +2064,7 @@ impl MemoryRecords {
                 runs: state.runs.clone(),
                 ..RecordsState::default()
             }),
+            after_run_removal: Mutex::default(),
         }
     }
 
@@ -1627,6 +2142,33 @@ impl Records for MemoryRecords {
         }
         state.runs.insert(record.id.clone(), record.clone());
         Ok(())
+    }
+
+    fn remove_run(&self, id: &str) -> Result<bool, RecordsError> {
+        let removed = {
+            let mut state = self.write()?;
+            if let Some(message) = &state.runs_unwritable {
+                return Err(RecordsError::new(message.clone()));
+            }
+            // As `FileRecords`: a policy-active run is never removed.
+            if state
+                .runs
+                .get(id)
+                .is_some_and(loam_os_host::records::is_policy_active)
+            {
+                return Err(RecordsError::new(format!("the run `{id}` is still active")));
+            }
+            state.runs.remove(id).is_some()
+        };
+        let hook = locked(&self.after_run_removal).take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        Ok(removed)
+    }
+
+    fn remove_machine(&self, id: &str) -> Result<bool, RecordsError> {
+        Ok(self.write()?.machines.remove(id).is_some())
     }
 }
 

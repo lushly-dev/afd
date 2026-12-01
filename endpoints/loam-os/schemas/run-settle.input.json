@@ -21,6 +21,19 @@
 		},
 		"reason": { "type": "string", "maxLength": 2000 },
 		"stopUnconfirmed": { "type": "boolean" },
+		"stop": {
+			"type": "object",
+			"description": "Why a stop of the machine's container did not go ahead, apart from the run's verdict",
+			"properties": {
+				"code": {
+					"type": "string",
+					"enum": ["CONTAINER_UNOWNED", "CONTAINER_FOREIGN", "STOP_UNCONFIRMED"]
+				},
+				"message": { "type": "string", "maxLength": 2000 }
+			},
+			"required": ["code", "message"],
+			"additionalProperties": false
+		},
 		"tree": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
 		"log": { "type": "string", "maxLength": 4096 },
 		"unstopped": {

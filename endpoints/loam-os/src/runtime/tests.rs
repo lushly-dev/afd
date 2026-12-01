@@ -70,23 +70,47 @@ pub(super) fn script(unix: &str, windows: &str) -> Script {
 #[test]
 fn podman_keeps_a_volume_that_exists_as_docker_does() {
     let _spawning = spawning();
-    let script = script("exit 0", "exit /b 0");
+    // The engine answers each volume's workspace label: this one's, or another's for `theirs`.
+    let script = script(
+        r#"case "$1 $2" in
+  "volume inspect") case "$5" in theirs) echo h-ffffffffffffffff ;; *) echo h-0000000000000001 ;; esac ;;
+esac"#,
+        "echo %*| findstr /r /c:\"volume inspect.* theirs\" >nul\nif not errorlevel 1 (echo h-ffffffffffffffff& exit /b 0)\necho %*| findstr /c:\"volume inspect\" >nul\nif not errorlevel 1 (echo h-0000000000000001& exit /b 0)",
+    );
     let podman = CliRuntime::new(
         "podman",
         script.path.to_string_lossy(),
         Duration::from_millis(5000),
     );
     podman
-        .create_volume("loam-os-cache-afd", CACHE_LABEL, None)
+        .create_volume("loam-os-cache-afd", CACHE_LABEL, "h-0000000000000001", None)
         .unwrap();
     runtime(&script, 5000)
-        .create_volume("loam-os-cache-afd", CACHE_LABEL, None)
+        .create_volume("loam-os-cache-afd", CACHE_LABEL, "h-0000000000000001", None)
         .unwrap();
+    // A volume by the name that another workspace made is kept by the engine, and refused here.
+    let error = runtime(&script, 5000)
+        .create_volume("theirs", CACHE_LABEL, "h-0000000000000001", None)
+        .unwrap_err();
+    assert!(error.message.contains("not this workspace's"), "{error}");
+    // The host's own refusal, which a run's checkout tells from the runtime's going.
+    assert!(error.is_foreign(), "{error:?}");
+    let inspect = format!("volume inspect --format {{{{index .Labels `{HOST_LABEL}`}}}}");
     assert_eq!(
         script.calls(),
         vec![
-            format!("volume create --ignore --label {LABEL}=cache loam-os-cache-afd"),
-            format!("volume create --label {LABEL}=cache loam-os-cache-afd"),
+            format!(
+                "volume create --ignore --label {LABEL}=cache --label {HOST_LABEL}=h-0000000000000001 loam-os-cache-afd"
+            ),
+            format!("{inspect} loam-os-cache-afd"),
+            format!(
+                "volume create --label {LABEL}=cache --label {HOST_LABEL}=h-0000000000000001 loam-os-cache-afd"
+            ),
+            format!("{inspect} loam-os-cache-afd"),
+            format!(
+                "volume create --label {LABEL}=cache --label {HOST_LABEL}=h-0000000000000001 theirs"
+            ),
+            format!("{inspect} theirs"),
         ]
     );
 }
@@ -112,27 +136,33 @@ fn step(args: &[&str], timeout_ms: u64) -> StepSpec {
 #[test]
 fn the_server_version_and_the_labelled_names_come_from_the_program() {
     let _spawning = spawning();
+    // Each labelled name with its workspace's id: this one's, none (a host from before the id)
+    // or another workspace's.
     let script = script(
         r#"case "$1" in
   version) echo "29.9.3" ;;
-  ps) printf 'loam-os-m-2\nloam-os-m-1\n\n' ;;
-  volume) printf 'v1\nv2\nv3\n' ;;
+  ps) printf 'loam-os-m-2|h-0000000000000001\nloam-os-m-1|h-0000000000000001\nloam-os-m-9|\nloam-os-m-8|h-ffffffffffffffff\n\n' ;;
+  volume) printf 'v1|h-0000000000000001\nv2|h-ffffffffffffffff\nv3|h-0000000000000001\n' ;;
 esac"#,
-        "if \"%1\"==\"version\" echo 29.9.3\nif \"%1\"==\"ps\" (echo loam-os-m-2& echo loam-os-m-1)\nif \"%1\"==\"volume\" (echo v1& echo v2& echo v3)",
+        "if \"%1\"==\"version\" echo 29.9.3\nif \"%1\"==\"ps\" (echo loam-os-m-2^|h-0000000000000001& echo loam-os-m-1^|h-0000000000000001& echo loam-os-m-9^|& echo loam-os-m-8^|h-ffffffffffffffff)\nif \"%1\"==\"volume\" (echo v1^|h-0000000000000001& echo v2^|h-ffffffffffffffff& echo v3^|h-0000000000000001)",
     );
     let runtime = runtime(&script, 5000);
     assert_eq!(runtime.version().unwrap(), "29.9.3");
     assert_eq!(
-        runtime.labelled().unwrap(),
+        runtime.labelled("h-0000000000000001").unwrap(),
         Labelled {
             containers: vec!["loam-os-m-1".to_owned(), "loam-os-m-2".to_owned()],
-            volumes: vec!["v1".to_owned(), "v2".to_owned(), "v3".to_owned()],
+            volumes: vec!["v1".to_owned(), "v3".to_owned()],
+            other_containers: vec!["loam-os-m-8".to_owned(), "loam-os-m-9".to_owned()],
+            other_volumes: vec!["v2".to_owned()],
+            // Of those, the one with no workspace's id at all.
+            unlabelled_containers: vec!["loam-os-m-9".to_owned()],
         }
     );
     let calls = script.calls();
     assert!(
         calls.contains(&format!(
-            "ps --all --filter label={LABEL} --format {{{{.Names}}}}"
+            "ps --all --filter label={LABEL} --format {{{{.Names}}}}|{{{{.Label `{HOST_LABEL}`}}}}"
         )),
         "{calls:?}"
     );
@@ -164,6 +194,98 @@ fn a_failing_program_gives_its_exit_and_first_error_line() {
 }
 
 #[test]
+fn a_volume_whose_label_cannot_be_read_is_no_refusal_of_the_hosts() {
+    let _spawning = spawning();
+    // The engine makes the container, then cannot say whose its volume is.
+    let script = script(
+        r#"case "$1 $2" in
+  "volume inspect") echo 'Error response from daemon: connection reset' >&2; exit 1 ;;
+  "create --name") echo cid-9 ;;
+esac"#,
+        "echo %*| findstr /c:\"volume inspect\" >nul\nif not errorlevel 1 (echo Error response from daemon: connection reset 1>&2& exit /b 1)\necho %*| findstr /c:\"create --name\" >nul\nif not errorlevel 1 (echo cid-9& exit /b 0)",
+    );
+    let runtime = runtime(&script, 5000);
+    let error = runtime
+        .create_container(&ContainerSpec {
+            name: container_name("m-9"),
+            machine: "m-9".to_owned(),
+            host: "h-0000000000000001".to_owned(),
+            image: "session@sha256:abc".to_owned(),
+            cpus: 1.0,
+            memory_gb: 1.0,
+            mounts: vec![Mount {
+                volume: "loam-os-m-9-work".to_owned(),
+                target: "/work".to_owned(),
+            }],
+            user: None,
+            made_by: None,
+        })
+        .unwrap_err();
+    // Removed unstarted all the same, but nothing was read that says another workspace's: the
+    // runtime's error, which a run's checkout leaves to the rebuild.
+    assert!(error.message.contains("connection reset"), "{error}");
+    assert!(!error.is_foreign(), "{error:?}");
+    assert!(
+        script.calls().contains(&"rm --force cid-9".to_owned()),
+        "{:?}",
+        script.calls()
+    );
+}
+
+#[test]
+fn a_containers_owner_is_read_from_its_labels_with_its_id() {
+    let _spawning = spawning();
+    // As `container inspect` answers: this workspace's, one from before the workspace's id, and
+    // one that is not Loam OS's (Docker's `<no value>` for a label it does not carry).
+    let script = script(
+        r#"case "$5" in
+  ours) echo 'cid-1|m-1|h-0000000000000001' ;;
+  legacy) echo 'cid-2|m-2|<no value>' ;;
+  other) echo 'cid-3|<no value>|<no value>' ;;
+esac"#,
+        "echo %*| findstr /c:\" ours\" >nul
+if not errorlevel 1 (echo cid-1^|m-1^|h-0000000000000001& exit /b 0)
+echo %*| findstr /c:\" legacy\" >nul
+if not errorlevel 1 (echo cid-2^|m-2^|^<no value^>& exit /b 0)
+echo %*| findstr /c:\" other\" >nul
+if not errorlevel 1 (echo cid-3^|^<no value^>^|^<no value^>& exit /b 0)",
+    );
+    let runtime = runtime(&script, 5000);
+    assert_eq!(
+        runtime.container_owner("ours").unwrap(),
+        ContainerOwner {
+            id: "cid-1".to_owned(),
+            owner: Owner::Workspace("h-0000000000000001".to_owned()),
+        }
+    );
+    assert_eq!(
+        runtime.container_owner("legacy").unwrap().owner,
+        Owner::Unlabelled
+    );
+    assert_eq!(
+        runtime.container_owner("other").unwrap().owner,
+        Owner::NotLoam
+    );
+    // A stop names the inspected id, and only of this workspace's.
+    assert_eq!(
+        stop_owned(&runtime, "legacy", "h-0000000000000001").unwrap(),
+        Some(Owner::Unlabelled)
+    );
+    stop_owned(&runtime, "ours", "h-0000000000000001").unwrap();
+    let calls = script.calls();
+    assert!(
+        calls.contains(&"restart -t 0 cid-1".to_owned()),
+        "{calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.starts_with("restart") && !call.ends_with("cid-1")),
+        "{calls:?}"
+    );
+}
+
+#[test]
 fn a_program_that_hangs_is_killed_at_the_timeout() {
     let _spawning = spawning();
     let script = script("exec sleep 30", "ping -n 30 127.0.0.1 >nul");
@@ -190,21 +312,28 @@ fn a_missing_program_is_an_unreachable_runtime() {
     );
     let error = runtime.version().unwrap_err();
     assert!(error.message.starts_with("cannot start"), "{error}");
-    assert!(runtime.labelled().is_err());
+    assert!(runtime.labelled("h-0000000000000001").is_err());
 }
 
 #[test]
 fn a_machine_is_made_labelled_idle_with_no_network_and_no_core_files() {
     let _spawning = spawning();
-    let script = script("exit 0", "exit /b 0");
+    let script = script(
+        r#"case "$1 $2" in
+  "volume inspect") case "$5" in theirs) echo h-ffffffffffffffff ;; *) echo h-0000000000000001 ;; esac ;;
+  "create --name") case "$3" in loam-os-m-1) echo cid-1 ;; loam-os-m-2) echo cid-2 ;; esac ;;
+esac"#,
+        "echo %*| findstr /r /c:\"volume inspect.* theirs\" >nul\nif not errorlevel 1 (echo h-ffffffffffffffff& exit /b 0)\necho %*| findstr /c:\"volume inspect\" >nul\nif not errorlevel 1 (echo h-0000000000000001& exit /b 0)\necho %*| findstr /c:\"create --name loam-os-m-1\" >nul\nif not errorlevel 1 (echo cid-1& exit /b 0)\necho %*| findstr /c:\"create --name loam-os-m-2\" >nul\nif not errorlevel 1 (echo cid-2& exit /b 0)",
+    );
     let runtime = runtime(&script, 5000);
     runtime
-        .create_volume("loam-os-m-1-work", "m-1", Some("d-1"))
+        .create_volume("loam-os-m-1-work", "m-1", "h-0000000000000001", Some("d-1"))
         .unwrap();
     runtime
         .create_container(&ContainerSpec {
             name: container_name("m-1"),
             machine: "m-1".to_owned(),
+            host: "h-0000000000000001".to_owned(),
             image: "session@sha256:abc".to_owned(),
             cpus: 6.0,
             memory_gb: 16.0,
@@ -216,63 +345,128 @@ fn a_machine_is_made_labelled_idle_with_no_network_and_no_core_files() {
             made_by: Some("d-1".to_owned()),
         })
         .unwrap();
-    runtime.made_by("d-1").unwrap();
+    // A container whose volume, by the time it holds it, is another workspace's: removed
+    // unstarted.
+    let error = runtime
+        .create_container(&ContainerSpec {
+            name: container_name("m-2"),
+            machine: "m-2".to_owned(),
+            host: "h-0000000000000001".to_owned(),
+            image: "session@sha256:abc".to_owned(),
+            cpus: 1.0,
+            memory_gb: 1.0,
+            mounts: vec![Mount {
+                volume: "theirs".to_owned(),
+                target: "/work".to_owned(),
+            }],
+            user: None,
+            made_by: None,
+        })
+        .unwrap_err();
+    assert!(error.message.contains("removed unstarted"), "{error}");
+    assert!(error.is_foreign(), "{error:?}");
+    // What one call made is asked for in this workspace only.
+    runtime.made_by("d-1", "h-0000000000000001").unwrap();
+    let inspect = format!("volume inspect --format {{{{index .Labels `{HOST_LABEL}`}}}}");
     assert_eq!(
         script.calls(),
         vec![
             format!(
-                "volume create --label {LABEL}=m-1 --label {MADE_BY_LABEL}=d-1 loam-os-m-1-work"
+                "volume create --label {LABEL}=m-1 --label {HOST_LABEL}=h-0000000000000001 \
+                 --label {MADE_BY_LABEL}=d-1 loam-os-m-1-work"
             ),
+            format!("{inspect} loam-os-m-1-work"),
             format!(
-                "run --detach --name loam-os-m-1 --label {LABEL}=m-1 --network none --cpus 6 \
+                "create --name loam-os-m-1 --label {LABEL}=m-1 \
+                 --label {HOST_LABEL}=h-0000000000000001 --network none --cpus 6 \
                  --memory 16384m --memory-swap 16384m --ulimit core=0 --cap-drop ALL \
                  --security-opt no-new-privileges --init --shm-size 2g --pull never \
                  --label {MADE_BY_LABEL}=d-1 --user 1000:1000 \
                  --mount type=volume,source=loam-os-m-1-work,target=/work \
                  --entrypoint /usr/bin/sleep session@sha256:abc infinity"
             ),
-            format!("ps --all --filter label={MADE_BY_LABEL}=d-1 --format {{{{.Names}}}}"),
-            format!("volume ls --filter label={MADE_BY_LABEL}=d-1 --format {{{{.Name}}}}"),
+            format!("{inspect} loam-os-m-1-work"),
+            "start cid-1".to_owned(),
+            format!(
+                "create --name loam-os-m-2 --label {LABEL}=m-2 \
+                 --label {HOST_LABEL}=h-0000000000000001 --network none --cpus 1 \
+                 --memory 1024m --memory-swap 1024m --ulimit core=0 --cap-drop ALL \
+                 --security-opt no-new-privileges --init --shm-size 2g --pull never \
+                 --mount type=volume,source=theirs,target=/work \
+                 --entrypoint /usr/bin/sleep session@sha256:abc infinity"
+            ),
+            format!("{inspect} theirs"),
+            "rm --force cid-2".to_owned(),
+            format!(
+                "ps --all --filter label={MADE_BY_LABEL}=d-1 \
+                 --filter label={HOST_LABEL}=h-0000000000000001 --format {{{{.Names}}}}"
+            ),
+            format!(
+                "volume ls --filter label={MADE_BY_LABEL}=d-1 \
+                 --filter label={HOST_LABEL}=h-0000000000000001 --format {{{{.Name}}}}"
+            ),
         ]
     );
 }
 
 #[test]
-fn removing_what_is_not_there_is_false_and_any_other_failure_an_error() {
+fn removing_what_is_not_there_or_not_the_workspaces_is_false_and_any_other_failure_an_error() {
     let _spawning = spawning();
     // As Docker 29.9.3 answers (2026-11-27): `rm --force` of a missing name exits 0, so the
-    // host asks with `container inspect` first, which answers "No such object".
+    // host asks with `container inspect` first, which answers "No such object". A volume's
+    // label is asked with `volume inspect` just before its `volume rm`.
     let script = script(
         r#"case "$1 $2" in
-  "container inspect") case "$5" in gone) echo 'Error: No such object: gone' >&2; exit 1 ;; esac ;;
-  "rm --force") case "$3" in stuck) echo 'Error response from daemon: device or resource busy' >&2; exit 1 ;; esac ;;
-  "volume rm") case "$3" in
+  "container inspect") case "$5" in
+  gone) echo 'Error: No such object: gone' >&2; exit 1 ;;
+  here) echo 'cid-here|h-0000000000000001' ;;
+  stuck) echo 'cid-stuck|h-0000000000000001' ;;
+  plain) echo 'cid-plain|<no value>' ;;
+  theirs) echo 'cid-theirs|h-ffffffffffffffff' ;;
+esac ;;
+  "rm --force") case "$3" in cid-stuck) echo 'Error response from daemon: device or resource busy' >&2; exit 1 ;; esac ;;
+  "volume inspect") case "$5" in
   gone) echo 'Error response from daemon: get gone: no such volume' >&2; exit 1 ;;
   odd) echo 'Cannot connect: dial unix /var/run/docker.sock: connect: No such file or directory' >&2; exit 1 ;;
+  here) echo 'h-0000000000000001' ;;
+  swapped) echo '<no value>' ;;
 esac ;;
 esac"#,
-        "echo %*| findstr /r /c:\"inspect.*gone\" >nul\nif not errorlevel 1 (echo Error: No such object: gone 1>&2& exit /b 1)\necho %*| findstr /c:\"rm --force stuck\" >nul\nif not errorlevel 1 (echo Error response from daemon: device or resource busy 1>&2& exit /b 1)\necho %*| findstr /c:\"volume rm gone\" >nul\nif not errorlevel 1 (echo Error response from daemon: get gone: no such volume 1>&2& exit /b 1)\necho %*| findstr /c:\"volume rm odd\" >nul\nif not errorlevel 1 (echo Cannot connect: dial unix /var/run/docker.sock: connect: No such file or directory 1>&2& exit /b 1)",
+        "echo %*| findstr /r /c:\"container inspect.*gone\" >nul\nif not errorlevel 1 (echo Error: No such object: gone 1>&2& exit /b 1)\necho %*| findstr /r /c:\"container inspect.* here\" >nul\nif not errorlevel 1 (echo cid-here^|h-0000000000000001& exit /b 0)\necho %*| findstr /r /c:\"container inspect.* stuck\" >nul\nif not errorlevel 1 (echo cid-stuck^|h-0000000000000001& exit /b 0)\necho %*| findstr /r /c:\"container inspect.* plain\" >nul\nif not errorlevel 1 (echo cid-plain^|^<no value^>& exit /b 0)\necho %*| findstr /r /c:\"container inspect.* theirs\" >nul\nif not errorlevel 1 (echo cid-theirs^|h-ffffffffffffffff& exit /b 0)\necho %*| findstr /c:\"rm --force cid-stuck\" >nul\nif not errorlevel 1 (echo Error response from daemon: device or resource busy 1>&2& exit /b 1)\necho %*| findstr /r /c:\"volume inspect.* gone\" >nul\nif not errorlevel 1 (echo Error response from daemon: get gone: no such volume 1>&2& exit /b 1)\necho %*| findstr /r /c:\"volume inspect.* odd\" >nul\nif not errorlevel 1 (echo Cannot connect: dial unix /var/run/docker.sock: connect: No such file or directory 1>&2& exit /b 1)\necho %*| findstr /r /c:\"volume inspect.* here\" >nul\nif not errorlevel 1 (echo h-0000000000000001& exit /b 0)\necho %*| findstr /r /c:\"volume inspect.* swapped\" >nul\nif not errorlevel 1 (echo ^<no value^>& exit /b 0)",
     );
+    // The removal names the id the inspect answered with, and only the workspace's own.
+    const HOST: &str = "h-0000000000000001";
+    const INSPECT: &str = "{{.Id}}|{{index .Config.Labels `dev.lushly.loam-os.host`}}";
+    const VOLUME: &str = "{{index .Labels `dev.lushly.loam-os.host`}}";
     let runtime = runtime(&script, 5000);
-    assert!(runtime.remove_container("here").unwrap());
-    assert!(!runtime.remove_container("gone").unwrap());
-    assert!(runtime.remove_container("stuck").is_err());
-    assert!(!runtime.remove_volume("gone").unwrap());
+    assert!(runtime.remove_container("here", HOST).unwrap());
+    assert!(!runtime.remove_container("gone", HOST).unwrap());
+    assert!(runtime.remove_container("stuck", HOST).is_err());
+    // One by the name with the host's label alone, or another workspace's, is not this one's.
+    assert!(!runtime.remove_container("plain", HOST).unwrap());
+    assert!(!runtime.remove_container("theirs", HOST).unwrap());
+    assert!(!runtime.remove_volume("gone", HOST).unwrap());
     // A runtime that cannot be reached is an error, never "there was none".
-    let error = runtime.remove_volume("odd").unwrap_err();
+    let error = runtime.remove_volume("odd", HOST).unwrap_err();
     assert!(!error.is_missing(), "{error}");
-    assert!(runtime.remove_volume("here").unwrap());
+    assert!(runtime.remove_volume("here", HOST).unwrap());
+    // A volume another client made under the name since it was listed: asked, and left.
+    assert!(!runtime.remove_volume("swapped", HOST).unwrap());
     assert_eq!(
         script.calls(),
         vec![
-            "container inspect --format {{.Id}} here",
-            "rm --force here",
-            "container inspect --format {{.Id}} gone",
-            "container inspect --format {{.Id}} stuck",
-            "rm --force stuck",
-            "volume rm gone",
-            "volume rm odd",
-            "volume rm here",
+            format!("container inspect --format {INSPECT} here"),
+            "rm --force cid-here".to_owned(),
+            format!("container inspect --format {INSPECT} gone"),
+            format!("container inspect --format {INSPECT} stuck"),
+            "rm --force cid-stuck".to_owned(),
+            format!("container inspect --format {INSPECT} plain"),
+            format!("container inspect --format {INSPECT} theirs"),
+            format!("volume inspect --format {VOLUME} gone"),
+            format!("volume inspect --format {VOLUME} odd"),
+            format!("volume inspect --format {VOLUME} here"),
+            "volume rm here".to_owned(),
+            format!("volume inspect --format {VOLUME} swapped"),
         ]
     );
     let unreachable = CliRuntime::new(
@@ -280,27 +474,26 @@ esac"#,
         "loam-os-no-such-runtime-program",
         Duration::from_secs(5),
     );
-    assert!(unreachable.remove_container("gone").is_err());
-    assert!(unreachable.remove_volume("gone").is_err());
+    assert!(unreachable.remove_container("gone", HOST).is_err());
+    assert!(unreachable.remove_volume("gone", HOST).is_err());
 }
 
 #[test]
-fn a_stop_that_fails_names_the_error_past_a_warning_and_keeps_the_timeout() {
+fn a_stop_that_fails_names_the_error_past_a_warning() {
     let _spawning = spawning();
     let script = script(
         r#"case "$1" in
   exec) exec sleep 30 ;;
+  container) echo 'cid-1|m-1|h-0000000000000001' ;;
   restart) echo 'Flag --time has been deprecated, use --timeout instead' >&2; echo 'Error response from daemon: No such container: loam-os-m-1' >&2; exit 1 ;;
 esac"#,
-        "if \"%1\"==\"exec\" ping -n 30 127.0.0.1 >nul\nif \"%1\"==\"restart\" (echo Flag --time has been deprecated, use --timeout instead 1>&2& echo Error response from daemon: No such container: loam-os-m-1 1>&2& exit /b 1)",
+        "if \"%1\"==\"exec\" ping -n 30 127.0.0.1 >nul\nif \"%1\"==\"container\" (echo cid-1^|m-1^|h-0000000000000001& exit /b 0)\nif \"%1\"==\"restart\" (echo Flag --time has been deprecated, use --timeout instead 1>&2& echo Error response from daemon: No such container: loam-os-m-1 1>&2& exit /b 1)",
     );
     let runtime = runtime(&script, 5000);
-    let log = script.dir.path().join("validate.log");
-    let exit = runtime
-        .run_step("loam-os-m-1", &step(&["pnpm", "verify"], 300), &log)
-        .unwrap();
-    assert!(exit.timed_out);
-    let stop = exit.stop_error.unwrap();
+    // The stop the supervisor makes of a step's container, by its inspected id.
+    let stop = stop_container(&runtime, "loam-os-m-1", "h-0000000000000001")
+        .unwrap_err()
+        .message;
     assert!(
         stop.ends_with("Error response from daemon: No such container: loam-os-m-1"),
         "{stop}"
@@ -337,11 +530,12 @@ fn a_step_runs_as_arguments_and_its_output_goes_to_the_log() {
 }
 
 #[test]
-fn a_step_past_its_timeout_is_killed_from_outside() {
+fn a_step_past_its_timeout_ends_its_exec_and_leaves_the_stop_to_its_caller() {
     let _spawning = spawning();
     let script = script(
-        r#"if [ "$1" = exec ]; then exec sleep 30; fi"#,
-        "if \"%1\"==\"exec\" ping -n 30 127.0.0.1 >nul",
+        r#"if [ "$1" = exec ]; then exec sleep 30; fi
+if [ "$1" = container ]; then echo 'cid-1|m-1|h-0000000000000001'; fi"#,
+        "if \"%1\"==\"exec\" ping -n 30 127.0.0.1 >nul\nif \"%1\"==\"container\" (echo cid-1^|m-1^|h-0000000000000001& exit /b 0)",
     );
     let runtime = runtime(&script, 5000);
     let log = script.dir.path().join("validate.log");
@@ -351,10 +545,17 @@ fn a_step_past_its_timeout_is_killed_from_outside() {
         .unwrap();
     assert!(exit.timed_out);
     assert_eq!(exit.code, None);
+    assert_eq!(exit.stop_error, None);
     assert!(started.elapsed() < Duration::from_secs(10));
-    assert_eq!(
-        script.calls().last().map(String::as_str),
-        Some("restart -t 0 loam-os-m-1")
+    // Only its `exec` ended: the container's one stop is the supervisor's, so the runtime
+    // restarts nothing here.
+    assert!(
+        !script
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("restart")),
+        "{:?}",
+        script.calls()
     );
 }
 
@@ -454,15 +655,62 @@ fn disk_counts_only_what_carries_the_label() {
 }
 
 #[test]
+fn podman_lists_from_its_json_which_has_no_label_template() {
+    let _spawning = spawning();
+    // Podman's volume reporter has no `.Label`, so its listings are read as JSON: a container's
+    // `Names` is a list, a volume's `Name` a string.
+    let script = script(
+        r#"case "$1 $2" in
+  "ps --all") echo '[{"Names":["loam-os-m-1"],"Labels":{"dev.lushly.loam-os":"m-1","dev.lushly.loam-os.host":"h-0000000000000001"}},{"Names":["loam-os-m-9"],"Labels":{"dev.lushly.loam-os":"m-9"}}]' ;;
+  "volume ls") echo '[{"Name":"v1","Labels":{"dev.lushly.loam-os.host":"h-0000000000000001"}},{"Name":"v2","Labels":{"dev.lushly.loam-os.host":"h-ffffffffffffffff"}}]' ;;
+esac"#,
+        "if \"%1 %2\"==\"ps --all\" (echo [{\"Names\":[\"loam-os-m-1\"],\"Labels\":{\"dev.lushly.loam-os\":\"m-1\",\"dev.lushly.loam-os.host\":\"h-0000000000000001\"}},{\"Names\":[\"loam-os-m-9\"],\"Labels\":{\"dev.lushly.loam-os\":\"m-9\"}}]& exit /b 0)\nif \"%1 %2\"==\"volume ls\" (echo [{\"Name\":\"v1\",\"Labels\":{\"dev.lushly.loam-os.host\":\"h-0000000000000001\"}},{\"Name\":\"v2\",\"Labels\":{\"dev.lushly.loam-os.host\":\"h-ffffffffffffffff\"}}]& exit /b 0)",
+    );
+    let podman = CliRuntime::new(
+        "podman",
+        script.path.to_string_lossy(),
+        Duration::from_millis(5000),
+    );
+    assert_eq!(
+        podman.labelled("h-0000000000000001").unwrap(),
+        Labelled {
+            containers: vec!["loam-os-m-1".to_owned()],
+            volumes: vec!["v1".to_owned()],
+            other_containers: vec!["loam-os-m-9".to_owned()],
+            other_volumes: vec!["v2".to_owned()],
+            unlabelled_containers: vec!["loam-os-m-9".to_owned()],
+        }
+    );
+    assert_eq!(
+        script.calls(),
+        vec![
+            format!("ps --all --filter label={LABEL} --format json"),
+            format!("volume ls --filter label={LABEL} --format json"),
+        ]
+    );
+}
+
+#[test]
 fn names_are_the_hosts_own() {
     assert_eq!(container_name("m-01"), "loam-os-m-01");
     assert_eq!(volume_name("m-01", "work"), "loam-os-m-01-work");
-    assert_eq!(cache_volume_name("afd"), "loam-os-cache-afd");
+    // A cache is the workspace's: its id is in the name.
     assert_eq!(
-        machine_volumes("m-01", "afd"),
+        cache_volume_name("afd", "h-0000000000000001"),
+        "loam-os-cache-h-0000000000000001-afd"
+    );
+    assert_ne!(
+        cache_volume_name("afd", "h-0000000000000001"),
+        cache_volume_name("afd", "h-0000000000000002")
+    );
+    assert_eq!(
+        machine_volumes("m-01", "afd", "h-0000000000000001"),
         BTreeMap::from([
             ("build".to_owned(), "loam-os-m-01-build".to_owned()),
-            ("downloads".to_owned(), "loam-os-cache-afd".to_owned()),
+            (
+                "downloads".to_owned(),
+                "loam-os-cache-h-0000000000000001-afd".to_owned()
+            ),
             ("work".to_owned(), "loam-os-m-01-work".to_owned()),
         ])
     );

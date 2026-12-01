@@ -46,9 +46,19 @@ pub(crate) fn host(
     storage: Option<FlakyStorage>,
     now: Option<afd::ClockInstant>,
 ) -> umbel::Host {
+    host_on(root, plugin, storage, now.map(afd::fixed_clock))
+}
+
+/// [`host`], on `clock` when one is given, which the test keeps a handle on to move.
+pub(crate) fn host_on(
+    root: &Path,
+    plugin: LoamOs,
+    storage: Option<FlakyStorage>,
+    clock: Option<afd::ManualClock>,
+) -> umbel::Host {
     let mut builder = HostBuilder::open(root).unwrap();
-    if let Some(now) = now {
-        builder = builder.with_clock(afd::fixed_clock(now));
+    if let Some(clock) = clock {
+        builder = builder.with_clock(clock);
     }
     let policies = match storage {
         Some(storage) => loam_os_host::journal_policies().with_storage(storage),

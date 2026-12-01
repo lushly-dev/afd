@@ -32,6 +32,7 @@ use crate::config::Config;
 use crate::disk::DiskGauge;
 use crate::machines::{iso, now_ms, parse, records_unreadable, records_unwritable};
 use crate::records::{MachineRecord, MachineState, Records, RunRecord, RunState};
+use crate::runtime::Owner;
 use crate::runtime::{MachineDisk, Runtime, RuntimeError, SHARED_MOUNT, cache_volume_name};
 use crate::supervisor::{SUPERVISOR, Supervision};
 
@@ -45,6 +46,11 @@ pub const LOST_TO_RUNTIME: &str = "runtime-unreachable";
 /// A run's `reason` when its machine's container was found stopped after a step failed (the
 /// runtime's engine restarted under it), and the runtime kept no end of it.
 pub const LOST_TO_MACHINE: &str = "machine-stopped";
+
+/// A run's `reason` when its checkout failed for a reason the host did not itself decide (only
+/// a volume another workspace's is the host's own refusal), while the runtime still answered and
+/// its container still ran: whatever failed, nothing of the branch ran.
+pub const LOST_IN_CHECKOUT: &str = "checkout-failed";
 
 /// A run's `reason` when the host's own record of its end was refused for a reason a repeat does
 /// not change, so what the supervisor saw is not kept.
@@ -63,6 +69,9 @@ enum Verdict {
     /// The host saw its end and kept it on the machine before it could write the run.
     Seen,
 }
+
+pub(crate) use crate::runtime::not_ours;
+pub use crate::runtime::{CONTAINER_FOREIGN, CONTAINER_UNOWNED};
 
 /// A broken machine's `reason` when its container is gone from the runtime.
 pub(crate) const CONTAINER_GONE: &str = "the runtime no longer has its container; destroy it with machine-destroy and make the branch's machine again";
@@ -84,6 +93,8 @@ pub(crate) struct Recover<'a> {
     /// The lock `machine-create`, `machine-destroy` and the run commands hold.
     pub(crate) lock: &'a Mutex<()>,
     pub(crate) disk: &'a DiskGauge,
+    /// The workspace's id: the rebuild reads, stops and removes only what carries it.
+    pub(crate) host: &'a str,
 }
 
 /// Whether the records hold something a rebuild must account for, given the runs this host's
@@ -189,16 +200,40 @@ impl Recover<'_> {
     /// the runtime still answers and a second try fails too: one lost connection, the runtime
     /// answering again at once, is no refusal.
     fn stop(&self, container: &str) -> Result<(), StopFailed> {
-        let Err(first) = self.runtime.stop_steps(container) else {
-            return Ok(());
+        // Only a container that carries this workspace's id, by the id its inspection answered
+        // ([`crate::runtime::stop_owned`]): one that is another's is a refusal, never stopped.
+        // An inspection that failed says nothing of whose it is: the rebuild is the runtime's
+        // to finish, tried again with the hold kept, never a refusal that breaks the machine.
+        enum Try {
+            Done,
+            Theirs(RuntimeError),
+            Unread(RuntimeError),
+            Failed(RuntimeError),
+        }
+        let once = || match crate::runtime::stop_owned(self.runtime.as_ref(), container, self.host)
+        {
+            Ok(None) => Try::Done,
+            Ok(Some(owner)) => Try::Theirs(RuntimeError::new(not_ours(container, &owner).1)),
+            Err(crate::runtime::StopError::Inspect(error)) if !error.is_missing() => {
+                Try::Unread(error)
+            }
+            Err(error) => Try::Failed(error.into_error()),
+        };
+        let first = match once() {
+            Try::Done => return Ok(()),
+            Try::Theirs(error) => return Err(StopFailed::Refused(error)),
+            Try::Unread(error) => return Err(StopFailed::Gone(error)),
+            Try::Failed(error) => error,
         };
         if self.gone() {
             return Err(StopFailed::Gone(first));
         }
-        match self.runtime.stop_steps(container) {
-            Ok(()) => Ok(()),
-            Err(error) if self.gone() => Err(StopFailed::Gone(error)),
-            Err(error) => Err(StopFailed::Refused(error)),
+        match once() {
+            Try::Done => Ok(()),
+            Try::Theirs(error) => Err(StopFailed::Refused(error)),
+            Try::Unread(error) => Err(StopFailed::Gone(error)),
+            Try::Failed(error) if self.gone() => Err(StopFailed::Gone(error)),
+            Try::Failed(error) => Err(StopFailed::Refused(error)),
         }
     }
 
@@ -314,7 +349,7 @@ impl Recover<'_> {
         if let Err(error) = self.runtime.version() {
             return unavailable(self.runtime.as_ref(), &error);
         }
-        let labelled = match self.runtime.labelled() {
+        let labelled = match self.runtime.labelled(self.host) {
             Ok(labelled) => labelled,
             Err(error) => return unavailable(self.runtime.as_ref(), &error),
         };
@@ -324,6 +359,16 @@ impl Recover<'_> {
         };
         let held = supervision.in_flight();
         let present: BTreeSet<&str> = labelled.containers.iter().map(String::as_str).collect();
+        // A container a machine of these records names that carries no workspace's id: made by a
+        // host from before the id (M1 step 8). It is not this host's to stop or remove, and it is
+        // not gone either, so its machine is left as it is, held, with a warning.
+        let unlabelled: BTreeSet<&str> = labelled
+            .unlabelled_containers
+            .iter()
+            .map(String::as_str)
+            .collect();
+        // Each machine left held on a container that is not this workspace's, and whose it is.
+        let mut unowned: BTreeMap<String, (String, Owner)> = BTreeMap::new();
         let mut machines: BTreeMap<String, MachineRecord> = machines
             .into_iter()
             .map(|machine| (machine.id.clone(), machine))
@@ -340,6 +385,14 @@ impl Recover<'_> {
             let container = machines
                 .get(&run.machine)
                 .and_then(|machine| machine.container.clone());
+            if let Some(name) = container
+                .as_deref()
+                .filter(|name| unlabelled.contains(name))
+            {
+                // Still running, on a machine still held: neither settled nor lost.
+                unowned.insert(run.machine.clone(), (name.to_owned(), Owner::Unlabelled));
+                continue;
+            }
             let here = container.as_deref().filter(|name| present.contains(name));
             let kept = match here {
                 Some(name) => match self.runtime.kept_exits(name, &run.id) {
@@ -414,6 +467,13 @@ impl Recover<'_> {
                 .as_ref()
                 .and_then(|seen| seen.ended_at.clone())
                 .or_else(|| Some(iso(now)));
+            // Why a stop did not go ahead, from the machine's record of the end the host saw, or
+            // from the supervisor that let the run go: kept on the run whoever saw it first.
+            ended.stop = ended
+                .stop
+                .clone()
+                .or_else(|| seen.as_ref().and_then(|seen| seen.stop.clone()))
+                .or_else(|| supervision.deferred_stop(&run.id));
             // Nothing of the run goes on in its machine. A stop from outside also starts a
             // container that a restart of the runtime's own computer left stopped. A stop that
             // fails leaves the machine broken, recorded before the run's end, so no later rebuild
@@ -429,20 +489,29 @@ impl Recover<'_> {
                 // run still running.
                 return unavailable(self.runtime.as_ref(), error);
             }
-            if let Err(StopFailed::Refused(error)) = &stopped
-                && let Some(machine) = machines.get_mut(&run.machine)
+            // A stop that did not go ahead holds the run and its machine, whoever tried it: this
+            // rebuild (refused), or the supervisor that let the run go or saw its end (the reason
+            // it handed over). A stop of it that takes now releases nothing (M1 step 8): only a
+            // destroy, or a rebuild that finds the container gone, does.
+            let refused = matches!(&stopped, Err(StopFailed::Refused(_)));
+            let carried = refused || ended.stop.is_some() || run.stop_unconfirmed == Some(true);
+            if carried
+                && let Some(machine) = machines
+                    .get_mut(&run.machine)
+                    .filter(|machine| machine.state.is_active())
             {
                 ended.stop_unconfirmed = Some(true);
-                machine.state = MachineState::Broken;
-                machine.reason = Some(format!(
-                    "what its run left running could not be stopped when the host rebuilt its records ({error}); destroy it with machine-destroy"
-                ));
+                machine.stop_pending = true;
+                if let Err(StopFailed::Refused(error)) = &stopped {
+                    machine.state = MachineState::Broken;
+                    machine.reason = Some(format!(
+                        "what its run left running could not be stopped when the host rebuilt its records ({error}); destroy it with machine-destroy"
+                    ));
+                }
                 if let Err(error) = self.records.put_machine(machine) {
                     return unfinished(&error);
                 }
                 changed_machines.insert(machine.id.clone());
-            } else if stopped.is_ok() {
-                ended.stop_unconfirmed = None;
             }
             if let Err(error) = self.records.put_run(&ended) {
                 return unfinished(&error);
@@ -462,18 +531,56 @@ impl Recover<'_> {
             if !machine.state.is_active() {
                 continue;
             }
+            if let Some(name) = machine
+                .container
+                .as_deref()
+                .filter(|name| unlabelled.contains(name))
+            {
+                // Its hold, a stop still to carry out among it, stays until the operator resolves
+                // the warning: never broken nor freed on a container it cannot own.
+                unowned.insert(machine.id.clone(), (name.to_owned(), Owner::Unlabelled));
+                continue;
+            }
             let gone = machine
                 .container
                 .as_deref()
                 .is_none_or(|name| !present.contains(name));
             let before = machine.clone();
             if gone {
-                // Even an already-broken machine whose container is now absent has nothing left
-                // running in it, so clear any unconfirmed-stop policy holds on its runs.
                 let active_runs = match self.records.active_machine_runs(&machine.id) {
                     Ok(runs) => runs,
                     Err(error) => return unfinished(&error),
                 };
+                // The one release the rebuild makes, on positive evidence only: the runtime
+                // answers that it has no container at the name. Missing from the listing of this
+                // workspace's is no such evidence (another workspace's, or one with no Loam OS
+                // label, may be there), and a container it can stop is none either.
+                let holds = machine.stop_pending
+                    || active_runs
+                        .iter()
+                        .any(|run| run.stop_unconfirmed == Some(true));
+                if holds && let Some(name) = machine.container.clone() {
+                    match self.runtime.container_owner(&name) {
+                        Err(error) if error.is_missing() => {}
+                        Err(error) => return unavailable(self.runtime.as_ref(), &error),
+                        Ok(found) => {
+                            // Held, on a container that is there and not this workspace's:
+                            // broken, its hold kept, for the operator.
+                            let (_, message) = not_ours(&name, &found.owner);
+                            machine.state = MachineState::Broken;
+                            machine.reason = Some(message);
+                            machine.stop_pending = true;
+                            unowned.insert(machine.id.clone(), (name, found.owner));
+                            if *machine != before {
+                                if let Err(error) = self.records.put_machine(machine) {
+                                    return unfinished(&error);
+                                }
+                                changed_machines.insert(machine.id.clone());
+                            }
+                            continue;
+                        }
+                    }
+                }
                 for mut active in active_runs {
                     if active.stop_unconfirmed == Some(true) {
                         active.stop_unconfirmed = None;
@@ -493,14 +600,17 @@ impl Recover<'_> {
             } else if machine.state == MachineState::Busy
                 && !still_running.contains(machine.id.as_str())
             {
-                // Busy with nothing running: a stop the runtime did not confirm, or a run that
-                // ended while the host could not write its machine. Whatever is left in it is
-                // stopped before it is ready again.
-                let stopped = machine
+                // Busy with nothing running: a stop the runtime did not confirm (held), or a run
+                // that ended while the host could not write its machine. Whatever is left in it
+                // is stopped; one that was not held is ready again, and a held one stays held,
+                // its container still there, until an operator's destroy (or a later rebuild
+                // that finds the container gone) releases it.
+                let held = machine.stop_pending;
+                let name = machine
                     .container
-                    .as_deref()
-                    .filter(|name| !confirmed.contains(*name))
-                    .map_or(Ok(()), |name| self.stop(name));
+                    .clone()
+                    .filter(|name| !confirmed.contains(name));
+                let stopped = name.as_deref().map_or(Ok(()), |name| self.stop(name));
                 if let Err(StopFailed::Gone(error)) = &stopped {
                     return unavailable(self.runtime.as_ref(), error);
                 }
@@ -531,23 +641,11 @@ impl Recover<'_> {
                     machine.reason = Some(format!(
                         "what was left running in it could not be stopped when the host rebuilt its records ({error}); destroy it with machine-destroy"
                     ));
-                } else {
-                    let active_runs = match self.records.active_machine_runs(&machine.id) {
-                        Ok(runs) => runs,
-                        Err(error) => return unfinished(&error),
-                    };
-                    for mut active in active_runs {
-                        if active.stop_unconfirmed == Some(true) {
-                            active.stop_unconfirmed = None;
-                            if let Err(error) = self.records.put_run(&active) {
-                                return unfinished(&error);
-                            }
-                        }
-                    }
+                    machine.stop_pending = true;
+                } else if !held {
                     machine.state = MachineState::Ready;
+                    machine.settling = None;
                 }
-                machine.stop_pending = false;
-                machine.settling = None;
             }
             if *machine != before {
                 if let Err(error) = self.records.put_machine(machine) {
@@ -592,13 +690,22 @@ impl Recover<'_> {
             })).collect::<Vec<_>>(),
             "removed": removed,
             "intents": intents,
+            "unowned": unowned.iter().map(|(machine, (container, _))| json!({
+                "machine": machine,
+                "container": container,
+            })).collect::<Vec<_>>(),
             "changed": changed,
         });
-        if changed {
+        let mut outcome = if changed {
             success(data)
         } else {
             success(data).with_no_change()
+        };
+        for (machine, (container, owner)) in &unowned {
+            let (code, message) = not_ours(container, owner);
+            outcome = outcome.with_warning(code, &format!("machine `{machine}`: {message}"));
         }
+        outcome
     }
 
     /// The journal's intents with no outcome, each tied to what it made by its dispatch id, and
@@ -639,20 +746,21 @@ impl Recover<'_> {
             if intent.command == "machine-create" && made.is_none() {
                 let found = self
                     .runtime
-                    .made_by(&intent.dispatch_id)
+                    .made_by(&intent.dispatch_id, self.host)
                     .map_err(|error| unavailable(self.runtime.as_ref(), &error))?;
                 let ours = |name: &String| {
-                    !listed.contains(name.as_str()) && !name.starts_with(&cache_volume_name(""))
+                    !listed.contains(name.as_str())
+                        && !name.starts_with(&cache_volume_name("", self.host))
                 };
                 for name in found.containers.iter().filter(|name| ours(name)) {
-                    match self.runtime.remove_container(name) {
+                    match self.runtime.remove_container(name, self.host) {
                         Ok(true) => left.push(name.clone()),
                         Ok(false) => {}
                         Err(error) => return Err(unavailable(self.runtime.as_ref(), &error)),
                     }
                 }
                 for name in found.volumes.iter().filter(|name| ours(name)) {
-                    match self.runtime.remove_volume(name) {
+                    match self.runtime.remove_volume(name, self.host) {
                         Ok(true) => left.push(name.clone()),
                         Ok(false) => {}
                         Err(error) => return Err(unavailable(self.runtime.as_ref(), &error)),
@@ -718,7 +826,9 @@ mod tests {
             started_at: None,
             ended_at: None,
             dispatch_id: None,
+            log_expired: None,
             stop_unconfirmed: None,
+            stop: None,
         }
     }
 

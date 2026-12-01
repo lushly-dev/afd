@@ -41,6 +41,8 @@ pub(crate) struct Inspect<'a> {
     pub(crate) disk: &'a DiskGauge,
     pub(crate) disk_wait: Duration,
     pub(crate) supervision: Option<&'a Arc<Supervision>>,
+    /// The workspace's id, in the name of its repositories' shared caches.
+    pub(crate) host: &'a str,
 }
 
 fn not_found(id: &str) -> Outcome {
@@ -144,7 +146,7 @@ impl Inspect<'_> {
             });
 
         let volumes = if record.volumes.is_empty() {
-            machine_volumes(&record.id, &record.repository)
+            machine_volumes(&record.id, &record.repository, self.host)
         } else {
             record.volumes.clone()
         };
