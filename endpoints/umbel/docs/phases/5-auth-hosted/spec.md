@@ -9,8 +9,12 @@
 
 ## Status
 
-- **State:** **approved 2026-11-04, under the owner's 2026-10-31 delegation, with the owner's answers of 2026-11-04
-  (D24)**, after an independent review and a revision.
+- **State:** **done 2026-11-30: exit criterion met**, confirmed by the owner once every leak step 12's probes found was
+  fixed or accepted (#3295 to #3297, #3406, #3415, #3416): `umbel.yml` [run 46518194724](https://github.com/lushly-dev/afd/actions/runs/46518194724) green on `main` at
+  `7273973a8` with its "Umbel hosted exit" job, and a last local run of section 14's ten points, the hosted leak probes
+  and the request path (25 passed, none ignored, on `4f283bb9d`).
+- **Approved** 2026-11-04, under the owner's 2026-10-31 delegation, with the owner's answers of 2026-11-04
+  (D24), after an independent review and a revision.
   - Written 2026-11-03 and revised the same day after the review: 36 findings and 7 nits, every one holding, 3 in part
     ([Review response](#review-response)).
   - It adds decisions [D106 to D130](../../decisions.md), all decided. Seventeen are the owner's answers to section
@@ -116,7 +120,8 @@
     the SDK's `CallContext.host_task` and `Plugin::erasure_sweep`, which no surface reaches; the record services bound
     to the knowledge instance's own `proposal` records under the task; and `knowledge-erasure-sweep`
     ([Amendments from step 11](#amendments-from-step-11)).
-- **Last verified:** 2026-11-03 against `main` at `e5b4e43c` (phase 4 done), and again for the review. Read in
+- **Last verified:** 2026-11-30 against `main` at `7273973a8` and `4f283bb9d` (the exit, above); before it,
+  2026-11-03 against `main` at `e5b4e43c` (phase 4 done), and again for the review. Read in
   `endpoints/umbel`:
   - `src/principal.rs`:
     - The projection is version 0 (line 18), under the host-owned key `dev.umbel/principal` (line 21).
@@ -3283,3 +3288,4 @@ and rewrite nothing ([#3415](https://github.com/lushly-dev/afd/issues/3415)).
 | 2026-11-30 | The 2026-11-29 row "#3296's fix bounds events from now on …" | Fixed: an old plugin event readable by the space is read as its writer's ([Amendments from #3415](#amendments-from-3415-events-written-before-3296s-fix)); the hosted case `adas_ideas_events_from_before_the_fix_stay_hers` holds it |
 | 2026-11-30 | #1931's collapse of pre-release versions erases event version 4, which #3415's read rule keys on (item 5 of [Amendments from #3415](#amendments-from-3415-events-written-before-3296s-fix)) | [#1931](https://github.com/lushly-dev/afd/issues/1931)'s migrator |
 | 2026-11-30 | The 2026-11-29 row "The 2026-11-29 row "Phase 5's exit waits for the four leaks …"" ("The exit still waits on #3415"), and item 10's "which the exit also waits for" | #3415 fixed ([Amendments from #3415](#amendments-from-3415-events-written-before-3296s-fix)): nothing the leak probes found is open; the exit is the owner's to confirm |
+| 2026-11-30 | The 2026-11-30 row "The 2026-11-29 row "The 2026-11-29 row "Phase 5's exit waits for the four leaks …""" ("the exit is the owner's to confirm") | Confirmed by the owner 2026-11-30: phase 5's exit criterion is met (the Status block) |
