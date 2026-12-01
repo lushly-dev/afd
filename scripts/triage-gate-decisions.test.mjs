@@ -688,66 +688,26 @@ describe('triage-gate-decisions CLI modes', () => {
 		git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
 
 		const botcoreProject = join(REPO_ROOT, 'endpoints/botcore');
-		const spawnWithState = (dir) => (cmd, args, opts) =>
-			spawnSync(cmd, args, {
-				encoding: 'utf8',
-				maxBuffer: 16 * 1024 * 1024,
-				...opts,
-				env: { ...process.env, BOTCORE_GATE_OUTCOME_STATE: dir },
-			});
-
-		// 1. Live invokeBotcoreReport against empty state & zero decisions -> NOT_COLLECTED clean skip
-		const emptyFake = fakeGh();
-		const skippedRes = execCli(['check', '--json'], {
-			gh: emptyFake.gh,
-			spawn: spawnWithState(emptyStateDir),
-			cwd: repoDir,
-			botcoreProject,
-		});
-		assert.equal(skippedRes.code, 0, skippedRes.err);
-		const skippedData = JSON.parse(skippedRes.out);
-		assert.equal(skippedData.status, 'skipped');
-		assert.equal(skippedData.reason, 'not-collected');
-		assert.equal(emptyFake.calls.length, 0);
-
-		// 2. Plant contradicted + due decisions and a v3 record.jsonl scheduled failure
-		//    (mirrors endpoints/botcore/src/botcore/commands/gate_outcome/record.py: RULES=3, shape_digest)
-		const contradictedDec = sealDecision({
-			format: 2,
-			id: 'shed-browser-daily',
-			kind: 'moved-to-daily',
-			date: '2026-10-01',
-			target: { workflow: 'shed.yml', job: 'browser' },
-			schedule: '0 6 * * *',
-			approved: { by: 'owner', at: '2026-10-01', how: 'direct' },
-			replay: null,
-			files: ['.github/workflows/shed.yml'],
-			evidence: ['Planted contradicted decision'],
-			expected: 'Zero schedule failures',
-			look_again: '2099-01-01',
-			replaces: null,
-		});
-		const dueDec = sealDecision({
-			format: 2,
-			id: 'shed-old-kept',
-			kind: 'kept',
-			date: '2025-01-01',
-			target: { workflow: 'shed.yml' },
-			replay: null,
-			files: ['.github/workflows/shed.yml'],
-			evidence: ['Planted due decision'],
-			expected: 'Review after look_again',
-			look_again: '2025-06-01',
-			replaces: null,
-		});
-		writeFileSync(
-			join(repoDir, 'scripts/policy/gate-decisions/shed-browser-daily.json'),
-			contradictedDec
-		);
-		writeFileSync(join(repoDir, 'scripts/policy/gate-decisions/shed-old-kept.json'), dueDec);
-		git(['add', '-A']);
-		git(['commit', '-q', '-m', 'seed decisions']);
-		git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+		// Botcore's machine settings are this test's own, whatever the machine running it says: no
+		// shared skill-usage folder (it would bring other machines' records into the test's state,
+		// #3672), a fixed machine name, and no away list or user skill folders, so the machine's
+		// settings file is never read.
+		const spawnWithState =
+			(dir, parent = process.env) =>
+			(cmd, args, opts) =>
+				spawnSync(cmd, args, {
+					encoding: 'utf8',
+					maxBuffer: 16 * 1024 * 1024,
+					...opts,
+					env: {
+						...parent,
+						BOTCORE_GATE_OUTCOME_STATE: dir,
+						BOTCORE_SKILL_USAGE_SHARED: '',
+						BOTCORE_SKILL_USAGE_MACHINE: 'triage-gate-test',
+						BOTCORE_SKILL_USAGE_AWAY: '',
+						BOTCORE_SKILL_USAGE_USER_DIRS: '',
+					},
+				});
 
 		const recentDay = new Date(Date.now() - 2 * 86_400_000).toISOString();
 		const recPath = join(stateDir, 'lushly-dev/afd/record.jsonl');
@@ -795,6 +755,87 @@ describe('triage-gate-decisions CLI modes', () => {
 			seconds: [[45.0, [45.0]]],
 			conclusions: [['failure', ['failure']]],
 		};
+
+		// 1. Live invokeBotcoreReport against empty state & zero decisions -> NOT_COLLECTED clean skip
+		const emptyFake = fakeGh();
+		const skippedRes = execCli(['check', '--json'], {
+			gh: emptyFake.gh,
+			spawn: spawnWithState(emptyStateDir),
+			cwd: repoDir,
+			botcoreProject,
+		});
+		assert.equal(skippedRes.code, 0, skippedRes.err);
+		const skippedData = JSON.parse(skippedRes.out);
+		assert.equal(skippedData.status, 'skipped');
+		assert.equal(skippedData.reason, 'not-collected');
+		assert.equal(emptyFake.calls.length, 0);
+
+		// 1b. Another machine's record, in a shared folder the parent environment
+		//     names, never reaches a state of the test's own (#3672): the empty state still reads
+		//     as nothing collected.
+		const sharedDir = join(work, 'shared');
+		const theirs = join(sharedDir, 'another-machine', 'gate-outcome', 'lushly-dev', 'afd');
+		mkdirSync(theirs, { recursive: true });
+		writeFileSync(
+			join(theirs, 'record.jsonl'),
+			`${[shapeLine, runLine, stepsLine].map((l) => JSON.stringify(l)).join('\n')}\n`
+		);
+		const sharedFake = fakeGh();
+		const sharedRes = execCli(['check', '--json'], {
+			gh: sharedFake.gh,
+			spawn: spawnWithState(emptyStateDir, {
+				...process.env,
+				BOTCORE_SKILL_USAGE_SHARED: sharedDir,
+				BOTCORE_SKILL_USAGE_MACHINE: 'this-machine',
+			}),
+			cwd: repoDir,
+			botcoreProject,
+		});
+		assert.equal(sharedRes.code, 0, sharedRes.err);
+		const sharedData = JSON.parse(sharedRes.out);
+		assert.equal(sharedData.status, 'skipped', sharedRes.out);
+		assert.equal(sharedData.reason, 'not-collected', sharedRes.out);
+		assert.equal(sharedFake.calls.length, 0);
+
+		// 2. Plant contradicted + due decisions and a v3 record.jsonl scheduled failure
+		//    (mirrors endpoints/botcore/src/botcore/commands/gate_outcome/record.py: RULES=3, shape_digest)
+		const contradictedDec = sealDecision({
+			format: 2,
+			id: 'shed-browser-daily',
+			kind: 'moved-to-daily',
+			date: '2026-10-01',
+			target: { workflow: 'shed.yml', job: 'browser' },
+			schedule: '0 6 * * *',
+			approved: { by: 'owner', at: '2026-10-01', how: 'direct' },
+			replay: null,
+			files: ['.github/workflows/shed.yml'],
+			evidence: ['Planted contradicted decision'],
+			expected: 'Zero schedule failures',
+			look_again: '2099-01-01',
+			replaces: null,
+		});
+		const dueDec = sealDecision({
+			format: 2,
+			id: 'shed-old-kept',
+			kind: 'kept',
+			date: '2025-01-01',
+			target: { workflow: 'shed.yml' },
+			replay: null,
+			files: ['.github/workflows/shed.yml'],
+			evidence: ['Planted due decision'],
+			expected: 'Review after look_again',
+			look_again: '2025-06-01',
+			replaces: null,
+		});
+		writeFileSync(
+			join(repoDir, 'scripts/policy/gate-decisions/shed-browser-daily.json'),
+			contradictedDec
+		);
+		writeFileSync(join(repoDir, 'scripts/policy/gate-decisions/shed-old-kept.json'), dueDec);
+		git(['add', '-A']);
+		git(['commit', '-q', '-m', 'seed decisions']);
+		git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+
 		writeFileSync(
 			recPath,
 			`${[shapeLine, runLine, stepsLine].map((l) => JSON.stringify(l)).join('\n')}\n`
