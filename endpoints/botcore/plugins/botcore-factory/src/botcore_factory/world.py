@@ -418,6 +418,20 @@ class GitHub(Protocol):
         """The full message of ``commit`` (the commit a merge queue built)."""
         ...
 
+    def lane_heartbeat(
+        self,
+        host: str,
+        running: bool,
+        queued: int,
+        last_merge_at: str | None = None,
+    ) -> bool:
+        """Report the lane's health to the gateway's ``/heartbeat`` route.
+
+        Returns True when reported, False when heartbeat reporting is not configured on this host,
+        and raises WorldError when configured but delivery failed.
+        """
+        ...
+
     def pr_state(self, pr: int) -> str:
         """``OPEN``, ``MERGED`` or ``CLOSED``."""
         ...

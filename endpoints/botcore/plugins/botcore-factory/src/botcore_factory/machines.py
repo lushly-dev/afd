@@ -25,7 +25,7 @@ from botcore_factory.claims import format_time, parse_time
 from botcore_factory.intake import read_backlog
 from botcore_factory.lane_process import host_lock, toolchain_mismatches
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input
-from botcore_factory.world import LANE_HOST_VARIABLE, HostRecord
+from botcore_factory.world import LANE_HOST_VARIABLE, HostRecord, WorldError
 
 #: A record older than this is from a machine that has stopped probing: not reachable.
 STALE_AFTER = timedelta(hours=24)
@@ -196,45 +196,196 @@ def host_set(factory: Factory, host_id: str, drain: bool, recover: bool) -> dict
     return {"host": {"id": host_id}, "previous": current}
 
 
+def _recover_session_cell(
+    branch: str,
+    snap_cell: dict[str, Any],
+    *,
+    claim_machine: str | None = None,
+    claimed_issues: list[int] | None = None,
+    lease_until: str | None = None,
+) -> dict[str, Any]:
+    """Rebuild an unseated session cell from the public status snapshot so host recovery preserves
+    session ownership, issues, and failing-check evidence independently of fleet claims."""
+    snap_machine = str(snap_cell.get("machine") or claim_machine or "remote")
+    raw_issues = snap_cell.get("issues")
+    merged_issues: list[int] = []
+    if isinstance(raw_issues, list):
+        for n in raw_issues:
+            if isinstance(n, int) and not isinstance(n, bool) and n > 0 and n not in merged_issues:
+                merged_issues.append(n)
+    for n in claimed_issues or []:
+        if n not in merged_issues:
+            merged_issues.append(n)
+    raw_ejections = snap_cell.get("ejections", 0)
+    ejections = (
+        raw_ejections
+        if isinstance(raw_ejections, int)
+        and not isinstance(raw_ejections, bool)
+        and raw_ejections >= 0
+        else 0
+    )
+    raw_excused = snap_cell.get("excused", 0)
+    excused = (
+        min(ejections, raw_excused)
+        if isinstance(raw_excused, int) and not isinstance(raw_excused, bool) and raw_excused >= 0
+        else 0
+    )
+    cell: dict[str, Any] = {
+        "branch": branch,
+        "issues": merged_issues,
+        "state": "ejected" if snap_cell.get("state") == "ejected" else "working",
+        "route": "session",
+        "session": True,
+        "plan": "session",
+        "ejections": ejections,
+        "excused": excused,
+        "machine": snap_machine,
+        "claimMachine": claim_machine or snap_machine,
+        "recovered": True,
+    }
+    raw_last_ej = snap_cell.get("lastEjection")
+    if isinstance(raw_last_ej, dict):
+        kept_ej = {
+            k: raw_last_ej[k]
+            for k in ("attempt", "cause", "at", "excused", "excusedAt")
+            if k in raw_last_ej
+        }
+        if kept_ej:
+            cell["lastEjection"] = kept_ej
+    if lease_until:
+        cell["leaseUntil"] = lease_until
+    if isinstance(snap_cell.get("title"), str) and snap_cell["title"]:
+        cell["title"] = snap_cell["title"]
+    if isinstance(snap_cell.get("bodyFile"), str) and snap_cell["bodyFile"]:
+        cell["bodyFile"] = snap_cell["bodyFile"]
+    raw_check_failed = snap_cell.get("checkFailed")
+    if isinstance(raw_check_failed, dict) and isinstance(raw_check_failed.get("cause"), str):
+        kept_cf: dict[str, Any] = {"cause": raw_check_failed["cause"]}
+        if isinstance(raw_check_failed.get("head"), str):
+            kept_cf["head"] = raw_check_failed["head"]
+        if isinstance(raw_check_failed.get("attempt"), int) and not isinstance(
+            raw_check_failed.get("attempt"), bool
+        ):
+            kept_cf["attempt"] = raw_check_failed["attempt"]
+        cell["checkFailed"] = kept_cf
+    if isinstance(snap_cell.get("gateAllowed"), dict):
+        cell["gateAllowed"] = dict(snap_cell["gateAllowed"])
+    if isinstance(snap_cell.get("gateChangeApproved"), dict):
+        cell["gateChangeApproved"] = dict(snap_cell["gateChangeApproved"])
+    return cell
+
+
+def _read_session_snapshots(factory: Factory) -> dict[str, dict[str, Any]]:
+    """Read published session cells from the hand-off status snapshot; refuse recovery on error."""
+    try:
+        snap = factory.world.git.handoff_status()
+    except WorldError as exc:
+        raise Refusal(
+            "READ_FAILED",
+            f"Could not read the hand-off status snapshot before recovery: {exc}",
+            "Check origin reachability and retry lane-host-set with recover",
+            recovery=EXTERNAL,
+        ) from exc
+    session_snaps: dict[str, dict[str, Any]] = {}
+    if isinstance(snap, dict):
+        for c in snap.get("cells", []):
+            if isinstance(c, dict) and c.get("session") and isinstance(c.get("branch"), str):
+                branch_name = c["branch"].strip()
+                if branch_name:
+                    session_snaps[branch_name] = c
+    return session_snaps
+
+
+def _recovered_queue_entry(
+    factory: Factory,
+    ref: dict[str, Any],
+    cell_for_branch: dict[str, Any] | None,
+    *,
+    is_session: bool,
+) -> dict[str, Any]:
+    branch = ref["branch"]
+    session_extras: dict[str, Any] = {}
+    if is_session:
+        session_extras = {"session": True, "handoff": True, "recovered": True}
+        if cell_for_branch is not None:
+            if cell_for_branch.get("machine"):
+                session_extras["machine"] = cell_for_branch["machine"]
+            if isinstance(cell_for_branch.get("title"), str):
+                session_extras["title"] = cell_for_branch["title"]
+            if isinstance(cell_for_branch.get("bodyFile"), str):
+                session_extras["bodyFile"] = cell_for_branch["bodyFile"]
+    return {
+        "branch": branch,
+        "head": ref["head"],
+        "state": "queued",
+        "attempt": factory.store.next_attempt(branch),
+        "issues": cell_for_branch.get("issues", []) if cell_for_branch else [],
+        **session_extras,
+    }
+
+
 def _recover(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
-    """Rebuild the queue from origin's queue refs and the cells from GitHub's claims."""
+    """Rebuild the queue from origin's queue refs, fleet cells from GitHub's claims, and queued
+    session cells from the published hand-off status snapshot."""
     refs = factory.world.git.queue_refs()
     backlog = read_backlog(factory)
-    by_branch: dict[str, dict[str, Any]] = {}
+    session_snaps = _read_session_snapshots(factory)
+    claims_by_branch: dict[str, dict[str, Any]] = {}
     for number, claim in sorted(backlog.claims.items()):
         if claim is None:
             continue
-        cell = by_branch.setdefault(
+        info = claims_by_branch.setdefault(
             claim.branch,
-            {
-                "branch": claim.branch,
-                "issues": [],
+            {"issues": [], "machine": claim.machine, "leaseUntil": claim.lease_until},
+        )
+        info["issues"].append(number)
+    by_branch: dict[str, dict[str, Any]] = {}
+    for branch, info in claims_by_branch.items():
+        snap_cell = session_snaps.get(branch)
+        if snap_cell is not None:
+            by_branch[branch] = _recover_session_cell(
+                branch,
+                snap_cell,
+                claim_machine=info["machine"],
+                claimed_issues=info["issues"],
+                lease_until=info["leaseUntil"],
+            )
+        else:
+            by_branch[branch] = {
+                "branch": branch,
+                "issues": list(info["issues"]),
                 "state": "working",
                 "ejections": 0,
                 # From the public claim, so the machine's alias, not its name as cells.py keeps.
-                "machine": claim.machine,
-                "claimMachine": claim.machine,
-                "leaseUntil": claim.lease_until,
+                "machine": info["machine"],
+                "claimMachine": info["machine"],
+                "leaseUntil": info["leaseUntil"],
                 "recovered": True,
-            },
-        )
-        cell["issues"].append(number)
+            }
     queued = []
     for ref in refs:
         branch = ref["branch"]
+        snap_cell = session_snaps.get(branch)
+        if snap_cell is not None and branch not in by_branch:
+            by_branch[branch] = _recover_session_cell(branch, snap_cell)
         queued.append(
-            {
-                "branch": branch,
-                "head": ref["head"],
-                "state": "queued",
-                "attempt": factory.store.next_attempt(branch),
-                "issues": by_branch.get(branch, {}).get("issues", []),
-            }
+            _recovered_queue_entry(
+                factory, ref, by_branch.get(branch), is_session=snap_cell is not None
+            )
         )
         if branch in by_branch:
             by_branch[branch]["state"] = "queued"
-    known = {cell["branch"] for cell in state["cells"]}
-    state["cells"] += [cell for branch, cell in by_branch.items() if branch not in known]
+    for branch, snap_cell in session_snaps.items():
+        if branch not in by_branch and snap_cell.get("state") == "ejected":
+            by_branch[branch] = _recover_session_cell(branch, snap_cell)
+    existing_by_branch = {cell["branch"]: idx for idx, cell in enumerate(state["cells"])}
+    for branch, cell in by_branch.items():
+        if branch not in existing_by_branch:
+            state["cells"].append(cell)
+        elif branch in session_snaps:
+            # Reconcile any stale/parked local cell on the recovery host with the published
+            # session so it stays unseated and routes ejections to the session's machine.
+            state["cells"][existing_by_branch[branch]] = cell
     state["queue"] = queued
     state["held"] = []
     state["lane"].update(running=False, draining=False, drainTo=None)

@@ -231,3 +231,24 @@ def test_cell_attach_with_worktree_records_path_and_writes_cell_marker(tmp_path)
         "branch": "cell/issue-3465",
         "readOnlyToken": True,
     }
+
+
+def test_build_cell_env_strips_heartbeat_credentials(tmp_path):
+    """Astra Pass 1 B13 (#3467): build_cell_env clears inherited heartbeat bearer/file/host
+    environment variables so cells never inherit /heartbeat credentials."""
+    ro = tmp_path / "read-only.token"
+    ro.write_text("ghp_readonly_test_token\n", encoding="utf-8")
+    ro.chmod(0o600)
+    env = build_cell_env(
+        "fix/cell-branch",
+        base_env={
+            "PATH": "/usr/bin",
+            "FACTORY_GATEWAY_HEARTBEAT_TOKEN": "hb-inline-secret",
+            "FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE": "/tmp/heartbeat.token",
+            "FACTORY_GATEWAY_HEARTBEAT_HOST": "build-mac",
+        },
+        token_file=ro,
+    )
+    assert "FACTORY_GATEWAY_HEARTBEAT_TOKEN" not in env
+    assert "FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE" not in env
+    assert "FACTORY_GATEWAY_HEARTBEAT_HOST" not in env

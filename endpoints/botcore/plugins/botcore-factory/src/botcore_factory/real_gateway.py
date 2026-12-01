@@ -20,12 +20,14 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from botcore.host_client import resolve_remote_client
+from botcore.host_client import HostClient, load_token, resolve_remote_client
 
 from botcore_factory.real_run import Run
 from botcore_factory.world import GatewayError, GatewayUnavailable, WorldError
 
 SETUP_DOC = "docs/operations/factory-gateway.md"
+DEFAULT_HEARTBEAT_TOKEN_FILE = "~/.config/factory-gateway/heartbeat.token"
+HEARTBEAT_TIMEOUT_SECONDS = 10.0
 _STANDALONE_CLOSES = re.compile(r"^[ \t]*Closes\s+#(\d+)[ \t]*$")
 
 
@@ -208,6 +210,91 @@ class GatewayBridge:
             # with a self-contained bundle of the ref.
             full_bytes = _create_bundle(run, worktree, temp_ref, None)
             return self.upload(full_bytes, repo)
+
+
+class HeartbeatBridge:
+    """Dedicated ``/heartbeat`` client for reporting lane liveness to the factory gateway.
+
+    Never falls back to the lane or session route token: heartbeat reporting is opt-in until a
+    ``/heartbeat`` token is provisioned (``FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE``,
+    ``FACTORY_GATEWAY_HEARTBEAT_TOKEN``, or ``~/.config/factory-gateway/heartbeat.token``)
+    alongside ``FACTORY_GATEWAY_URL``.
+    """
+
+    def __init__(self, client: GatewayClient | None = None) -> None:
+        self._injected = client
+        self._cached: GatewayClient | None = None
+
+    def _resolve(self) -> GatewayClient | None:
+        if self._injected is not None:
+            return self._injected
+        if self._cached is not None:
+            return self._cached
+        url = (os.environ.get("FACTORY_GATEWAY_URL") or "").strip()
+        if not url:
+            return None
+        token_file_env = (os.environ.get("FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE") or "").strip()
+        token_env = (os.environ.get("FACTORY_GATEWAY_HEARTBEAT_TOKEN") or "").strip()
+        if token_file_env:
+            token_val, _, err, _ = load_token(token_file=token_file_env)
+            if token_val is None:
+                raise GatewayUnavailable(f"Heartbeat token file is not usable ({err})")
+        elif token_env:
+            token_val, _, err, _ = load_token(token=token_env)
+            if token_val is None:
+                raise GatewayUnavailable(f"FACTORY_GATEWAY_HEARTBEAT_TOKEN is not usable ({err})")
+        else:
+            try:
+                default_path = Path(DEFAULT_HEARTBEAT_TOKEN_FILE).expanduser()
+            except (RuntimeError, OSError):
+                return None
+            if not default_path.exists() and not default_path.is_symlink():
+                return None
+            token_val, _, err, _ = load_token(token_file=str(default_path))
+            if token_val is None:
+                raise GatewayUnavailable(f"Heartbeat token file is not usable ({err})")
+        try:
+            client = HostClient(
+                url,
+                "heartbeat",
+                token_val,
+                unavailable_code="GATEWAY_UNAVAILABLE",
+                timeout=HEARTBEAT_TIMEOUT_SECONDS,
+            )
+        except ValueError as exc:
+            raise GatewayUnavailable(f"Invalid heartbeat gateway configuration: {exc}") from None
+        self._cached = client
+        return client
+
+    def report(
+        self,
+        repo: str,
+        host: str,
+        running: bool,
+        queued: int,
+        last_merge_at: str | None = None,
+    ) -> bool:
+        client = self._resolve()
+        if client is None:
+            return False
+        args: dict[str, Any] = {
+            "repo": repo,
+            "host": host,
+            "running": bool(running),
+            "queued": int(queued),
+        }
+        if last_merge_at is not None:
+            args["last_merge_at"] = last_merge_at
+        try:
+            _raise_for_result("lane-heartbeat", client.call("lane-heartbeat", args))
+        except GatewayUnavailable:
+            self._cached = None
+            raise
+        except GatewayError as exc:
+            if exc.code == "UNAUTHORIZED":
+                self._cached = None
+            raise
+        return True
 
 
 def _is_strict_ancestor(run: Run, worktree: str, base_ref: str, head: str) -> bool:

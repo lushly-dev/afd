@@ -1007,8 +1007,18 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   `refs/factory/handoff/ejected/*`, `refs/factory/handoff/branches/*`) through caller-scoped
   gateway operations (`ref-publish`, `ref-delete`, and `branch-push` for hand-off branches) with
   fail-closed `GATEWAY_UNAVAILABLE`, `expected_head` leases on queue deletion, and secret/size
-  checks ([#3608](https://github.com/lushly-dev/afd/issues/3608), PR
+  checks ([#3608](https://github.com/lushly-dev/afd/issues/3608), merged in
   [#3676](https://github.com/lushly-dev/afd/pull/3676)).
+- 2026-11-30: Implemented AFD lane `lane-heartbeat` reporting on `/heartbeat`
+  (`HeartbeatBridge` reading `FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE` /
+  `~/.config/factory-gateway/heartbeat.token`, reporting on startup, every ~60 s or on
+  queue/merge change, and `running: false` on stop without ever failing the lane) and interactive
+  `/session` hand-offs (`lane_handoff(..., session=True)` / `lane_enqueue(..., session=True)`,
+  unseated session entries not counted toward `cells.max`, landing via `pr-merge(enqueue_only=True)`
+  behind GitHub's merge queue as sole writer to `main`) plus runbook and factory docs
+  ([#3467](https://github.com/lushly-dev/afd/issues/3467), code on
+  `lush/gateway-lane-heartbeat-session-3467`; live gateway-host deploy and `/heartbeat` token
+  issuance held until owner confirmation).
 
 ## Follow-ups not yet issues
 

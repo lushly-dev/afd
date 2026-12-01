@@ -501,6 +501,45 @@ did not author, and how it merges decides who authors the commit on `main`.
   for AFD: with another value, `pr-merge` is refused when it would set auto-merge on a pull
   request whose check is still running.
 
+## Lane heartbeat and interactive session hand-offs
+
+### Reporting AFD's lane health (`lane-heartbeat`)
+
+AFD's lane loop reports `lane-heartbeat` on the gateway's `/heartbeat` route (never reusing the
+`/lane` token) on startup, roughly every 60 seconds (or immediately when queue depth or last merge
+time changes), and with `running: false` on clean shutdown. Heartbeat failures or an unconfigured
+token never pause or stop the lane loop.
+
+1. Issue a host-bound heartbeat token on the gateway host only after the updated lane code is
+   installed and restarted cleanly:
+   `token issue --route heartbeat --kind service --actor lane-heartbeat@<host>`.
+2. Place the single-line token in a mode `0600` regular file at
+   `~/.config/factory-gateway/heartbeat.token` (or point `FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE` at
+   it) alongside `FACTORY_GATEWAY_URL`. If the token actor's `<host>` differs from the machine
+   alias, set `FACTORY_GATEWAY_HEARTBEAT_HOST=<host>`.
+3. Confirm in `lane.log` (`heartbeat: reporting to the gateway`) and via `gateway-status`
+   (`running: true`, `stale: false`, `queued`, `lastMergeAt`).
+
+### Handing off from an interactive session (`/session`)
+
+Interactive sessions do not register a fleet cell and never write to `main` directly: GitHub's
+merge queue remains the only writer to `main`.
+
+1. Commit with the owner as author, complete review so `afd-review-record.json` covers `HEAD`, and
+   write the pull request body file inside the worktree.
+2. Hand the branch to the lane on the `/session` route using `lane_handoff(worktree, title=...,
+   body_file=..., session=True, issues=...)` (or `lane_enqueue(..., session=True)` when already on
+   the lane host; if `issues` is omitted, standalone `Closes #N` lines in `body_file` are inferred
+   automatically). The `/session` token pushes the head to `refs/factory/queue/<branch>` via
+   `branch-push` and publishes the inbox request to `refs/factory/inbox/<id>` via `ref-publish`.
+3. The lane ingests the inbox entry as an unseated session entry (`session: true`, not counted
+   toward `cells.max`), validates it, folds/rebases with owner authorship, pushes the branch and
+   opens/updates the pull request, and calls `pr-merge` with `enqueue_only=True` into GitHub's
+   merge queue.
+4. Watch progress with `lane_handoff_status` / `lane_handoff_watch`; if ejected, fetch the lane's
+   copy and redacted attempt log with `lane_handoff_sync`, fix, re-review, and call
+   `lane_handoff(..., session=True)` again.
+
 ## When something is wrong
 
 | What you see | Likely cause | What to do |

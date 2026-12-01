@@ -323,6 +323,28 @@ class FixtureGitHub:
         if result.startswith("lands-then-fail"):
             raise WorldError(result.split(":", 1)[1].strip() if ":" in result else "timed out")
 
+    def lane_heartbeat(
+        self,
+        host: str,
+        running: bool,
+        queued: int,
+        last_merge_at: str | None = None,
+    ) -> bool:
+        _fail(self.store, "laneHeartbeat")
+        if self.store.data.get("heartbeatConfigured") is False:
+            return False
+        beats = self.store.data.setdefault("heartbeats", [])
+        beats.append(
+            {
+                "host": host,
+                "running": running,
+                "queued": int(queued),
+                **({"lastMergeAt": last_merge_at} if last_merge_at is not None else {}),
+            }
+        )
+        self.store.save()
+        return True
+
     def _queue(self, pr: int, found: dict[str, Any], head: str) -> None:
         found["queuedHead"] = head
         found.setdefault("queue", {"state": "QUEUED", "position": 1, "groupHead": f"group@{pr}"})
@@ -724,7 +746,11 @@ class FixtureGit:
         _fail(self.store, "handoffInbox", branch)
         self.push_queue_ref(worktree, branch, head)
         inbox = self.store.data.setdefault("handoffInbox", {})
-        inbox[request_id] = dict(payload)
+        inbox[request_id] = {
+            **payload,
+            "gatewayRoute": payload.get("gatewayRoute")
+            or ("session" if payload.get("session") else "cell"),
+        }
         self.store.save()
 
     def handoff_inbox(self) -> list[dict[str, Any]]:

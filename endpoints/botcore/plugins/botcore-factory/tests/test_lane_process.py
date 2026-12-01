@@ -580,3 +580,242 @@ def test_a_lock_being_written_counts_as_held_and_an_abandoned_one_is_broken(make
     assert lock.holder()["pid"] == os.getpid()
     lock.release(os.getpid())
     assert lock.holder() is None
+
+
+def test_run_loop_reports_heartbeats_on_start_cadence_and_stop(make_run, capsys, monkeypatch):
+    """#3467: run_loop reports running=True on startup, respects the 60s cadence while idle,
+    reports immediately on queue/merge change, logs once on activation, and reports running=False
+    on clean shutdown (with FACTORY_GATEWAY_HEARTBEAT_HOST override)."""
+    monkeypatch.setenv("FACTORY_GATEWAY_HEARTBEAT_HOST", "build-mac")
+    run = make_run("running", lane={"running": False}, now="2030-01-01T12:00:00Z")
+    lock_of(run).release(FIXTURE_LANE_PID)
+    with run.store.update("clear-queue") as state:
+        state["queue"] = []
+        state["cells"] = []
+        state["lane"]["lastMergeAt"] = "2030-01-01T11:45:00Z"
+
+    factory = run.factory()
+    ticks = {"n": 0}
+
+    def fake_sleep(_seconds: float) -> None:
+        ticks["n"] += 1
+        # First sleep: +10s (within 60s cadence -> no duplicate beat).
+        # Second sleep: +65s (past 60s cadence -> periodic beat fires).
+        step_minutes = 10 / 60 if ticks["n"] == 1 else 65 / 60
+        from datetime import timedelta
+
+        from botcore_factory.claims import format_time
+
+        now = factory.world.clock.now() + timedelta(minutes=step_minutes)
+        factory.world.clock.store.data["now"] = format_time(now)
+        factory.world.clock.store.save()
+
+    result = run_loop(factory, steps=3, sleep=fake_sleep, poll=0)
+    assert result["steps"] == 3
+    beats = run.world_data()["heartbeats"]
+    # Startup beat + periodic beat after 65s + final running=False stop beat.
+    assert [b["running"] for b in beats] == [True, True, False]
+    assert all(b["host"] == "build-mac" for b in beats)
+    assert all(b["lastMergeAt"] == "2030-01-01T11:45:00Z" for b in beats)
+    err = capsys.readouterr().err
+    assert err.count("heartbeat: reporting to the gateway") == 1
+
+
+def test_run_loop_survives_heartbeat_failures_without_pausing_or_spamming(make_run, capsys):
+    """#3467: A failing lane-heartbeat never crashes or pauses the lane loop and logs the failure
+    tag concisely without repeating every tick."""
+    run = make_run("running", lane={"running": False})
+    lock_of(run).release(FIXTURE_LANE_PID)
+    with run.store.update("clear-queue") as state:
+        state["queue"] = []
+        state["cells"] = []
+    run.change_world(outcomes={"laneHeartbeat": "fail: gateway down at http://100.64.0.1:8787"})
+
+    result = run_loop(run.factory(), steps=3, sleep=lambda _: None, poll=0)
+    assert result["steps"] == 3
+    assert run.state()["lane"].get("paused") is False
+    err = capsys.readouterr().err
+    assert err.count("heartbeat failed (WorldError)") == 1
+    assert "100.64.0.1" not in err
+
+
+async def test_lane_stop_reports_stopped_heartbeat(make_run):
+    """#3467: lane-stop emits a running=False heartbeat after stopping a running lane."""
+    run = make_run("running")
+    res = await run.call("lane_stop", force=True)
+    assert res.success, res.error
+    beats = run.world_data()["heartbeats"]
+    assert beats and beats[-1]["running"] is False
+
+
+def test_heartbeat_throttles_failures_across_ticks(make_run, capsys):
+    """Opus Pass 1 B1 / Astra Pass 1 I1 (#3467): a failing heartbeat throttles to the 60s
+    interval rather than retrying on every 5s lane tick."""
+    from datetime import timedelta
+
+    from botcore_factory.claims import format_time
+    from botcore_factory.lane_process import _HeartbeatReporter
+    from botcore_factory.world import WorldError
+
+    run = make_run("running", lane={"running": False}, now="2030-01-01T12:00:00Z")
+    factory = run.factory()
+    attempts: list[int] = []
+
+    def fail_beat(*_args, **_kwargs):
+        attempts.append(1)
+        raise WorldError("gateway unreachable")
+
+    factory.world.github.lane_heartbeat = fail_beat  # type: ignore[method-assign]
+    reporter = _HeartbeatReporter(interval_seconds=60.0)
+    state = {"queue": [], "lane": {}}
+    reporter.maybe_send(factory, state, running=True, force=True)
+    for _ in range(12):
+        now = factory.world.clock.now() + timedelta(seconds=5)
+        factory.world.clock.store.data["now"] = format_time(now)
+        reporter.maybe_send(factory, state, running=True)
+    # 1 startup attempt + 1 retry at +60s = 2 attempts (not 13).
+    assert len(attempts) == 2
+    err = capsys.readouterr().err
+    assert err.count("heartbeat failed (WorldError)") == 1
+
+
+def test_heartbeat_maps_untrusted_gateway_error_code_to_fixed_tag(make_run, capsys):
+    """Astra Pass 1 I2 (#3467): unknown GatewayError.code values are mapped to a fixed generic
+    label so untrusted response text never reaches stderr."""
+    from botcore_factory.lane_process import _HeartbeatReporter
+    from botcore_factory.world import GatewayError
+
+    run = make_run("running", lane={"running": False}, now="2030-01-01T12:00:00Z")
+    factory = run.factory()
+
+    def weird_error(*_args, **_kwargs):
+        raise GatewayError("http://100.64.1.1:8787?tok=secret123", "bad response")
+
+    factory.world.github.lane_heartbeat = weird_error  # type: ignore[method-assign]
+    _HeartbeatReporter().maybe_send(factory, {"queue": [], "lane": {}}, running=True, force=True)
+    err = capsys.readouterr().err
+    assert "heartbeat failed (GATEWAY_ERROR)" in err
+    assert "100.64.1.1" not in err and "secret123" not in err
+
+
+def test_heartbeat_throttles_outage_even_when_queue_depth_changes(make_run):
+    """Astra Pass 2 I1 (#3467): after an outage, retry deadline holds for the full interval even
+    when queue depth changes on every tick, while healthy operation still reports depth changes
+    immediately."""
+    from datetime import timedelta
+
+    from botcore_factory.claims import format_time
+    from botcore_factory.lane_process import _HeartbeatReporter
+    from botcore_factory.world import GatewayUnavailable
+
+    run = make_run("running", lane={"running": False}, now="2030-01-01T12:00:00Z")
+    factory = run.factory()
+    attempts: list[int] = []
+    failing = {"down": True}
+
+    def flaky_beat(_host, _running, queued, _last_merge_at=None):
+        attempts.append(queued)
+        if failing["down"]:
+            raise GatewayUnavailable("gateway offline")
+        return True
+
+    factory.world.github.lane_heartbeat = flaky_beat  # type: ignore[method-assign]
+    reporter = _HeartbeatReporter(interval_seconds=60.0)
+    t0 = factory.world.clock.now()
+
+    # t=0: first attempt fails.
+    assert reporter.maybe_send(factory, {"queue": [], "lane": {}}, running=True) is False
+    assert attempts == [0]
+
+    # t=5, 10, 15 with changing queue depth: outage retry deadline holds; zero retries.
+    for secs, depth in ((5, 1), (10, 2), (15, 3)):
+        factory.world.clock.store.data["now"] = format_time(t0 + timedelta(seconds=secs))
+        state = {"queue": [{}] * depth, "lane": {}}
+        assert reporter.maybe_send(factory, state, running=True) is False
+    assert attempts == [0]
+
+    # t=60: retry deadline elapsed and gateway recovers.
+    failing["down"] = False
+    factory.world.clock.store.data["now"] = format_time(t0 + timedelta(seconds=60))
+    assert reporter.maybe_send(factory, {"queue": [{}] * 3, "lane": {}}, running=True) is True
+    assert attempts == [0, 3]
+
+    # t=65: during healthy operation, a depth change reports immediately.
+    factory.world.clock.store.data["now"] = format_time(t0 + timedelta(seconds=65))
+    assert reporter.maybe_send(factory, {"queue": [{}] * 4, "lane": {}}, running=True) is True
+    assert attempts == [0, 3, 4]
+
+
+def test_run_loop_heartbeats_during_slow_step_and_state_locked(make_run, monkeypatch):
+    """Astra Pass 1 B12 / Pass 2 B5 (#3467): heartbeats fire both on StateLocked retries and from
+    a background thread while a synchronous step blocks."""
+    import threading
+    from datetime import UTC, datetime, timedelta
+
+    from botcore_factory import lane_process
+    from botcore_factory.claims import format_time
+    from botcore_factory.state import StateLocked
+
+    # 1. StateLocked retry still delivers due heartbeats.
+    run = make_run("running", lane={"running": False}, now="2030-01-01T12:00:00Z")
+    lock_of(run).release(FIXTURE_LANE_PID)
+    with run.store.update("clear") as state:
+        state["queue"] = []
+        state["cells"] = []
+    factory = run.factory()
+    calls: list[bool] = []
+    step_calls = {"n": 0}
+
+    def fake_beat(_host, running, _queued, _last_merge_at=None):
+        calls.append(running)
+        return True
+
+    factory.world.github.lane_heartbeat = fake_beat  # type: ignore[method-assign]
+
+    def locked_once(f, **kw):
+        step_calls["n"] += 1
+        if step_calls["n"] == 1:
+            now = factory.world.clock.now() + timedelta(seconds=65)
+            factory.world.clock.store.data["now"] = format_time(now)
+            raise StateLocked("busy")
+        return []
+
+    monkeypatch.setattr(lane_process, "step", locked_once)
+    run_loop(factory, steps=1, sleep=lambda _: None, poll=0)
+    # Startup True + StateLocked due beat True + final False.
+    assert calls == [True, True, False]
+
+    # 2. Background thread MUST beat while slow_step is blocked (cannot pass via foreground beats).
+    in_step = threading.Event()
+    beat_while_in_step = threading.Event()
+    bg_calls: list[bool] = []
+
+    def bg_beat(_host, running, _queued, _last_merge_at=None):
+        bg_calls.append(running)
+        if running and in_step.is_set():
+            beat_while_in_step.set()
+        return True
+
+    factory.world.github.lane_heartbeat = bg_beat  # type: ignore[method-assign]
+
+    def slow_step(_f, **_kw):
+        in_step.set()
+        try:
+            assert beat_while_in_step.wait(timeout=2.0), (
+                "background heartbeat did not fire while step was blocked"
+            )
+        finally:
+            in_step.clear()
+        return []
+
+    monkeypatch.setattr(lane_process, "step", slow_step)
+    monkeypatch.setattr(factory.world.clock, "now", lambda: datetime.now(UTC))
+    run_loop(
+        factory,
+        steps=1,
+        sleep=lambda _: None,
+        poll=0,
+        heartbeat_interval=0.03,
+        background_heartbeat=True,
+    )
+    assert beat_while_in_step.is_set() and bg_calls[-1] is False

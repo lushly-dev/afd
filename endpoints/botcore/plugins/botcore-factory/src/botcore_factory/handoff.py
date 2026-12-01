@@ -36,7 +36,12 @@ from botcore_factory.adapter import matches
 from botcore_factory.cells import seated
 from botcore_factory.claims import format_time
 from botcore_factory.events import POLL_SECONDS, answer, emit, is_open, view
-from botcore_factory.gateway.secrets import BUILT_IN_RULES as GATEWAY_SECRET_RULES
+from botcore_factory.gateway.secrets import (
+    BUILT_IN_RULES as GATEWAY_SECRET_RULES,
+)
+from botcore_factory.gateway.secrets import (
+    ref_is_well_formed,
+)
 from botcore_factory.lane_base import MERGE_QUEUED, first_lines, log_path
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input, paginate
 from botcore_factory.status import _cell_view
@@ -75,6 +80,7 @@ _PUBLIC_CELL_FIELDS = (
     "relatedBecause",
     "state",
     "route",
+    "session",
     "machine",
     "ejections",
     "excused",
@@ -376,6 +382,8 @@ class _Admission:
     now: str
     review_record: str | None = None
     clear_worktree: bool = False
+    session: bool = False
+    issues: tuple[int, ...] = ()
 
 
 def _admit_handoff_into_state(
@@ -412,6 +420,7 @@ def _admit_handoff_into_state(
         "title": resolved_title,
         "bodyFile": resolved_body_file,
         "issues": cell.get("issues", []),
+        **({"session": True} if item.session or cell.get("session") else {}),
         "machine": item.machine,
         "handoff": True,
         **({"bodyText": resolved_body_text} if resolved_body_text is not None else {}),
@@ -504,11 +513,65 @@ def _record_ingested_id(state: dict[str, Any], req_id: str) -> None:
             del seen[:-MAX_INGESTED_IDS]
 
 
-def _select_latest_inbox_requests(
-    factory: Factory, requests: list[dict[str, Any]], actions: list[str]
-) -> list[dict[str, Any]]:
-    """Drop malformed/invalid requests and keep only the newest request per branch."""
-    valid: list[dict[str, Any]] = []
+def _validate_inbox_issues(req: dict[str, Any]) -> tuple[bool, list[int] | None]:
+    """Validate untrusted inbox ``issues`` before deduplication so non-hashable elements never
+    raise TypeError. Returns ``None`` when ``issues`` is omitted or null so callers can distinguish
+    an omitted field (preserve prior issues) from an explicit empty list ``[]`` (clear)."""
+    if "issues" not in req or req["issues"] is None:
+        return True, None
+    raw = req["issues"]
+    if not isinstance(raw, list):
+        return False, None
+    seen: set[int] = set()
+    cleaned: list[int] = []
+    for item in raw:
+        if not isinstance(item, int) or isinstance(item, bool) or item < 1:
+            return False, None
+        if item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    if len(cleaned) > queue.MAX_SESSION_ISSUES:
+        return False, None
+    return True, cleaned
+
+
+def _inbox_rejection_reason(
+    factory: Factory, state: dict[str, Any], req: dict[str, Any]
+) -> tuple[str | None, list[int] | None]:
+    """Check request eligibility against current state BEFORE superseding any older inbox entry."""
+    branch = str(req["branch"])
+    is_session = req.get("session") is True
+    cell = next((c for c in state["cells"] if c.get("branch") == branch), None)
+    if is_session:
+        if req.get("gatewayRoute") not in ("session", "owner"):
+            return f"unauthenticated session route {req.get('gatewayRoute')!r}", None
+        if (
+            branch == factory.config.base_branch
+            or not ref_is_well_formed(f"refs/heads/{branch}")
+            or matches(branch, factory.config.ignore_branches)
+        ):
+            return f"disallowed session branch {branch}", None
+        if cell is not None and not cell.get("session"):
+            return f"{branch} belongs to a fleet cell", None
+        issues_ok, req_issues = _validate_inbox_issues(req)
+        if not issues_ok:
+            return f"malformed issues on {branch}", None
+        return None, req_issues
+    if cell is None or cell.get("session"):
+        return f"no cell for {branch}", None
+    return None, None
+
+
+def _select_eligible_inbox_requests(
+    factory: Factory,
+    state: dict[str, Any],
+    requests: list[dict[str, Any]],
+    seen_ids: set[str],
+    actions: list[str],
+) -> list[tuple[dict[str, Any], list[int] | None]]:
+    """Drop malformed, seen, or ineligible requests first; only then supersede older eligible
+    requests for the same branch so an ineligible session request never deletes a fleet handoff."""
+    eligible: list[tuple[dict[str, Any], list[int] | None]] = []
     for req in requests:
         if not isinstance(req, dict):
             continue
@@ -524,16 +587,24 @@ def _select_latest_inbox_requests(
             if req_id:
                 actions.append(f"dropped invalid handoff {req_id}")
             continue
-        valid.append(req)
-    valid.sort(key=lambda r: (str(r.get("requestedAt") or ""), str(r.get("id") or "")))
-    by_branch: dict[str, dict[str, Any]] = {}
-    for req in valid:
-        branch = str(req["branch"])
+        if req_id in seen_ids:
+            _drop_inbox_ref(factory, req_id)
+            continue
+        reason, req_issues = _inbox_rejection_reason(factory, state, req)
+        if reason is not None:
+            _drop_inbox_ref(factory, req_id)
+            actions.append(f"dropped handoff {req_id} ({reason})")
+            continue
+        eligible.append((req, req_issues))
+    eligible.sort(key=lambda pair: (str(pair[0].get("requestedAt") or ""), str(pair[0]["id"])))
+    by_branch: dict[str, tuple[dict[str, Any], list[int] | None]] = {}
+    for pair in eligible:
+        branch = str(pair[0]["branch"])
         previous = by_branch.get(branch)
         if previous is not None:
-            _drop_inbox_ref(factory, str(previous["id"]))
-            actions.append(f"superseded handoff {previous['id']} for {branch}")
-        by_branch[branch] = req
+            _drop_inbox_ref(factory, str(previous[0]["id"]))
+            actions.append(f"superseded handoff {previous[0]['id']} for {branch}")
+        by_branch[branch] = pair
     return list(by_branch.values())
 
 
@@ -545,19 +616,14 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         return 0
     ingested = 0
     seen_ids = set(state["lane"].get("ingestedHandoffs", []))
-    for req in _select_latest_inbox_requests(factory, requests, actions):
+    for req, req_issues in _select_eligible_inbox_requests(
+        factory, state, requests, seen_ids, actions
+    ):
         req_id = str(req["id"])
         branch = str(req["branch"])
         head = str(req["head"])
         machine = str(req.get("machine") or "remote")
-        if req_id in seen_ids:
-            _drop_inbox_ref(factory, req_id)
-            continue
-        cell = next((c for c in state["cells"] if c.get("branch") == branch), None)
-        if cell is None:
-            _drop_inbox_ref(factory, req_id)
-            actions.append(f"dropped handoff {req_id} (no cell for {branch})")
-            continue
+        is_session = req.get("session") is True
         waiting = next(
             (e for e in [*state["queue"], *state["held"]] if e.get("branch") == branch), None
         )
@@ -566,6 +632,26 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         if waiting is not None and waiting.get("head") == head:
             _record_ingested_id(state, req_id)
             _drop_inbox_ref(factory, req_id)
+            continue
+        cell = next((c for c in state["cells"] if c.get("branch") == branch), None)
+        if is_session:
+            req_title = req.get("title") if isinstance(req.get("title"), str) else None
+            req_body_file = req.get("bodyFile") if isinstance(req.get("bodyFile"), str) else None
+            if cell is None:
+                cell = queue.make_session_cell(
+                    branch,
+                    machine=machine,
+                    issues=req_issues or [],
+                    at=at,
+                    title=req_title,
+                    body_file=req_body_file,
+                )
+                state["cells"].append(cell)
+            elif req_issues is not None:
+                cell["issues"] = req_issues
+        elif cell is None:
+            _drop_inbox_ref(factory, req_id)
+            actions.append(f"dropped handoff {req_id} (no cell for {branch})")
             continue
         profile = str(req.get("profile") or "unknown")
         report = req.get("testChanges") if isinstance(req.get("testChanges"), dict) else None
@@ -597,6 +683,8 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
                 now=at,
                 review_record=review_record,
                 clear_worktree=True,
+                session=is_session,
+                issues=tuple(cell.get("issues", [])),
             ),
         )
         _record_ingested_id(state, req_id)
@@ -666,12 +754,12 @@ def lane_handoff_status(
 
 def _find_cell_in_view(state_or_snap: dict[str, Any], branch: str) -> dict[str, Any]:
     cell = next((c for c in state_or_snap.get("cells", []) if c.get("branch") == branch), None)
-    if cell is None:
+    if cell is None or cell.get("session"):
         raise Refusal(
             "NOT_FOUND",
             f"No cell is registered for {branch}",
             "The foreman registers a cell with cell-register before starting it; a branch "
-            "without one cannot be handed off",
+            "without one cannot be handed off (interactive sessions pass session=True)",
             recovery=EXTERNAL,
         )
     cell_dict: dict[str, Any] = cell
@@ -731,6 +819,7 @@ def _push_remote_handoff(
         "machine": item.machine,
         "laneHost": lane_host,
         "prequeue": {"stages": stages},
+        **({"session": True} if item.session else {}),
     }
     if gate_hold is not None:
         detail, lines = change_report.summarize_hold(item.hold_reasons)
@@ -752,7 +841,26 @@ def _push_shared_handoff(
     worktree = item.worktree or ""
     world = factory.world
     with factory.store.update(f"lane-handoff {item.branch}") as state:
-        cell = queue._find_cell(state, item.branch)
+        if item.session:
+            existing_locked = next(
+                (c for c in state["cells"] if c.get("branch") == item.branch), None
+            )
+            queue.check_session_branch(factory, item.branch, existing_locked)
+            if existing_locked is None:
+                cell = queue.make_session_cell(
+                    item.branch,
+                    machine=item.machine,
+                    issues=list(item.issues),
+                    at=item.now,
+                    title=item.title,
+                    body_file=item.body_file,
+                )
+                state["cells"].append(cell)
+            else:
+                cell = existing_locked
+                cell["issues"] = list(item.issues)
+        else:
+            cell = queue._find_cell(state, item.branch)
         if world.git.head(worktree) != item.head or world.git.uncommitted(worktree):
             raise Refusal(
                 "HEAD_MOVED",
@@ -794,6 +902,7 @@ def _push_shared_handoff(
         "laneHost": lane_host,
         "prequeue": {"stages": stages},
         "answered": admitted["answered"],
+        **({"session": True} if item.session else {}),
     }
     if admitted["holdReason"] is not None:
         result["holdReason"] = admitted["holdReason"]
@@ -811,8 +920,12 @@ def lane_handoff(
     worktree: str,
     title: str | None = None,
     body_file: str | None = None,
+    *,
+    session: bool = False,
+    issues: list[int] | None = None,
 ) -> dict[str, Any]:
-    """Hand a reviewed, committed branch from a non-lane machine to the lane host."""
+    """Hand a reviewed, committed branch from a non-lane machine (or interactive ``/session``)
+    to the lane host."""
     world = factory.world
     lane_host = world.github.get_variable(LANE_HOST_VARIABLE)
     if not lane_host:
@@ -823,11 +936,43 @@ def lane_handoff(
             recovery=EXTERNAL,
         )
     if lane_host in world.machine.names():
-        return queue.enqueue(factory, worktree, title, body_file)
+        return queue.enqueue(factory, worktree, title, body_file, session=session, issues=issues)
     branch, head = queue._worktree(factory, worktree)
     queue._check_inputs(factory, branch, body_file)
     snap = _read_snapshot_or_none(factory)
-    cell = _find_cell_in_view(snap if snap is not None else factory.store.read(), branch)
+    view_state = snap if snap is not None else factory.store.read()
+    me = world.machine.alias()
+    session_issues: list[int] = []
+    send_session_issues = False
+    if session:
+        existing = next((c for c in view_state.get("cells", []) if c.get("branch") == branch), None)
+        queue.check_session_branch(factory, branch, existing)
+        resolved_body_file = body_file or (existing or {}).get("bodyFile")
+        preview_body = queue._read_body_text_quiet(factory, worktree, resolved_body_file)
+        body_issues = (
+            queue.resolve_session_issues(None, preview_body, None) if issues is None else []
+        )
+        session_issues = queue.resolve_session_issues(
+            issues, preview_body, (existing or {}).get("issues") if existing else None
+        )
+        # Only transmit ``issues`` in the inbox request when the caller supplied explicit input
+        # (including ``[]`` to clear) or the body declared closing lines; never copy stale
+        # snapshot issues back over a lane's newer issue list when the caller omitted them.
+        send_session_issues = issues is not None or bool(body_issues)
+        cell = (
+            {**existing, "issues": session_issues}
+            if existing is not None
+            else queue.make_session_cell(
+                branch,
+                machine=me,
+                issues=session_issues,
+                at=format_time(world.clock.now()),
+                title=title,
+                body_file=resolved_body_file,
+            )
+        )
+    else:
+        cell = _find_cell_in_view(view_state, branch)
     queue._check_clean(factory, worktree)
     queue._check_review(factory, worktree, head)
     resolved_body_file = body_file or cell.get("bodyFile")
@@ -835,8 +980,8 @@ def lane_handoff(
     gate_state = {"events": snap.get("events", [])} if snap is not None else factory.store.read()
     queue._check_gate(factory, worktree, branch, head, cell, gate_state)
     stages = queue._prequeue(factory, worktree)
-    issues = [world.github.get_issue(number) for number in cell.get("issues", [])]
-    profile = queue._profile_from_issues(issues)
+    issue_rows = [world.github.get_issue(number) for number in cell.get("issues", [])]
+    profile = queue._profile_from_issues(issue_rows)
     report, base = queue._read_test_changes(factory, worktree, branch, head)
     hold_reasons: list[str] = []
     if base is None:
@@ -860,7 +1005,7 @@ def lane_handoff(
             "Check the worktree and base ref, then lane-handoff again",
             recovery=EXTERNAL,
         ) from exc
-    if change_report.is_factory_branch(issues, cell):
+    if change_report.is_factory_branch(issue_rows, cell):
         changed_gate = [path for path in changed_paths if matches(path, factory.config.gate_paths)]
         hold_reasons = change_report.check_less_reasons(report, gate_paths=changed_gate)
     narrowing = change_report.narrowing_decision_reasons(
@@ -876,7 +1021,6 @@ def lane_handoff(
             "Commit everything, then lane-handoff again: the checks run on the new head",
             recovery=EXTERNAL,
         )
-    me = world.machine.alias()
     now = format_time(world.clock.now())
     req_id = _request_id(branch, head, now)
     body_text = world.git.read_file(worktree, resolved_body_file) if resolved_body_file else None
@@ -896,6 +1040,14 @@ def lane_handoff(
         "profile": profile,
         "prequeue": {"stages": stages},
         "requestedAt": now,
+        **(
+            {
+                "session": True,
+                **({"issues": session_issues} if send_session_issues else {}),
+            }
+            if session
+            else {}
+        ),
         **({"body": body_text} if body_text is not None else {}),
         **({"reviewRecord": review_record} if review_record is not None else {}),
         **({"testChanges": report} if report is not None else {}),
@@ -914,6 +1066,8 @@ def lane_handoff(
         profile=profile,
         now=now,
         review_record=review_record,
+        session=session,
+        issues=tuple(session_issues if session else cell.get("issues", [])),
     )
     if snap is not None:
         return _push_remote_handoff(
@@ -1035,10 +1189,15 @@ def lane_handoff_watch(
             recovery=fix_input("timeout_ms"),
         )
     my_names = factory.world.machine.names()
+    try:
+        lane_host = factory.world.github.get_variable(LANE_HOST_VARIABLE)
+    except WorldError:
+        lane_host = None
+    is_lane_host = bool(lane_host) and lane_host in my_names
     deadline = None if timeout_ms is None else time.monotonic() + timeout_ms / 1000
     remote_interval = REMOTE_POLL_SECONDS
     while True:
-        snap = _read_snapshot_or_none(factory)
+        snap = None if is_lane_host else _read_snapshot_or_none(factory)
         found = (
             _deliver_remote_events(factory, snap, consumer, my_names)
             if snap is not None

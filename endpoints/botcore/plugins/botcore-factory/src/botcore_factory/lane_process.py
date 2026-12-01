@@ -24,8 +24,10 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -38,9 +40,11 @@ from botcore_factory.records import make
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call
 from botcore_factory.state import StateLocked
 from botcore_factory.status import compact_status
-from botcore_factory.world import LANE_HOST_VARIABLE, WorldError, nvmrc_version
+from botcore_factory.world import LANE_HOST_VARIABLE, GatewayError, WorldError, nvmrc_version
 
 POLL_SECONDS = 5.0
+HEARTBEAT_INTERVAL_SECONDS = 60.0
+HEARTBEAT_HOST_ENV = "FACTORY_GATEWAY_HEARTBEAT_HOST"
 LANE_MODULE = "botcore_factory.lane_main"
 #: The file a lane process writes its output to (``lane_main --log``), for ``run_loop`` to record.
 LANE_LOG_ENV = "BOTCORE_FACTORY_LANE_LOG"
@@ -438,11 +442,18 @@ def lane_stop(factory: Factory, force: bool) -> dict[str, Any]:
                 "Stop it from its own machine, or check the pid by hand",
                 recovery=EXTERNAL,
             )
+        stopped_state: dict[str, Any] | None = None
         if state["lane"].get("running") or holder is not None:
             pid = holder.get("pid") if holder else None if foreign else state["lane"].get("pid")
             _end_run(
                 factory, state, "forced" if force and finishing else "stopped", kill=True, pid=pid
             )
+            stopped_state = {
+                "queue": list(state["queue"]),
+                "lane": dict(state["lane"]),
+            }
+    if stopped_state is not None:
+        _HeartbeatReporter().maybe_send(factory, stopped_state, running=False, force=True)
     return {"running": False}
 
 
@@ -544,12 +555,101 @@ def post_events(factory: Factory) -> list[str]:
     return lines
 
 
-def run_loop(
+def _heartbeat_host(factory: Factory) -> str:
+    return (os.environ.get(HEARTBEAT_HOST_ENV) or "").strip() or factory.world.machine.alias()
+
+
+_KNOWN_HEARTBEAT_CODES = frozenset(
+    {
+        "GATEWAY_UNAVAILABLE",
+        "UNAUTHORIZED",
+        "FORBIDDEN",
+        "HOST_NOT_TOKEN_S",
+        "RATE_LIMITED",
+        "VALIDATION_ERROR",
+        "REPO_NOT_ALLOWED",
+        "GITHUB_UNAVAILABLE",
+    }
+)
+
+
+def _heartbeat_error_tag(exc: Exception) -> str:
+    if isinstance(exc, GatewayError):
+        return exc.code if exc.code in _KNOWN_HEARTBEAT_CODES else "GATEWAY_ERROR"
+    return type(exc).__name__
+
+
+class _HeartbeatReporter:
+    """Periodic, thread-safe, non-fatal ``lane-heartbeat`` reporter on ``/heartbeat``."""
+
+    def __init__(self, interval_seconds: float = HEARTBEAT_INTERVAL_SECONDS) -> None:
+        self._interval = interval_seconds
+        self._lock = threading.Lock()
+        self._last_sent_at: datetime | None = None
+        self._retry_after: datetime | None = None
+        self._last_queued: int | None = None
+        self._last_merge_at: str | None = None
+        self._reported_active = False
+        self._last_error: str | None = None
+
+    def maybe_send(
+        self,
+        factory: Factory,
+        state: dict[str, Any],
+        *,
+        running: bool,
+        force: bool = False,
+    ) -> bool:
+        with self._lock:
+            now = factory.world.clock.now()
+            queued = len(state.get("queue") or [])
+            raw_merge = (state.get("lane") or {}).get("lastMergeAt")
+            last_merge_at = str(raw_merge) if isinstance(raw_merge, str) and raw_merge else None
+            if not force and running:
+                # After an outage, hold retries until the full interval elapses even if queue
+                # depth changes; during healthy operation, depth/merge changes report immediately.
+                if self._retry_after is not None and now < self._retry_after:
+                    return False
+                if (
+                    self._retry_after is None
+                    and self._last_sent_at is not None
+                    and (now - self._last_sent_at).total_seconds() < self._interval
+                    and queued == self._last_queued
+                    and last_merge_at == self._last_merge_at
+                ):
+                    return False
+            try:
+                sent = factory.world.github.lane_heartbeat(
+                    _heartbeat_host(factory), running, queued, last_merge_at
+                )
+            except Exception as exc:  # noqa: BLE001 - heartbeat trouble never stops the lane
+                self._retry_after = now + timedelta(seconds=self._interval)
+                tag = _heartbeat_error_tag(exc)
+                if tag != self._last_error:
+                    self._last_error = tag
+                    sys.stderr.write(f"botcore-factory lane: heartbeat failed ({tag})\n")
+                return False
+            if not sent:
+                return False
+            self._retry_after = None
+            self._last_sent_at = now
+            self._last_queued = queued
+            self._last_merge_at = last_merge_at
+            self._last_error = None
+            if running and not self._reported_active:
+                self._reported_active = True
+                sys.stderr.write("botcore-factory lane: heartbeat: reporting to the gateway\n")
+            return True
+
+
+def run_loop(  # noqa: PLR0913 - keyword-only loop and heartbeat options
     factory: Factory,
     *,
     steps: int | None = None,
     sleep: Callable[[float], None] = time.sleep,
     poll: float = POLL_SECONDS,
+    heartbeat_interval: float = HEARTBEAT_INTERVAL_SECONDS,
+    background_heartbeat: bool | None = None,
 ) -> dict[str, Any]:
     """The lane in this process: until asked to stop (or for ``steps`` steps). It refuses on the
     same grounds as lane-start."""
@@ -585,29 +685,56 @@ def run_loop(
                 recovery=call("lane-stop", then_retry=True),
             ) from locked
     resume(factory)
-    count = 0
-    while True:
-        try:
-            # Poll remote hand-off inbox on the first tick and every 6th tick (~30 s at 5 s poll).
-            step(factory, poll_inbox=(count % 6 == 0))
-        except StateLocked:
-            sleep(poll)  # A command is writing the state: the next step reads it.
-            continue
-        count += 1
-        post_events(factory)
-        state = factory.store.read()
-        lane = state["lane"]
-        busy = any(e.get("state") == "validating" for e in state["queue"]) or bool(
-            lane.get("coverage")
+    heartbeat = _HeartbeatReporter(interval_seconds=heartbeat_interval)
+    latest_state: list[dict[str, Any]] = [factory.store.read()]
+    heartbeat.maybe_send(factory, latest_state[0], running=True, force=True)
+    use_bg = (poll > 0) if background_heartbeat is None else background_heartbeat
+    stop_heartbeat = threading.Event()
+    bg_thread: threading.Thread | None = None
+    if use_bg:
+
+        def _beat_worker() -> None:
+            wait_step = max(0.01, min(heartbeat_interval, 15.0))
+            while not stop_heartbeat.wait(wait_step):
+                heartbeat.maybe_send(factory, latest_state[0], running=True)
+
+        bg_thread = threading.Thread(
+            target=_beat_worker, name="botcore-factory-heartbeat", daemon=True
         )
-        if lane.get("stopRequested") and not busy:
-            break
-        if not lane.get("running"):
-            break
-        if steps is not None and count >= steps:
-            break
-        sleep(poll)
+        bg_thread.start()
+    count = 0
+    try:
+        while True:
+            try:
+                # Poll remote hand-off inbox on the first tick and every 6th tick (~30 s at 5 s).
+                step(factory, poll_inbox=(count % 6 == 0))
+            except StateLocked:
+                heartbeat.maybe_send(factory, latest_state[0], running=True)
+                sleep(poll)  # A command is writing the state: the next step reads it.
+                continue
+            count += 1
+            post_events(factory)
+            state = factory.store.read()
+            latest_state[0] = state
+            heartbeat.maybe_send(factory, state, running=True)
+            lane = state["lane"]
+            busy = any(e.get("state") == "validating" for e in state["queue"]) or bool(
+                lane.get("coverage")
+            )
+            if lane.get("stopRequested") and not busy:
+                break
+            if not lane.get("running"):
+                break
+            if steps is not None and count >= steps:
+                break
+            sleep(poll)
+    finally:
+        stop_heartbeat.set()
+        if bg_thread is not None:
+            bg_thread.join(timeout=2.0)
     with factory.store.update("lane end") as state:
         if state["lane"].get("running"):
             _end_run(factory, state, "stopped", kill=True, pid=os.getpid())
-    return {"running": False, "steps": count, "runId": factory.store.read()["lane"].get("runId")}
+    final_state = factory.store.read()
+    heartbeat.maybe_send(factory, final_state, running=False, force=True)
+    return {"running": False, "steps": count, "runId": final_state["lane"].get("runId")}

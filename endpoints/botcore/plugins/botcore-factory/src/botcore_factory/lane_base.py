@@ -390,17 +390,20 @@ class StepBase:
                     "cause": cause,
                     "attempt": entry["attempt"],
                 }
-            limit = self.dial("cells.maxEjections")
-            if excuse is None and counted_ejections(cell) >= limit:
-                self.event(
-                    "ejection-limit",
-                    branch=branch,
-                    machine=ev_machine,
-                    detail=ejection_detail(cell, limit),
-                )
-                # It waits on the owner now, and frees its seat (lushly-dev/afd#1593).
-                if full and len(holding_seats(self.state)) < self.dial("cells.max"):
-                    self.event("queue-room", detail=f"A seat is free: {branch} waits on the owner")
+            if not cell.get("session"):
+                limit = self.dial("cells.maxEjections")
+                if excuse is None and counted_ejections(cell) >= limit:
+                    self.event(
+                        "ejection-limit",
+                        branch=branch,
+                        machine=ev_machine,
+                        detail=ejection_detail(cell, limit),
+                    )
+                    # It waits on the owner now, and frees its seat (lushly-dev/afd#1593).
+                    if full and len(holding_seats(self.state)) < self.dial("cells.max"):
+                        self.event(
+                            "queue-room", detail=f"A seat is free: {branch} waits on the owner"
+                        )
             from botcore_factory import handoff  # handoff imports this module.
 
             handoff.publish_remote_ejection(

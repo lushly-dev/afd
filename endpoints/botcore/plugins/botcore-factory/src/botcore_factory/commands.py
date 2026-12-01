@@ -14,6 +14,7 @@ from typing import Any
 
 from afd import CommandResult, success
 from botcore.host import CommandPolicy
+from pydantic import StrictInt
 
 from botcore_factory import cells, dials, events, foreman, intake, lane_process, queue, status
 from botcore_factory.runtime import Factory, guarded, paginate
@@ -179,18 +180,24 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         return await run(lambda: success(status.dial_set(get(), key, value, session)))
 
     async def lane_enqueue(
-        worktree: str, title: str | None = None, body_file: str | None = None
+        worktree: str,
+        title: str | None = None,
+        body_file: str | None = None,
+        session: bool = False,
+        issues: list[StrictInt] | None = None,
     ) -> CommandResult[Any]:
         """Hand a reviewed, committed branch to the lane: cheap checks, then queued or held.
 
         Args:
-            worktree: The cell's worktree; its branch must have a registered cell.
+            worktree: The worktree; its branch must have a registered cell unless session=True.
             title: The PR title; the previous attempt's when left out.
             body_file: The PR body file in the worktree; the previous attempt's when left out.
+            session: True for an interactive ``/session`` hand-off without a registered fleet cell.
+            issues: Issue numbers closed by a session PR; inferred from ``Closes #N`` when omitted.
         """
 
         def body() -> CommandResult[Any]:
-            data = queue.enqueue(get(), worktree, title, body_file)
+            data = queue.enqueue(get(), worktree, title, body_file, session=session, issues=issues)
             return success(
                 data,
                 reasoning=f"{data['branch']} {data['state']} at position {data['position']} "
