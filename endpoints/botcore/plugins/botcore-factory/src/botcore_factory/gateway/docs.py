@@ -22,13 +22,18 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
 
 ## Routes
 
-- cell: reads, branch-push to refs/factory/queue/<branch> only, review-record.
-- session: reads, issue-claim and issue-release for your own issues, and branch-push to
-  refs/factory/queue/<branch> only: hand your branch to the lane rather than merging it.
-- foreman: reads, claims, issue-label, issue-set, issue-comment, issue-create, pr-revert,
-  variable-set, gateway-audit, gateway-wait. No push, pr-merge or verification-record.
-- lane: reads, claims, issue-comment, issue-create, branch-push, pr-open,
-  verification-record, pr-merge, pr-revert, gateway-wait, lane-heartbeat.
+- cell: reads, branch-push to refs/factory/queue/<branch> only, ref-publish to
+  refs/factory/inbox/<id> only, review-record.
+- session: reads, issue-claim and issue-release for your own issues, branch-push to
+  refs/factory/queue/<branch> only, and ref-publish to refs/factory/inbox/<id> only: hand your
+  branch to the lane rather than merging it.
+- foreman: reads, claims, issue-label, issue-set, issue-comment, issue-create, ref-delete
+  (factory queue and handoff ejection/branch refs only), pr-revert, variable-set, gateway-audit,
+  gateway-wait. No push, pr-merge or verification-record.
+- lane: reads, claims, issue-comment, issue-create, branch-push (refs/heads/*,
+  refs/factory/queue/*, refs/factory/handoff/branches/*), ref-publish (inbox, handoff status,
+  ejected), ref-delete (queue, inbox, handoff ejected/branches), pr-open, verification-record,
+  pr-merge, pr-revert, gateway-wait, lane-heartbeat.
 - owner: everything, and issue-release with force.
 - heartbeat: gateway-status and lane-heartbeat only, for the token a lane's loop reads: a
   lane runs queued branches' code as its own process, so its health token must open nothing

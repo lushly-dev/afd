@@ -252,6 +252,7 @@ class Merging(Advancing):
                 verdict.reason,
                 entry.get("logPath"),
                 machine_run=str(run_id),
+                diagnostic=verdict.reason,
             )
         return False
 

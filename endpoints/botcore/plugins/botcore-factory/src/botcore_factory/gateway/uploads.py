@@ -67,6 +67,7 @@ def git(
     *arguments: str,
     deadline: float | None = None,
     env: dict[str, str] | None = None,
+    stdin_text: str | None = None,
 ) -> str:
     """Run git against the bare mirror, within ``deadline`` (a ``time.monotonic()`` value),
     with ``env`` added to its environment (how a credential reaches it, never argv). A
@@ -75,11 +76,13 @@ def git(
     if remaining <= 0:
         raise GitError("the upload ran out of time")
     # Its own process group, so a timeout also stops the helpers git starts (index-pack).
+    # Run in binary mode and encode UTF-8 explicitly so Windows never translates LF to CRLF
+    # when piping stdin to git plumbing (hash-object, mktree).
     process = subprocess.Popen(
         ["git", "--git-dir", str(mirror), *arguments],
+        stdin=subprocess.PIPE if stdin_text is not None else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
         start_new_session=True,
         env={
             **os.environ,
@@ -89,8 +92,9 @@ def git(
             **(env or {}),
         },
     )
+    payload = stdin_text.encode("utf-8") if stdin_text is not None else None
     try:
-        stdout, stderr = process.communicate(timeout=remaining)
+        raw_out, raw_err = process.communicate(input=payload, timeout=remaining)
     except subprocess.TimeoutExpired:
         if sys.platform == "win32":
             process.kill()
@@ -99,6 +103,8 @@ def git(
                 os.killpg(process.pid, signal.SIGKILL)
         process.communicate()
         raise GitError("the upload ran out of time") from None
+    stdout = raw_out.decode("utf-8", errors="replace")
+    stderr = raw_err.decode("utf-8", errors="replace")
     if process.returncode != 0:
         raise GitError(stderr.strip() or f"git {arguments[0]} failed", stdout)
     return stdout

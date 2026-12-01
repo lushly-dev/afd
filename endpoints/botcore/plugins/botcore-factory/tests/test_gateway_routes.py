@@ -3571,3 +3571,442 @@ def test_fake_github_and_claim_ordering_ignore_non_ascii_digit_comment_ids(tmp_p
     listed = gw.client("foreman").call("claim-list", {"repo": gw.repo})
     assert listed["success"]
     assert all(c["number"] != 894 for c in listed["data"]["claims"])
+
+
+def test_ref_publish_and_ref_delete_enforce_route_scopes_leases_and_secrets(tmp_path):
+    """lushly-dev/afd#3608: ref-publish and ref-delete enforce caller-scoped factory ref rules,
+    queue-ref leases, secret scanning, and audit indexing."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head_a = "a" * 40
+    head_b = "b" * 40
+    gw = FakeGatewayHarness(
+        tmp_path / "refs-gw",
+        fixture={
+            "refs": {
+                "refs/heads/main": head_a,
+                "refs/heads/feat/x": head_a,
+                "refs/factory/queue/feat/x": head_a,
+                "refs/factory/handoff/ejected/feat/x": head_a,
+                "refs/factory/handoff/branches/feat/x": head_a,
+            }
+        },
+    )
+
+    # /cell and /session can publish refs/factory/inbox/<id> with request.json only.
+    for route, req_id in (("cell", "req-cell-1"), ("session", "req-sess-1")):
+        ok = gw.client(route).call(
+            "ref-publish",
+            {
+                "repo": gw.repo,
+                "ref": f"refs/factory/inbox/{req_id}",
+                "files": {"request.json": '{"branch": "feat/x"}'},
+                "message": f"Handoff {req_id}",
+            },
+        )
+        assert ok["success"] and ok["data"]["changed"] is True
+        # Refused on nested inbox id, handoff status, ejected ref, wrong filename, non-JSON, secret.
+        for bad_args, expected_code in (
+            (
+                {
+                    "repo": gw.repo,
+                    "ref": "refs/factory/inbox/nested/id",
+                    "files": {"request.json": "{}"},
+                    "message": "nested",
+                },
+                "REF_NOT_ALLOWED",
+            ),
+            (
+                {
+                    "repo": gw.repo,
+                    "ref": "refs/factory/handoff/status",
+                    "files": {"status.json": "{}"},
+                    "message": "status",
+                },
+                "REF_NOT_ALLOWED",
+            ),
+            (
+                {
+                    "repo": gw.repo,
+                    "ref": "refs/factory/handoff/ejected/feat/x",
+                    "files": {"ejection.json": "{}"},
+                    "message": "eject",
+                },
+                "REF_NOT_ALLOWED",
+            ),
+            (
+                {
+                    "repo": gw.repo,
+                    "ref": "refs/factory/inbox/bad-file",
+                    "files": {"other.json": "{}"},
+                    "message": "wrong file",
+                },
+                "VALIDATION_ERROR",
+            ),
+            (
+                {
+                    "repo": gw.repo,
+                    "ref": "refs/factory/inbox/bad-json",
+                    "files": {"request.json": "[1, 2, 3]"},
+                    "message": "not object",
+                },
+                "VALIDATION_ERROR",
+            ),
+            (
+                {
+                    "repo": gw.repo,
+                    "ref": "refs/factory/inbox/secret",
+                    "files": {"request.json": '{"body": "ghp_' + "A" * 40 + '"}'},
+                    "message": "secret",
+                },
+                "SECRET_IN_BODY",
+            ),
+        ):
+            res = gw.client(route).call("ref-publish", bad_args)
+            assert not res["success"] and res["error"]["code"] == expected_code
+
+        # /cell and /session do not expose ref-delete at all.
+        del_res = gw.client(route).call(
+            "ref-delete",
+            {"repo": gw.repo, "ref": "refs/factory/queue/feat/x", "expected_head": head_a},
+        )
+        assert not del_res["success"]
+
+    # /lane can publish handoff status and ejection refs.
+    st_ok = gw.client("lane").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/handoff/status",
+            "files": {"status.json": '{"laneHost": "mac-mini"}'},
+            "message": "Factory handoff status",
+        },
+    )
+    assert st_ok["success"] and gw.raw_github.ref(gw.repo, "refs/factory/handoff/status")
+
+    ej_ok = gw.client("lane").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/handoff/ejected/feat/x",
+            "files": {"ejection.json": '{"cause": "test"}', "attempt.log": "failed line\n"},
+            "message": "Handoff ejection",
+        },
+    )
+    assert ej_ok["success"]
+
+    # /foreman cannot delete inbox refs, status, or refs/heads/*, but CAN delete queue & ejected.
+    for denied_ref in (
+        "refs/factory/inbox/req-cell-1",
+        "refs/factory/handoff/status",
+        "refs/heads/feat/x",
+    ):
+        denied = gw.client("foreman").call("ref-delete", {"repo": gw.repo, "ref": denied_ref})
+        assert not denied["success"] and denied["error"]["code"] == "REF_NOT_ALLOWED"
+
+    # Queue deletion requires expected_head and enforces the lease.
+    no_lease = gw.client("lane").call(
+        "ref-delete", {"repo": gw.repo, "ref": "refs/factory/queue/feat/x"}
+    )
+    assert not no_lease["success"] and no_lease["error"]["code"] == "VALIDATION_ERROR"
+
+    stale = gw.client("foreman").call(
+        "ref-delete",
+        {"repo": gw.repo, "ref": "refs/factory/queue/feat/x", "expected_head": head_b},
+    )
+    assert not stale["success"] and stale["error"]["code"] == "HEAD_MOVED"
+    assert gw.raw_github.ref(gw.repo, "refs/factory/queue/feat/x") == head_a
+
+    deleted = gw.client("foreman").call(
+        "ref-delete",
+        {"repo": gw.repo, "ref": "refs/factory/queue/feat/x", "expected_head": head_a},
+    )
+    assert deleted["success"] and deleted["data"]["deleted"] is True
+    assert gw.raw_github.ref(gw.repo, "refs/factory/queue/feat/x") is None
+
+    # Idempotent no-op when already absent (spends no write budget).
+    before_writes = len(gw.state.get("writes", []))
+    again = gw.client("foreman").call(
+        "ref-delete",
+        {"repo": gw.repo, "ref": "refs/factory/queue/feat/x", "expected_head": head_a},
+    )
+    assert (
+        again["success"] and again["data"]["deleted"] is False and again["data"]["changed"] is False
+    )
+    assert len(gw.state.get("writes", [])) == before_writes
+
+    # /lane and /owner delete inbox refs but never refs/heads/*, refs/tags/*, or handoff/status.
+    inb_del = gw.client("lane").call(
+        "ref-delete", {"repo": gw.repo, "ref": "refs/factory/inbox/req-cell-1"}
+    )
+    assert inb_del["success"] and inb_del["data"]["deleted"] is True
+    for route in ("lane", "owner"):
+        for protected_or_disallowed in (
+            "refs/heads/feat/x",
+            "refs/tags/v1.0.0",
+            "refs/factory/handoff/status",
+        ):
+            refused = gw.client(route).call(
+                "ref-delete", {"repo": gw.repo, "ref": protected_or_disallowed}
+            )
+            assert not refused["success"] and refused["error"]["code"] == "REF_NOT_ALLOWED"
+
+    # branch-push to refs/factory/handoff/branches/* still enforces owner-author _credit().
+    from botcore_factory.gateway.harness import ROUTE_ACTORS
+
+    non_owner_sha = "c" * 40
+    gw.state.put(
+        "uploads",
+        {
+            "upload-non-owner": {
+                "repo": gw.repo,
+                "route": "lane",
+                "by": ROUTE_ACTORS["lane"].id,
+                "heads": [non_owner_sha],
+                "commits": [{"sha": non_owner_sha, "authorEmail": "agent@example.org"}],
+                "expiresAt": "2030-01-01T13:00:00Z",
+            }
+        },
+    )
+    bad_author = gw.client("lane").call(
+        "branch-push",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/handoff/branches/feat/x",
+            "head": non_owner_sha,
+            "bundle": "upload-non-owner",
+        },
+    )
+    assert not bad_author["success"] and bad_author["error"]["code"] == "COMMIT_AUTHOR_NOT_OWNER"
+
+    # Audit indexes ref-publish and ref-delete by ref target.
+    audit = gw.client("owner").call("gateway-audit", {"repo": gw.repo})
+    assert audit["success"]
+    commands = {row["command"] for row in audit["data"]["entries"]}
+    assert {"ref-publish", "ref-delete"} <= commands
+    targets = {row.get("target") for row in audit["data"]["entries"]}
+    assert "refs/factory/queue/feat/x" in targets
+    assert "refs/factory/inbox/req-cell-1" in targets
+
+
+def test_ref_publish_scans_decoded_json_strings_for_escaped_secrets(tmp_path):
+    """Astra Pass 1 B1 (#3608): JSON unicode escapes in keys/values cannot bypass secret rules."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "escaped-secret")
+    # Escape 'g' as \u0067 so the raw JSON text does not match \bghp_...
+    escaped_val = '{"body": "\\u0067hp_' + "A" * 40 + '"}'
+    res_val = gw.client("cell").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/inbox/req-esc-val",
+            "files": {"request.json": escaped_val},
+            "message": "escaped value",
+        },
+    )
+    assert not res_val["success"] and res_val["error"]["code"] == "SECRET_IN_BODY"
+
+    escaped_key = '{"\\u0067hp_' + "B" * 40 + '": "ok"}'
+    res_key = gw.client("cell").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/inbox/req-esc-key",
+            "files": {"request.json": escaped_key},
+            "message": "escaped key",
+        },
+    )
+    assert not res_key["success"] and res_key["error"]["code"] == "SECRET_IN_BODY"
+
+
+def test_ref_publish_enforces_configured_body_max_bytes_and_per_file_limits(tmp_path):
+    """Astra Pass 1 B3 & Opus Pass 1 B2 (#3608): ref-publish enforces config.bodyMaxBytes across
+    request.json, status.json, ejection.json, and attempt.log."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "small-limit", config_extra={"bodyMaxBytes": 128})
+    big_val = "x" * 140
+    for route, ref, files in (
+        ("cell", "refs/factory/inbox/req-big", {"request.json": f'{{"body": "{big_val}"}}'}),
+        ("lane", "refs/factory/handoff/status", {"status.json": f'{{"note": "{big_val}"}}'}),
+        (
+            "lane",
+            "refs/factory/handoff/ejected/feat/x",
+            {"ejection.json": f'{{"detail": "{big_val}"}}'},
+        ),
+        (
+            "lane",
+            "refs/factory/handoff/ejected/feat/x",
+            {"ejection.json": '{"cause": "test"}', "attempt.log": big_val},
+        ),
+    ):
+        res = gw.client(route).call(
+            "ref-publish",
+            {"repo": gw.repo, "ref": ref, "files": files, "message": "too big"},
+        )
+        assert not res["success"] and res["error"]["code"] == "BODY_TOO_LARGE"
+
+    # Also verify each per-file ceiling independently when bodyMaxBytes sits above all of them.
+    gw_high = FakeGatewayHarness(tmp_path / "high-limit", config_extra={"bodyMaxBytes": 1_000_000})
+    for route, ref, files in (
+        (
+            "cell",
+            "refs/factory/inbox/req-cap",
+            {"request.json": '{"body": "' + ("a" * (512 * 1024 + 1)) + '"}'},
+        ),
+        (
+            "lane",
+            "refs/factory/handoff/status",
+            {"status.json": '{"note": "' + ("a" * (512 * 1024 + 1)) + '"}'},
+        ),
+        (
+            "lane",
+            "refs/factory/handoff/ejected/feat/x",
+            {"ejection.json": '{"detail": "' + ("a" * (256 * 1024 + 1)) + '"}'},
+        ),
+        (
+            "lane",
+            "refs/factory/handoff/ejected/feat/x",
+            {"ejection.json": '{"cause": "test"}', "attempt.log": "a" * (300 * 1024 + 1)},
+        ),
+    ):
+        res = gw_high.client(route).call(
+            "ref-publish",
+            {"repo": gw_high.repo, "ref": ref, "files": files, "message": "over file cap"},
+        )
+        assert not res["success"] and res["error"]["code"] == "BODY_TOO_LARGE"
+
+
+def test_ref_publish_rejects_non_finite_json_constants(tmp_path):
+    """Astra Pass 1 B4 (#3608): NaN and Infinity are rejected with VALIDATION_ERROR."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "non-finite")
+    for payload in ('{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}'):
+        res = gw.client("cell").call(
+            "ref-publish",
+            {
+                "repo": gw.repo,
+                "ref": "refs/factory/inbox/req-nan",
+                "files": {"request.json": payload},
+                "message": "non-finite",
+            },
+        )
+        assert not res["success"] and res["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_ref_publish_rejects_leading_hyphen_inbox_id(tmp_path):
+    """Astra Pass 1 B5 (#3608): inbox IDs starting with '-' are refused at publication time so
+    cleanup never gets stuck on an un-deletable ref."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "leading-hyphen")
+    res = gw.client("cell").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/inbox/-bad-id",
+            "files": {"request.json": '{"branch": "fix/a"}'},
+            "message": "leading hyphen",
+        },
+    )
+    assert not res["success"] and res["error"]["code"] == "REF_NOT_ALLOWED"
+
+
+def test_ref_publish_rejects_reserved_markers_via_check_text(tmp_path):
+    """Opus Pass 1 I2 (#3608): request.json and status.json reject gateway reserved markers via
+    secrets.check_text while attempt.log may quote markers from failing test output."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "reserved-marker")
+    marker_str = "<!-- botcore-factory:claim {} -->"
+    res = gw.client("cell").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/inbox/req-marker",
+            "files": {"request.json": f'{{"body": "{marker_str}"}}'},
+            "message": "marker",
+        },
+    )
+    assert not res["success"] and res["error"]["code"] == "RESERVED_MARKER"
+
+    ok_log = gw.client("lane").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/handoff/ejected/feat/x",
+            "files": {
+                "ejection.json": '{"cause": "tests-failed"}',
+                "attempt.log": f"AssertionError: {marker_str}\n",
+            },
+            "message": "ejection with quoted marker",
+        },
+    )
+    assert ok_log["success"]
+
+
+def test_ref_publish_rejects_duplicate_json_keys_at_any_depth(tmp_path):
+    """Astra Pass 2 B3 (#3608): duplicate JSON keys cannot smuggle a secret past decoded scans."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "dup-keys")
+    secret_val = "\\u0067hp_" + "A" * 40
+    for payload in (
+        f'{{"a": "{secret_val}", "a": "benign"}}',
+        f'{{"outer": {{"inner": "{secret_val}", "inner": "benign"}}}}',
+    ):
+        res = gw.client("cell").call(
+            "ref-publish",
+            {
+                "repo": gw.repo,
+                "ref": "refs/factory/inbox/req-dup",
+                "files": {"request.json": payload},
+                "message": "duplicate key",
+            },
+        )
+        assert not res["success"] and res["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_ref_publish_duplicate_key_error_omits_decoded_secret_key(tmp_path):
+    """Astra Pass 3 B3 (#3608): an escaped credential used as a duplicate JSON key is never
+    echoed back in the VALIDATION_ERROR response."""
+    import json
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "dup-secret-key")
+    decoded_secret = "ghp_" + "Z" * 40
+    escaped_key = "\\u0067hp_" + "Z" * 40
+    payload = f'{{"{escaped_key}": 1, "{escaped_key}": 2}}'
+    res = gw.client("cell").call(
+        "ref-publish",
+        {
+            "repo": gw.repo,
+            "ref": "refs/factory/inbox/req-dup-secret",
+            "files": {"request.json": payload},
+            "message": "duplicate secret key",
+        },
+    )
+    assert not res["success"] and res["error"]["code"] == "VALIDATION_ERROR"
+    assert decoded_secret not in json.dumps(res)
+
+
+def test_ref_publish_rejects_unpaired_utf16_surrogates_with_validation_error(tmp_path):
+    """Astra Pass 2 B4 (#3608): unpaired UTF-16 surrogates in decoded JSON keys or values return
+    VALIDATION_ERROR rather than crashing check_text with UnicodeEncodeError."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "surrogate")
+    for payload in ('{"note": "\\ud800"}', '{"\\ud800": "ok"}'):
+        res = gw.client("cell").call(
+            "ref-publish",
+            {
+                "repo": gw.repo,
+                "ref": "refs/factory/inbox/req-surrogate",
+                "files": {"request.json": payload},
+                "message": "unpaired surrogate",
+            },
+        )
+        assert not res["success"] and res["error"]["code"] == "VALIDATION_ERROR"

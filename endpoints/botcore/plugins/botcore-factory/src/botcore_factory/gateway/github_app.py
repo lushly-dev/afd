@@ -588,6 +588,32 @@ class GitHubApp:
             json={"sub_issue_id": self._issue_id(repo, child)},
         )
 
+    def _classify_push_error(self, repo: str, ref: str, exc: uploads.GitError) -> Any:
+        text = f"{exc}\n{exc.output}".strip()
+        if re.search(
+            r"stale info|fetch first|incorrect old value|failed to update ref|cannot lock ref",
+            text,
+        ):
+            raise HeadMoved(self.ref(repo, ref) or "") from None
+        if re.search(
+            r"Could not resolve|Failed to connect|Connection refused|"
+            r"Network is unreachable|No route to host|not a git repository|"
+            r"cannot change to|src refspec .* does not match",
+            text,
+            re.IGNORECASE,
+        ):
+            raise GitHubUnavailable(f"git push: {_redact(text)}", sent=False) from None
+        if re.search(
+            r"(?:^|\n)!\s+\[(?:remote )?rejected\]|"
+            r"(?:^|\n)!\t[^\n]*\t\[(?:remote )?rejected\]|"
+            r"Authentication failed|returned error: 40[134]\b|"
+            r"Repository not found|Permission to .* denied",
+            text,
+            re.IGNORECASE,
+        ):
+            raise GitHubRefused(0, f"git push: {_redact(text)}") from None
+        raise GitHubUnavailable(f"git push: {_redact(text)}", sent=True) from None
+
     def update_ref(self, repo: str, ref: str, head: str, expected: str | None = None) -> None:
         """Push ``head`` from the mirror to ``ref``, only if GitHub still has ``expected``
         there (None: only if the ref does not exist)."""
@@ -625,31 +651,92 @@ class GitHubApp:
                     env=env,
                 )
         except uploads.GitError as exc:
-            text = f"{exc}\n{exc.output}".strip()
-            if re.search(
-                r"stale info|fetch first|incorrect old value|failed to update ref|"
-                r"cannot lock ref",
-                text,
-            ):
-                raise HeadMoved(self.ref(repo, ref) or "") from None
-            if re.search(
-                r"Could not resolve|Failed to connect|Connection refused|"
-                r"Network is unreachable|No route to host|not a git repository|"
-                r"cannot change to|src refspec .* does not match",
-                text,
-                re.IGNORECASE,
-            ):
-                raise GitHubUnavailable(f"git push: {_redact(text)}", sent=False) from None
-            if re.search(
-                r"(?:^|\n)!\s+\[(?:remote )?rejected\]|"
-                r"(?:^|\n)!\t[^\n]*\t\[(?:remote )?rejected\]|"
-                r"Authentication failed|returned error: 40[134]\b|"
-                r"Repository not found|Permission to .* denied",
-                text,
-                re.IGNORECASE,
-            ):
-                raise GitHubRefused(0, f"git push: {_redact(text)}") from None
-            raise GitHubUnavailable(f"git push: {_redact(text)}", sent=True) from None
+            self._classify_push_error(repo, ref, exc)
+
+    def delete_ref(self, repo: str, ref: str, expected: str) -> None:
+        """Delete ``ref`` on GitHub only if it still points to ``expected``."""
+        try:
+            mirror = uploads.ensure_mirror(self.data_dir, repo)
+            lock = uploads.mirror_lock(mirror)
+        except (OSError, uploads.GitError) as exc:
+            raise GitHubUnavailable(
+                f"git push: local mirror for {repo} is inaccessible: {exc}", sent=False
+            ) from None
+        try:
+            env = self._git_env()
+        except GitHubUnavailable as exc:
+            raise GitHubUnavailable(str(exc), sent=False) from None
+        lease = f"--force-with-lease={ref}:{expected}"
+        try:
+            with lock:
+                uploads.git(
+                    mirror,
+                    "push",
+                    "--porcelain",
+                    "--no-verify",
+                    lease,
+                    f"{self._git_url}/{repo}.git",
+                    f":{ref}",
+                    env=env,
+                )
+        except uploads.GitError as exc:
+            self._classify_push_error(repo, ref, exc)
+
+    def write_ref_files(self, repo: str, ref: str, files: dict[str, str], message: str) -> str:
+        """Build an orphan root commit containing ``files`` inside the mirror and push it to
+        ``ref``."""
+        for name in files:
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in {".", ".."}:
+                raise GitHubRefused(0, f"invalid ref file name: {name!r}")
+        try:
+            mirror = uploads.ensure_mirror(self.data_dir, repo)
+            lock = uploads.mirror_lock(mirror)
+        except (OSError, uploads.GitError) as exc:
+            raise GitHubUnavailable(
+                f"git push: local mirror for {repo} is inaccessible: {exc}", sent=False
+            ) from None
+        try:
+            env = self._git_env()
+        except GitHubUnavailable as exc:
+            raise GitHubUnavailable(str(exc), sent=False) from None
+        with lock:
+            try:
+                entries: list[str] = []
+                for name, content in sorted(files.items()):
+                    blob = uploads.git(
+                        mirror, "hash-object", "-w", "--stdin", stdin_text=content
+                    ).strip()
+                    entries.append(f"100644 blob {blob}\t{name}\n")
+                tree = uploads.git(mirror, "mktree", stdin_text="".join(entries)).strip()
+                commit = uploads.git(
+                    mirror,
+                    "-c",
+                    "user.name=botcore-factory",
+                    "-c",
+                    "user.email=factory@localhost",
+                    "commit-tree",
+                    tree,
+                    "-m",
+                    message,
+                ).strip()
+            except uploads.GitError as exc:
+                raise GitHubUnavailable(
+                    f"git commit-tree: {_redact(str(exc))}", sent=False
+                ) from None
+            try:
+                uploads.git(
+                    mirror,
+                    "push",
+                    "--porcelain",
+                    "--no-verify",
+                    "--force",
+                    f"{self._git_url}/{repo}.git",
+                    f"{commit}:{ref}",
+                    env=env,
+                )
+            except uploads.GitError as exc:
+                self._classify_push_error(repo, ref, exc)
+        return commit
 
     def fetch_main(self, repo: str, deadline: float | None = None) -> None:
         """Bring the mirror's ``main`` to GitHub's, so a bundle's new commits are counted

@@ -44,14 +44,18 @@ def rules(patterns: list[str]) -> dict[str, re.Pattern[str]]:
 
 
 def check_text(
-    fields: dict[str, str | None], patterns: list[str], max_bytes: int
+    fields: dict[str, str | None],
+    patterns: list[str],
+    max_bytes: int,
+    *,
+    allow_reserved_markers: bool = False,
 ) -> CommandResult[Any] | None:
     """Refuse the first field that is too large or matches a secret rule; None when clean."""
     compiled = rules(patterns)
     for field, text in fields.items():
         if not text:
             continue
-        if RESERVED_MARKER.search(text):
+        if not allow_reserved_markers and RESERVED_MARKER.search(text):
             return error(
                 "RESERVED_MARKER",
                 f"{field} holds a marker only the gateway writes; nothing was written",

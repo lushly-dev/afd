@@ -62,3 +62,28 @@ steps:
       error:
         code: COMMIT_AUTHOR_NOT_OWNER
         suggestion: { contains: Assisted-by }
+  - description: A cell publishes its hand-off inbox entry through ref-publish without git push
+    command: ref-publish
+    input:
+      repo: example-org/example-repo
+      ref: refs/factory/inbox/req-tokens-1
+      files:
+        request.json: '{"branch": "fix/tokens", "head": "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"}'
+      message: Handoff request req-tokens-1
+    expect:
+      success: true
+      data:
+        ref: refs/factory/inbox/req-tokens-1
+        changed: true
+  - description: A cell may not publish the lane's hand-off status ref
+    command: ref-publish
+    input:
+      repo: example-org/example-repo
+      ref: refs/factory/handoff/status
+      files:
+        status.json: '{"laneHost": "spoof"}'
+      message: Spoof status
+    expect:
+      success: false
+      error:
+        code: REF_NOT_ALLOWED

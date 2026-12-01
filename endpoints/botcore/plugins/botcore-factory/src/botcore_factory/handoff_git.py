@@ -12,9 +12,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from botcore_factory.real_run import Run
-from botcore_factory.world import WorldError
+from botcore_factory.world import GatewayError, WorldError
 
 _COMMIT_SHA = re.compile(r"^[0-9a-fA-F]{7,64}$")
+
+
+def _truncate_utf8(text: str, limit: int, *, tail: bool = False) -> str:
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) <= limit:
+        return text
+    sliced = raw[-limit:] if tail else raw[:limit]
+    return sliced.decode("utf-8", errors="ignore")
 
 
 def _parse_json_object(raw: str, label: str) -> dict[str, Any]:
@@ -31,9 +39,16 @@ class HandoffGitMixin:
     """Git plumbing for remote hand-off refs and worktree git-dir files."""
 
     run: Run
+    target: str
+    _base_branch: str
     _IDENTITY: tuple[str, ...]
 
     if TYPE_CHECKING:
+        from botcore_factory.real_gateway import GatewayBridge
+
+        _gateway: GatewayBridge
+
+        def _repo(self, worktree: str) -> str: ...
 
         def push_queue_ref(self, worktree: str, branch: str, head: str) -> None: ...
 
@@ -98,19 +113,8 @@ class HandoffGitMixin:
                 raise WorldError(f"Invalid factory ref component: {value!r}")
         return value
 
-    def _commit_files(self, files: dict[str, str], message: str, *, cwd: str | None = None) -> str:
-        """Build a root commit containing ``files`` without touching any working tree."""
-        prefix = ["git", "-C", cwd] if cwd else ["git"]
-        entries: list[str] = []
-        for name, content in sorted(files.items()):
-            blob = self.run([*prefix, "hash-object", "-w", "--stdin"], content).strip()
-            entries.append(f"100644 blob {blob}\t{name}\n")
-        tree = self.run([*prefix, "mktree"], "".join(entries)).strip()
-        return self.run([*prefix, *self._IDENTITY, "commit-tree", tree, "-m", message]).strip()
-
     def _delete_remote_ref(self, ref: str) -> None:
-        if self.run(["git", "ls-remote", "origin", ref]).strip():
-            self.run(["git", "push", "--quiet", "origin", f":{ref}"])
+        self._gateway.call("ref-delete", {"repo": self._repo(self.target), "ref": ref})
         self.run(["git", "update-ref", "-d", ref], None, False)
 
     def push_handoff_inbox(
@@ -127,20 +131,14 @@ class HandoffGitMixin:
         # Push the commit first so the lane host never reads an inbox entry whose head is missing.
         self.push_queue_ref(worktree, safe_branch, safe_head)
         body = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-        commit = self._commit_files(
-            {"request.json": body}, f"Handoff request {safe_id}", cwd=worktree
-        )
-        self.run(
-            [
-                "git",
-                "-C",
-                worktree,
-                "push",
-                "--force",
-                "--quiet",
-                "origin",
-                f"{commit}:refs/factory/inbox/{safe_id}",
-            ]
+        self._gateway.call(
+            "ref-publish",
+            {
+                "repo": self._repo(worktree),
+                "ref": f"refs/factory/inbox/{safe_id}",
+                "files": {"request.json": body},
+                "message": f"Handoff request {safe_id}",
+            },
         )
 
     def handoff_inbox(self) -> list[dict[str, Any]]:
@@ -181,16 +179,14 @@ class HandoffGitMixin:
 
     def publish_handoff_status(self, snapshot: dict[str, Any]) -> None:
         body = json.dumps(snapshot, indent=2, sort_keys=True) + "\n"
-        commit = self._commit_files({"status.json": body}, "Factory handoff status")
-        self.run(
-            [
-                "git",
-                "push",
-                "--force",
-                "--quiet",
-                "origin",
-                f"{commit}:refs/factory/handoff/status",
-            ]
+        self._gateway.call(
+            "ref-publish",
+            {
+                "repo": self._repo(self.target),
+                "ref": "refs/factory/handoff/status",
+                "files": {"status.json": body},
+                "message": "Factory handoff status",
+            },
         )
 
     def handoff_status(self) -> dict[str, Any] | None:
@@ -218,36 +214,70 @@ class HandoffGitMixin:
         safe_head = self._validate_sha(head) if head else ""
         branch_ref = f"refs/factory/handoff/branches/{safe_branch}"
         if slot_path and safe_head and self._has_commit(slot_path, safe_head):
-            self.run(
-                [
-                    "git",
-                    "-C",
-                    slot_path,
-                    "push",
-                    "--force",
-                    "--quiet",
-                    "origin",
-                    f"{safe_head}:{branch_ref}",
-                ]
+            self._gateway.push_bundle(
+                self.run,
+                slot_path,
+                self._repo(slot_path),
+                branch_ref,
+                safe_head,
+                base=self._base_branch,
             )
         else:
             # Remove any earlier attempt's branch commit so sync never fetches a stale head.
             self._delete_remote_ref(branch_ref)
-        meta = json.dumps({**payload, "laneHead": safe_head}, indent=2, sort_keys=True) + "\n"
-        commit = self._commit_files(
-            {"ejection.json": meta, "attempt.log": log_text},
-            f"Handoff ejection for {safe_branch}",
-        )
-        self.run(
-            [
-                "git",
-                "push",
-                "--force",
-                "--quiet",
-                "origin",
-                f"{commit}:refs/factory/handoff/ejected/{safe_branch}",
-            ]
-        )
+        base_payload = {**payload, "laneHead": safe_head}
+        raw_detail = str(base_payload.get("detail", ""))
+        empty_payload = {**base_payload, "detail": ""}
+        candidates: list[tuple[str, str]] = [
+            *(
+                (
+                    json.dumps(candidate_payload, indent=2, sort_keys=True) + "\n",
+                    candidate_log,
+                )
+                for candidate_payload, candidate_log in (
+                    (base_payload, log_text),
+                    *(
+                        (base_payload, _truncate_utf8(log_text, limit, tail=True))
+                        for limit in (48 * 1024, 16 * 1024, 4 * 1024)
+                    ),
+                    ({**base_payload, "detail": _truncate_utf8(raw_detail, 2048)}, ""),
+                    ({**base_payload, "detail": _truncate_utf8(raw_detail, 256)}, ""),
+                    (empty_payload, ""),
+                )
+            ),
+            # Compact UTF-8 JSON without trailing newline so the ejection still publishes at the
+            # tightest bodyMaxBytes that fits its required fields.
+            (
+                json.dumps(
+                    empty_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                ),
+                "",
+            ),
+        ]
+        seen: set[tuple[str, str]] = set()
+        last_error: GatewayError | None = None
+        for meta, candidate_log in candidates:
+            key = (meta, candidate_log)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                self._gateway.call(
+                    "ref-publish",
+                    {
+                        "repo": self._repo(self.target),
+                        "ref": f"refs/factory/handoff/ejected/{safe_branch}",
+                        "files": {"ejection.json": meta, "attempt.log": candidate_log},
+                        "message": f"Handoff ejection for {safe_branch}",
+                    },
+                )
+                return
+            except GatewayError as exc:
+                if exc.code != "BODY_TOO_LARGE":
+                    raise
+                last_error = exc
+        if last_error is not None:
+            raise last_error
 
     def delete_handoff_ejection(self, branch: str) -> None:
         safe_branch = self._validate_ref_part(branch, allow_slash=True)

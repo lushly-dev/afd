@@ -57,6 +57,74 @@ class _MirroringFakeGitHub(FakeGitHub):
                     text=True,
                 )
 
+    def delete_ref(self, repo: str, ref: str, expected: str) -> None:
+        super().delete_ref(repo, ref, expected)
+        if self._origin is not None:
+            subprocess.run(
+                ["git", "--git-dir", str(self._origin), "update-ref", "-d", ref],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+    def write_ref_files(self, repo: str, ref: str, files: dict[str, str], message: str) -> str:
+        if self._origin is not None:
+            entries: list[str] = []
+            for name, content in sorted(files.items()):
+                blob = (
+                    subprocess.run(
+                        ["git", "--git-dir", str(self._origin), "hash-object", "-w", "--stdin"],
+                        input=content.encode("utf-8"),
+                        check=True,
+                        capture_output=True,
+                    )
+                    .stdout.decode("utf-8")
+                    .strip()
+                )
+                entries.append(f"100644 blob {blob}\t{name}\n")
+            tree = (
+                subprocess.run(
+                    ["git", "--git-dir", str(self._origin), "mktree"],
+                    input="".join(entries).encode("utf-8"),
+                    check=True,
+                    capture_output=True,
+                )
+                .stdout.decode("utf-8")
+                .strip()
+            )
+            commit = (
+                subprocess.run(
+                    [
+                        "git",
+                        "--git-dir",
+                        str(self._origin),
+                        "-c",
+                        "user.name=botcore-factory",
+                        "-c",
+                        "user.email=factory@localhost",
+                        "commit-tree",
+                        tree,
+                        "-m",
+                        message,
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+                .stdout.decode("utf-8")
+                .strip()
+            )
+            subprocess.run(
+                ["git", "--git-dir", str(self._origin), "update-ref", ref, commit],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            with self._write(repo) as data:
+                data.setdefault("refs", {})[ref] = commit
+                data.setdefault("refFiles", {})[ref] = dict(files)
+            return commit
+        return super().write_ref_files(repo, ref, files, message)
+
 
 class RouteClient:
     """``GatewayClient`` bound to one route of a ``FakeGatewayHarness``."""

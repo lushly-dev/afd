@@ -36,7 +36,8 @@ from botcore_factory.adapter import matches
 from botcore_factory.cells import seated
 from botcore_factory.claims import format_time
 from botcore_factory.events import POLL_SECONDS, answer, emit, is_open, view
-from botcore_factory.lane_base import MERGE_QUEUED, log_path
+from botcore_factory.gateway.secrets import BUILT_IN_RULES as GATEWAY_SECRET_RULES
+from botcore_factory.lane_base import MERGE_QUEUED, first_lines, log_path
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input, paginate
 from botcore_factory.status import _cell_view
 from botcore_factory.world import LANE_HOST_VARIABLE, GatewayUnavailable, WorldError
@@ -55,12 +56,18 @@ MAX_REMOTE_POLL_SECONDS = 15.0
 _SAFE_SLUG = re.compile(r"[^A-Za-z0-9._-]+")
 _COMMIT_SHA = re.compile(r"^[0-9a-fA-F]{7,64}$")
 _SECRET_PATTERNS = (
+    # Redact full multiline PEM private-key blocks (including truncated blocks to EOF) before
+    # single-line rules so key material never survives after stripping the BEGIN header.
+    re.compile(
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
+    ),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{12,}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{12,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
     re.compile(r"(?i)\b(Bearer\s+)\S+"),
     re.compile(r"(?i)\b(Authorization:\s*)\S+(?:\s+\S+)?"),
     re.compile(r"(?i)\b(X-Factory-Signature:\s*)\S+"),
+    *(re.compile(pattern) for pattern in GATEWAY_SECRET_RULES.values()),
 )
 _PUBLIC_CELL_FIELDS = (
     "branch",
@@ -301,7 +308,7 @@ def maybe_publish_status(
     return True
 
 
-def publish_remote_ejection(
+def publish_remote_ejection(  # noqa: PLR0913 - keyword-only ejection metadata fields
     factory: Factory,
     entry: dict[str, Any],
     cell: dict[str, Any] | None,
@@ -311,6 +318,7 @@ def publish_remote_ejection(
     log_rel: str | None,
     at: str,
     fallback_text: str = "",
+    diagnostic: str | None = None,
 ) -> None:
     """Publish a remote cell's redacted ejection metadata, bounded attempt log and lane commit."""
     if not _is_remote_cell(factory, cell):
@@ -318,21 +326,30 @@ def publish_remote_ejection(
     branch = str(entry["branch"])
     attempt = _safe_int(entry.get("attempt"), 1)
     rel = log_rel or log_path(branch, attempt)
-    log_text = ""
+    raw_log = ""
     if log_rel:
         candidate = factory.store.root / log_rel
         with contextlib.suppress(OSError):
-            log_text = candidate.read_text(encoding="utf-8", errors="replace")
-    if not log_text and fallback_text:
-        log_text = fallback_text
-    log_text = _truncate_utf8(redact_public(log_text, factory), MAX_HANDOFF_LOG_BYTES, tail=True)
+            raw_log = candidate.read_text(encoding="utf-8", errors="replace")
+    if not raw_log and fallback_text:
+        raw_log = fallback_text
+    redacted_log = redact_public(raw_log, factory)
+    log_text = _truncate_utf8(redacted_log, MAX_HANDOFF_LOG_BYTES, tail=True)
+    if diagnostic:
+        diag_lines = first_lines(redact_public(diagnostic, factory))
+        public_detail = diag_lines[0] if diag_lines else cause
+    elif raw_log:
+        redacted_lines = first_lines(redacted_log)
+        public_detail = redacted_lines[0] if redacted_lines else cause
+    else:
+        public_detail = redact_public(detail, factory)
     head = str(entry.get("validatedHead") or entry.get("head") or "")
     payload = {
         "branch": branch,
         "head": str(entry.get("head") or head),
         "attempt": attempt,
         "cause": cause,
-        "detail": redact_public(detail, factory),
+        "detail": public_detail,
         "logPath": rel,
         "at": at,
     }

@@ -607,7 +607,14 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
         # A step that exited 0 and still failed, such as one without its pass line
         # (lushly-dev/afd#3475): its log tail alone would not say why.
         prefix = f"Step {failed_step or 'validate'} failed in Loam OS ({run_id}): {reason}\n"
-    step.eject(entry, "final-failed", prefix + output, log_loc or None, machine_run=run_id)
+    step.eject(
+        entry,
+        "final-failed",
+        prefix + output,
+        log_loc or None,
+        machine_run=run_id,
+        diagnostic=prefix.strip() or None,
+    )
 
 
 def start_coverage(step: Step) -> None:

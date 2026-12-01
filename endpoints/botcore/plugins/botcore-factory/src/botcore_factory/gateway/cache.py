@@ -35,6 +35,8 @@ WRITES = frozenset(
         "add_sub_issue",
         "remove_sub_issue",
         "update_ref",
+        "delete_ref",
+        "write_ref_files",
         "create_pull",
         "update_pull",
         "merge_pull",

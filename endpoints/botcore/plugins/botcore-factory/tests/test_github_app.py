@@ -1568,3 +1568,112 @@ def test_update_ref_classifies_unreadable_mirror_probe_oserror_as_unsent(
             assert exc_chmod.value.sent is False
         finally:
             os.chmod(mirror, 0o700)
+
+
+def test_write_ref_files_and_delete_ref_round_trip_and_error_classification(
+    tmp_path, key_pair, monkeypatch
+):
+    """lushly-dev/afd#3608: GitHubApp.write_ref_files builds an orphan metadata commit in its
+    mirror and pushes it, and delete_ref deletes with a lease and classifies errors cleanly."""
+    import subprocess
+
+    from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable, HeadMoved
+
+    remote_root = tmp_path / "remote"
+    remote_repo = remote_root / f"{REPO}.git"
+    remote_repo.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "--bare", str(remote_repo)], check=True, capture_output=True)
+
+    ref_state: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/app/installations/7/access_tokens":
+            return httpx.Response(201, json={"token": "tok", "expires_at": "2030-01-01T13:00:00Z"})
+        if request.method == "GET" and request.url.path.startswith(f"/repos/{REPO}/git/ref/"):
+            short = request.url.path.removeprefix(f"/repos/{REPO}/git/ref/")
+            sha = ref_state.get(f"refs/{short}")
+            if sha is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json={"object": {"sha": sha}})
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path / "data",
+        git_url=remote_root.as_uri(),
+        transport=httpx.MockTransport(handler),
+    )
+
+    ref = "refs/factory/inbox/req-1"
+    sha = app.write_ref_files(REPO, ref, {"request.json": '{"branch": "fix/a"}\n'}, "Handoff req-1")
+    assert len(sha) == 40
+    ref_state[ref] = sha
+    shown = subprocess.run(
+        ["git", "--git-dir", str(remote_repo), "show", f"{ref}:request.json"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert shown == '{"branch": "fix/a"}\n'
+
+    # Stale expected lease raises HeadMoved without deleting the remote ref.
+    with pytest.raises(HeadMoved) as moved:
+        app.delete_ref(REPO, ref, "0" * 40)
+    assert moved.value.head == sha
+
+    # Matching lease deletes the remote ref.
+    app.delete_ref(REPO, ref, sha)
+    remaining = subprocess.run(
+        ["git", "--git-dir", str(remote_repo), "for-each-ref", ref],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert remaining == ""
+
+    # Unsafe filename is refused before touching git.
+    with pytest.raises(GitHubRefused):
+        app.write_ref_files(REPO, ref, {"../escape": "{}"}, "bad")
+
+    # Credential failure before git runs is classified as sent=False.
+    monkeypatch.setattr(
+        app,
+        "_git_env",
+        lambda: (_ for _ in ()).throw(GitHubUnavailable("token 503", sent=False)),
+    )
+    with pytest.raises(GitHubUnavailable) as exc_cred:
+        app.delete_ref(REPO, ref, sha)
+    assert exc_cred.value.sent is False
+
+
+def test_uploads_git_sends_binary_utf8_stdin_without_text_crlf_translation(tmp_path, monkeypatch):
+    """Astra Pass 1 B2 (#3608): uploads.git runs Popen in binary mode and sends UTF-8 bytes so
+    Windows never translates LF to CRLF inside mktree/hash-object stdin."""
+    import subprocess
+
+    from botcore_factory.gateway import uploads
+
+    captured: dict[str, object] = {}
+
+    class FakeProc:
+        returncode = 0
+        pid = 1234
+
+        def communicate(self, input=None, timeout=None):  # noqa: A002
+            captured["input"] = input
+            return b"deadbeef\n", b""
+
+    def fake_popen(args, **kwargs):
+        captured["kwargs"] = kwargs
+        return FakeProc()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    out = uploads.git(tmp_path, "mktree", stdin_text="100644 blob " + "a" * 40 + "\trequest.json\n")
+    assert out == "deadbeef\n"
+    assert not captured["kwargs"].get("text", False)
+    assert isinstance(captured["input"], bytes)
+    assert captured["input"].endswith(b"\trequest.json\n")
+    assert b"\r\n" not in captured["input"]

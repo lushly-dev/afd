@@ -30,6 +30,8 @@ WRITE_COMMANDS = {
     "issue-comment",
     "issue-create",
     "branch-push",
+    "ref-publish",
+    "ref-delete",
     "pr-open",
     "verification-record",
     "pr-merge",
@@ -62,7 +64,7 @@ def _targets(entry: JournalEntry, heads: dict[str, int]) -> list[str]:
     if command in {"verification-record", "review-record"}:
         head = data.get("head")
         return [f"pr#{heads[head]}"] if head in heads else [f"head:{head}"]
-    if command == "branch-push":
+    if command in {"branch-push", "ref-publish", "ref-delete"}:
         return [data.get("ref", "")]
     if "numbers" in data:
         return [f"issue#{n}" for n in data["numbers"]]

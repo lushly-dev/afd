@@ -4,11 +4,11 @@ the operating system's processes.
 
 This is the only module that starts processes. Every command is an argument list, never a
 shell string, and on Windows the program is started by its resolved path (``shutil.which``),
-so ``gh`` is found without a shell. Issue, pull-request, verification, variable writes and
-branch/queue-ref pushes go through the factory gateway client (``real_gateway.GatewayBridge``);
-nothing falls back to ``gh`` or ``git push`` for those writes. (Host-record refs move to
-``lane-heartbeat`` in #3467; queue-ref deletion and handoff refs are tracked in #3608; Actions
-reruns in #3609.)
+so ``gh`` is found without a shell. Issue, pull-request, verification, variable writes,
+branch/queue-ref pushes, queue-ref deletions, and hand-off ref updates go through the factory
+gateway client (``real_gateway.GatewayBridge``); nothing falls back to ``gh`` or ``git push``
+for those writes. (Host-record refs move to ``lane-heartbeat`` in #3467; Actions reruns in
+#3609.)
 """
 
 from __future__ import annotations
@@ -328,11 +328,15 @@ class CliGit(HandoffGitMixin):
         return refs
 
     def delete_queue_ref(self, branch: str, head: str) -> None:
-        ref = f"refs/factory/queue/{branch}"
-        if not self.run(["git", "ls-remote", "origin", ref]).strip():
-            return
-        self.run(
-            ["git", "push", "--quiet", f"--force-with-lease={ref}:{head}", "origin", f":{ref}"]
+        safe_branch = self._validate_ref_part(branch, allow_slash=True)
+        safe_head = self._validate_sha(head).lower()
+        self._gateway.call(
+            "ref-delete",
+            {
+                "repo": self._repo(self.target),
+                "ref": f"refs/factory/queue/{safe_branch}",
+                "expected_head": safe_head,
+            },
         )
 
     def delete_host_record(self, host_id: str) -> None:

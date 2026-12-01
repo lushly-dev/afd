@@ -43,6 +43,7 @@ ROUTES = {
     "15-hand-over-through-the-gateway": "cell",
     "16-see-a-stopped-lane": "lane",
     "17-file-an-epic-and-its-parts": "foreman",
+    "18-publish-and-clean-handoff-refs": "lane",
 }
 
 
