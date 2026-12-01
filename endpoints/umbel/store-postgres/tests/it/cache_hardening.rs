@@ -7,12 +7,13 @@
 //!   local cache, plus incremental streaming CRC-32 corruption detection
 //! - concurrent readers at advancing generations observing monotonic visibility
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier, mpsc};
+use std::sync::{Arc, Barrier, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use tantivy::directory::Directory;
@@ -24,8 +25,10 @@ use umbel_store::{
 use umbel_store_postgres::{
     DEFAULT_ROTATE_HOURS, Keyring, KeyringBackend, LookupDomain, PgDocumentStore, PgIndex,
     PgSpaceAdmin, PgSpaceContext, PostgresKeyring, SchemaName, TestKeyService, lookup_value,
-    migrate_keyring, migrate_meta, migrate_space, set_after_publish_before_reopen_hook,
-    set_open_after_pin_hook, set_reload_before_lock_hook, set_show_before_bare_count_hook,
+    migrate_keyring, migrate_meta, migrate_space, set_after_atomic_load_hook,
+    set_after_publish_before_reopen_hook, set_after_write_publish_hook,
+    set_before_atomic_cas_commit_hook, set_open_after_pin_hook, set_reload_before_lock_hook,
+    set_show_before_bare_count_hook,
 };
 use umbel_testkit_pg::PgCluster;
 
@@ -163,6 +166,30 @@ struct AfterPublishBeforeReopenHookGuard;
 impl Drop for AfterPublishBeforeReopenHookGuard {
     fn drop(&mut self) {
         set_after_publish_before_reopen_hook(None);
+    }
+}
+
+struct AfterWritePublishHookGuard;
+
+impl Drop for AfterWritePublishHookGuard {
+    fn drop(&mut self) {
+        set_after_write_publish_hook(None);
+    }
+}
+
+struct AfterAtomicLoadHookGuard;
+
+impl Drop for AfterAtomicLoadHookGuard {
+    fn drop(&mut self) {
+        set_after_atomic_load_hook(None);
+    }
+}
+
+struct BeforeAtomicCasCommitHookGuard;
+
+impl Drop for BeforeAtomicCasCommitHookGuard {
+    fn drop(&mut self) {
+        set_before_atomic_cas_commit_hook(None);
     }
 }
 
@@ -1369,4 +1396,311 @@ fn bare_show_retries_on_purged_old_generation_and_fails_corrupt_when_unchanged()
     assert_eq!(reg_retried.index.applied, 4);
     assert_eq!(reg_retried.index.chunks, 3);
     assert_eq!(reg_retried.counts.chunks, 3);
+}
+
+#[test]
+fn in_flight_writer_segments_survive_cache_prune_before_commit() {
+    let env = HardeningEnv::start();
+    let (schema, ctx) = env.provision_space("idx-inflight-prune");
+    let cache = tempfile::tempdir().expect("cache");
+    let grace = Duration::from_millis(120);
+    let idx = Arc::new(
+        PgIndex::open_with_delete_grace(ctx, cache.path(), Duration::from_secs(5), grace)
+            .expect("idx"),
+    );
+
+    // Phase A: pause right after `.store` has been published into `idx.cache_dir()`, BEFORE
+    // `atomic_write("meta.json")` starts (`atomic_cache` is still at generation 1).
+    let target_schema_pub = schema.as_str().to_owned();
+    let armed_pub = Arc::new(AtomicBool::new(true));
+    let (pub_paused_tx, pub_paused_rx) = mpsc::channel();
+    let (pub_resumed_tx, pub_resumed_rx) = mpsc::channel();
+    let pub_resumed_rx = Arc::new(Mutex::new(pub_resumed_rx));
+
+    let armed_pub_h = Arc::clone(&armed_pub);
+    let pub_resumed_h = Arc::clone(&pub_resumed_rx);
+    let _pub_guard = AfterWritePublishHookGuard;
+    set_after_write_publish_hook(Some(Arc::new(move |s: &str, name: &str| {
+        if s == target_schema_pub
+            && name.ends_with(".store")
+            && armed_pub_h.swap(false, Ordering::SeqCst)
+        {
+            let _ = pub_paused_tx.send(());
+            let _ = pub_resumed_h
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv_timeout(Duration::from_secs(15));
+        }
+    })));
+
+    // Phase B: pause inside `atomic_write("meta.json")` AFTER `writer_state.pending_managed` has
+    // been taken (now `None`) and BEFORE `commit_atomic_cas_and_cache` updates `atomic_cache`,
+    // pinning `writer_state.uploaded_in_session` protection independently of `pending_managed`.
+    let target_schema_cas = schema.as_str().to_owned();
+    let armed_cas = Arc::new(AtomicBool::new(true));
+    let (cas_paused_tx, cas_paused_rx) = mpsc::channel();
+    let (cas_resumed_tx, cas_resumed_rx) = mpsc::channel();
+    let cas_resumed_rx = Arc::new(Mutex::new(cas_resumed_rx));
+
+    let armed_cas_h = Arc::clone(&armed_cas);
+    let cas_resumed_h = Arc::clone(&cas_resumed_rx);
+    let _cas_guard = BeforeAtomicCasCommitHookGuard;
+    set_before_atomic_cas_commit_hook(Some(Arc::new(move |s: &str, name: &str| {
+        if s == target_schema_cas
+            && name == "meta.json"
+            && armed_cas_h.swap(false, Ordering::SeqCst)
+        {
+            let _ = cas_paused_tx.send(());
+            let _ = cas_resumed_h
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv_timeout(Duration::from_secs(15));
+        }
+    })));
+
+    let idx_w = Arc::clone(&idx);
+    let writer_thread = std::thread::spawn(move || {
+        let mut w = idx_w.writer().expect("w1");
+        w.replace(
+            &"notes/inflight".to_owned(),
+            vec![samples::chunk(
+                "notes/inflight",
+                0,
+                "InFlight",
+                "in flight segment must survive prune before meta commit",
+                &["space"],
+            )],
+        )
+        .expect("replace");
+        w.commit(1).expect("commit 1");
+    });
+
+    let pub_hit = pub_paused_rx.recv_timeout(Duration::from_secs(15));
+    let inflight_store = fs::read_dir(idx.cache_dir())
+        .expect("read cache dir")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|n| !n.starts_with('.') && n.ends_with(".store"));
+
+    // Phase A check: wait past `delete_grace` and trigger both `generation()` and
+    // `purge_deleted_files()` while the writer is paused right after publishing `.store`.
+    std::thread::sleep(Duration::from_millis(220));
+    let gen_a = idx.generation();
+    let purge_a = idx.purge_deleted_files();
+    let survived_phase_a = inflight_store
+        .as_deref()
+        .is_some_and(|name| idx.cache_dir().join(name).exists());
+    let _ = pub_resumed_tx.send(());
+
+    // Phase B check: wait for `atomic_write("meta.json")` after `pending_managed` was drained,
+    // sleep past `delete_grace` again, and run prune checks while ONLY `uploaded_in_session`
+    // protects the segment.
+    let cas_hit = cas_paused_rx.recv_timeout(Duration::from_secs(15));
+    std::thread::sleep(Duration::from_millis(220));
+    let gen_b = idx.generation();
+    let purge_b = idx.purge_deleted_files();
+    let survived_phase_b = inflight_store
+        .as_deref()
+        .is_some_and(|name| idx.cache_dir().join(name).exists());
+    let _ = cas_resumed_tx.send(());
+
+    writer_thread.join().expect("writer thread panicked");
+
+    pub_hit.expect("timed out waiting for Phase A after-write-publish hook");
+    cas_hit.expect("timed out waiting for Phase B before-atomic-cas-commit hook");
+    let inflight_store =
+        inflight_store.expect("in-flight .store file published before meta.json commit");
+    gen_a.expect("sync generation during Phase A");
+    purge_a.expect("purge deleted files during Phase A");
+    gen_b.expect("sync generation during Phase B");
+    purge_b.expect("purge deleted files during Phase B");
+    assert!(
+        survived_phase_a,
+        "in-flight writer segment `{inflight_store}` was pruned from local cache right after publish"
+    );
+    assert!(
+        survived_phase_b,
+        "in-flight writer segment `{inflight_store}` was pruned after pending_managed was taken (uploaded_in_session window)"
+    );
+
+    // After commit completes, the committed `.store` file must still be cached and searchable.
+    assert!(
+        idx.cache_dir().join(&inflight_store).exists(),
+        "committed gen-2 `{inflight_store}` missing from local cache after commit"
+    );
+    assert_eq!(
+        idx.search(&ask("inflight"), &everyone())
+            .expect("search committed")
+            .len(),
+        1
+    );
+
+    // Superseding gen 2 and waiting past grace must still prune the old `.store` file while
+    // keeping gen 3's `.store` file.
+    {
+        let mut w = idx.writer().expect("w2");
+        w.clear().expect("clear");
+        w.replace(
+            &"notes/after".to_owned(),
+            vec![samples::chunk(
+                "notes/after",
+                0,
+                "After",
+                "replacement segment survives while old segment prunes",
+                &["space"],
+            )],
+        )
+        .expect("replace after");
+        w.commit(2).expect("commit 2");
+    }
+    std::thread::sleep(Duration::from_millis(220));
+    let _ = idx.purge_deleted_files().expect("purge superseded segment");
+    assert!(
+        !idx.cache_dir().join(&inflight_store).exists(),
+        "superseded `{inflight_store}` must still be pruned once replaced and past grace"
+    );
+    let new_store = fs::read_dir(idx.cache_dir())
+        .expect("read cache dir after replace")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|n| !n.starts_with('.') && n.ends_with(".store"));
+    assert!(
+        new_store.is_some(),
+        "live gen-3 .store file must remain cached after superseded gen-2 prune"
+    );
+}
+
+#[test]
+fn stale_generation_sync_never_prunes_newer_committed_segments() {
+    let env = HardeningEnv::start();
+    let (schema, ctx) = env.provision_space("idx-stale-sync-prune");
+    let cache_a = tempfile::tempdir().expect("cache_a");
+    let cache_b = tempfile::tempdir().expect("cache_b");
+    let grace = Duration::from_millis(120);
+
+    let idx_a = Arc::new(
+        PgIndex::open_with_delete_grace(ctx.clone(), cache_a.path(), Duration::from_secs(5), grace)
+            .expect("idx_a"),
+    );
+    let idx_b = PgIndex::open_with_delete_grace(ctx, cache_b.path(), Duration::from_secs(5), grace)
+        .expect("idx_b");
+
+    // Install the hook BEFORE `idx_b` commits gen 2 and scope it strictly to `idx_a`'s cache
+    // directory so neither `idx_b` nor an early `idx_a` maintenance tick can bypass or steal it.
+    let target_schema = schema.as_str().to_owned();
+    let target_cache_dir = idx_a.cache_dir().to_path_buf();
+    let armed = Arc::new(AtomicBool::new(true));
+    let (paused_tx, paused_rx) = mpsc::channel();
+    let (resumed_tx, resumed_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let resumed_rx = Arc::new(Mutex::new(resumed_rx));
+
+    let armed_h = Arc::clone(&armed);
+    let resumed_h = Arc::clone(&resumed_rx);
+    let _hook_guard = AfterAtomicLoadHookGuard;
+    set_after_atomic_load_hook(Some(Arc::new(
+        move |s: &str, cache_dir: &Path, loaded_gen: i64| {
+            if s == target_schema
+                && cache_dir == target_cache_dir
+                && loaded_gen == 2
+                && armed_h.swap(false, Ordering::SeqCst)
+            {
+                let _ = paused_tx.send(());
+                let _ = resumed_h
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .recv_timeout(Duration::from_secs(15));
+                let done_tx_c = done_tx.clone();
+                Some(Box::new(move || {
+                    let _ = done_tx_c.send(());
+                }))
+            } else {
+                None
+            }
+        },
+    )));
+
+    // Advance remote generation 1 -> 2 on `idx_b` so `idx_a` takes the DB-load path for gen 2.
+    {
+        let mut w = idx_b.writer().expect("wb");
+        w.replace(
+            &"notes/gen2".to_owned(),
+            vec![samples::chunk(
+                "notes/gen2",
+                0,
+                "Gen2",
+                "remote gen2 payload",
+                &["space"],
+            )],
+        )
+        .expect("replace gen2");
+        w.commit(1).expect("commit gen2");
+    }
+
+    let idx_a_bg = Arc::clone(&idx_a);
+    let sync_thread = std::thread::spawn(move || idx_a_bg.generation());
+
+    let paused_res = paused_rx.recv_timeout(Duration::from_secs(15));
+    assert!(
+        paused_res.is_ok(),
+        "timed out waiting for idx_a to pause after loading gen 2"
+    );
+
+    let list_stores = |dir: &Path| -> HashSet<String> {
+        fs::read_dir(dir)
+            .expect("read cache_a")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with('.') && n.ends_with(".store"))
+            .collect()
+    };
+
+    // While the paused `idx_a` sync holds the stale gen-2 snapshot, commit gen 3 locally on
+    // `idx_a`. Capture `.store` names right after `idx_a.writer()` returns (because
+    // `refresh_for_writer` may have fetched gen 2's `.store` into `cache_a`), then identify
+    // gen 3's `.store` as the single new file added by `w.commit(2)`.
+    let added_stores: Vec<String> = {
+        let mut w = idx_a.writer().expect("wa");
+        let stores_before_commit = list_stores(idx_a.cache_dir());
+        w.clear().expect("clear");
+        w.replace(
+            &"notes/gen3".to_owned(),
+            vec![samples::chunk(
+                "notes/gen3",
+                0,
+                "Gen3",
+                "newer gen3 payload must survive stale sync",
+                &["space"],
+            )],
+        )
+        .expect("replace gen3");
+        w.commit(2).expect("commit gen3");
+        let stores_after_commit = list_stores(idx_a.cache_dir());
+        stores_after_commit
+            .difference(&stores_before_commit)
+            .cloned()
+            .collect()
+    };
+
+    // Wait past `delete_grace`, then release the paused gen-2 sync and wait until its
+    // `sync_generation_snapshot` (including `maybe_prune_local_cache`) has completed.
+    std::thread::sleep(Duration::from_millis(220));
+    let _ = resumed_tx.send(());
+    let done_res = done_rx.recv_timeout(Duration::from_secs(15));
+    sync_thread
+        .join()
+        .expect("sync thread panicked")
+        .expect("sync succeeded");
+    done_res.expect("timed out waiting for paused stale gen-2 sync to finish pruning");
+
+    assert_eq!(
+        added_stores.len(),
+        1,
+        "expected exactly one new gen-3 .store file added by commit, got: {added_stores:?}"
+    );
+    let gen3_store = &added_stores[0];
+    assert!(
+        idx_a.cache_dir().join(gen3_store).exists(),
+        "stale gen-2 sync pruned live gen-3 segment `{gen3_store}` from local cache"
+    );
 }

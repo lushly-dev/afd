@@ -71,8 +71,10 @@ pub use documents::PgDocumentStore;
 pub use graph::PgGraphStore;
 #[cfg(feature = "testkit")]
 pub use index::{
-    AfterPublishBeforeReopenHook, OpenAfterPinHook, ReloadBeforeLockHook, UploadAfterChunkHook,
-    set_after_publish_before_reopen_hook, set_open_after_pin_hook, set_reload_before_lock_hook,
+    AfterAtomicLoadHook, AfterPublishBeforeReopenHook, AfterWritePublishHook,
+    BeforeAtomicCasCommitHook, OpenAfterPinHook, ReloadBeforeLockHook, UploadAfterChunkHook,
+    set_after_atomic_load_hook, set_after_publish_before_reopen_hook, set_after_write_publish_hook,
+    set_before_atomic_cas_commit_hook, set_open_after_pin_hook, set_reload_before_lock_hook,
     set_upload_after_chunk_hook,
 };
 pub use index::{
