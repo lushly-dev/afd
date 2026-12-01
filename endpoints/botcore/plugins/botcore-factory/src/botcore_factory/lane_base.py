@@ -324,6 +324,7 @@ class StepBase:
         failures: tuple[str, ...] | None = None,
         *,
         machine_run: str | None = None,
+        diagnostic: str | None = None,
     ) -> None:
         self.world.git.delete_queue_ref(entry["branch"], entry["head"])
         was_validating = entry.get("state") == "validating"
@@ -411,6 +412,7 @@ class StepBase:
                 log_rel=log,
                 at=self.at,
                 fallback_text=text,
+                diagnostic=diagnostic,
             )
         self.actions.append(f"ejected {branch} ({cause})")
 

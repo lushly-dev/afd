@@ -1,0 +1,96 @@
+# JTBD scenario for the Factory Gateway (#3608).
+# Runs against the lane endpoint. The lane publishes hand-off status and ejection metadata,
+# cleans up ingested inbox entries, and deletes retired queue refs only when the expected head
+# still matches, without ever being allowed to delete branches or tags.
+name: Publish hand-off metadata and retire factory scratch refs
+description: >-
+  When the lane ingests a remote hand-off, publishes status or an ejection, or retires a queued
+  head, I want those factory ref updates and leased deletions to go through the gateway so that
+  the lane never pushes directly to origin and never clobbers a newer queued commit or a branch.
+job: publish-and-clean-handoff-refs
+tags: [mvp]
+fixture:
+  file: fixtures/gateway.json
+steps:
+  - description: The lane publishes the remote hand-off status snapshot
+    command: ref-publish
+    input:
+      repo: example-org/example-repo
+      ref: refs/factory/handoff/status
+      files:
+        status.json: '{"laneHost": "mac-mini", "queue": []}'
+      message: Factory handoff status
+    expect:
+      success: true
+      data:
+        ref: refs/factory/handoff/status
+        changed: true
+  - description: The lane publishes a remote ejection record with its attempt log
+    command: ref-publish
+    input:
+      repo: example-org/example-repo
+      ref: refs/factory/handoff/ejected/fix/tokens
+      files:
+        ejection.json: '{"branch": "fix/tokens", "cause": "tests-failed"}'
+        attempt.log: "pytest failed\n"
+      message: Handoff ejection for fix/tokens
+    expect:
+      success: true
+      data:
+        ref: refs/factory/handoff/ejected/fix/tokens
+        changed: true
+  - description: A queue ref is pushed before it is retired
+    command: branch-push
+    input:
+      repo: example-org/example-repo
+      ref: refs/factory/queue/fix/tokens
+      head: d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3
+      bundle: bundle-9
+    expect:
+      success: true
+      data:
+        ref: refs/factory/queue/fix/tokens
+        changed: true
+  - description: Retiring a queue ref with a stale lease is refused without deleting it
+    command: ref-delete
+    input:
+      repo: example-org/example-repo
+      ref: refs/factory/queue/fix/tokens
+      expected_head: "0000000000000000000000000000000000000000"
+    expect:
+      success: false
+      error:
+        code: HEAD_MOVED
+  - description: Retiring a queue ref with the matching lease deletes it
+    command: ref-delete
+    input:
+      repo: example-org/example-repo
+      ref: refs/factory/queue/fix/tokens
+      expected_head: d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3
+    expect:
+      success: true
+      data:
+        ref: refs/factory/queue/fix/tokens
+        deleted: true
+        changed: true
+  - description: Retrying the deletion on an already-absent ref is an idempotent no-op
+    command: ref-delete
+    input:
+      repo: example-org/example-repo
+      ref: refs/factory/queue/fix/tokens
+      expected_head: d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3
+    expect:
+      success: true
+      data:
+        ref: refs/factory/queue/fix/tokens
+        deleted: false
+        changed: false
+  - description: ref-delete refuses branch refs and tags
+    command: ref-delete
+    input:
+      repo: example-org/example-repo
+      ref: refs/tags/v1.0.0
+    expect:
+      success: false
+      error:
+        code: REF_NOT_ALLOWED

@@ -1,0 +1,362 @@
+"""Factory metadata ref publication (``ref-publish``) and scratch ref deletion (``ref-delete``)."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import TYPE_CHECKING, Any
+
+from afd import CommandResult, success
+
+from botcore_factory.gateway.github import HeadMoved
+from botcore_factory.gateway.secrets import check_text, ref_is_well_formed
+
+if TYPE_CHECKING:
+    from botcore_factory.gateway.service import Gateway
+
+INBOX_PREFIX = "refs/factory/inbox/"
+HANDOFF_STATUS_REF = "refs/factory/handoff/status"
+HANDOFF_EJECTED_PREFIX = "refs/factory/handoff/ejected/"
+HANDOFF_BRANCH_PREFIX = "refs/factory/handoff/branches/"
+
+_MAX_INBOX_BYTES = 512 * 1024
+_MAX_STATUS_BYTES = 512 * 1024
+_MAX_EJECTION_BYTES = 256 * 1024
+_MAX_LOG_BYTES = 300 * 1024
+_SAFE_FILENAME = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _reject_non_finite(_token: str) -> Any:
+    raise ValueError("non-finite JSON constant")
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError("duplicate JSON object key")
+        obj[key] = val
+    return obj
+
+
+def _collect_json_strings(value: Any, out: list[str]) -> None:
+    """Recursively gather decoded JSON keys and string values so escaped secrets cannot hide."""
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str):
+                out.append(key)
+            _collect_json_strings(item, out)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_json_strings(item, out)
+
+
+def _check_file(
+    gw: Gateway,
+    name: str,
+    content: str,
+    per_file_limit: int,
+    *,
+    allow_reserved_markers: bool = False,
+) -> None:
+    """Enforce deployment ``bodyMaxBytes`` alongside the per-file ceiling and secret rules via
+    ``secrets.check_text``."""
+    from botcore_factory.gateway.service import Refusal, refuse
+
+    if not isinstance(content, str):
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"File {name!r} must be a string",
+            "Pass UTF-8 text content for every file in files",
+        )
+    effective_limit = min(per_file_limit, gw.config.body_max_bytes)
+    refusal = check_text(
+        {name: content},
+        gw.config.secret_patterns,
+        effective_limit,
+        allow_reserved_markers=allow_reserved_markers,
+    )
+    if refusal is not None:
+        raise Refusal(refusal)
+
+
+def _require_json_object(
+    gw: Gateway,
+    name: str,
+    content: str,
+    per_file_limit: int,
+    *,
+    allow_reserved_markers: bool = False,
+) -> dict[str, Any]:
+    """Parse strict JSON (rejecting NaN/Infinity), verify it is an object, and scan both raw text
+    and recursively decoded string keys/values with ``secrets.check_text``."""
+    from botcore_factory.gateway.service import Refusal, refuse
+
+    _check_file(gw, name, content, per_file_limit, allow_reserved_markers=allow_reserved_markers)
+    try:
+        parsed = json.loads(
+            content,
+            parse_constant=_reject_non_finite,
+            object_pairs_hook=_no_duplicate_keys,
+        )
+    except ValueError as exc:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"{name} is not valid JSON: {exc}",
+            f"Pass a strict JSON object string for {name}",
+            field=name,
+        ) from None
+    if not isinstance(parsed, dict):
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"{name} must decode to a JSON object",
+            f"Pass a strict JSON object string for {name}",
+            field=name,
+        )
+    decoded: list[str] = []
+    _collect_json_strings(parsed, decoded)
+    effective_limit = min(per_file_limit, gw.config.body_max_bytes)
+    for text in decoded:
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise refuse(
+                "VALIDATION_ERROR",
+                f"{name} contains non-UTF-8 surrogate code points",
+                f"Encode {name} with valid UTF-8 characters only",
+                field=name,
+            ) from None
+        refusal = check_text(
+            {name: text},
+            gw.config.secret_patterns,
+            effective_limit,
+            allow_reserved_markers=allow_reserved_markers,
+        )
+        if refusal is not None:
+            raise Refusal(refusal)
+    return parsed
+
+
+def _valid_ref_suffix(suffix: str, *, allow_slash: bool) -> bool:
+    """Match ``HandoffGitMixin._validate_ref_part`` so published ref ids can always be cleaned."""
+    if not suffix or suffix.startswith(("-", ".", "/")) or suffix.endswith((".", "/")):
+        return False
+    if not allow_slash and "/" in suffix:
+        return False
+    return all(
+        seg and not seg.startswith(".") and not seg.endswith(".") and not seg.endswith(".lock")
+        for seg in suffix.split("/")
+    )
+
+
+def ref_publish(
+    gw: Gateway, repo: str, ref: str, files: dict[str, str], message: str
+) -> CommandResult[Any]:
+    """Publish validated factory handoff metadata files to a caller-scoped ``refs/factory/*``
+    ref without granting arbitrary git push access."""
+    from botcore_factory.gateway.service import refuse
+
+    gw.repo(repo)
+    gw.text(ref=ref, message=message)
+    if not ref_is_well_formed(ref):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"{ref} is not a well-formed full ref",
+            "Pass a full factory handoff ref without '..', '//' or spaces",
+            ref=ref,
+        )
+    if ref in gw.config.protected_refs:
+        raise refuse(
+            "PROTECTED_REF",
+            f"{ref} is protected; no caller publishes it",
+            "Publish only to refs/factory/inbox/<id> or refs/factory/handoff/*",
+            ref=ref,
+        )
+    if not files:
+        raise refuse(
+            "VALIDATION_ERROR",
+            "ref-publish requires at least one file",
+            "Pass the required metadata file(s) for this factory ref",
+        )
+    for name in files:
+        if not _SAFE_FILENAME.fullmatch(name) or name in {".", ".."}:
+            raise refuse(
+                "VALIDATION_ERROR",
+                f"Invalid file name {name!r}",
+                "Pass flat file names without paths or control characters",
+            )
+
+    if ref.startswith(INBOX_PREFIX):
+        suffix = ref.removeprefix(INBOX_PREFIX)
+        if not _valid_ref_suffix(suffix, allow_slash=False):
+            raise refuse(
+                "REF_NOT_ALLOWED",
+                f"{ref} must name a single valid inbox request id (no leading '-' or '/')",
+                f"Publish to {INBOX_PREFIX}<request-id> without slashes or leading hyphens",
+                ref=ref,
+            )
+        if gw.route not in ("cell", "session", "lane", "owner"):
+            raise refuse(
+                "REF_NOT_ALLOWED",
+                f"Route /{gw.route} cannot publish inbox handoff refs",
+                "Use /cell, /session, /lane, or /owner for refs/factory/inbox/<id>",
+                ref=ref,
+            )
+        if set(files) != {"request.json"}:
+            raise refuse(
+                "VALIDATION_ERROR",
+                f"{ref} accepts only request.json",
+                "Pass files={'request.json': '<json object>'}",
+            )
+        _require_json_object(gw, "request.json", files["request.json"], _MAX_INBOX_BYTES)
+    elif ref == HANDOFF_STATUS_REF:
+        if gw.route not in ("lane", "owner"):
+            raise refuse(
+                "REF_NOT_ALLOWED",
+                f"Route /{gw.route} cannot publish {HANDOFF_STATUS_REF}",
+                "Only /lane and /owner publish handoff status",
+                ref=ref,
+            )
+        if set(files) != {"status.json"}:
+            raise refuse(
+                "VALIDATION_ERROR",
+                f"{HANDOFF_STATUS_REF} accepts only status.json",
+                "Pass files={'status.json': '<json object>'}",
+            )
+        _require_json_object(gw, "status.json", files["status.json"], _MAX_STATUS_BYTES)
+    elif ref.startswith(HANDOFF_EJECTED_PREFIX):
+        suffix = ref.removeprefix(HANDOFF_EJECTED_PREFIX)
+        if not _valid_ref_suffix(suffix, allow_slash=True):
+            raise refuse(
+                "REF_NOT_ALLOWED",
+                f"{ref} must name a valid branch under {HANDOFF_EJECTED_PREFIX}",
+                f"Publish to {HANDOFF_EJECTED_PREFIX}<branch>",
+                ref=ref,
+            )
+        if gw.route not in ("lane", "owner"):
+            raise refuse(
+                "REF_NOT_ALLOWED",
+                f"Route /{gw.route} cannot publish ejection refs",
+                "Only /lane and /owner publish handoff ejections",
+                ref=ref,
+            )
+        if "ejection.json" not in files or not set(files) <= {"ejection.json", "attempt.log"}:
+            raise refuse(
+                "VALIDATION_ERROR",
+                f"{ref} requires ejection.json and allows only attempt.log alongside it",
+                "Pass files={'ejection.json': '<json object>', 'attempt.log': '<text>'}",
+            )
+        # Failing test output in ejection logs/details may legitimately quote gateway markers,
+        # so allow reserved markers here while still enforcing secret rules and byte ceilings.
+        _require_json_object(
+            gw,
+            "ejection.json",
+            files["ejection.json"],
+            _MAX_EJECTION_BYTES,
+            allow_reserved_markers=True,
+        )
+        if "attempt.log" in files:
+            _check_file(
+                gw,
+                "attempt.log",
+                files["attempt.log"],
+                _MAX_LOG_BYTES,
+                allow_reserved_markers=True,
+            )
+    else:
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"{ref} is not a factory handoff metadata ref",
+            f"Publish only to {INBOX_PREFIX}<id>, {HANDOFF_STATUS_REF}, or "
+            f"{HANDOFF_EJECTED_PREFIX}<branch>",
+            ref=ref,
+        )
+
+    gw.spend("ref-publish")
+    head = gw.github.write_ref_files(repo, ref, dict(files), message)
+    return success(
+        {"ref": ref, "head": head, "changed": True, "by": gw.config.bot},
+        reasoning=f"Published {ref} at {head[:12]}",
+    )
+
+
+def ref_delete(
+    gw: Gateway, repo: str, ref: str, expected_head: str | None = None
+) -> CommandResult[Any]:
+    """Delete a caller-scoped factory scratch/handoff ref (never ``refs/heads/*`` or tags).
+
+    Queue-ref deletion (``refs/factory/queue/*``) requires ``expected_head`` so a newer queued
+    commit is never deleted. Deleting an already-absent ref succeeds idempotently with
+    ``changed: false`` and spends no write budget.
+    """
+    from botcore_factory.gateway.service import QUEUE_PREFIX, refuse
+
+    gw.repo(repo)
+    gw.text(ref=ref)
+    if not ref_is_well_formed(ref):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"{ref} is not a well-formed full ref",
+            "Pass a full factory ref without '..', '//' or spaces",
+            ref=ref,
+        )
+    if ref in gw.config.protected_refs:
+        raise refuse(
+            "PROTECTED_REF",
+            f"{ref} is protected; no caller deletes it",
+            "Only factory queue, inbox, and handoff ejection/branch refs may be deleted",
+            ref=ref,
+        )
+    allowed: tuple[str, ...]
+    if gw.route in ("lane", "owner"):
+        allowed = (QUEUE_PREFIX, INBOX_PREFIX, HANDOFF_EJECTED_PREFIX, HANDOFF_BRANCH_PREFIX)
+    elif gw.route == "foreman":
+        allowed = (QUEUE_PREFIX, HANDOFF_EJECTED_PREFIX, HANDOFF_BRANCH_PREFIX)
+    else:
+        allowed = ()
+
+    matched = next((prefix for prefix in allowed if ref.startswith(prefix)), None)
+    if matched is None or not ref.removeprefix(matched):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"Route /{gw.route} cannot delete {ref}",
+            "Delete only allowed factory queue/inbox/handoff refs from /lane, /foreman, or /owner",
+            ref=ref,
+        )
+    if matched == QUEUE_PREFIX and not expected_head:
+        raise refuse(
+            "VALIDATION_ERROR",
+            f"Deleting {ref} requires expected_head",
+            "Pass expected_head with the queued commit SHA so a newer queue push is not deleted",
+            ref=ref,
+        )
+
+    current = gw.github.ref(repo, ref)
+    if current is None:
+        return success(
+            {"ref": ref, "deleted": False, "changed": False},
+            reasoning=f"{ref} is already absent",
+        )
+    if expected_head is not None and current != expected_head:
+        raise refuse(
+            "HEAD_MOVED",
+            f"{ref} is at {current}, not expected {expected_head}; nothing was deleted",
+            "Read the queue ref again before deleting it",
+            head=current,
+        )
+    gw.spend("ref-delete")
+    try:
+        gw.github.delete_ref(repo, ref, current)
+    except HeadMoved as moved:
+        raise refuse(
+            "HEAD_MOVED",
+            f"{ref} moved to {moved.head or 'nothing'} during delete; nothing was deleted",
+            "Read the ref again and retry if it still holds the expected commit",
+            head=moved.head,
+        ) from None
+    return success(
+        {"ref": ref, "deleted": True, "changed": True, "previous": current, "by": gw.config.bot},
+        reasoning=f"Deleted {ref}",
+    )

@@ -309,6 +309,13 @@ async def test_two_machine_snapshot_inbox_ingestion_body_text_and_ejection_sync(
 def test_real_cli_git_handoff_refs_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Exercise CliGit's real refs/factory/inbox/* and refs/factory/handoff/* round-trip."""
     _clean_git_env(monkeypatch)
+    for var in (
+        "FACTORY_GATEWAY_URL",
+        "FACTORY_GATEWAY_ROUTE",
+        "FACTORY_GATEWAY_TOKEN",
+        "FACTORY_GATEWAY_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(var, raising=False)
     origin = tmp_path / "origin.git"
     lane_repo = tmp_path / "lane"
     cell_repo = tmp_path / "cell"
@@ -639,7 +646,25 @@ def test_ingest_inbox_ordering_bad_sha_malformed_and_retry_idempotency(
     git.push_handoff_inbox(
         str(repo), "real-id", "fix/ok", head, {"id": "spoofed-id", "branch": "fix/ok", "head": head}
     )
-    bad_commit = git._commit_files({"request.json": "[1, 2, 3]"}, "corrupt", cwd=str(repo))
+    bad_blob = run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], "[1, 2, 3]").strip()
+    bad_tree = run(
+        ["git", "-C", str(repo), "mktree"], f"100644 blob {bad_blob}\trequest.json\n"
+    ).strip()
+    bad_commit = run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=botcore-factory",
+            "-c",
+            "user.email=factory@localhost",
+            "commit-tree",
+            bad_tree,
+            "-m",
+            "corrupt",
+        ]
+    ).strip()
     run(["git", "push", "--force", "--quiet", "origin", f"{bad_commit}:refs/factory/inbox/bad-ref"])
     inbox = git.handoff_inbox()
     by_id = {item["id"]: item for item in inbox}
@@ -799,3 +824,667 @@ def test_run_loop_polls_handoff_inbox_every_sixth_tick(make_run, monkeypatch):
     monkeypatch.setattr(lane_process, "step", record_step)
     lane_process.run_loop(run.factory(), steps=7, sleep=lambda _: None, poll=0)
     assert seen == [True, False, False, False, False, False, True]
+
+
+def test_read_only_cell_handoff_and_queue_cleanup_never_run_git_push(tmp_path, monkeypatch):
+    """lushly-dev/afd#3608: a read-only cell/session with zero git push permission hands off
+    its branch and inbox entry through the gateway, and the lane/foreman publish status,
+    ejection refs, and delete inbox/ejection/queue refs without ever invoking git push."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.world import GatewayError, GatewayUnavailable
+
+    _clean_git_env(monkeypatch)
+    for var in (
+        "FACTORY_GATEWAY_URL",
+        "FACTORY_GATEWAY_ROUTE",
+        "FACTORY_GATEWAY_TOKEN",
+        "FACTORY_GATEWAY_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    origin = tmp_path / "origin.git"
+    lane_repo = tmp_path / "lane"
+    cell_repo = tmp_path / "cell"
+    init = make_runner(str(tmp_path))
+    init(["git", "init", "--bare", str(origin)])
+
+    seed = tmp_path / "seed"
+    init(["git", "clone", str(origin), str(seed)])
+    seed_run = make_runner(str(seed))
+    seed_run(["git", "config", "user.name", "Owner"])
+    seed_run(["git", "config", "user.email", "owner@example.com"])
+    (seed / "README.md").write_text("base\n", encoding="utf-8")
+    seed_run(["git", "add", "."])
+    seed_run(["git", "commit", "-m", "chore: base"])
+    seed_run(["git", "branch", "-M", "main"])
+    seed_run(["git", "push", "-u", "origin", "main"])
+
+    init(["git", "clone", str(origin), str(lane_repo)])
+    init(["git", "clone", str(origin), str(cell_repo)])
+    cell_raw = make_runner(str(cell_repo))
+    cell_raw(["git", "config", "user.name", "Owner"])
+    cell_raw(["git", "config", "user.email", "owner@example.com"])
+    cell_raw(["git", "checkout", "-b", "fix/ro-cell"])
+    (cell_repo / "work.txt").write_text("feature\n", encoding="utf-8")
+    cell_raw(["git", "add", "work.txt"])
+    cell_raw(["git", "commit", "-m", "feat: read-only cell change"])
+    head = cell_raw(["git", "rev-parse", "HEAD"]).strip()
+
+    def block_git_push(inner):
+        def guarded(args, stdin=None, check=True):
+            if args and args[0] == "git" and "push" in args:
+                raise AssertionError(f"Direct git push must not run under #3608: {args}")
+            return inner(args, stdin, check)
+
+        return guarded
+
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
+    cell_git = CliGit(
+        block_git_push(cell_raw), str(cell_repo), gateway=gw.client("cell"), repository=gw.repo
+    )
+    session_git = CliGit(
+        block_git_push(cell_raw), str(cell_repo), gateway=gw.client("session"), repository=gw.repo
+    )
+    lane_raw = make_runner(str(lane_repo))
+    lane_git = CliGit(
+        block_git_push(lane_raw), str(lane_repo), gateway=gw.client("lane"), repository=gw.repo
+    )
+    foreman_git = CliGit(
+        block_git_push(lane_raw), str(lane_repo), gateway=gw.client("foreman"), repository=gw.repo
+    )
+
+    # Cell and session both hand off cleanly with direct git push blocked.
+    payload = {"branch": "fix/ro-cell", "head": head, "machine": "laptop"}
+    cell_git.push_handoff_inbox(str(cell_repo), "req-cell", "fix/ro-cell", head, payload)
+    session_git.push_handoff_inbox(str(cell_repo), "req-session", "fix/ro-cell", head, payload)
+
+    inbox = lane_git.handoff_inbox()
+    assert {item["id"] for item in inbox} == {"req-cell", "req-session"}
+    lane_git.delete_handoff_inbox("req-cell")
+    lane_git.delete_handoff_inbox("req-session")
+    assert lane_git.handoff_inbox() == []
+
+    # Lane publishes status and ejection (including branch commit) through the gateway.
+    lane_git.publish_handoff_status({"laneHost": "mac-mini", "queue": []})
+    assert lane_git.handoff_status() == {"laneHost": "mac-mini", "queue": []}
+
+    lane_git.publish_handoff_ejection(
+        "fix/ro-cell",
+        head,
+        {"branch": "fix/ro-cell", "cause": "tests-failed"},
+        "pytest failed\n",
+        slot_path=str(cell_repo),
+    )
+    # Verify the handoff branch ref itself was pushed directly to origin (not only queue fallback).
+    assert (
+        init(
+            [
+                "git",
+                "--git-dir",
+                str(origin),
+                "rev-parse",
+                "refs/factory/handoff/branches/fix/ro-cell",
+            ]
+        ).strip()
+        == head
+    )
+    synced = cell_git.fetch_handoff_sync(str(cell_repo), "fix/ro-cell")
+    assert synced is not None
+    assert synced["cause"] == "tests-failed"
+    assert synced["laneHead"] == head
+    assert synced["logText"] == "pytest failed\n"
+
+    # Foreman cleans up ejection and leased queue ref without running git push.
+    foreman_git.delete_handoff_ejection("fix/ro-cell")
+    assert cell_git.fetch_handoff_sync(str(cell_repo), "fix/ro-cell") is None
+    assert (
+        init(
+            [
+                "git",
+                "--git-dir",
+                str(origin),
+                "for-each-ref",
+                "refs/factory/handoff/branches/fix/ro-cell",
+            ]
+        ).strip()
+        == ""
+    )
+
+    with pytest.raises(GatewayError) as stale:
+        foreman_git.delete_queue_ref("fix/ro-cell", "0" * 40)
+    assert stale.value.code == "HEAD_MOVED"
+    foreman_git.delete_queue_ref("fix/ro-cell", head)
+    assert lane_git.queue_refs() == []
+
+    # Missing gateway configuration fails closed with GatewayUnavailable.
+    unconfigured = CliGit(block_git_push(cell_raw), str(cell_repo), repository=gw.repo)
+    with pytest.raises(GatewayUnavailable):
+        unconfigured.push_handoff_inbox(str(cell_repo), "req-down", "fix/ro-cell", head, payload)
+
+
+def test_publish_remote_ejection_redacts_gateway_secret_patterns(make_run, tmp_path, monkeypatch):
+    """Opus Pass 1 B1 (#3608): redact_public redacts gateway built-in secret patterns (private
+    keys, AWS keys, Slack tokens) so publish_remote_ejection succeeds through ref-publish."""
+    from dataclasses import replace
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    _clean_git_env(monkeypatch)
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "lane"
+    init = make_runner(str(tmp_path))
+    init(["git", "init", "--bare", str(origin)])
+    init(["git", "clone", str(origin), str(repo)])
+    lane_run = make_runner(str(repo))
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
+    real_git = CliGit(lane_run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+
+    lane_run_fixture = make_run("running", thisMachine="workstation")
+    base_factory = lane_run_fixture.factory()
+    factory = replace(base_factory, world=replace(base_factory.world, git=real_git))
+
+    log_rel = "attempts/fix-sec-1.log"
+    log_path_full = factory.store.root / log_rel
+    log_path_full.parent.mkdir(parents=True, exist_ok=True)
+    log_path_full.write_text(
+        "fixture output:\n"
+        "-----BEGIN PRIVATE KEY-----\n"
+        "AKIAIOSFODNN7EXAMPLE\n"
+        "xoxb-1234567890-secretvalue\n",
+        encoding="utf-8",
+    )
+    entry = {"branch": "fix/sec", "head": "a" * 40, "attempt": 1}
+    cell = {"branch": "fix/sec", "machine": "laptop", "handoff": True}
+    handoff.publish_remote_ejection(
+        factory,
+        entry,
+        cell,
+        cause="tests-failed",
+        detail="saw -----BEGIN RSA PRIVATE KEY----- in test fixture",
+        log_rel=log_rel,
+        at="2030-01-01T12:00:00Z",
+    )
+    ref_sha = gw.raw_github.ref(gw.repo, "refs/factory/handoff/ejected/fix/sec")
+    assert ref_sha is not None
+    shown_log = init(
+        [
+            "git",
+            "--git-dir",
+            str(origin),
+            "show",
+            "refs/factory/handoff/ejected/fix/sec:attempt.log",
+        ]
+    )
+    assert "BEGIN PRIVATE KEY" not in shown_log
+    assert "AKIAIOSFODNN7EXAMPLE" not in shown_log
+    assert "xoxb-1234567890" not in shown_log
+    assert "<redacted>" in shown_log
+
+
+def test_cligit_no_longer_exposes_dead_commit_files_helper():
+    """Opus Pass 1 I3 (#3608): dead production _commit_files helper is removed from handoff_git."""
+    assert not hasattr(CliGit, "_commit_files")
+
+
+def test_publish_remote_ejection_redacts_entire_multiline_pem_block(
+    make_run, tmp_path, monkeypatch
+):
+    """Astra Pass 2 B1 (#3608): multiline PEM private-key blocks are redacted in full (not just
+    the BEGIN line) so key body lines are never published in attempt.log."""
+    from dataclasses import replace
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    _clean_git_env(monkeypatch)
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "lane"
+    init = make_runner(str(tmp_path))
+    init(["git", "init", "--bare", str(origin)])
+    init(["git", "clone", str(origin), str(repo)])
+    lane_run = make_runner(str(repo))
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
+    real_git = CliGit(lane_run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+
+    base_factory = make_run("running", thisMachine="workstation").factory()
+    factory = replace(base_factory, world=replace(base_factory.world, git=real_git))
+
+    log_rel = "attempts/fix-pem-1.log"
+    log_path_full = factory.store.root / log_rel
+    log_path_full.parent.mkdir(parents=True, exist_ok=True)
+    log_path_full.write_text(
+        "before-key-line\n"
+        "-----BEGIN PRIVATE KEY-----\n"
+        "FAKEKEYBODYLINE0123456789\n"
+        "SECONDFAKEBODYLINE987654321\n"
+        "-----END PRIVATE KEY-----\n"
+        "after-key-line\n",
+        encoding="utf-8",
+    )
+    entry = {"branch": "fix/pem", "head": "a" * 40, "attempt": 1}
+    cell = {"branch": "fix/pem", "machine": "laptop", "handoff": True}
+    handoff.publish_remote_ejection(
+        factory,
+        entry,
+        cell,
+        cause="tests-failed",
+        detail="pem fixture failure",
+        log_rel=log_rel,
+        at="2030-01-01T12:00:00Z",
+    )
+    shown_log = init(
+        [
+            "git",
+            "--git-dir",
+            str(origin),
+            "show",
+            "refs/factory/handoff/ejected/fix/pem:attempt.log",
+        ]
+    )
+    assert "before-key-line" in shown_log
+    assert "after-key-line" in shown_log
+    assert "FAKEKEYBODYLINE0123456789" not in shown_log
+    assert "SECONDFAKEBODYLINE987654321" not in shown_log
+    assert "BEGIN PRIVATE KEY" not in shown_log
+
+
+def test_publish_remote_ejection_retries_with_bounded_tail_on_body_too_large(
+    make_run, tmp_path, monkeypatch
+):
+    """Astra Pass 2 B2 (#3608): when an attempt log exceeds the gateway's default 64 KiB
+    bodyMaxBytes, publish_remote_ejection retries with a bounded log tail instead of dropping the
+    entire ejection record."""
+    from dataclasses import replace
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    _clean_git_env(monkeypatch)
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "lane"
+    init = make_runner(str(tmp_path))
+    init(["git", "init", "--bare", str(origin)])
+    init(["git", "clone", str(origin), str(repo)])
+    lane_run = make_runner(str(repo))
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
+    real_git = CliGit(lane_run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+
+    base_factory = make_run("running", thisMachine="workstation").factory()
+    factory = replace(base_factory, world=replace(base_factory.world, git=real_git))
+
+    log_rel = "attempts/fix-biglog-1.log"
+    log_path_full = factory.store.root / log_rel
+    log_path_full.parent.mkdir(parents=True, exist_ok=True)
+    log_path_full.write_text(("x" * 70_000) + "\nTAIL_FAILURE_LINE\n", encoding="utf-8")
+    entry = {"branch": "fix/biglog", "head": "a" * 40, "attempt": 1}
+    cell = {"branch": "fix/biglog", "machine": "laptop", "handoff": True}
+    handoff.publish_remote_ejection(
+        factory,
+        entry,
+        cell,
+        cause="tests-failed",
+        detail="large log failure",
+        log_rel=log_rel,
+        at="2030-01-01T12:00:00Z",
+    )
+    assert gw.raw_github.ref(gw.repo, "refs/factory/handoff/ejected/fix/biglog") is not None
+    shown_log = init(
+        [
+            "git",
+            "--git-dir",
+            str(origin),
+            "show",
+            "refs/factory/handoff/ejected/fix/biglog:attempt.log",
+        ]
+    )
+    assert "TAIL_FAILURE_LINE" in shown_log
+    assert len(shown_log.encode("utf-8")) <= 64 * 1024
+
+
+def test_step_eject_redacts_multiline_pem_from_both_ejection_json_and_attempt_log(
+    make_run, tmp_path, monkeypatch
+):
+    """Astra Pass 3 B1 (#3608): StepBase.eject derives ejection.json's public detail from the
+    redacted full log so a failing line inside a multiline PEM private key cannot leak into
+    ejection.json after its BEGIN header is discarded."""
+    from dataclasses import replace
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.lane_base import StepBase
+
+    _clean_git_env(monkeypatch)
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "lane"
+    init = make_runner(str(tmp_path))
+    init(["git", "init", "--bare", str(origin)])
+    init(["git", "clone", str(origin), str(repo)])
+    lane_run = make_runner(str(repo))
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
+    real_git = CliGit(lane_run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+
+    lane_fixture = make_run("running", thisMachine="workstation")
+    base_factory = lane_fixture.factory()
+    factory = replace(base_factory, world=replace(base_factory.world, git=real_git))
+
+    pem_output = (
+        "setup ok\n"
+        "-----BEGIN PRIVATE KEY-----\n"
+        "Error: FAKEKEYBODYLINE0123456789\n"
+        "SECONDFAKEBODYLINE987654321\n"
+        "-----END PRIVATE KEY-----\n"
+        "teardown ok\n"
+    )
+    log_rel = "attempts/fix-step-pem-1.log"
+    log_path_full = factory.store.root / log_rel
+    log_path_full.parent.mkdir(parents=True, exist_ok=True)
+    log_path_full.write_text(pem_output, encoding="utf-8")
+
+    entry = {"branch": "fix/step-pem", "head": "b" * 40, "attempt": 1, "state": "queued"}
+    cell = {"branch": "fix/step-pem", "machine": "laptop", "handoff": True, "state": "queued"}
+    with factory.store.update("eject-pem-test") as state:
+        state["queue"].append(entry)
+        state["cells"].append(cell)
+        StepBase(factory, state).eject(entry, "tests-failed", pem_output, log=log_rel)
+
+    shown_meta = init(
+        [
+            "git",
+            "--git-dir",
+            str(origin),
+            "show",
+            "refs/factory/handoff/ejected/fix/step-pem:ejection.json",
+        ]
+    )
+    shown_log = init(
+        [
+            "git",
+            "--git-dir",
+            str(origin),
+            "show",
+            "refs/factory/handoff/ejected/fix/step-pem:attempt.log",
+        ]
+    )
+    for published in (shown_meta, shown_log):
+        assert "FAKEKEYBODYLINE0123456789" not in published
+        assert "SECONDFAKEBODYLINE987654321" not in published
+        assert "BEGIN PRIVATE KEY" not in published
+
+
+def test_publish_remote_ejection_survives_small_body_max_with_long_detail(
+    make_run, tmp_path, monkeypatch
+):
+    """Astra Pass 3 B2 (#3608): with a small bodyMaxBytes (e.g. 1024 or 320) and a long failure
+    line, publish_remote_ejection falls all the way back to empty detail and log so the ejection
+    record still publishes whenever its required fields fit."""
+    import json
+    from dataclasses import replace
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    _clean_git_env(monkeypatch)
+    for limit in (1024, 320):
+        case_dir = tmp_path / f"limit-{limit}"
+        origin = case_dir / "origin.git"
+        repo = case_dir / "lane"
+        case_dir.mkdir(parents=True)
+        init = make_runner(str(case_dir))
+        init(["git", "init", "--bare", str(origin)])
+        init(["git", "clone", str(origin), str(repo)])
+        lane_run = make_runner(str(repo))
+        gw = FakeGatewayHarness(
+            case_dir / "gw",
+            origin=origin,
+            owner_emails=["owner@example.com"],
+            config_extra={"body_max_bytes": limit},
+        )
+        real_git = CliGit(lane_run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+
+        base_factory = make_run("running", thisMachine="workstation").factory()
+        factory = replace(base_factory, world=replace(base_factory.world, git=real_git))
+
+        long_failure = "Error: " + ("X" * 3_000)
+        log_rel = "attempts/fix-tiny-1.log"
+        log_path_full = factory.store.root / log_rel
+        log_path_full.parent.mkdir(parents=True, exist_ok=True)
+        log_path_full.write_text(long_failure + "\n", encoding="utf-8")
+
+        entry = {"branch": "fix/tiny", "head": "c" * 40, "attempt": 1}
+        cell = {"branch": "fix/tiny", "machine": "laptop", "handoff": True}
+        handoff.publish_remote_ejection(
+            factory,
+            entry,
+            cell,
+            cause="tests-failed",
+            detail=long_failure,
+            log_rel=log_rel,
+            at="2030-01-01T12:00:00Z",
+        )
+        assert gw.raw_github.ref(gw.repo, "refs/factory/handoff/ejected/fix/tiny") is not None
+        meta = json.loads(
+            init(
+                [
+                    "git",
+                    "--git-dir",
+                    str(origin),
+                    "show",
+                    "refs/factory/handoff/ejected/fix/tiny:ejection.json",
+                ]
+            )
+        )
+        assert meta["branch"] == "fix/tiny"
+        assert meta["cause"] == "tests-failed"
+        if limit == 320:
+            assert meta["detail"] == ""
+
+
+def test_publish_handoff_ejection_uploads_branch_bundle_once_across_size_retries(
+    make_run, tmp_path, monkeypatch
+):
+    """Astra Pass 3 I1 (#3608): when ref-publish retries after BODY_TOO_LARGE, the lane branch
+    bundle is uploaded once rather than rebuilt and uploaded on every retry."""
+    from dataclasses import replace
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    _clean_git_env(monkeypatch)
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "lane"
+    slot = tmp_path / "slot"
+    init = make_runner(str(tmp_path))
+    init(["git", "init", "--bare", str(origin)])
+    init(["git", "clone", str(origin), str(repo)])
+    lane_run = make_runner(str(repo))
+    lane_run(["git", "config", "user.name", "Owner"])
+    lane_run(["git", "config", "user.email", "owner@example.com"])
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    lane_run(["git", "add", "README.md"])
+    lane_run(["git", "commit", "-m", "base"])
+    lane_run(["git", "branch", "-M", "main"])
+    lane_run(["git", "push", "-u", "origin", "main"])
+
+    init(["git", "clone", str(origin), str(slot)])
+    slot_run = make_runner(str(slot))
+    slot_run(["git", "config", "user.name", "Owner"])
+    slot_run(["git", "config", "user.email", "owner@example.com"])
+    slot_run(["git", "checkout", "-b", "fix/retry-once"])
+    (slot / "change.txt").write_text("work\n", encoding="utf-8")
+    slot_run(["git", "add", "change.txt"])
+    slot_run(["git", "commit", "-m", "slot commit"])
+    slot_head = slot_run(["git", "rev-parse", "HEAD"]).strip()
+
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        origin=origin,
+        owner_emails=["owner@example.com"],
+        config_extra={"body_max_bytes": 1024},
+    )
+    # Seed main into the gateway's bare mirror so bundle validation sees the base commit.
+    lane_git_seed = CliGit(lane_run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+    assert lane_git_seed is not None
+    gw_mirror = gw.data_dir / "mirrors" / (gw.repo.replace("/", "__") + ".git")
+    gw_mirror.parent.mkdir(parents=True, exist_ok=True)
+    init(["git", "clone", "--bare", str(origin), str(gw_mirror)])
+
+    real_git = CliGit(lane_run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+    base_factory = make_run("running", thisMachine="workstation").factory()
+    factory = replace(base_factory, world=replace(base_factory.world, git=real_git))
+
+    log_rel = "attempts/fix-retry-once-1.log"
+    log_path_full = factory.store.root / log_rel
+    log_path_full.parent.mkdir(parents=True, exist_ok=True)
+    log_path_full.write_text(("y" * 70_000) + "\nTAIL_ONCE\n", encoding="utf-8")
+
+    entry = {"branch": "fix/retry-once", "head": slot_head, "attempt": 1, "path": str(slot)}
+    cell = {"branch": "fix/retry-once", "machine": "laptop", "handoff": True}
+    handoff.publish_remote_ejection(
+        factory,
+        entry,
+        cell,
+        cause="tests-failed",
+        detail="retry once detail",
+        log_rel=log_rel,
+        at="2030-01-01T12:00:00Z",
+    )
+    assert gw.raw_github.ref(gw.repo, "refs/factory/handoff/ejected/fix/retry-once") is not None
+    assert gw.raw_github.ref(gw.repo, "refs/factory/handoff/branches/fix/retry-once") == slot_head
+    branch_pushes = [c for c in gw.calls if c[1] == "branch-push"]
+    ref_publishes = [c for c in gw.calls if c[1] == "ref-publish"]
+    assert len(gw.uploads_log) == 1
+    assert len(branch_pushes) == 1
+    assert len(ref_publishes) > 1
+
+
+def test_publish_remote_ejection_uses_compact_json_at_tight_body_max_boundary(
+    make_run, tmp_path, monkeypatch
+):
+    """Astra Pass 4 B1 (#3608): when indented empty-detail JSON exceeds bodyMaxBytes (e.g. 270 B
+    vs 237 B) but compact UTF-8 JSON without trailing newline fits (236 B), the final retry
+    publishes compact JSON instead of dropping the ejection record."""
+    import json
+    from dataclasses import replace
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    _clean_git_env(monkeypatch)
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "lane"
+    init = make_runner(str(tmp_path))
+    init(["git", "init", "--bare", str(origin)])
+    init(["git", "clone", str(origin), str(repo)])
+    lane_run = make_runner(str(repo))
+
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        origin=origin,
+        owner_emails=["owner@example.com"],
+        config_extra={"body_max_bytes": 237},
+    )
+    real_git = CliGit(lane_run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+    base_factory = make_run("running", thisMachine="workstation").factory()
+    factory = replace(base_factory, world=replace(base_factory.world, git=real_git))
+
+    entry = {"branch": "fix/tiny", "head": "c" * 40, "attempt": 1}
+    cell = {"branch": "fix/tiny", "machine": "laptop", "handoff": True}
+    handoff.publish_remote_ejection(
+        factory,
+        entry,
+        cell,
+        cause="tests-failed",
+        detail="Error: " + ("X" * 3_000),
+        log_rel=None,
+        at="2030-01-01T12:00:00Z",
+        fallback_text="Error: " + ("X" * 3_000) + "\n",
+    )
+    assert gw.raw_github.ref(gw.repo, "refs/factory/handoff/ejected/fix/tiny") is not None
+    raw_meta = init(
+        [
+            "git",
+            "--git-dir",
+            str(origin),
+            "show",
+            "refs/factory/handoff/ejected/fix/tiny:ejection.json",
+        ]
+    )
+    assert not raw_meta.endswith("\n")
+    assert len(raw_meta.encode("utf-8")) <= 237
+    meta = json.loads(raw_meta)
+    assert meta["branch"] == "fix/tiny"
+    assert meta["cause"] == "tests-failed"
+    assert meta["detail"] == ""
+
+
+def test_verifier_eject_publishes_redacted_diagnostic_not_earlier_passing_log(
+    make_run, tmp_path, monkeypatch
+):
+    """Astra Pass 4 B2 (#3608): when the pre-push verifier ejects with a new failure reason and
+    an earlier passing validation log, ejection.json carries the redacted verifier diagnostic
+    rather than a line from the earlier passing log."""
+    import json
+    from dataclasses import replace
+
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory import lane_machine, loam_os
+    from botcore_factory.lane import Step
+
+    _clean_git_env(monkeypatch)
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "lane"
+    init = make_runner(str(tmp_path))
+    init(["git", "init", "--bare", str(origin)])
+    init(["git", "clone", str(origin), str(repo)])
+    lane_run = make_runner(str(repo))
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
+    real_git = CliGit(lane_run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+
+    base_factory = make_run("running", thisMachine="workstation").factory()
+    # Keep prepare_slot from FixtureGit while routing remote ejection publication through CliGit.
+    monkeypatch.setattr(real_git, "prepare_slot", lambda *_a, **_kw: str(repo))
+    factory = replace(base_factory, world=replace(base_factory.world, git=real_git))
+
+    log_rel = "attempts/fix-verify-1.log"
+    log_path_full = factory.store.root / log_rel
+    log_path_full.parent.mkdir(parents=True, exist_ok=True)
+    log_path_full.write_text("Validation passed\n", encoding="utf-8")
+
+    secret = "ghp_" + "V" * 40
+    verdict_reason = f"verify-record missing digest for run r-1 ({secret})"
+    monkeypatch.setattr(lane_machine, "require_host", lambda _world: object())
+    monkeypatch.setattr(
+        loam_os,
+        "verify_machine_push",
+        lambda *_a, **_kw: loam_os.PushVerification(False, verdict_reason, "eject"),
+    )
+
+    entry = {
+        "branch": "fix/verify",
+        "head": "d" * 40,
+        "base": "e" * 40,
+        "validatedBase": "e" * 40,
+        "attempt": 1,
+        "state": "validating",
+        "path": str(repo),
+        "logPath": log_rel,
+        "machineRun": "r-1",
+    }
+    cell = {"branch": "fix/verify", "machine": "laptop", "handoff": True, "state": "queued"}
+    with factory.store.update("verifier-eject-test") as state:
+        state["queue"].append(entry)
+        state["cells"].append(cell)
+        ok = Step(factory, state)._verify_machine_before_push(entry, cell, "fix/verify", "d" * 40)
+    assert ok is False
+
+    meta = json.loads(
+        init(
+            [
+                "git",
+                "--git-dir",
+                str(origin),
+                "show",
+                "refs/factory/handoff/ejected/fix/verify:ejection.json",
+            ]
+        )
+    )
+    assert "verify-record missing digest for run r-1" in meta["detail"]
+    assert "Validation passed" not in meta["detail"]
+    assert secret not in meta["detail"]
+    assert "<redacted>" in meta["detail"]

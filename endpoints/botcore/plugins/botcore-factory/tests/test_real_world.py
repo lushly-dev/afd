@@ -1831,21 +1831,44 @@ def test_a_nondefault_base_is_bound_to_pr_lookup_and_creation(tmp_path):
     assert pull is not None and pull["base"] == "develop"
 
 
-def test_queue_ref_retirement_is_idempotent_and_bound_to_the_enqueued_head():
+def test_queue_ref_retirement_is_idempotent_and_bound_to_the_enqueued_head(tmp_path, monkeypatch):
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.world import GatewayError, GatewayUnavailable
+
+    for var in (
+        "FACTORY_GATEWAY_URL",
+        "FACTORY_GATEWAY_ROUTE",
+        "FACTORY_GATEWAY_TOKEN",
+        "FACTORY_GATEWAY_TOKEN_FILE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    head = "a" * 40
+    other = "b" * 40
     ref = "refs/factory/queue/fix/a"
-    run = FakeRun({"git ls-remote origin": f"abc\t{ref}\n"})
-    CliGit(run).delete_queue_ref("fix/a", "abc")
-    assert run.calls[-1][0] == [
-        "git",
-        "push",
-        "--quiet",
-        f"--force-with-lease={ref}:abc",
-        "origin",
-        f":{ref}",
-    ]
-    absent = FakeRun()
-    CliGit(absent).delete_queue_ref("fix/a", "abc")
-    assert len(absent.calls) == 1
+    gw = FakeGatewayHarness(tmp_path / "gw", repo="o/r", fixture={"refs": {ref: head}})
+    run = FakeRun({"git -C": "https://github.com/o/r.git\n"})
+    git = CliGit(run, str(tmp_path / "repo"), gateway=gw.client("lane"), repository="o/r")
+
+    # Wrong lease refuses without deleting the ref or running git push.
+    with pytest.raises(GatewayError) as moved:
+        git.delete_queue_ref("fix/a", other)
+    assert moved.value.code == "HEAD_MOVED"
+    assert gw.raw_github.ref("o/r", ref) == head
+
+    # Matching lease deletes via gateway ref-delete with zero git push calls.
+    git.delete_queue_ref("fix/a", head)
+    assert gw.raw_github.ref("o/r", ref) is None
+    assert not any("push" in args for args, _ in run.calls)
+
+    # Repeating on an absent ref is an idempotent no-op.
+    git.delete_queue_ref("fix/a", head)
+    assert not any("push" in args for args, _ in run.calls)
+
+    # Unconfigured gateway fails closed with GatewayUnavailable.
+    with pytest.raises(GatewayUnavailable):
+        CliGit(run, str(tmp_path / "repo"), repository="o/r").delete_queue_ref("fix/a", head)
 
 
 def test_a_host_record_under_an_old_name_is_deleted_once():

@@ -17,7 +17,7 @@ from afd import CommandResult, error, success
 from botcore.context import current_call
 
 from botcore_factory.gateway import claims as claim_rules
-from botcore_factory.gateway import service_merge
+from botcore_factory.gateway import service_merge, service_refs
 from botcore_factory.gateway.cache import CachedGitHub
 from botcore_factory.gateway.claims import IN_PROGRESS, PLANNED, Claim, Release, iso, parse_time
 from botcore_factory.gateway.config import GatewayConfig
@@ -819,11 +819,12 @@ class Gateway:
                 "validates it",
                 ref=ref,
             )
-        if not ref.startswith((QUEUE_PREFIX, HEADS_PREFIX)):
+        if not ref.startswith((QUEUE_PREFIX, HEADS_PREFIX, service_refs.HANDOFF_BRANCH_PREFIX)):
             raise refuse(
                 "REF_NOT_ALLOWED",
-                f"{ref} is neither a branch nor a factory queue ref",
-                f"Push to {HEADS_PREFIX}<branch> or {QUEUE_PREFIX}<branch>",
+                f"{ref} is neither a branch nor a factory queue/handoff branch ref",
+                f"Push to {HEADS_PREFIX}<branch>, {QUEUE_PREFIX}<branch>, or "
+                f"{service_refs.HANDOFF_BRANCH_PREFIX}<branch>",
                 ref=ref,
             )
         upload = self.state.get("uploads", {}).get(bundle)
@@ -1007,6 +1008,16 @@ class Gateway:
         if ref.startswith(HEADS_PREFIX):
             pushed_refs[ref_key] = {"head": head, "previous": current, "pending": None}
             self.state.put("pushedRefs", pushed_refs)
+
+    def ref_publish(
+        self, repo: str, ref: str, files: dict[str, str], message: str
+    ) -> CommandResult[Any]:
+        return service_refs.ref_publish(self, repo, ref, files, message)
+
+    def ref_delete(
+        self, repo: str, ref: str, expected_head: str | None = None
+    ) -> CommandResult[Any]:
+        return service_refs.ref_delete(self, repo, ref, expected_head)
 
     def _publish_review(
         self, repo: str, head: str, *, reconcile: bool = False

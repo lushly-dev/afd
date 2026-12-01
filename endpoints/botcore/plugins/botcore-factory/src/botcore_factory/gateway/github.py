@@ -120,6 +120,15 @@ class GitHub(Protocol):
         ``HeadMoved`` with its current head otherwise."""
         ...
 
+    def delete_ref(self, repo: str, ref: str, expected: str) -> None:
+        """Delete ``ref`` only if GitHub still has ``expected`` there; ``HeadMoved`` otherwise."""
+        ...
+
+    def write_ref_files(self, repo: str, ref: str, files: dict[str, str], message: str) -> str:
+        """Create an orphan root commit containing ``files``, force-update ``ref`` to it, and
+        return the created commit SHA."""
+        ...
+
     def create_pull(
         self, repo: str, branch: str, title: str, body: str, *, base: str = "main"
     ) -> int:
@@ -550,6 +559,21 @@ class FakeGitHub:
             if refs.get(ref) != expected:
                 raise HeadMoved(refs.get(ref) or "")
             refs[ref] = head
+
+    def delete_ref(self, repo: str, ref: str, expected: str) -> None:
+        with self._write(repo) as data:
+            refs = data.setdefault("refs", {})
+            if refs.get(ref) != expected:
+                raise HeadMoved(refs.get(ref) or "")
+            refs.pop(ref, None)
+            data.setdefault("refFiles", {}).pop(ref, None)
+
+    def write_ref_files(self, repo: str, ref: str, files: dict[str, str], message: str) -> str:
+        with self._write(repo) as data:
+            sha = fake_head(f"files:{ref}:{message}:{json.dumps(files, sort_keys=True)}")
+            data.setdefault("refs", {})[ref] = sha
+            data.setdefault("refFiles", {})[ref] = dict(files)
+            return sha
 
     def create_pull(
         self, repo: str, branch: str, title: str, body: str, *, base: str = "main", **extra: Any

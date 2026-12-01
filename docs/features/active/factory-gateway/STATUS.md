@@ -1002,6 +1002,13 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   workflow reruns ([#3609](https://github.com/lushly-dev/afd/issues/3609), `needs:decision` on
   `actions: write` App permission). Note: deploy the updated gateway code to the gateway host
   before running the live factory lane on this port.
+- 2026-11-30: Routed queue-ref deletion (`delete_queue_ref`) and remote hand-off refs
+  (`handoff_git.py`: `refs/factory/inbox/*`, `refs/factory/handoff/status`,
+  `refs/factory/handoff/ejected/*`, `refs/factory/handoff/branches/*`) through caller-scoped
+  gateway operations (`ref-publish`, `ref-delete`, and `branch-push` for hand-off branches) with
+  fail-closed `GATEWAY_UNAVAILABLE`, `expected_head` leases on queue deletion, and secret/size
+  checks ([#3608](https://github.com/lushly-dev/afd/issues/3608), PR
+  [#3676](https://github.com/lushly-dev/afd/pull/3676)).
 
 ## Follow-ups not yet issues
 

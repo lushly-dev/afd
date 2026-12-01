@@ -61,9 +61,9 @@ CLAIMS = ("issue-claim", "issue-release")
 #: What each route serves. The foreman has no push, merge or validation; a cell pushes only
 #: its queue ref and records its review.
 ROUTES: dict[str, tuple[str, ...]] = {
-    "cell": (*READS, "branch-push", "review-record"),
-    # A session hands its branch to the lane through its queue ref, as a cell does.
-    "session": (*READS, *CLAIMS, "branch-push"),
+    "cell": (*READS, "branch-push", "ref-publish", "review-record"),
+    # A session hands its branch to the lane through its queue and inbox refs, as a cell does.
+    "session": (*READS, *CLAIMS, "branch-push", "ref-publish"),
     "foreman": (
         *READS,
         *CLAIMS,
@@ -71,6 +71,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "issue-set",
         "issue-comment",
         "issue-create",
+        "ref-delete",
         "pr-revert",
         "variable-set",
         "gateway-audit",
@@ -82,6 +83,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "issue-comment",
         "issue-create",
         "branch-push",
+        "ref-publish",
+        "ref-delete",
         "pr-open",
         "verification-record",
         "pr-merge",
@@ -361,6 +364,43 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         """
         return await write(lambda: get().branch_push(repo, ref, head, bundle, expected_head))
 
+    async def ref_publish(
+        repo: Repo,
+        ref: Name,
+        files: dict[str, str],
+        message: Name,
+    ) -> CommandResult[Any]:
+        """Publish validated factory handoff metadata files to a caller-scoped refs/factory/* ref.
+
+        Cells and sessions may publish only refs/factory/inbox/<id> (request.json); the lane and
+        owner may also publish refs/factory/handoff/status (status.json) and
+        refs/factory/handoff/ejected/<branch> (ejection.json, attempt.log).
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            ref: The full factory handoff metadata ref.
+            files: Map of flat file names to UTF-8 text contents (checked for secrets and size).
+            message: Commit message for the metadata commit.
+        """
+        return await write(lambda: get().ref_publish(repo, ref, files, message))
+
+    async def ref_delete(
+        repo: Repo,
+        ref: Name,
+        expected_head: Sha | None = None,
+    ) -> CommandResult[Any]:
+        """Delete a caller-scoped factory scratch ref (queue, inbox, or handoff ejection/branch).
+
+        Deleting refs/factory/queue/<branch> requires expected_head so a newer queued commit is
+        never clobbered. Never deletes refs/heads/* or tags.
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            ref: The full factory scratch ref to delete.
+            expected_head: Required lease SHA for refs/factory/queue/*; optional elsewhere.
+        """
+        return await write(lambda: get().ref_delete(repo, ref, expected_head))
+
     async def pr_open(
         repo: Repo,
         branch: Name,
@@ -536,6 +576,8 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
 
     return {
         "branch-push": branch_push,
+        "ref-publish": ref_publish,
+        "ref-delete": ref_delete,
         "pr-open": pr_open,
         "verification-record": verification_record,
         "pr-merge": pr_merge,
