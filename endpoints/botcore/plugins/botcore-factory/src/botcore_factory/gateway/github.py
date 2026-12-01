@@ -166,6 +166,8 @@ class GitHub(Protocol):
     def check_runs(self, repo: str, head: str) -> list[dict[str, Any]]: ...
     def commit_statuses(self, repo: str, head: str) -> list[dict[str, Any]]: ...
     def create_check_run(self, repo: str, head: str, run: dict[str, Any]) -> None: ...
+    def workflow_runs(self, repo: str, head: str) -> list[dict[str, Any]]: ...
+    def rerun_workflow(self, repo: str, run_id: int) -> None: ...
     def variable(self, repo: str, name: str) -> str | None: ...
     def set_variable(self, repo: str, name: str, value: str) -> None: ...
     def issue_events(self, repo: str) -> list[dict[str, Any]]: ...
@@ -200,6 +202,7 @@ GITHUB_KEYS = {
     "claimComments",
     "checkRuns",
     "commitStatuses",
+    "workflowRuns",
     "variables",
     "issueEvents",
     "issueComments",
@@ -263,6 +266,7 @@ def fake_world(data: dict[str, Any], repo: str) -> dict[str, Any]:
         )
     world.setdefault("checkRuns", {})
     world.setdefault("commitStatuses", {})
+    world.setdefault("workflowRuns", [])
     world.setdefault("variables", {})
     world["nextCommentId"] = max(next_id, _max_comment_id(world), 90_000)
     return world
@@ -682,6 +686,67 @@ class FakeGitHub:
             data.setdefault("checkRuns", {}).setdefault(head, []).append(
                 {**run, "app": self.bot, "status": "completed", "completedAt": data.get("now")}
             )
+
+    def workflow_runs(self, repo: str, head: str) -> list[dict[str, Any]]:
+        data = self._check(repo)
+        found: list[dict[str, Any]] = []
+        for raw in data.get("workflowRuns", []):
+            row_head = raw.get("headSha") or raw.get("head_sha")
+            event = raw.get("event", "pull_request")
+            if row_head != head or event != "pull_request":
+                continue
+            raw_prs = raw.get("pullRequests")
+            if raw_prs is None:
+                raw_prs = raw.get("pull_requests") or []
+            prs = [
+                int(item["number"]) if isinstance(item, dict) else int(item)
+                for item in raw_prs
+                if (isinstance(item, dict) and isinstance(item.get("number"), int))
+                or (isinstance(item, int) and not isinstance(item, bool))
+            ]
+            updated_at = raw.get("updatedAt") or raw.get("updated_at")
+            run_started_at = raw.get("runStartedAt") or raw.get("run_started_at")
+            raw_suite = raw.get("checkSuiteId")
+            if raw_suite is None:
+                raw_suite = raw.get("check_suite_id")
+            suite_id = (
+                raw_suite
+                if isinstance(raw_suite, int) and not isinstance(raw_suite, bool)
+                else None
+            )
+            found.append(
+                {
+                    "id": int(raw["id"]),
+                    "workflowId": raw.get("workflowId") or raw.get("workflow_id"),
+                    "path": raw.get("path"),
+                    "headSha": str(row_head),
+                    "event": str(event),
+                    "status": str(raw.get("status") or ""),
+                    "conclusion": raw.get("conclusion"),
+                    "runAttempt": int(raw.get("runAttempt") or raw.get("run_attempt") or 1),
+                    "pullRequests": prs,
+                    **({"checkSuiteId": suite_id} if suite_id is not None else {}),
+                    **({"updatedAt": str(updated_at)} if updated_at else {}),
+                    **({"runStartedAt": str(run_started_at)} if run_started_at else {}),
+                }
+            )
+        return found
+
+    def rerun_workflow(self, repo: str, run_id: int) -> None:
+        with self._write(repo) as data:
+            match = next(
+                (r for r in data.get("workflowRuns", []) if int(r["id"]) == run_id),
+                None,
+            )
+            if match is None:
+                raise GitHubRefused(404, f"Workflow run {run_id} not found")
+            attempt = int(match.get("runAttempt") or match.get("run_attempt") or 1) + 1
+            match["runAttempt"] = attempt
+            if "run_attempt" in match:
+                match["run_attempt"] = attempt
+            match["status"] = "queued"
+            match["conclusion"] = None
+            data.setdefault("reranWorkflows", []).append(run_id)
 
     def set_variable(self, repo: str, name: str, value: str) -> None:
         with self._write(repo) as data:

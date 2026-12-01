@@ -44,6 +44,7 @@ ROUTES = {
     "16-see-a-stopped-lane": "lane",
     "17-file-an-epic-and-its-parts": "foreman",
     "18-publish-and-clean-handoff-refs": "lane",
+    "19-rerun-cancelled-workflows": "lane",
 }
 
 

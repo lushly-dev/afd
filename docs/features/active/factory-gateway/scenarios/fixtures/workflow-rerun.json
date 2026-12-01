@@ -1,0 +1,107 @@
+{
+	"app": "factory-gateway",
+	"now": "2030-02-03T10:00:00Z",
+	"repositories": ["example-org/example-repo"],
+	"bot": "example-factory[bot]",
+	"owner": "example-owner",
+	"ownerEmails": ["owner@example.com"],
+	"requiredCheck": {
+		"name": "ci-ok",
+		"requiredOnMain": true
+	},
+	"protectedRefs": ["refs/heads/main"],
+	"secretPatterns": ["EXAMPLE-SECRET-[0-9]+"],
+	"issueTypes": ["Bug", "Feature", "Task", "Epic"],
+	"labels": ["status:planned", "status:in-progress"],
+	"issues": [],
+	"branches": {
+		"main": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+		"fix/cancelled-ci": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+		"fix/human-pr": "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1"
+	},
+	"pullRequests": [
+		{
+			"number": 51,
+			"state": "open",
+			"branch": "fix/cancelled-ci",
+			"head": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+			"author": "example-factory[bot]",
+			"mergeable": "MERGEABLE",
+			"checks": [
+				{
+					"id": 10,
+					"name": "ci-ok",
+					"status": "completed",
+					"conclusion": "failure",
+					"checkSuiteId": 2000,
+					"queuedAt": "2030-02-03T09:55:00Z",
+					"detailsUrl": "https://github.com/example-org/example-repo/actions/runs/200/job/1"
+				}
+			],
+			"closes": []
+		},
+		{
+			"number": 52,
+			"state": "open",
+			"branch": "fix/human-pr",
+			"head": "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1",
+			"author": "example-owner",
+			"mergeable": "MERGEABLE",
+			"checks": [],
+			"closes": []
+		}
+	],
+	"workflowRuns": [
+		{
+			"id": 150,
+			"workflowId": 1,
+			"path": ".github/workflows/ci.yml",
+			"headSha": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+			"event": "pull_request",
+			"status": "completed",
+			"conclusion": "cancelled",
+			"runAttempt": 1,
+			"pullRequests": [51]
+		},
+		{
+			"id": 200,
+			"workflowId": 2,
+			"checkSuiteId": 2000,
+			"path": ".github/workflows/ci-ok.yml",
+			"headSha": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+			"event": "pull_request",
+			"status": "completed",
+			"conclusion": "failure",
+			"runAttempt": 1,
+			"pullRequests": [51]
+		},
+		{
+			"id": 250,
+			"workflowId": 3,
+			"path": ".github/workflows/release.yml",
+			"headSha": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+			"event": "push",
+			"status": "completed",
+			"conclusion": "cancelled",
+			"runAttempt": 1,
+			"pullRequests": []
+		},
+		{
+			"id": 300,
+			"workflowId": 1,
+			"path": ".github/workflows/ci.yml",
+			"headSha": "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1",
+			"event": "pull_request",
+			"status": "completed",
+			"conclusion": "cancelled",
+			"runAttempt": 1,
+			"pullRequests": [52]
+		}
+	],
+	"claimComments": [],
+	"verifications": {},
+	"journal": [],
+	"reviews": [],
+	"allowedVariables": ["FACTORY_LANE_HOST"],
+	"issueEvents": []
+}

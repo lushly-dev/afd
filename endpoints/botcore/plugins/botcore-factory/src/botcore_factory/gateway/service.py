@@ -17,7 +17,7 @@ from afd import CommandResult, error, success
 from botcore.context import current_call
 
 from botcore_factory.gateway import claims as claim_rules
-from botcore_factory.gateway import service_merge, service_refs
+from botcore_factory.gateway import service_merge, service_refs, service_workflow
 from botcore_factory.gateway.cache import CachedGitHub
 from botcore_factory.gateway.claims import IN_PROGRESS, PLANNED, Claim, Release, iso, parse_time
 from botcore_factory.gateway.config import GatewayConfig
@@ -1249,6 +1249,11 @@ class Gateway:
 
     def pr_revert(self, repo: str, numbers: list[int], reason: str) -> CommandResult[Any]:
         return service_merge.pr_revert(self, repo, numbers, reason)
+
+    def workflow_rerun(
+        self, repo: str, number: int, head: str, run_ids: list[int]
+    ) -> CommandResult[Any]:
+        return service_workflow.workflow_rerun(self, repo, number, head, run_ids)
 
     def variable_set(self, repo: str, name: str, value: str) -> CommandResult[Any]:
         self.repo(repo)
