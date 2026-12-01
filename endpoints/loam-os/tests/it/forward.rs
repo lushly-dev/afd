@@ -832,3 +832,93 @@ async fn a_relayed_proof_from_another_port_is_refused_without_sending_the_token(
         "CLI must never send the bearer token when a relayed proof is bound to another port"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenario_18_runs_through_the_command_line_as_a_cell_would() {
+    // M1 step 12 (#2924): a cell repairing an ejected branch drives scenario 18 end-to-end
+    // through the forwarding `loam-os` CLI against a server backed by the fakes, reading the
+    // ejected run, reproducing the failure, verifying the repair, destroying its machine and
+    // leaving no active seats behind.
+    let scenario = crate::scenarios::load("18-reproduce-a-failure-in-a-machine");
+    let steps = scenario["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 9, "scenario 18 step count changed");
+
+    let fixture = crate::scenarios::fixture_of(&scenario);
+    let seeded = fixture::seed(&fixture);
+    seeded.runtime.reach_timeouts_at_once();
+    seeded.started().await;
+    let _served = served(&seeded).await;
+
+    let mut outputs: Vec<Value> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let command = step["command"].as_str().unwrap();
+        if command == "run-wait" {
+            seeded.runtime.release_steps();
+        }
+        let input = crate::scenarios::resolve(step.get("input").unwrap_or(&json!({})), &outputs);
+        let printed = if input.as_object().is_some_and(serde_json::Map::is_empty) {
+            cli(&seeded.root, &["call", command]).await
+        } else {
+            let encoded = input.to_string();
+            cli(&seeded.root, &["call", command, &encoded]).await
+        };
+        let expected_ok = step["expect"]["success"].as_bool().unwrap();
+        assert_eq!(
+            printed.code,
+            if expected_ok { 0 } else { 1 },
+            "step {index} ({command}) exit code: {}",
+            printed.out
+        );
+        let result = printed.json();
+        let failed = crate::scenarios::evaluate(&result, &step["expect"]);
+        assert!(
+            failed.is_empty(),
+            "scenario 18 CLI step {index} ({}): {failed:?}\n{result}",
+            step["description"].as_str().unwrap_or("")
+        );
+        outputs.push(result);
+    }
+
+    // Every mutating call reached the server's journal as `agent:loopback`, and the CLI never
+    // opened records of its own in the workspace state directory.
+    for cmd in ["machine-create", "run-start", "machine-destroy"] {
+        let entries = journal_entries(&seeded.root, cmd).await;
+        assert!(
+            entries.iter().any(|entry| {
+                let text = entry.to_string();
+                text.contains("\"agent\"") && text.contains("\"loopback\"")
+            }),
+            "expected agent:loopback journal entry for {cmd}: {entries:?}"
+        );
+    }
+    assert!(
+        !seeded
+            .root
+            .join("state")
+            .join("loamos")
+            .join("records")
+            .exists(),
+        "forwarding CLI must not create local record files outside the server"
+    );
+
+    // After the cell destroys its machine, a further run-start against that id is refused through
+    // the CLI with MACHINE_NOT_READY (the same refusal a cell sees if its machine expired).
+    let machine_id = outputs[1]["data"]["machine"]["id"].as_str().unwrap();
+    let head = outputs[0]["data"]["run"]["head"].as_str().unwrap();
+    let stale_input = json!({
+        "machine": machine_id,
+        "head": head,
+        "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "timeoutSeconds": 600 }],
+    })
+    .to_string();
+    let refused = cli(&seeded.root, &["call", "run-start", &stale_input]).await;
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    let err = &refused.json()["error"];
+    assert_eq!(err["code"], "MACHINE_NOT_READY", "{err}");
+    assert!(
+        err["suggestion"]
+            .as_str()
+            .is_some_and(|s| s.contains("machine-create")),
+        "expected suggestion to name machine-create: {err}"
+    );
+}

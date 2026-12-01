@@ -86,8 +86,10 @@ refused the merge, or the pull request left the merge queue unmerged for another
 file and enqueue again), `node-missing` (the branch's own
 `.nvmrc` names a Node the lane host lacks, or an alias, or the branch deletes or blanks
 `.nvmrc`; `detail` starts `NODE_MISSING`: keep the base's `.nvmrc`, or the owner installs that
-Node on the lane host); with `detail`, `lines`
-and `logPath`, and `excused` when it does not count; answered by a re-enqueue, `cell_park` or
+Node on the lane host); with `detail`, `lines`,
+`logPath`, `machineRun` (when validated in a Loam OS machine, so the cell can inspect or repeat
+the failed run with `loam-os call run-get`), and `excused` when it does not count; answered by a
+re-enqueue, `cell_park` or
 `lane_drop`), `ejection-limit` (the branch's own failures reached `cells.maxEjections`, so the
 cell waits on the owner and frees its seat, with a `queue-room` when that opens one:
 `conflict`, `push-failed`, `pr-failed` and `merge-failed` never count, nor one
@@ -101,6 +103,12 @@ pauses again on resuming while the disk is still short), or a validation or cove
 failed on a full disk (`ENOSPC`, "No space left on device", read from the whole log, never
 from a test's own row or name): the validation runs again on resuming (`rerun` `disk-full`)
 and counts no ejection, once per attempt, and coverage stays owed; it paused and ejected nothing;
+in `validate_in = "machine"` mode, also host-side `host-disk-full`, the first `fault: network` on
+an attempt (the next on that attempt ejects), repeated `HEAD_NOT_FOUND` or host-fault / checkout
+failures for the same `(branch, queuedHead, base)` (pausing on the 2nd failure, after 1 retry),
+`HOST_FULL` / `POLICY_CONFLICT` / `RUNTIME_UNAVAILABLE` / `JOURNAL_UNAVAILABLE` past the 30-minute
+hold limit, or missing host configuration (`IMAGE_UNKNOWN`, `SIZE_UNKNOWN`, `POLICY_UNKNOWN`,
+`REPOSITORY_NOT_ALLOWED`);
 `lane_resume`), `queue-room` (`cell_register`),
 `merged` (`detail` ends `through the merge queue` when it went through one),
 `merged-without-check`, `main-broken` (coverage on main failed, `suspects` the PRs
@@ -197,6 +205,39 @@ workflow runs (`workflow: <name>`) `main_checks` selects on its merge commit; on
 `main-broken`, and checks still unfinished after `lane.checkTimeoutMinutes` are one `lane-error`,
 the watch dropped.
 The lane never edits code, and nothing is killed unless its pid and start time both match.
+
+### Machine validation (`validate_in = "machine"`)
+
+When `[plugins.factory]` sets `validate_in = "machine"`, both validation and coverage run inside
+credential-free Linux containers on the Loam OS host over loopback MCP (`HttpLoamOsHost`). Before
+sending `state/keys/http.token`, the client verifies `state/loamos/host.lock`, loopback
+`state/loamos/server.json`, and Umbel's pre-token HMAC-SHA256 loopback challenge on the same TCP
+socket. Steps drop host `path` and `CARGO_TARGET_DIR`, take timeouts up to 6 hours (`21600` s),
+and carry explicit per-step network policies (`install`: `registries`, `validate` and `coverage`:
+`none`, configurable via `machine_step_policies` and `machine_step_timeouts`). The lane polls
+`run-get` on a 15-second beat (recording `log.location.path` and `machine-get`'s
+`machine.usage.peakMemoryGb`), holds and retries on `HOST_FULL`, `POLICY_CONFLICT`,
+`RUNTIME_UNAVAILABLE`, and `JOURNAL_UNAVAILABLE`, reuses a slot's machine across reruns only when
+`machine-get` confirms every run on it was started by the lane (replacing it if any foreign run
+ran), destroys the machine whenever the slot frees (`push_and_open`, `eject`, `land`,
+`release_slot`, non-`main-moved` requeues, `lane-drop`, holds, and `lane-stop --force` including
+queued entries and `coveragePending`), and adopts active runs via `machine-get` after a lane
+restart. Before pushing with `--no-verify`, the lane checks both (1) the host-observed passing
+run's `state`, `head`, `tree`, `base`, and external verify-record output SHA-256 against the slot
+checkout, and (2) `verify_record_check` (default `node scripts/verify-record-check.mjs`), run
+from the clean `review` slot at `base` to apply `main`'s `acceptRecord` to the intended ref
+update; lane-side refusals requeue without counting an ejection and branch-side refusals eject
+without pushing.
+
+A cell repairing an ejected branch whose failure does not reproduce on the host may repeat the
+failed run itself through the `loam-os` CLI (`run-get` on the ejection's `machineRun`,
+`machine-create`, `run-start` with `install` before the failing test/suite, looping `run-wait` at
+20 s per call until `waitExpired` is `false`, `run-log`, `machine-destroy`). In M1 the host cannot
+distinguish a cell from the lane, and mixed-policy runs on one repository are mutually exclusive
+(`POLICY_CONFLICT`), so `lane_start` enforces `capacity.machines.max >= lane.slots + 1` (keeping
+one seat for a cell, using `sizes.cell` on the 16 GB Colima lane host) and the cell's brief limits
+it to one short, focused machine run for its own branch while the lane is idle and the branch holds
+no lane seat, destroyed before `lane_enqueue`, never touching another machine or run.
 
 ## Commands
 
@@ -364,9 +405,12 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   `.nvmrc` names is not installed under fnm, nvm or nvm-windows; validation and coverage run
   on it), `NODE_UNPINNED` (`.nvmrc` holds an alias such as `lts/*`, not a version number),
   `TOOLCHAIN_MISMATCH` (`packageManager` exactly, `engines.node` at least, read on the
-  `.nvmrc` Node with its bin directory first on `PATH`, as validation runs them). Once
-  running, a branch whose own `.nvmrc` names a Node the host lacks, or that deletes or blanks
-  `.nvmrc`, is ejected as `node-missing`; main's own pauses the lane.
+  `.nvmrc` Node with its bin directory first on `PATH`, or in `validate_in = "machine"` mode
+  compared against the image's toolchain in `host-status`), and in machine mode also
+  `HOST_UNAVAILABLE` (the Loam OS service is unreachable or refused `host-status`) and
+  `HOST_CAPACITY_TOO_LOW` (`capacity.machines.max` is below `lane.slots + 1`). Once
+  running, a branch whose own `.nvmrc` names a Node the host (or image) lacks, or that deletes or
+  blanks `.nvmrc`, is ejected as `node-missing`; main's own pauses the lane.
 - `lane_stop(force?)` -> `running`; a running validation finishes first unless `force` (then it
   goes back to the front of the queue): `{running: true, stopping: true, finishing[]}`. Stops
   only this repository's lane, and refuses `LANE_LOCKED` when the lock's process cannot be
@@ -469,5 +513,12 @@ may not change for the required check to stand in past `lane.maxBaseReruns`; uns
 `receipt`, `ui_paths`, `screens`, `preview`,
 `ignore_branches`, `slot_clean_paths` (literal relative paths inside a slot checkout whose ignored
 build output is moved aside into the slots parent directory and deleted when a slot is recycled or
-swept), `measure_paths`, `trend_issue`. Commands are argument lists, never shell strings.
+swept), `measure_paths`, `trend_issue`, and the Loam OS machine keys: `validate_in` (`"slot"` or
+`"machine"`), `machine_repository`, `machine_workspace` (path holding `state/loamos/server.json`
+and `state/keys/http.token`), `machine_url` (optional explicit loopback `http://` URL with port),
+`machine_image`, `machine_size`, `machine_step_policies`, `machine_step_timeouts` (seconds, 1 to
+21600), `machine_verify_record` (relative output path, default `.git/afd-verify-record.json`,
+required non-empty when `validate_in = "machine"`), and `verify_record_check` (argument list run
+from the clean `review` slot at `base` with `{record_file}`, `{worktree}` and `{updates}`).
+Commands are argument lists, never shell strings.
 """

@@ -98,6 +98,7 @@ cd alfred && uv run alfred --workspace .. lint
 | FAST-AF | `foundations/fast-af/` | `pnpm test:fast-af` (Chromium), and `pnpm test:stories` after changing a component or a story (Chromium, Rust) |
 | Violet | `foundations/violet/`, `integrations/violet-afd/`, `endpoints/violet-*` | `pnpm test:violet` (Chromium) |
 | Umbel | `endpoints/umbel/` | `cargo fmt`, `cargo clippy`, the WebAssembly component builds, `cargo test --locked --workspace` and `cargo test --locked -p umbel-testkit-pg` (PostgreSQL 16+ and SoftHSM 2 on Linux/macOS); its [README](endpoints/umbel/README.md) has the commands |
+| Loam OS | `endpoints/loam-os/` | `cd endpoints/loam-os && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --no-fail-fast --locked`; its [README](endpoints/loam-os/README.md) and [operator runbook](docs/operations/loam-os.md) cover the host service and session image |
 | Loam | `endpoints/loam/` | Its browser, walk and hosted suites; the [packages README](endpoints/loam/packages/README.md) has the commands (Chromium, Rust, OpenSSL) |
 | Botcore | `endpoints/botcore/` | Its own [SETUP.md](endpoints/botcore/SETUP.md) |
 | Health | `endpoints/health/`, `endpoints/health-dashboard/` | `cd endpoints/health && uv sync --frozen --extra dev && uv run --frozen pytest -q`; `pnpm -F @lushly-dev/health-dashboard test:browser` (Chromium) |
@@ -112,6 +113,17 @@ The software factory's GitHub writes are moving behind the Factory Gateway, a se
 always-on Mac that writes as the `lushly-factory-gateway` GitHub App. Nothing changes for agents
 or sessions yet. Whoever operates it reads the [runbook](docs/operations/factory-gateway.md):
 checking it with `gateway-status`, tokens, configuration, updates, the App's key and recovery.
+
+## Loam OS (operators and cells)
+
+When the software factory lane runs with `validate_in = "machine"`, validations and coverage run
+inside credential-free Linux containers managed by the `loam-os` host service on loopback
+(`endpoints/loam-os/`). Operators configure the host, check `workspace-doctor` / `host-status`, and
+handle incidents using the [Loam OS operator runbook](docs/operations/loam-os.md), and build,
+pin and install the session image and service using the
+[session image runbook](docs/operations/loam-os-image.md). Cells repairing a branch ejected for a
+Linux-only failure call the `loam-os` CLI under the limits in
+[`run-fleet`'s cell brief](.claude/skills/run-fleet/references/runbook.md#the-cell-brief).
 
 ## Disk hygiene
 
