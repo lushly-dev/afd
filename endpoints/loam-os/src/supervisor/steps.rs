@@ -69,8 +69,12 @@ impl Supervision {
 /// run made the container again), counts as done: nothing of this run runs on, and a later run's
 /// container is never touched. Done too for a machine no longer active (its destroy settled the
 /// container), and for a run that knew no container (it never reached its checkout).
+///
+/// One that fails holds the run and its machine before the lock is let go (#3675), so no
+/// `run-stop` finds the run between the failure and its hold.
 pub(super) fn restart_at_end(
     job: &Job,
+    supervision: &Supervision,
     container: &str,
     id: Option<&str>,
 ) -> Result<(), RuntimeError> {
@@ -78,6 +82,20 @@ pub(super) fn restart_at_end(
         return Ok(());
     };
     let _held = locked(&job.lifecycle);
+    let restarted = restart_same(job, container, id);
+    if let Err(error) = &restarted {
+        job.hold_now(
+            supervision,
+            error.warning().unwrap_or("STOP_UNCONFIRMED"),
+            &error.message,
+            true,
+        );
+    }
+    restarted
+}
+
+/// [`restart_at_end`]'s restart, under the lock it holds.
+fn restart_same(job: &Job, container: &str, id: &str) -> Result<(), RuntimeError> {
     match job.records.machine(&job.machine.id) {
         Ok(machine) => {
             if machine.is_none_or(|machine| !machine.state.is_active()) {

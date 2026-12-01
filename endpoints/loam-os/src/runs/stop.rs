@@ -22,7 +22,7 @@ impl Runs<'_> {
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let run = match self.read_run(&input.id) {
+        let mut run = match self.read_run(&input.id) {
             Ok(run) => run,
             Err(refusal) => return refusal,
         };
@@ -34,68 +34,114 @@ impl Runs<'_> {
                 Err(error) => return records_unreadable(&error),
             };
             if let Some(mut machine) = machine {
-                // A stop whose machine write failed before is finished here when no pending stop
-                // holds the machine.
-                if machine.state == MachineState::Busy && !machine.stop_pending {
-                    let running = match self.records.active_machine_runs(&machine.id) {
-                        Ok(runs) => runs
-                            .iter()
-                            .any(|r| r.machine == machine.id && r.state == RunState::Running),
-                        Err(error) => return records_unreadable(&error),
-                    };
-                    if !running {
-                        machine.state = MachineState::Ready;
-                        if let Err(error) = self.records.put_machine(&machine) {
-                            return records_unwritable(
-                                &error,
-                                "the run has ended and its machine still says it is busy",
-                            );
-                        }
+                let active = match self.records.active_machine_runs(&machine.id) {
+                    Ok(runs) => runs,
+                    Err(error) => return records_unreadable(&error),
+                };
+                let running = active
+                    .iter()
+                    .any(|r| r.machine == machine.id && r.state == RunState::Running);
+                // A stop whose machine write failed before is finished here when no hold is on
+                // the machine or on any run of it (a record from before the machine's own flag
+                // holds only there).
+                if machine.state == MachineState::Busy
+                    && !machine.stop_pending
+                    && !running
+                    && !active
+                        .iter()
+                        .any(|r| r.machine == machine.id && r.stop_unconfirmed == Some(true))
+                {
+                    machine.state = MachineState::Ready;
+                    if let Err(error) = self.records.put_machine(&machine) {
+                        return records_unwritable(
+                            &error,
+                            "the run has ended and its machine still says it is busy",
+                        );
                     }
                 }
                 // Retry an unconfirmed stop when the machine is idle, broken, or held for this
                 // stop (#3240). Entering whenever either `run.stop_unconfirmed` OR
-                // `machine.stop_pending` (for this run, including on a `Broken` machine) is still
-                // set keeps cleanup retryable if either record write fails.
-                if (run.stop_unconfirmed == Some(true)
-                    || (machine.stop_pending
-                        && machine
-                            .last_run
-                            .as_deref()
-                            .is_none_or(|last| last == run.id)))
+                // `machine.stop_pending` (including on a `Broken` machine) is still set keeps
+                // cleanup retryable if either record write fails. Only while the machine is still
+                // this run's: one that has taken a later run since (whose start replaced the
+                // container) is that run's, and neither held nor restarted for this one (#3675).
+                let owns = machine
+                    .last_run
+                    .as_deref()
+                    .is_none_or(|last| last == run.id);
+                if owns
+                    && (run.stop_unconfirmed == Some(true) || machine.stop_pending)
                     && (matches!(machine.state, MachineState::Ready | MachineState::Broken)
-                        || (machine.state == MachineState::Busy && machine.stop_pending))
-                    && let Some(container) = machine.container.clone()
+                        || (machine.state == MachineState::Busy
+                            && (machine.stop_pending || !running)))
                 {
+                    // The hold is on both records before anything is tried, whichever held it
+                    // alone (a record from before the machine's own flag, or a write that did
+                    // not take), so a retry that is refused leaves no record of the two unheld
+                    // (#3675). Writing either is a change the answer reports.
+                    let mut repaired = false;
+                    if run.stop_unconfirmed != Some(true) {
+                        let mut held = run.clone();
+                        held.stop_unconfirmed = Some(true);
+                        if let Err(error) = self.records.put_run(&held) {
+                            return records_unwritable(
+                                &error,
+                                "the run's stop is held on its machine and not yet on the run; call run-stop again",
+                            );
+                        }
+                        run = held;
+                        repaired = true;
+                    }
+                    if !machine.stop_pending {
+                        if let Err(error) = self.hold_for_stop(&machine.id, None) {
+                            return records_unwritable(
+                                &error,
+                                "the run's stop is held on the run and not yet on its machine; call run-stop again",
+                            );
+                        }
+                        repaired = true;
+                    }
+                    let answer = if repaired {
+                        naming(
+                            success(json!({ "run": self.view_of(&run), "changed": true })),
+                            "run",
+                            &run.id,
+                        )
+                    } else {
+                        success(json!({ "run": self.view_of(&run), "changed": false }))
+                            .with_no_change()
+                    };
+                    // A record that names no container says nothing of where the run's processes
+                    // are: nothing is stopped, and the hold stays for an operator.
+                    let Some(container) = machine.container.clone() else {
+                        return answer.with_warning(
+                            crate::machines::CONTAINER_UNRECORDED,
+                            &crate::machines::unrecorded(&machine.id),
+                        );
+                    };
                     // Only a container that carries this workspace's id, by the id its
                     // inspection answered: another's keeps the hold, as the rebuild leaves it.
-                    match crate::runtime::stop_owned(self.runtime.as_ref(), &container, self.host) {
+                    return match crate::runtime::stop_owned(
+                        self.runtime.as_ref(),
+                        &container,
+                        self.host,
+                    ) {
                         Ok(Some(owner)) => {
                             let (code, message) = crate::recover::not_ours(&container, &owner);
-                            return success(json!({ "run": self.view_of(&run), "changed": false }))
-                                .with_no_change()
-                                .with_warning(code, &message);
+                            answer.with_warning(code, &message)
                         }
-                        Ok(None) => {
-                            // What was left is stopped, and the hold stays: only an operator's
-                            // `machine-destroy`, or the rebuild, that confirms the container gone
-                            // releases it.
-                            return success(json!({ "run": self.view_of(&run), "changed": false }))
-                                .with_no_change()
-                                .with_warning(
-                                    crate::machines::MACHINE_HELD,
-                                    &format!("what the run left was stopped again, and machine `{}` stays held: a stop of it was not confirmed, so only machine-destroy, once it confirms the container gone, releases it", machine.id),
-                                );
-                        }
-                        Err(error) => {
-                            return success(json!({ "run": self.view_of(&run), "changed": false }))
-                                .with_no_change()
-                                .with_warning(
-                                    "STOP_UNCONFIRMED",
-                                    &format!("the runtime did not confirm the stop ({error}); the supervisor stops the run's processes again when it can"),
-                                );
-                        }
-                    }
+                        // What was left is stopped, and the hold stays: only an operator's
+                        // `machine-destroy`, or the rebuild, that confirms the container gone
+                        // releases it.
+                        Ok(None) => answer.with_warning(
+                            crate::machines::MACHINE_HELD,
+                            &format!("what the run left was stopped again, and machine `{}` stays held: a stop of it was not confirmed, so only machine-destroy, once it confirms the container gone, releases it", machine.id),
+                        ),
+                        Err(error) => answer.with_warning(
+                            "STOP_UNCONFIRMED",
+                            &format!("the runtime did not confirm the stop ({error}); the supervisor stops the run's processes again when it can"),
+                        ),
+                    };
                 }
             }
             return success(json!({ "run": self.view_of(&run), "changed": false }))
@@ -116,7 +162,7 @@ impl Runs<'_> {
         // Carried out whether or not the runtime answers: a stop is never refused. One the
         // runtime does not confirm is kept on the machine's record, which stays busy until a
         // rebuild stops it (M1 step 7): a run left to the rebuild has no supervisor to stop it
-        // again. A machine with no container has nothing running in it.
+        // again. A machine whose record names no container is held: nothing shows its run gone.
         // One that carries no id of this workspace is never stopped by name: the stop is
         // unconfirmed, and held, as any the runtime does not confirm.
         // Under the lifecycle lock this call holds, for the step the run is in now, as every
@@ -138,6 +184,32 @@ impl Runs<'_> {
             _ => crate::runtime::stop_container(self.runtime.as_ref(), &container, self.host),
         });
         let unconfirmed = matches!(stopped, Some(Err(_)));
+        // A machine whose record names no container: nothing was inspected or stopped, so
+        // nothing shows the run's processes gone (#3675).
+        let unrecorded = machine
+            .as_ref()
+            .is_some_and(|machine| machine.state.is_active() && machine.container.is_none());
+        // Why a stop before this one did not go ahead, if one did: the supervisor's, kept for the
+        // rebuild (a checkout's), or still to be written on the machine.
+        let deferred = self
+            .supervision
+            .and_then(|supervision| supervision.deferred_stop(&run.id));
+        // A stop that takes releases no hold an earlier one set, written or not yet (#3675): the
+        // run and its machine are held as for one this call could not confirm.
+        let held = unconfirmed
+            || unrecorded
+            || deferred.is_some()
+            || run.stop_unconfirmed == Some(true)
+            || machine.as_ref().is_some_and(|machine| {
+                machine.stop_pending
+                    && machine
+                        .last_run
+                        .as_deref()
+                        .is_none_or(|last| last == run.id)
+            })
+            || self
+                .supervision
+                .is_some_and(|supervision| supervision.is_unconfirmed(&run.id));
         let mut ended = run;
         ended.state = RunState::Cancelled;
         ended.fault = None;
@@ -148,16 +220,21 @@ impl Runs<'_> {
         );
         ended.ended_at = Some(iso(now));
         // A stop sets a hold and never clears one (M1 step 8).
-        if unconfirmed {
+        if held {
             ended.stop_unconfirmed = Some(true);
         }
         // Why a stop did not go ahead, on the run, not only in this answer: first one the
         // supervisor handed to the rebuild before this stop (a checkout's), then this one's.
-        if let Some(deferred) = self
-            .supervision
-            .and_then(|supervision| supervision.deferred_stop(&ended.id))
-        {
+        if let Some(deferred) = deferred {
             ended.stop.get_or_insert(deferred);
+        }
+        if unrecorded {
+            ended
+                .stop
+                .get_or_insert_with(|| crate::records::StopRecord {
+                    code: "STOP_UNCONFIRMED".to_owned(),
+                    message: crate::machines::unrecorded(&ended.machine),
+                });
         }
         if let Some(Err(error)) = &stopped {
             ended
@@ -167,7 +244,7 @@ impl Runs<'_> {
                     message: error.message.clone(),
                 });
         }
-        if unconfirmed {
+        if held {
             // The run's supervisor, told of the stop above, settles it as one whose cleanup is
             // not confirmed, so its machine is held even if the write below does not take.
             if let Some(supervision) = self.supervision {
@@ -194,7 +271,7 @@ impl Runs<'_> {
         if let Some(supervision) = self.supervision {
             supervision.forget_deferred(&ended.id);
         }
-        if !unconfirmed && let Err(error) = self.free_machine(&ended.machine) {
+        if !held && let Err(error) = self.free_machine(&ended.machine) {
             return records_unwritable(
                 &error,
                 "the run is recorded cancelled and its machine still says it is busy; call run-stop again",
@@ -216,6 +293,15 @@ impl Runs<'_> {
             Some(Err(error)) => outcome.with_warning(
                 "STOP_UNCONFIRMED",
                 &format!("the runtime did not confirm the stop ({error}); the machine stays busy until the host stops what is left in it, once the runtime answers"),
+            ),
+            None if unrecorded => outcome.with_warning(
+                crate::machines::CONTAINER_UNRECORDED,
+                &crate::machines::unrecorded(&ended.machine),
+            ),
+            // This stop took, and an earlier one that did not still holds the machine.
+            None | Some(Ok(())) if held => outcome.with_warning(
+                crate::machines::MACHINE_HELD,
+                &format!("the run's processes were stopped, and machine `{}` stays held: an earlier stop of it was not confirmed, so only machine-destroy, once it confirms the container gone, releases it", ended.machine),
             ),
             None | Some(Ok(())) => outcome,
         }

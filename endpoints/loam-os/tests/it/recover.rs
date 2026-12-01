@@ -493,6 +493,23 @@ async fn a_rebuild_whose_inspection_fails_keeps_the_run_and_tries_again() {
         restarted.records.machine(&machine).unwrap().unwrap().state,
         MachineState::Broken
     );
+    // Nor is the stop confirmed: the run and its machine are held already, before any retry
+    // (#3675).
+    let held = restarted.records.run(&run).unwrap().unwrap();
+    assert_eq!(held.stop_unconfirmed, Some(true), "{held:?}");
+    assert_eq!(
+        held.stop.as_ref().map(|stop| stop.code.as_str()),
+        Some("STOP_UNCONFIRMED"),
+        "{held:?}"
+    );
+    assert!(
+        restarted
+            .records
+            .machine(&machine)
+            .unwrap()
+            .unwrap()
+            .stop_pending
+    );
     restarted.runtime.fail_inspections(None);
     eventually("the rebuild settles the run once it can inspect", || {
         restarted
@@ -506,10 +523,17 @@ async fn a_rebuild_whose_inspection_fails_keeps_the_run_and_tries_again() {
         !restarted.supervision.rebuild_due()
     })
     .await;
+    // The retry's stop took, and released nothing: held until an operator's destroy.
     assert_eq!(
-        restarted.records.machine(&machine).unwrap().unwrap().state,
-        MachineState::Ready
+        restarted
+            .records
+            .run(&run)
+            .unwrap()
+            .unwrap()
+            .stop_unconfirmed,
+        Some(true)
     );
+    held_then_destroyed(&restarted, &machine).await;
 }
 
 /// A machine held for its run's unconfirmed stop, over a host restart whose runtime has, at the
@@ -698,6 +722,187 @@ async fn a_held_machine_whose_container_is_gone_is_released_by_the_rebuild() {
             .stop_unconfirmed,
         None
     );
+}
+
+#[tokio::test]
+async fn a_machine_whose_record_names_no_container_is_held_and_never_released() {
+    // A record made or damaged by hand: its machine names no container, and its run's stop was
+    // not confirmed. Nothing can be inspected or removed by its name (#3675).
+    // Its container is still there after the restart, so the start's rebuild keeps the hold.
+    let (machine, _container, run, restarted) =
+        held_over_a_restart("fix/unnamed", "r-held-05", |runtime, name| {
+            runtime.hold_container(name, "held", 0);
+        })
+        .await;
+    assert!(
+        restarted
+            .records
+            .machine(&machine)
+            .unwrap()
+            .unwrap()
+            .stop_pending
+    );
+    // Then the name is taken out of its record.
+    let mut record = restarted.records.machine(&machine).unwrap().unwrap();
+    record.container = None;
+    restarted.records.put_machine(&record).unwrap();
+    let rebuilt = loam_os_host::call_as_service(
+        &restarted.host,
+        "supervisor",
+        "host-recover",
+        json!({ "after": "runtime" }),
+    )
+    .await;
+    assert!(rebuilt.success, "{rebuilt:?}");
+    assert!(
+        rebuilt
+            .warnings
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|warning| warning.code == "CONTAINER_UNRECORDED"),
+        "{rebuilt:?}"
+    );
+    let kept = restarted.records.machine(&machine).unwrap().unwrap();
+    assert_eq!(kept.state, MachineState::Broken, "{kept:?}");
+    assert!(kept.stop_pending, "the rebuild released the hold: {kept:?}");
+    assert_eq!(
+        restarted
+            .records
+            .run(&run)
+            .unwrap()
+            .unwrap()
+            .stop_unconfirmed,
+        Some(true)
+    );
+    // Nor does an operator's destroy release it: nothing shows the container gone.
+    let destroy = call(&restarted.host, "machine-destroy", json!({ "id": machine })).await;
+    assert!(destroy.success, "{destroy:?}");
+    assert_eq!(
+        destroy.data.as_ref().unwrap()["destroyed"],
+        false,
+        "{destroy:?}"
+    );
+    assert!(
+        destroy
+            .warnings
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|warning| warning.code == "CONTAINER_UNRECORDED"),
+        "{destroy:?}"
+    );
+    let kept = restarted.records.machine(&machine).unwrap().unwrap();
+    assert_eq!(kept.state, MachineState::Broken, "{kept:?}");
+    assert!(kept.stop_pending, "the destroy released the hold: {kept:?}");
+    assert_eq!(
+        restarted
+            .records
+            .run(&run)
+            .unwrap()
+            .unwrap()
+            .stop_unconfirmed,
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn a_hold_written_on_the_machine_alone_is_put_on_its_run_by_the_rebuild() {
+    // A run in flight when the host stopped, whose machine took a hold whose run write did not
+    // follow (#3675).
+    let seeded = fixture::seed(&fixture::read("host"));
+    seeded.started().await;
+    let (run, machine) = hanging_run(&seeded, "fix/machine-half", 600).await;
+    seeded.runtime.release_steps();
+    assert!(seeded.runtime.wait_for_a_hang(Duration::from_secs(10)));
+    let mut record = seeded.records.machine(&machine).unwrap().unwrap();
+    record.stop_pending = true;
+    seeded.records.put_machine(&record).unwrap();
+    let container = record.container.clone().unwrap();
+    let restarted = fixture::seed_restarted(&left_over(), seeded.records.snapshot(), |runtime| {
+        runtime.hold_container(&container, &record.id, 0);
+        for volume in record.volumes.values() {
+            runtime.hold_volume(volume, &record.id, 0);
+        }
+    });
+    restarted.started().await;
+    let ended = restarted.records.run(&run).unwrap().unwrap();
+    assert_eq!(ended.state, RunState::Lost, "{ended:?}");
+    assert_eq!(ended.stop_unconfirmed, Some(true), "{ended:?}");
+    held_then_destroyed(&restarted, &machine).await;
+}
+
+#[tokio::test]
+async fn a_hold_written_on_the_run_alone_is_put_on_its_busy_machine_by_the_rebuild() {
+    // A busy machine with nothing running, whose run took a hold whose machine write did not
+    // follow (#3675): the rebuild's stop of it takes, and the machine is held, not freed.
+    let seeded = fixture::seed(&fixture::read("host"));
+    seeded.started().await;
+    let machine = ok(
+        &seeded.host,
+        "machine-create",
+        json!({ "repository": "example-repo", "for": "fix/run-half" }),
+    )
+    .await["machine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut cancelled: loam_os_host::records::RunRecord = serde_json::from_value(json!({
+        "v": 1, "id": "r-half-01", "machine": machine, "head": PASSES, "state": "cancelled",
+        "steps": [], "stopUnconfirmed": true, "endedAt": "2030-02-03T10:00:00Z",
+    }))
+    .unwrap();
+    cancelled.outputs = Vec::new();
+    seeded.records.put_run(&cancelled).unwrap();
+    let mut record = seeded.records.machine(&machine).unwrap().unwrap();
+    record.state = MachineState::Busy;
+    record.last_run = Some(cancelled.id.clone());
+    seeded.records.put_machine(&record).unwrap();
+    let container = record.container.clone().unwrap();
+    let restarted = fixture::seed_restarted(&left_over(), seeded.records.snapshot(), |runtime| {
+        runtime.hold_container(&container, &record.id, 0);
+    });
+    restarted.started().await;
+    let kept = restarted.records.machine(&machine).unwrap().unwrap();
+    assert_ne!(kept.state, MachineState::Ready, "{kept:?}");
+    held_then_destroyed(&restarted, &machine).await;
+}
+
+#[tokio::test]
+async fn a_hold_written_on_the_run_alone_is_put_on_its_ready_machine_by_the_rebuild() {
+    // A ready machine whose run took a hold whose machine write did not follow (#3675).
+    let seeded = fixture::seed(&fixture::read("host"));
+    seeded.started().await;
+    let machine = ok(
+        &seeded.host,
+        "machine-create",
+        json!({ "repository": "example-repo", "for": "fix/ready-half" }),
+    )
+    .await["machine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut cancelled: loam_os_host::records::RunRecord = serde_json::from_value(json!({
+        "v": 1, "id": "r-half-02", "machine": machine, "head": PASSES, "state": "cancelled",
+        "steps": [], "stopUnconfirmed": true, "endedAt": "2030-02-03T10:00:00Z",
+    }))
+    .unwrap();
+    cancelled.outputs = Vec::new();
+    seeded.records.put_run(&cancelled).unwrap();
+    let mut record = seeded.records.machine(&machine).unwrap().unwrap();
+    record.last_run = Some(cancelled.id.clone());
+    seeded.records.put_machine(&record).unwrap();
+    let rebuilt = loam_os_host::call_as_service(
+        &seeded.host,
+        "supervisor",
+        "host-recover",
+        json!({ "after": "runtime" }),
+    )
+    .await;
+    assert!(rebuilt.success, "{rebuilt:?}");
+    let kept = seeded.records.machine(&machine).unwrap().unwrap();
+    assert!(kept.stop_pending, "the machine is not held: {kept:?}");
+    assert_ne!(kept.state, MachineState::Ready, "{kept:?}");
 }
 
 #[tokio::test]
@@ -1420,13 +1625,14 @@ async fn a_runtime_that_goes_away_during_the_rebuild_leaves_its_run_running() {
     fixture["host"]["runtime"]["awayAtTheNextStop"] = json!(true);
     let seeded = fixture::seed(&fixture);
     seeded.started().await;
-    // The stop found the runtime gone: not a refusal of the stop, so nothing is settled on it.
-    assert_eq!(
-        seeded.records.run("r-01").unwrap().unwrap().state,
-        RunState::Running
-    );
+    // The stop found the runtime gone: not a refusal of the stop, so nothing is settled on it;
+    // nor a confirmation, so the run and its machine are held (#3675).
+    let run = seeded.records.run("r-01").unwrap().unwrap();
+    assert_eq!(run.state, RunState::Running);
+    assert_eq!(run.stop_unconfirmed, Some(true), "{run:?}");
     let machine = seeded.records.machine("m-01").unwrap().unwrap();
     assert_ne!(machine.state, MachineState::Broken, "{machine:?}");
+    assert!(machine.stop_pending, "{machine:?}");
     assert!(seeded.supervision.rebuild_due());
     seeded.runtime.set_version(Some(fixture::RUNTIME_VERSION));
     eventually(
@@ -1440,10 +1646,8 @@ async fn a_runtime_that_goes_away_during_the_rebuild_leaves_its_run_running() {
         },
     )
     .await;
-    assert_eq!(
-        seeded.records.machine("m-01").unwrap().unwrap().state,
-        MachineState::Ready
-    );
+    // The later stop that took releases nothing.
+    held_then_destroyed(&seeded, "m-01").await;
 }
 
 /// A machine for `branch` with a run whose one step hangs; the run's id and the machine's.
@@ -1685,13 +1889,19 @@ async fn one_dropped_connection_is_no_refusal_of_a_stop() {
     fixture["host"]["runtime"]["droppedStops"] = json!(1);
     let seeded = fixture::seed(&fixture);
     seeded.started().await;
-    // The stop is tried again and takes: the run is lost and the machine ready, not broken.
+    // The stop is tried again and takes: the run is lost and the machine not broken. The first
+    // try was not confirmed, though, so both are held, for an operator's destroy (#3675).
+    let run = seeded.records.run("r-01").unwrap().unwrap();
+    assert_eq!(run.state, RunState::Lost);
+    assert_eq!(run.stop_unconfirmed, Some(true), "{run:?}");
     assert_eq!(
-        seeded.records.run("r-01").unwrap().unwrap().state,
-        RunState::Lost
+        run.stop.as_ref().map(|stop| stop.code.as_str()),
+        Some("STOP_UNCONFIRMED"),
+        "{run:?}"
     );
     let machine = seeded.records.machine("m-01").unwrap().unwrap();
-    assert_eq!(machine.state, MachineState::Ready, "{machine:?}");
+    assert_ne!(machine.state, MachineState::Broken, "{machine:?}");
+    held_then_destroyed(&seeded, "m-01").await;
 }
 
 #[tokio::test]

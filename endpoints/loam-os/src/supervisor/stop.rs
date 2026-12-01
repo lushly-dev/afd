@@ -14,8 +14,9 @@
 //! runtime did not answer) is tried again at the watcher's next look after [`STOP_RETRY`], each
 //! wait doubling to at most [`STOP_RETRY_MAX`], with ownership checked on each try, until it is
 //! confirmed or the container is shown not this workspace's. Once the step has ended, it is tried
-//! at most [`FINISH_TRIES`] more times. The hold follows the last outcome, and the first reason a
-//! stop did not go ahead is kept on the run as its `stop`.
+//! at most [`FINISH_TRIES`] more times. The first try that does not go ahead (refused, or not
+//! confirmed though a later try takes) holds the run and its machine at once, on their records
+//! (#3675), and its reason is kept on the run as its `stop`; nothing a later try does releases it.
 
 use std::time::{Duration, Instant};
 
@@ -105,23 +106,40 @@ impl StepStop {
         if Instant::now() < next {
             return;
         }
+        // The try and the hold a failure sets share one hold of the lifecycle lock, so no
+        // `run-stop` finds the run between the two (#3675).
+        let _held = super::locked(&job.lifecycle);
         match supervision.restart_for_step(
             job.runtime.as_ref(),
-            Some(&job.lifecycle),
+            None,
             container,
             &job.spec.host,
             &job.run.id,
             self.step,
         ) {
-            Ok(_) => self.settle(Settled::Stopped),
+            Ok(_) => self.settle(job, supervision, Settled::Stopped, true),
             Err(error) if error.warning().is_some() => {
                 let code = error.warning().unwrap_or("STOP_UNCONFIRMED");
-                self.settle(Settled::NotStopped {
-                    code,
-                    message: error.message,
-                });
+                self.settle(
+                    job,
+                    supervision,
+                    Settled::NotStopped {
+                        code,
+                        message: error.message,
+                    },
+                    true,
+                );
             }
             Err(error) => {
+                // Not confirmed, so held now, though a later try may take: one that takes
+                // releases nothing (#3675).
+                self.refused(
+                    job,
+                    supervision,
+                    "STOP_UNCONFIRMED",
+                    format!("the runtime did not confirm the stop: {error}"),
+                    true,
+                );
                 self.last_error = Some(error);
                 self.pending = Some((Instant::now() + wait, (wait * 2).min(STOP_RETRY_MAX)));
             }
@@ -143,17 +161,41 @@ impl StepStop {
                 || "the runtime did not confirm the stop".to_owned(),
                 |error| format!("the runtime did not confirm the stop: {error}"),
             );
-            self.settle(Settled::NotStopped {
-                code: "STOP_UNCONFIRMED",
-                message,
-            });
+            self.settle(
+                job,
+                supervision,
+                Settled::NotStopped {
+                    code: "STOP_UNCONFIRMED",
+                    message,
+                },
+                false,
+            );
         }
     }
 
-    fn settle(&mut self, settled: Settled) {
+    /// Settle it: from [`Self::drive`] under the lifecycle lock (`lock_held`), or from
+    /// [`Self::finish`] once no try is left.
+    fn settle(&mut self, job: &Job, supervision: &Supervision, settled: Settled, lock_held: bool) {
         self.pending = None;
         if let Settled::NotStopped { code, message } = settled {
-            self.refusal.get_or_insert((code, message));
+            self.refused(job, supervision, code, message, lock_held);
+        }
+    }
+
+    /// A stop that did not go ahead: the first reason is kept, and the run and its machine are
+    /// held on their records at that moment, while the step may still run ([`Job::hold_now`]),
+    /// not only once it ends.
+    pub(super) fn refused(
+        &mut self,
+        job: &Job,
+        supervision: &Supervision,
+        code: &'static str,
+        message: String,
+        lock_held: bool,
+    ) {
+        if self.refusal.is_none() {
+            job.hold_now(supervision, code, &message, lock_held);
+            self.refusal = Some((code, message));
         }
     }
 }

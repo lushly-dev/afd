@@ -155,18 +155,20 @@ pub(super) fn check_out(
         // The runtime ended only the checkout's `exec` at its timeout: what it left in the
         // container is stopped here.
         if let Some(error) = &exit.stop_error {
-            observed.stop_failed(&RuntimeError::new(error.clone()));
-        } else if exit.timed_out
-            && let Err(error) = supervision.restart_for_step(
+            observed.stop_failed_now(job, supervision, &RuntimeError::new(error.clone()), false);
+        } else if exit.timed_out {
+            // The restart and the hold its failure sets share one hold of the lifecycle lock.
+            let _held = locked(&job.lifecycle);
+            if let Err(error) = supervision.restart_for_step(
                 job.runtime.as_ref(),
-                Some(&job.lifecycle),
+                None,
                 container,
                 &job.spec.host,
                 &job.run.id,
                 supervision.step_number(&job.run.id).unwrap_or(0),
-            )
-        {
-            observed.stop_failed(&error);
+            ) {
+                observed.stop_failed_now(job, supervision, &error, true);
+            }
         }
         if exit.code != Some(0) {
             return Err(format!(

@@ -129,6 +129,15 @@ async fn a_limit_stop_whose_inspection_fails_once_is_tried_again_until_it_takes(
     assert_eq!(ended["limit"], "disk");
     assert!(ended["steps"][0].get("timedOut").is_none(), "{ended}");
     assert!(seeded.runtime.stopped().contains(&container_name(&id)));
+    // The first try was not confirmed, so the run and its machine are held, and the retry that
+    // took released nothing (#3675).
+    assert_eq!(ended["stop"]["code"], "STOP_UNCONFIRMED", "{ended}");
+    assert_eq!(
+        seeded.records.run(&run).unwrap().unwrap().stop_unconfirmed,
+        Some(true)
+    );
+    let held = seeded.records.machine(&id).unwrap().unwrap();
+    assert!(held.stop_pending, "the hold was released: {held:?}");
     // Well before its ten-minute timeout.
     assert!(
         started.elapsed() < Duration::from_secs(10),
@@ -233,11 +242,83 @@ async fn a_limit_stop_that_meets_the_steps_timeout_gives_one_verdict_and_leaves_
     assert_eq!(ended["state"], "over-limit", "{ended}");
     assert_eq!(ended["limit"], "disk", "{ended}");
     assert!(ended["steps"][0].get("timedOut").is_none(), "{ended}");
-    assert!(ended.get("stop").is_none(), "{ended}");
+    // The inspection that failed left the stop unconfirmed, though its retry took: the run and
+    // its machine are held, and the retry released nothing (#3675).
+    assert_eq!(ended["stop"]["code"], "STOP_UNCONFIRMED", "{ended}");
+    assert_eq!(
+        seeded.records.run(&run).unwrap().unwrap().stop_unconfirmed,
+        Some(true)
+    );
+    let held = seeded.records.machine(&id).unwrap().unwrap();
+    assert!(held.stop_pending, "the hold was released: {held:?}");
     // Every restart is of this machine's own container and safe to repeat; nothing it ran is
     // left once the run is settled.
     assert!(seeded.runtime.stopped().contains(&container));
     assert_eq!(seeded.runtime.processes_in(&container), 0);
+}
+
+#[tokio::test]
+async fn a_limit_stop_refused_while_its_step_runs_holds_the_run_and_machine_at_once() {
+    // An over-quota step on a container another workspace's id labels: its stop is refused, and
+    // the step runs on, its timeout a minute away.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/foreign-now", "small").await;
+    let container = container_name(&id);
+    seeded
+        .runtime
+        .label_owner(&container, Some("h-ffffffffffffffff"));
+    let run = start_timed(
+        &seeded,
+        &id,
+        StepScript {
+            writes: Some(25 * GB),
+            until_stopped: true,
+            ..StepScript::default()
+        },
+        60,
+    )
+    .await;
+    // Held on both records while the refused step is still running, not only once it ends
+    // (#3675).
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let record = seeded.records.run(&run).unwrap().unwrap();
+        let machine = seeded.records.machine(&id).unwrap().unwrap();
+        if record.stop_unconfirmed == Some(true) && machine.stop_pending {
+            assert_eq!(
+                record.state,
+                loam_os_host::records::RunState::Running,
+                "{record:?}"
+            );
+            assert_eq!(
+                record.stop.as_ref().map(|stop| stop.code.as_str()),
+                Some("CONTAINER_FOREIGN"),
+                "{record:?}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the refused stop did not hold the run and its machine while the step ran: {record:?} {machine:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let got = ok(&seeded.host, "machine-get", json!({ "id": id })).await;
+    assert_eq!(got["machine"]["held"], true, "{got}");
+    // The container is this workspace's again and a run-stop's restart takes: the hold stays.
+    seeded
+        .runtime
+        .label_owner(&container, Some(fixture::HOST_ID));
+    let stopped = ok(&seeded.host, "run-stop", json!({ "id": run })).await;
+    assert_eq!(stopped["run"]["state"], "cancelled", "{stopped}");
+    let ended = ended(&seeded, &run).await;
+    assert_eq!(ended["stop"]["code"], "CONTAINER_FOREIGN", "{ended}");
+    assert_eq!(
+        seeded.records.run(&run).unwrap().unwrap().stop_unconfirmed,
+        Some(true)
+    );
+    let held = seeded.records.machine(&id).unwrap().unwrap();
+    assert!(held.stop_pending, "the hold was released: {held:?}");
 }
 
 #[tokio::test]
@@ -1007,4 +1088,91 @@ async fn a_machine_gets_its_sizes_processors_and_memory() {
     let spec = seeded.runtime.specs().pop().unwrap();
     assert!((spec.cpus - 2.0).abs() < f64::EPSILON);
     assert!((spec.memory_gb - 4.0).abs() < f64::EPSILON);
+}
+
+#[tokio::test]
+async fn a_forced_destroy_that_removes_a_held_steps_container_releases_its_run() {
+    // A step's stop was refused while it ran (another workspace's id on the container), so the
+    // run and its machine are held while it runs; the container is this workspace's again, and
+    // an operator destroys the machine with force.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/forced-held", "small").await;
+    let container = container_name(&id);
+    seeded
+        .runtime
+        .label_owner(&container, Some("h-ffffffffffffffff"));
+    let run = start_timed(
+        &seeded,
+        &id,
+        StepScript {
+            writes: Some(25 * GB),
+            until_stopped: true,
+            ..StepScript::default()
+        },
+        60,
+    )
+    .await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while seeded.records.run(&run).unwrap().unwrap().stop_unconfirmed != Some(true) {
+        assert!(
+            Instant::now() < until,
+            "the refused stop never held the run"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    seeded
+        .runtime
+        .label_owner(&container, Some(fixture::HOST_ID));
+    let destroyed = ok(
+        &seeded.host,
+        "machine-destroy",
+        json!({ "id": id, "force": true }),
+    )
+    .await;
+    assert_eq!(destroyed["destroyed"], true, "{destroyed}");
+    // The container is gone, so the hold goes with it: the run's end does not write it back
+    // (#3675).
+    let ended = seeded.records.run(&run).unwrap().unwrap();
+    assert_eq!(
+        ended.state,
+        loam_os_host::records::RunState::Cancelled,
+        "{ended:?}"
+    );
+    assert_eq!(ended.stop_unconfirmed, None, "{ended:?}");
+}
+
+#[tokio::test]
+async fn a_step_whose_runtime_could_not_stop_it_at_its_timeout_holds_the_run_and_machine() {
+    // The runtime's own stop of the step at its timeout fails; the supervisor's restart after it
+    // takes.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/timeout-stop", "small").await;
+    let run = start_timed(
+        &seeded,
+        &id,
+        StepScript {
+            hangs: true,
+            timeout_stop_error: Some("stop timed out".to_owned()),
+            ..StepScript::default()
+        },
+        1,
+    )
+    .await;
+    let ended = ended(&seeded, &run).await;
+    assert_eq!(ended["state"], "timed-out", "{ended}");
+    // Not confirmed, so held, though the restart after it took (#3675).
+    assert_eq!(ended["stop"]["code"], "STOP_UNCONFIRMED", "{ended}");
+    assert!(
+        ended["stop"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("stop timed out"),
+        "{ended}"
+    );
+    assert_eq!(
+        seeded.records.run(&run).unwrap().unwrap().stop_unconfirmed,
+        Some(true)
+    );
+    let held = seeded.records.machine(&id).unwrap().unwrap();
+    assert!(held.stop_pending, "the machine is not held: {held:?}");
 }

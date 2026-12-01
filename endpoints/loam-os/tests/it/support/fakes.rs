@@ -63,6 +63,9 @@ pub(crate) struct StepScript {
     /// Open a connection for this `CONNECT` request and flood its queue while keeping the fake
     /// carrier alive on undrained output, as Docker/Podman `exec` do (#3374).
     pub(crate) stall_relay: Option<String>,
+    /// The error the runtime's own `run_step` reports when it could not stop the step at its
+    /// timeout (`StepExit::stop_error`); only a step that waits for its timeout reports one.
+    pub(crate) timeout_stop_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1409,7 +1412,7 @@ impl Runtime for FakeRuntime {
         }
         // At its timeout, as the runtime's own `run_step` does, only the step's `exec` ends: what
         // it left is the caller's to stop.
-        let timeout_stop_error = None;
+        let timeout_stop_error = script.timeout_stop_error.clone();
         Ok(if waits {
             StepExit {
                 code: None,
