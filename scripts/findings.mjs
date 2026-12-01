@@ -691,7 +691,10 @@ export async function pullRequestBody({
 	const pull = await response.json();
 	if (typeof pull?.created_at !== 'string' || Number.isNaN(Date.parse(pull.created_at)))
 		throw new Error(`pull request #${number} could not be read: it has no created_at`);
-	if (pull.body !== null && pull.body !== undefined && typeof pull.body !== 'string')
+	// GitHub sends `body` as null when there is none; a reply without the field is not one we can read.
+	if (!Object.hasOwn(pull, 'body'))
+		throw new Error(`pull request #${number} could not be read: it has no body field`);
+	if (pull.body !== null && typeof pull.body !== 'string')
 		throw new Error(`pull request #${number} could not be read: its body is not text`);
 	return { body: pull.body ?? '', createdAt: pull.created_at };
 }

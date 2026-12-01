@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { readTrigger } from './affected/suites.mjs';
 import { hasMergeGroup } from './ci-verdict.mjs';
 import {
@@ -674,34 +677,88 @@ describe('what the contract cannot read, or reads two ways', () => {
 			'.github/workflows/future.yaml',
 		])
 			assert.ok(taken(head, path), `${path} is not in ci-ok.yml's checkout of the commit`);
-		const run = ['scripts/ci-verdict.mjs', 'scripts/commit-credit.mjs', 'scripts/found-by.mjs'];
+		const run = [
+			'scripts/ci-verdict.mjs',
+			'scripts/commit-credit.mjs',
+			'scripts/found-by.mjs',
+			'scripts/findings.mjs',
+		];
 		for (const path of [...run, 'scripts/findings-lists.mjs']) {
 			assert.ok(taken(base, path), `${path} is not in ci-ok.yml's checkout of the base`);
 			assert.ok(!taken(head, path), `${path} must come from the base, not the commit under test`);
 		}
 		for (const path of run)
 			assert.match(verdict, new RegExp(`run: node \\.verdict/${path.replace('.', '\\.')}`));
-		// The base checkout holds the scripts alone, so a relative import must be one of them, and
-		// so must every import of that.
-		const seen = new Set();
-		const reach = (path) => {
-			if (seen.has(path)) return;
-			seen.add(path);
-			assert.ok(taken(base, path), `${path} is imported, and ci-ok's base checkout lacks it`);
-			const text = readFileSync(join(root, path), 'utf8');
-			const imports = [...text.matchAll(/(?:from|import\(?)\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
-			if (run.includes(path)) assert.ok(imports.length > 0, `${path} has imports to read`);
-			for (const name of imports) {
-				if (name.startsWith('node:')) continue;
-				assert.match(
-					name,
-					/^\.\/[\w.-]+\.mjs$/,
-					`${path} imports ${name}, which ci-ok's base checkout lacks`
-				);
-				reach(`scripts/${name.slice(2)}`);
+		// The base checkout holds the scripts alone, so every module a script imports must be one
+		// of them. Read as node reads it, not by pattern: the listed files alone, in a folder of
+		// their own, and each script imported there, so a static import of anything else fails to
+		// load. An import() loads only when its command runs, so it is not reached that way: each
+		// is named here with the command that loads it, which no ci-ok step may run, so a new one
+		// is a choice made in this file.
+		const alone = mkdtempSync(join(tmpdir(), 'ci-ok-base-'));
+		try {
+			for (const path of base) {
+				mkdirSync(join(alone, dirname(path)), { recursive: true });
+				copyFileSync(join(root, path), join(alone, path));
 			}
-		};
-		for (const path of run) reach(path);
+			for (const path of run) {
+				const loaded = spawnSync(
+					process.execPath,
+					[
+						'--input-type=module',
+						'-e',
+						`await import(${JSON.stringify(pathToFileURL(join(alone, path)).href)})`,
+					],
+					{ cwd: alone, encoding: 'utf8' }
+				);
+				assert.equal(
+					loaded.status,
+					0,
+					`${path} does not load from ci-ok's base checkout alone:\n${loaded.stderr}`
+				);
+			}
+		} finally {
+			rmSync(alone, { recursive: true, force: true });
+		}
+		const lazy = { 'scripts/findings.mjs': { './findings-prove.mjs': 'prove' } };
+		for (const path of base) {
+			const text = readFileSync(join(root, path), 'utf8');
+			const calls = [...text.matchAll(/\bimport\s*\(\s*(['"]([^'"]+)['"])?/g)];
+			for (const call of calls)
+				assert.ok(call[2], `${path} has an import() whose name this test cannot read: ${call[0]}`);
+			assert.deepEqual(
+				calls.map((call) => call[2]).sort(),
+				Object.keys(lazy[path] ?? {}).sort(),
+				`${path}'s import() calls are not the ones this test names`
+			);
+		}
+		// What ci-ok.yml runs, without its comments and its lists of files: each run of a script
+		// with an import() never names the command that loads it, whatever the whitespace before
+		// the command (a folded step puts it on the next line), and findings.mjs runs check-body.
+		const steps = verdict
+			.replace(/^\s*#.*$/gm, '')
+			.replace(/sparse-checkout: \|\n(?: {12}.*\n)+/g, '');
+		const runs = (path) =>
+			[
+				...steps.matchAll(
+					new RegExp(`${path.split('/').pop().replaceAll('.', '\\.')}\\b\\s*(\\S*)`, 'g')
+				),
+			].map((match) => match[1]);
+		for (const [path, commands] of Object.entries(lazy))
+			for (const command of runs(path))
+				assert.ok(
+					!Object.values(commands).includes(command),
+					`ci-ok.yml runs ${path} ${command}, whose import() the base checkout lacks`
+				);
+		const findings = runs('scripts/findings.mjs');
+		assert.ok(findings.length > 0, 'ci-ok.yml runs findings.mjs');
+		for (const command of findings)
+			assert.equal(command, 'check-body', `ci-ok.yml runs findings.mjs ${command}`);
+		assert.match(
+			verdict,
+			/^ {10}PR_NUMBER: \$\{\{ github\.event\.pull_request\.number \}\}\n {10}HEAD_REF: \$\{\{ github\.event\.merge_group\.head_ref \}\}\n {8}run: node \.verdict\/scripts\/findings\.mjs check-body \$\{\{ github\.event_name == 'merge_group' && '--merge-group "\$HEAD_REF"' \|\| '--pull-request "\$PR_NUMBER"' \}\}$/m,
+			'the findings step reads the merge group by its branch and the pull request by its number'
+		);
 		// The verdict's code is main's: the base of the pull request, or of the merge group.
 		assert.match(
 			checkouts[1],
