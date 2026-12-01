@@ -410,7 +410,10 @@ The owner's decisions 2 and 3 were made on 2026-11-29. Order: #3490 follows #332
   in `test_gate_outcome_scenarios.py` with zero `WAITING` entries.
 
 - `triage-issues` reading contradicted and due decisions and filing sub-issues under #1387
-  (#3492): not started.
+  (#3492): implemented in `scripts/triage-gate-decisions.mjs`,
+  `scripts/triage-gate-decisions.test.mjs`, and `.claude/skills/triage-issues/SKILL.md` (`check`
+  proposes read-only, `file` creates sub-issues under `#1387` with GraphQL `addSubIssue` readback
+  and exact marker/title deduplication, skipping cleanly when no gate-outcome record exists).
 
 ## Phase 5. Two periods and the models
 

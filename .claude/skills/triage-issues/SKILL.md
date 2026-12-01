@@ -21,11 +21,16 @@ node scripts/issue-labels.mjs labels [--create-missing]   # GitHub vs the file
 node scripts/issue-labels.mjs check [<n>...] [--json]     # open issues: violations, untriaged
 node scripts/issue-labels.mjs check --labels status:planned,execution:bounded [--assigned]
 node scripts/issue-labels.mjs dispatch [--json]           # what a cell may take, in order
+node scripts/triage-gate-decisions.mjs check [--json]     # contradicted/due gate decisions (read-only)
+node scripts/triage-gate-decisions.mjs file [--json]      # file missing sub-issues under #1387
 ```
 
-Exit 0 is clean, 1 a violation or difference, 2 a failed read. Exit 2 means
-"unknown", never "nothing to do": "0 untriaged" from a failed read looks exactly
-like a finished pass. The scripts call `gh`; if it is not signed in, stop and say so.
+Exit 0 is clean, 1 a violation, difference or unfiled/unattached decision in the
+script's `check` subcommand, 2 a failed read. Exit 2 means "unknown", never
+"nothing to do": "0 untriaged" from a failed read looks exactly like a finished
+pass. The scripts call `gh`; if it is not signed in, stop and say so.
+`triage-gate-decisions.mjs` exits 0 with `skipped` when this machine has no
+gate-outcome record (`NOT_COLLECTED`) or lacks `botcore`.
 
 ## Modes
 
@@ -41,15 +46,23 @@ like a finished pass. The scripts call `gh`; if it is not signed in, stop and sa
    applying a nonexistent label fails per issue and the pass looks done when it
    isn't. Extra or changed labels go in the report; the file and GitHub change
    together, in a PR.
-2. Run `check`. Untriaged means no status label or only `status:triage`.
+2. Check contradicted and due gate decisions from `gate-outcome-report --by decision`:
+   run `node scripts/triage-gate-decisions.mjs check --json` in `check` mode, or
+   `node scripts/triage-gate-decisions.mjs file --json` in a mutating mode. It skips
+   cleanly (exit 0) when no gate-outcome record exists on this machine; exit 2 means
+   a failed read or write — stop and report it. In mutating modes, each untracked
+   contradicted or due standing decision is filed with `status:triage` and attached
+   as a sub-issue under `#1387` without duplicating existing open issues, so the next
+   step classifies it in the same pass.
+3. Run `check`. Untriaged means no status label or only `status:triage`.
    `status:in-progress` is a claim (a cell's or a session's, through
    `scripts/issue-claim.mjs`) and wins over a leftover `status:triage`; never
    overwrite it. `issue-claim.mjs stale` lists the claims whose holder went quiet.
-3. Classify each issue with the questions below. Before writing, run
+4. Classify each issue with the questions below. Before writing, run
    `check --labels <final set>` (with `--assigned` if it will be). Write labels and
    assignee in one `gh issue edit`, removing `status:triage` and any legacy or
    conflicting label in the same write.
-4. Read back with `check <numbers>`, then `dispatch`, and report counts from the
+5. Read back with `check <numbers>`, then `dispatch`, and report counts from the
    readback, never from the writes you issued.
 
 Assume interruption. Label writes re-apply safely; the deferral comment doesn't,
@@ -131,7 +144,9 @@ claim or close the issue.
 
 ## Limits
 
-Writes are labels, adding an assignee, one deferral comment and sub-issue links.
+Writes are labels, adding an assignee, one deferral comment, sub-issue links, and
+(in mutating modes) filing sub-issues under `#1387` for contradicted or due gate
+decisions via `scripts/triage-gate-decisions.mjs`.
 Opening and closing an epic belong to the session that activates or completes its
 plan ([epics](references/epics.md)), not to a triage pass. Triage never runs
 anything, spawns sessions, closes issues, edits bodies or changes milestones, and
@@ -143,6 +158,7 @@ don't. Name a required account or operator action, never a credential.
 ```markdown
 ## Triage — <date>
 
+- Gate decisions: <filed #a, #b | proposed N | attached #c | already tracked N | none | skipped (no record)>[; warnings: <any>] (`triage-gate-decisions.mjs`)
 - Untriaged: N (`issue-labels.mjs check`, exit <code>)
 - Priority: P0 #a | P1 #b | standard #c | legacy re-judged #d (old → new)
 - <Applied | proposed>: planned #a (<profile>, <needs/risk labels>) | deferred #b (<reason>) | owner #c (<why>)
