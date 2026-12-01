@@ -588,6 +588,183 @@ async fn a_retried_stop_never_restarts_an_unrelated_container_at_the_recorded_na
 }
 
 #[tokio::test]
+async fn a_refused_retry_of_a_stop_held_only_on_its_run_holds_its_machine_too() {
+    // A record from before the machine's own flag: the hold is on the run alone, and the
+    // container is another workspace's, so the retried stop is refused.
+    let seeded = seeded();
+    let (id, container, run) = held_stop(&seeded, "fix/run-only").await;
+    assert!(!seeded.records.machine(&id).unwrap().unwrap().stop_pending);
+    seeded
+        .runtime
+        .label_owner(&container, Some("h-ffffffffffffffff"));
+    let retried = call(&seeded.host, "run-stop", json!({ "id": run })).await;
+    assert_eq!(
+        warnings_of(&retried)[0].0,
+        "CONTAINER_FOREIGN",
+        "{retried:?}"
+    );
+    // It wrote the machine's hold, and says it changed something; a repeat changes nothing.
+    assert_eq!(
+        retried.data.as_ref().unwrap()["changed"],
+        true,
+        "{retried:?}"
+    );
+    let again = call(&seeded.host, "run-stop", json!({ "id": run })).await;
+    assert_eq!(again.data.as_ref().unwrap()["changed"], false, "{again:?}");
+    // Held on both records now (#3675).
+    let machine = seeded.records.machine(&id).unwrap().unwrap();
+    assert!(machine.stop_pending, "the machine is not held: {machine:?}");
+    assert_ne!(
+        machine.state,
+        loam_os_host::records::MachineState::Ready,
+        "{machine:?}"
+    );
+    assert_eq!(
+        seeded.records.run(&run).unwrap().unwrap().stop_unconfirmed,
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn a_destroy_of_a_machine_whose_record_names_no_container_holds_it() {
+    // A record made or damaged by hand, with no hold before: nothing can be inspected or removed
+    // by its name, so nothing is removed and it is held, never destroyed (#3675).
+    let seeded = seeded();
+    let id = machine(
+        &seeded,
+        json!({ "repository": "example-repo", "for": "fix/no-name" }),
+    )
+    .await;
+    let mut record = seeded.records.machine(&id).unwrap().unwrap();
+    let container = record.container.take().unwrap();
+    seeded.records.put_machine(&record).unwrap();
+    for changed in [true, false] {
+        let destroy = call(&seeded.host, "machine-destroy", json!({ "id": id })).await;
+        assert!(destroy.success, "{destroy:?}");
+        assert_eq!(
+            destroy.data.as_ref().unwrap()["destroyed"],
+            false,
+            "{destroy:?}"
+        );
+        // The first holds it; a repeat writes nothing and says so.
+        assert_eq!(
+            destroy.data.as_ref().unwrap()["changed"],
+            changed,
+            "{destroy:?}"
+        );
+        let warnings = warnings_of(&destroy);
+        assert_eq!(warnings[0].0, "CONTAINER_UNRECORDED", "{destroy:?}");
+        assert!(warnings[0].1.contains(&container), "{destroy:?}");
+        let kept = seeded.records.machine(&id).unwrap().unwrap();
+        assert_eq!(kept.state, loam_os_host::records::MachineState::Broken);
+        assert!(kept.stop_pending, "{kept:?}");
+    }
+    // Nothing of it was removed.
+    let listed = seeded.runtime.listed();
+    assert!(listed.containers.contains(&container), "{listed:?}");
+    for volume in record.volumes.values() {
+        assert!(listed.volumes.contains(volume), "{volume}: {listed:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_retried_stop_never_holds_or_restarts_a_machine_a_later_run_has_taken() {
+    // An old run held on its own record alone; the machine has since taken a later run, which
+    // has ended, so the container at the name is that run's.
+    let seeded = seeded();
+    let (id, container, run) = held_stop(&seeded, "fix/moved-on").await;
+    let mut later = old_run("r-later-run", MAIN);
+    later.machine.clone_from(&id);
+    later.state = loam_os_host::records::RunState::Passed;
+    seeded.records.put_run(&later).unwrap();
+    let mut record = seeded.records.machine(&id).unwrap().unwrap();
+    record.last_run = Some(later.id.clone());
+    seeded.records.put_machine(&record).unwrap();
+    let retried = call(&seeded.host, "run-stop", json!({ "id": run })).await;
+    assert!(retried.success, "{retried:?}");
+    // Neither held nor restarted for the old run (#3675).
+    assert!(
+        !seeded.runtime.stopped().contains(&container),
+        "a later run's container was restarted for an earlier run"
+    );
+    let kept = seeded.records.machine(&id).unwrap().unwrap();
+    assert!(!kept.stop_pending, "{kept:?}");
+    assert_eq!(kept.state, loam_os_host::records::MachineState::Ready);
+}
+
+#[tokio::test]
+async fn a_running_run_on_a_machine_whose_record_names_no_container_is_held_when_stopped() {
+    // Two machines, each running a step, whose records then lose their container's name: one is
+    // stopped with run-stop, the other destroyed with force. Nothing can be inspected or stopped
+    // by a name, so both the run and its machine are held, with CONTAINER_UNRECORDED (#3675).
+    let seeded = seeded();
+    let mut started = Vec::new();
+    for branch in ["fix/unnamed-stop", "fix/unnamed-force"] {
+        let id = machine(
+            &seeded,
+            json!({ "repository": "example-repo", "for": branch }),
+        )
+        .await;
+        let run = start(&seeded, &id, HANGS).await;
+        seeded.runtime.release_steps();
+        started.push((id, run));
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    while seeded
+        .runtime
+        .ran()
+        .iter()
+        .filter(|(_, label, _)| label == "validate")
+        .count()
+        < 2
+    {
+        assert!(Instant::now() < until, "the steps never began");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for (id, _) in &started {
+        let mut record = seeded.records.machine(id).unwrap().unwrap();
+        record.container = None;
+        seeded.records.put_machine(&record).unwrap();
+    }
+    let stopped = call(&seeded.host, "run-stop", json!({ "id": started[0].1 })).await;
+    assert!(stopped.success, "{stopped:?}");
+    assert!(
+        warnings_of(&stopped)
+            .iter()
+            .any(|(code, _)| code == "CONTAINER_UNRECORDED"),
+        "{stopped:?}"
+    );
+    let forced = call(
+        &seeded.host,
+        "machine-destroy",
+        json!({ "id": started[1].0, "force": true }),
+    )
+    .await;
+    assert!(forced.success, "{forced:?}");
+    assert_eq!(
+        forced.data.as_ref().unwrap()["destroyed"],
+        false,
+        "{forced:?}"
+    );
+    assert_eq!(
+        warnings_of(&forced)[0].0,
+        "CONTAINER_UNRECORDED",
+        "{forced:?}"
+    );
+    for (id, run) in &started {
+        let held = seeded.records.run(run).unwrap().unwrap();
+        assert_eq!(held.stop_unconfirmed, Some(true), "{held:?}");
+        let machine = seeded.records.machine(id).unwrap().unwrap();
+        assert!(machine.stop_pending, "{machine:?}");
+        assert_ne!(
+            machine.state,
+            loam_os_host::records::MachineState::Ready,
+            "{machine:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_retried_stop_on_another_workspaces_container_says_whose_it_is() {
     let seeded = seeded();
     let (_, container, run) = held_stop(&seeded, "fix/theirs").await;
@@ -623,6 +800,13 @@ async fn a_destroy_held_by_a_container_it_cannot_remove_finishes_once_it_is_gone
         "{first:?}"
     );
     assert_eq!(warnings_of(&first)[0].0, "CONTAINER_UNOWNED", "{first:?}");
+    // A repeat finds it so, removes nothing, and says it changed nothing (#3675).
+    let repeat = call(&seeded.host, "machine-destroy", json!({ "id": id })).await;
+    assert_eq!(
+        repeat.data.as_ref().unwrap()["changed"],
+        false,
+        "{repeat:?}"
+    );
     let kept = seeded.records.machine(&id).unwrap().unwrap();
     assert_eq!(kept.state, loam_os_host::records::MachineState::Broken);
     assert_eq!(kept.container.as_deref(), Some(container.as_str()));
@@ -1061,6 +1245,62 @@ async fn a_run_stop_keeps_the_reason_a_checkout_handed_to_the_rebuild() {
             .is_some_and(|message| message.contains("stop timed out")),
         "{got}"
     );
+}
+
+#[tokio::test]
+async fn a_run_stop_that_takes_before_the_rebuild_leaves_a_checkouts_failed_stop_held() {
+    let seeded = seeded();
+    let id = machine(
+        &seeded,
+        json!({ "repository": "example-repo", "for": "fix/deferred-held" }),
+    )
+    .await;
+    // The checkout times out and its stop fails; the runtime still answers and stops
+    // containers, but its listing fails, so the rebuild the run is handed to cannot run yet.
+    seeded
+        .runtime
+        .hold_checkouts(Some(loam_os_host::runtime::StepExit {
+            code: None,
+            timed_out: true,
+            duration: Duration::from_secs(1),
+            stop_error: Some("stop timed out".to_owned()),
+        }));
+    let run = start(&seeded, &id, PASSES).await;
+    seeded.runtime.wait_for_held_checkouts(1);
+    seeded
+        .runtime
+        .set_labelled_error(Some("the listing timed out"));
+    seeded.runtime.release_checkouts();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !seeded.supervision.rebuild_due() {
+        assert!(Instant::now() < until, "the run was never handed over");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // A caller stops it first, and that stop takes.
+    let stopped = call(&seeded.host, "run-stop", json!({ "id": run })).await;
+    assert!(stopped.success, "{stopped:?}");
+    assert_eq!(
+        stopped.data.as_ref().unwrap()["run"]["state"],
+        "cancelled",
+        "{stopped:?}"
+    );
+    // The checkout's stop was not confirmed, so the run and its machine stay held, and the
+    // machine is not ready (#3675).
+    let ended = seeded.records.run(&run).unwrap().unwrap();
+    assert_eq!(ended.stop_unconfirmed, Some(true), "{ended:?}");
+    assert_eq!(
+        ended.stop.as_ref().map(|stop| stop.code.as_str()),
+        Some("STOP_UNCONFIRMED"),
+        "{ended:?}"
+    );
+    let machine = seeded.records.machine(&id).unwrap().unwrap();
+    assert!(machine.stop_pending, "the machine is not held: {machine:?}");
+    assert_ne!(
+        machine.state,
+        loam_os_host::records::MachineState::Ready,
+        "{machine:?}"
+    );
+    seeded.runtime.set_labelled_error(None);
 }
 
 #[tokio::test]

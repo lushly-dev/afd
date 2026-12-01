@@ -34,6 +34,21 @@ const SEE_HOST_STATUS: &str = "Call host-status for the repositories, images and
 /// operator's `machine-destroy`, once it confirms the container gone, releases it (M1 step 8).
 pub(crate) const MACHINE_HELD: &str = "MACHINE_HELD";
 
+/// The code of the warning for a machine whose record names no container (#3675): nothing shows
+/// where its processes are, so nothing proves them gone. It is held, and never released by a
+/// destroy or the rebuild; only a record repaired by hand, naming its container, lets either
+/// confirm it gone. Every machine `machine-create` makes names its container, so only a record
+/// made or damaged by hand gets here.
+pub(crate) const CONTAINER_UNRECORDED: &str = "CONTAINER_UNRECORDED";
+
+/// What [`CONTAINER_UNRECORDED`] says of the machine `id`.
+pub(crate) fn unrecorded(id: &str) -> String {
+    format!(
+        "machine `{id}`'s record names no container, so nothing can show its processes gone: it is held, broken, and no destroy or rebuild releases it; put its container's name (`{}`) back in its record, then destroy it with machine-destroy",
+        container_name(id)
+    )
+}
+
 /// Whether the machine `record` is held for a stop that was not confirmed: on its own record, or
 /// on a run of it the active index names (records from before M1 step 8 may hold only there).
 pub(crate) fn is_held(
@@ -986,17 +1001,18 @@ impl Machines<'_> {
         let actor = actor(cx);
         let removed = self.remove(&record, &running, &actor, now, input.reason.as_deref())?;
         if let Some((code, message)) = &removed.held {
-            return Ok(naming(
-                success(json!({
-                    "destroyed": false,
-                    "changed": true,
-                    "freedGb": removed.freed_gb,
-                    "removed": { "container": removed.container, "volumes": removed.volumes },
-                })),
-                "machine",
-                &record.id,
-            )
-            .with_warning(code, message));
+            let answer = success(json!({
+                "destroyed": false,
+                "changed": removed.changed,
+                "freedGb": removed.freed_gb,
+                "removed": { "container": removed.container, "volumes": removed.volumes },
+            }));
+            let answer = if removed.changed {
+                naming(answer, "machine", &record.id)
+            } else {
+                answer.with_no_change()
+            };
+            return Ok(answer.with_warning(code, message));
         }
         Ok(naming(
             success(json!({
@@ -1022,6 +1038,46 @@ impl Machines<'_> {
         now: i64,
         reason: Option<&str>,
     ) -> Result<Removed, Outcome> {
+        // A record that names no container gives nothing to inspect or remove by: nothing of it
+        // is removed or released, and it is held, broken, for an operator (#3675).
+        // A run still running in it (a forced destroy) is held too, on its own record, and not
+        // ended: nothing of it was stopped.
+        if record.container.is_none() {
+            let mut held = record.clone();
+            held.state = MachineState::Broken;
+            held.reason = Some(unrecorded(&record.id));
+            held.stop_pending = true;
+            let mut changed = held != *record;
+            if changed {
+                self.records.put_machine(&held).map_err(|error| {
+                    records_unwritable(&error, "its record names no container and is unchanged")
+                })?;
+            }
+            for run in running {
+                let mut kept = (*run).clone();
+                kept.stop_unconfirmed = Some(true);
+                kept.stop.get_or_insert_with(|| crate::records::StopRecord {
+                    code: "STOP_UNCONFIRMED".to_owned(),
+                    message: unrecorded(&record.id),
+                });
+                if kept != **run {
+                    self.records.put_run(&kept).map_err(|error| {
+                        records_unwritable(
+                            &error,
+                            "its record names no container, and a run of it is not yet held",
+                        )
+                    })?;
+                    changed = true;
+                }
+            }
+            return Ok(Removed {
+                container: false,
+                volumes: Vec::new(),
+                freed_gb: None,
+                held: Some((CONTAINER_UNRECORDED, unrecorded(&record.id))),
+                changed,
+            });
+        }
         // What it frees, from the host's last measure: a destroy never waits for one (src/disk.rs).
         let sizes = self.disk.last();
         let removed = self.remove_objects(record, sizes.as_ref());
@@ -1060,17 +1116,23 @@ impl Machines<'_> {
             let mut broken = record.clone();
             broken.state = MachineState::Broken;
             broken.reason = Some(held.1.clone());
-            self.records.put_machine(&broken).map_err(|error| {
-                records_unwritable(
-                    &error,
-                    "its container is still there, and its record is unchanged",
-                )
-            })?;
+            let wrote = broken != *record;
+            if wrote {
+                self.records.put_machine(&broken).map_err(|error| {
+                    records_unwritable(
+                        &error,
+                        "its container is still there, and its record is unchanged",
+                    )
+                })?;
+            }
+            // A repeat that finds it so, and removes nothing, changes nothing.
+            let changed = wrote || container || !volumes.is_empty();
             return Ok(Removed {
                 container,
                 volumes,
                 freed_gb: sizes.map(|_| gb(freed)),
                 held: Some(held),
+                changed,
             });
         }
         // The container is confirmed gone: the machine's hold and its runs' holds are released,
@@ -1099,6 +1161,11 @@ impl Machines<'_> {
             }
             let mut ended = (*run).clone();
             ended.state = RunState::Cancelled;
+            // Read before the holds were released above: the container is gone, so a hold the
+            // run took while its step ran goes too, and is not written back (#3675).
+            if gone {
+                ended.stop_unconfirmed = None;
+            }
             ended.reason = Some("its machine was destroyed".to_owned());
             ended.ended_at = Some(iso(now));
             self.records.put_run(&ended).map_err(|error| {
@@ -1131,6 +1198,7 @@ impl Machines<'_> {
             volumes,
             freed_gb: sizes.map(|_| gb(freed)),
             held: None,
+            changed: true,
         })
     }
 
@@ -1139,8 +1207,9 @@ impl Machines<'_> {
     /// that answers there is no such container. A listing by label is no such evidence: a
     /// container with no Loam OS label at the name is in none, and is still there.
     fn container_gone(&self, record: &MachineRecord, removed: bool) -> Result<bool, Outcome> {
+        // No name, nothing to inspect: never evidence ([`CONTAINER_UNRECORDED`]).
         let Some(name) = &record.container else {
-            return Ok(true);
+            return Ok(false);
         };
         if removed {
             return Ok(true);
@@ -1317,6 +1386,9 @@ struct Removed {
     /// container is still there and not this workspace's, and a run's stop held on it needs
     /// that container gone ([`Machines::remove`]).
     held: Option<(&'static str, String)>,
+    /// Whether anything was removed or written: false for a repeated destroy of a machine already
+    /// held as it says.
+    changed: bool,
 }
 
 #[cfg(test)]

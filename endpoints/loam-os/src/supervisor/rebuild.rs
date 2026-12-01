@@ -76,8 +76,11 @@ impl Supervision {
 
     /// The rebuild has settled the run `id`.
     pub(crate) fn forget_deferred(&self, id: &str) {
-        locked(&self.shared).deferred_stops.remove(id);
-        locked(&self.shared).deferred.remove(id);
+        let mut shared = locked(&self.shared);
+        shared.deferred_stops.remove(id);
+        shared.deferred.remove(id);
+        // Whoever settled it carried its hold onto its records (the supervisor's `hold_now` fallback).
+        shared.unconfirmed.remove(id);
     }
 
     /// The run `id` was stopped from outside without the runtime's confirmation: `run-settle`

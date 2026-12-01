@@ -193,13 +193,23 @@ enum StopFailed {
     Gone(RuntimeError),
     /// The engine refused it twice while it answered.
     Refused(RuntimeError),
+    /// The hold its first failed try sets could not be written: the rebuild's answer.
+    Unwritten(Outcome),
 }
 
 impl Recover<'_> {
     /// Stop what is left in `container` from outside. A failure is the engine's refusal only when
     /// the runtime still answers and a second try fails too: one lost connection, the runtime
-    /// answering again at once, is no refusal.
-    fn stop(&self, container: &str) -> Result<(), StopFailed> {
+    /// answering again at once, is no refusal. Nor was the first try confirmed, though: `hold`
+    /// writes the hold on the run and its machine as soon as a try fails, before the runtime is
+    /// asked whether it went away and before any second try, so a host that stops in between
+    /// keeps it; and a stop that took only at its second try says why the first did not
+    /// (`Ok(Some(error))`) (#3675).
+    fn stop(
+        &self,
+        container: &str,
+        hold: &mut dyn FnMut(&RuntimeError) -> Result<(), Outcome>,
+    ) -> Result<Option<RuntimeError>, StopFailed> {
         // Only a container that carries this workspace's id, by the id its inspection answered
         // ([`crate::runtime::stop_owned`]): one that is another's is a refusal, never stopped.
         // An inspection that failed says nothing of whose it is: the rebuild is the runtime's
@@ -220,16 +230,20 @@ impl Recover<'_> {
             Err(error) => Try::Failed(error.into_error()),
         };
         let first = match once() {
-            Try::Done => return Ok(()),
+            Try::Done => return Ok(None),
             Try::Theirs(error) => return Err(StopFailed::Refused(error)),
-            Try::Unread(error) => return Err(StopFailed::Gone(error)),
+            Try::Unread(error) => {
+                hold(&error).map_err(StopFailed::Unwritten)?;
+                return Err(StopFailed::Gone(error));
+            }
             Try::Failed(error) => error,
         };
+        hold(&first).map_err(StopFailed::Unwritten)?;
         if self.gone() {
             return Err(StopFailed::Gone(first));
         }
         match once() {
-            Try::Done => Ok(()),
+            Try::Done => Ok(Some(first)),
             Try::Theirs(error) => Err(StopFailed::Refused(error)),
             Try::Unread(error) => Err(StopFailed::Gone(error)),
             Try::Failed(error) if self.gone() => Err(StopFailed::Gone(error)),
@@ -374,6 +388,8 @@ impl Recover<'_> {
             .map(|machine| (machine.id.clone(), machine))
             .collect();
         let mut changed_machines: BTreeSet<String> = BTreeSet::new();
+        // Each machine held because its record names no container.
+        let mut unrecorded: BTreeSet<String> = BTreeSet::new();
         let mut settled = Vec::new();
         // The containers this rebuild has stopped already: one stop of each.
         let mut confirmed: BTreeSet<String> = BTreeSet::new();
@@ -478,23 +494,66 @@ impl Recover<'_> {
             // container that a restart of the runtime's own computer left stopped. A stop that
             // fails leaves the machine broken, recorded before the run's end, so no later rebuild
             // can find it busy with nothing running and free it.
-            let stopped = here.map_or(Ok(()), |name| self.stop(name));
+            let stopped = here.map_or(Ok(None), |name| {
+                self.stop(name, &mut |error| {
+                    self.hold_unconfirmed(&mut machines, run, error)
+                })
+            });
             if stopped.is_ok()
                 && let Some(name) = here
             {
                 confirmed.insert(name.to_owned());
             }
-            if let Err(StopFailed::Gone(error)) = &stopped {
-                // A runtime that went away has not refused the stop: try again later, with the
-                // run still running.
-                return unavailable(self.runtime.as_ref(), error);
+            match stopped {
+                // A runtime that went away, or a container it could not inspect, has not refused
+                // the stop: try again later, with the run still running. Nor has it confirmed
+                // it, so the run and its machine were held at the failed try, and a later try
+                // that takes releases nothing (#3675).
+                Err(StopFailed::Gone(error)) => return unavailable(self.runtime.as_ref(), &error),
+                Err(StopFailed::Unwritten(outcome)) => return outcome,
+                _ => {}
+            }
+            // A machine whose record names no container: nothing was stopped, and nothing shows
+            // its run's processes gone (#3675).
+            let unrecorded = machines
+                .get(&run.machine)
+                .is_some_and(|machine| machine.container.is_none());
+            if unrecorded {
+                ended
+                    .stop
+                    .get_or_insert_with(|| crate::records::StopRecord {
+                        code: "STOP_UNCONFIRMED".to_owned(),
+                        message: crate::machines::unrecorded(&run.machine),
+                    });
+            }
+            // A stop that took only at its second try: the first was not confirmed (#3675).
+            if let Ok(Some(error)) = &stopped {
+                ended
+                    .stop
+                    .get_or_insert_with(|| crate::records::StopRecord {
+                        code: "STOP_UNCONFIRMED".to_owned(),
+                        message: format!("the runtime did not confirm the stop: {error}"),
+                    });
             }
             // A stop that did not go ahead holds the run and its machine, whoever tried it: this
             // rebuild (refused), or the supervisor that let the run go or saw its end (the reason
             // it handed over). A stop of it that takes now releases nothing (M1 step 8): only a
             // destroy, or a rebuild that finds the container gone, does.
             let refused = matches!(&stopped, Err(StopFailed::Refused(_)));
-            let carried = refused || ended.stop.is_some() || run.stop_unconfirmed == Some(true);
+            // A hold on the machine for this run counts too, so a write of the two that stopped
+            // half way is finished here (#3675).
+            let machine_held = machines.get(&run.machine).is_some_and(|machine| {
+                machine.stop_pending
+                    && machine
+                        .last_run
+                        .as_deref()
+                        .is_none_or(|last| last == run.id)
+            });
+            let carried = refused
+                || unrecorded
+                || machine_held
+                || ended.stop.is_some()
+                || run.stop_unconfirmed == Some(true);
             if carried
                 && let Some(machine) = machines
                     .get_mut(&run.machine)
@@ -541,11 +600,26 @@ impl Recover<'_> {
                 unowned.insert(machine.id.clone(), (name.to_owned(), Owner::Unlabelled));
                 continue;
             }
+            let before = machine.clone();
+            if machine.container.is_none() {
+                // Nothing to inspect it by, so nothing shows it gone: held, broken, and never
+                // released, for an operator (#3675).
+                machine.state = MachineState::Broken;
+                machine.reason = Some(crate::machines::unrecorded(&machine.id));
+                machine.stop_pending = true;
+                unrecorded.insert(machine.id.clone());
+                if *machine != before {
+                    if let Err(error) = self.records.put_machine(machine) {
+                        return unfinished(&error);
+                    }
+                    changed_machines.insert(machine.id.clone());
+                }
+                continue;
+            }
             let gone = machine
                 .container
                 .as_deref()
                 .is_none_or(|name| !present.contains(name));
-            let before = machine.clone();
             if gone {
                 let active_runs = match self.records.active_machine_runs(&machine.id) {
                     Ok(runs) => runs,
@@ -595,52 +669,93 @@ impl Recover<'_> {
                 }
                 machine.stop_pending = false;
                 machine.settling = None;
-            } else if machine.state == MachineState::Broken {
-                continue;
-            } else if machine.state == MachineState::Busy
-                && !still_running.contains(machine.id.as_str())
-            {
+            } else if machine.state != MachineState::Busy {
+                // Ready or broken, held on a run of it alone (a write of the two that stopped half
+                // way): the machine is held too, a ready one busy, as any hold leaves it (#3675).
+                if !machine.stop_pending {
+                    match crate::machines::is_held(self.records, machine) {
+                        Ok(true) => {
+                            machine.stop_pending = true;
+                            if machine.state == MachineState::Ready {
+                                machine.state = MachineState::Busy;
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => return records_unreadable(&error),
+                    }
+                }
+            } else if !still_running.contains(machine.id.as_str()) {
                 // Busy with nothing running: a stop the runtime did not confirm (held), or a run
                 // that ended while the host could not write its machine. Whatever is left in it
                 // is stopped; one that was not held is ready again, and a held one stays held,
                 // its container still there, until an operator's destroy (or a later rebuild
                 // that finds the container gone) releases it.
-                let held = machine.stop_pending;
+                // Held on the machine, or on a run of it alone (a write of the two that stopped
+                // half way, or a record from before the machine's own flag): either way both
+                // records hold it before anything else (#3675).
+                let held = match crate::machines::is_held(self.records, machine) {
+                    Ok(held) => held,
+                    Err(error) => return records_unreadable(&error),
+                };
+                if held {
+                    if let Err(error) = self.hold_last_run(machine) {
+                        return unfinished(&error);
+                    }
+                    // Written now, before any stop is tried: a try that finds the runtime gone
+                    // returns before the write at the end (#3675).
+                    if !machine.stop_pending {
+                        machine.stop_pending = true;
+                        if let Err(error) = self.records.put_machine(machine) {
+                            return unfinished(&error);
+                        }
+                        changed_machines.insert(machine.id.clone());
+                    }
+                }
                 let name = machine
                     .container
                     .clone()
                     .filter(|name| !confirmed.contains(name));
-                let stopped = name.as_deref().map_or(Ok(()), |name| self.stop(name));
-                if let Err(StopFailed::Gone(error)) = &stopped {
-                    return unavailable(self.runtime.as_ref(), error);
+                let stopped = name.as_deref().map_or(Ok(None), |name| {
+                    // Not refused, and not confirmed either: held at the try that failed, on the
+                    // machine and on the run it was busy with, so a later try that takes, or a
+                    // host that stops before it, finds it held (#3675).
+                    self.stop(name, &mut |_| {
+                        self.hold_last_run(machine)
+                            .map_err(|error| unfinished(&error))?;
+                        if !machine.stop_pending {
+                            machine.stop_pending = true;
+                            self.records
+                                .put_machine(machine)
+                                .map_err(|error| unfinished(&error))?;
+                        }
+                        Ok(())
+                    })
+                });
+                match &stopped {
+                    Err(StopFailed::Gone(error)) => {
+                        return unavailable(self.runtime.as_ref(), error);
+                    }
+                    Err(StopFailed::Unwritten(outcome)) => return outcome.clone(),
+                    _ => {}
                 }
                 if let Err(StopFailed::Refused(error)) = stopped {
                     // Carry any pre-upgrade machine hold (`stop_pending` / `settling.run` /
                     // `last_run`) onto its run record before clearing `stop_pending`, so the
                     // policy guard stays active while termination is still unconfirmed.
-                    if let Some(held_run_id) = machine
-                        .settling
-                        .as_ref()
-                        .map(|settling| settling.run.as_str())
-                        .or(machine.last_run.as_deref())
-                    {
-                        let held_run = match self.records.run(held_run_id) {
-                            Ok(run) => run,
-                            Err(error) => return unfinished(&error),
-                        };
-                        if let Some(mut held_run) = held_run
-                            && held_run.stop_unconfirmed != Some(true)
-                        {
-                            held_run.stop_unconfirmed = Some(true);
-                            if let Err(error) = self.records.put_run(&held_run) {
-                                return unfinished(&error);
-                            }
-                        }
+                    if let Err(error) = self.hold_last_run(machine) {
+                        return unfinished(&error);
                     }
                     machine.state = MachineState::Broken;
                     machine.reason = Some(format!(
                         "what was left running in it could not be stopped when the host rebuilt its records ({error}); destroy it with machine-destroy"
                     ));
+                    machine.stop_pending = true;
+                } else if let Ok(Some(_)) = stopped {
+                    // It took only at its second try: the first was not confirmed, so the
+                    // machine is held, not freed (#3675).
+                    if let Err(error) = self.hold_last_run(machine) {
+                        return unfinished(&error);
+                    }
                     machine.stop_pending = true;
                 } else if !held {
                     machine.state = MachineState::Ready;
@@ -705,7 +820,66 @@ impl Recover<'_> {
             let (code, message) = not_ours(container, owner);
             outcome = outcome.with_warning(code, &format!("machine `{machine}`: {message}"));
         }
+        for machine in &unrecorded {
+            outcome = outcome.with_warning(
+                crate::machines::CONTAINER_UNRECORDED,
+                &crate::machines::unrecorded(machine),
+            );
+        }
         outcome
+    }
+
+    /// Hold the run in flight `run`, which stays `running`, and its machine, for a stop of its
+    /// container that was neither confirmed nor refused (`error`): the runtime went away, or the
+    /// container could not be inspected (#3675). The machine first, which is what holds.
+    fn hold_unconfirmed(
+        &self,
+        machines: &mut BTreeMap<String, MachineRecord>,
+        run: &RunRecord,
+        error: &RuntimeError,
+    ) -> Result<(), Outcome> {
+        if let Some(machine) = machines
+            .get_mut(&run.machine)
+            .filter(|machine| machine.state.is_active() && !machine.stop_pending)
+        {
+            machine.stop_pending = true;
+            self.records
+                .put_machine(machine)
+                .map_err(|error| unfinished(&error))?;
+        }
+        let mut held = run.clone();
+        held.stop_unconfirmed = Some(true);
+        held.stop.get_or_insert_with(|| crate::records::StopRecord {
+            code: "STOP_UNCONFIRMED".to_owned(),
+            message: format!("the runtime did not confirm the stop: {error}"),
+        });
+        if held != *run {
+            self.records
+                .put_run(&held)
+                .map_err(|error| unfinished(&error))?;
+        }
+        Ok(())
+    }
+
+    /// Hold the run `machine` was last busy with (the end it is settling, or else its last run)
+    /// on that run's own record, so the hold is on both (a record from before the machine's own
+    /// flag may hold only on the machine).
+    fn hold_last_run(&self, machine: &MachineRecord) -> Result<(), crate::records::RecordsError> {
+        let Some(id) = machine
+            .settling
+            .as_ref()
+            .map(|settling| settling.run.as_str())
+            .or(machine.last_run.as_deref())
+        else {
+            return Ok(());
+        };
+        if let Some(mut run) = self.records.run(id)?
+            && run.stop_unconfirmed != Some(true)
+        {
+            run.stop_unconfirmed = Some(true);
+            self.records.put_run(&run)?;
+        }
+        Ok(())
     }
 
     /// The journal's intents with no outcome, each tied to what it made by its dispatch id, and

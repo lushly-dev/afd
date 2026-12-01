@@ -472,6 +472,7 @@ fn head_steps(head: &Value, allowed_host: Option<&str>) -> BTreeMap<String, Step
                 starts_late_ms: 0,
                 leaves_process: false,
                 stall_relay: None,
+                timeout_stop_error: None,
             };
             (text(&step["label"]).unwrap(), script)
         })

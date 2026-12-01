@@ -536,10 +536,17 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
 - **Held machines** (the owner's decision: conservative holds). Any stop of a machine's
   container that was refused (not this workspace's to stop), not confirmed by the runtime, or
   could not be inspected holds the machine, wherever it was tried: `run-stop`, the supervisor (a
-  step's stop, its first refusal holding though a later stop of the step took), a checkout whose
-  stop failed (the hold goes with its reason to the rebuild) and the rebuild itself. The hold is
-  on the run (`stopUnconfirmed`) and on the machine (`stopPending`, kept on a `broken` one too)
-  from the moment it is set, and it is never released by what follows: no settle, no later or
+  step's stop, its first try that did not go ahead holding while the step still runs, though a
+  later try of it took), a checkout whose stop failed (held at once, its reason going to the
+  rebuild) and the rebuild itself (a stop it could not inspect, whose runtime went away, or that
+  took only at its second try). The hold is set on both the run (`stopUnconfirmed`) and the
+  machine (`stopPending`, kept on a `broken` one too) at the moment the stop does not go ahead
+  (#3675), in the same hold of the lifecycle lock as the try that failed, so no `run-stop` finds
+  the run in between, and a stop of a run held on one of the two alone (a record from before the
+  machine's own flag, or a write that did not take) puts it on the other, a `run-stop` that takes
+  among them (its answer then says `changed: true`). A retried `run-stop` acts only while the
+  machine's last run is that run: a machine that has taken a later run is that run's, neither held
+  nor restarted for the earlier one. It is never released by what follows: no settle, no later or
   earlier stop that took, no retried `run-stop` (it answers `MACHINE_HELD` and changes nothing)
   and no restart at the run's end, so the network guard's `POLICY_CONFLICT` on its runs stays too
   ([Network](#network)). A process the unconfirmed stop missed may still run, and nothing short
@@ -556,7 +563,12 @@ fills the disk, and an operator never reaches for the runtime's own tools to cle
   the container is (`CONTAINER_UNOWNED` or `CONTAINER_FOREIGN`); an inspection that fails is
   `RUNTIME_UNAVAILABLE`, and the rebuild is tried again. `machine-create` for the branch of a held
   `broken` machine, which would replace it, is refused with `MACHINE_HELD`, its suggestion to
-  destroy it first. The reaper and `host-prune` never touch a held machine or its runs. An
+  destroy it first. A machine whose record names no container (only a record made or damaged by
+  hand: `machine-create` always records it) has nothing to inspect or remove by, so nothing shows
+  it gone: a destroy (with `force`, its running runs held too, not ended), a `run-stop` and the
+  rebuild each leave it `broken` or busy and held, run and machine, remove and stop nothing, and
+  warn `CONTAINER_UNRECORDED`, naming the container's name to put back in the record before a
+  destroy can confirm it gone; a repeated destroy that finds it so says `changed: false`. The reaper and `host-prune` never touch a held machine or its runs. An
   operator finds them in `host-status` (`capacity.machines.held`, their ids) and in `machine-get`
   and `machine-list` (`held: true`), which count a hold on the machine or on any run of it (a
   record from before the machine's own flag may hold only there), and destroys each (tests
@@ -819,8 +831,13 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   container the computer's restart left stopped; a stop the engine refuses leaves the machine
   `broken`, written before the run's end, so no later rebuild finds it busy with nothing running
   and frees it. A stop is refused only when a second try fails too while the runtime answers: one
-  that fails because the runtime went away leaves the run `running` and the rebuild due, to be
-  tried again, and one dropped connection is no refusal. A machine whose container the runtime no longer has is
+  that fails because the runtime went away, or whose container could not be inspected, leaves the
+  run `running` and the rebuild due, to be tried again, and one dropped connection is no refusal.
+  Neither is a confirmation, though: each holds the run and its machine as soon as a try fails,
+  before the runtime is asked whether it went away and before a second try, so a host that stops
+  in between keeps the hold; and a stop that takes at its second try or a later rebuild releases
+  nothing. A hold the rebuild finds on only one of the two records (a write that stopped half way)
+  it puts on the other (#3675). A machine whose container the runtime no longer has is
   `broken`, its reason saying to destroy it, and a hold on it is released once an inspection by
   its name answers there is no such container, since nothing of it can run
   ([Held machines](#clearing)); one left `busy` with no run running has whatever is
@@ -863,7 +880,10 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   pass is tried again at the watcher's next look (every 200 ms) once its wait is over, 100 ms at
   first and doubling to at most 2 s, ownership checked each time, until it is confirmed or the
   container is shown not this workspace's; once the step has ended it is tried at most four more
-  times. A stop that took never releases a hold an earlier one left
+  times. The first try that does not go ahead, refused or not confirmed, holds the run and its
+  machine on their records at once, while the step may still run, and so does a step whose
+  runtime reports it could not stop it at its timeout (`run_step`'s own stop) (#3675). A stop that took never
+  releases a hold an earlier one left
   ([Held machines](#clearing)): the run's last restart, a later step's, a retried `run-stop` and
   the rebuild's all leave it, and only a destroy or the rebuild that confirms the container gone
   releases it. Why a stop did not go ahead is kept on the run apart from its

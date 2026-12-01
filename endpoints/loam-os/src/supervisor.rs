@@ -42,12 +42,15 @@ use crate::runtime::{
 use crate::source::{Source, checkout_commands};
 
 mod checkout;
+mod hold;
+mod observed;
 mod pass_line;
 mod rebuild;
 mod steps;
 mod stop;
 
 use checkout::check_out;
+use observed::{Observed, REASON_MAX, bounded};
 use steps::restart_at_end;
 use stop::{Cause, StepStop};
 
@@ -497,106 +500,6 @@ impl Supervisor {
     }
 }
 
-/// What the supervisor saw of a run, as `run-settle` takes it.
-struct Observed {
-    state: RunState,
-    fault: Option<&'static str>,
-    failed: Option<String>,
-    limit: Option<&'static str>,
-    usage: Option<UsageRecord>,
-    reason: Option<String>,
-    stop_unconfirmed: bool,
-    /// Why a stop of its container did not go ahead, apart from its verdict: the warning's code
-    /// and message, the first one seen.
-    stop: Option<StopNote>,
-    /// The id of the container the run's steps used, as its checkout found it: what the run's
-    /// last restart stops ([`steps::restart_at_end`]).
-    container_id: Option<String>,
-    tree: Option<String>,
-    steps: Vec<Value>,
-    outputs: Vec<OutputRecord>,
-    log: PathBuf,
-}
-
-impl Observed {
-    /// A stop that did not go ahead: the machine is held, and why is kept unless an earlier
-    /// reason was.
-    fn stop_failed(&mut self, error: &RuntimeError) {
-        self.stop_not_done(
-            error.warning().unwrap_or("STOP_UNCONFIRMED"),
-            error.message.clone(),
-        );
-    }
-
-    fn stop_not_done(&mut self, code: &'static str, message: String) {
-        self.stop_unconfirmed = true;
-        self.stop.get_or_insert((code, message));
-    }
-
-    fn host_fault(&mut self, reason: String) {
-        self.state = RunState::Failed;
-        self.fault = Some("host");
-        self.reason = Some(reason);
-    }
-
-    fn into_input(self, id: &str) -> Value {
-        let mut input = json!({
-            "id": id,
-            "state": self.state,
-            "steps": self.steps,
-            "log": self.log.to_string_lossy(),
-            "outputs": self.outputs.iter().map(|output| {
-                let mut value = json!({ "name": output.name });
-                if let Some(bytes) = output.bytes { value["bytes"] = json!(bytes); }
-                if let Some(sha) = &output.sha256 { value["sha256"] = json!(sha); }
-                if let Some(location) = &output.location { value["location"] = json!(location); }
-                if let Some(omitted) = &output.omitted { value["omitted"] = json!(omitted); }
-                value
-            }).collect::<Vec<_>>(),
-        });
-        if let Some(fault) = self.fault {
-            input["fault"] = json!(fault);
-        }
-        if let Some(failed) = self.failed {
-            input["failed"] = json!(failed);
-        }
-        if let Some(limit) = self.limit {
-            input["limit"] = json!(limit);
-        }
-        if let Some(usage) = self.usage {
-            input["usage"] = json!(usage);
-        }
-        if let Some(reason) = self.reason {
-            // Within `run-settle`'s bound, whatever an error said: a refusal for its length would
-            // lose what the supervisor saw.
-            input["reason"] = json!(bounded(&reason, REASON_MAX));
-        }
-        if self.stop_unconfirmed {
-            input["stopUnconfirmed"] = json!(true);
-        }
-        if let Some((code, message)) = self.stop {
-            input["stop"] = json!({ "code": code, "message": bounded(&message, REASON_MAX) });
-        }
-        if let Some(tree) = self.tree {
-            input["tree"] = json!(tree);
-        }
-        input
-    }
-}
-
-/// The longest `reason` `run-settle` takes (`schemas/run-settle.input.json`).
-const REASON_MAX: usize = 2_000;
-
-/// `text`, cut to at most `max` characters with an ellipsis when it was longer.
-fn bounded(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_owned();
-    }
-    let mut kept: String = text.chars().take(max.saturating_sub(1)).collect();
-    kept.push('…');
-    kept
-}
-
 /// Why a run that did not pass was not seen to end, if it was not: the runtime does not answer,
 /// or the machine's container is no longer running (its engine restarted under the step, which
 /// ended the step's `exec` whatever the step did). Read before the supervisor's own stop, which
@@ -837,6 +740,19 @@ fn watched(
                     let found = meter.take(&sample, supervision);
                     breach = breach.or(found);
                 }
+                // The runtime's own stop of the step at its timeout failed: not confirmed, so the
+                // run and its machine are held now, whatever the stop below does (#3675).
+                if let Ok(exit) = &result
+                    && let Some(error) = &exit.stop_error
+                {
+                    stop.refused(
+                        job,
+                        supervision,
+                        "STOP_UNCONFIRMED",
+                        format!("the runtime did not confirm the stop: {error}"),
+                        false,
+                    );
+                }
                 // The runtime ended only the step's `exec` at its timeout: what it left in the
                 // container is stopped now, again if an earlier stop already restarted it.
                 if matches!(&result, Ok(exit) if exit.timed_out) {
@@ -1032,12 +948,21 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             // branch runs on in a machine that says it is ready.
             // Always, whatever a step's own stop did: a restart of the workspace's own container
             // is safe to repeat, and this one is for the run's last step, under the lock.
-            let quiet = restart_at_end(&job, &container, observed.container_id.as_deref());
+            let quiet = restart_at_end(
+                &job,
+                supervision,
+                &container,
+                observed.container_id.as_deref(),
+            );
             // One that takes leaves a hold an earlier stop set as it is: only an operator's
             // destroy, or the rebuild, that confirms the container gone releases it.
             unstopped = quiet.is_err();
             if let Err(error) = &quiet {
-                observed.stop_failed(error);
+                // Held already, under the lock its restart held (`restart_at_end`).
+                observed.stop_not_done(
+                    error.warning().unwrap_or("STOP_UNCONFIRMED"),
+                    error.message.clone(),
+                );
                 if observed.reason.is_none() {
                     observed.reason = Some(format!(
                         "what its steps left running may not have stopped: {error}"
@@ -1063,10 +988,19 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
         // `run-stop` wrote the run's end already: a process a slow `exec` started after its
         // restart, which ended normally before the watcher looked, asked for no stop of its own.
         // Guarded by run and step, so it never touches a later run.
-        let retried = restart_at_end(&job, &container, observed.container_id.as_deref());
+        let retried = restart_at_end(
+            &job,
+            supervision,
+            &container,
+            observed.container_id.as_deref(),
+        );
         // One that takes leaves an earlier hold as it is.
         if let Err(error) = &retried {
-            observed.stop_failed(error);
+            // Held already, under the lock its restart held (`restart_at_end`).
+            observed.stop_not_done(
+                error.warning().unwrap_or("STOP_UNCONFIRMED"),
+                error.message.clone(),
+            );
             unstopped = true;
         }
         observed.state = RunState::Cancelled;
@@ -1204,7 +1138,7 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
                 ) {
                     Ok(_) => {}
                     Err(error) => {
-                        observed.stop_failed(&error);
+                        observed.stop_failed_now(job, supervision, &error, true);
                         observed.failed = Some(step.label.clone());
                         observed.host_fault(format!(
                             "what the step before `{}` left running could not be stopped, so it did not run: {error}",
