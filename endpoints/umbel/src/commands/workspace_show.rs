@@ -28,12 +28,14 @@ struct Handler {
     workspace: Arc<Workspace>,
     first_class: Arc<OnceLock<Vec<String>>>,
     loaded: Arc<OnceLock<Arc<LoadedPlugins>>>,
+    stores: crate::store::Hub,
 }
 
 #[async_trait]
 impl CommandHandler for Handler {
     async fn execute(&self, _input: Value, context: CommandContext) -> CommandResult<Value> {
         let config = self.workspace.config();
+        let is_operator = crate::access::is_operator(&context);
         // `None`: every space (mode `none`, or the operator); else the spaces the caller reads.
         let listed = crate::access::listed_spaces(config, &context);
         let shown = |space: &str| {
@@ -46,7 +48,30 @@ impl CommandHandler for Handler {
             .spaces()
             .iter()
             .filter(|space| shown(space.id.as_str()))
-            .map(|space| json!({ "id": space.id.as_str(), "title": space.title }))
+            .map(|space| {
+                if !is_operator {
+                    return json!({ "id": space.id.as_str(), "title": space.title });
+                }
+                let backend_id = config.backends.backend_of(&space.id);
+                let backend_kind = if backend_id == crate::workspace::EMBEDDED_BACKEND {
+                    "embedded"
+                } else {
+                    "postgres"
+                };
+                let mut entry = json!({
+                    "id": space.id.as_str(),
+                    "title": space.title,
+                    "backend": backend_id,
+                    "backendKind": backend_kind,
+                });
+                if let Some(pg_cfg) = config.backends.backends.iter().find(|b| b.id == backend_id) {
+                    entry["erasureHorizon"] = crate::backends::erasure_horizon_value(
+                        pg_cfg,
+                        config.backends.keyring.as_ref(),
+                    );
+                }
+                entry
+            })
             .collect();
         let plugins: Vec<Value> = self
             .loaded
@@ -101,7 +126,7 @@ impl CommandHandler for Handler {
                 "exact": ["library"],
             })
         };
-        success(json!({
+        let mut data = json!({
             "name": if hosted { Value::Null } else { json!(config.name) },
             "workspace": if hosted {
                 Value::Null
@@ -155,7 +180,30 @@ impl CommandHandler for Handler {
                 "firstClassTools": first_class,
             },
             "plugins": plugins,
-        }))
+        });
+        // Section 7.3: backend names, deployment mode, erasure horizons, and certification are
+        // strictly operator-only; non-operators keep phase 5's exact answer.
+        if is_operator {
+            let instances_str = match config.backends.instances {
+                crate::workspace::Instances::Single => "single",
+                crate::workspace::Instances::Shared => "shared",
+            };
+            data["deployment"] = json!({
+                "instances": instances_str,
+                "state": config.backends.state,
+            });
+            if crate::backends::has_backend_config(config) {
+                let ws = Arc::clone(&self.workspace);
+                let stores = Arc::clone(&self.stores);
+                let backends = crate::store::store_blocking(move || {
+                    crate::backends::workspace_show_backends(&ws, &stores)
+                })
+                .await
+                .unwrap_or_default();
+                data["backends"] = Value::Array(backends);
+            }
+        }
+        success(data)
     }
 }
 
@@ -164,6 +212,7 @@ pub(crate) fn workspace_show(
     workspace: Arc<Workspace>,
     first_class: Arc<OnceLock<Vec<String>>>,
     loaded: Arc<OnceLock<Arc<LoadedPlugins>>>,
+    stores: crate::store::Hub,
 ) -> Builtin {
     let definition = CommandDefinition::new(
         "workspace-show",
@@ -173,6 +222,7 @@ pub(crate) fn workspace_show(
             workspace,
             first_class,
             loaded,
+            stores,
         },
     )
     .with_category("workspace")

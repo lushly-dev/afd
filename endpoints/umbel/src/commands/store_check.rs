@@ -200,6 +200,18 @@ impl CommandHandler for Handler {
         if let Some(refused) = super::operator_only(&self.workspace, &context, "store-check") {
             return failure(refused);
         }
+        if crate::backends::has_backend_config(self.workspace.config())
+            && !crate::access::is_operator(&context)
+        {
+            return failure(
+                CommandError::new(
+                    afd::error_codes::COMMAND_NOT_EXPOSED,
+                    "store-check is CLI-only and operator-only when PostgreSQL backends are configured",
+                )
+                .with_suggestion("Run `umbel call store-check` at the host's command line.")
+                .with_retryable(false),
+            );
+        }
         let (space, _filter) = match view(&self.workspace, &input, &context) {
             Ok(view) => view,
             Err(error) => return failure(error),

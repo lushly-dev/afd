@@ -257,7 +257,11 @@ impl PgKeyAdmin {
     }
 
     fn verify_current_epoch_locked(&self, lease: &RotationLease) -> Result<u64, StoreError> {
-        let _ = self.keyring.backend().resume_pending_destructions()?;
+        let _ = self
+            .keyring
+            .backend()
+            .resume_pending_destructions()
+            .map_err(tag_keyring_unavailable)?;
         let head = self.read_head_on(lease.conn())?;
         if head.retired_move_id.is_some() {
             return Err(StoreError::Retired {
@@ -269,11 +273,11 @@ impl PgKeyAdmin {
         let _ = self.reconcile_keyring_epochs_from_meta(lease.conn(), current)?;
         // Bypass the in-memory cache so reopen always proves the backing keyring and key service
         // can still unwrap the current epoch key.
-        let _ = self.keyring.backend().load_epoch_key(
-            &self.backend_id,
-            self.schema.as_str(),
-            current,
-        )?;
+        let _ = self
+            .keyring
+            .backend()
+            .load_epoch_key(&self.backend_id, self.schema.as_str(), current)
+            .map_err(tag_keyring_unavailable)?;
         Ok(current)
     }
 
@@ -307,17 +311,19 @@ impl PgKeyAdmin {
         }
 
         let scheduled = self.scheduled_period_id(now_ms());
-        let (_key, _period_id) = self.keyring.ensure_epoch_key_in_allocation(
-            &self.backend_id,
-            self.schema.as_str(),
-            current,
-            PeriodAllocation::ActiveOrNext { scheduled },
-        )?;
-        self.keyring.backend().mark_epoch_current(
-            &self.backend_id,
-            self.schema.as_str(),
-            current,
-        )?;
+        let (_key, _period_id) = self
+            .keyring
+            .ensure_epoch_key_in_allocation(
+                &self.backend_id,
+                self.schema.as_str(),
+                current,
+                PeriodAllocation::ActiveOrNext { scheduled },
+            )
+            .map_err(tag_keyring_unavailable)?;
+        self.keyring
+            .backend()
+            .mark_epoch_current(&self.backend_id, self.schema.as_str(), current)
+            .map_err(tag_keyring_unavailable)?;
         self.record_meta_epoch_on(lease.conn(), current, "current", true)?;
         Ok(current)
     }
@@ -670,7 +676,8 @@ impl PgKeyAdmin {
         let keyring_epochs: HashMap<u64, crate::keyring::EpochState> = self
             .keyring
             .backend()
-            .list_epochs(&self.backend_id, self.schema.as_str())?
+            .list_epochs(&self.backend_id, self.schema.as_str())
+            .map_err(tag_keyring_unavailable)?
             .into_iter()
             .map(|e| (e.epoch, e.state))
             .collect();
@@ -688,11 +695,10 @@ impl PgKeyAdmin {
                 )));
             }
             Some(crate::keyring::EpochState::Created) => {
-                self.keyring.backend().mark_epoch_current(
-                    &self.backend_id,
-                    self.schema.as_str(),
-                    current_epoch,
-                )?;
+                self.keyring
+                    .backend()
+                    .mark_epoch_current(&self.backend_id, self.schema.as_str(), current_epoch)
+                    .map_err(tag_keyring_unavailable)?;
             }
             Some(crate::keyring::EpochState::Current) => {}
         }
@@ -707,21 +713,19 @@ impl PgKeyAdmin {
                     )));
                 }
                 ("current", Some(crate::keyring::EpochState::Created)) => {
-                    self.keyring.backend().mark_epoch_current(
-                        &self.backend_id,
-                        self.schema.as_str(),
-                        ep,
-                    )?;
+                    self.keyring
+                        .backend()
+                        .mark_epoch_current(&self.backend_id, self.schema.as_str(), ep)
+                        .map_err(tag_keyring_unavailable)?;
                 }
                 (
                     "retired",
                     Some(crate::keyring::EpochState::Created | crate::keyring::EpochState::Current),
                 ) => {
-                    self.keyring.backend().mark_epoch_retired(
-                        &self.backend_id,
-                        self.schema.as_str(),
-                        ep,
-                    )?;
+                    self.keyring
+                        .backend()
+                        .mark_epoch_retired(&self.backend_id, self.schema.as_str(), ep)
+                        .map_err(tag_keyring_unavailable)?;
                 }
                 ("destroyed", Some(_)) => {
                     // Validate under `head FOR UPDATE` + step 4b RLS + 17-table reference count
@@ -731,6 +735,7 @@ impl PgKeyAdmin {
                     match self
                         .keyring
                         .destroy_epoch_key(&self.backend_id, self.schema.as_str(), ep)
+                        .map_err(tag_keyring_unavailable)
                     {
                         Ok(_) => {
                             replayed_destroyed.insert(ep);
@@ -978,6 +983,15 @@ impl PgKeyAdmin {
             .keyring
             .destroy_epoch_key(&self.backend_id, self.schema.as_str(), epoch)?;
         Ok(())
+    }
+}
+
+fn tag_keyring_unavailable(err: StoreError) -> StoreError {
+    match err {
+        err @ StoreError::Unavailable { .. } => {
+            StoreError::Invalid(format!("KEYRING_UNAVAILABLE: {err}"))
+        }
+        other => other,
     }
 }
 

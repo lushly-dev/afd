@@ -125,7 +125,10 @@ pub(crate) struct RevRange {
 }
 
 impl RevRange {
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     fn add(&mut self, from: u64, to: u64, count: u64) {
         self.from_rev = if self.count == 0 {
             from
@@ -178,7 +181,10 @@ impl Ledger {
     }
 
     /// Invocation `call` forgot or erased at least one memory record (phase 5 section 8.5).
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn note_erased(&self, call: &str) {
         self.with(call, |record| record.erased = true);
     }
@@ -204,7 +210,10 @@ impl Ledger {
 
     /// Invocation `call` put or decided a declared record of `space` whose stored access set is
     /// `tokens`.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn note_record_access(&self, call: &str, space: &str, tokens: &[String]) {
         self.invocation(call, |invocation| {
             let mut tokens = tokens.to_vec();
@@ -237,7 +246,10 @@ impl Ledger {
 
     /// Invocation `call` wrote `count` memory revisions from `from` to `to` (another process may
     /// have written between them).
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn note_memory(&self, call: &str, from: u64, to: u64, count: u64) {
         self.with(call, |record| {
             record.used = true;
@@ -248,7 +260,10 @@ impl Ledger {
     }
 
     /// The host assigned `authority` to the memory records invocation `call` wrote.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn note_authority(&self, call: &str, authority: &str) {
         self.with(call, |record| {
             record.authority = match std::mem::take(&mut record.authority) {
@@ -260,13 +275,19 @@ impl Ledger {
     }
 
     /// The host performed a confirmation in invocation `call`, `{ by, at, priorAuthority }`.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn note_confirmation(&self, call: &str, confirmation: serde_json::Value) {
         self.with(call, |record| record.confirmation = Some(confirmation));
     }
 
     /// The host performed an erase in invocation `call`, `{ erasers, count, request, plan }`.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn note_erasure(&self, call: &str, erasure: serde_json::Value) {
         self.with(call, |record| record.erasure = Some(erasure));
     }

@@ -148,6 +148,14 @@ pub trait Forward: Send + Sync {
     /// Whether `command` goes to the server; one that does not runs in this process, as [`run`]
     /// runs it.
     fn forwards(&self, command: &str) -> bool;
+    /// Whether `command` goes to the server for the workspace at `workspace`: defaults to
+    /// [`Self::forwards`], and lets an embedder keep a command local when that workspace's
+    /// configuration restricts it to the command line (such as `store-show` on a PostgreSQL or
+    /// hosted workspace).
+    fn forwards_in(&self, workspace: &Path, command: &str) -> bool {
+        let _ = workspace;
+        self.forwards(command)
+    }
     /// `command` with `input`, on the server of the workspace at `workspace` (found as [`run`]
     /// finds it): its result, or why it could not be reached. `confirmed` is `--yes`, which the
     /// server reads as the caller's acknowledgement of a confirmation (`confirm: true`).
@@ -364,6 +372,13 @@ where
             (command.clone(), Target::Words(rest.to_vec()), flags)
         }
         Verb::External(words) => {
+            #[cfg(feature = "store-postgres")]
+            if matches!(
+                words.as_slice(),
+                [domain, action, flag] if domain == "store" && action == "certify" && flag == "--child"
+            ) {
+                return Box::pin(run_certify_child_cli(cli.workspace.as_deref())).await;
+            }
             let (words, flags) = parse::split_flags(&words);
             match parse::project(&words) {
                 Ok((command, rest)) => (command, Target::Words(rest), flags),
@@ -388,10 +403,20 @@ where
                 }
             };
             if let Some(forward) = forward {
+                let workspace = discover(
+                    cli.workspace.as_deref(),
+                    environment.workspace.as_ref(),
+                    &environment.cwd,
+                )
+                .ok()
+                .map(|located| located.root);
                 let taken = request
                     .commands
                     .iter()
-                    .filter(|command| forward.forwards(&command.command))
+                    .filter(|command| match workspace.as_deref() {
+                        Some(root) => forward.forwards_in(root, &command.command),
+                        None => forward.forwards(&command.command),
+                    })
                     .count();
                 // An empty batch goes there too: nothing here opens the workspace for one.
                 if taken == request.commands.len() {
@@ -443,16 +468,18 @@ where
         let Some(workspace) = locate(&cli.workspace, environment, &mut writers) else {
             return 1;
         };
-        return Box::pin(forward_command(
-            forward,
-            &workspace,
-            &command,
-            input,
-            &flags,
-            environment,
-            &mut writers,
-        ))
-        .await;
+        if forward.forwards_in(&workspace, &command) {
+            return Box::pin(forward_command(
+                forward,
+                &workspace,
+                &command,
+                input,
+                &flags,
+                environment,
+                &mut writers,
+            ))
+            .await;
+        }
     }
     let Some(host) = open_host(
         &cli.workspace,
@@ -883,6 +910,26 @@ fn read_batch_request(argument: &str, cwd: &Path) -> Result<BatchRequest<Value>,
         return Err("A batch request is a JSON object: {\"commands\":[...]}".to_owned());
     }
     serde_json::from_value(value).map_err(|error| format!("Invalid batch request: {error}"))
+}
+
+#[cfg(feature = "store-postgres")]
+async fn run_certify_child_cli(workspace: Option<&Path>) -> i32 {
+    let workspace = workspace.map(Path::to_path_buf);
+    let outcome = crate::store::store_blocking(move || {
+        crate::backends::cert::run_certify_child(workspace.as_deref())
+    })
+    .await;
+    match outcome {
+        Ok(Ok(())) => 0,
+        Ok(Err(error)) => {
+            eprintln!("store-certify child failed: {error}");
+            1
+        }
+        Err(join_error) => {
+            eprintln!("store-certify child panicked: {join_error}");
+            1
+        }
+    }
 }
 
 #[cfg(test)]

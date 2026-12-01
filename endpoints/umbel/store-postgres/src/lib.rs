@@ -44,6 +44,7 @@ pub mod keyring;
 pub mod keyservice;
 pub mod lane;
 pub mod memory;
+pub mod meta;
 pub mod migrate;
 pub mod mirrors;
 mod records;
@@ -78,7 +79,7 @@ pub use index::{
     set_upload_after_chunk_hook,
 };
 pub use index::{
-    DEFAULT_DELETE_GRACE, INDEX_CHUNK_BYTES, PgDirectory, PgIndex,
+    DEFAULT_DELETE_GRACE, INDEX_CHUNK_BYTES, InstanceCacheRoot, PgDirectory, PgIndex,
     cleanup_unregistered_index_caches, cleanup_unregistered_index_caches_from_db,
     remove_space_index_cache,
 };
@@ -102,6 +103,13 @@ pub use lane::mirrors::{
 pub use memory::PgMemoryStore;
 #[cfg(feature = "testkit")]
 pub use memory::testkit_carry::carry_memory_keys_after_import;
+pub use memory::testkit_carry::carry_memory_keys_between_schemas;
+pub use meta::{
+    CRATE_NAME, CRATE_VERSION, ScratchFault, SpaceEpochDiagnostics, StoredCertification,
+    cleanup_scratch_space_meta, inspect_space_epochs, load_certification,
+    query_row_epoch_for_certify, record_certification, register_space, seed_scratch_fault,
+    space_schema_exists,
+};
 pub use migrate::{
     MigrationReport, MigrationStatus, RlsCheckReport, check_database_schemas, check_rls,
     check_schema_version, drop_space_schema, migrate_meta, migrate_space,
@@ -130,7 +138,10 @@ pub use seal::{
     partition_lookup_value, seal_memory_part, seal_mirror, seal_value, unpad, unwrap_data_key,
     verify_attest_mac, wrap_data_key,
 };
-pub use space::{DEFAULT_ID_CACHE_CAPACITY, DEFAULT_ID_CACHE_TTL, PgSpaceContext, SortedIdCache};
+pub use space::{
+    DEFAULT_ID_CACHE_CAPACITY, DEFAULT_ID_CACHE_TTL, PgSpaceContext, SortedIdCache,
+    enable_certify_crash_points,
+};
 pub use tx::{
     AdvisoryNamespace, HeadRow, TxAccess, TxMode, advisory_lock_key, begin_read_tx,
     begin_space_write_tx, begin_write_tx, check_readable_head, format_bytea_array, lock_head,

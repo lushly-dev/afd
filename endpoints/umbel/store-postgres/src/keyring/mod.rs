@@ -404,6 +404,24 @@ pub trait KeyringBackend: Send + Sync {
     /// # Errors
     /// [`StoreError::Unavailable`] / [`StoreError::Io`].
     fn record_backup_verified(&self, verified_at_ms: i64) -> Result<(), StoreError>;
+
+    /// Copy `epochs` from `src_schema` into `dst_schema` under the same `backend_id` (preserving
+    /// raw 32-byte [`EpochKey`] material re-bound to `dst_schema`'s AAD), bumping `generation`.
+    ///
+    /// Used by conformance `Hooks::carry_keys` (in both `store-certify` and `store-postgres`
+    /// conformance tests) so an archive exported from one scratch schema unwraps identically in a
+    /// sibling scratch schema.
+    ///
+    /// # Errors
+    /// [`StoreError::EpochMissing`] / [`StoreError::Unavailable`] / [`StoreError::Corrupt`] /
+    /// [`StoreError::Io`].
+    fn copy_epoch_keys(
+        &self,
+        backend_id: &str,
+        src_schema: &str,
+        dst_schema: &str,
+        epochs: &[u64],
+    ) -> Result<(), StoreError>;
 }
 
 /// High-level keyring handle pairing a [`KeyringBackend`] with a 30-second generation-checked,
@@ -680,6 +698,52 @@ impl Keyring {
             .get_or_load_long_lived(self.backend.as_ref(), name)?;
         self.notify_reaper();
         Ok(key)
+    }
+
+    /// Load an existing long-lived key without creating one if absent (read-only path for
+    /// `workspace-doctor`, verification, and space opens).
+    ///
+    /// # Errors
+    /// [`StoreError::NotFound`] if the key is not provisioned, or [`StoreError`] from the backend.
+    pub fn load_long_lived_key(
+        &self,
+        name: &str,
+    ) -> Result<Zeroizing<[u8; KEY_BYTES]>, StoreError> {
+        let key = self.cache.load_long_lived(self.backend.as_ref(), name)?;
+        self.notify_reaper();
+        Ok(key)
+    }
+
+    /// Copy `epochs` from `src_schema` to `dst_schema` in the underlying keyring backend and
+    /// refresh this cache's generation.
+    ///
+    /// # Errors
+    /// [`StoreError`] from the underlying backend.
+    pub fn copy_epoch_keys(
+        &self,
+        backend_id: &str,
+        src_schema: &str,
+        dst_schema: &str,
+        epochs: &[u64],
+    ) -> Result<(), StoreError> {
+        self.backend
+            .copy_epoch_keys(backend_id, src_schema, dst_schema, epochs)?;
+        // Evict every overwritten epoch from the in-memory cache so the next open reloads the
+        // copied key material rather than reusing a pre-copy cached entry for the same epoch.
+        for &epoch in epochs {
+            self.cache.evict_epoch(backend_id, dst_schema, epoch);
+        }
+        let _ = self.cache.force_refresh(self.backend.as_ref());
+        self.notify_reaper();
+        Ok(())
+    }
+
+    /// Evict a set of `(backend_id, schema_name, epoch)` entries from this instance's in-memory
+    /// cache. Used after another [`Keyring`] instance overwrites epoch key material in place.
+    pub(crate) fn evict_epochs(&self, backend_id: &str, schema_name: &str, epochs: &[u64]) {
+        for &epoch in epochs {
+            self.cache.evict_epoch(backend_id, schema_name, epoch);
+        }
     }
 
     /// Inspect whether `(backend_id, schema_name, epoch)` is currently cached in memory.

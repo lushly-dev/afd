@@ -190,7 +190,10 @@ pub(crate) enum ModelState {
 }
 
 /// One configured model's resolved metadata and load outcome.
-#[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "store-embedded", feature = "store-postgres")),
+    allow(dead_code)
+)]
 pub(crate) struct ModelSlot {
     pub(crate) config: ModelConfig,
     pub(crate) model_id: ModelId,
@@ -276,7 +279,10 @@ pub(crate) enum GateState {
 }
 
 impl GateState {
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     #[must_use]
     pub(crate) fn is_passed(&self) -> bool {
         matches!(self, Self::Passed { .. })
@@ -671,7 +677,10 @@ impl MeaningHub {
     }
 
     /// The configured model slot for `space`, if `[spaces.<id>.meaning]` is configured.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn space_model(&self, space: &str) -> Option<&ModelSlot> {
         let meaning = self
             .workspace
@@ -684,13 +693,19 @@ impl MeaningHub {
     }
 
     /// All configured models, by id.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn models(&self) -> &BTreeMap<String, ModelSlot> {
         &self.models
     }
 
     /// The loaded `Embedder` for `space`, if `[spaces.<id>.meaning]` is configured and loaded.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn space_embedder(&self, space: &str) -> Option<Arc<dyn Embedder>> {
         match &self.space_model(space)?.state {
             ModelState::Loaded(embedder) => Some(Arc::clone(embedder)),
@@ -699,7 +714,10 @@ impl MeaningHub {
     }
 
     /// Whether `space` has a configured model that failed to load.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn space_model_failed(&self, space: &str) -> Option<&ModelProblem> {
         match &self.space_model(space)?.state {
             ModelState::Failed(problem) => Some(problem),
@@ -709,7 +727,10 @@ impl MeaningHub {
 
     /// The loaded `Embedder` and configured weight if meaning is currently served for
     /// `(space, plugin, kind)` (model loaded AND cached gate report passed).
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn serving(
         &self,
         space: &str,
@@ -734,7 +755,10 @@ impl MeaningHub {
     }
 
     /// Whether meaning is currently served for `(space, plugin, kind)`.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     #[must_use]
     pub(crate) fn is_served(&self, space: &str, plugin: &str, kind: &str) -> bool {
         self.serving(space, plugin, kind).is_some()

@@ -19,13 +19,16 @@ use crate::workspace::Workspace;
 /// (`store-records-reindex`, `store-records-eval`, and `store-documents-hold`; records host
 /// specification, section 12), whose kept inputs are all non-content metadata.
 pub(super) fn digest_commands(loaded: &LoadedPlugins) -> DigestCommands {
-    #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(unused_mut)
+    )]
     let mut commands: DigestCommands = loaded
         .gate
         .iter()
         .filter_map(|(name, entry)| entry.digest.clone().map(|keep| (name.clone(), keep)))
         .collect();
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     for (name, kept) in [
         (
             crate::commands::STORE_RECORDS_REINDEX,

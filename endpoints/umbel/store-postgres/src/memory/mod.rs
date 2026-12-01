@@ -13,7 +13,6 @@ pub(crate) mod mutate;
 pub(crate) mod read;
 pub(crate) mod recall;
 pub(crate) mod rotation;
-#[cfg(feature = "testkit")]
 pub mod testkit_carry;
 pub(crate) mod write;
 

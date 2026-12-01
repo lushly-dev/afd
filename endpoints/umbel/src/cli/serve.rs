@@ -38,6 +38,10 @@ pub(super) async fn serve(
     out: &mut dyn Write,
 ) -> Result<(), HostError> {
     let signals = Signals::install();
+    // Phase 6: verify configured PostgreSQL backends (reachability, server major/EOL, pooling
+    // proxy, schema version, runtime-role keyring separation, and Space/Full certification)
+    // before binding any listener or serving stdio.
+    host.check_backends_at_start()?;
     // The full catch-up of the event streams (a stream damaged by hand is repaired too), under
     // the workspace lock, before a client can ask for events. It runs before the runtime is busy
     // with any request, so blocking here is brief.

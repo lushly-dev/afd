@@ -11,8 +11,9 @@ use umbel_store_embedded::{
 use super::SpaceStores;
 use crate::workspace::{SpaceId, Workspace};
 
-/// The stores of every space of a workspace, opened on first use through [`EmbeddedBackend`].
-pub(crate) struct Stores {
+/// The embedded stores of every embedded space of a workspace, opened on first use through
+/// [`EmbeddedBackend`].
+pub(crate) struct EmbeddedStores {
     workspace: Arc<Workspace>,
     backend: EmbeddedBackend,
     opened: Mutex<BTreeMap<String, Arc<SpaceStores>>>,
@@ -21,7 +22,7 @@ pub(crate) struct Stores {
     connections: ConnectionLimit,
 }
 
-impl Stores {
+impl EmbeddedStores {
     pub(crate) fn new(workspace: Arc<Workspace>) -> Self {
         let connections = workspace.connection_limit().clone();
         let options = StoreOptions {
@@ -130,9 +131,9 @@ impl Stores {
             index: embedded.handle.index,
             memory: sqlite_memory.clone(),
             admin,
-            sqlite: embedded.sqlite,
-            tantivy: embedded.tantivy,
-            sqlite_memory,
+            sqlite: Some(embedded.sqlite),
+            tantivy: Some(embedded.tantivy),
+            sqlite_memory: Some(sqlite_memory),
         });
         opened.insert(space.to_owned(), Arc::clone(&stores));
         Ok(stores)

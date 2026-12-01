@@ -4824,13 +4824,16 @@ dependencies = [
  "umbel-sdk",
  "umbel-store",
  "umbel-store-embedded",
+ "umbel-store-postgres",
  "umbel-testkit-idp",
+ "umbel-testkit-pg",
  "umbel-windows",
  "url",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-io",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]

@@ -718,6 +718,61 @@ impl KeyringBackend for FilesKeyring {
         state.last_verified_at_ms = Some(verified_at_ms);
         save_state(guard.root_dir, &state)
     }
+
+    fn copy_epoch_keys(
+        &self,
+        backend_id: &str,
+        src_schema: &str,
+        dst_schema: &str,
+        epochs: &[u64],
+    ) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        let guard = self.acquire_lock()?;
+        let mut state = load_state(guard.root_dir)?;
+        let Some(src_dir) = open_epoch_dir(guard.root_dir, backend_id, src_schema, false)? else {
+            return Err(StoreError::EpochMissing {
+                epoch: epochs.first().copied().unwrap_or(1),
+            });
+        };
+        let dst_dir =
+            open_epoch_dir(guard.root_dir, backend_id, dst_schema, true)?.ok_or_else(|| {
+                StoreError::Corrupt("failed to open destination epoch dir".to_owned())
+            })?;
+        let now = now_ms();
+        for &ep in epochs {
+            let src_key = epoch_map_key(backend_id, src_schema, ep);
+            let src_rec = state
+                .epochs
+                .get(&src_key)
+                .cloned()
+                .ok_or(StoreError::EpochMissing { epoch: ep })?;
+            if src_rec.state.as_live().is_none() {
+                return Err(StoreError::EpochMissing { epoch: ep });
+            }
+            let filename = epoch_filename(ep);
+            if !src_dir.exists_no_follow(&filename)? {
+                return Err(StoreError::EpochMissing { epoch: ep });
+            }
+            let raw = read_key_in_dir(&src_dir, &filename)?;
+            dst_dir.atomic_replace_0600(&filename, &*raw)?;
+            let dst_key = epoch_map_key(backend_id, dst_schema, ep);
+            state.epochs.insert(
+                dst_key,
+                StoredEpochRecord {
+                    backend_id: backend_id.to_owned(),
+                    schema_name: dst_schema.to_owned(),
+                    epoch: ep,
+                    period_id: src_rec.period_id,
+                    state: src_rec.state,
+                    created_at: now,
+                    switched_at: src_rec.switched_at,
+                    retired_at: src_rec.retired_at,
+                },
+            );
+        }
+        state.generation = state.generation.saturating_add(1);
+        save_state(guard.root_dir, &state)
+    }
 }
 
 fn validate_path_segment(label: &str, value: &str) -> Result<(), StoreError> {

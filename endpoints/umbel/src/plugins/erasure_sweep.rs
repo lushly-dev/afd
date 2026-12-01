@@ -25,8 +25,6 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use umbel_sdk::HostTask;
-#[cfg(feature = "store-embedded")]
-use umbel_store::MemoryStore;
 use umbel_store::outbox::ErasureNotice;
 
 use super::compiled::CompiledPlugin;
@@ -38,7 +36,10 @@ use crate::workspace::SpaceId;
 pub(crate) const SWEEPING_PLUGINS: &[&str] = &["knowledge"];
 
 /// The entries one drain reads from a space's log at a time.
-#[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "store-embedded", feature = "store-postgres")),
+    allow(dead_code)
+)]
 const PAGE: u32 = 16;
 
 /// One loaded instance of a compiled plugin that the host sweeps.
@@ -217,14 +218,14 @@ impl ErasureDrain {
         )
     }
 
-    #[cfg(not(feature = "store-embedded"))]
+    #[cfg(not(any(feature = "store-embedded", feature = "store-postgres")))]
     fn drain_one(&self, _: &ErasureSweeper, _: &SpaceId, _: &mut Drained) {
         let _ = &self.stores;
     }
 
     /// The entries `sweeper` has not swept in `space`, until none is left or one fails; then a
     /// checkpoint when it swept any.
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn drain_one(&self, sweeper: &ErasureSweeper, space: &SpaceId, drained: &mut Drained) {
         let store = match self.stores.memory(space.as_str()) {
             Ok(store) => store,
@@ -272,28 +273,44 @@ impl ErasureDrain {
         }
     }
 
-    /// After a space's sweeps, a reporting checkpoint of its document store with no lock wait, as
-    /// a redacting batch runs (phase 4 section 9.1): the redacted bytes leave the write-ahead log
-    /// now, or at a later checkpoint when a reader holds it.
-    #[cfg(feature = "store-embedded")]
+    /// After a space's sweeps, a reporting checkpoint of its embedded document store with no lock
+    /// wait, as a redacting batch runs (phase 4 section 9.1): the redacted bytes leave the
+    /// write-ahead log now, or at a later checkpoint when a reader holds it. PostgreSQL spaces
+    /// erase by data-key deletion and need no WAL truncation.
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn checkpoint(&self, space: &SpaceId) {
-        let state = self
-            .stores
-            .space(space.as_str())
-            .and_then(|stores| stores.sqlite.truncate_wal());
-        match state {
-            Ok(umbel_store_embedded::WalCheckpoint::Clean) => {}
-            Ok(umbel_store_embedded::WalCheckpoint::Pending) => {
-                tracing::info!(target: "umbel::erasure", space = %space, "a reader holds the store's log; a later checkpoint clears what the sweep redacted");
+        #[cfg(feature = "store-embedded")]
+        {
+            match self.stores.space(space.as_str()) {
+                Ok(stores) => {
+                    if let Some(sqlite) = &stores.sqlite {
+                        match sqlite.truncate_wal() {
+                            Ok(umbel_store_embedded::WalCheckpoint::Clean) => {}
+                            Ok(umbel_store_embedded::WalCheckpoint::Pending) => {
+                                tracing::info!(target: "umbel::erasure", space = %space, "a reader holds the store's log; a later checkpoint clears what the sweep redacted");
+                            }
+                            Err(error) => {
+                                tracing::warn!(target: "umbel::erasure", space = %space, %error, "the checkpoint after the erasure sweep failed");
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(target: "umbel::erasure", space = %space, %error, "the checkpoint after the erasure sweep failed");
+                }
             }
-            Err(error) => {
-                tracing::warn!(target: "umbel::erasure", space = %space, %error, "the checkpoint after the erasure sweep failed");
-            }
+        }
+        #[cfg(not(feature = "store-embedded"))]
+        {
+            let _ = space;
         }
     }
 
     /// One entry's sweep: whether it answered a success. Logs its receipt, or its code.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     fn sweep(&self, sweeper: &ErasureSweeper, space: &SpaceId, notice: &ErasureNotice) -> bool {
         let mut context = afd::CommandContext::new();
         // No dispatch id: no gate holds a ledger slot for the sweep, so it notes nothing.

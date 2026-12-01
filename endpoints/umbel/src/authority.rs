@@ -14,7 +14,10 @@
 
 // The memory services (feature `store-embedded`) and the CLI (feature `cli`) use these.
 #![cfg_attr(
-    not(all(feature = "cli", feature = "store-embedded")),
+    not(all(
+        feature = "cli",
+        any(feature = "store-embedded", feature = "store-postgres")
+    )),
     allow(dead_code)
 )]
 

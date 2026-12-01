@@ -166,6 +166,11 @@ fn run(
     path: &str,
     now_ms: i64,
 ) -> Result<Value, CommandError> {
+    if workspace.config().backends.backend_of(space) != crate::workspace::EMBEDDED_BACKEND {
+        return Err(command_error(&umbel_store::StoreError::Unsupported(
+            "store-restore restores embedded SQLite/Tantivy backups only; PostgreSQL archive restore arrives in phase 6 step 6".to_owned(),
+        )));
+    }
     let backup = backup_source(workspace, path)?;
     let manifest = read_manifest(&backup)?;
     if manifest.get("scope").and_then(Value::as_str) == Some("workspace") {

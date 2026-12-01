@@ -618,6 +618,66 @@ fn the_commands_that_stay_local_are_those_only_the_command_line_reaches() {
     }
 }
 
+#[test]
+fn store_show_forwards_only_on_embedded_workspaces_and_stays_local_with_backends() {
+    use umbel::cli::Forward;
+    let forwarder = Forwarder::default();
+
+    // Embedded-only mode `none` workspace: `store-show` is on MCP and forwards to the server.
+    let (_embedded_dir, embedded_root) = crate::support::workspace(crate::support::EXAMPLE);
+    assert!(
+        forwarder.forwards_in(&embedded_root, "store-show"),
+        "embedded mode-none workspace should forward store-show"
+    );
+
+    // Workspace with PostgreSQL backend configuration: `store-show` is CLI-only and stays local.
+    let pg_dir = tempfile::tempdir().expect("tempdir");
+    let pw = pg_dir.path().join("pw");
+    std::fs::write(&pw, "secret\n").expect("write pw");
+    let toml = format!(
+        r#"config_version = 9
+default_space = "main"
+
+[spaces.main]
+title = "Main"
+backend = "pg"
+
+[keyring]
+kind = "files"
+
+[backends.pg]
+kind = "postgres"
+host = "127.0.0.1"
+port = 5432
+database = "umbel"
+user = "umbel_runtime"
+password_file = "{}"
+"#,
+        pw.display()
+    );
+    std::fs::write(pg_dir.path().join("umbel.toml"), &toml).expect("write umbel.toml");
+    umbel::workspace::ConfigFile::parse(&toml)
+        .and_then(|file| file.into_config(pg_dir.path()))
+        .expect("valid v9 pg workspace config");
+    assert!(
+        !forwarder.forwards_in(pg_dir.path(), "store-show"),
+        "backend-configured workspace must route store-show locally instead of forwarding over MCP"
+    );
+
+    // Invalid or missing `umbel.toml` must keep `store-show` local (never mask local errors by
+    // forwarding over MCP), and reading config must never create a `state/` directory.
+    let bad_dir = tempfile::tempdir().expect("bad tempdir");
+    std::fs::write(bad_dir.path().join("umbel.toml"), "not valid toml [[[").unwrap();
+    assert!(
+        !forwarder.forwards_in(bad_dir.path(), "store-show"),
+        "invalid umbel.toml must keep store-show local"
+    );
+    assert!(
+        !pg_dir.path().join("state").exists(),
+        "forwards_in must inspect config alone without creating state/"
+    );
+}
+
 /// `loam-os` with the environment that could redirect it removed.
 fn binary(root: &Path, args: &[&str]) -> std::process::Command {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_loam-os"));

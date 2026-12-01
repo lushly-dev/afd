@@ -6,41 +6,34 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Value, json};
 use tokio_postgres::Transaction;
-#[cfg(feature = "testkit")]
-use umbel_store::archive::base64url_decode;
-use umbel_store::archive::{ArchiveItem, ArchiveMemoryKey, MemoryArchiveState, base64url_encode};
+use umbel_store::archive::{
+    ArchiveItem, ArchiveMemoryKey, MemoryArchiveState, base64url_decode, base64url_encode,
+};
 use umbel_store::memory::{MemoryFlag, format_instant};
 use umbel_store::{ContentHash, StoreError, canonical_json};
 
 use crate::error::map_pg_error;
-#[cfg(feature = "testkit")]
 use crate::mirrors::{MemoryKeyMirror, MemoryRecordMirror, MemoryVersionMirror};
 use crate::seal::{
     AAD_VERSION_V1, AAD_VERSION_V2, DataKey, EpochKey, LookupDomain, LookupKey, MemoryAad,
     MemorySealPart, access_lookups, canonical_access_tokens, derive_partition_lookup_key,
-    lookup_value, open_memory_part, partition_id_lookup, partition_lookup_value,
+    lookup_value, open_memory_part, open_mirror, partition_id_lookup, partition_lookup_value,
+    seal_mirror, unwrap_data_key,
 };
-#[cfg(feature = "testkit")]
-use crate::seal::{open_mirror, seal_mirror, unwrap_data_key};
 use crate::space::{EpochKeyMap, parse_rev_i64};
 
 use super::codec::{
-    CHANGE_SELECT, KEY_SELECT, MARKER_SELECT, MemoryMarkerPayload, OpenedKeyRow, PendingKeyMirror,
-    RECORD_COL_COUNT, RECORD_SELECT_ALIASED, VERSION_SELECT_ALIASED, decode_memory_flags,
-    epoch_to_i64, is_v1_epoch_envelope, lookup_epoch, mirror_requires_v1_envelope, open_marker_row,
-    open_memory_change_row, open_memory_record_row, open_memory_version_row,
-    open_pending_record_row, open_pending_version_row, open_version_payload_bytes,
-    parse_version_i64, seal_pending_mirror, try_open_memory_key_row, unwrap_v1_blob_keyed,
-    unwrap_v1_blob_pending, wrap_v1_blob_pending,
+    CHANGE_SELECT, KEY_SELECT, MARKER_SELECT, MemoryMarkerPayload, MemoryVersionExtra,
+    OpenedKeyRow, PendingKeyMirror, RECORD_COL_COUNT, RECORD_SELECT_ALIASED,
+    VERSION_SELECT_ALIASED, decode_memory_flags, epoch_to_i64, is_pending_mirror,
+    is_v1_epoch_envelope, lookup_epoch, merge_version_sealed, mirror_requires_v1_envelope,
+    open_marker_row, open_memory_change_row, open_memory_record_row, open_memory_version_row,
+    open_pending_mirror, open_pending_record_row, open_pending_version_row,
+    open_version_payload_bytes, parse_version_i64, seal_memory_record_row, seal_memory_version_row,
+    seal_pending_mirror, tokenize_body_columns, try_open_memory_key_row, unwrap_v1_blob_keyed,
+    unwrap_v1_blob_pending, wrap_v1_blob_keyed, wrap_v1_blob_pending,
 };
-#[cfg(feature = "testkit")]
-use super::codec::{
-    MemoryVersionExtra, is_pending_mirror, merge_version_sealed, open_pending_mirror,
-    seal_memory_record_row, seal_memory_version_row, tokenize_body_columns, wrap_v1_blob_keyed,
-};
-#[cfg(feature = "testkit")]
-use super::write::insert_memory_terms_for_columns;
-use super::write::upsert_partition;
+use super::write::{insert_memory_terms_for_columns, upsert_partition};
 
 /// Result of capturing memory state inside one `REPEATABLE READ READ ONLY` snapshot transaction.
 pub(crate) struct CapturedMemoryArchive {
@@ -491,7 +484,6 @@ pub(crate) async fn capture_memory_snapshot(
 /// and sealed body/version ciphertexts while sealing mirrors under each record's `DataKey` and
 /// rebuilding `memory_terms`. Any pending row whose source epoch is still absent/destroyed is
 /// re-sealed onto `(new_cur_ep, new_ek, new_lk)` so the target space stays consistent.
-#[cfg(feature = "testkit")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn bind_pending_memory_rows(
     tx: &Transaction<'_>,

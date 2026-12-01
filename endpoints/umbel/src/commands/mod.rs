@@ -19,21 +19,23 @@ mod skill_list;
 mod space_list;
 #[cfg(feature = "store-embedded")]
 mod store_backup;
-#[cfg(feature = "store-embedded")]
+mod store_certify;
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_check;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_common;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_doctor;
-#[cfg(feature = "store-embedded")]
+mod store_init;
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_memory;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_records;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_records_eval;
 #[cfg(feature = "store-embedded")]
 mod store_restore;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_show;
 #[cfg(feature = "auth")]
 mod usage_list;
@@ -59,25 +61,27 @@ pub(crate) use skill_list::skill_list;
 pub(crate) use space_list::space_list;
 #[cfg(feature = "store-embedded")]
 pub(crate) use store_backup::store_backup;
-#[cfg(feature = "store-embedded")]
+pub(crate) use store_certify::store_certify;
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_check::store_check;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_doctor::{
     checks as store_doctor_checks, memory_checks as store_memory_checks,
 };
-#[cfg(feature = "store-embedded")]
+pub(crate) use store_init::store_init;
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_records::{
     HOLD as STORE_DOCUMENTS_HOLD, HOLD_KEPT as STORE_DOCUMENTS_HOLD_KEPT,
     REINDEX as STORE_RECORDS_REINDEX, REINDEX_KEPT as STORE_RECORDS_REINDEX_KEPT,
     checks as store_record_checks, store_documents_hold, store_records_reindex,
 };
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_records_eval::{
     EVAL as STORE_RECORDS_EVAL, EVAL_KEPT as STORE_RECORDS_EVAL_KEPT, store_records_eval,
 };
 #[cfg(feature = "store-embedded")]
 pub(crate) use store_restore::store_restore;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_show::store_show;
 #[cfg(feature = "auth")]
 pub(crate) use usage_list::usage_list;

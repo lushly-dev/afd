@@ -33,7 +33,7 @@ use crate::events::Projector;
 use crate::store::Hub;
 use crate::workspace::{SpaceId, Workspace};
 use umbel_sdk::{CollectionInfo, CollectionMeta, ContentEntry, Reader};
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 use umbel_store::memory;
 use umbel_store::{
     Change, ChunkHit, ContentHash, Direction, DocMeta, Document, DocumentWrite, Edge, EdgeKey,
@@ -97,23 +97,38 @@ pub(crate) struct Shared {
     /// The pipeline steps in flight, by their trace id (phase 4 section 10.1).
     pub(crate) attestations: Arc<PipelineAttestations>,
     /// `[plugins.<id>.grants.memory_write]`'s sharing policy (phase 3 section 3.2).
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) memory_policy: Option<crate::workspace::MemoryWritePolicy>,
     /// The commands' terminal prompts and pipeline steps, set once every instance is loaded
     /// (phase 3 section 3.3).
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) prompts: Arc<std::sync::OnceLock<crate::authority::Prompts>>,
     /// The record kinds the instance's manifest declares, by kind (the records host
     /// specification, section 2): a put of one writes its lane rows, and only these are read
     /// through the lane's services.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) records: BTreeMap<String, umbel_store::lane::RecordDecl>,
     /// `[plugins.<id>.grants.records_write] default_access`: the access set the host gives a
     /// new record of a declared kind (section 4.2).
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) records_default_access: crate::workspace::DefaultAccess,
     /// Loaded embedding models and per-kind eval gate states (sections 9 and 10).
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) meaning: Arc<crate::meaning::MeaningHub>,
 }
 
@@ -361,7 +376,10 @@ pub struct CallServices {
     /// accepted for that command, surface and input. Set once, when the call's services are
     /// built, from the host's own context fields; nothing a plugin or a caller passes reaches
     /// it. A call that names no command, and the read-only view of `as_reader`, have none.
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(super) person_gate: Option<umbel_store::Assurance>,
     /// Set by `as_reader`: reads use this principal's filter, and nothing writes.
     pub(super) as_principal: Option<String>,
@@ -926,7 +944,7 @@ impl DocumentServices for CallServices {
         self.svc_readable_collections(space)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn doc_own(
         &self,
         space: &str,
@@ -977,7 +995,7 @@ impl RecordServices for CallServices {
         self.svc_record_list(space, kind, after, limit)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn record_read(
         &self,
         space: &str,
@@ -989,7 +1007,7 @@ impl RecordServices for CallServices {
         self.svc_record_read(space, kind, id, standings, verified_only)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn record_find(
         &self,
         space: &str,
@@ -998,7 +1016,7 @@ impl RecordServices for CallServices {
         self.svc_record_find(space, query)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn record_match(
         &self,
         space: &str,
@@ -1021,7 +1039,7 @@ impl RecordWriteServices for CallServices {
         self.svc_record_put(space, kind, id, body, envelope, expect)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn record_put_cited(
         &self,
         space: &str,
@@ -1035,7 +1053,7 @@ impl RecordWriteServices for CallServices {
         self.svc_record_put_cited(space, kind, id, body, envelope, expect, evidence)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn record_put_with(
         &self,
         space: &str,
@@ -1049,7 +1067,7 @@ impl RecordWriteServices for CallServices {
         self.svc_record_put_with(space, kind, id, body, envelope, expect, options)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn record_decide(
         &self,
         space: &str,
@@ -1060,7 +1078,7 @@ impl RecordWriteServices for CallServices {
         self.svc_record_decide(space, kind, id, decision)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn doc_own_mark(
         &self,
         space: &str,
@@ -1071,7 +1089,7 @@ impl RecordWriteServices for CallServices {
         self.svc_doc_own_mark(space, doc, content_hash, speaker)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn doc_own_unmark(&self, space: &str, doc: &str) -> Result<Rev, ServiceError> {
         self.svc_doc_own_unmark(space, doc)
     }
@@ -1188,7 +1206,7 @@ impl ReaderServices for CallServices {
 }
 
 impl MemoryServices for CallServices {
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_get(
         &self,
         space: &str,
@@ -1199,7 +1217,7 @@ impl MemoryServices for CallServices {
         self.svc_memory_get(space, id, as_of, flags)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_history(
         &self,
         space: &str,
@@ -1208,7 +1226,7 @@ impl MemoryServices for CallServices {
         self.svc_memory_history(space, id)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_list(
         &self,
         space: &str,
@@ -1217,7 +1235,7 @@ impl MemoryServices for CallServices {
         self.svc_memory_list(space, query)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_recall(
         &self,
         space: &str,
@@ -1226,7 +1244,7 @@ impl MemoryServices for CallServices {
         self.svc_memory_recall(space, query)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_left_out(
         &self,
         space: &str,
@@ -1235,7 +1253,7 @@ impl MemoryServices for CallServices {
         self.svc_memory_left_out(space, query)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_changes(
         &self,
         space: &str,
@@ -1246,7 +1264,7 @@ impl MemoryServices for CallServices {
         self.svc_memory_changes(space, after, limit, trace)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_counts(
         &self,
         space: &str,
@@ -1256,7 +1274,7 @@ impl MemoryServices for CallServices {
         self.svc_memory_counts(space, now, expiring_within_ms)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_usage(
         &self,
         space: &str,
@@ -1265,19 +1283,19 @@ impl MemoryServices for CallServices {
         self.svc_memory_usage(space, since)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_head(&self, space: &str) -> Result<Rev, ServiceError> {
         self.svc_memory_head(space)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_key_file(&self, space: &str) -> Result<memory::KeyFileState, ServiceError> {
         self.svc_memory_key_file(space)
     }
 }
 
 impl MemoryWriteServices for CallServices {
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_write(
         &self,
         space: &str,
@@ -1286,7 +1304,7 @@ impl MemoryWriteServices for CallServices {
         self.svc_memory_write(space, request)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_invalidate(
         &self,
         space: &str,
@@ -1295,7 +1313,7 @@ impl MemoryWriteServices for CallServices {
         self.svc_memory_invalidate(space, request)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_confirm(
         &self,
         space: &str,
@@ -1304,7 +1322,7 @@ impl MemoryWriteServices for CallServices {
         self.svc_memory_confirm(space, request)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_forget(
         &self,
         space: &str,
@@ -1313,7 +1331,7 @@ impl MemoryWriteServices for CallServices {
         self.svc_memory_forget(space, selector)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_erase(
         &self,
         space: &str,
@@ -1322,7 +1340,7 @@ impl MemoryWriteServices for CallServices {
         self.svc_memory_erase(space, call)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_erase_preview(
         &self,
         space: &str,
@@ -1331,7 +1349,7 @@ impl MemoryWriteServices for CallServices {
         self.svc_memory_erase_preview(space, call)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_sweep(
         &self,
         space: &str,
@@ -1341,7 +1359,7 @@ impl MemoryWriteServices for CallServices {
         self.svc_memory_sweep(space, limit, retention)
     }
 
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn memory_reindex(
         &self,
         space: &str,

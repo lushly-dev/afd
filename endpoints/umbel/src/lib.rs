@@ -20,6 +20,7 @@ pub mod principal;
 pub mod provenance;
 pub mod workspace;
 
+pub(crate) mod backends;
 mod commands;
 mod host;
 pub(crate) mod journal;

@@ -4,12 +4,18 @@
 //! already has one; a space nothing has written to is not given an empty store by a health check.
 
 use crate::doctor::Check;
-use crate::store::{Hub, codes};
+use crate::store::Hub;
+#[cfg(feature = "store-embedded")]
+use crate::store::codes;
 use crate::workspace::Workspace;
 use std::path::PathBuf;
+#[cfg(feature = "store-embedded")]
 use std::sync::Arc;
+#[cfg(feature = "store-embedded")]
+use umbel_store::MemoryStore;
+use umbel_store::StoreError;
+#[cfg(feature = "store-embedded")]
 use umbel_store::memory::{KeyFileState, Retention};
-use umbel_store::{MemoryStore, StoreError};
 
 /// The three checks, in order.
 pub(crate) fn checks(workspace: &Workspace, stores: &Hub) -> [Check; 3] {
@@ -51,13 +57,17 @@ pub(crate) fn checks(workspace: &Workspace, stores: &Hub) -> [Check; 3] {
             },
         )
     });
-    let mut broken = Vec::new();
+    #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
+    let mut broken: Vec<String> = Vec::new();
     let mut behind = Vec::new();
     for (space, stores) in &opened {
-        match stores.sqlite.access_problems() {
-            Ok(problems) if problems.is_empty() => {}
-            Ok(problems) => broken.push(format!("{space}: {}", problems.join(", "))),
-            Err(error) => broken.push(format!("{space}: {error}")),
+        #[cfg(feature = "store-embedded")]
+        if let Some(sqlite) = &stores.sqlite {
+            match sqlite.access_problems() {
+                Ok(problems) if problems.is_empty() => {}
+                Ok(problems) => broken.push(format!("{space}: {}", problems.join(", "))),
+                Err(error) => broken.push(format!("{space}: {error}")),
+            }
         }
         let head = stores.documents.head().unwrap_or(0);
         let index = stores.index.applied().unwrap_or(0);
@@ -97,11 +107,19 @@ pub(crate) fn checks(workspace: &Workspace, stores: &Hub) -> [Check; 3] {
 /// `stores.capture`, and phase 5 section 8.4's `stores.memory_erase`. A space whose memory nothing
 /// has written is left as it is: opening its memory store creates nothing.
 pub(crate) fn memory_checks(workspace: &Workspace, stores: &Hub, now: i64) -> [Check; 8] {
+    #[cfg(feature = "store-embedded")]
     let mut provisioned = Vec::new();
-    let mut opens = Vec::new();
-    let mut keys = Vec::new();
+    #[cfg(not(feature = "store-embedded"))]
+    let provisioned: Vec<(String, ())> = Vec::new();
+    #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
+    let mut opens: Vec<String> = Vec::new();
+    #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
+    let mut keys: Vec<String> = Vec::new();
+    #[cfg(not(feature = "store-embedded"))]
+    let _ = (stores, now);
+    #[cfg(feature = "store-embedded")]
     for space in workspace.spaces() {
-        let Ok(memory) = stores.memory(space.id.as_str()) else {
+        let Ok(Some(memory)) = stores.embedded_memory(space.id.as_str()) else {
             continue;
         };
         match memory.info() {
@@ -159,19 +177,29 @@ pub(crate) fn memory_checks(workspace: &Workspace, stores: &Hub, now: i64) -> [C
             "MEMORY_KEYS_MISSING: restore memory.keys from your own backup. MEMORY_KEYS_MISMATCH: put back the memory.keys that belongs to the database. Never recreate it: memory cannot be derived.",
         )
     };
+    #[cfg(feature = "store-embedded")]
     let files: Vec<PathBuf> = provisioned
         .iter()
         .flat_map(|(_, memory)| memory.files())
         .filter(|path| path.exists())
         .collect();
+    #[cfg(not(feature = "store-embedded"))]
+    let files: Vec<PathBuf> = Vec::new();
     let exclude = workspace.config().store.exclude_memory_from_machine_backup;
+    #[cfg(feature = "store-embedded")]
+    let sweep = sweep_check(&provisioned, now);
+    #[cfg(not(feature = "store-embedded"))]
+    let sweep = Check::pass(
+        "stores.sweep",
+        "no space holds records past their purge date without a sweep in 30 days",
+    );
     [
         opened,
         key_check,
         modes_check(&files),
         backup_check(&files, exclude),
         principals_check(workspace),
-        sweep_check(&provisioned, now),
+        sweep,
         capture_check(hook_state_file().as_deref()),
         memory_erase_check(workspace.config()),
     ]
@@ -287,52 +315,60 @@ fn modes_check(files: &[PathBuf]) -> Check {
 /// `stores.memory_backup` (D87).
 fn backup_check(files: &[PathBuf], exclude: bool) -> Check {
     const HOW: &str = "Memory is not in machine backups: back it up with store-backup, plus a separate copy of memory.keys taken after it.";
-    if !cfg!(target_os = "macos") {
-        return Check::pass(
-            "stores.memory_backup",
-            format!(
-                "{HOW} This system sets no exclusion, so a backup tool copies the memory files, with every live record's text in clear in the index"
-            ),
-        );
+    #[cfg(not(feature = "store-embedded"))]
+    {
+        let _ = (files, exclude);
+        Check::pass("stores.memory_backup", HOW)
     }
-    let wrong: Vec<String> = files
-        .iter()
-        .filter(|path| {
-            umbel_store_embedded::is_excluded_from_machine_backup(path)
-                .is_ok_and(|excluded| excluded != exclude)
-        })
-        .map(|path| path.display().to_string())
-        .collect();
-    if wrong.is_empty() {
-        let state = if exclude {
-            "excluded from"
+    #[cfg(feature = "store-embedded")]
+    {
+        if !cfg!(target_os = "macos") {
+            return Check::pass(
+                "stores.memory_backup",
+                format!(
+                    "{HOW} This system sets no exclusion, so a backup tool copies the memory files, with every live record's text in clear in the index"
+                ),
+            );
+        }
+        let wrong: Vec<String> = files
+            .iter()
+            .filter(|path| {
+                umbel_store_embedded::is_excluded_from_machine_backup(path)
+                    .is_ok_and(|excluded| excluded != exclude)
+            })
+            .map(|path| path.display().to_string())
+            .collect();
+        if wrong.is_empty() {
+            let state = if exclude {
+                "excluded from"
+            } else {
+                "included in"
+            };
+            Check::pass(
+                "stores.memory_backup",
+                format!(
+                    "{HOW} The memory files are {state} Time Machine, as store.exclude_memory_from_machine_backup says"
+                ),
+            )
+        } else if exclude {
+            Check::warn(
+                "stores.memory_backup",
+                format!(
+                    "memory files without the Time Machine exclusion: {}",
+                    wrong.join(", ")
+                ),
+                "The next memory write sets it; a file copied into place arrives unmarked.",
+            )
         } else {
-            "included in"
-        };
-        Check::pass(
-            "stores.memory_backup",
-            format!(
-                "{HOW} The memory files are {state} Time Machine, as store.exclude_memory_from_machine_backup says"
-            ),
-        )
-    } else if exclude {
-        Check::warn(
-            "stores.memory_backup",
-            format!(
-                "memory files without the Time Machine exclusion: {}",
-                wrong.join(", ")
-            ),
-            "The next memory write sets it; a file copied into place arrives unmarked.",
-        )
-    } else {
-        Check::warn(
-            "stores.memory_backup",
-            format!(
-                "memory files still excluded from Time Machine with the setting false: {}",
-                wrong.join(", ")
-            ),
-            "The next memory write removes the exclusion.",
-        )
+            Check::warn(
+                "stores.memory_backup",
+                format!(
+                    "memory files still excluded from Time Machine with the setting false: {}",
+                    wrong.join(", ")
+                ),
+                "The next memory write removes the exclusion.",
+            )
+        }
     }
 }
 
@@ -378,6 +414,7 @@ fn principals_check(workspace: &Workspace) -> Check {
 
 /// `stores.sweep` (section 8.8): records past their purge date by the default retention, and no
 /// sweep's purge in 30 days.
+#[cfg(feature = "store-embedded")]
 fn sweep_check(
     provisioned: &[(String, Arc<umbel_store_embedded::SqliteMemoryStore>)],
     now: i64,

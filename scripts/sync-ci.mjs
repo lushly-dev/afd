@@ -463,8 +463,19 @@ const SUITE_CONFIG = [
 			const backendsClippy = findStep(wf, 'backends', (s) =>
 				s.run.startsWith('cargo clippy --locked -p umbel-testkit-pg')
 			);
+			const backendsHostClippy = findStep(wf, 'backends', (s) =>
+				s.run.startsWith('cargo clippy --locked -p umbel --features store-postgres')
+			);
+			const backendsHostPgOnlyClippy = findStep(wf, 'backends', (s) =>
+				s.run.startsWith(
+					'cargo clippy --locked -p umbel --lib --no-default-features --features store-postgres'
+				)
+			);
 			const backendsTest = findStep(wf, 'backends', (s) =>
 				s.run.startsWith('cargo test --locked --no-fail-fast -p umbel-testkit-pg')
+			);
+			const backendsHostTest = findStep(wf, 'backends', (s) =>
+				s.run.startsWith('cargo test --locked --no-fail-fast -p umbel --features store-postgres')
 			);
 			const confSteps = wf.jobs.conformance.steps
 				.filter(
@@ -527,7 +538,25 @@ const SUITE_CONFIG = [
 					tools: ['cargo'],
 					cwd,
 				}),
+				local(backendsHostClippy, {
+					gate: 'host',
+					platform: ['linux', 'darwin'],
+					tools: ['cargo'],
+					cwd,
+				}),
+				local(backendsHostPgOnlyClippy, {
+					gate: 'host',
+					platform: ['linux', 'darwin'],
+					tools: ['cargo'],
+					cwd,
+				}),
 				local(backendsTest, {
+					gate: 'host',
+					platform: ['linux', 'darwin'],
+					tools: ['cargo', 'initdb', 'postgres', 'psql', 'softhsm2-util'],
+					cwd,
+				}),
+				local(backendsHostTest, {
 					gate: 'host',
 					platform: ['linux', 'darwin'],
 					tools: ['cargo', 'initdb', 'postgres', 'psql', 'softhsm2-util'],
