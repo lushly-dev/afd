@@ -174,8 +174,6 @@ TEST_CASE("frontmatter refuses S2 violations: fences, tags, anchors, aliases, du
 // sections 6.1 to 6.3). The answers are the ones Rust's saphyr-parser and TypeScript's yaml agree
 // on.
 TEST_CASE("frontmatter accepts a tab that separates") {
-    // A tab after a line's indentation (`a:` then `  <TAB>b`) is valid YAML 1.2 that this
-    // parser still refuses, as it always has: tracked as a follow-up of #3484.
     const auto read = [](const std::string& yaml) {
         return parse_skill_frontmatter("---\n" + yaml + "\n---\n");
     };
@@ -189,6 +187,33 @@ TEST_CASE("frontmatter accepts a tab that separates") {
         {"a: x\ty", Json{{"a", "x\ty"}}},
         {"a:\n- \tx", Json{{"a", Json::array({"x"})}}},
         {"a: b\n\t\nc: d", Json{{"a", "b"}, {"c", "d"}}},
+        // After a line's indentation, a tab separates (#3644).
+        {"a:\n  \tb", Json{{"a", "b"}}},
+        {"a:\n \tb", Json{{"a", "b"}}},
+        {"a:\n  \t[x]", Json{{"a", Json::array({"x"})}}},
+        {"a:\n  \t\"q\"", Json{{"a", "q"}}},
+        {"a:\n  - \n   \tx", Json{{"a", Json::array({"x"})}}},
+        {"a: x\n  \ty", Json{{"a", "x y"}}},
+        {"a: x\n  \t- y", Json{{"a", "x - y"}}},
+        {"a:\n  \tfoo\n bar", Json{{"a", "foo bar"}}},
+        {"a:\n  - x\n   \tmore", Json{{"a", Json::array({"x more"})}}},
+        // A block scalar's indentation counts from its node, not from its header's line, so
+        // content keeps every space past it.
+        {"a:\n  \t|\n   x", Json{{"a", "x\n"}}},
+        {"a:\n  \t|2\n  \t", Json{{"a", "\t\n"}}},
+        {"a:\n  \t|2\n   x", Json{{"a", " x\n"}}},
+        {"a:\n   |2\n   x", Json{{"a", " x\n"}}},
+        {"a:\n    x\n  y", Json{{"a", "x y"}}},
+        // A flow collection's comment and empty lines need no indentation.
+        {"a:\n [\n#\n ]", Json{{"a", Json::array()}}},
+        {"a:\n  [\n\t\n  ]", Json{{"a", Json::array()}}},
+        {"a:\n \t|2\n  \t#", Json{{"a", "\t#\n"}}},
+        // Inside a quoted scalar in a flow collection, `#` is text and a `'` in a plain one opens
+        // nothing.
+        {"a:\n  [\"x\n   #\n   y\"]", Json{{"a", Json::array({"x # y"})}}},
+        {"a:\n  [it's,\n  b]", Json{{"a", Json::array({"it's", "b"})}}},
+        {"a:\n [a?'b,\n#\n c]", Json{{"a", Json::array({"a?'b", "c"})}}},
+        {"a: {'x\n  y': v}", Json{{"a", Json{{"x y", "v"}}}}},
     };
     for (const auto& [yaml, expected] : accepted) {
         const auto parsed = read(yaml);
@@ -199,8 +224,47 @@ TEST_CASE("frontmatter accepts a tab that separates") {
 
 TEST_CASE("frontmatter refuses a tab that indents, and a non-string explicit flow key") {
     const std::string refused[] = {
-        "a:\n\tb: c",           "a:\n\t- x",       "a:\n\tb",    "a: x\n\ty", "a:\n  \tb: c",
-        "a:\n  b: c\n  \tmore", "a:\n  b:\n\t\tc", "{? [x]: y}", "{? -}",     "{?\t-}",
+        "a:\n\tb: c",
+        "a:\n\t- x",
+        "a:\n\tb",
+        "a: x\n\ty",
+        "a:\n  \tb: c",
+        "a:\n  b: c\n  \tmore",
+        "a:\n  b:\n\t\tc",
+        "{? [x]: y}",
+        "{? -}",
+        "{?\t-}",
+        "a:\n  \t}",
+        "a:\n  \t, x",
+        // A tab before a block scalar's indentation, even on an empty line (Y79Y/000).
+        "a: |2\n \t",
+        "foo: |\n\t\nbar: 1",
+        "a:\n \t|2\n \t",
+        // Continuation lines of a value on its own line are indented past its node.
+        "a:\n \t[\nx]",
+        "a:\n \t\"x\ny\"",
+        // A comment starts only after whitespace.
+        "a: []#bad",
+        "a:\n \t\"hi\"#bad",
+        // No plain scalar starts with a flow closer or an indicator before whitespace.
+        "a: ]",
+        "a: ,x",
+        "]a: x",
+        "a:\n   ]x\n y",
+        "a: - x",
+        "a: [-]",
+        "a:\n \t[-]",
+        "a:\n \t[[]#x\n ]",
+        "{#e: x}",
+        "a: [x,# c\n  y]",
+        "a:\n \t{x: ? x}",
+        "a:\n  \t\"x\n\t\n  y\"",
+        "a:\n \t|2\n \t#",
+        "a:\n \t[\"x\n#\n y\"]",
+        "a:\n  k:\n   \t[a?'b, ['x\n#\n   y']]",
+        "a: ['x\n  y': v]",
+        "a:\n \t['x\n y': v]",
+        "a:\n \t[\"x\n\t\n y\"]",
     };
     for (const auto& yaml : refused) {
         CHECK_MESSAGE(!parse_skill_frontmatter("---\n" + yaml + "\n---\n").has_value(), yaml);
