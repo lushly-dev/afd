@@ -22,8 +22,8 @@ afterAll(async () => {
 	await server?.close();
 });
 
-async function fresh(url = pathToFileURL(DIST).href) {
-	const context = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
+async function fresh(url = pathToFileURL(DIST).href, viewport = { width: 1400, height: 1000 }) {
+	const context = await browser.newContext({ viewport });
 	return { context, ...(await open(context, url)) };
 }
 
@@ -337,6 +337,103 @@ describe('trend across reports (Chromium, file://)', () => {
 		await page.screenshot({ path: join(ARTIFACTS, 'trend.png'), fullPage: true });
 		expect(errors).toEqual([]);
 		expect(cspViolations).toEqual([]);
+		await context.close();
+	});
+
+	it.each([375, 768, 1400])(
+		'draws the plot at %d px wide with 12 px labels inside it and apart',
+		async (width) => {
+			const { context, page, errors, cspViolations } = await fresh(undefined, {
+				width,
+				height: 900,
+			});
+			await loadFiles(page, TREND);
+			const svg = page.locator('section.trend health-trend-plot svg');
+			await svg.waitFor();
+			const read = await svg.evaluate((element) => {
+				const plot = element as SVGSVGElement;
+				const box = plot.getBoundingClientRect();
+				// Client rects include the unit label's rotation, unlike getBBox.
+				const labels = [...plot.querySelectorAll('text')].map((text) => ({
+					text: text.textContent,
+					size: Number.parseFloat(getComputedStyle(text).fontSize),
+					rect: text.getBoundingClientRect(),
+				}));
+				const overlaps: string[] = [];
+				for (const [i, a] of labels.entries())
+					for (const b of labels.slice(i + 1))
+						if (
+							a.rect.left < b.rect.right &&
+							b.rect.left < a.rect.right &&
+							a.rect.top < b.rect.bottom &&
+							b.rect.top < a.rect.bottom
+						)
+							overlaps.push(`${a.text} / ${b.text}`);
+				return {
+					scale: box.width / plot.viewBox.baseVal.width,
+					sizes: labels.map((label) => label.size),
+					outside: labels
+						.filter(
+							(label) =>
+								label.rect.left < box.left - 0.5 ||
+								label.rect.right > box.right + 0.5 ||
+								label.rect.top < box.top - 0.5 ||
+								label.rect.bottom > box.bottom + 0.5
+						)
+						.map((label) => label.text),
+					overlaps,
+				};
+			});
+			// One SVG unit is one CSS pixel, so a 12 px label renders at 12 px.
+			expect(read.scale).toBeCloseTo(1, 2);
+			expect(Math.min(...read.sizes)).toBeGreaterThanOrEqual(12);
+			expect(read.outside).toEqual([]);
+			expect(read.overlaps).toEqual([]);
+			if (width === 375)
+				await page.locator('section.trend').screenshot({ path: join(ARTIFACTS, 'trend-375.png') });
+			expect(errors).toEqual([]);
+			expect(cspViolations).toEqual([]);
+			await context.close();
+		}
+	);
+
+	it('redraws at the new width when the page is resized', async () => {
+		const { context, page, errors } = await fresh();
+		// A ResizeObserver loop error reaches window's error event, not pageerror or the console.
+		await page.evaluate(() => {
+			const seen: string[] = [];
+			(window as unknown as { seenErrors: string[] }).seenErrors = seen;
+			window.addEventListener('error', (event) => seen.push(event.message));
+		});
+		await loadFiles(page, TREND);
+		const svg = page.locator('section.trend health-trend-plot svg');
+		await svg.waitFor();
+		const wide = await svg.evaluate((element) => (element as SVGSVGElement).viewBox.baseVal.width);
+		await page.setViewportSize({ width: 375, height: 900 });
+		await page.waitForFunction(
+			(before) =>
+				(document.querySelector('health-trend-plot svg') as SVGSVGElement | null)?.viewBox.baseVal
+					.width !== before,
+			wide
+		);
+		const narrow = await svg.evaluate((element) => {
+			const plot = element as SVGSVGElement;
+			return { view: plot.viewBox.baseVal.width, box: plot.getBoundingClientRect().width };
+		});
+		expect(narrow.view).toBeLessThan(wide);
+		expect(narrow.box / narrow.view).toBeCloseTo(1, 2);
+		await page.setViewportSize({ width: 1000, height: 900 });
+		await page.waitForFunction(
+			(before) =>
+				(document.querySelector('health-trend-plot svg') as SVGSVGElement | null)?.viewBox.baseVal
+					.width !== before,
+			narrow.view
+		);
+		await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+		await expect(
+			page.evaluate(() => (window as unknown as { seenErrors: string[] }).seenErrors)
+		).resolves.toEqual([]);
+		expect(errors).toEqual([]);
 		await context.close();
 	});
 

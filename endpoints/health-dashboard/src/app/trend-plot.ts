@@ -4,6 +4,9 @@
  * styles it only through classes, which the page's policy allows. The table beside it
  * carries the same values for keyboard and screen-reader readers; the plot is one image
  * with a text alternative, and its hover readout is a pointer convenience.
+ *
+ * It draws at its own measured width, so one SVG unit is one CSS pixel and the 12 px labels
+ * stay 12 px on a phone; a fixed viewBox scaled to fit made them about 6 px at 375 px.
  */
 import { FASTElement, observable } from '@lushly-dev/fast-element';
 import {
@@ -11,6 +14,8 @@ import {
 	formatValue,
 	formatValueWithUnit,
 	GAP_TEXT,
+	MIN_PLOT_WIDTH,
+	PLOT_SIZE,
 	type PlotGeometry,
 	plotGeometry,
 	type Trend,
@@ -36,6 +41,9 @@ export class HealthTrendPlot extends FASTElement {
 	#readout: HTMLParagraphElement | null = null;
 	#crosshair: SVGLineElement | null = null;
 	#focus: SVGCircleElement | null = null;
+	#resize: ResizeObserver | null = null;
+	#drawnWidth = 0;
+	#frame = 0;
 
 	constructor() {
 		super();
@@ -45,6 +53,32 @@ export class HealthTrendPlot extends FASTElement {
 	override connectedCallback(): void {
 		super.connectedCallback();
 		this.#render();
+		// Redraw when the width changes, in the next frame: redrawing inside the callback
+		// resizes the observed element again (the old SVG has scaled meanwhile), which the
+		// browser reports as a ResizeObserver loop error.
+		this.#resize = new ResizeObserver(() => {
+			cancelAnimationFrame(this.#frame);
+			this.#frame = requestAnimationFrame(() => {
+				if (this.isConnected && this.#width() !== this.#drawnWidth) this.#render();
+			});
+		});
+		this.#resize.observe(this);
+	}
+
+	override disconnectedCallback(): void {
+		super.disconnectedCallback();
+		this.#resize?.disconnect();
+		this.#resize = null;
+		cancelAnimationFrame(this.#frame);
+	}
+
+	/** The width to draw at: the element's content box, or the default before layout. */
+	#width(): number {
+		const style = getComputedStyle(this);
+		const padding =
+			Number.parseFloat(style.paddingInlineStart) + Number.parseFloat(style.paddingInlineEnd);
+		const measured = Math.round(this.clientWidth - (padding || 0));
+		return measured > 0 ? Math.max(MIN_PLOT_WIDTH, measured) : PLOT_SIZE.width;
 	}
 
 	trendChanged(): void {
@@ -55,7 +89,8 @@ export class HealthTrendPlot extends FASTElement {
 		this.replaceChildren();
 		const trend = this.trend;
 		if (!trend) return;
-		const geometry = plotGeometry(trend);
+		this.#drawnWidth = this.#width();
+		const geometry = plotGeometry(trend, { width: this.#drawnWidth, height: PLOT_SIZE.height });
 		this.#geometry = geometry;
 		const { plot, width, height } = geometry;
 		const svg = node('svg', {

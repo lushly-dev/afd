@@ -3,12 +3,14 @@ import { fixture } from './fixtures.test-helper';
 import {
 	describeTrend,
 	formatValue,
+	MIN_PLOT_WIDTH,
 	measureChoices,
 	measureTrend,
 	orderReports,
 	plotGeometry,
 	resolveSelection,
 	type TrendSource,
+	X_LABEL_SPACING,
 } from './trend';
 import type { HealthReport } from './types';
 import { parseReport } from './validate';
@@ -212,5 +214,42 @@ describe('resolveSelection', () => {
 		);
 		expect(resolveSelection(choices, undefined)).toBe('files_over_warn');
 		expect(resolveSelection([], 'files_over_warn')).toBe('');
+	});
+});
+
+describe('date labels at any width', () => {
+	const base = load('2026-01-01').report;
+	const days = (dates: string[]): TrendSource[] =>
+		dates.map((date) => ({
+			source: date,
+			report: {
+				...base,
+				generated_at: `${date}T12:00:00Z`,
+				measures: [{ key: 'k', label: 'K', value: 1, unit: 'files', direction: 'neutral' }],
+			},
+		}));
+	const month = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, '0')}`);
+	const labels = (sources: TrendSource[], width: number) => {
+		const trend = measureTrend(sources, 'k') as NonNullable<ReturnType<typeof measureTrend>>;
+		return plotGeometry(trend, { width, height: 240 });
+	};
+
+	it.each([MIN_PLOT_WIDTH, 309, 640, 1200])(
+		'keeps the first and last day and spaces the rest at %d wide',
+		(width) => {
+			for (const sources of [days(month.slice(0, 3)), days(month)]) {
+				const geometry = labels(sources, width);
+				const xs = geometry.xTicks.map((tick) => tick.x);
+				expect(geometry.xTicks[0]?.label).toBe('2026-11-01');
+				expect(geometry.xTicks.at(-1)?.label).toBe(`2026-11-${sources.length === 3 ? '03' : '30'}`);
+				for (let i = 1; i < xs.length; i++)
+					expect((xs[i] as number) - (xs[i - 1] as number)).toBeGreaterThanOrEqual(X_LABEL_SPACING);
+			}
+		}
+	);
+
+	it('drops a day that sits too close to the last one, not the last', () => {
+		const geometry = labels(days(['2026-11-01', '2026-11-29', '2026-11-30']), 640);
+		expect(geometry.xTicks.map((tick) => tick.label)).toEqual(['2026-11-01', '2026-11-30']);
 	});
 });
