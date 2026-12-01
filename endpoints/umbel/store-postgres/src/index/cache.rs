@@ -412,6 +412,10 @@ impl LocalIndexCache {
         let Some(dir) = &life.space_dir else {
             return Err(StoreError::Retired { to: None });
         };
+        // Refresh staging mtime to publication time before hard-linking so a slow segment upload
+        // or download is never born already past `delete_grace`. On `EEXIST`, `staging` is
+        // discarded and any pre-existing published file's mtime is untouched.
+        let _ = staging.file.set_modified(SystemTime::now());
         let res = dir.publish_once_0600(&staging.name, target_name);
         drop(staging);
         res

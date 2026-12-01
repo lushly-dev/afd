@@ -8,6 +8,8 @@
 //! maintenance, and local mode-`0700` plaintext cache (`state/cache/index/<backend>/<schema>/`).
 
 pub mod cache;
+#[cfg(test)]
+mod cache_tests;
 pub(crate) mod codec;
 pub mod directory;
 mod locks;
@@ -40,7 +42,11 @@ pub use cache::{
 pub use codec::{DEFAULT_DELETE_GRACE, INDEX_CHUNK_BYTES};
 pub use directory::PgDirectory;
 #[cfg(feature = "testkit")]
-pub use directory::{AfterPublishBeforeReopenHook, set_after_publish_before_reopen_hook};
+pub use directory::{
+    AfterAtomicLoadHook, AfterPublishBeforeReopenHook, AfterWritePublishHook,
+    BeforeAtomicCasCommitHook, set_after_atomic_load_hook, set_after_publish_before_reopen_hook,
+    set_after_write_publish_hook, set_before_atomic_cas_commit_hook,
+};
 #[cfg(feature = "testkit")]
 pub use storage::{UploadAfterChunkHook, set_upload_after_chunk_hook};
 
@@ -238,6 +244,9 @@ impl PgIndex {
     /// or retired sibling schema caches when `ctx.schema()` is registered in `umbel_meta.spaces`,
     /// storing its local plaintext cache under `<cache_root>/<backend_id>/<schema>/` (mode `0700`)
     /// with the specification's 10-minute deferred-deletion grace period.
+    ///
+    /// Each live [`PgIndex`] instance should use its own `cache_root` (in-flight writer and pinned
+    /// reader cache-prune protection is scoped to one [`PgDirectory`] instance).
     ///
     /// # Errors
     /// [`StoreError::Retired`] if the space is retired (deleting any local cache first),

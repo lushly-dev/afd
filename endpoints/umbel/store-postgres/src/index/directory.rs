@@ -59,6 +59,105 @@ fn fire_after_publish_before_reopen_hook(schema: &str, name: &str) {
     }
 }
 
+/// Callback type for [`set_after_write_publish_hook`].
+#[cfg(feature = "testkit")]
+pub type AfterWritePublishHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+#[cfg(feature = "testkit")]
+static AFTER_WRITE_PUBLISH_HOOK: Mutex<Option<AfterWritePublishHook>> = Mutex::new(None);
+
+/// Testkit hook invoked in `PgWriteSink::terminate_ref` right after `publish_staging_file`
+/// publishes a newly uploaded segment file and before `meta.json` commits (used to test
+/// concurrent cache pruning while a writer commit is still in flight).
+#[cfg(feature = "testkit")]
+pub fn set_after_write_publish_hook(hook: Option<AfterWritePublishHook>) {
+    *AFTER_WRITE_PUBLISH_HOOK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+#[cfg(feature = "testkit")]
+fn fire_after_write_publish_hook(schema: &str, name: &str) {
+    let hook = AFTER_WRITE_PUBLISH_HOOK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(f) = hook {
+        f(schema, name);
+    }
+}
+
+/// Callback type for [`set_after_atomic_load_hook`].
+///
+/// Receives `(schema, space_cache_dir, loaded_gen)` and may return a completion callback invoked
+/// once `sync_generation_snapshot` (including `maybe_prune_local_cache`) finishes.
+#[cfg(feature = "testkit")]
+pub type AfterAtomicLoadHook =
+    Arc<dyn Fn(&str, &Path, i64) -> Option<Box<dyn FnOnce() + Send>> + Send + Sync>;
+
+#[cfg(feature = "testkit")]
+static AFTER_ATOMIC_LOAD_HOOK: Mutex<Option<AfterAtomicLoadHook>> = Mutex::new(None);
+
+#[cfg(feature = "testkit")]
+struct HookDropGuard(Option<Box<dyn FnOnce() + Send>>);
+
+#[cfg(feature = "testkit")]
+impl Drop for HookDropGuard {
+    fn drop(&mut self) {
+        if let Some(cb) = self.0.take() {
+            cb();
+        }
+    }
+}
+
+/// Testkit hook invoked in `PgDirectory::sync_generation_snapshot` right after
+/// `storage::load_atomic_snapshot` returns and before `atomic_cache` / local cache pruning run
+/// (used to test stale-generation syncs racing a newer commit).
+#[cfg(feature = "testkit")]
+pub fn set_after_atomic_load_hook(hook: Option<AfterAtomicLoadHook>) {
+    *AFTER_ATOMIC_LOAD_HOOK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+#[cfg(feature = "testkit")]
+fn fire_after_atomic_load_hook(schema: &str, cache_dir: &Path, loaded_gen: i64) -> HookDropGuard {
+    let hook = AFTER_ATOMIC_LOAD_HOOK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    HookDropGuard(hook.and_then(|f| f(schema, cache_dir, loaded_gen)))
+}
+
+/// Callback type for [`set_before_atomic_cas_commit_hook`].
+#[cfg(feature = "testkit")]
+pub type BeforeAtomicCasCommitHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+#[cfg(feature = "testkit")]
+static BEFORE_ATOMIC_CAS_COMMIT_HOOK: Mutex<Option<BeforeAtomicCasCommitHook>> = Mutex::new(None);
+
+/// Testkit hook invoked in `PgDirectory::atomic_write` right after `writer_state.pending_managed`
+/// has been taken and before `commit_atomic_cas_and_cache` updates PostgreSQL and `atomic_cache`
+/// (used to test that `writer_state.uploaded_in_session` protects in-flight segments even after
+/// `pending_managed` has been drained).
+#[cfg(feature = "testkit")]
+pub fn set_before_atomic_cas_commit_hook(hook: Option<BeforeAtomicCasCommitHook>) {
+    *BEFORE_ATOMIC_CAS_COMMIT_HOOK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+#[cfg(feature = "testkit")]
+fn fire_before_atomic_cas_commit_hook(schema: &str, name: &str) {
+    let hook = BEFORE_ATOMIC_CAS_COMMIT_HOOK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(f) = hook {
+        f(schema, name);
+    }
+}
+
 fn is_atomic_name(name: &str) -> bool {
     name == META_FILE || name == MANAGED_FILE
 }
@@ -498,7 +597,7 @@ impl PgDirectory {
                 let gen_u64 = u64::try_from(snap.generation).map_err(|_| {
                     StoreError::Corrupt(format!("negative generation {}", snap.generation))
                 })?;
-                self.maybe_prune_local_cache(&snap.files, false);
+                self.maybe_prune_local_cache(false);
                 return Ok((gen_u64, snap));
             }
         }
@@ -512,6 +611,12 @@ impl PgDirectory {
                 return Err(err);
             }
         };
+        #[cfg(feature = "testkit")]
+        let _after_load_done = fire_after_atomic_load_hook(
+            self.inner.ctx.schema().as_str(),
+            self.inner.cache.space_dir(),
+            loaded_gen,
+        );
         let gen_u64 = u64::try_from(loaded_gen)
             .map_err(|_| StoreError::Corrupt(format!("negative generation {loaded_gen}")))?;
         let snap = PinnedSnapshot {
@@ -529,7 +634,7 @@ impl PgDirectory {
                 cache.files = files;
             }
         }
-        self.maybe_prune_local_cache(&snap.files, true);
+        self.maybe_prune_local_cache(true);
         Ok((gen_u64, snap))
     }
 
@@ -537,21 +642,10 @@ impl PgDirectory {
     /// and older than `delete_grace` (so reader instances that never ran `purge_deleted_files`
     /// still evict superseded and purged segments from their local disk cache).
     pub(crate) fn prune_stale_local_cache(&self) {
-        let files = {
-            let cache = self
-                .inner
-                .atomic_cache
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            if cache.generation.is_none() {
-                return;
-            }
-            cache.files.clone()
-        };
-        self.maybe_prune_local_cache(&files, true);
+        self.maybe_prune_local_cache(true);
     }
 
-    fn maybe_prune_local_cache(&self, atomic_files: &HashMap<String, Vec<u8>>, force: bool) {
+    fn maybe_prune_local_cache(&self, force: bool) {
         if !force {
             let last = *self
                 .inner
@@ -562,20 +656,88 @@ impl PgDirectory {
                 return;
             }
         }
-        let managed = atomic_files
-            .get(MANAGED_FILE)
-            .and_then(|b| parse_managed_paths(b).ok())
-            .unwrap_or_default();
-        let meta_live_files = atomic_files
-            .get(META_FILE)
-            .and_then(|b| parse_meta_summary(b).ok())
-            .map(|s| s.live_files)
-            .unwrap_or_default();
 
-        let removed =
+        // Hold `atomic_cache.read()` and `writer_state.lock()` across `cache.prune_stale_files`
+        // (respecting global lock order `atomic_cache -> writer_state -> read_pins ->
+        // index_cache_gate -> handle_cache -> cache.lifecycle`) so:
+        // 1. No stale generation snapshot can prune files committed by a newer generation, and
+        // 2. Files uploaded and published by an in-flight writer session before `meta.json`
+        //    commits (or pinned by active readers on this directory) are never pruned out from
+        //    under the commit or read.
+        //
+        // Note: `writer_state` and `read_pins` are per `PgDirectory` instance; callers should give
+        // each live `PgIndex` its own cache root (cross-instance sharing relies on `delete_grace`
+        // plus publication mtime refresh in `LocalIndexCache::publish_staging_file`).
+        let removed = {
+            let cache = self
+                .inner
+                .atomic_cache
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(gen_i64) = cache.generation else {
+                return;
+            };
+
+            let (mut managed, mut meta_live_files) = if gen_i64 > 0 {
+                let Some(managed_bytes) = cache.files.get(MANAGED_FILE) else {
+                    return;
+                };
+                let Ok(managed) = parse_managed_paths(managed_bytes) else {
+                    return;
+                };
+                let Some(meta_bytes) = cache.files.get(META_FILE) else {
+                    return;
+                };
+                let Ok(summary) = parse_meta_summary(meta_bytes) else {
+                    return;
+                };
+                (managed, summary.live_files)
+            } else {
+                (
+                    std::collections::HashSet::new(),
+                    std::collections::HashSet::new(),
+                )
+            };
+
+            let writer = self
+                .inner
+                .writer_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for name in &writer.uploaded_in_session {
+                meta_live_files.insert(name.clone());
+            }
+            if let Some(pending) = &writer.pending_managed
+                && let Ok(pending_paths) = parse_managed_paths(pending)
+            {
+                managed.extend(pending_paths);
+            }
+
+            {
+                let pins = self
+                    .inner
+                    .read_pins
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for snap in pins.values() {
+                    if let Some(b) = snap.files.get(MANAGED_FILE)
+                        && let Ok(paths) = parse_managed_paths(b)
+                    {
+                        managed.extend(paths);
+                    }
+                    if let Some(b) = snap.files.get(META_FILE)
+                        && let Ok(summary) = parse_meta_summary(b)
+                    {
+                        meta_live_files.extend(summary.live_files);
+                    }
+                }
+            }
+
             self.inner
                 .cache
-                .prune_stale_files(&managed, &meta_live_files, self.inner.delete_grace);
+                .prune_stale_files(&managed, &meta_live_files, self.inner.delete_grace)
+        };
+
         if !removed.is_empty() {
             let mut hcache = self
                 .inner
@@ -792,6 +954,8 @@ impl TerminatingWrite for PgWriteSink {
             self.dir.record_writer_error(&err);
             return Err(store_err_to_io(&err));
         }
+        #[cfg(feature = "testkit")]
+        fire_after_write_publish_hook(self.dir.inner.ctx.schema().as_str(), &self.name);
         self.terminated = true;
         Ok(())
     }
@@ -1106,6 +1270,9 @@ impl Directory for PgDirectory {
             } else if name == META_FILE && expected_gen == 0 {
                 batch.push((MANAGED_FILE.to_owned(), b"[]".to_vec()));
             }
+
+            #[cfg(feature = "testkit")]
+            fire_before_atomic_cas_commit_hook(self.inner.ctx.schema().as_str(), &name);
 
             match self.commit_atomic_cas_and_cache(Some(&conn), expected_gen, new_applied, batch) {
                 Ok(new_gen) => {
