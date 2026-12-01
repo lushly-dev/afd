@@ -3,6 +3,7 @@
 //! sections 3.1, 4.6, 4.7, 6.1–6.3; D133, D143, D144).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use tokio_postgres::Transaction;
 use umbel_store::admin::{
@@ -24,6 +25,12 @@ use crate::error::{map_pg_error, map_pool_error};
 use crate::graph::{
     GRAPH_EDGE_SELECT, GRAPH_NODE_SELECT, open_graph_edge_row, open_graph_node_row,
 };
+use crate::index::codec::{
+    INDEX_ATOMIC_SELECT, INDEX_FILES_SELECT, is_file_live_in_metadata, open_index_file_row,
+    parse_meta_summary, validate_atomic_manifest_rows, verify_index_tables_in_tx,
+};
+use crate::index::directory::{META_FILE, PinnedSnapshot};
+use crate::index::{PgIndex, remove_space_index_cache};
 use crate::keyservice::now_ms;
 use crate::rotation::RotationLease;
 use crate::schema::{SCHEMA_VERSION, SchemaName};
@@ -60,13 +67,48 @@ const RETIRE_DATA_TABLES: &[&str] = &[
 #[derive(Debug, Clone)]
 pub struct PgSpaceAdmin {
     ctx: PgSpaceContext,
+    index: Option<Arc<PgIndex>>,
 }
 
 impl PgSpaceAdmin {
     /// Construct a [`PgSpaceAdmin`] sharing `ctx`.
     #[must_use]
     pub fn new(ctx: PgSpaceContext) -> Self {
-        Self { ctx }
+        Self { ctx, index: None }
+    }
+
+    /// Attach the space's [`PgIndex`] so `show` reports live segments/chunks and `check`
+    /// validates tantivy segment checksums.
+    #[must_use]
+    pub fn with_index(mut self, index: Arc<PgIndex>) -> Self {
+        self.index = Some(index);
+        self
+    }
+
+    /// Serialize retirement cache deletion against in-flight cold reads under `index_cache_gate`,
+    /// disable all subsequent cache access, invoke every registered live index retire hook, and
+    /// remove every registered local plaintext cache root (section 4.8). Surfaces any removal
+    /// failure so retirement can be retried before marking `retired_complete = true`.
+    fn remove_local_index_cache(&self) -> Result<(), StoreError> {
+        let mut gate = self
+            .ctx
+            .index_cache_gate
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *gate = true;
+        let mut first_err = self.ctx.run_index_retire_hooks_locked().err();
+        for root in self.ctx.registered_index_cache_roots() {
+            if let Err(err) =
+                remove_space_index_cache(&root, self.ctx.backend_id(), self.ctx.schema())
+                && first_err.is_none()
+            {
+                first_err = Some(err);
+            }
+        }
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     /// Underlying shared space context.
@@ -117,6 +159,7 @@ impl PgSpaceAdmin {
             }
         }
         self.ctx.id_cache.mark_retired();
+        let _ = self.remove_local_index_cache();
         if needs_roll_forward {
             // After a crash at `retire-mark`, the server may take a few milliseconds to tear down
             // the crashed session's advisory lock; retry briefly on `Busy`.
@@ -221,6 +264,11 @@ impl PgSpaceAdmin {
             Ok(())
         })?;
 
+        // Remove local plaintext cache before marking `retired_complete = true` so any cleanup
+        // failure surfaces for retry via `retire_resume` / `open_and_roll_forward`.
+        self.ctx.id_cache.mark_retired();
+        self.remove_local_index_cache()?;
+
         // Step 4: record completion durably on `<schema>.head` and `umbel_meta.spaces`.
         let schema = self.ctx.schema.clone();
         lease.conn().with_client(move |client_mutex| async move {
@@ -249,7 +297,6 @@ impl PgSpaceAdmin {
             Ok(())
         })?;
 
-        self.ctx.id_cache.mark_retired();
         Ok(())
     }
 }
@@ -391,12 +438,44 @@ async fn schema_relation_bytes(
         .map_err(|_| StoreError::Corrupt(format!("negative schema byte size {size_i64}")))
 }
 
+/// Callback type for [`set_show_before_bare_count_hook`].
+#[cfg(feature = "testkit")]
+pub type ShowBeforeBareCountHook = Arc<dyn Fn(&str, i64) + Send + Sync>;
+
+#[cfg(feature = "testkit")]
+static SHOW_BEFORE_BARE_COUNT_HOOK: std::sync::Mutex<Option<ShowBeforeBareCountHook>> =
+    std::sync::Mutex::new(None);
+
+/// Testkit hook invoked in `PgSpaceAdmin::show` right after Transaction 1 commits and before bare
+/// `count_readable_bare_at_snapshot` opens the pinned snapshot (used to test purge-after-advance
+/// retry vs genuine unchanged-generation corruption deterministically).
+#[cfg(feature = "testkit")]
+pub fn set_show_before_bare_count_hook(hook: Option<ShowBeforeBareCountHook>) {
+    *SHOW_BEFORE_BARE_COUNT_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+}
+
+#[cfg(feature = "testkit")]
+fn fire_show_before_bare_count_hook(schema: &str, index_gen: i64) {
+    let hook = SHOW_BEFORE_BARE_COUNT_HOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(f) = hook {
+        f(schema, index_gen);
+    }
+}
+
 struct ShowSnapshot {
     head: crate::tx::HeadRow,
     graph_applied: Rev,
+    index_gen: i64,
     index_applied: Rev,
-    index_files_count: usize,
+    index_segments: usize,
+    index_chunks: u64,
     index_bytes: u64,
+    index_atomic: HashMap<String, Vec<u8>>,
     db_bytes: u64,
     counts: SpaceCounts,
     totals: Option<SpaceCounts>,
@@ -447,30 +526,79 @@ impl StoreAdmin for PgSpaceAdmin {
                         .await
                         .map_err(|e| map_pg_error(&e))?
                         .get(0);
-                    let index_rev_i64: i64 = tx
+                    let idx_meta_row = tx
                         .query_one(
                             &format!(
-                                "SELECT applied_rev FROM {s}.index_meta \
+                                "SELECT applied_rev, generation FROM {s}.index_meta \
                                  WHERE id OPERATOR(pg_catalog.=) 1"
                             ),
                             &[],
                         )
                         .await
-                        .map_err(|e| map_pg_error(&e))?
-                        .get(0);
-                    let idx_row = tx
-                        .query_one(
-                            &format!(
-                                "SELECT pg_catalog.count(*)::bigint, \
-                                        COALESCE(pg_catalog.sum(size_bytes), 0)::bigint \
-                                 FROM {s}.index_files WHERE deleted_at IS NULL"
-                            ),
+                        .map_err(|e| map_pg_error(&e))?;
+                    let index_rev_i64: i64 = idx_meta_row.get(0);
+                    let index_gen_i64: i64 = idx_meta_row.get(1);
+
+                    // Always validate `index_atomic` inside this REPEATABLE READ snapshot so
+                    // `index.{applied,segments,chunks,bytes}`, `totals.chunks`, and reader-filtered
+                    // `counts.chunks` all come from one consistent committed index generation.
+                    let arows = tx
+                        .query(
+                            &format!("SELECT {INDEX_ATOMIC_SELECT} FROM {s}.index_atomic"),
                             &[],
                         )
                         .await
                         .map_err(|e| map_pg_error(&e))?;
-                    let idx_count: i64 = idx_row.get(0);
-                    let idx_bytes: i64 = idx_row.get(1);
+                    let manifests = validate_atomic_manifest_rows(
+                        index_gen_i64,
+                        index_rev_i64,
+                        &arows,
+                        &space_c,
+                        &keys_c,
+                    )?;
+                    let (index_segments, index_chunks, index_bytes, index_atomic) =
+                        if index_gen_i64 > 0 {
+                            let bytes = manifests.files.get(META_FILE).ok_or_else(|| {
+                                StoreError::Corrupt(format!(
+                                    "missing `{META_FILE}` in index_atomic at generation {index_gen_i64}"
+                                ))
+                            })?;
+                            let summary = parse_meta_summary(bytes)?;
+                            // Sum deduplicated headers strictly for committed live segment files in
+                            // this snapshot (excluding unpublished uploads and unreferenced rows).
+                            let frows = tx
+                                .query(
+                                    &format!(
+                                        "SELECT {INDEX_FILES_SELECT} FROM {s}.index_files \
+                                         WHERE deleted_at IS NULL"
+                                    ),
+                                    &[],
+                                )
+                                .await
+                                .map_err(|e| map_pg_error(&e))?;
+                            let mut by_name: HashMap<String, u64> =
+                                HashMap::with_capacity(frows.len());
+                            for row in &frows {
+                                let opened = open_index_file_row(row, &space_c, &keys_c)?;
+                                if is_file_live_in_metadata(
+                                    &opened.name,
+                                    &manifests.managed,
+                                    &manifests.live_files,
+                                ) {
+                                    by_name.entry(opened.name).or_insert(opened.size_bytes);
+                                }
+                            }
+                            let committed_bytes: u64 = by_name.values().copied().sum();
+                            (
+                                summary.segments,
+                                summary.chunks,
+                                committed_bytes,
+                                manifests.files,
+                            )
+                        } else {
+                            (0, 0, 0, HashMap::new())
+                        };
+
                     let db_bytes = schema_relation_bytes(&tx, &schema_c).await?;
                     let (counts, totals) = verified_counts_in_tx(
                         &tx,
@@ -485,9 +613,12 @@ impl StoreAdmin for PgSpaceAdmin {
                     Ok(Ok(ShowSnapshot {
                         head,
                         graph_applied: parse_rev_i64(graph_rev_i64)?,
+                        index_gen: index_gen_i64,
                         index_applied: parse_rev_i64(index_rev_i64)?,
-                        index_files_count: usize::try_from(idx_count).unwrap_or(0),
-                        index_bytes: u64::try_from(idx_bytes).unwrap_or(0),
+                        index_segments,
+                        index_chunks,
+                        index_bytes,
+                        index_atomic,
                         db_bytes,
                         counts,
                         totals,
@@ -498,12 +629,15 @@ impl StoreAdmin for PgSpaceAdmin {
                 Ok(ShowSnapshot {
                     head,
                     graph_applied,
+                    index_gen,
                     index_applied,
-                    index_files_count,
+                    index_segments,
+                    index_chunks,
                     index_bytes,
+                    index_atomic,
                     db_bytes,
-                    counts,
-                    totals,
+                    mut counts,
+                    mut totals,
                 }) => {
                     // Derive content-side epoch state (`current`, `live`, `rotation_in_progress`)
                     // from the same `head` captured inside the REPEATABLE READ snapshot above;
@@ -515,6 +649,48 @@ impl StoreAdmin for PgSpaceAdmin {
                         target_backend: head.frozen_target.unwrap_or_default(),
                         frozen_at: format_instant(head.frozen_at.unwrap_or(0)),
                     });
+                    if let Some(tot) = totals.as_mut() {
+                        tot.chunks = index_chunks;
+                    }
+                    if reader.is_derivation() {
+                        counts.chunks = index_chunks;
+                    } else if index_chunks > 0 {
+                        let snap = PinnedSnapshot {
+                            generation: index_gen,
+                            files: index_atomic,
+                        };
+                        let maybe_count = if let Some(idx) = &self.index {
+                            idx.count_readable_at_snapshot(snap, reader)?
+                        } else {
+                            #[cfg(feature = "testkit")]
+                            fire_show_before_bare_count_hook(self.ctx.schema().as_str(), index_gen);
+                            crate::index::count_readable_bare_at_snapshot(&self.ctx, snap, reader)?
+                        };
+                        match maybe_count {
+                            Some(c) => counts.chunks = c,
+                            None => {
+                                // Only retry if `index_meta.generation` actually moved (a newer
+                                // commit or purge superseded our snapshot); if the generation is
+                                // unchanged, a missing segment is genuine corruption, not Busy.
+                                if self.index.is_none()
+                                    && crate::index::current_index_generation(&self.ctx)?
+                                        == index_gen
+                                {
+                                    return Err(StoreError::Corrupt(format!(
+                                        "committed index segment missing at generation {index_gen}"
+                                    )));
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    let index_show = IndexShow {
+                        applied: index_applied,
+                        schema: umbel_store_lexical::SCHEMA_VERSION,
+                        segments: index_segments,
+                        chunks: index_chunks,
+                        bytes: index_bytes,
+                    };
                     return Ok(SpaceShow {
                         space: self.ctx.space_id.clone(),
                         backend: BackendKind::Postgres,
@@ -523,13 +699,7 @@ impl StoreAdmin for PgSpaceAdmin {
                         schema_version: SCHEMA_VERSION,
                         head: head.doc_rev,
                         graph_applied,
-                        index: IndexShow {
-                            applied: index_applied,
-                            schema: 2,
-                            segments: index_files_count,
-                            chunks: 0,
-                            bytes: index_bytes,
-                        },
+                        index: index_show,
                         database_bytes: db_bytes,
                         wal_bytes: 0,
                         counts,
@@ -577,7 +747,7 @@ impl StoreAdmin for PgSpaceAdmin {
             let keys_c = keys.clone();
             let preloaded_c = preloaded.clone();
 
-            let outcome: Result<CheckReport, Vec<u64>> =
+            let outcome: Result<(CheckReport, Vec<String>), Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
@@ -651,12 +821,26 @@ impl StoreAdmin for PgSpaceAdmin {
                     .await
                     .map_err(|e| map_pg_error(&e))?;
 
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-
                 let mut findings = Vec::new();
                 let mut seal_errors: Vec<String> = Vec::new();
+                let mut index_seal_errors: Vec<String> = Vec::new();
                 let mut access_errors: Vec<String> = Vec::new();
                 let mut log_errors: Vec<String> = Vec::new();
+
+                // Verify sealed index tables inside the same REPEATABLE READ snapshot using its
+                // own error cap so damaged index rows cannot crowd out document/record seal
+                // failures in `store.seals`.
+                verify_index_tables_in_tx(
+                    &tx,
+                    &schema_c,
+                    &space_c,
+                    keys_ref,
+                    &mut index_seal_errors,
+                    10,
+                )
+                .await?;
+
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
 
                 // 1. Open and verify every change row; check revision density 1..=head.doc_rev
                 //    and replay the log to derive the expected live documents and records —
@@ -950,11 +1134,59 @@ impl StoreAdmin for PgSpaceAdmin {
                     ));
                 }
 
-                Ok(Ok(CheckReport { findings }))
+                Ok(Ok((CheckReport { findings }, index_seal_errors)))
             })?;
 
             match outcome {
-                Ok(report) => return Ok(report),
+                Ok((mut report, index_seal_errors)) => {
+                    const INDEX_ADVICE: &str =
+                        "The index is derived data: run knowledge-index rebuild=true.";
+                    if !index_seal_errors.is_empty() {
+                        report.findings.push(finding_fail(
+                            "store.index",
+                            format!(
+                                "sealed index rows failed verification: {}",
+                                index_seal_errors.join("; ")
+                            ),
+                            INDEX_ADVICE,
+                        ));
+                    } else if let Some(idx) = &self.index {
+                        if let Some(purge_err) = idx.last_purge_error() {
+                            report.findings.push(finding_fail(
+                                "store.index",
+                                format!("deferred index purge verification failed: {purge_err}"),
+                                INDEX_ADVICE,
+                            ));
+                        } else {
+                            match idx.check() {
+                                Ok(check) if check.damaged.is_empty() => {
+                                    report.findings.push(finding_pass(
+                                        "store.index",
+                                        "every live lexical index segment checksum verified",
+                                    ));
+                                }
+                                Ok(check) => {
+                                    report.findings.push(finding_fail(
+                                        "store.index",
+                                        format!(
+                                            "damaged index segment files: {}",
+                                            check.damaged.join(", ")
+                                        ),
+                                        INDEX_ADVICE,
+                                    ));
+                                }
+                                Err(err) => {
+                                    report.findings.push(finding_fail(
+                                        "store.index",
+                                        format!("lexical index verification failed: {err}"),
+                                        INDEX_ADVICE,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    return Ok(report);
+                }
                 Err(missing) => {
                     self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
                     preloaded.extend(missing);

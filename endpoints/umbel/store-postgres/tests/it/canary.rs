@@ -15,16 +15,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Map, json};
 use umbel_store::conformance::samples;
 use umbel_store::{
-    DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore, Node, Sensitivity,
+    DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore, Node, SearchIndex, Sensitivity,
 };
 use umbel_store_postgres::{
-    DEFAULT_ROTATE_HOURS, Keyring, KeyringBackend, PgDocumentStore, PgGraphStore, PgSpaceContext,
-    PostgresKeyring, SchemaName, TestKeyService, encode_hex, migrate_keyring, migrate_meta,
-    migrate_space,
+    DEFAULT_ROTATE_HOURS, Keyring, KeyringBackend, PgDocumentStore, PgGraphStore, PgIndex,
+    PgSpaceContext, PostgresKeyring, SchemaName, TestKeyService, encode_hex, migrate_keyring,
+    migrate_meta, migrate_space,
 };
 use umbel_testkit_pg::PgCluster;
 
@@ -48,6 +49,8 @@ const CANARIES: &[(&str, &str)] = &[
     ("edge_target", "cnry-edgeto-a1b2c3d4e5f60718-aurora"),
     ("access_token", "group:cnry-acctok-b2c3d4e5f6071829-helios"),
     ("principal", "human:cnry-princ-c3d4e5f60718293a-vega"),
+    ("index_title", "CNRY-IDXTITLE-d4e5f60718293a4b-lyra"),
+    ("index_body", "CNRY-IDXBODY-e5f60718293a4b5c-orion"),
 ];
 
 fn encode_base64(input: &[u8], alphabet: &[u8; 64], pad: bool) -> Vec<u8> {
@@ -225,7 +228,9 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
     ctx.key_admin().initialize_epoch().expect("init epoch 1");
 
     let docs = PgDocumentStore::new(ctx.clone());
-    let graph = PgGraphStore::new(ctx);
+    let graph = PgGraphStore::new(ctx.clone());
+    let idx_cache = tempfile::tempdir().expect("canary idx cache");
+    let index = PgIndex::open(ctx, idx_cache.path(), Duration::from_secs(5)).expect("canary index");
 
     let canary = |key: &str| -> &'static str {
         CANARIES
@@ -338,6 +343,22 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
             head,
         )
         .expect("graph apply");
+
+    // 5. Lexical index chunks (index_atomic, index_files, index_chunks) carrying unique canaries.
+    let mut idx_writer = index.writer().expect("index writer");
+    idx_writer
+        .replace(
+            &format!("{plain_control_collection}/{}", canary("doc_id")),
+            vec![samples::chunk(
+                &format!("{plain_control_collection}/{}", canary("doc_id")),
+                0,
+                canary("index_title"),
+                canary("index_body"),
+                &["space", access_tok],
+            )],
+        )
+        .expect("index replace");
+    idx_writer.commit(head).expect("index commit");
 
     // Force PostgreSQL to flush dirty shared buffers to PGDATA and rotate WAL so every written
     // page and WAL record is materialized on disk before scanning.
