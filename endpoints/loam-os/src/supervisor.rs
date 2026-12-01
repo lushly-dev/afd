@@ -41,12 +41,21 @@ use crate::runtime::{
 };
 use crate::source::{Source, checkout_commands};
 
+mod checkout;
 mod pass_line;
 mod rebuild;
+mod steps;
+mod stop;
+
+use checkout::check_out;
+use steps::restart_at_end;
+use stop::{Cause, StepStop};
+
+/// Why a stop of a run's container did not go ahead, as the run keeps it.
+type StopNote = (&'static str, String);
 
 use pass_line::printed;
-
-use rebuild::retryable;
+use rebuild::{let_go, retryable};
 
 /// The supervisor's actor id, as the journal and the event log name it.
 pub const SUPERVISOR: &str = "supervisor";
@@ -125,6 +134,16 @@ impl Dirs {
     pub fn mirrors(&self) -> PathBuf {
         self.root.join("mirrors")
     }
+
+    /// The folder of every run's log.
+    pub fn logs(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+
+    /// The folder of every run's outputs, one folder for each run.
+    pub fn outputs(&self) -> PathBuf {
+        self.root.join("outputs")
+    }
 }
 
 /// A run handed from `run-start` to the supervisor, with everything it needs from the call.
@@ -161,6 +180,11 @@ struct Shared {
     /// The step each run is in now, by run, and when it started: what `machine-inspect` shows
     /// of a run in progress, which its record does not hold until it ends.
     steps: BTreeMap<String, (String, Instant)>,
+    /// The number of the step each run is in, by run, from its checkout (0) on: what a restart
+    /// for a step names, so one for a step that is over is dropped ([`Supervision::restart_for_step`]).
+    numbers: BTreeMap<String, u64>,
+    /// Why a stop of a run let go to the rebuild did not go ahead, for the rebuild's `stop`.
+    deferred_stops: BTreeMap<String, crate::records::StopRecord>,
     /// Where each step of a run in progress starts in its log, and where it ends once it has, by
     /// run and label: what `run-log` reads of a step before the run's record holds it.
     logs: BTreeMap<String, BTreeMap<String, (u64, Option<u64>)>>,
@@ -482,6 +506,12 @@ struct Observed {
     usage: Option<UsageRecord>,
     reason: Option<String>,
     stop_unconfirmed: bool,
+    /// Why a stop of its container did not go ahead, apart from its verdict: the warning's code
+    /// and message, the first one seen.
+    stop: Option<StopNote>,
+    /// The id of the container the run's steps used, as its checkout found it: what the run's
+    /// last restart stops ([`steps::restart_at_end`]).
+    container_id: Option<String>,
     tree: Option<String>,
     steps: Vec<Value>,
     outputs: Vec<OutputRecord>,
@@ -489,6 +519,20 @@ struct Observed {
 }
 
 impl Observed {
+    /// A stop that did not go ahead: the machine is held, and why is kept unless an earlier
+    /// reason was.
+    fn stop_failed(&mut self, error: &RuntimeError) {
+        self.stop_not_done(
+            error.warning().unwrap_or("STOP_UNCONFIRMED"),
+            error.message.clone(),
+        );
+    }
+
+    fn stop_not_done(&mut self, code: &'static str, message: String) {
+        self.stop_unconfirmed = true;
+        self.stop.get_or_insert((code, message));
+    }
+
     fn host_fault(&mut self, reason: String) {
         self.state = RunState::Failed;
         self.fault = Some("host");
@@ -529,6 +573,9 @@ impl Observed {
         }
         if self.stop_unconfirmed {
             input["stopUnconfirmed"] = json!(true);
+        }
+        if let Some((code, message)) = self.stop {
+            input["stop"] = json!({ "code": code, "message": bounded(&message, REASON_MAX) });
         }
         if let Some(tree) = self.tree {
             input["tree"] = json!(tree);
@@ -743,6 +790,7 @@ impl Meter {
 type Watched = (
     Result<crate::runtime::StepExit, RuntimeError>,
     Option<Breach>,
+    StepStop,
 );
 
 /// Run one step and watch it: a stop from outside is carried out again once the step has started
@@ -756,6 +804,7 @@ fn watched(
     meter: &mut Meter,
     spec: StepSpec,
     log: &Path,
+    number: u64,
 ) -> Watched {
     let container = meter.machine.container.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -770,6 +819,9 @@ fn watched(
     let mut restopped = false;
     let mut overdue = false;
     let mut breach = None;
+    // The step's stop: a cancellation, its timeout and a breach each ask for one, each tried
+    // until it settles, for this step only (src/supervisor/stop.rs).
+    let mut stop = StepStop::new(number);
     let mut in_flight: Option<std::sync::mpsc::Receiver<Sample>> = None;
     let mut next_measure = Instant::now();
     loop {
@@ -785,24 +837,32 @@ fn watched(
                     let found = meter.take(&sample, supervision);
                     breach = breach.or(found);
                 }
-                return (result, breach);
+                // The runtime ended only the step's `exec` at its timeout: what it left in the
+                // container is stopped now, again if an earlier stop already restarted it.
+                if matches!(&result, Ok(exit) if exit.timed_out) {
+                    stop.request(Some(Cause::Timeout));
+                }
+                stop.finish(job, supervision, &container);
+                return (result, breach, stop);
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                stop.finish(job, supervision, &container);
                 return (
                     Err(RuntimeError::new(
                         "the step's runner ended without an answer",
                     )),
                     breach,
+                    stop,
                 );
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if !restopped && stopped(job, supervision) {
                     restopped = true;
-                    let _ = job.runtime.stop_steps(&container);
+                    stop.request(None);
                 }
                 if !overdue && started.elapsed() > timeout + TIMEOUT_GRACE {
                     overdue = true;
-                    let _ = job.runtime.stop_steps(&container);
+                    stop.request(Some(Cause::Timeout));
                 }
                 if let Some(measuring) = &in_flight {
                     match measuring.try_recv() {
@@ -812,14 +872,16 @@ fn watched(
                             if breach.is_none() && found.is_some() {
                                 breach = found;
                                 // Stopped from outside, as at a timeout: the run ends over its
-                                // limit.
-                                let _ = job.runtime.stop_steps(&container);
+                                // limit. Only a disk breach is found while a step runs; memory
+                                // is told after a failed step exits.
+                                stop.request(Some(Cause::Breach));
                             }
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => {}
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => in_flight = None,
                     }
                 }
+                stop.drive(job, supervision, &container);
                 if in_flight.is_none() && breach.is_none() && Instant::now() >= next_measure {
                     in_flight = Some(meter.sample_later());
                     next_measure = Instant::now() + meter.every;
@@ -827,121 +889,6 @@ fn watched(
             }
         }
     }
-}
-
-/// Replace the machine's `work` volume and its container: a later run starts from neither what
-/// the last run's code left in its checkout's git directory nor what it left in the container's
-/// own layer (its home directory's git settings among them). `build` and the shared cache stay.
-fn replace_work(job: &Job, container: &str) -> Result<(), String> {
-    let runtime = &job.runtime;
-    let _held = locked(&job.lifecycle);
-    // A machine destroyed while this run waited for the one before it is not made again.
-    let active = job
-        .records
-        .machine(&job.machine.id)
-        .map_err(|error| format!("its record cannot be read: {error}"))?
-        .is_some_and(|machine| machine.state.is_active());
-    if !active {
-        return Err("the machine was destroyed before the run began".to_owned());
-    }
-    let work = job
-        .machine
-        .volumes
-        .get("work")
-        .ok_or_else(|| "the machine's record names no work volume".to_owned())?;
-    runtime
-        .remove_container(container)
-        .map_err(|error| format!("its container was not removed: {error}"))?;
-    runtime
-        .remove_volume(work)
-        .map_err(|error| format!("its work volume was not removed: {error}"))?;
-    runtime
-        .create_volume(work, &job.machine.id, job.machine.dispatch_id.as_deref())
-        .map_err(|error| format!("its work volume was not made again: {error}"))?;
-    runtime
-        .create_container(&job.spec)
-        .map_err(|error| format!("its container was not made again: {error}"))
-}
-
-/// Check the run out in its machine: a fresh `work` when the machine has run before, the mirror's
-/// fetch and bundle, the bundle copied in, and the checkout commands. No step has started.
-fn check_out(
-    job: &Job,
-    supervision: &Supervision,
-    container: &str,
-    observed: &mut Observed,
-) -> Result<(), String> {
-    if job.replace_work {
-        replace_work(job, container)
-            .map_err(|error| format!("the machine's work volume was not replaced: {error}"))?;
-    }
-    let base = job
-        .run
-        .base
-        .clone()
-        .ok_or_else(|| "the run has no base".to_owned())?;
-    let repository = job.config.repositories.get(&job.machine.repository);
-    let branch = repository.map_or("main", |repository| repository.base.as_str());
-    let bundle = job.dirs.bundle(&job.run.id);
-    if let Some(dir) = bundle.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|error| format!("cannot make {}: {error}", dir.display()))?;
-    }
-    let prepared = job
-        .source
-        .prepare(
-            &job.machine.repository,
-            &job.run.head,
-            &base,
-            branch,
-            &bundle,
-        )
-        .map_err(|error| format!("the host's mirror did not fetch the run's commits: {error}"))?;
-    observed.tree = Some(prepared.tree);
-    let copied = job.runtime.copy_in(container, &bundle, BUNDLE_IN_MACHINE);
-    let _ = std::fs::remove_file(&bundle);
-    copied
-        .map_err(|error| format!("the run's commits were not copied into the machine: {error}"))?;
-    let work = job.config.machine.mounts.work.clone();
-    let env = BTreeMap::from([
-        ("GIT_CONFIG_GLOBAL".to_owned(), "/dev/null".to_owned()),
-        ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
-        // Only the image's system directories: `git` is the image's, whatever is on the user's.
-        (
-            "PATH".to_owned(),
-            crate::runtime::HOST_PATH
-                .trim_start_matches("PATH=")
-                .to_owned(),
-        ),
-    ]);
-    for args in checkout_commands(&work, BUNDLE_IN_MACHINE, &job.run.head, &base, branch) {
-        if stopped(job, supervision) {
-            return Ok(());
-        }
-        let spec = StepSpec {
-            label: CHECKOUT_LABEL.to_owned(),
-            args: args.clone(),
-            env: env.clone(),
-            workdir: None,
-            timeout: CHECKOUT_TIMEOUT,
-        };
-        let exit = job
-            .runtime
-            .run_step(container, &spec, &observed.log)
-            .map_err(|error| format!("the checkout did not run: {error}"))?;
-        if exit.stop_error.is_some() {
-            observed.stop_unconfirmed = true;
-        }
-        if exit.code != Some(0) {
-            return Err(format!(
-                "the checkout's `{}` exited with {}",
-                args.get(3).map_or("git", String::as_str),
-                exit.code
-                    .map_or_else(|| "no code".to_owned(), |code| code.to_string())
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Copy each output the run named, after stopping whatever its steps left running, so nothing
@@ -998,6 +945,8 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             usage: None,
             reason: None,
             stop_unconfirmed: false,
+            stop: None,
+            container_id: None,
             tree: None,
             steps: job.run.steps.iter().map(|_| json!({})).collect(),
             outputs: job.run.outputs.clone(),
@@ -1026,6 +975,8 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
         usage: None,
         reason: None,
         stop_unconfirmed: false,
+        stop: None,
+        container_id: None,
         tree: None,
         steps: job.run.steps.iter().map(|_| json!({})).collect(),
         outputs: job.run.outputs.clone(),
@@ -1033,8 +984,11 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
     };
     // Whether the stop of what the steps left running was not confirmed.
     let mut unstopped = false;
-    // Whether the supervisor's cancellation retry explicitly confirmed termination on the runtime.
-    let mut stop_confirmed = false;
+    supervision.begin_checkout(&job.run.id);
+    // Whether the checkout failed on the host's own refusal: a container it removed unstarted
+    // because a volume it holds became another workspace's (M1 step 8). That end was seen, so the
+    // run is the host's failure, not the rebuild's; any other failed checkout stays the rebuild's.
+    let mut refused = false;
     let opened = log
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -1050,21 +1004,40 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             "the run's log {} could not be made: {error}",
             log.display()
         ));
-    } else if let Err(reason) = check_out(&job, supervision, &container, &mut observed) {
-        observed.host_fault(reason);
+    } else if let Err(failed) = check_out(&job, supervision, &container, &mut observed) {
+        // Only the host's own refusal is an end it saw. Any other is the rebuild's, whatever the
+        // runtime answers now: an engine that restarted can answer again at once, with the
+        // container running.
+        let refusal = failed.refused;
+        eprintln!(
+            "loam-os: run `{}`'s checkout failed: {}",
+            job.run.id, failed.reason
+        );
+        observed.host_fault(failed.reason);
+        if !refusal && !stopped(&job, supervision) {
+            let reason = unseen(&job, supervision, &container, &observed)
+                .unwrap_or(crate::recover::LOST_IN_CHECKOUT);
+            let_go(&job, supervision, reason, observed.stop.take());
+            return;
+        }
+        refused = refusal;
     } else {
         run_steps(&job, supervision, &container, &mut observed);
         if let Some(reason) = unseen(&job, supervision, &container, &observed) {
-            let_go(&job, supervision, reason);
+            let_go(&job, supervision, reason, observed.stop.take());
             return;
         }
         if !stopped(&job, supervision) {
             // Whatever the steps left running is stopped before the run ends, so nothing of the
             // branch runs on in a machine that says it is ready.
-            let quiet = job.runtime.stop_steps(&container);
+            // Always, whatever a step's own stop did: a restart of the workspace's own container
+            // is safe to repeat, and this one is for the run's last step, under the lock.
+            let quiet = restart_at_end(&job, &container, observed.container_id.as_deref());
+            // One that takes leaves a hold an earlier stop set as it is: only an operator's
+            // destroy, or the rebuild, that confirms the container gone releases it.
             unstopped = quiet.is_err();
             if let Err(error) = &quiet {
-                observed.stop_unconfirmed = true;
+                observed.stop_failed(error);
                 if observed.reason.is_none() {
                     observed.reason = Some(format!(
                         "what its steps left running may not have stopped: {error}"
@@ -1080,25 +1053,21 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
     // ends when its engine goes away, whatever the step did. The run stays running in its record
     // until the runtime answers again, and the rebuild then settles it from what the runtime
     // kept, or as lost.
-    if let Some(reason) = unseen(&job, supervision, &container, &observed) {
-        let_go(&job, supervision, reason);
+    if let Some(reason) = unseen(&job, supervision, &container, &observed).filter(|_| !refused) {
+        let_go(&job, supervision, reason, observed.stop.take());
         return;
     }
     if stopped(&job, supervision) {
-        // Common path for every cancelled run (including checkout errors/timeouts): if `run-stop`
-        // signalled cancellation in memory without persisting the final record, confirm
-        // termination here or settle with `stop_unconfirmed = true` (#3240).
-        let persisted_final = job
-            .records
-            .run(&job.run.id)
-            .ok()
-            .flatten()
-            .is_some_and(|run| run.state.is_final());
-        if !persisted_final {
-            let retry_err = job.runtime.stop_steps(&container).is_err();
-            observed.stop_unconfirmed = retry_err;
-            unstopped = retry_err;
-            stop_confirmed = !retry_err;
+        // Common path for every cancelled run (including checkout errors/timeouts): confirm
+        // termination here or settle with `stop_unconfirmed = true` (#3240). Always, even when
+        // `run-stop` wrote the run's end already: a process a slow `exec` started after its
+        // restart, which ended normally before the watcher looked, asked for no stop of its own.
+        // Guarded by run and step, so it never touches a later run.
+        let retried = restart_at_end(&job, &container, observed.container_id.as_deref());
+        // One that takes leaves an earlier hold as it is.
+        if let Err(error) = &retried {
+            observed.stop_failed(error);
+            unstopped = true;
         }
         observed.state = RunState::Cancelled;
         observed.failed = None;
@@ -1115,8 +1084,6 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
     let mut input = observed.into_input(&job.run.id);
     if unstopped {
         input["unstopped"] = json!(true);
-    } else if stop_confirmed {
-        input["stopUnconfirmed"] = json!(false);
     }
     supervision.note_settle();
     match settle(&job.run.id, &input, settles) {
@@ -1133,13 +1100,6 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             supervision.retry_later(&job.run.id, input);
         }
     }
-}
-
-/// Leave the run to the rebuild, unsettled and still running in its record, for `reason`.
-fn let_go(job: &Job, supervision: &Supervision, reason: &'static str) {
-    supervision.set_step(&job.run.id, None);
-    supervision.keep_unsettled(&job.run.id);
-    supervision.defer(&job.run.id, reason);
 }
 
 fn run_steps(job: &Job, supervision: &Supervision, container: &str, observed: &mut Observed) {
@@ -1222,22 +1182,40 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
     let container = meter.machine.container.clone();
     let workdir = job.config.machine.mounts.work.clone();
     for (index, step) in job.run.steps.iter().enumerate() {
-        if stopped(job, supervision) {
-            return;
-        }
         // Nothing a step left running goes on into the next: a process started under one step's
         // policy would otherwise reach out under the next one's, counted as its. Stopping from
-        // outside restarts the container, which ends every process in it; volumes stay.
-        if index > 0
-            && let Err(error) = job.runtime.stop_steps(&container)
-        {
-            observed.failed = Some(step.label.clone());
-            observed.host_fault(format!(
-                "what the step before `{}` left running could not be stopped, so it did not run: {error}",
-                step.label
-            ));
-            return;
-        }
+        // outside restarts the container, which ends every process in it; volumes stay. Always,
+        // whatever the step's own stop did, and under the lifecycle lock with this step's
+        // start, so no restart for the step before lands on this one.
+        let number = {
+            let _held = locked(&job.lifecycle);
+            if stopped(job, supervision) {
+                return;
+            }
+            if index > 0 {
+                let before = supervision.step_number(&job.run.id).unwrap_or(0);
+                match supervision.restart_for_step(
+                    job.runtime.as_ref(),
+                    None,
+                    &container,
+                    &job.spec.host,
+                    &job.run.id,
+                    before,
+                ) {
+                    Ok(_) => {}
+                    Err(error) => {
+                        observed.stop_failed(&error);
+                        observed.failed = Some(step.label.clone());
+                        observed.host_fault(format!(
+                            "what the step before `{}` left running could not be stopped, so it did not run: {error}",
+                            step.label
+                        ));
+                        return;
+                    }
+                }
+            }
+            supervision.begin_step(&job.run.id, &step.label)
+        };
         let timeout = step
             .timeout_seconds
             .unwrap_or(job.config.steps.max_timeout_seconds);
@@ -1286,12 +1264,19 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         let start = length(&observed.log);
         supervision.set_step(&job.run.id, Some(&step.label));
         supervision.set_step_log(&job.run.id, &step.label, start, None);
-        let (exit, polled) = watched(job, supervision, meter, spec, &observed.log);
+        let (exit, polled, stop) = watched(job, supervision, meter, spec, &observed.log, number);
+        // A step any of whose stops did not go ahead holds the machine, with the first reason,
+        // whatever a later stop of it did: one that took releases nothing (M1 step 8).
+        if let Some((code, message)) = stop.refusal() {
+            observed.stop_not_done(code, message.clone());
+        }
         // Whether the step lost its network, as things stood when its end was seen: a relay that
         // ends after it is not the step's (#3285). Asked only for a step that failed, so a passing
-        // step that hit queue backpressure never pays an extra process listing (#3374).
+        // step that hit queue backpressure never pays an extra process listing (#3374). By the
+        // id the checkout verified, so a container another client made at the name never answers.
         let lost = if matches!(&exit, Ok(exit) if !exit.timed_out && exit.code != Some(0)) {
-            tunnel.lost_at_step_end(Some((job.runtime.as_ref(), &container)))
+            let verified = observed.container_id.as_deref();
+            tunnel.lost_at_step_end(Some((job.runtime.as_ref(), verified)))
         } else {
             None
         };
@@ -1318,7 +1303,11 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         if let Some(code) = exit.code {
             seen["code"] = json!(code);
         }
-        if exit.timed_out {
+        // What wanted the stop first decides: a breach before the timeout is over its limit and
+        // not timed out, and a timeout before any breach is timed out, whatever a later measure
+        // finds (src/supervisor/stop.rs).
+        let timed_out = exit.timed_out && stop.first() != Some(Cause::Breach);
+        if timed_out {
             seen["timedOut"] = json!(true);
         }
         // Measured once more at the step's end, so a step that wrote past the quota between two
@@ -1334,7 +1323,12 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         let after = meter.sample_now();
         let found = meter.take(&after, supervision);
         let failed = exit.timed_out || exit.code != Some(0) || unprinted;
-        if let Some(breach) = judge(polled, found, failed) {
+        let breach = if stop.first() == Some(Cause::Timeout) {
+            None
+        } else {
+            judge(polled, found, failed)
+        };
+        if let Some(breach) = breach {
             over_disk(observed, meter, &step.label, breach);
             return;
         }
@@ -1346,13 +1340,10 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
             ));
             return;
         }
-        if exit.timed_out {
+        if timed_out {
             observed.state = RunState::TimedOut;
             observed.fault = Some("branch");
             observed.failed = Some(step.label.clone());
-            if let Some(error) = exit.stop_error {
-                observed.reason = Some(format!("its processes may not have stopped: {error}"));
-            }
             return;
         }
         if exit.code != Some(0) {

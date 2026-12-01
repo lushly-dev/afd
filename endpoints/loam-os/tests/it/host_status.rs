@@ -17,8 +17,17 @@ use umbel::testkit::mcp::Http;
 use crate::support::fakes::{FakeRuntime, FlakyStorage, MemoryRecords};
 use crate::support::{EXAMPLE, call_as, with_config, workspace};
 
+/// The host on `runtime`, with the tests' workspace id, which what a test holds on the runtime
+/// carries.
 fn host(root: &Path, runtime: Arc<FakeRuntime>) -> umbel::Host {
-    crate::support::host(root, LoamOs::default().with_runtime(runtime), None, None)
+    crate::support::host(
+        root,
+        LoamOs::default()
+            .with_runtime(runtime)
+            .with_host_id(crate::support::fixture::HOST_ID),
+        None,
+        None,
+    )
 }
 
 fn reachable() -> Arc<FakeRuntime> {
@@ -69,7 +78,7 @@ fn machine(id: &str, state: MachineState) -> MachineRecord {
         reason: None,
         container: active.then(|| container_name(id)),
         volumes: if active {
-            machine_volumes(id, "afd")
+            machine_volumes(id, "afd", crate::support::fixture::HOST_ID)
         } else {
             Default::default()
         },
@@ -134,7 +143,7 @@ async fn host_status_names_the_host_its_runtime_and_the_image_by_digest() {
     assert_eq!(data["policies"][0], json!({ "name": "none", "hosts": [] }));
     assert_eq!(
         data["capacity"]["machines"],
-        json!({ "max": 3, "active": 0 })
+        json!({ "max": 3, "active": 0, "held": [] })
     );
     assert_eq!(data["capacity"]["diskGb"], 400.0);
     assert_eq!(
@@ -265,7 +274,7 @@ async fn an_empty_configuration_takes_the_defaults() {
     assert_eq!(data["repositories"], json!([]));
     assert_eq!(
         data["capacity"]["machines"],
-        json!({ "max": 1, "active": 0 })
+        json!({ "max": 1, "active": 0, "held": [] })
     );
     assert_eq!(data["capacity"]["diskGb"], Value::Null);
     assert_eq!(data["capacity"]["minFreeDiskGb"], 20.0);

@@ -94,8 +94,10 @@ fn every_command_journals_a_digest_of_the_keys_pinned_here() {
     // id. None holds a log line, an output, a process, a step or a caller's free text (a destroy's
     // reason stays in the machine's record), or the host's own word for when it rebuilt its
     // records. A key added here needs that argument.
-    let pinned: [(&str, &[&str]); 13] = [
+    let pinned: [(&str, &[&str]); 14] = [
         ("host-status", &[]),
+        // A boolean: whether it was a dry run.
+        ("host-prune", &["dryRun"]),
         ("machine-create", &["ttlMinutes"]),
         ("machine-get", &["id"]),
         ("machine-list", &["state", "limit"]),
@@ -421,11 +423,11 @@ async fn the_hosts_own_calls_show_as_service_actors_beside_callers() {
         json!({ "id": run, "timeoutMs": 10_000 }),
     )
     .await;
-    // The reaper (M1 step 8) destroys an expired machine through the same door: the registry,
-    // as the `service` actor `reaper`.
+    // The reaper destroys an expired machine through the same door: the registry, as the
+    // `service` actor `reaper` (`clearing.rs` runs the reaper itself).
     let destroyed = call_as_service(
         &seeded.host,
-        "reaper",
+        loam_os_host::reaper::REAPER,
         "machine-destroy",
         json!({ "id": id, "reason": "expired" }),
     )

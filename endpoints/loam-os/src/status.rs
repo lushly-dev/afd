@@ -20,24 +20,32 @@ use crate::records::Records;
 use crate::runtime::{Runtime, cache_volume_name};
 use crate::{HOST_NAME, HOST_VERSION};
 
-/// What the records say: how many machines are active, and the containers and volumes they
-/// account for, apart, so an object of one kind named like one of the other is not accounted for.
-struct Listed {
+/// What the records say: how many machines are active, which of them are held for a stop that was
+/// not confirmed, and the containers and volumes they account for, apart, so an object of one kind
+/// named like one of the other is not accounted for.
+pub(crate) struct Listed {
     active: usize,
-    containers: BTreeSet<String>,
-    volumes: BTreeSet<String>,
+    held: Vec<String>,
+    pub(crate) containers: BTreeSet<String>,
+    pub(crate) volumes: BTreeSet<String>,
 }
 
 /// What the records and the configuration account for. A configured repository's shared cache
 /// is the host's own whether or not a machine of it is active, so it is never unlisted.
-fn listed(config: &Config, records: Option<&dyn Records>) -> Result<Listed, String> {
+pub(crate) fn listed(
+    config: &Config,
+    records: Option<&dyn Records>,
+    host: Option<&str>,
+) -> Result<Listed, String> {
+    // A workspace whose id cannot be had names no cache; its records still count.
     let caches = config
         .repositories
         .keys()
-        .map(|repository| cache_volume_name(repository));
+        .filter_map(|repository| host.map(|host| cache_volume_name(repository, host)));
     let Some(records) = records else {
         return Ok(Listed {
             active: 0,
+            held: Vec::new(),
             containers: BTreeSet::new(),
             volumes: caches.collect(),
         });
@@ -51,6 +59,15 @@ fn listed(config: &Config, records: Option<&dyn Records>) -> Result<Listed, Stri
         .collect();
     Ok(Listed {
         active: active.len(),
+        // Only an operator's `machine-destroy`, or recovery, once it confirms the container
+        // gone, releases one (M1 step 8).
+        held: active
+            .iter()
+            .filter(|machine| {
+                crate::machines::is_held(records, machine).unwrap_or(machine.stop_pending)
+            })
+            .map(|machine| machine.id.clone())
+            .collect(),
         // A destroyed machine's record keeps no names; one that still did would be accounting
         // for something its destruction should have removed, so only active ones count.
         containers: active
@@ -85,6 +102,7 @@ pub(crate) fn host_status(
     records: Option<&dyn Records>,
     health: Option<&JournalHealth>,
     disk: (&DiskGauge, Duration),
+    host: Result<String, Outcome>,
     restarted_at: Option<String>,
 ) -> Outcome {
     let version = runtime.version();
@@ -96,11 +114,17 @@ pub(crate) fn host_status(
         Some(Ok(Some(measured))) => Some(gb(measured.disk.usage.used_bytes)),
         _ => None,
     };
-    let listed = listed(config, records);
-    let labelled = if reachable {
-        Some(runtime.labelled())
-    } else {
-        None
+    // The machines are counted from the records whether or not the workspace's id can be had;
+    // what is unlisted cannot be told without it, and `unlisted.error` says so.
+    let listed = listed(config, records, host.as_ref().ok().map(String::as_str));
+    // What carries this workspace's id; another workspace's objects on a shared runtime are
+    // neither listed nor unlisted here.
+    let labelled = match (&host, reachable) {
+        (Ok(host), true) => Some(runtime.labelled(host)),
+        (Err(_), true) => Some(Err(crate::runtime::RuntimeError::new(
+            "the workspace's id cannot be had, so what is the host's on the runtime cannot be told (state/loamos/host-id)",
+        ))),
+        (_, false) => None,
     };
     let unlisted = match (&labelled, &listed) {
         (Some(Ok(found)), Ok(listed)) => {
@@ -189,6 +213,7 @@ pub(crate) fn host_status(
             "machines": {
                 "max": config.capacity.machines,
                 "active": listed.as_ref().ok().map(|listed| listed.active),
+                "held": listed.as_ref().ok().map(|listed| &listed.held),
             },
             "diskGb": config.capacity.disk_gb,
             "minFreeDiskGb": config.capacity.min_free_disk_gb,

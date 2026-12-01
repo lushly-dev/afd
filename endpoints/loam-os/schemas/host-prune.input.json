@@ -1,0 +1,11 @@
+{
+	"type": "object",
+	"properties": {
+		"dryRun": {
+			"type": "boolean",
+			"default": false,
+			"description": "List what would be removed and remove nothing"
+		}
+	},
+	"additionalProperties": false
+}

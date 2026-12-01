@@ -857,8 +857,13 @@ impl Tunnel {
     ///
     /// When both say running and the reader fell behind a connection's full queue, Docker's and
     /// Podman's `exec` stay alive until the relay's output is drained; `in_machine`, when given,
-    /// asks [`Runtime::processes`] directly whether the relay still runs in the machine (#3374).
-    pub fn lost_at_step_end(&self, in_machine: Option<(&dyn Runtime, &str)>) -> Option<String> {
+    /// asks [`Runtime::processes`] directly whether the relay still runs in the machine (#3374),
+    /// by the container id the run's checkout found to be this workspace's, never by its name,
+    /// which another runtime client can reuse. With no such id the relay is unverified: lost.
+    pub fn lost_at_step_end(
+        &self,
+        in_machine: Option<(&dyn Runtime, Option<&str>)>,
+    ) -> Option<String> {
         let carrier = (self.ended)();
         self.lost_with(carrier, Instant::now(), in_machine)
     }
@@ -868,7 +873,7 @@ impl Tunnel {
         &self,
         carrier: Option<String>,
         at: Instant,
-        in_machine: Option<(&dyn Runtime, &str)>,
+        in_machine: Option<(&dyn Runtime, Option<&str>)>,
     ) -> Option<String> {
         if let Some((when, why)) = locked(&self.shared.ended).as_ref()
             && *when <= at
@@ -881,6 +886,12 @@ impl Tunnel {
         if self.shared.backpressured.load(Ordering::SeqCst)
             && let Some((runtime, container)) = in_machine
         {
+            let Some(container) = container else {
+                return Some(
+                    "the relay could not be checked while the host's reader waited on a full connection: the run's container has no id this workspace verified"
+                        .to_owned(),
+                );
+            };
             return match runtime.processes(container) {
                 Ok(processes) if processes.iter().any(|p| is_relay_process(&p.command)) => None,
                 Ok(_) => Some(
@@ -931,6 +942,10 @@ impl Drop for Tunnel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::{
+        ContainerOwner, ContainerSpec, Copied, Disk, DiskUsage, Labelled, MachineDisk, Memory,
+        NODE, OwnedContainer, Process, RELAY, RuntimeError, StepExit, StepSpec, Usage,
+    };
 
     fn asked(head: &str) -> Option<Asked> {
         parse_request(head.as_bytes())
@@ -1219,22 +1234,10 @@ mod tests {
 
     #[test]
     fn is_relay_process_matches_exact_node_and_relay_paths() {
-        assert!(is_relay_process(&format!(
-            "{} {}",
-            crate::runtime::NODE,
-            crate::runtime::RELAY
-        )));
-        assert!(is_relay_process(&format!(
-            "  {}   {}  ",
-            crate::runtime::NODE,
-            crate::runtime::RELAY
-        )));
+        assert!(is_relay_process(&format!("{} {}", NODE, RELAY)));
+        assert!(is_relay_process(&format!("  {}   {}  ", NODE, RELAY)));
         assert!(!is_relay_process("node /usr/local/lib/loam-os/relay.mjs"));
-        assert!(!is_relay_process(&format!(
-            "{} {} --extra",
-            crate::runtime::NODE,
-            crate::runtime::RELAY
-        )));
+        assert!(!is_relay_process(&format!("{} {} --extra", NODE, RELAY)));
         assert!(!is_relay_process("pnpm verify"));
     }
 
@@ -1262,11 +1265,11 @@ mod tests {
     /// Minimal `Runtime` stub answering `processes()` for `#3374` unit tests.
     struct ProcessProbe {
         calls: AtomicUsize,
-        answer: Mutex<Result<Vec<crate::runtime::Process>, crate::runtime::RuntimeError>>,
+        answer: Mutex<Result<Vec<Process>, RuntimeError>>,
     }
 
     impl ProcessProbe {
-        fn new(answer: Result<Vec<crate::runtime::Process>, crate::runtime::RuntimeError>) -> Self {
+        fn new(answer: Result<Vec<Process>, RuntimeError>) -> Self {
             Self {
                 calls: AtomicUsize::new(0),
                 answer: Mutex::new(answer),
@@ -1278,94 +1281,80 @@ mod tests {
         fn kind(&self) -> &str {
             "docker"
         }
-        fn version(&self) -> Result<String, crate::runtime::RuntimeError> {
+        fn version(&self) -> Result<String, RuntimeError> {
             unimplemented!()
         }
-        fn labelled(&self) -> Result<crate::runtime::Labelled, crate::runtime::RuntimeError> {
+        fn labelled(&self, _host: &str) -> Result<Labelled, RuntimeError> {
             unimplemented!()
         }
-        fn made_by(
-            &self,
-            _dispatch: &str,
-        ) -> Result<crate::runtime::Labelled, crate::runtime::RuntimeError> {
+        fn made_by(&self, _dispatch: &str, _host: &str) -> Result<Labelled, RuntimeError> {
             unimplemented!()
         }
         fn create_volume(
             &self,
             _name: &str,
             _machine: &str,
+            _host: &str,
             _made_by: Option<&str>,
-        ) -> Result<(), crate::runtime::RuntimeError> {
+        ) -> Result<(), RuntimeError> {
             unimplemented!()
         }
-        fn create_container(
-            &self,
-            _spec: &crate::runtime::ContainerSpec,
-        ) -> Result<(), crate::runtime::RuntimeError> {
+        fn create_container(&self, _spec: &ContainerSpec) -> Result<(), RuntimeError> {
             unimplemented!()
         }
-        fn remove_container(&self, _name: &str) -> Result<bool, crate::runtime::RuntimeError> {
+        fn remove_container(&self, _name: &str, _host: &str) -> Result<bool, RuntimeError> {
             unimplemented!()
         }
-        fn remove_volume(&self, _name: &str) -> Result<bool, crate::runtime::RuntimeError> {
+        fn remove_volume(&self, _name: &str, _host: &str) -> Result<bool, RuntimeError> {
             unimplemented!()
         }
         fn run_step(
             &self,
             _container: &str,
-            _step: &crate::runtime::StepSpec,
+            _step: &StepSpec,
             _log: &std::path::Path,
-        ) -> Result<crate::runtime::StepExit, crate::runtime::RuntimeError> {
+        ) -> Result<StepExit, RuntimeError> {
             unimplemented!()
         }
         fn kept_exits(
             &self,
             _container: &str,
             _run: &str,
-        ) -> Result<BTreeMap<String, i32>, crate::runtime::RuntimeError> {
+        ) -> Result<BTreeMap<String, i32>, RuntimeError> {
             unimplemented!()
         }
-        fn running(&self, _container: &str) -> Result<bool, crate::runtime::RuntimeError> {
+        fn running(&self, _container: &str) -> Result<bool, RuntimeError> {
             unimplemented!()
         }
-        fn stop_steps(&self, _container: &str) -> Result<(), crate::runtime::RuntimeError> {
+        fn container_owner(&self, _name: &str) -> Result<ContainerOwner, RuntimeError> {
             unimplemented!()
         }
-        fn usage(
-            &self,
-            _container: &str,
-        ) -> Result<crate::runtime::Usage, crate::runtime::RuntimeError> {
+        fn restart(&self, _container: &OwnedContainer) -> Result<(), RuntimeError> {
             unimplemented!()
         }
-        fn disk(&self) -> Result<crate::runtime::Disk, crate::runtime::RuntimeError> {
+        fn usage(&self, _container: &str) -> Result<Usage, RuntimeError> {
             unimplemented!()
         }
-        fn disk_usage(
-            &self,
-            _machine: Option<&crate::runtime::MachineDisk>,
-        ) -> Result<crate::runtime::DiskUsage, crate::runtime::RuntimeError> {
+        fn disk(&self) -> Result<Disk, RuntimeError> {
             unimplemented!()
         }
-        fn trim(&self) -> Result<Option<u64>, crate::runtime::RuntimeError> {
+        fn disk_usage(&self, _machine: Option<&MachineDisk>) -> Result<DiskUsage, RuntimeError> {
             unimplemented!()
         }
-        fn memory(
-            &self,
-            _container: &str,
-        ) -> Result<crate::runtime::Memory, crate::runtime::RuntimeError> {
+        fn trim(&self) -> Result<Option<u64>, RuntimeError> {
             unimplemented!()
         }
-        fn process_count(&self, _container: &str) -> Result<u64, crate::runtime::RuntimeError> {
+        fn memory(&self, _container: &str) -> Result<Memory, RuntimeError> {
             unimplemented!()
         }
-        fn processes(
-            &self,
-            _container: &str,
-        ) -> Result<Vec<crate::runtime::Process>, crate::runtime::RuntimeError> {
+        fn process_count(&self, _container: &str) -> Result<u64, RuntimeError> {
+            unimplemented!()
+        }
+        fn processes(&self, _container: &str) -> Result<Vec<Process>, RuntimeError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             locked(&self.answer).clone()
         }
-        fn open_relay(&self, _container: &str) -> Result<RelayIo, crate::runtime::RuntimeError> {
+        fn open_relay(&self, _container: &str) -> Result<RelayIo, RuntimeError> {
             unimplemented!()
         }
         fn copy_in(
@@ -1373,7 +1362,7 @@ mod tests {
             _container: &str,
             _source: &std::path::Path,
             _target: &str,
-        ) -> Result<(), crate::runtime::RuntimeError> {
+        ) -> Result<(), RuntimeError> {
             unimplemented!()
         }
         fn copy_out(
@@ -1383,7 +1372,7 @@ mod tests {
             _path: &str,
             _target: &std::path::Path,
             _max_bytes: u64,
-        ) -> Result<crate::runtime::Copied, crate::runtime::RuntimeError> {
+        ) -> Result<Copied, RuntimeError> {
             unimplemented!()
         }
     }
@@ -1426,7 +1415,7 @@ mod tests {
         // Without backpressure, `processes` is never called.
         let uncalled = ProcessProbe::new(Ok(Vec::new()));
         assert_eq!(
-            tunnel.lost_at_step_end(Some((&uncalled, "loam-os-m-1"))),
+            tunnel.lost_at_step_end(Some((&uncalled, Some("loam-os-m-1")))),
             None
         );
         assert_eq!(uncalled.calls.load(Ordering::SeqCst), 0);
@@ -1459,33 +1448,39 @@ mod tests {
         let absent = ProcessProbe::new(Ok(Vec::new()));
         assert_eq!(
             tunnel
-                .lost_at_step_end(Some((&absent, "loam-os-m-1")))
+                .lost_at_step_end(Some((&absent, Some("loam-os-m-1"))))
                 .as_deref(),
             Some("the relay ended while the host's reader waited on a full connection")
         );
         assert_eq!(absent.calls.load(Ordering::SeqCst), 1);
 
         // Control: when the relay is still listed in the container, it is not lost.
-        let present = ProcessProbe::new(Ok(vec![crate::runtime::Process {
+        let present = ProcessProbe::new(Ok(vec![Process {
             pid: 42,
-            command: format!("{} {}", crate::runtime::NODE, crate::runtime::RELAY),
+            command: format!("{} {}", NODE, RELAY),
             cpu_percent: 0.1,
             memory_bytes: 1024,
             elapsed_seconds: Some(2),
         }]));
         assert_eq!(
-            tunnel.lost_at_step_end(Some((&present, "loam-os-m-1"))),
+            tunnel.lost_at_step_end(Some((&present, Some("loam-os-m-1")))),
             None
         );
         assert_eq!(present.calls.load(Ordering::SeqCst), 1);
 
         // Probe error fails closed to host fault rather than blaming the branch.
-        let failed = ProcessProbe::new(Err(crate::runtime::RuntimeError::new("daemon busy")));
+        let failed = ProcessProbe::new(Err(RuntimeError::new("daemon busy")));
         let why = tunnel
-            .lost_at_step_end(Some((&failed, "loam-os-m-1")))
+            .lost_at_step_end(Some((&failed, Some("loam-os-m-1"))))
             .expect("probe error must report lost");
         assert!(why.contains("daemon busy"), "{why}");
         assert_eq!(failed.calls.load(Ordering::SeqCst), 1);
+
+        // With no container id the run verified as its own, nothing is listed: lost, the host's.
+        let unverified = ProcessProbe::new(Ok(Vec::new()));
+        let why = tunnel.lost_at_step_end(Some((&unverified, None))).unwrap();
+        assert!(why.contains("no id this workspace verified"), "{why}");
+        assert_eq!(unverified.calls.load(Ordering::SeqCst), 0);
 
         let _ = tunnel.close();
     }

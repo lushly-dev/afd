@@ -23,16 +23,19 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
 - The machine commands (M1 step 3), the run commands with their supervisor (M1 step 4), the
   limits the supervisor enforces (M1 step 5), each step's network through the host's proxy
   (M1 step 6), what a caller can see of a machine and of the host's record (M1 step 9,
-  [Seeing](#seeing)), and the rebuild after a restart (M1 step 7,
-  [Restart and a journal that is down](#restart-and-a-journal-that-is-down)), below.
+  [Seeing](#seeing)), the rebuild after a restart (M1 step 7,
+  [Restart and a journal that is down](#restart-and-a-journal-that-is-down)), and the reaper and
+  `host-prune`, which clear what the host no longer needs (M1 step 8, [Clearing](#clearing)),
+  below.
 - Configuration checks in `workspace-doctor` (`plugins.config_checks`). These catch an image not
   pinned by digest, a repository naming an image or size that does not exist, disk too small for
   the most machines of the largest size, a default time to live over its maximum, a mount path
   that is not absolute or is used twice, a policy host that is not a lowercase host name, a secret
   pattern that is not a regular expression, and a runtime that does not answer (a warning).
 - Each command's journal policy (`JOURNAL_POLICIES` in `src/lib.rs`): what starts something is
-  `required` (`machine-create`, `run-start`), what stops something `buffered` (`machine-destroy`,
-  `run-stop`, `run-settle`, and the supervisor's rebuild, `host-recover`), and reads `droppable` (`host-status`, `machine-get`, `machine-list`,
+  `required` (`machine-create`, `run-start`), what stops or clears something `buffered`
+  (`machine-destroy`, `run-stop`, `run-settle`, `host-prune`, and the supervisor's rebuild,
+  `host-recover`), and reads `droppable` (`host-status`, `machine-get`, `machine-list`,
   `machine-inspect`, `run-get`, `run-wait`, `run-log`); a test fails when a command in the
   manifest has none. Every command is journaled in digest mode, keeping only the input keys
   `DIGEST_KEEP` lists ([Seeing](#seeing)). A
@@ -66,9 +69,8 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   mirror of each repository that fills it.
 
 There is no fake in `src/`: the fakes live in the test tree (`tests/it/support/fakes.rs`), so the
-shipped binary has one runtime and one configuration schema. `host-prune` and `checkpoint-*`
-arrive in the later steps of M1 and in M2
-([the M1 plan](../../docs/features/active/loam-os/m1.plan.md)).
+shipped binary has one runtime and one configuration schema. `checkpoint-*` arrives in M2
+([the proposal](../../docs/features/active/loam-os/loam-os.proposal.md#m2-warm-starts)).
 
 The plugin drives the runtime's command line with no `http` grant, and what a caller gives
 reaches it only as arguments of their own, never through a shell (Umbel D226, the owner's
@@ -78,7 +80,7 @@ effect, so `plugin-show` and the doctor show it.
 ## Machines
 
 A machine is a container and two volumes of its own on the runtime, each labelled with the
-machine's id, and the record the host keeps. `src/machines.rs` holds the four commands; every
+machine's id and its workspace's ([Clearing](#clearing)), and the record the host keeps. `src/machines.rs` holds the four commands; every
 input is a closed object, so an unknown field (a host path, an environment variable, a
 privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
 
@@ -108,7 +110,7 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   operator's `machine.user` (the image's own when unset), with the volumes at the operator's
   `machine.mounts` paths (`/loam/work`, `/loam/build` and `/loam/downloads` by default, which
   the session image makes, owned by `agent`, so a new volume mounted there is the user's). `work` and `build` are the machine's own. `downloads`, the package
-  caches, is one volume per repository (`loam-os-cache-<repository>`, labelled `cache`), shared by
+  caches, is one volume per repository of the workspace (`loam-os-cache-<workspace id>-<repository>`, labelled `cache`), shared by
   its machines until M2 retires it (the proposal's [Warm starts](../../docs/features/active/loam-os/loam-os.proposal.md#warm-starts-m2));
   `host-status` counts a configured repository's cache as listed.
 - `machine-get` returns the machine (`credentials: []`, `network.default: none`, its mounts,
@@ -117,7 +119,8 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   its own idle ones, counted from outside (`top`), `null` when the runtime does not answer; and
   `usage { diskGb, peakMemoryGb }`, the disk at the supervisor's last measure and the most memory
   any run used, from the runs' records and, while the host runs, the supervisor's measures of a
-  run in progress; both `null` before the first run.
+  run in progress; both `null` before the first run. A machine held for a stop the runtime did
+  not confirm has `held: true` ([Clearing](#clearing)).
 - `machine-list` filters by `repository`, `for` and `state` (`active` is every state but
   `destroyed`) and pages by id with `limit` and `cursor`.
 - `machine-destroy` removes the container and the machine's own volumes, keeps the shared cache
@@ -125,7 +128,7 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   a thread of its own ([Limits](#limits)), so the destroy does not wait for it. Again, it changes
   nothing
   (`changed: false`, no event). A machine with a run active is `RUN_ACTIVE` unless `force` is
-  true, which cancels the run's record.
+  true, which cancels the run's record; a held machine with no run active needs no `force`.
 - Records that cannot be read or written are `RECORDS_UNREADABLE` and `RECORDS_UNWRITABLE`, both
   retryable, and a repeat finishes the work: a destroy removes the runtime's objects, then ends
   the runs it cut short, and only then records the machine destroyed. An id no record can have
@@ -134,13 +137,14 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
 - A host that stops between making a machine on the runtime and writing its record leaves a
   labelled container and volumes no record names. `host-status` counts them as unlisted, and the
   next start's rebuild ties them to the journal's unsettled `machine-create` intent and removes
-  them ([Restart](#restart-and-a-journal-that-is-down)); `host-prune` (step 8) removes any other.
+  them ([Restart](#restart-and-a-journal-that-is-down)); `host-prune` removes any other
+  ([Clearing](#clearing)).
 - A repository's shared cache is made again by every create and kept when it exists: Docker's
   `volume create` does that, and Podman's is given `--ignore` (untried on a Podman host).
 
 Over MCP, the first-class tools are the proposal's eight (`host-status`, `machine-create`,
 `machine-get`, `machine-destroy`, `run-start`, `run-get`, `run-wait` and `run-stop`), and
-`machine-list`, `machine-inspect` and `run-log` are reached through discovery. MCP's cap is eight first-class tools
+`machine-list`, `machine-inspect`, `run-log` and `host-prune` are reached through discovery. MCP's cap is eight first-class tools
 and Umbel puts `workspace-show` and `event-list` first, so the eight need the operator's
 `mcp.first_class_tools`, which the example sets; without it `run-wait` and `run-stop` are left
 to discovery (Umbel D31, D45). The manifest's
@@ -241,7 +245,8 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   after its run ended never touches the next run in the machine. It stops the steps from outside
   (the runtime restarts the container with no grace), records the run `cancelled` and the
   machine `ready`, and says `changed: false` for a run that has ended. A stop the runtime does not confirm is still recorded, with a `STOP_UNCONFIRMED`
-  warning, and the supervisor stops the steps again once it sees the stop.
+  warning, the supervisor stops the steps again once it sees the stop, and the machine is held
+  until an operator destroys it ([Clearing](#clearing)).
 - `serve` is built in the binary (`src/serve.rs`), not in Umbel's command line, so `main` holds
   the sealed host and runs the supervisor beside the server: `loam-os [--workspace <dir>] [--log
   <filter>] serve (--http [--bind <addr>] [--print-token] | --stdio)`. Every other verb is
@@ -399,11 +404,16 @@ CDN under that name, since the proxy does not read the TLS inside a tunnel. That
 the image instead (`AFD_DEPENDENCY_CACHE`, the [image's README](image/README.md)). Until M2 retires the repository's shared `downloads` volume, `run-start` refuses a concurrent run
 on another live machine of the same repository whenever any step of either run allows a different
 host set (`POLICY_CONFLICT`, retryable), including after an unconfirmed `run-stop` until the
-runtime confirms termination or the machine is destroyed, so cooperating code under a narrower
+machine is destroyed once its container is confirmed gone, or the rebuild finds it gone
+([Held machines](#clearing); a later stop that takes does not release it), so cooperating code under a narrower
 policy cannot pass traffic through a socket or FIFO on `downloads` to a concurrent step under a
-wider one. Because the shared cache volume is named `loam-os-cache-<repository>` on the container
-runtime, this M1 guard coordinates machines within one Loam OS workspace/host — separate workspaces
-must not share the same container runtime and repository name until M2 retires the shared cache.
+wider one. The shared cache volume is the workspace's own, `loam-os-cache-<workspace id>-<repository>`
+(M1 step 8, [Clearing](#clearing)), so the machines that share one are that workspace's
+machines of the repository, which this guard reads from the workspace's own records; another
+workspace on the same runtime has a cache of its own. After an upgrade to step 8 the guard is
+stricter than the caches: a run held from before it (on the old `loam-os-cache-<repository>`)
+still counts, so a new machine of the repository, on the newly named cache, can be refused
+`POLICY_CONFLICT` until that machine is destroyed.
 
 The tests: `src/network.rs`'s unit tests (the requests, the decision, the frames, the counts, the
 host's own addresses); `tests/it/network.rs` (each step's policy and counts through the host's
@@ -478,11 +488,11 @@ What a caller can see of a machine from outside, and what the host's record hold
   changed nothing (a repeated create, a stop of an ended run) projects no event. The host's own
   calls go through the registry as `service` actors (`call_as_service`), so `event-list` shows
   the supervisor's `run-settle` as `{ kind: "service", id: "supervisor" }` beside its callers'
-  calls, and the reaper's `machine-destroy` (step 8) as `reaper`; a test calls `machine-destroy`
-  as the reaper will.
+  calls, and the reaper's `machine-destroy` and `host-prune` as `reaper`
+  ([Clearing](#clearing)).
 - **Every command is journaled as a digest.** Each manifest entry has `journal = { mode =
   "digest", keep = [...] }`, so an entry keeps its metadata and only those input keys, and never
-  the result's data: `host-status` keeps none; `machine-get`, `machine-inspect`, `run-get`,
+  the result's data: `host-status` keeps none; `host-prune` its `dryRun`, a boolean; `machine-get`, `machine-inspect`, `run-get`,
   `run-wait`, `run-log`, `run-stop` and `run-settle` the id; `machine-list` its `state` and
   `limit`, not its `repository` and `for` filters, whose text is the caller's even when they
   match nothing; `machine-destroy` `id` and `force`, not the caller's `reason`, which the
@@ -494,6 +504,220 @@ What a caller can see of a machine from outside, and what the host's record hold
   So no log line, output file, process command line, step or refused input reaches the journal or
   the event log, which a test checks with a marker in each, after checking that the answers carry
   them.
+
+## Clearing
+
+What the host no longer needs, removed by the host itself (M1 step 8, `src/reaper.rs` and
+`src/prune.rs`; the proposal's job 16), so a machine a caller forgets ends, a year of use never
+fills the disk, and an operator never reaches for the runtime's own tools to clean up.
+
+- **The reaper** is long-lived work of the binary's `main`, beside the server and the supervisor
+  (`serve` runs all three, and either loop ending ends the server). Every minute it reads the
+  machines' records and the host's clock, the one every call gets, and calls `machine-destroy`
+  (`reason: "expired: idle past its expiresAt"`, never `force`) for each machine that is `ready`
+  or `broken` and past its `expiresAt`. A `busy` one is left, as is one whose stop the runtime
+  did not confirm or whose run's end is still to be settled (`stopPending`, `settling`, step 7),
+  whatever its state says, and so is one whose run began after
+  the records were read: `machine-destroy` refuses it with `RUN_ACTIVE` under the lock `run-start`
+  takes, so a machine with a run in progress is never destroyed, and a later round takes it once
+  the run has ended. Its first round is at once, so a machine that expired while the host was
+  down goes when it starts. Every hour, the first an hour after the start, it calls `host-prune`.
+  It acts only through the registry as the `service` actor `reaper` (`call_as_service`), so the
+  journal and `event-list` show both commands as `{ kind: "service", id: "reaper" }`, and its
+  failures are lines on standard error. It shares the plugin's records handle, so a read never
+  meets a write's rename. A test moves the host's clock past two machines' time, one of them
+  running a step that never ends, and watches the reaper on a 50 ms schedule take the idle one,
+  leave the busy one until its run is stopped and then take it (and one whose record it read as
+  ready while its run had begun, refused under the lock), and take the third when its own longer
+  time comes; another watches its prune clear a fixture's leftovers on its own schedule, and a
+  third has it leave two expired machines, one with a stop and one with a settle still to carry
+  out. `host-prune` never clears an active machine's record or its runs, so neither of those is
+  touched by a prune either.
+- **Held machines** (the owner's decision: conservative holds). Any stop of a machine's
+  container that was refused (not this workspace's to stop), not confirmed by the runtime, or
+  could not be inspected holds the machine, wherever it was tried: `run-stop`, the supervisor (a
+  step's stop, its first refusal holding though a later stop of the step took), a checkout whose
+  stop failed (the hold goes with its reason to the rebuild) and the rebuild itself. The hold is
+  on the run (`stopUnconfirmed`) and on the machine (`stopPending`, kept on a `broken` one too)
+  from the moment it is set, and it is never released by what follows: no settle, no later or
+  earlier stop that took, no retried `run-stop` (it answers `MACHINE_HELD` and changes nothing)
+  and no restart at the run's end, so the network guard's `POLICY_CONFLICT` on its runs stays too
+  ([Network](#network)). A process the unconfirmed stop missed may still run, and nothing short
+  of the container's end proves it does not. Only two things release a hold, each on positive
+  evidence that the container is gone: an inspection by its name that answers there is no such
+  container, or its removal by the id an inspection answered. A listing filtered by the host's
+  label is never that evidence, since a container another workspace made at the name, or one with
+  no Loam OS label, is in none of this workspace's. The two are an operator's `machine-destroy`
+  (no `force` needed when no run is active), which clears the machine's hold and its runs' and
+  records it destroyed, and the rebuild, which finds it gone and leaves the machine `broken`, to
+  be destroyed. A destroy that cannot confirm it (a container at the name from before the
+  workspace's id, another workspace's, or one with no Loam OS label) keeps the machine `broken`
+  with its container's name and the hold, and warns; the rebuild does the same and says whose
+  the container is (`CONTAINER_UNOWNED` or `CONTAINER_FOREIGN`); an inspection that fails is
+  `RUNTIME_UNAVAILABLE`, and the rebuild is tried again. `machine-create` for the branch of a held
+  `broken` machine, which would replace it, is refused with `MACHINE_HELD`, its suggestion to
+  destroy it first. The reaper and `host-prune` never touch a held machine or its runs. An
+  operator finds them in `host-status` (`capacity.machines.held`, their ids) and in `machine-get`
+  and `machine-list` (`held: true`), which count a hold on the machine or on any run of it (a
+  record from before the machine's own flag may hold only there), and destroys each (tests
+  destroy one whose container is from before the id, see it kept, remove the container and
+  destroy again; start a host over one whose container is gone, and over one whose name another
+  workspace's container, or one with no Loam OS label, has taken; and see a checkout's failed
+  stop and a step's refused one hold though a later stop took).
+- **Each workspace's own.** Two workspaces can share one runtime, and the host's label
+  (`dev.lushly.loam-os`) is the same for every host, so everything a host makes also carries
+  `dev.lushly.loam-os.host=<id>`, its workspace's id: `h-` and 16 hexadecimal digits, made once
+  from the operating system's random source and kept in `state/loamos/host-id`, written whole to
+  a file of its own and linked into place, so no reader sees it empty (`src/host_id.rs`;
+  `HOST_STATE_UNREADABLE` when it cannot be read or made). The plugin keeps the id it read by state
+  folder, and only one it had, so a clone installed in another workspace reads that workspace's,
+  and a repaired file is read at the next call with no restart. Listing what is the host's
+  (`host-status`'s `unlisted`, `host-prune`), removing a container and removing a volume (a
+  destroy, a create's cleanup, a run's replaced `work`, a prune) act only on what carries this id;
+  what carries the host's label with another id, or with none (made before the id), is never
+  touched, and `host-prune` lists it as `unowned[] { kind, name }` with `unownedTotal`. A
+  repository's shared cache has the id in its name, so two workspaces of one repository never
+  share one, and a volume `machine-create` (or a run's replaced `work`) finds already there is
+  used only when it carries the workspace's id: `volume create` keeps one that exists with its own
+  labels, so its label is asked after. And a machine's container is made stopped (`create`, not
+  `run`), every volume it holds is checked while it holds them (a volume in use cannot be removed
+  and made again under its name), and it is started only when each is the workspace's; one that
+  is not has the container removed unstarted. That covers `machine-create` and a run's remade
+  container, whose kept `build` and shared `downloads` it holds again (`RUNTIME_UNAVAILABLE`, or
+  the run failed as the host's fault, naming the volume; a test hands a machine's kept `build` to
+  another workspace between two runs). That refusal is an end the host saw: the runtime's error
+  says the host refused (`RuntimeError::is_foreign`), only once the volume's label was read and
+  named another workspace (an inspection that failed read nothing and is the runtime's error),
+  and the checkout carries it out, so the run is the host's failure. Every other failed checkout
+  is the rebuild's to settle, whatever the runtime answers after it: `machine-stopped` when the
+  container is gone or stopped, `runtime-unreachable` when the runtime does not answer, and
+  `checkout-failed` when both look healthy (tests make the engine fail the remade container, and
+  a copy of the run's commits fail with the container running, and see each run `lost`). Podman has no `.Label` in its volume listing's template,
+  so a Podman host reads its listings as JSON (untried on a Podman host). Tests run two
+  workspaces with records of their own on one fake runtime, and one plugin cloned into two
+  workspaces. Objects a host made before the id, its caches among them, are left for an
+  operator.
+- **`host-prune`** (`dryRun?`) removes, in this order: containers, then volumes, that carry the
+  host's label and that no active machine's record names, as `host-status` counts them unlisted
+  (a configured repository's shared cache is the host's own and never one, and nothing without
+  the label is looked at); each run's record, with its log, its outputs and its bundle on the
+  host's computer, once it ended more than `retention.records_days` ago; a run's log alone once it
+  ended more than `retention.logs_days` ago, marked on the record (`logExpired`), after which
+  `run-log` answers no lines with a `LOG_EXPIRED` warning and `run-get` has the run's steps, codes
+  and fault with `log.expired: true` and no tail; a log or an output folder whose run has no
+  record (what a crash leaves); a destroyed machine's record once it was destroyed more than
+  `retention.records_days` ago and no run's record that remains names it; and the commits
+  (`refs/loam/commits/<id>`) no run's record names, in its turn (below), in every mirror on
+  disk (a repository no longer configured among them) that is a folder of the mirrors' folder
+  itself, not a link or a
+  junction and resolving inside it (one that is not is refused, `MIRROR_UNPRUNED`), in one
+  `update-ref --stdin` transaction. The records are read for it inside each mirror's own lock,
+  which a run's fetch and bundle also hold and which its record is written before, so a run
+  admitted while the prune ran keeps its commits (a test admits one between the prune's
+  snapshot and its mirror cleanup). The
+  objects nothing reaches then stay in the mirror until Git's own `gc --auto`, which a later
+  fetch runs, and `freedGb` does not count them. A run's files go before its record, and only a
+  file that is absent counts as gone, so a removal that fails leaves the record to name what the
+  next prune removes; a log's mark that could not be written is written by the next. A log or a
+  bundle is removed as a file only: a folder in its place is refused (`FILES_LEFT`), never removed
+  with what it holds, and a folder named like a log is not one; only an output folder of the
+  host's own, not a link, is removed with what it holds. A run
+  record whose id no record can have makes no path, and is left with a `RECORDS_INVALID`
+  warning; the records on disk refuse one whose id is not its file's name.
+- **Nothing of an active machine is removed**: not its objects, and not its runs' records or
+  logs, whatever their age (the reaper ends an idle machine past its time, and a busy one once
+  its run has ended). So `run-start`, which replaces a machine's `work` when any run's record
+  names it, never takes a used machine for a fresh one
+  ([#3167](https://github.com/lushly-dev/afd/issues/3167)), and a running run is never touched;
+  a test prunes 200 days on with the machine still active, then runs again and sees `work`
+  replaced. Nor is a run the records' active index names (`active/<machine>.json`, #3247): one
+  cancelled without the runtime confirming its stop (#3240) may still run, so its record, its
+  log and its machine's record stay, and the records themselves refuse to remove either. The
+  per-machine index stays true to what is left: a pruned run leaves `by-machine/<machine>.json`
+  (the file itself once empty), and a destroyed machine's record goes with its index files (a
+  test prunes a machine's runs on disk and reads each index back). Before anything is removed,
+  the records drop each `active/` entry no durable run backs: one whose run's record is final
+  with no hold (a host that stopped between writing it and clearing the entry), or whose run has
+  no file (one that stopped at a run's start), so neither crash blocks retention for good (a test
+  starts a new host over each). A machine destroyed after its container's removal is confirmed
+  has its runs' unconfirmed stops cleared first, in the destroy's own retryable order, so a
+  broken machine an operator destroys does not hold its run for ever; and the reaper's own
+  `machine-destroy`, under the lifecycle lock, refuses a machine that has taken a hold since the
+  reaper read it (`RUN_ACTIVE`, left to a later round).
+- It answers `orphans[] { kind, name, sizeGb }` (at most 100, with `orphansTotal`), `expired {
+  runs, logs, outputs, machines, commits }` (what is past its time; `outputs` are the folders no
+  record names; for `commits`, what each mirror's prune found, none for a mirror it could not
+  prune), `removed` with the same keys and `orphans`, each counting only what this call removed,
+  `freedGb`, `changed` and `more`, with `unowned` above. `changed` counts every removal apart
+  from its bytes, an empty output folder or a bundle of a run whose record stayed among them. A
+  dry run lists and removes nothing (`changed: false`,
+  `freedGb: 0`), and a prune that changed nothing projects no event. `sizeGb` and `freedGb` come
+  from the host's kept measure of what carries its label, waited for at most 4 s, as
+  `machine-inspect`'s mounts are, plus the files it removed; with no measure `sizeGb` is `null`,
+  `freedGb` is `null` once an unsized leftover went, and a `DISK_UNMEASURED` warning says so.
+  Checkpoints are M2's, so it has none to count.
+- It takes the lock `machine-create`, `machine-destroy` and `run-start` hold while it lists and
+  removes the leftovers, so a container or volume a create has made and not yet recorded is never
+  taken for one (a test holds a make between its volumes and its container and prunes). It lists
+  the logs and output folders under it too, since a run's record is written under it before its
+  log, so a file with no record is no live run's; then it lets the lock go before it removes
+  records, files and mirror commits: a destroyed machine is never active again, and a run's
+  commits are fetched again under the mirror's own lock. A container is removed by the id
+  its inspect answered, and only when that answer carries the workspace's id, so one another
+  client made under the name meanwhile is not touched. A volume has no id and `volume rm` no
+  condition, so its label is asked again just before its removal, and it is removed only when it
+  still carries the workspace's id: one made under its name between that answer and the removal
+  is the window left. It trims the runtime's data disk after it removes anything there, on a
+  thread of its own, as a destroy does.
+- **Its time** counts from the call's start, since a compiled call's deadline is 25 s, past which
+  the caller gets `OUTCOME_UNKNOWN`: the disk measure is waited for at most 4 s, the lock until 8 s
+  (else `HOST_BUSY`, retryable, with nothing removed), and no removal or mirror starts past 12 s
+  (`PRUNE_BUDGET`). That is when work stops starting, not a bound on the one in flight: a runtime
+  removal is two calls of the runtime's own timeout (5 s by default), a mirror two `git` calls of
+  5 s each, and an output folder as long as its files take, so a large folder, or a
+  `runtime.timeout_ms` raised past its default, can take a call past the deadline. What is left
+  is the next call's: `more: true` and a `PRUNE_PARTIAL` warning.
+- **Order: least recently tried first**, across every kind (leftovers, runs, logs, stray files,
+  machines' records, mirrors): what no call has tried yet, in that order, then the rest by the
+  turn each was last tried at, a failure, and every scan of a mirror, taking a new, later turn.
+  So whatever keeps failing, or is slow, takes its turn after everything else: two failing
+  leftovers take turns, oldest first, and neither a failing retry nor a slow mirror, failing or
+  not, holds back a healthy mirror or a machine's record (tests count each failure's turns, run a
+  retry that takes the whole budget beside a healthy mirror and an expired machine, and a slow
+  mirror beside a healthy one). Two calls that overlap apply their turns to what is kept at
+  their ends, and a late removal never erases a newer failure's turn (a unit test). Each leftover takes the lock again
+  when its turn comes, goes only if no record of its own kind names it then, and is not started
+  past the budget; a records error then is a warning naming it (`RECORDS_UNREADABLE`), and it
+  waits. With time left, what the runs a call removed no longer name goes in the same call: the
+  records of the machines only they named (counted in `expired.machines` too), and their
+  commits, for which every mirror is scanned again, so a call that answers `more: false` leaves
+  no work it knows of. What was tried is kept for each
+  workspace apart, so a plugin cloned into two workspaces keeps each one's turns, and each call
+  applies what it did to what is kept at its end, so an overlapping call loses nothing it
+  recorded.
+- **Mirrors, every one at every prune.** Each mirror on disk, configured or not, is a candidate at
+  every prune, in its turn, with no mark of what was scanned: a host with many mirrors clears
+  them over several hourly prunes (`more: true` until its budget reaches them all), a mirror that
+  fails only moves to the back of the order, and one that appears, or is busy at one prune, is
+  scanned at a later one (tests). Each scan reads the records inside the mirror's own lock; a
+  read that fails is that mirror's `MIRROR_UNPRUNED`, and a later prune scans it again. A dry run
+  keeps turns of its own, so a second dry run reaches the mirrors the first did not, and a
+  mirror that fails a dry run's scan waits behind the others there too.
+- Refusals: `RUNTIME_UNAVAILABLE` (retryable) when the runtime does not answer, before anything is
+  removed, `HOST_BUSY`, `RECORDS_UNREADABLE`, and `HOST_RECOVERING` (retryable, with a
+  suggestion) until the supervisor's rebuild at the host's start has succeeded: what a crashed
+  create left is that rebuild's evidence, which it ties to the journal's intent and reports as
+  `restartedAt`, so a prune, the reaper's or a caller's, must not remove it first. A dry run is
+  still answered (a test fails the rebuild's first removal, then prunes). What it could not remove is a warning, and the
+  rest still goes: `ORPHANS_LEFT` names the objects the runtime kept, `FILES_LEFT` a file or a
+  folder it could not read, `RECORDS_UNWRITABLE` a record, and `MIRROR_UNPRUNED` a mirror that
+  failed or was busy with a run's fetch (skipped, not waited for). It is journaled `buffered`, so
+  it is carried out while the journal is down, with its entry held, and it keeps only `dryRun`. Over MCP it is reached through discovery,
+  marked destructive. `machine-create`'s `HOST_FULL` for disk names it.
+- The harness runs scenario 16 in full: the dry run lists the fixture's three leftovers and forty
+  expired runs and logs, the prune frees 56 GB, nothing unlisted remains, a second prune removes
+  nothing, and the machine the full disk refused can be made. The fixture's forty runs are seeded
+  on its destroyed machine with small logs on the host's disk, so its `logsGb` is a note.
 
 ## One host, many callers
 
@@ -586,7 +810,8 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   saying why its end was not seen: `host-restarted` after a start, `runtime-unreachable` when the
   runtime did not answer as it ended, `machine-stopped` when its container was found stopped after
   a step failed (the engine restarted under it, though it answered again at once, or the container
-  was removed), or `settle-refused` when the host's own record of its end was refused for good. A
+  was removed), `checkout-failed` when its checkout failed for a reason the host did not itself
+  decide while the runtime and its container both answered (M1 step 8), or `settle-refused` when the host's own record of its end was refused for good. A
   run the host itself ended over a limit, or timed out at its own deadline, is never one of these:
   it saw that end, and a timeout stays `timed-out` (the owner's decision: no automatic run again).
   Never `passed` on what was not seen, and `run-wait` on it is woken as each run is written and
@@ -595,16 +820,78 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   `broken`, written before the run's end, so no later rebuild finds it busy with nothing running
   and frees it. A stop is refused only when a second try fails too while the runtime answers: one
   that fails because the runtime went away leaves the run `running` and the rebuild due, to be
-  tried again, and one dropped connection is no refusal. A machine whose container the runtime no
-  longer has is `broken`, its reason saying to destroy it; one left `busy` with no run running has
-  whatever is left in it stopped and is `ready` again. A `ready` machine whose container is gone
-  with nothing in flight needs no rebuild: `run-start` asks the runtime after that one container,
-  records the machine `broken` when the runtime answers it is gone (so `machine-get` says so and
-  the branch's next `machine-create` replaces it) and refuses with `MACHINE_NOT_READY`
-  (`details.container: "missing"`, a suggestion that names `machine-destroy`) before anything
-  runs, as `machine-inspect` does; one an engine's restart left stopped (every container, after a
-  restart of the runtime's own computer) is started again from outside, as a stop does, and the
-  run goes on, unless it is gone by then, which is the same as gone.
+  tried again, and one dropped connection is no refusal. A machine whose container the runtime no longer has is
+  `broken`, its reason saying to destroy it, and a hold on it is released once an inspection by
+  its name answers there is no such container, since nothing of it can run
+  ([Held machines](#clearing)); one left `busy` with no run running has whatever is
+  left in it stopped and is `ready` again, unless it is held: a stop the rebuild delivers is no
+  proof the container is gone, so a held machine stays held, for an operator's destroy. A machine whose container carries the host's label and
+  no workspace's id, made by a host from before M1 step 8, is neither: it is not this host's to
+  read, stop or remove, and not gone either, so the rebuild leaves the machine as it was, held (a
+  stop still to carry out stays to carry out, a run in flight stays `running`), and warns
+  `CONTAINER_UNOWNED` naming the container, with `unowned[] { machine, container }` in its
+  report. **Upgrading a host to M1 step 8:** drain or destroy its machines first; one left over
+  stays held until its container is removed with the runtime (`docker rm --force <name>`) and
+  the machine destroyed with `machine-destroy`. `run-stop` holds to the same rule, and every stop the
+  host makes goes one way (`runtime::stop_container`): `run-stop`, the rebuild, `run-start`'s
+  restart of a stopped machine, and the supervisor's own (a step's boundary, a limit, a timeout,
+  and its retries after a stop it was told of). The container is inspected by name and restarted
+  by the id that inspection answered, only when it carries this workspace's id; the runtime's
+  restart takes nothing else (`Runtime::restart` takes an `OwnedContainer`, which only that
+  inspection makes), so no container is restarted by its name. A restart of this workspace's own
+  container, by the id its inspection answered, is safe to repeat: a second one is wasted, never
+  wrong. So the supervisor does not try to prevent one (`src/supervisor/stop.rs`): a running
+  step's cancellation, its timeout and a disk breach each ask for a restart (only a disk breach
+  is found while a step runs; a memory kill is told after a failed step exits), the runtime's
+  `run_step` ends only the step's `exec` at its timeout, and the next step's start and the run's
+  end restart the container again whatever an earlier stop did, a cancelled run's included: once its worker
+  has finished, the run's last restart is of the very container its steps used, by the id its
+  checkout's inspection answered (`runtime::stop_same`), whatever run the machine names last; a
+  container gone, or another at the name (a later run made it again), counts as done, so a later
+  run's container is never touched, and a machine a destroy has settled is left alone (a test
+  admits and stops a second run before the first run's leftover process starts, and sees it
+  ended); so a process a slow `exec` started after one restart is still
+  ended (tests start a step's process after its stop, at a timeout and after a `run-stop` with a
+  normal exit, and see nothing outlive the run). What must not happen is a restart for one step landing on the next: every
+  restart (the watcher's, the timeout's, `run-stop`'s, the step boundary's, the run's end) runs
+  under the machine's lifecycle lock and names the step it is for
+  (`Supervision::restart_for_step`), and each step begins under that lock, so one for a step that
+  is no longer current, or a run that has moved on, is dropped (a test asks for a restart for the
+  first of two steps once the second has begun). What asked first decides the verdict: a breach
+  recorded before the timeout is `over-limit` and not `timedOut`, and a timeout seen before any
+  breach is `timed-out`, whatever a later measure finds. A stop that fails for a reason that may
+  pass is tried again at the watcher's next look (every 200 ms) once its wait is over, 100 ms at
+  first and doubling to at most 2 s, ownership checked each time, until it is confirmed or the
+  container is shown not this workspace's; once the step has ended it is tried at most four more
+  times. A stop that took never releases a hold an earlier one left
+  ([Held machines](#clearing)): the run's last restart, a later step's, a retried `run-stop` and
+  the rebuild's all leave it, and only a destroy or the rebuild that confirms the container gone
+  releases it. Why a stop did not go ahead is kept on the run apart from its
+  verdict, as `stop { code, message }` in `run-get` and `run-wait`: `CONTAINER_FOREIGN` or
+  `CONTAINER_UNOWNED` for a container that is not this workspace's, and `STOP_UNCONFIRMED` with
+  the runtime's error for one it never confirmed. The first reason seen is kept, by each step's stop
+  too (a quota stop's `CONTAINER_FOREIGN` stays when a timeout's stop then fails another way), and
+  across every handoff: `run-stop` writes it on the run, a later settle merges it, a run let go to the rebuild
+  (a checkout whose stop failed) hands it over, which a `run-stop` before the rebuild keeps too, and the machine's record of the end the host saw
+  (`settling`) carries it across a restart (tests for each). An inspection that fails says
+  nothing of whose it is: a destroy answers `RUNTIME_UNAVAILABLE` (retryable, no removal advice)
+  and the rebuild is tried again, each with the hold kept. One with none
+  is from before the upgrade (`CONTAINER_UNOWNED`, the advice above); one with another
+  workspace's id is that workspace's (`CONTAINER_FOREIGN`, which names it and says to resolve it
+  there, never to remove it here); one with no Loam OS label at all is not Loam OS's, and never stopped or removed (while it is at the name nothing shows the machine's own container gone, so the machine stays held). A stop of a run on any of them is held unconfirmed, and a
+  retried stop answers the warning and keeps the hold. A destroy that cannot confirm the
+  container gone while a run's stop is held on it records nothing destroyed: the machine stays
+  `broken` with its container's name and the hold, and a destroy once the container is gone
+  finishes (a test destroys, removes the container by hand, and destroys again). Tests start a host over such a container, one
+  machine with a stop still to carry out and one with a run in flight, see both held, and stop
+  the run and retry a held stop. A `ready` machine whose container is gone with nothing
+  in flight needs no rebuild: `run-start` asks the runtime after that one container, records the
+  machine `broken` when the runtime answers it is gone (so `machine-get` says so and the branch's
+  next `machine-create` replaces it) and refuses with `MACHINE_NOT_READY` (`details.container:
+  "missing"`, a suggestion that names `machine-destroy`) before anything runs, as
+  `machine-inspect` does; one an engine's restart left stopped (every container, after a restart
+  of the runtime's own computer) is started again from outside, as a stop does, and the run goes
+  on, unless it is gone by then, which is the same as gone.
 - **What a runtime keeps.** Docker and Podman keep no exit code of an `exec` once the host's
   process that waited for it is gone, so on them `kept_exits` is always empty and every run in
   flight at a restart is lost; only the fake runtime keeps codes, which the harness's scenario 10
@@ -616,10 +903,11 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   record now keeps as a run's does (`records::machine_of_dispatch`, `records::run_of_dispatch`).
   A `machine-create` whose machine has no record stopped between the runtime and the record, so
   what carries its dispatch id as `dev.lushly.loam-os.made-by`, which `machine-create` puts on the
-  container and the machine's own volumes (`runtime::MADE_BY_LABEL`), is removed, unless a record
-  names it; never the shared cache, which carries none, and never another workspace's machines on
-  the same runtime, made by calls of their own host's. `machine-create` itself draws another id when
-  the runtime already has an object of a drawn id's names, mounts as the machine's own only the
+  container and the machine's own volumes (`runtime::MADE_BY_LABEL`) beside the workspace's own
+  label, is removed, unless a record names it: the rebuild asks for both labels, so it never
+  touches the shared cache, which carries none, nor another workspace's machines on the same
+  runtime, made by calls of their own host's. `machine-create` itself draws another id when
+  the runtime already has an object of a drawn id's names, this workspace's or another's, mounts as the machine's own only the
   volumes its own call made (a host that made one of those names since the draw looked does not
   lend it), and a create that fails part way
   removes only what carries its own call's dispatch id, so neither a name collision nor its
@@ -660,9 +948,10 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   (`STOP_UNCONFIRMED`), or one whose machine's record cannot be read (`RECORDS_UNREADABLE`, the
   stop not tried and the run's supervisor not told of it, so a repeat carries it out), is kept on the machine's record (`stopPending`),
   which stays `busy`, and a
-  rebuild is asked for: once the runtime answers, it stops what is left and frees the machine, so
-  a run the supervisor had let go of, with no supervisor to stop it again, never leaves processes
-  in a machine said to be `ready`. The supervisor's own stop at a run's end that the runtime does
+  rebuild is asked for: once the runtime answers, it stops what is left, and the machine stays
+  held until an operator destroys it ([Held machines](#clearing)), so a run the supervisor had let
+  go of, with no supervisor to stop it again, never leaves processes in a machine said to be
+  `ready`. The supervisor's own stop at a run's end that the runtime does
   not confirm is the same (`run-settle`'s `unstopped`): the stop is on the machine's record before
   the run reads as ended, so no stop of the ended run can free the machine first, and with the stop
   goes how the host saw the run end (`settling`: its state, fault, failed step, limit and reason),
@@ -671,7 +960,7 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   runtime did not confirm remembers so before it writes anything, until the hold is on the
   machine's record, and `run-settle`, under the lock the two share, holds the machine for any
   settle of that run, even one its supervisor built while the stop was still open: so even when
-  the machine's record cannot be written then, no settle frees it before the rebuild's stop. A rebuild stops each container once, and a container it has
+  the machine's record cannot be written then, no settle frees it. A rebuild stops each container once, and a container it has
   stopped for a run is not stopped again as a busy machine's. A machine's
   record names the run that last took it (`lastRun`), so a settle that comes after the machine has
   taken a later run, whose start replaced its container, holds nothing, however close the two
@@ -707,7 +996,7 @@ Why this layout, and not one file of lines or a database:
 - **A write touches one record.** A run's record changes at each step's end, and a machine's at
   each run; rewriting a whole file of every record on each change would grow with the host's
   history.
-- **Keeping time is a file's age.** `host-prune` (step 8) removes an expired record by removing its
+- **Keeping time is a file's age.** `host-prune` removes an expired record by removing its
   file, with no compaction.
 - **No second store.** The records are few (a lane makes a handful of machines a day) and read
   whole. An embedded database would add a dependency and a schema to migrate for no query the host
@@ -753,9 +1042,12 @@ mkdir -p ~/loam-os && cp examples/umbel.toml ~/loam-os/   # then edit the image 
 
 `host-status` drives the runtime through `docker` or `podman` with fixed arguments (`version`,
 `ps`, `volume ls`), never with a caller's input. `machine-create` and `machine-destroy` call the
-rest of `CliRuntime` (`volume create`, `run`, `rm`, `volume rm`, `system df`), and runs call
+rest of `CliRuntime` (`volume create`, `volume inspect`, `create`, `start`, `rm`, `volume rm`, `system df`), and runs call
 `exec`, `cp`, `restart`, `top`, `container inspect --size` and `stat`, `df` and `cat` through
-`exec`, and each step's relay through `exec --interactive`. Those ran against Docker 29.9.3 on
+`exec`, and each step's relay through `exec --interactive`. `host-prune` calls `ps`, `volume ls`,
+`rm`, `volume rm` and `system df`, as those do, and the mirror's `for-each-ref` and `update-ref
+--stdin`: the mirror's run against real `git` in every test run, and the runtime's only against
+the fake so far (step 13 runs scenario 16 against a real runtime). Those ran against Docker 29.9.3 on
 the Windows machine on 2026-11-28 in `real_runtime` and on 2026-11-29 in `real_limits`, on the
 M0 session image with the mount paths added, and on 2026-11-29 in `real_network` on step 6's
 image; the mirror

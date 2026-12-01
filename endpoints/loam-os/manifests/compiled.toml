@@ -50,6 +50,19 @@ journal = { mode = "digest", keep = [] }
 examples = [{ title = "Read the host", input = {} }]
 
 [[commands]]
+name = "host-prune"
+description = "Remove what the host cannot account for and what is past its keeping time: containers and volumes carrying the host's label that no record names, runs' records and logs past the retention settings, destroyed machines' records, and mirror commits no record names; then trim the runtime's disk. Nothing of an active machine is removed. dryRun lists what would go and removes nothing."
+effects = ["plugin-state", "external"]
+input_schema = "schemas/host-prune.input.json"
+category = "host"
+version = "1.0.0"
+destructive = true
+# Buffered: a prune clears, and clearing is never refused for want of the journal. It keeps only
+# whether it was a dry run.
+journal = { mode = "digest", keep = ["dryRun"] }
+examples = [{ title = "See what would go", input = { dryRun = true } }, { title = "Clear it", input = {} }]
+
+[[commands]]
 name = "machine-create"
 description = "Make a machine for a repository and a branch (for), on the repository's pinned image in a named size, with no credential of the host's. Asking again for the same branch returns its machine with created: false."
 effects = ["plugin-state", "external"]

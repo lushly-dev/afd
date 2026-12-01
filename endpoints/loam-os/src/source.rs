@@ -11,7 +11,7 @@
 //!
 //! [A run]: ../../docs/features/active/loam-os/loam-os.proposal.md#a-run
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -84,12 +84,41 @@ pub trait Source: Send + Sync {
         branch: &str,
         bundle: &Path,
     ) -> Result<Prepared, SourceError>;
+
+    /// Drop from `repository`'s mirror every commit the host keeps ([`commit_ref`]) that is not
+    /// in what `keep` answers, the commits the host's records name, read while the mirror's lock
+    /// is held, which a run's fetch also holds: or with `dry_run` only count them:
+    /// how many. The objects nothing reaches then stay until Git's own housekeeping in the
+    /// mirror removes them (`gc --auto`, which a later fetch runs).
+    ///
+    /// # Errors
+    /// A [`SourceError`] when the mirror cannot be read or written, or is busy with a fetch.
+    fn prune_commits(
+        &self,
+        repository: &str,
+        keep: &dyn Fn() -> Result<BTreeSet<String>, String>,
+        dry_run: bool,
+    ) -> Result<usize, SourceError>;
+
+    /// The repositories the host has a mirror of, configured now or not: every `<name>.git` in
+    /// its mirrors' folder, a link among them, which [`Self::prune_commits`] then refuses.
+    ///
+    /// # Errors
+    /// A [`SourceError`] when the mirrors cannot be listed.
+    fn mirrored(&self) -> Result<Vec<String>, SourceError>;
 }
 
+/// Where [`commit_ref`] keeps the mirror's commits.
+const COMMIT_REFS: &str = "refs/loam/commits/";
+
+/// How long each of a prune's two `git` calls in a mirror may take, so a prune stays inside a
+/// compiled call's deadline (`host-prune`'s budget, src/prune.rs).
+pub const PRUNE_GIT: Duration = Duration::from_secs(5);
+
 /// The ref the mirror and a run's bundle keep a commit under, so the mirror's own housekeeping
-/// never drops a commit a record names (M1 step 8 prunes those no record names).
+/// never drops a commit a record names (`host-prune` drops those no record names).
 pub fn commit_ref(commit: &str) -> String {
-    format!("refs/loam/commits/{commit}")
+    format!("{COMMIT_REFS}{commit}")
 }
 
 /// Whether `commit` is a full commit id: 40 lowercase hex digits. A SHA-256 repository is not
@@ -194,14 +223,36 @@ impl GitMirror {
 
     /// `git` with `args` within `timeout`, killed past it.
     fn git_for(args: &[&str], timeout: Duration) -> Result<String, SourceError> {
+        Self::git_with(args, None, timeout)
+    }
+
+    /// `git` with `args` and, when given, `input` on its standard input, within `timeout`.
+    fn git_with(
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        timeout: Duration,
+    ) -> Result<String, SourceError> {
         let mut child = Command::new("git")
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| SourceError::new(format!("cannot start git: {error}")))?;
+        // Written on a thread of its own, so a child that stops reading never holds this one.
+        let writer = input.and_then(|bytes| {
+            child.stdin.take().map(|mut stdin| {
+                std::thread::spawn(move || {
+                    use std::io::Write as _;
+                    let _ = stdin.write_all(&bytes);
+                })
+            })
+        });
         let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
@@ -243,6 +294,9 @@ impl GitMirror {
                 }
             }
         };
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
         let stdout = out.join().unwrap_or_default();
         let stderr = err.join().unwrap_or_default();
         if status.success() {
@@ -260,6 +314,42 @@ impl GitMirror {
                 status
             )))
         }
+    }
+
+    /// `repository`'s mirror, when it is the host's own: a folder that is no link (a symbolic
+    /// link or a Windows junction) and resolves to a child of the mirrors' folder. `None` when
+    /// there is none, or it holds no repository.
+    fn own_mirror(&self, repository: &str) -> Result<Option<PathBuf>, SourceError> {
+        let mirror = self.mirror(repository);
+        let meta = match std::fs::symlink_metadata(&mirror) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(SourceError::new(format!(
+                    "{} cannot be read: {error}",
+                    mirror.display()
+                )));
+            }
+        };
+        let refuse = || {
+            SourceError::new(format!(
+                "{} is a link or not a folder of the host's own mirrors, so the host leaves it",
+                mirror.display()
+            ))
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(refuse());
+        }
+        let resolve = |path: &Path| {
+            std::fs::canonicalize(path).map_err(|error| {
+                SourceError::new(format!("{} cannot be resolved: {error}", path.display()))
+            })
+        };
+        let (root, real) = (resolve(&self.root)?, resolve(&mirror)?);
+        if real.parent() != Some(root.as_path()) {
+            return Err(refuse());
+        }
+        Ok(real.join("HEAD").is_file().then_some(mirror))
     }
 
     /// The mirror of `repository`, made bare and empty when it does not exist yet.
@@ -401,6 +491,96 @@ impl Source for GitMirror {
         }
         Self::git_for(&bundling, FETCH)?;
         Ok(Prepared { tree })
+    }
+
+    fn prune_commits(
+        &self,
+        repository: &str,
+        keep: &dyn Fn() -> Result<BTreeSet<String>, String>,
+        dry_run: bool,
+    ) -> Result<usize, SourceError> {
+        let Some(mirror) = self.own_mirror(repository)? else {
+            return Ok(0);
+        };
+        // A caller waits for this, so a mirror busy with a run's long fetch is skipped, not
+        // waited for: the next prune drops what this one could not.
+        let _held = match self.lock.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(SourceError::new(
+                    "the host's mirror is fetching for a run, so its commits are left for the next prune",
+                ));
+            }
+        };
+        let mirror = mirror.to_string_lossy().into_owned();
+        let listed = Self::git_for(
+            &[
+                "-C",
+                &mirror,
+                "for-each-ref",
+                "--format=%(refname)",
+                COMMIT_REFS,
+            ],
+            PRUNE_GIT,
+        )?;
+        // Read only now, inside the lock: a run whose record was written since the prune began,
+        // and whose fetch waits for this lock, keeps its commits.
+        let keep = keep().map_err(|message| {
+            SourceError::new(format!("the host's records cannot be read: {message}"))
+        })?;
+        let unnamed: Vec<&str> = listed
+            .lines()
+            .map(str::trim)
+            .filter(|name| {
+                name.strip_prefix(COMMIT_REFS)
+                    .is_some_and(|commit| is_commit_id(commit) && !keep.contains(commit))
+            })
+            .collect();
+        if dry_run || unnamed.is_empty() {
+            return Ok(unnamed.len());
+        }
+        // One transaction for all of them, each ref named whole, so no name is read as an option.
+        let mut input = String::new();
+        for name in &unnamed {
+            input.push_str("delete ");
+            input.push_str(name);
+            input.push('\n');
+        }
+        Self::git_with(
+            &["-C", &mirror, "update-ref", "--stdin"],
+            Some(input.into_bytes()),
+            PRUNE_GIT,
+        )?;
+        Ok(unnamed.len())
+    }
+
+    fn mirrored(&self) -> Result<Vec<String>, SourceError> {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(SourceError::new(format!(
+                    "{} cannot be read: {error}",
+                    self.root.display()
+                )));
+            }
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                SourceError::new(format!("{} cannot be read: {error}", self.root.display()))
+            })?;
+            if let Some(name) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_suffix(".git"))
+            {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort();
+        Ok(names)
     }
 }
 

@@ -1,8 +1,9 @@
 //! Shared-cache network policy guard for M1 (#3240).
 //!
-//! Until M2 retires the repository-shared `downloads` volume (`loam-os-cache-<repository>`),
-//! concurrent policy-active runs (running or unconfirmed-stop) on live machines of the same
-//! repository within this host must agree on their normalized allowed-host set.
+//! Until M2 retires the repository-shared `downloads` volume (the workspace's own,
+//! `loam-os-cache-<workspace id>-<repository>` since M1 step 8), concurrent policy-active runs
+//! (running or unconfirmed-stop) on live machines of the same repository within this workspace
+//! must agree on their normalized allowed-host set.
 
 use std::collections::BTreeSet;
 

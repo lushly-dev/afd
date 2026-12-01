@@ -449,6 +449,64 @@ async fn a_relay_that_ended_while_reader_waits_on_a_full_queue_is_the_hosts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_container_another_client_made_at_the_name_never_answers_for_the_relay() {
+    // The reader stalls; while the step runs, another client removes the machine's container and
+    // makes its own at the name, with a relay of its own running. The probe asks by the id the
+    // checkout verified, so the new container's listing never vouches for this run's relay.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/replaced-relay").await;
+    let container = container_name(&id);
+    let dialer = Arc::clone(&seeded.dialer);
+    seeded
+        .runtime
+        .on_relay_stop(Arc::new(move || dialer.release_dials()));
+    let (runtime, dialer, name) = (
+        Arc::clone(&seeded.runtime),
+        Arc::clone(&seeded.dialer),
+        container.clone(),
+    );
+    seeded.runtime.on_relay_stall_wait(Arc::new(move || {
+        dialer.wait_for_dials(1);
+        runtime.hold_unrelated_container(&name);
+        runtime.set_processes(
+            &name,
+            vec![loam_os_host::runtime::Process {
+                pid: 77,
+                command: format!(
+                    "{} {}",
+                    loam_os_host::runtime::NODE,
+                    loam_os_host::runtime::RELAY
+                ),
+                cpu_percent: 0.1,
+                memory_bytes: 1024,
+                elapsed_seconds: Some(1),
+            }],
+        );
+    }));
+    seeded.dialer.hold_dials();
+    let stalled = StepScript {
+        code: Some(1),
+        stall_relay: Some(connect("registry.npmjs.org", 443)),
+        ..StepScript::default()
+    };
+    let run = run(
+        &seeded,
+        &id,
+        vec![stalled],
+        json!([step("install", "registries")]),
+    )
+    .await;
+    assert_eq!(run["state"], "failed", "{run:#}");
+    assert_eq!(run["fault"], "host", "{run:#}");
+    assert!(
+        run["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("could not be checked")),
+        "{run:#}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_step_given_no_relay_is_not_run_and_is_the_hosts() {
     let seeded = seeded();
     seeded.runtime.fail_relays(Some("exec failed"));
@@ -701,7 +759,7 @@ async fn two_machines_of_one_repository_cannot_run_under_different_policies_at_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unconfirmed_run_stop_retains_policy_conflict_until_stop_is_confirmed() {
+async fn an_unconfirmed_run_stop_retains_policy_conflict_until_its_machine_is_destroyed() {
     let seeded = fixture::seed(&fixture::load("fixtures/host.json", None));
     let m1 = machine(&seeded, "fix/stop-a").await;
     let m2 = machine(&seeded, "fix/stop-b").await;
@@ -741,19 +799,30 @@ async fn an_unconfirmed_run_stop_retains_policy_conflict_until_stop_is_confirmed
     assert!(!conflict.success, "{conflict:?}");
     assert_eq!(conflict.error.unwrap().code, "POLICY_CONFLICT");
 
-    // Repeating `run-stop` once stop_steps succeeds confirms termination and releases the guard.
+    // Repeating `run-stop` once the runtime's stops succeed stops what is left again, and
+    // releases nothing: the machine stays held, and the guard with it.
     seeded.runtime.fail_stops(None);
-    let confirmed = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
-    assert!(confirmed.success, "{confirmed:?}");
+    let retried = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(retried.success, "{retried:?}");
     assert!(
-        !confirmed
+        retried
             .warnings
             .as_deref()
             .unwrap_or(&[])
             .iter()
-            .any(|w| w.code == "STOP_UNCONFIRMED"),
-        "expected confirmed stop with no STOP_UNCONFIRMED warning: {confirmed:?}"
+            .any(|w| w.code == "MACHINE_HELD"),
+        "{retried:?}"
     );
+    let still = call(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert_eq!(still.error.unwrap().code, "POLICY_CONFLICT");
+    // Only an operator's destroy of `m1`, which confirms its container gone, releases the
+    // guard.
+    ok(&seeded.host, "machine-destroy", json!({ "id": m1 })).await;
 
     seeded.runtime.release_steps();
     let admitted = ok(
@@ -823,10 +892,20 @@ async fn a_checkout_timeout_with_unconfirmed_stop_and_failed_cancel_write_retain
     assert!(!conflict.success, "{conflict:?}");
     assert_eq!(conflict.error.unwrap().code, "POLICY_CONFLICT");
 
-    // Allowing stop_steps to succeed and confirming the stop on `r1` now releases the guard.
+    // Stops that succeed again release nothing: a retried `run-stop` leaves the guard.
     seeded.runtime.fail_stops(None);
-    let confirmed = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
-    assert!(confirmed.success, "{confirmed:?}");
+    let retried = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(retried.success, "{retried:?}");
+    let still = call(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert_eq!(still.error.unwrap().code, "POLICY_CONFLICT");
+    // Only an operator's destroy of `m1`, which confirms its container gone, releases the
+    // guard.
+    ok(&seeded.host, "machine-destroy", json!({ "id": m1 })).await;
     let admitted = ok(
         &seeded.host,
         "run-start",
@@ -837,7 +916,7 @@ async fn a_checkout_timeout_with_unconfirmed_stop_and_failed_cancel_write_retain
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_checkout_timeout_with_unconfirmed_stop_clears_policy_conflict_when_cancel_retry_succeeds()
+async fn a_checkout_timeout_with_unconfirmed_stop_retains_policy_conflict_until_its_machine_is_destroyed()
  {
     let seeded = fixture::seed(&fixture::load("fixtures/host.json", None));
     let m1 = machine(&seeded, "fix/checkout-retry-a").await;
@@ -871,7 +950,7 @@ async fn a_checkout_timeout_with_unconfirmed_stop_clears_policy_conflict_when_ca
     assert_eq!(stop_failed.error.unwrap().code, "RECORDS_UNWRITABLE");
 
     // Restore BOTH records and runtime BEFORE releasing checkout: the supervisor's common-path
-    // `stop_steps` retry now succeeds and must clear `stop_unconfirmed`.
+    // stop now succeeds, and releases nothing.
     seeded.records.set_runs_unwritable(None);
     seeded.runtime.set_version(Some("27.0"));
     seeded.runtime.release_checkouts();
@@ -883,7 +962,16 @@ async fn a_checkout_timeout_with_unconfirmed_stop_clears_policy_conflict_when_ca
     .await;
     assert_eq!(waited["run"]["state"], "cancelled", "{waited}");
 
-    // Because termination was confirmed by the retry, a conflicting policy on `m2` is admitted.
+    let still = call(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert_eq!(still.error.unwrap().code, "POLICY_CONFLICT");
+    // Only an operator's destroy of `m1`, which confirms its container gone, releases the
+    // guard.
+    ok(&seeded.host, "machine-destroy", json!({ "id": m1 })).await;
     let admitted = ok(
         &seeded.host,
         "run-start",
@@ -894,7 +982,7 @@ async fn a_checkout_timeout_with_unconfirmed_stop_clears_policy_conflict_when_ca
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_broken_machine_with_pending_stop_clears_policy_conflict_after_machine_write_retry() {
+async fn a_broken_machine_with_pending_stop_keeps_policy_conflict_until_it_is_destroyed() {
     use loam_os_host::records::{MachineState, Records};
 
     let seeded = fixture::seed(&fixture::load("fixtures/host.json", None));
@@ -925,34 +1013,29 @@ async fn a_broken_machine_with_pending_stop_clears_policy_conflict_after_machine
     rec.last_run = Some(r1.clone());
     seeded.records.put_machine(&rec).unwrap();
 
-    // First retry confirms stop and clears `r1.stop_unconfirmed`, then fails `put_machine`:
-    // `m1.stop_pending` stays set, so the upgrade policy guard still blocks `m2`.
+    // A retried `run-stop` whose stop succeeds releases nothing, on the run or on `m1`.
     seeded.runtime.fail_stops(None);
-    seeded.records.set_machines_unwritable(Some("disk full"));
-    let failed_retry = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
-    assert!(!failed_retry.success, "{failed_retry:?}");
-    assert_eq!(failed_retry.error.unwrap().code, "RECORDS_UNWRITABLE");
+    let retried = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(retried.success, "{retried:?}");
     assert_eq!(
         seeded.records.run(&r1).unwrap().unwrap().stop_unconfirmed,
-        None
+        Some(true)
     );
     assert!(seeded.records.machine(&m1).unwrap().unwrap().stop_pending);
-
     let still_blocked = call(
         &seeded.host,
         "run-start",
         json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
     )
     .await;
-    assert!(!still_blocked.success, "{still_blocked:?}");
     assert_eq!(still_blocked.error.unwrap().code, "POLICY_CONFLICT");
-
-    // Once machines are writable again, retrying `run-stop` on the `Broken` machine MUST clear
-    // `m1.stop_pending` even though `r1.stop_unconfirmed` was already cleared, admitting `m2`.
-    seeded.records.set_machines_unwritable(None);
-    let cleaned = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
-    assert!(cleaned.success, "{cleaned:?}");
-    assert!(!seeded.records.machine(&m1).unwrap().unwrap().stop_pending);
+    // Only an operator's destroy of `m1`, which confirms its container gone, releases the
+    // guard.
+    ok(&seeded.host, "machine-destroy", json!({ "id": m1 })).await;
+    assert_eq!(
+        seeded.records.run(&r1).unwrap().unwrap().stop_unconfirmed,
+        None
+    );
 
     seeded.runtime.release_steps();
     let admitted = ok(

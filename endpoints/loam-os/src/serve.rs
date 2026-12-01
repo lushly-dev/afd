@@ -1,5 +1,6 @@
 //! The binary's `serve`: the host built here rather than in Umbel's command line, so `main` holds
-//! the sealed host and runs the [supervisor](crate::supervisor) beside its server (the
+//! the sealed host and runs the [supervisor](crate::supervisor) and the [reaper](crate::reaper)
+//! beside its server (the
 //! proposal's [What Umbel and AFD need]: "the binary builds the host itself"). Every other verb
 //! is Umbel's command line, which sends its calls here ([`crate::forward`]).
 //!
@@ -12,7 +13,7 @@
 //! --stdio)`, the subset of `umbel serve` a Loam OS host uses; anything else is refused with what
 //! it does take. `--log` sets the workspace's log filter as Umbel's does, but Umbel's log output
 //! is installed by its own command line, which this one is not, so the host logs only its own
-//! lines to standard error (`supervisor` refusals, the listening line).
+//! lines to standard error (`supervisor` and `reaper` refusals, the listening line).
 //!
 //! [What Umbel and AFD need]: ../../docs/features/active/loam-os/loam-os.proposal.md#what-umbel-and-afd-need
 
@@ -202,9 +203,16 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
     // network goes through the proxy (M1 step 6).
     let proxy = std::sync::Arc::new(crate::network::Proxy::default());
     let (supervision, supervisor) = crate::supervisor::supervision(proxy);
+    // The reaper is `main`'s too, and chooses from the plugin's own records: one handle, so a
+    // read never meets a write's rename.
+    let records: std::sync::Arc<dyn crate::records::Records> =
+        std::sync::Arc::new(crate::records::FileRecords::in_state(&state));
+    let reaper = crate::reaper::Reaper::new(std::sync::Arc::clone(&records));
     let builder = crate::install(
         HostBuilder::from_workspace(workspace),
-        crate::plugin().with_supervision(supervision),
+        crate::plugin()
+            .with_supervision(supervision)
+            .with_records(records),
         crate::journal_policies(),
     );
     let host = match builder.seal() {
@@ -225,10 +233,17 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
         );
     }
     // The rebuild at the start comes before the first call (M1 step 7), so no caller reads a run
-    // the restart left `running` that the rebuild would settle.
+    // the restart left `running` that the rebuild would settle, and no reaper or prune acts on
+    // records the rebuild has yet to settle. Then the supervisor and the reaper together: either
+    // ending ends the server, as the supervisor alone did.
     let mut supervisor = supervisor;
     supervisor.start(&host).await;
-    let supervising = supervisor.run(&host);
+    let supervising = async {
+        tokio::select! {
+            () = supervisor.run(&host) => {}
+            () = reaper.run(&host) => {}
+        }
+    };
     match args.transport {
         Transport::Stdio => {
             tokio::select! {
@@ -290,7 +305,7 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
                 }
             }
             eprintln!(
-                "loam-os listening on http://{bound}{} (token in {}), with its supervisor",
+                "loam-os listening on http://{bound}{} (token in {}), with its supervisor and reaper",
                 host.workspace().config().http.path,
                 host.workspace().layout().http_token().display()
             );

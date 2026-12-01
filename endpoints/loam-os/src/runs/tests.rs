@@ -53,7 +53,9 @@ fn log_while_a_step_ends(input: Value, before_b: &str, then: &'static str) -> (V
             started_at: None,
             ended_at: None,
             dispatch_id: None,
+            log_expired: None,
             stop_unconfirmed: None,
+            stop: None,
         })
         .unwrap();
     let (supervision, _supervisor) = crate::supervisor::supervision(Arc::default());
@@ -89,6 +91,7 @@ fn log_while_a_step_ends(input: Value, before_b: &str, then: &'static str) -> (V
         supervision: Some(&supervision),
         dirs: Some(dirs),
         lock: &lock,
+        host: "h-0000000000000001",
     };
     let made = crate::supervisor::LOG_PATHS.with(std::cell::Cell::get);
     let result = runs.log(input).into_value();

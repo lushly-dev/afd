@@ -107,6 +107,507 @@ async fn a_machine_past_its_disk_is_stopped_as_the_branchs_fault() {
 }
 
 #[tokio::test]
+async fn a_limit_stop_whose_inspection_fails_once_is_tried_again_until_it_takes() {
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/retry", "small").await;
+    // The first stop's inspection times out; the second answers.
+    let started = std::time::Instant::now();
+    let run = start_timed_with(
+        &seeded,
+        &id,
+        StepScript {
+            writes: Some(25 * GB),
+            until_stopped: true,
+            ..StepScript::default()
+        },
+        600,
+        |runtime| runtime.fail_next_inspections(1),
+    )
+    .await;
+    let ended = ended(&seeded, &run).await;
+    assert_eq!(ended["state"], "over-limit", "{ended}");
+    assert_eq!(ended["limit"], "disk");
+    assert!(ended["steps"][0].get("timedOut").is_none(), "{ended}");
+    assert!(seeded.runtime.stopped().contains(&container_name(&id)));
+    // Well before its ten-minute timeout.
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// Start one step, played by `script`, in `machine`, with a timeout of `seconds`.
+async fn start_timed(seeded: &Seeded, machine: &str, script: StepScript, seconds: u64) -> String {
+    start_timed_with(seeded, machine, script, seconds, |_| {}).await
+}
+
+/// [`start_timed`], with `meanwhile` done once the run's checkout is over and its step has begun,
+/// before the step may run: the checkout inspects the machine's container, so what a test makes
+/// of the runtime's inspections is for the step's stops only.
+async fn start_timed_with(
+    seeded: &Seeded,
+    machine: &str,
+    script: StepScript,
+    seconds: u64,
+    meanwhile: impl FnOnce(&crate::support::fakes::FakeRuntime),
+) -> String {
+    seeded.runtime.script(&container_name(machine), [script]);
+    let started = ok(
+        &seeded.host,
+        "run-start",
+        json!({
+            "machine": machine,
+            "head": PASSES,
+            "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "timeoutSeconds": seconds }],
+        }),
+    )
+    .await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while !seeded
+        .runtime
+        .ran()
+        .iter()
+        .any(|(_, label, _)| label == "validate")
+    {
+        assert!(Instant::now() < until, "the step never began");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    meanwhile(&seeded.runtime);
+    seeded.runtime.release_steps();
+    started["run"]["id"].as_str().unwrap().to_owned()
+}
+
+async fn ended(seeded: &Seeded, run: &str) -> Value {
+    let waited = ok(
+        &seeded.host,
+        "run-wait",
+        json!({ "id": run, "timeoutMs": 15_000 }),
+    )
+    .await;
+    assert_eq!(waited["waitExpired"], false, "{waited}");
+    waited["run"].clone()
+}
+
+#[tokio::test]
+async fn a_limit_stop_that_meets_the_steps_timeout_gives_one_verdict_and_leaves_nothing() {
+    // An over-quota step: its stop's first inspection fails, and its retry is held past the
+    // step's own timeout before it goes ahead.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/race", "small").await;
+    let container = container_name(&id);
+    struct LetGo(std::sync::Arc<crate::support::fakes::FakeRuntime>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            self.0.let_the_held_stop_go();
+        }
+    }
+    let _let_go = LetGo(std::sync::Arc::clone(&seeded.runtime));
+    let run = start_timed_with(
+        &seeded,
+        &id,
+        StepScript {
+            writes: Some(25 * GB),
+            until_stopped: true,
+            ..StepScript::default()
+        },
+        1,
+        |runtime| {
+            runtime.fail_next_inspections(1);
+            runtime.hold_the_next_stop();
+        },
+    )
+    .await;
+    assert!(
+        tokio::task::spawn_blocking({
+            let runtime = std::sync::Arc::clone(&seeded.runtime);
+            move || runtime.wait_for_the_held_stop(Duration::from_secs(10))
+        })
+        .await
+        .unwrap()
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    seeded.runtime.let_the_held_stop_go();
+    let ended = ended(&seeded, &run).await;
+    // The breach came first: over its limit, and not timed out.
+    assert_eq!(ended["state"], "over-limit", "{ended}");
+    assert_eq!(ended["limit"], "disk", "{ended}");
+    assert!(ended["steps"][0].get("timedOut").is_none(), "{ended}");
+    assert!(ended.get("stop").is_none(), "{ended}");
+    // Every restart is of this machine's own container and safe to repeat; nothing it ran is
+    // left once the run is settled.
+    assert!(seeded.runtime.stopped().contains(&container));
+    assert_eq!(seeded.runtime.processes_in(&container), 0);
+}
+
+#[tokio::test]
+async fn a_limit_stop_of_another_workspaces_container_says_so_on_the_run() {
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/foreign", "small").await;
+    seeded
+        .runtime
+        .label_owner(&container_name(&id), Some("h-ffffffffffffffff"));
+    let run = start_timed(
+        &seeded,
+        &id,
+        StepScript {
+            writes: Some(25 * GB),
+            until_stopped: true,
+            ..StepScript::default()
+        },
+        1,
+    )
+    .await;
+    let ended = ended(&seeded, &run).await;
+    assert_eq!(ended["state"], "over-limit", "{ended}");
+    // The verdict is the quota's; why the stop did not go ahead is kept beside it.
+    assert_eq!(ended["stop"]["code"], "CONTAINER_FOREIGN", "{ended}");
+    assert!(
+        ended["stop"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("h-ffffffffffffffff"),
+        "{ended}"
+    );
+    assert!(!seeded.runtime.stopped().contains(&container_name(&id)));
+}
+
+#[tokio::test]
+async fn a_limit_stop_whose_inspection_keeps_failing_says_why_on_the_run() {
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/denied", "small").await;
+    let run = start_timed_with(
+        &seeded,
+        &id,
+        StepScript {
+            writes: Some(25 * GB),
+            until_stopped: true,
+            ..StepScript::default()
+        },
+        1,
+        |runtime| runtime.fail_inspections(Some("permission denied")),
+    )
+    .await;
+    let ended = ended(&seeded, &run).await;
+    assert_eq!(ended["state"], "over-limit", "{ended}");
+    assert_eq!(ended["stop"]["code"], "STOP_UNCONFIRMED", "{ended}");
+    assert!(
+        ended["stop"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("permission denied"),
+        "{ended}"
+    );
+}
+
+#[tokio::test]
+async fn a_step_whose_exec_starts_after_its_stop_is_still_stopped_by_the_runs_end() {
+    // The machine is over its disk before the step starts, so the first measure stops it
+    // before the step's slow `exec` has started its process; that process then runs to the
+    // step's timeout.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/late", "small").await;
+    let container = container_name(&id);
+    let build = seeded.records.machine(&id).unwrap().unwrap().volumes["build"].clone();
+    seeded.runtime.hold_volume(&build, &id, 25 * GB);
+    let run = start_timed(
+        &seeded,
+        &id,
+        StepScript {
+            until_stopped: true,
+            starts_late_ms: 800,
+            ..StepScript::default()
+        },
+        2,
+    )
+    .await;
+    let ended = ended(&seeded, &run).await;
+    assert_eq!(ended["state"], "over-limit", "{ended}");
+    // The step's end and the run's end restart the container again: nothing outlives the run.
+    assert_eq!(
+        seeded.runtime.processes_in(&container),
+        0,
+        "a process outlived its run's settlement"
+    );
+}
+
+#[tokio::test]
+async fn a_restart_for_one_step_never_runs_once_the_next_has_started() {
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/steps", "small").await;
+    let container = container_name(&id);
+    // `a` runs a moment and passes; `b` runs until stopped.
+    seeded.runtime.script(
+        &container,
+        [
+            StepScript {
+                starts_late_ms: 400,
+                ..StepScript::default()
+            },
+            StepScript {
+                hangs: true,
+                ..StepScript::default()
+            },
+        ],
+    );
+    let started = ok(
+        &seeded.host,
+        "run-start",
+        json!({
+            "machine": id,
+            "head": PASSES,
+            "steps": [
+                { "label": "a", "args": ["pnpm", "a"], "network": "none", "timeoutSeconds": 60 },
+                { "label": "b", "args": ["pnpm", "b"], "network": "none", "timeoutSeconds": 60 },
+            ],
+        }),
+    )
+    .await;
+    let run = started["run"]["id"].as_str().unwrap().to_owned();
+    seeded.runtime.release_steps();
+    let until = Instant::now() + Duration::from_secs(10);
+    while seeded.supervision.step_number(&run) != Some(1) {
+        assert!(Instant::now() < until, "step a never began");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    while seeded.supervision.step_number(&run) != Some(2) {
+        assert!(Instant::now() < until, "step b never began");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(seeded.runtime.wait_for_a_hang(Duration::from_secs(10)));
+    let before = seeded.runtime.stopped().len();
+    // A restart asked for step `a` is dropped: `b` has started.
+    let ran = seeded
+        .supervision
+        .restart_for_step(
+            seeded.runtime.as_ref(),
+            None,
+            &container,
+            fixture::HOST_ID,
+            &run,
+            1,
+        )
+        .unwrap();
+    assert!(!ran);
+    assert_eq!(seeded.runtime.stopped().len(), before);
+    // One for `b` runs.
+    let ran = seeded
+        .supervision
+        .restart_for_step(
+            seeded.runtime.as_ref(),
+            None,
+            &container,
+            fixture::HOST_ID,
+            &run,
+            2,
+        )
+        .unwrap();
+    assert!(ran);
+    assert_eq!(seeded.runtime.stopped().len(), before + 1);
+}
+
+#[tokio::test]
+async fn a_hold_from_a_stop_that_never_took_stays_when_a_later_one_does() {
+    // A step past its timeout whose stop's tries all fail at their inspection; the run's end
+    // restarts the container after them.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/later", "small").await;
+    let run = start_timed_with(
+        &seeded,
+        &id,
+        StepScript {
+            hangs: true,
+            ..StepScript::default()
+        },
+        1,
+        |runtime| runtime.fail_next_inspections(4),
+    )
+    .await;
+    let ended = ended(&seeded, &run).await;
+    assert_eq!(ended["state"], "timed-out", "{ended}");
+    // The first reason is kept, and the hold stays though the run's end restarted the
+    // container: a later stop that takes releases nothing.
+    assert_eq!(ended["stop"]["code"], "STOP_UNCONFIRMED", "{ended}");
+    let record = seeded.records.run(&run).unwrap().unwrap();
+    assert_eq!(record.stop_unconfirmed, Some(true), "{record:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let machine = seeded.records.machine(&id).unwrap().unwrap();
+    assert!(machine.stop_pending, "the hold was released: {machine:?}");
+    // An operator's destroy releases it.
+    ok(&seeded.host, "machine-destroy", json!({ "id": id })).await;
+    assert_eq!(
+        seeded.records.run(&run).unwrap().unwrap().stop_unconfirmed,
+        None
+    );
+    assert!(!seeded.records.machine(&id).unwrap().unwrap().stop_pending);
+}
+
+#[tokio::test]
+async fn a_steps_refused_stop_holds_though_a_later_stop_of_the_same_step_takes() {
+    // The quota's stop of a step is refused (another workspace's id on the container); the
+    // container is this workspace's again before the step's timeout, whose stop takes.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/refused-then-took", "small").await;
+    let container = container_name(&id);
+    let run = start_timed_with(
+        &seeded,
+        &id,
+        StepScript {
+            writes: Some(25 * GB),
+            until_stopped: true,
+            ..StepScript::default()
+        },
+        2,
+        |runtime| runtime.label_owner(&container, Some("h-ffffffffffffffff")),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    seeded
+        .runtime
+        .label_owner(&container, Some(crate::support::fixture::HOST_ID));
+    let ended = ended(&seeded, &run).await;
+    assert_eq!(ended["state"], "over-limit", "{ended}");
+    assert_eq!(ended["stop"]["code"], "CONTAINER_FOREIGN", "{ended}");
+    // The refusal holds the run and its machine: the timeout's stop that took releases nothing.
+    let record = seeded.records.run(&run).unwrap().unwrap();
+    assert_eq!(record.stop_unconfirmed, Some(true), "{record:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let machine = seeded.records.machine(&id).unwrap().unwrap();
+    assert!(machine.stop_pending, "the hold was released: {machine:?}");
+}
+
+#[tokio::test]
+async fn a_cancelled_steps_leftover_process_is_ended_by_the_runs_last_restart() {
+    // A step whose slow `exec` starts its process after the run is stopped, and exits at once,
+    // leaving a process behind: its normal end asks for no stop of its own.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/leftover", "small").await;
+    let container = container_name(&id);
+    let run = start_timed(
+        &seeded,
+        &id,
+        StepScript {
+            starts_late_ms: 800,
+            leaves_process: true,
+            ..StepScript::default()
+        },
+        60,
+    )
+    .await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while !seeded
+        .runtime
+        .ran()
+        .iter()
+        .any(|(_, label, _)| label == "validate")
+    {
+        assert!(Instant::now() < until, "the step never began");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    ok(&seeded.host, "run-stop", json!({ "id": run })).await;
+    // The run is cancelled already; past the late start, the supervisor's last restart still
+    // ends what it left.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while seeded.runtime.processes_in(&container) != 0 {
+        assert!(
+            Instant::now() < until,
+            "a process outlived its cancelled run"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_runs_last_restart_reaches_its_own_container_after_a_later_run_took_the_machine() {
+    // The first run is stopped while its step's slow `exec` is still starting; a second run is
+    // admitted on the machine at once (it names the machine's last run now), and is stopped too,
+    // before its checkout ever replaced the container. The first run's step then starts a
+    // process, and exits, leaving it.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/queued", "small").await;
+    let container = container_name(&id);
+    let first = start_timed(
+        &seeded,
+        &id,
+        StepScript {
+            starts_late_ms: 1500,
+            leaves_process: true,
+            ..StepScript::default()
+        },
+        60,
+    )
+    .await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while !seeded
+        .runtime
+        .ran()
+        .iter()
+        .any(|(_, label, _)| label == "validate")
+    {
+        assert!(Instant::now() < until, "the step never began");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    ok(&seeded.host, "run-stop", json!({ "id": first })).await;
+    let second = ok(
+        &seeded.host,
+        "run-start",
+        json!({
+            "machine": id,
+            "head": PASSES,
+            "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none" }],
+        }),
+    )
+    .await["run"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(&seeded.host, "run-stop", json!({ "id": second })).await;
+    // Past the late start: the first run's last restart, of the container its steps used, ends
+    // what it left, though the machine names the second run last.
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while seeded.runtime.processes_in(&container) != 0 {
+        assert!(
+            Instant::now() < until,
+            "a process outlived its run, the machine's later run notwithstanding"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_first_refusal_is_kept_when_a_later_stop_fails_another_way() {
+    // Another workspace's container: the quota's stop is refused as `CONTAINER_FOREIGN`. Then the
+    // runtime stops answering inspections, so the timeout's stop fails as `STOP_UNCONFIRMED`.
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/first", "small").await;
+    seeded
+        .runtime
+        .label_owner(&container_name(&id), Some("h-ffffffffffffffff"));
+    let run = start_timed(
+        &seeded,
+        &id,
+        StepScript {
+            writes: Some(25 * GB),
+            until_stopped: true,
+            ..StepScript::default()
+        },
+        2,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    seeded
+        .runtime
+        .fail_inspections(Some("container inspect timed out"));
+    let ended = ended(&seeded, &run).await;
+    seeded.runtime.fail_inspections(None);
+    assert_eq!(ended["state"], "over-limit", "{ended}");
+    // The first refusal is the one shown.
+    assert_eq!(ended["stop"]["code"], "CONTAINER_FOREIGN", "{ended}");
+}
+
+#[tokio::test]
 async fn a_step_that_writes_past_the_disk_and_exits_is_still_over_the_limit() {
     let seeded = seeded();
     let id = machine(&seeded, "fix/burst", "small").await;
@@ -491,7 +992,7 @@ async fn the_shared_cache_is_not_a_machines_own_disk() {
     let id = machine(&seeded, "fix/cache", "small").await;
     // Other machines of the repository filled the cache past this machine's 20 GB.
     seeded.runtime.hold_volume(
-        &loam_os_host::runtime::cache_volume_name("example-repo"),
+        &loam_os_host::runtime::cache_volume_name("example-repo", crate::support::fixture::HOST_ID),
         loam_os_host::runtime::CACHE_LABEL,
         30 * GB,
     );

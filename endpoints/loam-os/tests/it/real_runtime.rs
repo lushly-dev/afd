@@ -308,7 +308,10 @@ async fn real_limits() {
         .unwrap()
         .iter()
         .map(|mount| match mount["name"].as_str().unwrap() {
-            "downloads" => loam_os_host::runtime::cache_volume_name("trial"),
+            "downloads" => loam_os_host::runtime::cache_volume_name(
+                "trial",
+                &loam_os_host::host_id::read_or_make(&host.workspace().state_dir()).unwrap(),
+            ),
             other => loam_os_host::runtime::volume_name(&id, other),
         })
         .collect();

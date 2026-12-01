@@ -406,7 +406,7 @@ async fn it_refuses_what_it_cannot_look_at() {
     assert!(
         seeded
             .runtime
-            .remove_container(&format!("loam-os-{gone}"))
+            .remove_container(&format!("loam-os-{gone}"), crate::support::fixture::HOST_ID)
             .unwrap()
     );
     let error = call(&seeded.host, "machine-inspect", json!({ "id": gone }))
@@ -574,6 +574,8 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
                 ended_at: Some("2030-02-03T10:01:00Z".to_owned()),
                 dispatch_id: None,
                 stop_unconfirmed: None,
+                stop: None,
+                log_expired: None,
             };
             records.put_run(&r).unwrap();
         }
@@ -632,6 +634,8 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
             ended_at: Some("2030-02-03T10:01:00Z".to_owned()),
             dispatch_id: None,
             stop_unconfirmed: None,
+            stop: None,
+            log_expired: None,
         };
         records.put_run(&r).unwrap();
     }
@@ -675,6 +679,8 @@ async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
         ended_at: None,
         dispatch_id: None,
         stop_unconfirmed: None,
+        stop: None,
+        log_expired: None,
     };
     records.put_run(&active_sib).unwrap();
     let mut sib_machine = records.machine(&sibling).unwrap().unwrap();
