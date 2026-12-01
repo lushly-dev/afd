@@ -144,18 +144,6 @@
 				"issue": "https://github.com/lushly-dev/afd/issues/1550"
 			},
 			{
-				"path": "scripts/issue-claim.mjs",
-				"until": "G1",
-				"reason": "Claims and releases issues with gh label edits and comments; G1's issue-claim and issue-release replace them.",
-				"issue": "https://github.com/lushly-dev/afd/issues/1550"
-			},
-			{
-				"path": ".claude/skills/triage-issues/SKILL.md",
-				"until": "G1",
-				"reason": "Labels and comments on issues with gh until G1's issue-label and issue-comment.",
-				"issue": "https://github.com/lushly-dev/afd/issues/1550"
-			},
-			{
 				"path": ".claude/skills/prepare-pr/SKILL.md",
 				"until": "G5",
 				"reason": "Interactive sessions open, edit and merge their own pull requests with gh until G5 puts sessions through the door.",

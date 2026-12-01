@@ -19,7 +19,16 @@ from botcore.context import current_call
 from botcore_factory.gateway import claims as claim_rules
 from botcore_factory.gateway import service_merge, service_refs, service_workflow
 from botcore_factory.gateway.cache import CachedGitHub
-from botcore_factory.gateway.claims import IN_PROGRESS, PLANNED, Claim, Release, iso, parse_time
+from botcore_factory.gateway.claims import (
+    IN_PROGRESS,
+    PLANNED,
+    TRIAGE,
+    Claim,
+    Release,
+    iso,
+    parse_time,
+    valid_prior_status,
+)
 from botcore_factory.gateway.config import GatewayConfig
 from botcore_factory.gateway.github import (
     GitHub,
@@ -227,8 +236,15 @@ class Gateway:
         return pull
 
     def claim(self, repo: str, number: int) -> Claim | Release | None:
-        comments = self.github.comments(repo, number)
-        return claim_rules.read_claim(number, comments, self.config, self.now())
+        issue = self.github.issue(repo, number)
+        comments = issue.get("comments", []) if issue else self.github.comments(repo, number)
+        return claim_rules.read_claim(
+            number,
+            comments,
+            self.config,
+            self.now(),
+            closed_at=claim_rules.reopened_close_at(issue),
+        )
 
     def labels_known(self, repo: str, labels: list[str]) -> None:
         known = self.github.repo_labels(repo)
@@ -393,7 +409,13 @@ class Gateway:
         issue = self.issue_or_refuse(repo, number)
         # The issue read carries every comment (the port pages past the last 100), as
         # claim-list reads them, so the claim needs no second read.
-        record = claim_rules.read_claim(number, issue.get("comments", []), self.config, self.now())
+        record = claim_rules.read_claim(
+            number,
+            issue.get("comments", []),
+            self.config,
+            self.now(),
+            closed_at=claim_rules.reopened_close_at(issue),
+        )
         pulls = sorted(issue.get("closedBy", []))
         data = {
             "number": number,
@@ -460,7 +482,11 @@ class Gateway:
             if issue["state"] != "open":
                 continue
             record = claim_rules.read_claim(
-                issue["number"], issue.get("comments", []), self.config, self.now()
+                issue["number"],
+                issue.get("comments", []),
+                self.config,
+                self.now(),
+                closed_at=claim_rules.reopened_close_at(issue),
             )
             if isinstance(record, Claim):
                 row = self._claim_row(record, issue)
@@ -572,7 +598,11 @@ class Gateway:
                     number=number,
                 )
             standing, _, _ = claim_rules.read_claims(
-                number, self.github.comments(repo, number), self.config, now
+                number,
+                self.github.comments(repo, number),
+                self.config,
+                now,
+                closed_at=claim_rules.reopened_close_at(issue),
             )
             live_claims = [c for c in standing if not c.stale(now)]
             own_live = next(
@@ -594,13 +624,32 @@ class Gateway:
             else:
                 record = standing[-1] if standing else None
                 live = False
-            plan.append((issue, record, live))
+            current_status = next(
+                (lbl for lbl in issue.get("labels", []) if valid_prior_status(lbl) is not None),
+                None,
+            )
+            prior_status = (
+                (own_live.prior_status if own_live is not None else None)
+                or current_status
+                or (record.prior_status if isinstance(record, Claim) else None)
+            )
+            if (
+                prior_status is None
+                and own_live is None
+                and not isinstance(record, Claim)
+                and not any(lbl.startswith("execution:") for lbl in issue.get("labels", []))
+                and TRIAGE in set(self.github.repo_labels(repo))
+            ):
+                prior_status = TRIAGE
+            plan.append((issue, record, live, prior_status))
         until = now + timedelta(hours=lease_hours or self.config.lease_hours)
         self.spend("issue-claim", len(plan))
         rows = []
-        for issue, record, live in plan:
+        for issue, record, live, prior_status in plan:
             number = issue["number"]
-            self.github.add_comment(repo, number, claim_rules.claim_body(holder, until))
+            self.github.add_comment(
+                repo, number, claim_rules.claim_body(holder, until, status=prior_status)
+            )
             labels = [label for label in issue.get("labels", []) if not label.startswith("status:")]
             self.github.set_labels(repo, number, [*labels, IN_PROGRESS])
             row = {
@@ -626,7 +675,11 @@ class Gateway:
         raw_comments = self.github.comments(repo, number)
         now = self.now()
         standing, releases_by_holder, last_release = claim_rules.read_claims(
-            number, raw_comments, self.config, now
+            number,
+            raw_comments,
+            self.config,
+            now,
+            closed_at=claim_rules.reopened_close_at(issue),
         )
         live_standing = [c for c in standing if not c.stale(now)]
         same = (holder["branch"], holder["machine"])
@@ -639,6 +692,15 @@ class Gateway:
         if requested is not None:
             if not requested.held_by(*same) and not force:
                 if same in releases_by_holder:
+                    if issue["state"] != "open" and has_in_progress:
+                        self.spend("issue-release")
+                        final_label = self._release_labels(
+                            repo, issue, restored_status=releases_by_holder[same].prior_status
+                        )
+                        return success(
+                            {"released": True, "changed": True, "record": {"label": final_label}},
+                            reasoning=f"Cleared {IN_PROGRESS} on closed issue {number}",
+                        )
                     return success(
                         {"released": True, "changed": False, "record": {"label": retained_status}},
                         reasoning=(
@@ -660,7 +722,7 @@ class Gateway:
         elif same in releases_by_holder:
             rel = releases_by_holder[same]
             superseded = any((c.at, c.order) > (rel.at, rel.order) for c in standing)
-            if live_standing or superseded:
+            if issue["state"] == "open" and (live_standing or superseded):
                 return success(
                     {"released": True, "changed": False, "record": {"label": retained_status}},
                     reasoning=(
@@ -670,7 +732,7 @@ class Gateway:
                 )
             if has_in_progress:
                 self.spend("issue-release")
-                final_label = self._release_labels(repo, issue)
+                final_label = self._release_labels(repo, issue, restored_status=rel.prior_status)
                 return success(
                     {"released": True, "changed": True, "record": {"label": final_label}},
                     reasoning=f"Cleared {IN_PROGRESS} on already-released issue {number}",
@@ -692,7 +754,9 @@ class Gateway:
         else:
             if isinstance(last_release, Release) and force and has_in_progress:
                 self.spend("issue-release")
-                final_label = self._release_labels(repo, issue)
+                final_label = self._release_labels(
+                    repo, issue, restored_status=last_release.prior_status
+                )
                 return success(
                     {"released": True, "changed": True, "record": {"label": final_label}},
                     reasoning=f"Cleared {IN_PROGRESS} on already-released issue {number}",
@@ -706,22 +770,42 @@ class Gateway:
 
         self.spend("issue-release")
         released = target_claim.holder() if force else holder
-        self.github.add_comment(repo, number, claim_rules.release_body(released, reason))
-        surviving = [c for c in live_standing if c.branch != target_claim.branch]
-        kept = retained_status if surviving else self._release_labels(repo, issue)
+        self.github.add_comment(
+            repo,
+            number,
+            claim_rules.release_body(released, reason, status=target_claim.prior_status),
+        )
+        surviving = (
+            []
+            if issue["state"] != "open"
+            else [c for c in live_standing if c.branch != target_claim.branch]
+        )
+        kept = (
+            retained_status
+            if surviving
+            else self._release_labels(repo, issue, restored_status=target_claim.prior_status)
+        )
         return success(
             {"released": True, "changed": True, "record": {"label": kept}},
             reasoning=f"Released issue {number}" + (" by force" if force else ""),
         )
 
-    def _release_labels(self, repo: str, issue: dict[str, Any]) -> str | None:
-        """Restore ``status:planned`` on an open issue; on a closed one, only drop
+    def _release_labels(
+        self, repo: str, issue: dict[str, Any], *, restored_status: str | None = None
+    ) -> str | None:
+        """Restore the status replaced by the claim (else ``status:planned`` when profiled, or
+        ``status:triage`` when defined) on an open issue; on a closed one, only drop
         ``status:in-progress`` so a closed issue never reads as in progress or planned.
         Returns the status label remaining on the issue afterward (or ``None``)."""
         previous = list(issue.get("labels", []))
         if issue["state"] == "open":
+            known = set(self.github.repo_labels(repo))
+            prior = valid_prior_status(restored_status)
+            target_status = (
+                prior if prior is not None and (not known or prior in known) else PLANNED
+            )
             labels = [label for label in previous if not label.startswith("status:")]
-            labels.append(PLANNED)
+            labels.append(target_status)
         else:
             labels = [label for label in previous if label != IN_PROGRESS]
         if labels != previous:

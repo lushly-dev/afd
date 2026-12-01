@@ -55,6 +55,15 @@ the tree.
   Loam's active phases sit under the Loam epic. Keep it to two levels.
 - An issue that serves no epic stays unparented; don't force a fit.
 
+## Factory gateway vs GraphQL calls
+
+On the foreman and owner factory gateway routes, create epics and sub-issues with
+`issue-create` (passing `type: "Epic"` or `parent: <epic number>`, plus
+`dedupe_key` so retries never duplicate) and update an existing issue's type,
+parent or assignees with `issue-set` (`type`, `parent`, `assignees` or
+`add_assignees`). Interactive sessions that do not have the foreman or owner
+route keep the `gh api graphql` calls below until G5.
+
 ## The GraphQL calls
 
 `gh` 2.88.1 (2026-03-12), on at least one of the owner's machines, has no

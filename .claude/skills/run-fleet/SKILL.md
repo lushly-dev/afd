@@ -35,7 +35,7 @@ Run from the primary checkout on current `main`, on the lane host; cells run the
 
 ## Pick work and start a cell
 
-Run `triage-issues` first, then take work in `issue-check`'s `dispatchable` order. Batch issues that share code into one package; never split work to fill seats. Start a cell only when `lane-status` says `canStartCell`, on its `plan` and `nextIssue`:
+Run `triage-issues` first, then take work in `issue-check`'s `dispatchable` order (use the factory gateway's `claim-list` to inspect active or lapsed GitHub claims directly). Batch issues that share code into one package; never split work to fill seats. Start a cell only when `lane-status` says `canStartCell`, on its `plan` and `nextIssue`:
 
 1. `cell-register {"issues": [n], "branch": "<branch>", "route": "<model/effort>", "session": "<your thread id>"}`. The lane claims the issues and assigns the plan; a refusal costs nothing. Issues that edit the same files go in one cell as a package: list them all, add `"related_because": "<what they share>"`, and raise `cells.issuesMax` to the count first if needed. Separate cells for them would conflict in the queue.
 2. `delegate_task` on the plan `cell-register` returned, on its `planProvider` (the plan can differ from `lane-status`'s if headroom moved), with `isolation: "worktree"` and [the cell brief](references/runbook.md#the-cell-brief).
@@ -52,7 +52,7 @@ Never poll a cell or the lane. Ask the owner only for a product decision or oper
 
 ## Finish
 
-`lane-drop` any cell that will not come back, then wait for `queue-empty`: the lane may still be running `main`'s coverage. Then record the decision with `event-resolve {"id": "<event id>", "note": "Fleet finished"}`, `lane-report` and `lane-stop`. Relay the merged PRs, what was ejected and why, the report's numbers, and what remains. Never delete a worktree or lock you did not make, or report dropped work as shipped.
+`lane-drop` any cell that will not come back, then wait for `queue-empty`: the lane may still be running `main`'s coverage. Then record the decision with `event-resolve {"id": "<event id>", "note": "Fleet finished"}`, `lane-report`, `gateway-audit` (to confirm every factory write is accounted for in the gateway journal) and `lane-stop`. Relay the merged PRs, what was ejected and why, the report's numbers, and what remains. Never delete a worktree or lock you did not make, or report dropped work as shipped.
 
 Then tidy T3 Code, so that nothing from the run wakes later on an outdated brief:
 

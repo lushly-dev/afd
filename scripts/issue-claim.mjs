@@ -11,45 +11,28 @@
  *   node scripts/issue-claim.mjs stale [--json]
  *
  * Every agent works through one GitHub account, so an assignee cannot say which session holds
- * an issue. A claim is the `status:in-progress` label plus a claim comment in the software
- * factory's own format (botcore_factory/claims.py: a `botcore-factory:claim` marker naming the
- * branch, the machine and when the lease runs out; extra keys record the session and the
- * status the claim replaced). A session's claim and a factory cell's are therefore one lock:
- * `cell-register` refuses an issue a session holds, and this script reports one a cell holds.
- * Change the format in both places.
+ * an issue. A gateway claim is the `status:in-progress` label plus a bot-authored
+ * `botcore-factory:claim` marker naming `(branch, machine, leaseUntil)` and optional prior
+ * `status` so release restores the replaced disposition. A session's claim and a factory cell's
+ * share one lock on the factory gateway: `cell-register` refuses an issue a session holds, and
+ * this script reports one a cell holds.
  *
- * The repository is public, so a claim names neither the machine nor the session outright. The
- * machine goes by `--machine` or `FACTORY_MACHINE_ALIAS` when the operator set one (published as
- * given), else by the random alias kept in `~/.config/factory/machine-alias`, written by the
- * first claim on the machine; botcore_factory/claims.py's `machine_alias` shares the file, so a
- * cell names the machine alike. The session goes by `s-` and 12 hex digits of the SHA-256 of its
- * id, which the same session derives again to know its own claim.
- * Claims written before that carry the raw values and still read as their session's.
+ * Writes (`claim` and `release`) always go through the factory gateway's `issue-claim` and
+ * `issue-release` commands on `/session` (defaulting `FACTORY_GATEWAY_ROUTE` to `session` and
+ * reading `FACTORY_GATEWAY_TOKEN`, `FACTORY_GATEWAY_TOKEN_FILE`, or
+ * `~/.config/factory-gateway/<route>.token`). When the gateway is configured, ownership reads
+ * use `issue-get` and `claim-list` alongside read-only `gh pr list` (with `--repo` pinned to
+ * the same repository). Missing or unreachable gateway configuration fails closed (exit 1) and
+ * never falls back to direct `gh` writes.
  *
- * An issue is held while it carries the label and its claim's lease has not run out, or the
- * claim's branch has an open PR. When several branches hold live claims, the earliest standing
- * one holds the issue: a branch keeps its place from its first live claim, and its latest one
- * gives the lease reported. The label with no claim comment (set by hand) is held by an
- * unknown holder until the issue has been quiet for the lease length. An open PR that would
- * close the issue holds it too. A claim by the same branch or session is the caller's own:
- * claiming it again renews the lease, on the current branch.
+ * The repository is public, so a claim names the machine by an alias, never its host name:
+ * `--machine` or `FACTORY_MACHINE_ALIAS` when set, else the random alias kept in
+ * `~/.config/factory/machine-alias` (shared with `botcore_factory/claims.py`).
  *
- * `claim` takes several issues all or nothing: if any is held by someone else it claims none,
- * and a failed write puts back what the call claimed. It labels first (the factory refuses a
- * labelled issue), then comments, then reads back: if another branch's claim is the earliest
- * live one it releases its own. The factory does not read back, so a cell that
- * read the issue before the label landed can still claim beside it; that window is a single
- * GitHub write. On a closed issue, `release` ends standing claims and removes the claim label.
- * With `--closed-only`, it skips open issues. Otherwise, on an open issue it ends the caller's
- * claims and restores the status the claim replaced (else `status:planned` with an execution
- * profile, `status:triage` without), unless another branch's live claim still stands: the
- * label is then that holder's and stays. A caller whose claim does not hold the issue takes
- * back its own claim only; ending the holder's needs `--force`. `stale` lists claimed issues
- * whose holder has gone quiet.
+ * Limits match the gateway: `--hours` must be in `(0, 168]`, and `claim` takes at most 20 issues.
  *
  * Exit codes: 0 done (free, the caller's own, or nothing to do); 3 held by someone else;
- * 1 usage or a failed gh call. Without a working `gh` login it says so and exits 1: a
- * claim that could not be checked is not a free issue.
+ * 1 usage, unconfigured/unreachable gateway, or a failed read/write call.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -60,13 +43,32 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const IN_PROGRESS = 'status:in-progress';
-const PLANNED = 'status:planned';
-const TRIAGE = 'status:triage';
 export const EXIT_HELD = 3;
 const EXIT_ERROR = 1;
 const DEFAULT_HOURS = 24; // the factory's claims.leaseHours default
+const MAX_HOURS = 168; // gateway issue-claim le=168
+const MAX_CLAIM_NUMBERS = 20; // gateway issue-claim max_length=20
+const DEFAULT_ROUTE = 'session';
 const HOUR = 3_600_000;
 const COMMANDS = ['check', 'claim', 'release', 'stale'];
+const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
+const SETUP_DOC = 'docs/operations/factory-gateway.md';
+
+/** Gateway refusal codes guaranteed to have written nothing before returning. */
+const PRE_WRITE_ERRORS = new Set([
+	'ALREADY_CLAIMED',
+	'ISSUE_CLOSED',
+	'NOT_FOUND',
+	'MISSING_CONFIG',
+	'TOKEN_UNREADABLE',
+	'INVALID_CONFIG',
+	'UNAUTHORIZED',
+	'FORBIDDEN',
+	'REPO_NOT_ALLOWED',
+	'WRITE_BUDGET_EXCEEDED',
+	'VALIDATION_ERROR',
+	'SECRET_DETECTED',
+]);
 
 // ---------- the claim format, shared with botcore_factory/claims.py ----------
 
@@ -100,6 +102,23 @@ export function claimBody(me, leaseUntil, status) {
 export function releaseBody(branch, reason) {
 	const target = branch ? `\`${branch}\`` : 'all claims';
 	return `<!-- botcore-factory:release ${pyJson({ branch })} -->\nReleased ${target}: ${reason}`;
+}
+
+/**
+ * Pure decision helper for `.github/workflows/clear-closed-claim.yml` (which runs off-tailnet
+ * with `GITHUB_TOKEN` on `issues: [closed]` events). Returns the exact actions to take.
+ */
+export function planClosedClaimCleanup(issue) {
+	if (String(issue?.state ?? '').toUpperCase() !== 'CLOSED') return { action: 'skip-open' };
+	const labels = (issue?.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name));
+	if (!labels.includes(IN_PROGRESS)) return { action: 'noop-closed' };
+	const postRelease = standingClaims(issue?.comments ?? []).length > 0;
+	return {
+		action: 'clear',
+		postRelease,
+		removeLabel: true,
+		...(postRelease ? { releaseBody: releaseBody(undefined, 'issue closed') } : {}),
+	};
 }
 
 /** Claim and release events, in posted order. Marker fields are untrusted: plain values only. */
@@ -162,9 +181,31 @@ const mineOf = (claim, me) =>
 const describe = (c) =>
 	`${c.session ? `session ${c.session}, ` : ''}branch ${c.branch} on ${c.machine}, lease until ${c.leaseUntil}`;
 
-/** An open PR that would close the issue, as the factory's dispatch counts it. */
-const closes = (pr, number) =>
-	(pr.closingIssuesReferences ?? []).some((ref) => ref.number === number);
+function refRepo(ref) {
+	if (typeof ref?.repository === 'string' && ref.repository) return ref.repository.toLowerCase();
+	const r = ref?.repository;
+	if (r && typeof r === 'object') {
+		if (typeof r.nameWithOwner === 'string' && r.nameWithOwner)
+			return r.nameWithOwner.toLowerCase();
+		const owner = typeof r.owner === 'string' ? r.owner : r.owner?.login;
+		if (typeof owner === 'string' && owner && typeof r.name === 'string' && r.name)
+			return `${owner}/${r.name}`.toLowerCase();
+	}
+	if (typeof ref?.url === 'string') {
+		const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+/i.exec(ref.url);
+		if (m) return m[1].toLowerCase();
+	}
+	return null;
+}
+
+/** An open PR that would close the issue in `repo`, as the factory's dispatch counts it. */
+const closes = (pr, number, repo) =>
+	(pr.closingIssuesReferences ?? []).some((ref) => {
+		if (ref.number !== number) return false;
+		if (!repo) return true;
+		const target = refRepo(ref);
+		return target === null || target === repo.toLowerCase();
+	});
 
 /** A claim holds while its lease runs, or while its branch has an open PR. */
 const liveIn = (prs, now) => (claim) =>
@@ -185,10 +226,9 @@ const heldBy = (claims, holder, live, me) =>
 	claims.some((c) => c.branch === holder.branch && live(c) && mineOf(c, me));
 
 /**
- * Who holds an issue. `issue` is gh's {number, state, labels, comments, updatedAt}; `prs` the
- * repository's open PRs {number, headRefName, closingIssuesReferences}.
+ * Who holds an issue from raw `gh` reads (offline fallback when the gateway is not configured).
  */
-export function evaluate({ issue, prs, me, now, hours = DEFAULT_HOURS }) {
+export function evaluate({ issue, prs, me, now, hours = DEFAULT_HOURS, repo }) {
 	if (issue.state === 'CLOSED') return { state: 'closed' };
 	const hasLabel = issue.labels.some((l) => l.name === IN_PROGRESS);
 	const branchPr = (branch) => prs.find((pr) => pr.headRefName === branch);
@@ -202,13 +242,53 @@ export function evaluate({ issue, prs, me, now, hours = DEFAULT_HOURS }) {
 			pr: branchPr(holder.branch)?.number,
 		};
 	}
-	const namingPr = prs.find((pr) => pr.headRefName !== me?.branch && closes(pr, issue.number));
+	const namingPr = prs.find(
+		(pr) => pr.headRefName !== me?.branch && closes(pr, issue.number, repo)
+	);
 	if (namingPr) return { state: 'held', pr: namingPr.number, by: 'pr' };
 	if (claims.length) return { state: 'stale', holder: claims.at(-1) };
 	if (hasLabel) {
 		const quiet = now - Date.parse(issue.updatedAt) > hours * HOUR;
 		return { state: quiet ? 'stale' : 'held', by: 'label' };
 	}
+	return { state: 'free' };
+}
+
+/**
+ * Who holds an issue according to the gateway's authoritative `issue-get` payload plus open PRs.
+ * Untrusted commenters are ignored by the gateway, and a stripped label never hides a live lease.
+ */
+export function evaluateGatewayIssue({ issue, prs, me, knownMachine, repo }) {
+	if (String(issue.state ?? '').toLowerCase() === 'closed') return { state: 'closed' };
+	const labels = issue.labels ?? [];
+	const hasLabel = labels.includes(IN_PROGRESS);
+	const claim = issue.claim ?? null;
+	if (claim?.holder) {
+		const holder = {
+			branch: claim.holder.branch,
+			machine: claim.holder.machine,
+			leaseUntil: claim.leaseUntil,
+		};
+		const branchPr = prs.find((pr) => pr.headRefName === holder.branch);
+		if (!claim.stale || branchPr) {
+			const isMine =
+				Boolean(me) &&
+				holder.branch === me.branch &&
+				knownMachine !== null &&
+				holder.machine === knownMachine;
+			return { state: isMine ? 'mine' : 'held', holder, pr: branchPr?.number };
+		}
+		const namingPr = prs.find(
+			(pr) => pr.headRefName !== me?.branch && closes(pr, issue.number, repo)
+		);
+		if (namingPr) return { state: 'held', pr: namingPr.number, by: 'pr' };
+		return { state: 'stale', holder };
+	}
+	const namingPr = prs.find(
+		(pr) => pr.headRefName !== me?.branch && closes(pr, issue.number, repo)
+	);
+	if (namingPr) return { state: 'held', pr: namingPr.number, by: 'pr' };
+	if (hasLabel) return { state: 'stale', by: 'label' };
 	return { state: 'free' };
 }
 
@@ -228,6 +308,264 @@ export function sentence(number, e) {
 				return `#${number}: held by an unknown holder (${IN_PROGRESS} with no claim comment)`;
 			return `#${number}: held by ${describe(e.holder)}${e.pr ? `, open PR #${e.pr}` : ''}`;
 	}
+}
+
+// ---------- factory gateway client (/session) ----------
+
+const isTokenSafe = (value) =>
+	typeof value === 'string' &&
+	value.length > 0 &&
+	[...value].every((ch) => {
+		const code = ch.charCodeAt(0);
+		return code >= 33 && code < 127;
+	});
+
+const expandHome = (rawPath, home = homedir()) => {
+	if (rawPath === '~') return home;
+	if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) return join(home, rawPath.slice(2));
+	return rawPath;
+};
+
+const gwError = (code, message, suggestion, details) => ({
+	success: false,
+	error: details ? { code, message, suggestion, details } : { code, message, suggestion },
+});
+
+export function configuredRoute(env = process.env) {
+	const rawRoute = (env.FACTORY_GATEWAY_ROUTE ?? '').trim();
+	return (rawRoute || DEFAULT_ROUTE).replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * Resolve factory gateway URL, route (defaulting to `session`), and bearer token from env or
+ * `~/.config/factory-gateway/<route>.token`. Fails closed without printing any token.
+ */
+export function resolveGatewayConfig(
+	env = process.env,
+	readToken = (filePath) => readFileSync(filePath, 'utf8'),
+	home = homedir()
+) {
+	const docHint = ` See ${SETUP_DOC}.`;
+	const url = (env.FACTORY_GATEWAY_URL ?? '').trim().replace(/\/+$/, '');
+	const route = configuredRoute(env);
+
+	if (!route || route === '.' || route === '..' || /[/?#\s]/.test(route)) {
+		return {
+			ok: false,
+			result: gwError(
+				'INVALID_CONFIG',
+				'FACTORY_GATEWAY_ROUTE must be a single path segment',
+				`Set FACTORY_GATEWAY_ROUTE to a valid route (for example session, foreman, lane, or owner).${docHint}`
+			),
+		};
+	}
+
+	let token = (env.FACTORY_GATEWAY_TOKEN ?? '').trim();
+	const explicitFile = (env.FACTORY_GATEWAY_TOKEN_FILE ?? '').trim();
+	if (!token && explicitFile) {
+		try {
+			token = readToken(expandHome(explicitFile, home)).trim();
+		} catch (error) {
+			const kind = error?.code || error?.name || 'ReadError';
+			return {
+				ok: false,
+				result: gwError(
+					'TOKEN_UNREADABLE',
+					`Could not read FACTORY_GATEWAY_TOKEN_FILE (${kind})`,
+					`Check the path and permissions of FACTORY_GATEWAY_TOKEN_FILE, or set FACTORY_GATEWAY_TOKEN.${docHint}`
+				),
+			};
+		}
+		if (!token) {
+			return {
+				ok: false,
+				result: gwError(
+					'TOKEN_UNREADABLE',
+					'FACTORY_GATEWAY_TOKEN_FILE is empty',
+					`Write the route token to FACTORY_GATEWAY_TOKEN_FILE, or set FACTORY_GATEWAY_TOKEN.${docHint}`
+				),
+			};
+		}
+	} else if (!token) {
+		const defaultFile = join(home, '.config', 'factory-gateway', `${route}.token`);
+		try {
+			token = readToken(defaultFile).trim();
+		} catch (error) {
+			if (error?.code !== 'ENOENT') {
+				const kind = error?.code || error?.name || 'ReadError';
+				return {
+					ok: false,
+					result: gwError(
+						'TOKEN_UNREADABLE',
+						`Could not read default token file (${kind})`,
+						`Check permissions on ~/.config/factory-gateway/${route}.token, or set FACTORY_GATEWAY_TOKEN_FILE.${docHint}`
+					),
+				};
+			}
+		}
+	}
+
+	const missing = [];
+	if (!url) missing.push('FACTORY_GATEWAY_URL');
+	if (!token)
+		missing.push(`FACTORY_GATEWAY_TOKEN_FILE (or ~/.config/factory-gateway/${route}.token)`);
+	if (missing.length > 0) {
+		return {
+			ok: false,
+			result: gwError(
+				'MISSING_CONFIG',
+				`Missing required factory gateway configuration: ${missing.join(', ')}`,
+				`Configure FACTORY_GATEWAY_URL and a /${route} token before running issue-claim or issue-release.${docHint}`
+			),
+		};
+	}
+
+	if (!isTokenSafe(token)) {
+		return {
+			ok: false,
+			result: gwError(
+				'INVALID_CONFIG',
+				'Factory gateway token contains whitespace or non-ASCII characters',
+				`Check FACTORY_GATEWAY_TOKEN_FILE or FACTORY_GATEWAY_TOKEN and reissue if needed.${docHint}`
+			),
+		};
+	}
+
+	if (url.includes('?') || url.includes('#')) {
+		return {
+			ok: false,
+			result: gwError(
+				'INVALID_CONFIG',
+				'FACTORY_GATEWAY_URL must be http://<host>[:<port>] or https://<host>[:<port>] without path, credentials, query, or fragment',
+				`Set FACTORY_GATEWAY_URL to http://<address>:<port> (or https://...).${docHint}`
+			),
+		};
+	}
+	let parsed;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return {
+			ok: false,
+			result: gwError(
+				'INVALID_CONFIG',
+				'FACTORY_GATEWAY_URL must be a valid http:// or https:// URL',
+				`Set FACTORY_GATEWAY_URL to http://<address>:<port> (or https://...).${docHint}`
+			),
+		};
+	}
+	if (
+		(parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+		!parsed.hostname ||
+		parsed.username ||
+		parsed.password ||
+		(parsed.pathname && parsed.pathname !== '/') ||
+		parsed.search ||
+		parsed.hash
+	) {
+		return {
+			ok: false,
+			result: gwError(
+				'INVALID_CONFIG',
+				'FACTORY_GATEWAY_URL must be http://<host>[:<port>] or https://<host>[:<port>] without path, credentials, query, or fragment',
+				`Set FACTORY_GATEWAY_URL to http://<address>:<port> (or https://...).${docHint}`
+			),
+		};
+	}
+
+	return { ok: true, url, route, token };
+}
+
+/** Call one command on the factory gateway (`POST /<route>/call`), failing closed on any outage. */
+export async function callGateway(
+	command,
+	args,
+	{ env = process.env, readToken, home = homedir(), fetchImpl = globalThis.fetch } = {}
+) {
+	const cfg = resolveGatewayConfig(env, readToken, home);
+	if (!cfg.ok) return cfg.result;
+	let response;
+	try {
+		response = await fetchImpl(`${cfg.url}/${cfg.route}/call`, {
+			method: 'POST',
+			redirect: 'error',
+			headers: {
+				Authorization: `Bearer ${cfg.token}`,
+				'Content-Type': 'application/json',
+				Accept: 'application/json',
+			},
+			body: JSON.stringify({ command, arguments: args }),
+			signal: AbortSignal.timeout(60_000),
+		});
+	} catch (error) {
+		return gwError(
+			'GATEWAY_UNAVAILABLE',
+			`Factory gateway request for ${command} failed (${error?.name || 'NetworkError'}: ${error?.message || 'unreachable'})`,
+			`Check that the factory gateway is running at FACTORY_GATEWAY_URL and retry. See ${SETUP_DOC}.`
+		);
+	}
+	let payload;
+	try {
+		payload = await response.json();
+	} catch {
+		return gwError(
+			'GATEWAY_UNAVAILABLE',
+			`Factory gateway returned non-JSON HTTP ${response.status} for ${command}`,
+			`Check the factory gateway service and retry. See ${SETUP_DOC}.`
+		);
+	}
+	if (payload && typeof payload === 'object' && typeof payload.success === 'boolean')
+		return payload;
+	return gwError(
+		'GATEWAY_UNAVAILABLE',
+		`Factory gateway returned an unexpected HTTP ${response.status} payload for ${command}`,
+		`Check the factory gateway service and retry. See ${SETUP_DOC}.`
+	);
+}
+
+/** Parse a GitHub `owner/name` repository from an origin remote URL (strictly github.com). */
+export function parseGitHubRepo(remoteUrl) {
+	const raw = String(remoteUrl ?? '').trim();
+	if (!raw) return null;
+	const scp = /^(?:git@)?github\.com:([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i.exec(raw);
+	if (scp) return REPO_PATTERN.test(scp[1]) ? scp[1] : null;
+	let parsed;
+	try {
+		parsed = new URL(raw);
+	} catch {
+		return null;
+	}
+	if (parsed.hostname.toLowerCase() !== 'github.com') return null;
+	const slug = parsed.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+	return REPO_PATTERN.test(slug) ? slug : null;
+}
+
+export function resolveRepo(flags, { env, git }) {
+	const explicit = (flags.repo ?? env.GH_REPO ?? '').trim();
+	if (explicit) {
+		if (!REPO_PATTERN.test(explicit))
+			throw new Error(`Invalid repository ${JSON.stringify(explicit)}; expected owner/name.`);
+		return explicit;
+	}
+	let remote = '';
+	try {
+		remote = git(['remote', 'get-url', 'origin']);
+	} catch {
+		remote = '';
+	}
+	const parsed = parseGitHubRepo(remote);
+	if (!parsed)
+		throw new Error(
+			'Could not determine GitHub repository from origin remote; pass --repo owner/name.'
+		);
+	return parsed;
+}
+
+function formatGatewayError(err) {
+	const code = err?.code || 'GATEWAY_ERROR';
+	const message = err?.message || 'factory gateway refused the request';
+	const suggestion = err?.suggestion ? ` ${err.suggestion}` : '';
+	return `${code}: ${message}${suggestion}`;
 }
 
 // ---------- I/O ----------
@@ -271,6 +609,16 @@ function readAlias(path) {
 	} catch {
 		return undefined;
 	}
+}
+
+/** Read an existing machine alias without creating or mutating `path` (for read-only `check`). */
+function peekMachineAlias(flags, env, path) {
+	if (flags.machine) return clean(flags.machine);
+	const chosen = env.FACTORY_MACHINE_ALIAS?.trim();
+	if (chosen && ALIAS.test(chosen)) return clean(chosen);
+	const kept = readAlias(path)?.trim();
+	if (kept && ALIAS.test(kept)) return clean(kept);
+	return null;
 }
 
 /**
@@ -380,7 +728,7 @@ export function identity(flags, { env, git, aliasPath }) {
 		`local:${branch}`;
 	let machine;
 	// legacySession: a claim written before sessions were hashed carries the raw id. The machine
-	// is read only when a claim is written, so `check` and `release` leave no alias file.
+	// is read only when a claim or release write runs, so `check` leaves no alias file.
 	return {
 		branch: clean(branch),
 		get machine() {
@@ -394,36 +742,57 @@ export function identity(flags, { env, git, aliasPath }) {
 
 function makeContext(deps, flags) {
 	const gh = deps.gh ?? defaultGh;
-	const repo = flags.repo ? ['--repo', flags.repo] : [];
+	const git = deps.git ?? defaultGit;
+	const env = deps.env ?? process.env;
+	const aliasPath = deps.aliasFile ?? aliasFile();
 	let prs;
+	let repoSlug;
+	const getRepo = () => (repoSlug ??= resolveRepo(flags, { env, git }));
+	const repoArgs = () => ['--repo', getRepo()];
+	const hasGateway = Boolean(deps.gateway || (env.FACTORY_GATEWAY_URL ?? '').trim());
+	const gateway =
+		deps.gateway ??
+		((command, args) =>
+			callGateway(command, args, {
+				env,
+				readToken: deps.readToken,
+				home: deps.home,
+				fetchImpl: deps.fetch,
+			}));
 	return {
 		gh,
+		gateway,
+		hasGateway,
+		route: () => configuredRoute(env),
+		knownMachine: () => peekMachineAlias(flags, env, aliasPath),
 		log: deps.log ?? console.log,
 		error: deps.error ?? console.error,
 		now: deps.now ?? (() => Date.now()),
 		hours: Number(flags.hours ?? DEFAULT_HOURS),
-		me: identity(flags, {
-			env: deps.env ?? process.env,
-			git: deps.git ?? defaultGit,
-			aliasPath: deps.aliasFile ?? aliasFile(),
-		}),
+		me: identity(flags, { env, git, aliasPath }),
+		repo: getRepo,
 		issue: (n) =>
 			JSON.parse(
 				gh([
 					'issue',
 					'view',
 					String(n),
-					...repo,
+					...repoArgs(),
 					'--json',
 					'number,title,state,labels,comments,updatedAt',
 				])
 			),
+		gatewayIssue: async (n) => {
+			const res = await gateway('issue-get', { repo: getRepo(), number: n });
+			if (!res?.success) throw new Error(formatGatewayError(res?.error));
+			return res.data;
+		},
 		prs: () =>
 			(prs ??= JSON.parse(
 				gh([
 					'pr',
 					'list',
-					...repo,
+					...repoArgs(),
 					'--state',
 					'open',
 					'--limit',
@@ -437,7 +806,7 @@ function makeContext(deps, flags) {
 				gh([
 					'issue',
 					'list',
-					...repo,
+					...repoArgs(),
 					'--state',
 					'open',
 					'--label',
@@ -448,221 +817,278 @@ function makeContext(deps, flags) {
 					'number,title',
 				])
 			),
-		edit: (n, add, remove) =>
-			gh([
-				'issue',
-				'edit',
-				String(n),
-				...repo,
-				...(add ? ['--add-label', add] : []),
-				...(remove.length ? ['--remove-label', remove.join(',')] : []),
-			]),
-		comment: (n, body) => gh(['issue', 'comment', String(n), ...repo, '--body', body]),
 	};
 }
 
-const evaluateNumber = (ctx, n, issue = ctx.issue(n)) => {
+async function inspectIssue(ctx, n, { requireGateway = false } = {}) {
+	if (requireGateway || ctx.hasGateway) {
+		const issue = await ctx.gatewayIssue(n);
+		return {
+			source: 'gateway',
+			issue,
+			e: evaluateGatewayIssue({
+				issue,
+				prs: ctx.prs(),
+				me: ctx.me,
+				knownMachine: ctx.knownMachine(),
+				repo: ctx.repo(),
+			}),
+		};
+	}
+	let repo;
+	try {
+		repo = ctx.repo();
+	} catch {
+		repo = undefined;
+	}
+	const issue = ctx.issue(n);
 	return {
+		source: 'gh',
 		issue,
-		e: evaluate({ issue, prs: ctx.prs(), me: ctx.me, now: ctx.now(), hours: ctx.hours }),
+		e: evaluate({ issue, prs: ctx.prs(), me: ctx.me, now: ctx.now(), hours: ctx.hours, repo }),
 	};
-};
+}
 
 // ---------- commands ----------
 
-function runCheck(ctx, numbers, flags) {
-	const rows = numbers.map((n) => ({ number: n, ...evaluateNumber(ctx, n).e }));
+async function runCheck(ctx, numbers, flags) {
+	const rows = [];
+	for (const n of numbers) {
+		const { e } = await inspectIssue(ctx, n);
+		rows.push({ number: n, ...e });
+	}
 	if (flags.json) ctx.log(JSON.stringify(rows, null, 2));
 	else for (const r of rows) ctx.log(sentence(r.number, r));
 	return rows.some((r) => r.state === 'held') ? EXIT_HELD : 0;
 }
 
-function runClaim(ctx, numbers) {
-	const checked = numbers.map((n) => ({ n, ...evaluateNumber(ctx, n) }));
+async function runClaim(ctx, numbers) {
+	const uniqueNumbers = [...new Set(numbers)];
+	if (uniqueNumbers.length > MAX_CLAIM_NUMBERS)
+		throw new Error(`claim accepts at most ${MAX_CLAIM_NUMBERS} issues at once (gateway limit).`);
+
+	const checked = [];
+	for (const n of uniqueNumbers)
+		checked.push({ n, ...(await inspectIssue(ctx, n, { requireGateway: true })) });
 	const held = checked.filter((c) => c.e.state === 'held');
+	const all = uniqueNumbers.map((n) => `#${n}`).join(' ');
 	if (held.length) {
 		for (const c of held) ctx.log(sentence(c.n, c.e));
-		ctx.log(
-			`Claimed none of ${numbers.map((n) => `#${n}`).join(' ')}: take other work, or ask the holder.`
-		);
+		ctx.log(`Claimed none of ${all}: take other work, or ask the holder.`);
 		return EXIT_HELD;
 	}
-	const leaseUntil = new Date(ctx.now() + ctx.hours * HOUR).toISOString().replace(/\.\d+Z$/, 'Z');
-	const all = numbers.map((x) => `#${x}`).join(' ');
-	const made = []; // claims this call made, for undoing; a renewal is left as it was
-	let step = null;
-	try {
-		for (const { n, issue, e } of checked) {
-			if (e.state === 'closed') {
-				ctx.log(sentence(n, e));
-				continue;
+	const open = [];
+	for (const item of checked) {
+		if (item.e.state === 'closed') ctx.log(sentence(item.n, item.e));
+		else open.push(item);
+	}
+	if (!open.length) return 0;
+
+	const repo = ctx.repo();
+	const holder = { branch: ctx.me.branch, machine: ctx.me.machine };
+	const res = await ctx.gateway('issue-claim', {
+		repo,
+		numbers: open.map((item) => item.n),
+		holder,
+		lease_hours: ctx.hours,
+	});
+	if (!res?.success) {
+		const code = res?.error?.code;
+		if (code === 'ALREADY_CLAIMED') {
+			const details = res.error.details ?? {};
+			const h = details.holder;
+			if (details.number && h?.branch && h?.machine) {
+				ctx.log(
+					`#${details.number}: held by branch ${h.branch} on ${h.machine}` +
+						(details.leaseUntil ? `, lease until ${details.leaseUntil}` : '')
+				);
+			} else {
+				ctx.log(res.error.message);
 			}
-			const statuses = issue.labels
-				.map((l) => l.name)
-				.filter((x) => x.startsWith('status:') && x !== IN_PROGRESS);
-			// Taking over a stale claim carries forward the status the latest one saved. An older
-			// claim's is not read: a claim saved with none (the factory's) replaced planned.
-			const status =
-				(e.state === 'mine' && e.holder.status) ||
-				statuses[0] ||
-				(e.state === 'stale' && e.holder?.status) ||
-				null;
-			step = { n, status, renewal: e.state === 'mine', commented: false };
-			// Label first: the factory refuses any labelled issue, so a cell stops seeing it as
-			// free before the claim comment lands.
-			ctx.edit(n, IN_PROGRESS, statuses);
-			ctx.comment(n, claimBody(ctx.me, leaseUntil, status));
-			step.commented = true;
-			// The earliest live standing claim holds, as `evaluate` reads it. Another branch's there
-			// was posted first, or took the issue after this caller's lease ran out; a later one
-			// backs off on its own read. A renewal beside a later rival keeps its place.
-			const standing = standingClaims(ctx.issue(n).comments ?? []);
-			const live = liveIn(ctx.prs(), ctx.now());
-			const first = holderOf(standing, live);
-			if (first && !heldBy(standing, first, live, ctx.me)) {
-				// The label stays: it is the winner's now.
-				ctx.comment(n, releaseBody(ctx.me.branch, `lost the claim to ${first.branch}`));
-				step = null;
-				ctx.log(`#${n}: ${describe(first)} holds it.`);
-				undo(ctx, made, 'a claim in the same set was lost');
-				ctx.log(`Claimed none of ${all}.`);
-				return EXIT_HELD;
-			}
-			if (!step.renewal) made.push(step);
-			step = null;
-			ctx.log(
-				`#${n}: ${e.state === 'mine' ? 'renewed' : 'claimed'} for ${ctx.me.branch} until ${leaseUntil}`
-			);
+			ctx.log(`Claimed none of ${all}: take other work, or ask the holder.`);
+			return EXIT_HELD;
 		}
-	} catch (cause) {
-		const left = undo(
-			ctx,
-			step && !step.renewal ? [...made, step] : made,
-			'claiming the set failed'
-		);
-		const detail = String(cause?.stderr || cause?.message || cause).trim();
-		throw new Error(
-			`${detail}\nClaimed none of ${all}${left.length ? `; could not put back ${left.join(', ')}: release them by hand` : ''}.`
+		const tail = PRE_WRITE_ERRORS.has(code)
+			? `Claimed none of ${all}.`
+			: `Outcome uncertain for ${all}: some issues may have been claimed before the failure; retry the same claim command (safe to repeat for the same holder).`;
+		throw new Error(`${formatGatewayError(res?.error)}\n${tail}`);
+	}
+	const claims = res.data?.claims ?? [];
+	for (const row of claims) {
+		const branch = row.holder?.branch ?? holder.branch;
+		ctx.log(
+			`#${row.number}: ${row.renewed ? 'renewed' : 'claimed'} for ${branch} until ${row.leaseUntil}`
 		);
 	}
 	return 0;
 }
 
-/** Another caller's live claim on the issue: while one stands, the label is that holder's. */
-function heldBeside(ctx, issue, released = new Set()) {
-	const others = standingClaims(issue.comments ?? []).filter(
-		(c) => !released.has(c.branch) && !mineOf(c, ctx.me)
-	);
-	return holderOf(others, liveIn(ctx.prs(), ctx.now()));
+async function releaseHolder(ctx, repo, number, holder, reason, force) {
+	const args = { repo, number, holder, reason };
+	if (force) args.force = true;
+	return await ctx.gateway('issue-release', args);
 }
 
-/** Put back claims this call made; returns the issues it could not. */
-function undo(ctx, steps, reason) {
-	const left = [];
-	for (const s of steps) {
-		try {
-			if (s.commented) ctx.comment(s.n, releaseBody(ctx.me.branch, reason));
-			if (!heldBeside(ctx, ctx.issue(s.n))) ctx.edit(s.n, s.status ?? PLANNED, [IN_PROGRESS]);
-		} catch {
-			left.push(`#${s.n}`);
-		}
+async function runRelease(ctx, numbers, flags) {
+	if (flags.force && ctx.route() !== 'owner') {
+		throw new Error(
+			'--force requires the /owner gateway route (set FACTORY_GATEWAY_ROUTE=owner with an owner token).'
+		);
 	}
-	return left;
-}
-
-/**
- * End the caller's claims and those of `also`. The issue goes back to the status the claim
- * replaced (else planned with an execution profile, or triage) unless another live claim still
- * stands, which is returned: the label is then that holder's and stays.
- */
-function release(ctx, n, reason, issue, also = []) {
-	const standing = standingClaims(issue.comments ?? []);
-	const own = standing.filter((c) => mineOf(c, ctx.me));
-	const branches = new Set([ctx.me.branch, ...own.map((c) => c.branch), ...also]);
-	const beside = heldBeside(ctx, issue, branches);
-	if (!beside) {
-		// The latest status saved by a claim this ends: the caller's own, or the holder's when
-		// another session ends that holder's claim.
-		const ended = standing.filter((c) => branches.has(c.branch));
-		const profiled = issue.labels.some((l) => l.name.startsWith('execution:'));
-		const status = ended.findLast((c) => c.status)?.status ?? (profiled ? PLANNED : TRIAGE);
-		ctx.edit(n, status, [IN_PROGRESS]);
-	}
-	for (const branch of branches) ctx.comment(n, releaseBody(branch, reason));
-	return beside;
-}
-
-function runRelease(ctx, numbers, flags) {
-	const reason = String(flags.reason ?? 'released')
+	const cleanedReason = String(flags.reason ?? 'released')
 		.replace(/[`\p{Cc}]/gu, "'")
-		.slice(0, 300);
+		.trim()
+		.slice(0, 255);
+	const reason = cleanedReason || 'released';
 	let refused = false;
+	const repo = ctx.repo();
+
 	for (const n of numbers) {
-		const issue = ctx.issue(n);
-		if (issue.state === 'CLOSED') {
-			if (issue.labels.some((label) => label.name === IN_PROGRESS)) {
-				// End old leases before removing the label, or reclaiming after reopen revives them.
-				if (standingClaims(issue.comments).length)
-					ctx.comment(n, releaseBody(undefined, 'issue closed'));
-				ctx.edit(n, null, [IN_PROGRESS]);
-				ctx.log(`#${n}: closed, removed ${IN_PROGRESS}`);
-			} else {
+		const { issue, e } = await inspectIssue(ctx, n, { requireGateway: true });
+		const labels = issue.labels ?? [];
+		const hasLabel = labels.includes(IN_PROGRESS);
+		const hasClaim = Boolean(issue.claim);
+		const isClosed = String(issue.state ?? '').toLowerCase() === 'closed';
+
+		if (isClosed) {
+			if (!hasLabel) {
 				ctx.log(`#${n}: closed, nothing to release`);
+				continue;
 			}
+			const holder = { branch: ctx.me.branch, machine: ctx.me.machine };
+			const res = await releaseHolder(ctx, repo, n, holder, 'issue closed', Boolean(flags.force));
+			if (!res?.success) {
+				if (res?.error?.code === 'NOT_HOLDER') {
+					ctx.log(`#${n}: ${res.error.message}. Pass --force on the /owner route to release.`);
+					refused = true;
+					continue;
+				}
+				if (res?.error?.code === 'NOT_CLAIMED' && hasLabel) {
+					throw new Error(
+						`NOT_CLAIMED: Issue #${n} has ${IN_PROGRESS} with no gateway claim record; remove the label with gateway issue-label on the /foreman or /owner route.`
+					);
+				}
+				throw new Error(formatGatewayError(res?.error));
+			}
+			ctx.log(`#${n}: closed, removed ${IN_PROGRESS}`);
 			continue;
 		}
 		if (flags['closed-only']) {
 			ctx.log(`#${n}: open, skipping closed-issue cleanup`);
 			continue;
 		}
-		const { e } = evaluateNumber(ctx, n, issue);
-		if (e.state === 'held' && !flags.force) {
-			const own = new Set(
-				standingClaims(issue.comments ?? [])
-					.filter((c) => mineOf(c, ctx.me))
-					.map((c) => c.branch)
-			);
-			if (!own.size) {
-				ctx.log(
-					`${sentence(n, e)}. Not released: pass --force to take another holder's claim away.`
-				);
-				refused = true;
-				continue;
-			}
-			// A claim that does not hold the issue is the caller's to take back; the label and
-			// the issue stay with the holder.
-			for (const branch of own) ctx.comment(n, releaseBody(branch, reason));
-			ctx.log(`${sentence(n, e)}. Released your own claim (${reason}); the holder's stands.`);
-			continue;
-		}
-		if (e.state === 'free' && !issue.labels.some((l) => l.name === IN_PROGRESS)) {
+		if (!hasClaim && !hasLabel) {
 			ctx.log(`#${n}: not claimed, nothing to release`);
 			continue;
 		}
-		const holder = e.holder && !mineOf(e.holder, ctx.me) ? e.holder.branch : null;
-		const beside = release(ctx, n, reason, issue, holder ? [holder] : []);
-		ctx.log(
-			beside
-				? `#${n}: released (${reason}); still held by ${describe(beside)}`
-				: `#${n}: released (${reason})`
-		);
+		if (e.state === 'held' && e.by === 'pr' && !flags.force) {
+			ctx.log(
+				`${sentence(n, e)}. Not released: pass --force on the /owner route to take another holder's claim away.`
+			);
+			refused = true;
+			continue;
+		}
+
+		// Always send the caller's actual (branch, machine) for an ordinary release — never copy
+		// another machine's alias from a comment. On /owner with --force when the active holder is
+		// another branch, attempt a non-forced release of the caller's own claim first (which never
+		// falls back to another holder) and then force-release the active holder explicitly so a
+		// single invocation never clears two unrelated holders.
+		const ownHolder = { branch: ctx.me.branch, machine: ctx.me.machine };
+		const activeHolder = e.holder ? { branch: e.holder.branch, machine: e.holder.machine } : null;
+		const steps = [];
+		if (!flags.force) {
+			steps.push({ holder: ownHolder, force: false, optional: false });
+		} else if (activeHolder && activeHolder.branch !== ownHolder.branch) {
+			steps.push({ holder: ownHolder, force: false, optional: true });
+			steps.push({ holder: activeHolder, force: true, optional: false });
+		} else if (activeHolder) {
+			steps.push({ holder: activeHolder, force: true, optional: false });
+		} else {
+			steps.push({ holder: ownHolder, force: true, optional: false });
+		}
+
+		let issueRefused = false;
+		let releasedAny = false;
+		for (const step of steps) {
+			const res = await releaseHolder(ctx, repo, n, step.holder, reason, step.force);
+			if (!res?.success) {
+				if (res?.error?.code === 'NOT_HOLDER') {
+					if (step.optional) continue;
+					ctx.log(
+						`#${n}: ${res.error.message}. Pass --force on the /owner route to take another holder's claim away.`
+					);
+					refused = true;
+					issueRefused = true;
+					break;
+				}
+				if (res?.error?.code === 'NOT_CLAIMED') {
+					if (step.optional || releasedAny) continue;
+					if (hasLabel) {
+						throw new Error(
+							`NOT_CLAIMED: Issue #${n} has ${IN_PROGRESS} with no gateway claim record; remove the label with gateway issue-label on the /foreman or /owner route.`
+						);
+					}
+					break;
+				}
+				throw new Error(formatGatewayError(res?.error));
+			}
+			releasedAny = true;
+		}
+		if (issueRefused) continue;
+
+		const after = await ctx.gatewayIssue(n);
+		const remaining = after.claim;
+		if (remaining && !remaining.stale) {
+			const remainingDesc = describe({
+				branch: remaining.holder.branch,
+				machine: remaining.holder.machine,
+				leaseUntil: remaining.leaseUntil,
+			});
+			ctx.log(`#${n}: released (${reason}); still held by ${remainingDesc}`);
+		} else {
+			ctx.log(`#${n}: released (${reason})`);
+		}
 	}
 	return refused ? EXIT_HELD : 0;
 }
 
-function runStale(ctx, flags) {
+async function runStale(ctx, flags) {
 	const rows = [];
-	for (const { number, title } of ctx.list()) {
-		const { e } = evaluateNumber(ctx, number);
-		if (e.state === 'stale') rows.push({ number, title, holder: e.holder ?? null });
+	if (ctx.hasGateway) {
+		const repo = ctx.repo();
+		const res = await ctx.gateway('claim-list', { repo, stale: true });
+		if (!res?.success) throw new Error(formatGatewayError(res?.error));
+		const prs = ctx.prs();
+		for (const claim of res.data?.claims ?? []) {
+			if (
+				prs.some((pr) => pr.headRefName === claim.holder.branch || closes(pr, claim.number, repo))
+			)
+				continue;
+			rows.push({
+				number: claim.number,
+				title: claim.title ?? '',
+				holder: {
+					branch: claim.holder.branch,
+					machine: claim.holder.machine,
+					leaseUntil: claim.leaseUntil,
+				},
+			});
+		}
+	} else {
+		for (const { number, title } of ctx.list()) {
+			const { e } = await inspectIssue(ctx, number);
+			if (e.state === 'stale') rows.push({ number, title, holder: e.holder ?? null });
+		}
 	}
 	if (flags.json) ctx.log(JSON.stringify(rows, null, 2));
 	else if (!rows.length) ctx.log(`No stale ${IN_PROGRESS} claims.`);
 	else
-		for (const r of rows)
-			ctx.log(
-				`#${r.number} ${String(r.title).replace(/\p{Cc}/gu, ' ')}: ${r.holder ? describe(r.holder) : 'no claim comment'}`
-			);
+		for (const r of rows) {
+			const cleanTitle = String(r.title).replace(/\p{Cc}/gu, ' ');
+			const prefix = cleanTitle ? `#${r.number} ${cleanTitle}` : `#${r.number}`;
+			ctx.log(`${prefix}: ${r.holder ? describe(r.holder) : 'no claim comment'}`);
+		}
 	return 0;
 }
 
@@ -686,8 +1112,8 @@ export function parseArgs(argv) {
 	return { positionals, flags };
 }
 
-/** Run the CLI; every side effect goes through `deps`, so tests pass a fake gh. Returns the exit code. */
-export function run(argv, deps = {}) {
+/** Run the CLI; every side effect goes through `deps`, so tests pass fakes. Returns the exit code. */
+export async function run(argv, deps = {}) {
 	const { positionals, flags } = parseArgs(argv);
 	const [command, ...rest] = positionals;
 	const error = deps.error ?? console.error;
@@ -702,25 +1128,26 @@ export function run(argv, deps = {}) {
 		error(`${command} needs one or more issue numbers.`);
 		return EXIT_ERROR;
 	}
-	if (!(Number(flags.hours ?? DEFAULT_HOURS) > 0)) {
-		error('--hours must be a positive number.');
+	const hours = Number(flags.hours ?? DEFAULT_HOURS);
+	if (!(hours > 0) || hours > MAX_HOURS) {
+		error(`--hours must be between 0 and ${MAX_HOURS} (gateway limit).`);
 		return EXIT_ERROR;
 	}
 	try {
 		const ctx = makeContext(deps, flags);
-		if (command === 'check') return runCheck(ctx, numbers, flags);
-		if (command === 'claim') return runClaim(ctx, numbers);
-		if (command === 'release') return runRelease(ctx, numbers, flags);
-		return runStale(ctx, flags);
+		if (command === 'check') return await runCheck(ctx, numbers, flags);
+		if (command === 'claim') return await runClaim(ctx, numbers);
+		if (command === 'release') return await runRelease(ctx, numbers, flags);
+		return await runStale(ctx, flags);
 	} catch (cause) {
 		const detail = String(cause?.stderr || cause?.message || cause).trim();
 		error(`issue-claim: ${detail}`);
-		if (/auth|login|token/i.test(detail))
+		if (/auth|login/i.test(detail) && !/FACTORY_GATEWAY|gateway/i.test(detail))
 			error('Run `gh auth status`: a claim that could not be checked is not a free issue.');
 		return EXIT_ERROR;
 	}
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-	process.exitCode = run(process.argv.slice(2));
+	process.exitCode = await run(process.argv.slice(2));
 }

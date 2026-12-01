@@ -95,14 +95,19 @@ diff. These don't answer it:
 
 Adopt the task the invocation or conversation carries instead of asking what to build.
 
-- **Issue:** `gh issue view <n> --json title,body,labels,comments`, then claim it
-  before any work: `node scripts/issue-claim.mjs claim <n>...` (every issue the task
-  names, in one call: it claims all or none). Exit 3 means another session, a factory
-  cell or an open PR holds one: stop and report the holder it prints; don't work around
-  the claim. A closed issue it skips is done: drop it from the task. A factory cell
-  skips this step: `cell-register` claimed for it.
-  The claim names the current branch: after switching to the branch the PR will use, run
-  `claim` again (it renews your own claim there), so the open PR keeps the issue held.
+- **Issue:** `gh issue view <n> --json title,body,labels,comments`, switch to the
+  branch the PR will use first, then claim it before any work:
+  `node scripts/issue-claim.mjs claim <n>...` (every issue the task names, in
+  one call: it claims all or none through the factory gateway's `issue-claim`
+  command on the `/session` route, and `release` calls `issue-release`). Exit 3
+  means another session, a factory cell or an open PR holds one: stop and report
+  the holder it prints; don't work around the claim. A closed issue it skips is
+  done: drop it from the task. A factory cell skips this step: `cell-register`
+  claimed for it.
+  The gateway binds each claim to `(branch, machine)`, so running `claim` again
+  on the same branch and machine renews the lease; if you later switch to a
+  different branch, release the old branch's claim first (with `--branch <old>`)
+  and claim on the new branch so the open PR matches the holding branch.
 - **Feature plan:** read its `docs/features/` folder; plan updates ship in the same
   PR as the work. Where the area keeps a `STATUS.md` (an active feature's folder,
   `endpoints/loam/docs/`, `endpoints/umbel/docs/`), read that first: it is the source

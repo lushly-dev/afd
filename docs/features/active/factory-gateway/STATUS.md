@@ -1024,9 +1024,25 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   workflow run membership, latest run per workflow, and cancelled or sibling-cancelled eligibility
   with idempotent skipping of already-live runs and audit indexing under `pr#<n>`) and routed
   `GitHubRerunMixin._post_reruns` through `GatewayBridge` with fail-closed `GatewayUnavailable`
-  ([#3609](https://github.com/lushly-dev/afd/issues/3609), code on
-  `lush/gateway-workflow-rerun-3609`; live App `actions: write` grant and gateway-host deploy held
-  until owner confirmation).
+  ([#3609](https://github.com/lushly-dev/afd/issues/3609), merged in
+  [#3683](https://github.com/lushly-dev/afd/pull/3683); live App `actions: write` grant and
+  gateway-host deploy held until owner confirmation).
+- 2026-12-01: Moved AFD's G1 process files onto the factory gateway and dropped the G1 `door.allow`
+  exemptions ([#3468](https://github.com/lushly-dev/afd/issues/3468), code on
+  `lush/gateway-process-files-3468`): updated `AGENTS.md` (`factory gateway`),
+  `.claude/skills/triage-issues/SKILL.md` (`issue-label`, `issue-comment`, `issue-set`, removed
+  `gh issue edit`), `.claude/skills/triage-issues/references/epics.md` (`issue-create`,
+  `issue-set` on foreman/owner routes; session keeps `gh` until G5),
+  `.claude/skills/prepare-pr/SKILL.md` (`branch-push` & session `lane` mode default),
+  `.claude/skills/start-session/SKILL.md` (`issue-claim`, `issue-release`),
+  `.claude/skills/run-fleet/SKILL.md` (`claim-list`, `gateway-audit`),
+  `endpoints/botcore/plugins/botcore-factory/src/botcore_factory/docs.py` (`issue-claim`,
+  `branch-push`, `pr-open`, `verification-record`, `pr-merge`, `pr-status`), and routed
+  `scripts/issue-claim.mjs` `claim`/`release` writes through the factory gateway `/session` route
+  (`issue-claim`, `issue-release`) with zero `gh` write fallback (moving GitHub Actions'
+  `GITHUB_TOKEN` closed-issue cleanup inline in `.github/workflows/clear-closed-claim.yml`);
+  removed `scripts/issue-claim.mjs` and `.claude/skills/triage-issues/SKILL.md` from `door.allow`
+  in `process.json` (leaving `milestones.G1.landed: false` for `#3469`'s G1 exit run).
 
 ## Follow-ups not yet issues
 

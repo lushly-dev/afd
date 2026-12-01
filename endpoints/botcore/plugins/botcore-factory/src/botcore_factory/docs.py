@@ -42,10 +42,11 @@ foreman still runs, pass its session (from the factory host's `lane_status`) ins
    (and `nextReset` when every plan is at its ceiling). Pass any `diskWarnings` (too many idle
    worktrees, Cargo output nothing removes) on to the owner before starting cells; they never
    stop one.
-2. `cell_register(issues=[nextIssue], branch, route, session)`: claims the issue on GitHub
-   (`status:in-progress` plus a claim comment with the lease) and assigns the plan. Call it
-   before starting the cell, so a refusal costs nothing; start the cell on the returned
-   `planProvider` (Opus on `claude`, Neon on `antigravity`); then `cell_attach(branch, thread)`.
+2. `cell_register(issues=[nextIssue], branch, route, session)`: claims the issue on GitHub through
+   the factory gateway's `issue-claim` (`status:in-progress` plus a bot-authored claim comment with
+   the lease; `lane_drop` releases via `issue-release`) and assigns the plan. Call it before
+   starting the cell, so a refusal costs nothing; start the cell on the returned `planProvider`
+   (Opus on `claude`, Neon on `antigravity`); then `cell_attach(branch, thread)`.
 3. `lane_wait(consumer="foreman", session)`: open events not yet given to you, each with a
    compact `status`. Answer each one; reading resolves nothing.
 4. `issue_check()` when triage has run or a claim may have expired.
@@ -170,11 +171,13 @@ after `lane.maxBaseReruns` of those, a move that merges cleanly and touches no
 `revalidate_paths` (`gate_paths` when unset) advances it anyway, a `base-advanced` record with
 `reason` `rerun-limit`, and the PR's
 `required_check`, run on the pull request's merge ref, stands in; a move after the push merges
-on that check of the older main, `checkBase` in the record), pushes the validated commit
-(with a lease on its own last push), opens the PR, waits for `required_check` on that commit and
-squash-merges bound to it. Where the base takes merges only through a merge queue (GitHub says
-so on the pull request; the lane reads that, never a setting), the lane adds the pull request to
-the queue bound to the same head (`enqueuePullRequest`) and reads what GitHub did: the entry
+on that check of the older main, `checkBase` in the record), pushes the validated commit through
+the factory gateway's `branch-push` (with a lease on its own last push), posts
+`verification-record`, opens the PR via `pr-open`, checks its required check and merge state via
+`pr-status` and merges or enqueues it via `pr-merge` bound to that exact head. Where the base takes
+merges only through a merge queue (GitHub says so on the pull request; the lane reads that, never
+a setting), the lane adds the pull request to the queue via `pr-merge(enqueue_only=True)`
+(`enqueuePullRequest`) bound to the same head and reads what GitHub did: the entry
 waits at the front in state `merge-queued` (its `mergeQueue` holds GitHub's `state`, `position`
 and the commit the queue built, `groupHead`), nothing behind it is pushed or merged, and the
 base is not followed: GitHub locks a queued pull request's branch, and its queue runs the
