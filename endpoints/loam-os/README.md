@@ -156,25 +156,25 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
 - `run-start` takes a machine (an id's shape), a full SHA-1 `head`, at most a full SHA-1 `base`
   (the mirror and the checkout use Git's default object format, so a SHA-256 repository is not
   offered), the steps (each a label of its own, an argument list, a network policy, at most a
-  timeout and environment) and at most sixteen outputs (a name and a path). The keys its
-  journal intent keeps are held to those shapes by the schema, which Umbel checks before the
-  intent is written, so no credential can be kept there. It checks, in order: every string
-  against the operator's `secret_patterns` (`SECRET_IN_INPUT`, before anything else, naming where
-  the match was and never its value); the machine (`NOT_FOUND`, `MACHINE_NOT_READY` for one
-  destroyed or broken, `RUN_ACTIVE` for one with a run); each step's label (unique), policy
-  (`POLICY_UNKNOWN`), environment names (letters, digits and `_`) and timeout against
-  `steps.max_timeout_seconds` (`VALIDATION_ERROR`); each output's path, relative
-  to the workspace with no `..` (`OUTPUT_OUTSIDE_WORKSPACE`); the runtime (`RUNTIME_UNAVAILABLE`);
-  and that the repository's configured source holds `head` and `base` (`HEAD_NOT_FOUND`,
-  retryable when the source could not be read, did not answer within 10 s or its mirror is busy
-  fetching for a run). With no `base` it is the commit the source's base branch points at, which
-  the mirror's fetch then holds as its head. The supervisor's fetch and bundle each get 30
-  minutes. It records the run
-  `running` and the machine `busy`, and hands the run to the supervisor. Its journal intent keeps
-  only `head` and `base`, so a refused `run-start` writes its steps nowhere (a test reads the
-  journal and the write-ahead file for them), and the run's record names its machine. The record
-  also keeps the call's dispatch id (Umbel D229), the key of its intent, so after a crash an
-  unsettled intent finds its run (`records::run_of_dispatch`; the rebuild after a restart reconciles with it), even
+  timeout, environment and a pass line) and at most sixteen outputs (a name and a path). The keys
+  its journal intent keeps are held to those shapes by the schema, which Umbel checks before the
+  intent is written, so no credential can be kept there. It checks, in order: every string against
+  the operator's `secret_patterns` (`SECRET_IN_INPUT`, before anything else, naming where the
+  match was and never its value); the machine (`NOT_FOUND`, `MACHINE_NOT_READY` for one destroyed
+  or broken, `RUN_ACTIVE` for one with a run); each step's label (unique), policy
+  (`POLICY_UNKNOWN`), environment names (letters, digits and `_`), timeout against
+  `steps.max_timeout_seconds` and pass line (one line of 1 to 200 characters)
+  (`VALIDATION_ERROR`); each output's path, relative to the workspace with no `..`
+  (`OUTPUT_OUTSIDE_WORKSPACE`); the runtime (`RUNTIME_UNAVAILABLE`); and that the repository's
+  configured source holds `head` and `base` (`HEAD_NOT_FOUND`, retryable when the source could not
+  be read, did not answer within 10 s or its mirror is busy fetching for a run). With no `base` it
+  is the commit the source's base branch points at, which the mirror's fetch then holds as its
+  head. The supervisor's fetch and bundle each get 30 minutes. It records the run `running` and
+  the machine `busy`, and hands the run to the supervisor. Its journal intent keeps only `head`
+  and `base`, so a refused `run-start` writes its steps nowhere (a test reads the journal and the
+  write-ahead file for them), and the run's record names its machine. The record also keeps the
+  call's dispatch id (Umbel D229), the key of its intent, so after a crash an unsettled intent
+  finds its run (`records::run_of_dispatch`; the rebuild after a restart reconciles with it), even
   when two machines ran the same commits.
 - The supervisor works each run on a thread of its own, one run at a time in a machine; a run
   stopped, or whose machine was destroyed, while it waited for the one before it runs nothing.
@@ -195,12 +195,18 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   the runtime's call and by the supervisor's watch, which stops the step itself a minute past it.
   The run ends `passed`, `failed` (a step exited non-zero) or `timed-out`, naming the step in
   `failed` and `fault: branch`, unless after a non-zero exit the machine cannot be reached, which
-  is `fault: host`; trouble of the host's (the mirror, the copy, the checkout, a step
-  the runtime could not run) is `failed` with `fault: host` and a `reason`. `over-limit` is step
-  5's, and `lost` step 7's ([Restart](#restart-and-a-journal-that-is-down)). A record that kept
-  no fault reads as the proposal's rule says: the host's for a lost run and the branch's
-  otherwise. A run that did not pass while the runtime does not answer is not settled: it waits
-  for the runtime and the rebuild.
+  is `fault: host`. A step that names a `passLine` passes on an exit of 0 only when a line of its
+  own output (its bytes of the run's log, read in pieces) starts with that text; otherwise the run
+  is `failed`, with a reason naming the line, `fault: branch` unless the machine cannot be reached
+  after it (`fault: host`), and a full data disk at its end is the host's, as for a failed step. A
+  validate step once exited 0 having printed only verify's plan
+  ([#3475](https://github.com/lushly-dev/afd/issues/3475)), so a lane names `[verify] summary` for
+  it (`botcore-factory`'s `machine_step_pass_lines`). Trouble of the host's (the mirror, the copy,
+  the checkout, a step the runtime could not run) is `failed` with `fault: host` and a `reason`.
+  `over-limit` is step 5's, and `lost` step 7's ([Restart](#restart-and-a-journal-that-is-down)).
+  A record that kept no fault reads as the proposal's rule says: the host's for a lost run and the
+  branch's otherwise. A run that did not pass while the runtime does not answer is not settled: it
+  waits for the runtime and the rebuild.
 - Whatever the steps left running is stopped before every run ends, outputs or not, so nothing
   of a branch runs on in a machine that says it is ready. Outputs are copied after that, so
   nothing changes a path between the check and the copy: `/usr/bin/stat` (by its path, since the
@@ -574,30 +580,31 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
   step can exit 0 after it wrote past the quota, which the supervisor finds at the step's end and
   no kept code shows, so a machine over its disk is `over-limit` (`limit: "disk"`, the branch's),
   and one that saw a kill, that cannot be measured, or whose quota is unknown (a record that kept
-  no limits, of a size since removed), is `lost`. A record that names no step is
-  never settled from kept codes. Otherwise the run is `lost`, `fault: "host"`, its `reason` saying
-  why its end was not seen: `host-restarted` after a start, `runtime-unreachable` when the runtime
-  did not answer as it ended, `machine-stopped` when its container was found stopped after a step
-  failed (the engine restarted under it, though it answered again at once, or the container was
-  removed), or `settle-refused` when the host's own record of its end was refused for good. A run
-  the host itself ended over a limit, or timed out at its own deadline, is never one of these: it
-  saw that end, and a timeout stays `timed-out` (the owner's decision: no automatic run again).
+  no limits, of a size since removed), is `lost`. A record that names no step is never settled
+  from kept codes, and neither is a pass of one with a step that names a pass line: a kept 0 does
+  not say the step printed it (#3475). Otherwise the run is `lost`, `fault: "host"`, its `reason`
+  saying why its end was not seen: `host-restarted` after a start, `runtime-unreachable` when the
+  runtime did not answer as it ended, `machine-stopped` when its container was found stopped after
+  a step failed (the engine restarted under it, though it answered again at once, or the container
+  was removed), or `settle-refused` when the host's own record of its end was refused for good. A
+  run the host itself ended over a limit, or timed out at its own deadline, is never one of these:
+  it saw that end, and a timeout stays `timed-out` (the owner's decision: no automatic run again).
   Never `passed` on what was not seen, and `run-wait` on it is woken as each run is written and
   returns at once. What the run left running is stopped from outside, which also starts a
   container the computer's restart left stopped; a stop the engine refuses leaves the machine
   `broken`, written before the run's end, so no later rebuild finds it busy with nothing running
   and frees it. A stop is refused only when a second try fails too while the runtime answers: one
   that fails because the runtime went away leaves the run `running` and the rebuild due, to be
-  tried again, and one dropped connection is no refusal. A machine whose container the runtime no longer has is
-  `broken`, its reason saying to destroy it; one left `busy` with no run running has whatever is
-  left in it stopped and is `ready` again. A `ready` machine whose container is gone with nothing
-  in flight needs no rebuild: `run-start` asks the runtime after that one container, records the
-  machine `broken` when the runtime answers it is gone (so `machine-get` says so and the branch's
-  next `machine-create` replaces it) and refuses with `MACHINE_NOT_READY` (`details.container:
-  "missing"`, a suggestion that names `machine-destroy`) before anything runs, as
-  `machine-inspect` does; one an engine's restart left stopped (every container, after a restart
-  of the runtime's own computer) is started again from outside, as a stop does, and the run goes
-  on, unless it is gone by then, which is the same as gone.
+  tried again, and one dropped connection is no refusal. A machine whose container the runtime no
+  longer has is `broken`, its reason saying to destroy it; one left `busy` with no run running has
+  whatever is left in it stopped and is `ready` again. A `ready` machine whose container is gone
+  with nothing in flight needs no rebuild: `run-start` asks the runtime after that one container,
+  records the machine `broken` when the runtime answers it is gone (so `machine-get` says so and
+  the branch's next `machine-create` replaces it) and refuses with `MACHINE_NOT_READY`
+  (`details.container: "missing"`, a suggestion that names `machine-destroy`) before anything
+  runs, as `machine-inspect` does; one an engine's restart left stopped (every container, after a
+  restart of the runtime's own computer) is started again from outside, as a stop does, and the
+  run goes on, unless it is gone by then, which is the same as gone.
 - **What a runtime keeps.** Docker and Podman keep no exit code of an `exec` once the host's
   process that waited for it is gone, so on them `kept_exits` is always empty and every run in
   flight at a restart is lost; only the fake runtime keeps codes, which the harness's scenario 10

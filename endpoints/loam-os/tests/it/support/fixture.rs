@@ -366,6 +366,7 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
             args: parse(&step["args"]),
             env: None,
             timeout_seconds: step["timeoutSeconds"].as_u64(),
+            pass_line: step["passLine"].as_str().map(str::to_owned),
             network: text(&step["network"]).unwrap(),
             code: step["code"]
                 .as_i64()

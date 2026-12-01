@@ -108,6 +108,9 @@ install = ["pnpm", "install", "--frozen-lockfile"]
 # validation's flaky and reports on the PR (scripts/verify-runs.mjs runs the retries and
 # scripts/verify-steps.mjs prints them; lushly-dev/afd#2997).
 validate = ["pnpm", "verify", "--keep-going", "--retry-failed"]
+# In a Loam OS machine (validate_in = "machine"), validate passes only when verify printed its
+# summary: an exit of 0 without it fails (lushly-dev/afd#3475).
+machine_step_pass_lines = { validate = "[verify] summary" }
 coverage = ["pnpm", "check:all"]
 # prepare-pr's lane mode records the review of the exact head in the worktree's git directory;
 # lane-enqueue accepts only a passing review of that commit (scripts/review-record.mjs). The lane

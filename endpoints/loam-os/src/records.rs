@@ -289,6 +289,9 @@ pub struct StepRecord {
     /// Its timeout, as given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// The line it must print to pass, when it names one: an exit of 0 without it fails (#3475).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_line: Option<String>,
     /// Its network policy.
     pub network: String,
     /// Its exit code, once it ended.
@@ -1126,6 +1129,7 @@ mod tests {
                 args: vec!["pnpm".to_owned(), "verify".to_owned()],
                 env: None,
                 timeout_seconds: Some(5400),
+                pass_line: None,
                 network: "none".to_owned(),
                 code: None,
                 timed_out: None,

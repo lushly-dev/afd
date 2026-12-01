@@ -271,7 +271,7 @@
 		},
 		"secret_patterns": {
 			"type": "array",
-			"description": "Regular expressions (Rust's regex syntax) for values that look like a credential. run-start refuses any step argument, environment name or value, label or output path that matches one with SECRET_IN_INPUT, before the steps are written anywhere. They detect; they do not guarantee",
+			"description": "Regular expressions (Rust's regex syntax) for values that look like a credential. run-start refuses any step argument, environment name or value, label, pass line or output path that matches one with SECRET_IN_INPUT, before the steps are written anywhere. They detect; they do not guarantee",
 			"items": { "type": "string", "minLength": 1 },
 			"default": []
 		}

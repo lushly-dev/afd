@@ -380,6 +380,30 @@ def test_translate_steps_drops_host_path_and_cargo_dir_and_sets_policies():
         loam_os.translate_steps([{"label": "unknown-step", "args": ["true"]}], cfg)
 
 
+def test_translate_steps_passes_a_configured_pass_line_to_its_step_only():
+    # lushly-dev/afd#3475: the host takes a validate step's exit 0 for a pass only when it
+    # printed verify's summary, so the lane names that line for the step.
+    cfg = FactoryConfig(
+        validate_in="machine",
+        machine_step_pass_lines={"validate": "[verify] summary"},
+    )
+    translated = loam_os.translate_steps(
+        [
+            {"label": "install", "args": ["pnpm", "install"]},
+            {"label": "validate", "args": ["pnpm", "verify"]},
+        ],
+        cfg,
+    )
+    assert "passLine" not in translated[0]
+    assert translated[1]["passLine"] == "[verify] summary"
+
+
+@pytest.mark.parametrize("line", ["", "   ", "a\nb", "x" * 201])
+def test_a_pass_line_that_is_empty_multi_line_or_too_long_is_refused(line):
+    with pytest.raises(ValueError, match="machine_step_pass_lines"):
+        FactoryConfig(machine_step_pass_lines={"validate": line})
+
+
 # ---------------------------------------------------------------------------
 # 2. HttpLoamOsHost loopback discovery & pre-token challenge
 # ---------------------------------------------------------------------------
@@ -1498,3 +1522,56 @@ def test_machine_url_accepts_any_loopback_ip_consistently():
     assert cfg.machine_url == "http://127.0.0.2:7420/mcp"
     assert loam_os.is_loopback_host("127.0.0.2") is True
     assert loam_os.is_loopback_host("10.0.0.1") is False
+
+
+def test_a_validate_that_exited_0_without_its_pass_line_ejects_with_the_hosts_reason(
+    make_run, tmp_path: Path
+):
+    # lushly-dev/afd#3475: the run's log tail holds only verify's plan, so the host's reason is
+    # what says why the step failed.
+    reason = (
+        "step `validate` exited 0 without printing its pass line `[verify] summary`, "
+        "so it did not pass"
+    )
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    host.runs["run-1"].update(
+        {
+            "state": "failed",
+            "fault": "branch",
+            "failed": "validate",
+            "reason": reason,
+            "steps": [{"label": "validate", "code": 0}],
+        }
+    )
+    _step_machine(run, host, advance=15)
+    ev = next(e for e in run.state()["events"] if e["type"] == "ejected")
+    assert ev["reason"] == "final-failed"
+    assert reason in json.dumps(ev) or any(
+        reason in json.dumps(r) for r in run.store.read_records()
+    ), ev
+
+
+def test_a_non_zero_validate_is_not_prefixed_with_an_unrelated_host_reason(
+    make_run, tmp_path: Path
+):
+    # A failed disk measure's reason rides on a run that failed by its exit code; it is not why
+    # the step failed, so the ejection does not lead with it.
+    note = "the host could not measure the machine's disk, so its diskGb was not enforced: boom"
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    host.runs["run-1"].update(
+        {
+            "state": "failed",
+            "fault": "branch",
+            "failed": "validate",
+            "reason": note,
+            "steps": [{"label": "validate", "code": 1}],
+        }
+    )
+    _step_machine(run, host, advance=15)
+    assert not any(
+        f"failed in Loam OS (run-1): {note}" in json.dumps(r) for r in run.store.read_records()
+    )

@@ -41,7 +41,10 @@ use crate::runtime::{
 };
 use crate::source::{Source, checkout_commands};
 
+mod pass_line;
 mod rebuild;
+
+use pass_line::printed;
 
 use rebuild::retryable;
 
@@ -1320,11 +1323,27 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         }
         // Measured once more at the step's end, so a step that wrote past the quota between two
         // measures is still found. A full data disk at the end counts only for a step that failed.
+        // An exit of 0 is the step's pass only when it printed the pass line it names (#3475): read
+        // before the disk's judgement, so a full disk at its end that cut its output is the host's.
+        let read = match (&step.pass_line, exit.timed_out, exit.code) {
+            (Some(line), false, Some(0)) => Some(printed(&observed.log, start, end, line)),
+            _ => None,
+        };
+        // Not seen, or not readable: either way the step is not taken for a pass.
+        let unprinted = read.as_ref().is_some_and(|seen| !matches!(seen, Ok(true)));
         let after = meter.sample_now();
         let found = meter.take(&after, supervision);
-        let failed = exit.timed_out || exit.code != Some(0);
+        let failed = exit.timed_out || exit.code != Some(0) || unprinted;
         if let Some(breach) = judge(polled, found, failed) {
             over_disk(observed, meter, &step.label, breach);
+            return;
+        }
+        if let Some(Err(error)) = read {
+            observed.failed = Some(step.label.clone());
+            observed.host_fault(format!(
+                "step `{}`'s log could not be read for its pass line: {error}",
+                step.label
+            ));
             return;
         }
         if exit.timed_out {
@@ -1380,6 +1399,12 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
                     ));
                 }
             }
+            return;
+        }
+        // An exit of 0 without the pass line it names did not pass (#3475). Whether the machine
+        // is still there decides whose fault that is, as for a non-zero exit.
+        if unprinted {
+            pass_line::settle(observed, step, job.runtime.usage(&container).err());
             return;
         }
     }

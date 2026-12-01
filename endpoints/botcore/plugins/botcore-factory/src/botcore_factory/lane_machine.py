@@ -413,6 +413,14 @@ def _step_timed_out(run: dict[str, Any], label: str | None) -> bool:
     return False
 
 
+def _exited_zero(run: dict[str, Any], label: str | None) -> bool:
+    """Whether the run's step ``label`` exited 0: a failure the host found past its exit code."""
+    for step_row in run.get("steps") or []:
+        if isinstance(step_row, dict) and step_row.get("label") == label:
+            return step_row.get("code") == 0
+    return False
+
+
 def _machine_peak_memory_gb(host: LoamOsHost, machine_id: str | None) -> float | None:
     """Read ``machine.usage.peakMemoryGb`` from ``machine-get`` (runs.rs omits run.usage)."""
     if not machine_id:
@@ -595,6 +603,10 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
             f"Step {failed_step or 'validate'} exceeded {limit or 'resource'} limit in "
             f"Loam OS ({run_id}): {reason}\n"
         )
+    elif reason and _exited_zero(run, failed_step or "validate"):
+        # A step that exited 0 and still failed, such as one without its pass line
+        # (lushly-dev/afd#3475): its log tail alone would not say why.
+        prefix = f"Step {failed_step or 'validate'} failed in Loam OS ({run_id}): {reason}\n"
     step.eject(entry, "final-failed", prefix + output, log_loc or None, machine_run=run_id)
 
 

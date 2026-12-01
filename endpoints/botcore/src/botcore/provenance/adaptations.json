@@ -1467,10 +1467,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "647b8f93b49aee7eac5afe448c7dc878fc9d9b891b0e042dbff83a8039357f10",
+      "current_import_sha256": "d8b0f581936dd22f74b0b8949738bf66576eeeb913504d2de8ed5abe0fcb2ee5",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Clean configured slot_clean_paths on slot recycle, sweep and coverage (#1659); Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659); Format Botcore, add mypy type checking and py.typed marker (#1757); Replace production assert statements with explicit runtime checks and assert botcore/py.typed ships in wheel (#1757); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid (lushly-dev/afd#3187); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid; a repair's open pull request is given that body (lushly-dev/afd#3187); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid; a repair's open pull request is given that body before the push (lushly-dev/afd#3187); M1 step 11 (#2923): validate_in='machine', Loam OS loopback client, lane rules, external verify-record check and hook-free push"
+      "import_reason": "Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Clean configured slot_clean_paths on slot recycle, sweep and coverage (#1659); Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659); Format Botcore, add mypy type checking and py.typed marker (#1757); Replace production assert statements with explicit runtime checks and assert botcore/py.typed ships in wheel (#1757); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid (lushly-dev/afd#3187); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid; a repair's open pull request is given that body (lushly-dev/afd#3187); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid; a repair's open pull request is given that body before the push (lushly-dev/afd#3187); M1 step 11 (#2923): validate_in='machine', Loam OS loopback client, lane rules, external verify-record check and hook-free push; Loam OS steps carry a pass line from machine_step_pass_lines (lushly-dev/afd#3475)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/body_check.py",
@@ -1962,10 +1962,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "580d572ff86359cdbc76773d0c655e60d58df7645947d0c4b41cf09bfafc92b3",
+      "current_import_sha256": "1b03bf7d572652a7de7b324763ee1a733ebd27124fcadbdb7249d19cf7c48172",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "M1 step 11 (#2923): validate_in='machine', Loam OS loopback client, lane rules, external verify-record check and hook-free push"
+      "import_reason": "M1 step 11 (#2923): validate_in='machine', Loam OS loopback client, lane rules, external verify-record check and hook-free push; Loam OS steps carry a pass line from machine_step_pass_lines (lushly-dev/afd#3475)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/lane_main.py",
@@ -2006,10 +2006,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "67a2c5c96e11851ed32849b1a25b33fc266d5b73bc504262b4c9e807604e0a08",
+      "current_import_sha256": "65a1d5ac0cbd18dff87436ca14b7e3a87f2e2ef5332c6ae4a5cd4fa88b9797e2",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "M1 step 11 (#2923): validate_in='machine', Loam OS loopback client, lane rules, external verify-record check and hook-free push"
+      "import_reason": "M1 step 11 (#2923): validate_in='machine', Loam OS loopback client, lane rules, external verify-record check and hook-free push; Loam OS steps carry a pass line from machine_step_pass_lines (lushly-dev/afd#3475)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/lock.py",
@@ -2567,10 +2567,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "16e0383a56beafdaa992b096ad68dacb0b21a4fbadb8e914570859478491b00a",
+      "current_import_sha256": "3c790ae46e3e39887bb081dfff7087f281e091448c7fdba862e6e7615c064161",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "M1 step 11 (#2923): validate_in='machine', Loam OS loopback client, lane rules, external verify-record check and hook-free push; lushly-dev/afd#3464: integrate validate_in='machine' base sync and wire gateway into test_lane_machine.py"
+      "import_reason": "M1 step 11 (#2923): validate_in='machine', Loam OS loopback client, lane rules, external verify-record check and hook-free push; lushly-dev/afd#3464: integrate validate_in='machine' base sync and wire gateway into test_lane_machine.py; Loam OS steps carry a pass line from machine_step_pass_lines (lushly-dev/afd#3475)"
     },
     {
       "path": "plugins/botcore-factory/tests/test_lane_main.py",
