@@ -196,6 +196,12 @@
 				"until": "G5",
 				"reason": "Botcore's undo prints gh issue commands that reverse a session's own writes until G5.",
 				"issue": "https://github.com/lushly-dev/afd/issues/1550"
+			},
+			{
+				"path": "scripts/triage-gate-decisions.mjs",
+				"until": "G5",
+				"reason": "Files and attaches contradicted/due gate decision sub-issues under #1387 (gh issue create and addSubIssue) from triage sessions until G5 puts session writes through the gateway.",
+				"issue": "https://github.com/lushly-dev/afd/issues/1550"
 			}
 		]
 	}
