@@ -377,6 +377,15 @@ class GitHubApp:
         rows = [_comment_shape(c) for c in comments["nodes"]]
         if comments["pageInfo"]["hasPreviousPage"]:
             rows = self.comments(repo, node["number"])  # Claims may sit in any comment.
+        closed_nodes = (node.get("timelineItems") or {}).get("nodes") or []
+        last_closed_at = next(
+            (
+                item["createdAt"]
+                for item in reversed(closed_nodes)
+                if item and item.get("createdAt")
+            ),
+            node.get("closedAt"),
+        )
         return {
             "number": node["number"],
             "state": node["state"].lower(),
@@ -385,6 +394,7 @@ class GitHubApp:
             "labels": [label["name"] for label in node["labels"]["nodes"]],
             "assignees": [a["login"] for a in node["assignees"]["nodes"]],
             **({"createdAt": node["createdAt"]} if node.get("createdAt") else {}),
+            **({"lastClosedAt": last_closed_at} if last_closed_at else {}),
             "author": {
                 "login": _login(node.get("author")),
                 "association": node["authorAssociation"],
@@ -1132,10 +1142,13 @@ _COMMENTS = """comments(last: 100) {
       pageInfo { hasPreviousPage }
       nodes { databaseId createdAt body author { __typename login } }
     }"""
-_ISSUE_FIELDS = f"""number state title body createdAt authorAssociation
+_ISSUE_FIELDS = f"""number state title body createdAt closedAt authorAssociation
     author {{ __typename login }}
     labels(first: 100) {{ nodes {{ name }} }}
     assignees(first: 20) {{ nodes {{ login }} }}
+    timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {{
+      nodes {{ ... on ClosedEvent {{ createdAt }} }}
+    }}
     {_COMMENTS}"""
 _PULL_FIELDS = """number state title body headRefName baseRefName headRefOid mergeable
     mergeStateStatus mergedAt author { __typename login } autoMergeRequest { enabledAt }

@@ -5297,3 +5297,320 @@ def test_github_app_check_shape_preserves_html_url_and_policy_refuses_conflictin
         )
         assert not res["success"] and res["error"]["code"] == "WORKFLOW_RUN_NOT_RERUNNABLE"
         assert gw.world_data().get("reranWorkflows", []) == []
+
+
+def test_issue_claim_ends_pre_close_lease_on_reopened_issue(tmp_path):
+    """Astra B2 (#3468): GitHub's ClosedEvent timestamp ends every pre-close claim so reopening an
+    issue within the old lease allows another branch to claim it immediately."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "reopened-claim",
+        fixture={
+            "now": "2030-01-01T10:00:00Z",
+            "labels": ["status:planned", "status:in-progress", "status:triage"],
+            "issues": [
+                {
+                    "number": 501,
+                    "title": "Close then reopen",
+                    "state": "open",
+                    "labels": ["status:planned"],
+                }
+            ],
+        },
+    )
+    session = gw.client("session")
+    claimed = session.call(
+        "issue-claim",
+        {
+            "repo": gw.repo,
+            "numbers": [501],
+            "holder": {"branch": "fix/first", "machine": "laptop"},
+        },
+    )
+    assert claimed["success"]
+
+    # Simulate issue closed at 10:30 (clear-closed-claim workflow posts github-actions[bot]
+    # comment and drops status:in-progress), then reopened at 11:00 while fix/first's lease
+    # is unexpired.
+    with gw.raw_github._write(gw.repo) as data:
+        issue = data["issues"][0]
+        issue["lastClosedAt"] = "2030-01-01T10:30:00Z"
+        issue["labels"] = []
+        issue["comments"].append(
+            {
+                "id": 999,
+                "author": "github-actions[bot]",
+                "at": "2030-01-01T10:30:05Z",
+                "body": "<!-- botcore-factory:release {} -->\nReleased all claims: issue closed",
+            }
+        )
+        data["now"] = "2030-01-01T11:00:00Z"
+
+    got = session.call("issue-get", {"repo": gw.repo, "number": 501})
+    assert got["success"] and "claim" not in got["data"]
+    listed = session.call("claim-list", {"repo": gw.repo})
+    assert listed["success"] and listed["data"]["claims"] == []
+
+    # Another branch can claim the reopened issue right away; its post-close claim holds normally.
+    reclaimed = session.call(
+        "issue-claim",
+        {
+            "repo": gw.repo,
+            "numbers": [501],
+            "holder": {"branch": "fix/second", "machine": "workstation"},
+        },
+    )
+    assert reclaimed["success"]
+    after = session.call("issue-get", {"repo": gw.repo, "number": 501})
+    assert after["success"] and after["data"]["claim"]["holder"] == {
+        "branch": "fix/second",
+        "machine": "workstation",
+    }
+
+    # Verify GitHubApp._issue_shape extracts lastClosedAt from ClosedEvent timelineItems (and
+    # falls back to closedAt while the issue is closed).
+    from botcore_factory.gateway.github_app import GitHubApp
+
+    shaped_reopened = GitHubApp.__new__(GitHubApp)._issue_shape(
+        gw.repo,
+        {
+            "number": 501,
+            "title": "Reopened",
+            "body": "",
+            "state": "OPEN",
+            "closedAt": None,
+            "authorAssociation": "OWNER",
+            "author": {"__typename": "User", "login": "owner"},
+            "labels": {"nodes": []},
+            "assignees": {"nodes": []},
+            "comments": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
+            "timelineItems": {"nodes": [{"createdAt": "2030-01-01T10:30:00Z"}]},
+        },
+    )
+    assert shaped_reopened["lastClosedAt"] == "2030-01-01T10:30:00Z"
+
+    # While an issue is still CLOSED with status:in-progress attached, issue-release by the
+    # holder still recognizes the claim and cleans up status:in-progress.
+    with gw.raw_github._write(gw.repo) as data:
+        issue = data["issues"][0]
+        issue["state"] = "closed"
+        issue["lastClosedAt"] = "2030-01-01T11:30:00Z"
+    closed_rel = session.call(
+        "issue-release",
+        {
+            "repo": gw.repo,
+            "number": 501,
+            "holder": {"branch": "fix/second", "machine": "workstation"},
+            "reason": "issue closed",
+        },
+    )
+    assert closed_rel["success"]
+    assert "status:in-progress" not in gw.raw_github.issue(gw.repo, 501)["labels"]
+
+
+def test_issue_release_restores_prior_status_disposition_including_deferred_and_triage(tmp_path):
+    """Astra B7 (#3468): claiming a status:deferred or unprofiled status:triage issue records its
+    replaced status and restores it on release (including on a retry after a failed label write)."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "restore-status",
+        fixture={
+            "now": "2030-01-01T10:00:00Z",
+            "labels": [
+                "status:planned",
+                "status:deferred",
+                "status:triage",
+                "status:in-progress",
+                "execution:bounded",
+            ],
+            "issues": [
+                {
+                    "number": 601,
+                    "title": "Deferred issue",
+                    "state": "open",
+                    "labels": ["status:deferred", "execution:bounded"],
+                },
+                {
+                    "number": 602,
+                    "title": "Untriaged issue",
+                    "state": "open",
+                    "labels": ["status:triage"],
+                },
+            ],
+        },
+    )
+    session = gw.client("session")
+    holder = {"branch": "fix/wip", "machine": "laptop"}
+    assert session.call("issue-claim", {"repo": gw.repo, "numbers": [601, 602], "holder": holder})[
+        "success"
+    ]
+    assert "status:in-progress" in gw.raw_github.issue(gw.repo, 601)["labels"]
+    assert "status:deferred" not in gw.raw_github.issue(gw.repo, 601)["labels"]
+
+    r1 = session.call(
+        "issue-release",
+        {"repo": gw.repo, "number": 601, "holder": holder, "reason": "paused"},
+    )
+    assert r1["success"] and r1["data"]["record"]["label"] == "status:deferred"
+    assert "status:deferred" in gw.raw_github.issue(gw.repo, 601)["labels"]
+    assert "status:planned" not in gw.raw_github.issue(gw.repo, 601)["labels"]
+
+    r2 = session.call(
+        "issue-release",
+        {"repo": gw.repo, "number": 602, "holder": holder, "reason": "needs triage"},
+    )
+    assert r2["success"] and r2["data"]["record"]["label"] == "status:triage"
+    assert "status:triage" in gw.raw_github.issue(gw.repo, 602)["labels"]
+    assert "status:planned" not in gw.raw_github.issue(gw.repo, 602)["labels"]
+
+    # Retry after a failed label write (release comment landed, status:in-progress stuck):
+    with gw.raw_github._write(gw.repo) as data:
+        data["issues"][0]["labels"] = ["status:in-progress", "execution:bounded"]
+    retry = session.call(
+        "issue-release",
+        {"repo": gw.repo, "number": 601, "holder": holder, "reason": "retry cleanup"},
+    )
+    assert retry["success"] and retry["data"]["changed"] is True
+    assert retry["data"]["record"]["label"] == "status:deferred"
+    assert "status:deferred" in gw.raw_github.issue(gw.repo, 601)["labels"]
+
+
+def test_closed_issue_release_retry_strips_in_progress_after_same_branch_reclaim(tmp_path):
+    """Astra Pass 3 B3 (#3468): when machine A releases, machine B claims the same branch, the
+    issue closes with status:in-progress attached, and machine A retries, the gateway strips
+    status:in-progress instead of returning changed=False with the label retained."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "closed-retry-same-branch",
+        fixture={
+            "now": "2030-01-01T10:00:00Z",
+            "labels": ["status:planned", "status:in-progress"],
+            "issues": [
+                {
+                    "number": 702,
+                    "title": "Same-branch handoff then close",
+                    "state": "open",
+                    "labels": ["status:planned"],
+                }
+            ],
+        },
+    )
+    session = gw.client("session")
+    holder_a = {"branch": "fix/shared", "machine": "box-a"}
+    holder_b = {"branch": "fix/shared", "machine": "box-b"}
+    assert session.call("issue-claim", {"repo": gw.repo, "numbers": [702], "holder": holder_a})[
+        "success"
+    ]
+    assert session.call(
+        "issue-release", {"repo": gw.repo, "number": 702, "holder": holder_a, "reason": "done"}
+    )["success"]
+    assert session.call("issue-claim", {"repo": gw.repo, "numbers": [702], "holder": holder_b})[
+        "success"
+    ]
+    with gw.raw_github._write(gw.repo) as data:
+        data["issues"][0]["state"] = "closed"
+        data["issues"][0]["lastClosedAt"] = "2030-01-01T10:30:00Z"
+
+    retry = session.call(
+        "issue-release",
+        {"repo": gw.repo, "number": 702, "holder": holder_a, "reason": "issue closed"},
+    )
+    assert retry["success"] and retry["data"]["changed"] is True
+    assert "status:in-progress" not in gw.raw_github.issue(gw.repo, 702)["labels"]
+
+
+def test_renewing_synthetic_claim_without_saved_status_keeps_planned_fallback(tmp_path):
+    """Astra Pass 3 B5 (#3468): renewing an existing claim that has no saved prior status and no
+    execution:* label preserves the status:planned fallback instead of rewriting it to triage."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    claim = (
+        'Claimed.\n\n<!-- botcore-factory:claim {"branch": "fix/old", '
+        '"leaseUntil": "2030-01-02T10:00:00Z", "machine": "laptop"} -->'
+    )
+    gw = FakeGatewayHarness(
+        tmp_path / "renew-synthetic",
+        fixture={
+            "now": "2030-01-01T10:00:00Z",
+            "labels": ["status:planned", "status:triage", "status:in-progress"],
+            "issues": [
+                {
+                    "number": 703,
+                    "title": "Legacy synthetic claim without execution label",
+                    "state": "open",
+                    "labels": ["status:in-progress"],
+                    "comments": [
+                        {
+                            "id": 1,
+                            "author": "factory-bot[bot]",
+                            "at": "2030-01-01T09:00:00Z",
+                            "body": claim,
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    session = gw.client("session")
+    holder = {"branch": "fix/old", "machine": "laptop"}
+    renewed = session.call("issue-claim", {"repo": gw.repo, "numbers": [703], "holder": holder})
+    assert renewed["success"] and renewed["data"]["claims"][0]["renewed"] is True
+
+    released = session.call(
+        "issue-release", {"repo": gw.repo, "number": 703, "holder": holder, "reason": "done"}
+    )
+    assert released["success"] and released["data"]["record"]["label"] == "status:planned"
+    assert "status:planned" in gw.raw_github.issue(gw.repo, 703)["labels"]
+    assert "status:triage" not in gw.raw_github.issue(gw.repo, 703)["labels"]
+
+
+def test_gateway_audit_ignores_pre_close_lease_after_reopen(tmp_path):
+    """Astra Pass 3 B6 (#3468): gateway-audit applies the reopen close cutoff so an outside write
+    on a reopened issue whose only claim predates ClosedEvent is not flagged as watched."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "audit-reopen",
+        fixture={
+            "now": "2030-01-01T10:00:00Z",
+            "labels": ["status:planned", "status:in-progress", "priority:1"],
+            "issues": [
+                {
+                    "number": 704,
+                    "title": "Reopened issue edited by triager",
+                    "state": "open",
+                    "labels": ["status:planned"],
+                }
+            ],
+        },
+    )
+    session = gw.client("session")
+    assert session.call(
+        "issue-claim",
+        {
+            "repo": gw.repo,
+            "numbers": [704],
+            "holder": {"branch": "fix/before-close", "machine": "laptop"},
+        },
+    )["success"]
+    with gw.raw_github._write(gw.repo) as data:
+        issue = data["issues"][0]
+        issue["lastClosedAt"] = "2030-01-01T10:30:00Z"
+        issue["labels"] = ["priority:1"]
+        data["issueEvents"] = [
+            {
+                "at": "2030-01-01T11:05:00Z",
+                "kind": "labeled",
+                "target": "issue#704",
+                "by": "triager",
+                "label": "priority:1",
+            }
+        ]
+        data["now"] = "2030-01-01T11:10:00Z"
+
+    audit = gw.client("owner").call("gateway-audit", {"repo": gw.repo})
+    assert audit["success"]
+    assert audit["data"]["outside"] == []

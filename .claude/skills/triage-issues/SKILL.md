@@ -42,26 +42,37 @@ gate-outcome record (`NOT_COLLECTED`) or lacks `botcore`.
 
 ## The pass
 
-1. Run `labels`. In a mutating mode, `--create-missing` adds what GitHub lacks;
-   applying a nonexistent label fails per issue and the pass looks done when it
-   isn't. Extra or changed labels go in the report; the file and GitHub change
-   together, in a PR.
+1. Run `labels` (`node scripts/issue-labels.mjs labels`). On factory routes
+   (foreman or owner), keep label inventory read-only and stop or hand missing
+   label definitions to the maintainer (`--create-missing` writes directly via
+   `gh label create`); only interactive sessions or the maintainer may run
+   `--create-missing` until G5. Applying a nonexistent label fails per issue and
+   the pass looks done when it isn't. Extra or changed labels go in the report;
+   the file and GitHub change together, in a PR.
 2. Check contradicted and due gate decisions from `gate-outcome-report --by decision`:
-   run `node scripts/triage-gate-decisions.mjs check --json` in `check` mode, or
-   `node scripts/triage-gate-decisions.mjs file --json` in a mutating mode. It skips
-   cleanly (exit 0) when no gate-outcome record exists on this machine; exit 2 means
-   a failed read or write — stop and report it. In mutating modes, each untracked
-   contradicted or due standing decision is filed with `status:triage` and attached
-   as a sub-issue under `#1387` without duplicating existing open issues, so the next
-   step classifies it in the same pass.
+   run `node scripts/triage-gate-decisions.mjs check --json` in `check` mode or
+   when running on the foreman/owner factory gateway route; interactive sessions
+   in a mutating mode may run `node scripts/triage-gate-decisions.mjs file --json`
+   until G5. It skips cleanly (exit 0) when no gate-outcome record exists on this
+   machine; exit 2 means a failed read or write — stop and report it. On the
+   foreman or owner gateway route in a mutating mode, file each untracked
+   contradicted or due decision reported by `check --json` through gateway
+   `issue-create` (with `labels: ["status:triage", ...]`, `parent: 1387`, and a
+   stable `dedupe_key`) and attach any existing unparented match with `issue-set`
+   (`parent: 1387`), so the next step classifies it in the same pass.
 3. Run `check`. Untriaged means no status label or only `status:triage`.
    `status:in-progress` is a claim (a cell's or a session's, through
    `scripts/issue-claim.mjs`) and wins over a leftover `status:triage`; never
    overwrite it. `issue-claim.mjs stale` lists the claims whose holder went quiet.
 4. Classify each issue with the questions below. Before writing, run
-   `check --labels <final set>` (with `--assigned` if it will be). Write labels and
-   assignee in one `gh issue edit`, removing `status:triage` and any legacy or
-   conflicting label in the same write.
+   `check --labels <final set>` (with `--assigned` if it will be). Write labels
+   through the factory gateway's `issue-label` (removing `status:triage` and any
+   legacy or conflicting label in the same call), assignees/type/parent through
+   `issue-set`, and deferral comments through `issue-comment` (passing a
+   `dedupe_key` so retries never post twice) on the foreman or owner route. On
+   `/session` (which does not serve `issue-label`, `issue-set` or
+   `issue-comment`), stop after `check` and hand the triage writes to the
+   foreman or owner route.
 5. Read back with `check <numbers>`, then `dispatch`, and report counts from the
    readback, never from the writes you issued.
 

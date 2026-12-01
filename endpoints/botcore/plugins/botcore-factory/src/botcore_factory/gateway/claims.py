@@ -23,13 +23,30 @@ RELEASE = "botcore-factory:release"
 LUSHLY = "lushly-issue-claim"
 IN_PROGRESS = "status:in-progress"
 PLANNED = "status:planned"
+TRIAGE = "status:triage"
 _MARKER = re.compile(r"<!--\s*([\w:.-]+)\s+(\{.*?\})\s*-->", re.DOTALL)
+_VALID_PRIOR_STATUS = re.compile(r"^status:[a-z-]{1,40}$")
+
+
+def valid_prior_status(value: Any) -> str | None:
+    if isinstance(value, str) and value != IN_PROGRESS and _VALID_PRIOR_STATUS.match(value):
+        return value
+    return None
 
 
 def parse_time(value: str | datetime | None) -> datetime | None:
     if value is None or isinstance(value, datetime):
         return value
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def reopened_close_at(issue: dict[str, Any] | None) -> datetime | None:
+    """Return ``lastClosedAt`` only when the issue is currently open (reopened), so closing ends
+    pre-close leases on reopen while still letting ``issue-release`` clean up an unreleased claim
+    on a closed issue."""
+    if not issue or issue.get("state") != "open":
+        return None
+    return parse_time(issue.get("lastClosedAt"))
 
 
 def iso(value: datetime) -> str:
@@ -45,6 +62,7 @@ class Claim:
     at: datetime
     legacy: bool = False
     order: int = 0
+    prior_status: str | None = None
 
     def holder(self) -> dict[str, Any]:
         return {"branch": self.branch, "machine": self.machine}
@@ -66,6 +84,7 @@ class Release:
     machine: str
     at: datetime
     order: int = 0
+    prior_status: str | None = None
 
 
 def _markers(body: str) -> list[tuple[str, dict[str, Any]]]:
@@ -95,7 +114,15 @@ def _legacy(
         until = parse_time(value["leaseUntil"])
         if until is None:
             return None
-        return Claim(number, value["branch"], value["machine"], until, at, legacy=True)
+        return Claim(
+            number,
+            value["branch"],
+            value["machine"],
+            until,
+            at,
+            legacy=True,
+            prior_status=valid_prior_status(value.get("status")),
+        )
     if kind == LUSHLY and {"branch", "host", "startedAt"} <= set(value):
         # Lushly's rule: live until four hours pass without activity on the issue by its
         # holder's account (the lease's start, or a later comment from that account).
@@ -108,8 +135,27 @@ def _legacy(
     return None
 
 
+def _filter_after_close(
+    by_branch: dict[str, Claim],
+    releases_by_holder: dict[tuple[str, str], Release],
+    last_release: Release | None,
+    closed_at: datetime | None,
+) -> tuple[list[Claim], dict[tuple[str, str], Release], Release | None]:
+    if closed_at is None:
+        return list(by_branch.values()), releases_by_holder, last_release
+    claims = [c for c in by_branch.values() if c.at > closed_at]
+    releases = {k: r for k, r in releases_by_holder.items() if r.at > closed_at}
+    latest = last_release if last_release is not None and last_release.at > closed_at else None
+    return claims, releases, latest
+
+
 def read_claims(
-    number: int, comments: list[dict[str, Any]], config: GatewayConfig, now: datetime
+    number: int,
+    comments: list[dict[str, Any]],
+    config: GatewayConfig,
+    now: datetime,
+    *,
+    closed_at: datetime | None = None,
 ) -> tuple[list[Claim], dict[tuple[str, str], Release], Release | None]:
     """Every standing claim on ``number`` (by branch), the latest bot ``Release`` per holder
     ``(branch, machine)``, and the latest overall bot ``Release``.
@@ -117,7 +163,9 @@ def read_claims(
     A comment by ``config.bot`` writes a claim for its branch or releases only that branch.
     During a cutover (``now < cutover.legacy_until``), ``cutover.legacy_author``'s claims and
     releases written strictly before ``cutover.start`` are honoured; after ``cutover.start``, the
-    shared legacy account has no claim or release authority.
+    shared legacy account has no claim or release authority. Any claim recorded at or before
+    ``closed_at`` (GitHub's authoritative ``ClosedEvent`` timestamp) is ended by the close so
+    reopening an issue never revives a pre-close lease.
     """
     cutover = config.cutover
 
@@ -155,17 +203,27 @@ def read_claims(
                     until = parse_time(value["leaseUntil"])
                     if until is not None:
                         branch, machine = str(value["branch"]), str(value["machine"])
+                        prior = valid_prior_status(value.get("status"))
                         # Preserve any other branch's live claim (legacy or renewed) while
                         # dropping expired claims and replacing this branch's prior entry.
                         by_branch = {
                             b: c for b, c in by_branch.items() if not c.stale(now) and b != branch
                         }
-                        by_branch[branch] = Claim(number, branch, machine, until, at, order=seq)
+                        by_branch[branch] = Claim(
+                            number, branch, machine, until, at, order=seq, prior_status=prior
+                        )
                         releases_by_holder.pop((branch, machine), None)
                 elif kind == RELEASE and {"branch", "machine"} <= set(value):
                     branch, machine = str(value["branch"]), str(value["machine"])
                     by_branch.pop(branch, None)
-                    rel = Release(number, branch, machine, at, order=seq)
+                    rel = Release(
+                        number,
+                        branch,
+                        machine,
+                        at,
+                        order=seq,
+                        prior_status=valid_prior_status(value.get("status")),
+                    )
                     releases_by_holder[(branch, machine)] = rel
                     last_release = rel
             elif (
@@ -191,20 +249,26 @@ def read_claims(
                             legacy.at,
                             legacy=True,
                             order=seq,
+                            prior_status=legacy.prior_status,
                         )
                         releases_by_holder.pop((legacy.branch, legacy.machine), None)
-    return list(by_branch.values()), releases_by_holder, last_release
+    return _filter_after_close(by_branch, releases_by_holder, last_release, closed_at)
 
 
 def read_claim(
-    number: int, comments: list[dict[str, Any]], config: GatewayConfig, now: datetime
+    number: int,
+    comments: list[dict[str, Any]],
+    config: GatewayConfig,
+    now: datetime,
+    *,
+    closed_at: datetime | None = None,
 ) -> Claim | Release | None:
     """The issue's current record: a live standing ``Claim`` (preferring live over stale), else
     a stale standing ``Claim``, else the latest ``Release``, or ``None``.
 
     A legacy claim the cutover no longer honours, or one already lapsed, is not a claim.
     """
-    standing, _, last_release = read_claims(number, comments, config, now)
+    standing, _, last_release = read_claims(number, comments, config, now, closed_at=closed_at)
     live = [c for c in standing if not c.stale(now)]
     if live:
         return live[-1]
@@ -213,18 +277,22 @@ def read_claim(
     return last_release
 
 
-def claim_body(holder: dict[str, Any], lease_until: datetime) -> str:
-    payload = {**holder, "leaseUntil": iso(lease_until)}
+def claim_body(holder: dict[str, Any], lease_until: datetime, *, status: str | None = None) -> str:
+    payload: dict[str, Any] = {**holder, "leaseUntil": iso(lease_until)}
+    prior = valid_prior_status(status)
+    if prior is not None:
+        payload["status"] = prior
     return (
         f"Claimed by the factory gateway for `{holder['branch']}`.\n\n{marker_text(CLAIM, payload)}"
     )
 
 
-def release_body(holder: dict[str, Any], reason: str) -> str:
-    return (
-        f"Released by the factory gateway: {reason}\n\n"
-        f"{marker_text(RELEASE, {**holder, 'reason': reason})}"
-    )
+def release_body(holder: dict[str, Any], reason: str, *, status: str | None = None) -> str:
+    payload: dict[str, Any] = {**holder, "reason": reason}
+    prior = valid_prior_status(status)
+    if prior is not None:
+        payload["status"] = prior
+    return f"Released by the factory gateway: {reason}\n\n{marker_text(RELEASE, payload)}"
 
 
 def marker_text(kind: str, payload: dict[str, Any]) -> str:

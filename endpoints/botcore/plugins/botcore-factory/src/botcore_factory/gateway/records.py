@@ -17,7 +17,7 @@ from typing import Any
 from afd import Actor, CommandResult, JournalRecord, error, success
 from afd.core.journal import JournalEntry
 
-from botcore_factory.gateway.claims import Claim, iso, parse_time, read_claim
+from botcore_factory.gateway.claims import Claim, iso, parse_time, read_claim, reopened_close_at
 from botcore_factory.gateway.service import REVIEW, Gateway, refuse
 from botcore_factory.gateway.state import read_journal
 
@@ -190,7 +190,11 @@ def watched(gateway: Gateway, repo: str) -> set[str]:
     targets = set()
     for issue in gateway.scans.cached_issues(repo):
         record = read_claim(
-            issue["number"], issue.get("comments", []), gateway.config, gateway.now()
+            issue["number"],
+            issue.get("comments", []),
+            gateway.config,
+            gateway.now(),
+            closed_at=reopened_close_at(issue),
         )
         if isinstance(record, Claim):
             targets.add(f"issue#{issue['number']}")

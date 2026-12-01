@@ -24,4 +24,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           ISSUE: ${{ github.event.issue.number }}
-        run: node scripts/issue-claim.mjs release "$ISSUE" --closed-only
+        run: |
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import { IN_PROGRESS, planClosedClaimCleanup } from "./scripts/issue-claim.mjs";
+            const issueNum = process.env.ISSUE;
+            const issue = JSON.parse(
+              execFileSync("gh", ["issue", "view", issueNum, "--json", "state,labels,comments"], {
+                encoding: "utf8",
+              })
+            );
+            const plan = planClosedClaimCleanup(issue);
+            if (plan.action === "skip-open") {
+              console.log(`#${issueNum}: open, skipping closed-issue cleanup`);
+              process.exit(0);
+            }
+            if (plan.action === "noop-closed") {
+              console.log(`#${issueNum}: closed, nothing to release`);
+              process.exit(0);
+            }
+            if (plan.postRelease) {
+              execFileSync("gh", ["issue", "comment", issueNum, "--body", plan.releaseBody], {
+                stdio: "inherit",
+              });
+            }
+            if (plan.removeLabel) {
+              execFileSync("gh", ["issue", "edit", issueNum, "--remove-label", IN_PROGRESS], {
+                stdio: "inherit",
+              });
+            }
+            console.log(`#${issueNum}: closed, removed ${IN_PROGRESS}`);
+          '

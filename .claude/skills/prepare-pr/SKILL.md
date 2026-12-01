@@ -15,9 +15,9 @@ Keep the order where it protects correctness: base sync before review, so the re
 ## Modes
 
 - `inspect`: readiness facts only. No fetch, edit, commit, push or PR change.
-- No argument: steps 1 to 9.
+- No argument: once AFD's merge lane is live, defaults to `lane` mode for interactive sessions (pushing through `branch-push` via `lane-enqueue` / `lane-handoff` with `"session": true` on `/session`, by the owner's decision of 2026-11-15); while the lane is not live, or when direct shipping is requested before G5, runs steps 1 to 9 (full mode).
 - `quick`: steps 5 to 9, only when review and docs evidence covers the exact final diff and base. Otherwise run full mode.
-- `lane`: a software factory cell's hand-off ([Lane mode](#lane-mode)). The lane validates, pushes, opens the PR and merges.
+- `lane`: hands a branch to the merge lane ([Lane mode](#lane-mode)), pushing its queue ref through the factory gateway's `branch-push` command. The lane validates, pushes, opens the PR and merges.
 
 ## Readiness facts (every mode)
 
@@ -131,7 +131,7 @@ Stop on unknown dirty files, an in-progress merge (except one of `origin/main`, 
 
 ## Lane mode
 
-For a cell of the software factory (`docs/features/active/software-factory/`). The lane owns everything after the commit, so this mode never runs the full `pnpm verify`, pushes, opens the PR or merges.
+For a cell of the software factory (`docs/features/active/software-factory/`) and for interactive sessions handing off to the live merge lane (default for sessions by the owner's decision of 2026-11-15 once the lane is live). The lane owns everything after the commit, so this mode never runs the full `pnpm verify`, pushes directly, opens the PR or merges; `lane-enqueue` / `lane-handoff` pushes the queue ref through the factory gateway's `branch-push` command.
 
 1. **Base sync, review, docs and commit:** full mode's steps 1 to 4. The review needs an independent lane; a self-review alone is refused below. A status entry names the branch instead of a PR number, since the lane opens the PR.
 2. **Record the review** of the committed head, after every fix is committed, the tree is clean and the branch is one commit of its own (`pnpm branch:squash`, full mode's step 6; it does not push). A `fix` carries its `Found-by:` line (step 6): the lane folds the branch again and refuses one without it as `entry-invalid` (`FOLD_REFUSED`). Then:
@@ -141,7 +141,7 @@ For a cell of the software factory (`docs/features/active/software-factory/`). T
    ```
 
    On Windows, write the JSON to a file outside the tree and pass `--lanes-file <path>`, since PowerShell strips the quotes. One entry per review lane, with the reviewer's actual model and effort; `fixed` and `deferred` count its findings. A lane with an unresolved blocker is `"fail"`, and a failing review is recorded but not accepted. The record lives in the worktree's git directory and covers only that commit: any later commit, a base merge included, needs the review re-checked and recorded again. `node scripts/review-record.mjs verify --head "$(git rev-parse HEAD)"` checks it as `lane-enqueue` does. The lane checks it again before each validation with `main`'s copy of the script, so leave the worktree at that commit until the branch merges or is ejected.
-3. **Enqueue:** write the PR body (full mode's step 7 sections, the Review section ending with the block `render` prints) to `.factory/pr-body.md`, which git ignores, and check it (`node scripts/findings.mjs check-body --body-file .factory/pr-body.md`), then from the worktree root run `uv run --frozen --project endpoints/botcore/plugins/botcore-factory factory-cell call lane-enqueue '{"worktree": ".", "title": "<type>(scope): description", "body_file": ".factory/pr-body.md"}'` and end the turn. On Windows PowerShell put that JSON in `.factory/enqueue.json` and pass `--args-file .factory/enqueue.json`. `REVIEW_MISSING` names why the record was refused; `BODY_INVALID` names what the body check refused (the lane checks the body again with `main`'s copy of the script before it posts it, and ejects as `body-invalid`): correct the body file and enqueue again, with nothing to commit; `PREQUEUE_FAILED` names the stage: fix, commit, record again and enqueue again. If it failed because the worktree is new or rebased and not installed since (a tool or module the install provides is missing), run the install the refusal names, build what the stage imports and enqueue again, with nothing to commit.
+3. **Enqueue:** write the PR body (full mode's step 7 sections, the Review section ending with the block `render` prints) to `.factory/pr-body.md`, which git ignores, and check it (`node scripts/findings.mjs check-body --body-file .factory/pr-body.md`), then from the worktree root run `uv run --frozen --project endpoints/botcore/plugins/botcore-factory factory-cell call lane-enqueue '{"worktree": ".", "title": "<type>(scope): description", "body_file": ".factory/pr-body.md"}'` (or `lane-handoff` from another machine; an interactive session without a registered cell passes `"session": true` on `/session`, never `/cell`) and end the turn. On Windows PowerShell put that JSON in `.factory/enqueue.json` and pass `--args-file .factory/enqueue.json`. `REVIEW_MISSING` names why the record was refused; `BODY_INVALID` names what the body check refused (the lane checks the body again with `main`'s copy of the script before it posts it, and ejects as `body-invalid`): correct the body file and enqueue again, with nothing to commit; `PREQUEUE_FAILED` names the stage: fix, commit, record again and enqueue again. If it failed because the worktree is new or rebased and not installed since (a tool or module the install provides is missing), run the install the refusal names, build what the stage imports and enqueue again, with nothing to commit.
 
 ## Report
 
