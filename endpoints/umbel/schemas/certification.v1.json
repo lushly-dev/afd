@@ -2,11 +2,12 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://afd.dev/umbel/schemas/certification.v1.json",
 	"title": "Umbel certification report, version 1",
-	"description": "The report store-certify records (D134, D141, the phase 6 specification sections 2.4, 3.4 and 4.11): the conformance suite run whole against a backend on the deployer's own server, under the runtime role. outcome is passed only when failures and skipped are both empty; cases is the suite's own count. A report whose mac does not verify is not a report. Phase 6 step 1 adds the shape; nothing writes it yet.",
+	"description": "The report store-certify records (D134, D141, D235, the phase 6 specification sections 2.4, 3.4 and 4.11): the conformance suite (all 38 groups for scope full, or the 30 space groups for scope space) run against a backend on the deployer's own server, under the runtime role. outcome is passed only when failures and skipped are both empty; cases is the suite's own count for the scope. A report whose mac does not verify is not a report.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
 		"version",
+		"scope",
 		"backend",
 		"server",
 		"role",
@@ -20,6 +21,10 @@
 	"properties": {
 		"version": {
 			"const": 1
+		},
+		"scope": {
+			"description": "What part of the conformance suite ran (D134, D235): space certifies the 30 space-store groups and never satisfies a host-state check such as deployment.state; full certifies all 38 groups (space and host-state stores).",
+			"enum": ["space", "full"]
 		},
 		"backend": {
 			"type": "object",

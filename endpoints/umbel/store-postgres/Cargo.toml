@@ -48,6 +48,9 @@ umbel-store-postgres = { path = ".", features = ["testkit"] }
 umbel-store-embedded = { path = "../store-embedded" }
 umbel-testkit-pg = { path = "../testkit-pg" }
 umbel-store = { path = "../store", features = ["conformance"] }
+umbel-plugin-knowledge = { path = "../plugins/knowledge" }
+umbel-sdk = { path = "../sdk" }
+umbel-okf = { path = "../okf" }
 tempfile = "3"
 
 [lints]

@@ -1,5 +1,6 @@
 {
 	"version": 1,
+	"scope": "full",
 	"backend": {
 		"kind": "embedded",
 		"crate": "umbel-store-embedded",
@@ -9,10 +10,10 @@
 	"server": null,
 	"role": "runtime",
 	"suite": {
-		"storeTraits": 3,
-		"suiteVersion": 3,
-		"groups": 34,
-		"cases": 448
+		"storeTraits": 4,
+		"suiteVersion": 4,
+		"groups": 38,
+		"cases": 245
 	},
 	"outcome": "failed",
 	"failures": [],

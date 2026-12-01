@@ -591,6 +591,12 @@
 			"issue": "#1782"
 		},
 		{
+			"from": "umbel-store-postgres",
+			"to": "umbel-plugin-knowledge",
+			"reason": "store-postgres/tests/it/differential.rs runs the knowledge eval gate across embedded and PostgreSQL as a dev-dependency (phase 6 step 4f)",
+			"issue": "#3311"
+		},
+		{
 			"from": "@lushly-dev/loam-theme",
 			"to": "@lushly-dev/loam-kernel",
 			"reason": "loam-theme's theme:check script validates token contracts across Loam's tree including loam-kernel",
