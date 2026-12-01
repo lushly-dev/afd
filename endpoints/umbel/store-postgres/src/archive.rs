@@ -43,6 +43,7 @@ pub struct PgSpaceSnapshot {
     heads: ArchiveHeads,
     store_id: String,
     items: Vec<ArchiveItem>,
+    memory_plaintext_hashes: HashMap<(String, u32), ContentHash>,
 }
 
 impl std::fmt::Debug for PgSpaceSnapshot {
@@ -78,7 +79,13 @@ impl PgSpaceSnapshot {
             let keys_c = keys.clone();
             let preloaded_c = preloaded.clone();
 
-            let outcome: Result<(ArchiveHeads, String, Vec<ArchiveItem>), Vec<u64>> =
+            type CaptureOutput = (
+                ArchiveHeads,
+                String,
+                Vec<ArchiveItem>,
+                HashMap<(String, u32), ContentHash>,
+            );
+            let outcome: Result<CaptureOutput, Vec<u64>> =
                 ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
@@ -96,15 +103,15 @@ impl PgSpaceSnapshot {
 
                     let s = schema_c.as_str();
                     let graph_applied_i64: i64 = tx
-                        .query_one(
-                            &format!(
-                                "SELECT rev FROM {s}.graph_applied WHERE id OPERATOR(pg_catalog.=) 1"
-                            ),
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?
-                        .get(0);
+                    .query_one(
+                        &format!(
+                            "SELECT rev FROM {s}.graph_applied WHERE id OPERATOR(pg_catalog.=) 1"
+                        ),
+                        &[],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?
+                    .get(0);
                     let graph_applied = parse_rev_i64(graph_applied_i64)?;
 
                     let doc_rows = tx
@@ -141,6 +148,16 @@ impl PgSpaceSnapshot {
                         )
                         .await
                         .map_err(|e| map_pg_error(&e))?;
+                    let mem_captured = if head.memory_rev > 0 {
+                        Some(
+                            crate::memory::archive::capture_memory_snapshot(
+                                &tx, s, &space_c, keys_ref,
+                            )
+                            .await?,
+                        )
+                    } else {
+                        None
+                    };
 
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
 
@@ -278,31 +295,39 @@ impl PgSpaceSnapshot {
                         });
                     }
 
+                    let (mem_items, mem_hashes) = match mem_captured {
+                        Some(c) => (c.items, c.plaintext_hashes),
+                        None => (Vec::new(), HashMap::new()),
+                    };
+
                     let mut items = Vec::with_capacity(
                         doc_items.len()
                             + rec_items.len()
                             + change_items.len()
-                            + graph_items.len(),
+                            + graph_items.len()
+                            + mem_items.len(),
                     );
                     items.extend(doc_items.into_iter().map(|(_, i)| i));
                     items.extend(rec_items.into_iter().map(|(_, i)| i));
                     items.extend(change_items);
                     items.extend(graph_items);
+                    items.extend(mem_items);
 
                     let heads = ArchiveHeads {
                         documents: head.doc_rev,
                         memory: head.memory_rev,
                     };
-                    Ok(Ok((heads, head.store_id, items)))
+                    Ok(Ok((heads, head.store_id, items, mem_hashes)))
                 })?;
 
             match outcome {
-                Ok((heads, store_id, items)) => {
+                Ok((heads, store_id, items, memory_plaintext_hashes)) => {
                     return Ok(Self {
                         ctx: ctx.clone(),
                         heads,
                         store_id,
                         items,
+                        memory_plaintext_hashes,
                     });
                 }
                 Err(missing) => {
@@ -378,7 +403,12 @@ impl SpaceSnapshot for PgSpaceSnapshot {
     fn content_digest(&self) -> Result<ContentHash, StoreError> {
         umbel_store::blocking::check()?;
         let lease = self.lock_not_retired()?;
-        let digest = content_digest(&self.items, |_, _| Ok(None))?;
+        let digest = content_digest(&self.items, |id, version| {
+            Ok(self
+                .memory_plaintext_hashes
+                .get(&(id.to_owned(), version))
+                .cloned())
+        })?;
         lease.verify_alive()?;
         Ok(digest)
     }
@@ -449,6 +479,11 @@ pub(crate) fn import_items(
     let mut prepared_records = Vec::new();
     let mut prepared_changes = Vec::new();
     let mut prepared_graphs: Vec<(String, DocGraph)> = Vec::new();
+    let mut mem_items = Vec::new();
+    let mut mem_keys = Vec::new();
+    let mut mem_changes = Vec::new();
+    let mut mem_erasures = Vec::new();
+    let mut mem_receipts = Vec::new();
     let mut doc_access: HashMap<String, Vec<String>> = HashMap::new();
     let mut max_change_rev: Rev = 0;
     let mut max_graph_rev: Rev = 0;
@@ -562,17 +597,20 @@ pub(crate) fn import_items(
                 max_graph_rev = max_graph_rev.max(rev);
                 prepared_graphs.push((origin, graph));
             }
-            ArchiveItem::Memory { .. }
-            | ArchiveItem::MemoryKey { .. }
-            | ArchiveItem::MemoryChange { .. }
-            | ArchiveItem::MemoryErasure { .. }
-            | ArchiveItem::MemoryReceipt { .. } => {
-                return Err(StoreError::Unsupported(
-                    "PostgreSQL memory archive import lands in phase 6 step 4e".to_owned(),
-                ));
-            }
+            ArchiveItem::Memory { .. } => mem_items.push(item),
+            ArchiveItem::MemoryKey { .. } => mem_keys.push(item),
+            ArchiveItem::MemoryChange { .. } => mem_changes.push(item),
+            ArchiveItem::MemoryErasure { .. } => mem_erasures.push(item),
+            ArchiveItem::MemoryReceipt { .. } => mem_receipts.push(item),
         }
     }
+    let validated_memory = crate::memory::archive::validate_memory_archive(
+        mem_items,
+        mem_keys,
+        mem_changes,
+        mem_erasures,
+        mem_receipts,
+    )?;
 
     // Validate change-log density (1..=max_change_rev), two-way agreement (revision, hash, and
     // canonical access set) between the change log and current documents/records, delete-change
@@ -699,7 +737,20 @@ pub(crate) fn import_items(
     }
 
     let hint = ctx.read_head_hint()?;
-    let mut keys = ctx.preload_epochs(&[hint.current_epoch])?;
+    let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
+    // Preload any epochs referenced by `ArchiveMemoryKey::Wrapped` so same-space restores unwrap
+    // record keys directly without pending mirrors. Only `EpochMissing` (destroyed/absent epoch)
+    // is tolerated as unreadable per section 6.2; HSM/keyring transport errors fail the import.
+    for key_desc in validated_memory.keys.values() {
+        if let umbel_store::archive::ArchiveMemoryKey::Wrapped { epoch, .. } = key_desc
+            && !keys.contains_key(epoch)
+        {
+            match ctx.ensure_epochs_loaded(&mut keys, &[*epoch]) {
+                Ok(()) | Err(StoreError::EpochMissing { .. }) => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
 
     let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
@@ -709,6 +760,7 @@ pub(crate) fn import_items(
     let prepared_records = std::sync::Arc::new(prepared_records);
     let prepared_changes = std::sync::Arc::new(prepared_changes);
     let prepared_graphs = std::sync::Arc::new(prepared_graphs);
+    let validated_memory = std::sync::Arc::new(validated_memory);
     let doc_access = std::sync::Arc::new(doc_access);
 
     for _ in 0..MAX_EPOCH_RETRIES {
@@ -720,6 +772,7 @@ pub(crate) fn import_items(
         let recs_c = std::sync::Arc::clone(&prepared_records);
         let changes_c = std::sync::Arc::clone(&prepared_changes);
         let graphs_c = std::sync::Arc::clone(&prepared_graphs);
+        let memory_c = std::sync::Arc::clone(&validated_memory);
         let doc_access_c = std::sync::Arc::clone(&doc_access);
 
         let outcome: Result<(), Vec<u64>> = ctx.pool.runtime().block_on(async move {
@@ -895,6 +948,11 @@ pub(crate) fn import_items(
             )
             .await
             .map_err(|e| map_pg_error(&e))?;
+
+            crate::memory::archive::import_memory_items_in_tx(
+                &tx, s, &space_c, &head, keys_ref, ek, lk, &memory_c,
+            )
+            .await?;
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             Ok(Ok(()))

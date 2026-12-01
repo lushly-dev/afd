@@ -12,19 +12,21 @@
 //! `check` tamper detection (revived/rolled-back/withheld rows), import integrity validation,
 //! deterministic old-epoch replacement, export-vs-retire coordination, and live reopen key checks.
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use umbel_store::admin::{KeyAdmin, RetiredMark, StoreAdmin};
 use umbel_store::archive::ArchiveItem;
 use umbel_store::conformance::{
-    BeginEpoch, CarryKeys, Damage, ENV_WRITER, Hooks, SealedRow, SealedUnder, SeededFault, Stores,
-    run_child, run_groups, samples,
+    BeginEpoch, CarryKeys, Damage, ENV_COUNT, ENV_ID, ENV_KIND, ENV_WRITER, Hooks, SealedRow,
+    SealedUnder, SeededFault, Stores, WROTE_PREFIX, run_child, run_groups, samples,
 };
 use umbel_store::{
     ContentHash, DocGraph, DocumentStore, DocumentWrite, Edge, Envelope, Expect, GraphBatch,
@@ -32,13 +34,15 @@ use umbel_store::{
 };
 use umbel_store_postgres::{
     DEFAULT_ROTATE_HOURS, KeyService, Keyring, KeyringBackend, LookupDomain, PaddingBucket,
-    PgAdminConnection, PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore, PgIndex, PgPool,
-    PgRoleCredentials, PgSpaceAdmin, PgSpaceContext, Pkcs11Config, Pkcs11KeyService,
-    PostgresKeyring, SchemaName, TestKeyService, TxAccess, ValueAad, begin_read_tx,
-    check_readable_head, encode_hex, fill_random, lookup_value, migrate_keyring, migrate_meta,
-    migrate_space, open_value, unwrap_data_key,
+    PgAdminConnection, PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore, PgIndex,
+    PgMemoryStore, PgPool, PgRoleCredentials, PgSpaceAdmin, PgSpaceContext, Pkcs11Config,
+    Pkcs11KeyService, PostgresKeyring, SchemaName, TestKeyService, TxAccess, ValueAad,
+    begin_read_tx, carry_memory_keys_after_import, check_readable_head, encode_hex, fill_random,
+    lookup_value, migrate_keyring, migrate_meta, migrate_space, open_value, unwrap_data_key,
 };
 use umbel_testkit_pg::PgCluster;
+
+use crate::memory_lookup::MEMORY_CONFORMANCE_GROUPS;
 
 use crate::support::{
     ENV_SOFTHSM_LABEL, ENV_SOFTHSM_MODULE, ENV_SOFTHSM_PIN_FILE, admin_tcp_config,
@@ -167,7 +171,97 @@ fn read_descriptor(dir: &Path) -> Result<SpaceDescriptor, StoreError> {
         .map_err(|e| StoreError::Corrupt(format!("parse {SPACE_META_FILE}: {e}")))
 }
 
-fn open_context(desc: &SpaceDescriptor) -> Result<PgSpaceContext, StoreError> {
+const ENV_SOFTHSM_LOCK_SYNC_DIR: &str = "UMBEL_TEST_SOFTHSM_LOCK_SYNC_DIR";
+
+fn softhsm_open_lock_path(pin_file: &Path) -> PathBuf {
+    pin_file.with_file_name("softhsm-open.lock")
+}
+
+fn write_atomic_marker(path: &Path) -> Result<(), StoreError> {
+    let tmp_path = path.with_extension("tmp");
+    fs::write(&tmp_path, b"1")
+        .map_err(|e| StoreError::Io(format!("write {}: {e}", tmp_path.display())))?;
+    fs::rename(&tmp_path, path)
+        .map_err(|e| StoreError::Io(format!("rename {}: {e}", path.display())))?;
+    Ok(())
+}
+
+fn open_softhsm_lock_file(pin_file: &Path) -> Result<(PathBuf, fs::File), StoreError> {
+    let lock_path = softhsm_open_lock_path(pin_file);
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let lock_file = opts
+        .open(&lock_path)
+        .map_err(|e| StoreError::Io(format!("open {}: {e}", lock_path.display())))?;
+    Ok((lock_path, lock_file))
+}
+
+/// Acquire an exclusive OS advisory lock scoped to one throwaway `SoftHsmToken` directory.
+///
+/// SoftHSMv2 2.6.1 (`libsofthsm2 2.6.1-3` on Ubuntu CI) unconditionally rewrites `token.object`
+/// on every `C_Login` (`Token::loginUser` -> `setTokenFlags` -> `ObjectFile::store`), calling
+/// `ftruncate(0)` and releasing `F_WRLCK` in `File::unlock` before `fclose` flushes the stdio
+/// buffer (fixed upstream in SoftHSMv2 PR #578 / 2.7.0). Two processes calling
+/// `Pkcs11KeyService::open` concurrently against the same file-backed SoftHSM token can observe
+/// an empty `token.object` in that window and fail closed with `Unavailable`. Serializing only
+/// `Pkcs11KeyService::open` per token keeps all PostgreSQL pools, keyring verification, index
+/// opens, and concurrent writes unserialized while avoiding the SoftHSMv2 2.6.1 file-flush race.
+fn acquire_softhsm_open_lock(pin_file: &Path) -> Result<fs::File, StoreError> {
+    let (lock_path, lock_file) = open_softhsm_lock_file(pin_file)?;
+    match lock_file.try_lock() {
+        Ok(()) => Ok(lock_file),
+        Err(fs::TryLockError::WouldBlock) => {
+            if let Some(sync_dir) = std::env::var_os(ENV_SOFTHSM_LOCK_SYNC_DIR) {
+                write_atomic_marker(&PathBuf::from(sync_dir).join("waiting"))?;
+            }
+            lock_file
+                .lock()
+                .map_err(|e| StoreError::Io(format!("lock {}: {e}", lock_path.display())))?;
+            Ok(lock_file)
+        }
+        Err(fs::TryLockError::Error(e)) => Err(StoreError::Io(format!(
+            "try_lock {}: {e}",
+            lock_path.display()
+        ))),
+    }
+}
+
+fn open_pkcs11_serialized(
+    desc: &SpaceDescriptor,
+    ks_cfg: Pkcs11Config,
+) -> Result<Pkcs11KeyService, StoreError> {
+    let lock_file = acquire_softhsm_open_lock(&desc.pkcs11_pin_file)?;
+    if let Some(sync_dir) = std::env::var_os(ENV_SOFTHSM_LOCK_SYNC_DIR) {
+        let dir = PathBuf::from(sync_dir);
+        write_atomic_marker(&dir.join("acquired"))?;
+        let release_path = dir.join("release");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !release_path.exists() {
+            if Instant::now() >= deadline {
+                return Err(StoreError::Io(format!(
+                    "timed out waiting for {}",
+                    release_path.display()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let res = Pkcs11KeyService::open(ks_cfg).map_err(|e| {
+        eprintln!("conformance: Pkcs11KeyService::open failed: {e}");
+        e.to_store_error()
+    });
+    drop(lock_file);
+    res
+}
+
+fn open_context_and_keyring(
+    desc: &SpaceDescriptor,
+) -> Result<(PgSpaceContext, Arc<PostgresKeyring>), StoreError> {
     let content_pool = connect_runtime_pool(&desc.content)?;
     let keyring_pool = connect_runtime_pool(&desc.keyring)?;
     let ks_cfg = Pkcs11Config::from_pin_file(
@@ -177,28 +271,34 @@ fn open_context(desc: &SpaceDescriptor) -> Result<PgSpaceContext, StoreError> {
         0,
     )
     .map_err(|e| e.to_store_error())?;
-    let ks: Arc<dyn KeyService> =
-        Arc::new(Pkcs11KeyService::open(ks_cfg).map_err(|e| e.to_store_error())?);
+    let ks: Arc<dyn KeyService> = Arc::new(open_pkcs11_serialized(desc, ks_cfg)?);
     let pg_kr = Arc::new(PostgresKeyring::open_verified(
         &content_pool,
         keyring_pool,
         ks,
     )?);
-    let keyring = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
+    let keyring = Arc::new(Keyring::new(Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>));
     let schema = SchemaName::parse(&desc.schema_name)?;
-    Ok(PgSpaceContext::new(
+    let ctx = PgSpaceContext::new(
         content_pool,
         keyring,
         desc.backend_id.clone(),
         desc.space_id.clone(),
         schema,
         DEFAULT_ROTATE_HOURS,
-    ))
+    );
+    Ok((ctx, pg_kr))
 }
 
-/// Shared keyring across spaces: nothing to copy between directories (section 6.2).
-fn pg_carry_keys(_source: &Path, _target: &Path, _space: &str) -> Result<(), StoreError> {
-    Ok(())
+fn open_context(desc: &SpaceDescriptor) -> Result<PgSpaceContext, StoreError> {
+    open_context_and_keyring(desc).map(|(ctx, _)| ctx)
+}
+
+/// Carry epoch keys and rebind pending memory rows across two schemas on archive restore (§6.2).
+fn pg_carry_keys(source: &Path, target: &Path, _space: &str) -> Result<(), StoreError> {
+    let (src_ctx, src_kr) = open_context_and_keyring(&read_descriptor(source)?)?;
+    let (dst_ctx, _dst_kr) = open_context_and_keyring(&read_descriptor(target)?)?;
+    carry_memory_keys_after_import(&src_kr, &src_ctx, &dst_ctx)
 }
 
 /// Seed each `SeededFault` via superuser SQL so forced RLS does not block test fault injection.
@@ -238,10 +338,14 @@ fn pg_begin_epoch(dir: &Path, _space: &str) -> Result<(), StoreError> {
 }
 
 fn pg_sealed_under(dir: &Path, _space: &str, row: SealedRow<'_>) -> Result<u64, StoreError> {
-    let SealedRow::Document(doc_id) = row else {
-        return Err(StoreError::invalid(
-            "step 4c conformance harness covers document rows",
-        ));
+    let (domain, key_str, table, col) = match row {
+        SealedRow::Document(id) => (LookupDomain::DocId, id, "documents", "id_lookup"),
+        SealedRow::Memory(id) => (
+            LookupDomain::MemoryRecord,
+            id,
+            "memory_keys",
+            "record_lookup",
+        ),
     };
     let desc = read_descriptor(dir)?;
     let ctx = open_context(&desc)?;
@@ -267,7 +371,7 @@ fn pg_sealed_under(dir: &Path, _space: &str, row: SealedRow<'_>) -> Result<u64, 
         let mut lookups = Vec::with_capacity(live.len());
         for &ep in &live {
             let lk = keyring.lookup_key(&desc.backend_id, schema.as_str(), &desc.space_id, ep)?;
-            lookups.push(lookup_value(&lk, LookupDomain::DocId, doc_id.as_bytes()));
+            lookups.push(lookup_value(&lk, domain, key_str.as_bytes()));
         }
         let inner = pool.inner().clone();
         let sc = schema.clone();
@@ -285,7 +389,7 @@ fn pg_sealed_under(dir: &Path, _space: &str, row: SealedRow<'_>) -> Result<u64, 
             let s = sc.as_str();
             let r = tx
                 .query_opt(
-                    &format!("SELECT epoch FROM {s}.documents WHERE id_lookup = ANY($1)"),
+                    &format!("SELECT epoch FROM {s}.{table} WHERE {col} = ANY($1)"),
                     &[&lookups],
                 )
                 .await
@@ -321,7 +425,8 @@ fn build_stores_from_dir(dir: &Path) -> Result<Stores, StoreError> {
     )?);
     let admin = Arc::new(PgSpaceAdmin::new(ctx.clone()).with_index(Arc::clone(&index)));
     let docs = Arc::new(PgDocumentStore::new(ctx.clone()));
-    let graph = Arc::new(PgGraphStore::new(ctx));
+    let graph = Arc::new(PgGraphStore::new(ctx.clone()));
+    let memory = Arc::new(PgMemoryStore::new(ctx));
 
     let carry: CarryKeys = pg_carry_keys;
     let damage: Damage = pg_damage;
@@ -332,7 +437,7 @@ fn build_stores_from_dir(dir: &Path) -> Result<Stores, StoreError> {
         documents: docs,
         graph,
         index: Some(index),
-        memory: None,
+        memory: Some(memory),
         memory_restore: None,
         lane: None,
         admin: Some(admin),
@@ -1494,4 +1599,303 @@ fn pg_review_regressions_tamper_reopen_export_and_old_epoch_replace() {
             "open_and_roll_forward on live space with missing epoch key must return EpochMissing (got {err:?})"
         );
     }
+}
+
+// === Step 4e (#3310): PostgreSQL memory conformance groups ===
+
+#[test]
+fn memory_conformance_groups_against_postgres_and_softhsm() {
+    run_conformance_with_clusters(
+        "conformance::memory_conformance_groups_against_postgres_and_softhsm",
+        MEMORY_CONFORMANCE_GROUPS,
+        &[],
+    );
+}
+
+/// Kills and reaps an uncollected child process on drop so unwinding assertions never leave live
+/// children talking to PostgreSQL clusters during fixture teardown.
+struct ChildGuard {
+    id: &'static str,
+    child: Option<std::process::Child>,
+}
+
+impl ChildGuard {
+    fn new(id: &'static str, child: std::process::Child) -> Self {
+        Self {
+            id,
+            child: Some(child),
+        }
+    }
+
+    fn take_stdin(&mut self) -> Option<std::process::ChildStdin> {
+        self.child.as_mut().and_then(|c| c.stdin.take())
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child
+            .as_mut()
+            .expect("child already collected")
+            .try_wait()
+    }
+
+    fn collect_output(mut self) -> std::process::Output {
+        self.child
+            .take()
+            .expect("child already collected")
+            .wait_with_output()
+            .expect("collect child output")
+    }
+
+    fn wait_with_output_bounded(mut self, timeout: Duration) -> std::process::Output {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.try_wait().expect("try_wait child") {
+                Some(_) => return self.collect_output(),
+                None if Instant::now() >= deadline => {
+                    panic!(
+                        "writer_child `{}` did not exit within {}s",
+                        self.id,
+                        timeout.as_secs()
+                    );
+                }
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Regression test for the multi-process SoftHSMv2 2.6.1 `C_Login` / `token.object` race observed
+/// in `memory_concurrency::two_processes_write_densely` (CI job 142442444623):
+/// 1. Proves `softhsm-open.lock` actively serializes `Pkcs11KeyService::open` across processes by
+///    requiring the spawned `writer_child` to acknowledge `try_lock() -> WouldBlock` while the
+///    parent holds the lock, remain blocked until release, and then exit cleanly within a bound.
+/// 2. Spawns 6 concurrent `writer_child` processes against the same SoftHSM token and PostgreSQL
+///    clusters (3 dense memory writers + 3 concurrent openers) and verifies all 6 open cleanly and
+///    produce dense, distinct revisions.
+#[test]
+fn concurrent_writer_children_serialize_softhsm_open_and_write_densely() {
+    run_with_isolated_softhsm(
+        "conformance::concurrent_writer_children_serialize_softhsm_open_and_write_densely",
+        |_svc| {
+            let content_cluster = PgCluster::start().expect("content cluster");
+            let keyring_cluster = PgCluster::start().expect("keyring cluster");
+            let (_content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
+            let (_keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+            migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
+            migrate_keyring(&keyring_admin, keyring_cluster.runtime().user())
+                .expect("migrate_keyring");
+
+            let secrets_dir = tempfile::tempdir().expect("secrets dir");
+            let content_pw = secrets_dir.path().join("content.pw");
+            let content_su_pw = secrets_dir.path().join("content-su.pw");
+            let keyring_pw = secrets_dir.path().join("keyring.pw");
+            write_secret_file(&content_pw, content_cluster.runtime().password());
+            write_secret_file(&content_su_pw, content_cluster.superuser().password());
+            write_secret_file(&keyring_pw, keyring_cluster.runtime().password());
+
+            let schema = SchemaName::for_space(&[0x55u8; 32], "softhsm-open-lock");
+            migrate_space(
+                &content_admin,
+                &schema,
+                content_cluster.runtime().user(),
+                "st-softhsm-open-lock",
+            )
+            .expect("migrate_space");
+
+            let space_dir = tempfile::tempdir().expect("space dir");
+            let desc = SpaceDescriptor {
+                backend_id: "main".to_owned(),
+                space_id: umbel_store::conformance::SPACE.to_owned(),
+                schema_name: schema.as_str().to_owned(),
+                content: ClusterRef {
+                    host: content_cluster.host().to_owned(),
+                    port: content_cluster.port(),
+                    database: content_cluster.database().to_owned(),
+                    user: content_cluster.runtime().user().to_owned(),
+                    password_file: content_pw,
+                    ca_file: content_cluster.tls().ca_file().to_path_buf(),
+                },
+                content_superuser: ClusterRef {
+                    host: content_cluster.host().to_owned(),
+                    port: content_cluster.port(),
+                    database: content_cluster.database().to_owned(),
+                    user: content_cluster.superuser().user().to_owned(),
+                    password_file: content_su_pw,
+                    ca_file: content_cluster.tls().ca_file().to_path_buf(),
+                },
+                psql_bin: content_cluster.binaries().psql().to_path_buf(),
+                keyring: ClusterRef {
+                    host: keyring_cluster.host().to_owned(),
+                    port: keyring_cluster.port(),
+                    database: keyring_cluster.database().to_owned(),
+                    user: keyring_cluster.runtime().user().to_owned(),
+                    password_file: keyring_pw,
+                    ca_file: keyring_cluster.tls().ca_file().to_path_buf(),
+                },
+                pkcs11_module: PathBuf::from(std::env::var_os(ENV_SOFTHSM_MODULE).unwrap()),
+                pkcs11_label: std::env::var(ENV_SOFTHSM_LABEL).unwrap(),
+                pkcs11_pin_file: PathBuf::from(std::env::var_os(ENV_SOFTHSM_PIN_FILE).unwrap()),
+            };
+            fs::write(
+                space_dir.path().join(SPACE_META_FILE),
+                serde_json::to_vec(&desc).unwrap(),
+            )
+            .expect("write descriptor");
+            let init_ctx = open_context(&desc).expect("init ctx");
+            init_ctx.key_admin().initialize_epoch().expect("init epoch");
+            drop(init_ctx);
+
+            let parent_stores = build_stores_from_dir(space_dir.path()).expect("parent stores");
+            let memory = parent_stores.memory.as_ref().expect("memory store");
+            let seed_entry = samples::memory_entry(
+                1,
+                "human:ada",
+                &["principal:human:ada"],
+                "seed",
+                "provisions space",
+            );
+            memory
+                .write(samples::memory_batch(samples::MEMORY_AT, vec![seed_entry]))
+                .expect("seed write");
+
+            let spawn_mem_child = |id: &'static str, count: usize, sync_dir: Option<&Path>| {
+                let mut cmd = spawn_writer_child(space_dir.path());
+                cmd.env(ENV_ID, id)
+                    .env(ENV_COUNT, count.to_string())
+                    .env(ENV_KIND, "memory")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                if let Some(dir) = sync_dir {
+                    cmd.env(ENV_SOFTHSM_LOCK_SYNC_DIR, dir);
+                }
+                ChildGuard::new(id, cmd.spawn().expect("spawn writer child"))
+            };
+
+            let wait_for_marker = |child: &mut ChildGuard, marker: &Path, label: &str| {
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    if marker.exists() {
+                        return;
+                    }
+                    if let Some(status) = child.try_wait().expect("try_wait child") {
+                        panic!(
+                            "writer_child `{}` exited ({status}) before signaling `{label}`",
+                            child.id
+                        );
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for writer_child `{}` to signal `{label}`",
+                        child.id
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+
+            // 1. Deterministic mutual-exclusion proof for `softhsm-open.lock`:
+            //    (a) Parent holds the lock; child hits `try_lock() -> WouldBlock` and signals
+            //        `waiting` without signaling `acquired`.
+            //    (b) Parent releases its lock; child finishes `lock_file.lock()`, signals
+            //        `acquired`, and pauses immediately before `Pkcs11KeyService::open`.
+            //    (c) While child is paused immediately before `Pkcs11KeyService::open`, parent
+            //        independently proves `try_lock()` returns `WouldBlock` (child owns the lock).
+            //    (d) Parent signals `release`, verifies bounded clean exit, and confirms the lock
+            //        is free again after `open_pkcs11_serialized` drops it.
+            let sync_dir = tempfile::tempdir().expect("sync dir");
+            let waiting_marker = sync_dir.path().join("waiting");
+            let acquired_marker = sync_dir.path().join("acquired");
+            let release_marker = sync_dir.path().join("release");
+
+            let lock_file =
+                acquire_softhsm_open_lock(&desc.pkcs11_pin_file).expect("acquire parent lock");
+            let mut blocked = spawn_mem_child("blocked", 0, Some(sync_dir.path()));
+            writeln!(blocked.take_stdin().unwrap(), "start").expect("start blocked");
+            wait_for_marker(&mut blocked, &waiting_marker, "waiting");
+            assert!(
+                !acquired_marker.exists(),
+                "writer_child reached Pkcs11KeyService::open while parent still held softhsm-open.lock"
+            );
+            drop(lock_file);
+
+            wait_for_marker(&mut blocked, &acquired_marker, "acquired");
+            let (_probe_path, probe_file) =
+                open_softhsm_lock_file(&desc.pkcs11_pin_file).expect("open probe lock file");
+            assert!(
+                matches!(probe_file.try_lock(), Err(fs::TryLockError::WouldBlock)),
+                "parent try_lock succeeded while writer_child should own softhsm-open.lock across Pkcs11KeyService::open"
+            );
+            drop(probe_file);
+
+            write_atomic_marker(&release_marker).expect("write release marker");
+            let blocked_out = blocked.wait_with_output_bounded(Duration::from_secs(15));
+            assert!(
+                blocked_out.status.success(),
+                "blocked child failed after release ({}):\nstdout:\n{}\nstderr:\n{}",
+                blocked_out.status,
+                String::from_utf8_lossy(&blocked_out.stdout),
+                String::from_utf8_lossy(&blocked_out.stderr),
+            );
+            let (_after_path, after_file) =
+                open_softhsm_lock_file(&desc.pkcs11_pin_file).expect("open post-exit lock file");
+            after_file
+                .try_lock()
+                .expect("softhsm-open.lock must be free after child completes");
+            drop(after_file);
+
+            // 2. Six concurrent children (3 writers with disjoint ids + 3 concurrent openers) all
+            //    open cleanly against the shared SoftHSM token and produce dense revisions 2..=31.
+            let specs = [
+                ("a", 10usize),
+                ("b", 10),
+                ("c", 10),
+                ("d", 0),
+                ("e", 0),
+                ("f", 0),
+            ];
+            let mut children: Vec<ChildGuard> = specs
+                .iter()
+                .map(|(id, count)| spawn_mem_child(id, *count, None))
+                .collect();
+            for child in &mut children {
+                writeln!(child.take_stdin().unwrap(), "start").expect("start child");
+            }
+            let mut wrote_revs = BTreeSet::new();
+            for child in children {
+                let id = child.id;
+                let out = child.wait_with_output_bounded(Duration::from_secs(30));
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    out.status.success(),
+                    "concurrent child `{id}` failed ({}):\nstdout:\n{stdout}\nstderr:\n{}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr),
+                );
+                for line in stdout.lines().filter_map(|l| l.strip_prefix(WROTE_PREFIX)) {
+                    let rev: u64 = line
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .expect("parse wrote rev");
+                    assert!(
+                        wrote_revs.insert(rev),
+                        "duplicate revision {rev} from child `{id}`"
+                    );
+                }
+            }
+            let expected: Vec<u64> = (2..=31).collect();
+            let actual: Vec<u64> = wrote_revs.into_iter().collect();
+            assert_eq!(actual, expected, "revisions must be dense across children");
+            assert_eq!(memory.head().expect("memory head"), 31);
+        },
+    );
 }

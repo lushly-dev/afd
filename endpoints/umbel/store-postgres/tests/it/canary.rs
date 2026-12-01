@@ -3,10 +3,10 @@
 //! Writes unique high-entropy canaries into every sealed field across PostgreSQL's document,
 //! record, change, and graph tables — document body, document title/frontmatter, document id,
 //! record id, record body, graph node id, graph node label, graph edge endpoints, and access
-//! token — performs an overwrite, a delete, and `forget_record_history`, flushes PostgreSQL
-//! buffers (`CHECKPOINT` + `pg_switch_wal()`), dumps the full database with `pg_dump` under the
-//! superuser role, and scans every file under `PGDATA` (table heap, indexes, `pg_wal`, stats) and
-//! the `pg_dump` output.
+//! token — performs an overwrite, a delete, and `forget_record_history`, dumps the full database
+//! with `pg_dump` under the superuser role, flushes buffers (`CHECKPOINT`) and stops the cluster
+//! cleanly, and scans every file under `PGDATA` (table heap, indexes, `pg_wal`, stats) and the
+//! `pg_dump` output.
 //!
 //! Asserts ZERO occurrences of any canary in raw UTF-8, lowercase/uppercase hex, standard base64,
 //! or base64url, alongside a positive control proving the scan detects plain metadata columns.
@@ -19,13 +19,18 @@ use std::time::Duration;
 
 use serde_json::{Map, json};
 use umbel_store::conformance::samples;
+use umbel_store::memory::{
+    Erase, Forget, ForgetSelector, Invalidate, InvalidationReason, MemoryClass, MemoryStore,
+    erase_plan,
+};
 use umbel_store::{
-    DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore, Node, SearchIndex, Sensitivity,
+    Actor, ActorKind, DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore, Node, Origin,
+    ReaderFilter, SearchIndex, Sensitivity,
 };
 use umbel_store_postgres::{
     DEFAULT_ROTATE_HOURS, Keyring, KeyringBackend, PgDocumentStore, PgGraphStore, PgIndex,
-    PgSpaceContext, PostgresKeyring, SchemaName, TestKeyService, encode_hex, migrate_keyring,
-    migrate_meta, migrate_space,
+    PgMemoryStore, PgSpaceContext, PostgresKeyring, SchemaName, TestKeyService, encode_hex,
+    migrate_keyring, migrate_meta, migrate_space,
 };
 use umbel_testkit_pg::PgCluster;
 
@@ -51,6 +56,23 @@ const CANARIES: &[(&str, &str)] = &[
     ("principal", "human:cnry-princ-c3d4e5f60718293a-vega"),
     ("index_title", "CNRY-IDXTITLE-d4e5f60718293a4b-lyra"),
     ("index_body", "CNRY-IDXBODY-e5f60718293a4b5c-orion"),
+    ("mem_subject", "CNRY-MEMSUBJ-d4e5f60718293a4b-rigel"),
+    ("mem_text", "CNRY-MEMTEXT-e5f60718293a4b5c-altair"),
+    ("mem_tag", "cnry-memtag-f60718293a4b5c6d-deneb"),
+    ("mem_project", "cnry-memproj-0718293a4b5c6d7e-capella"),
+    ("mem_agent_id", "cnry-memagid-18293a4b5c6d7e8f-spica"),
+    ("mem_agent_label", "cnry-memlbl-293a4b5c6d7e8f90-antares"),
+    ("mem_session", "cnry-memsess-3a4b5c6d7e8f90a1-pollux"),
+    ("mem_capture_key", "cnry-memcap-4b5c6d7e8f90a1b2-procyon"),
+    ("mem_inv_note", "CNRY-MEMINV-5c6d7e8f90a1b2c3-canopus"),
+    ("mem_forgot_subj", "CNRY-MEMFORGS-6d7e8f90a1b2c3d4-sirius"),
+    ("mem_forgot_text", "CNRY-MEMFORGT-7e8f90a1b2c3d4e5-achernar"),
+    ("mem_erased_subj", "CNRY-MEMERASS-8f90a1b2c3d4e5f6-hadar"),
+    ("mem_erased_text", "CNRY-MEMERAST-90a1b2c3d4e5f607-betel"),
+    (
+        "mem_erased_owner",
+        "human:cnry-memown-a0b1c2d3e4f50617-mira",
+    ),
 ];
 
 fn encode_base64(input: &[u8], alphabet: &[u8; 64], pad: bool) -> Vec<u8> {
@@ -148,12 +170,8 @@ fn collect_files(root: &Path, out: &mut Vec<PathBuf>) {
     for entry in entries {
         let entry = entry.unwrap_or_else(|e| panic!("dir entry in {} failed: {e}", root.display()));
         let path = entry.path();
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(m) => m,
-            // Transient PostgreSQL temp/stat files can vanish concurrently while the server runs.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => panic!("symlink_metadata {} failed: {e}", path.display()),
-        };
+        let meta = fs::symlink_metadata(&path)
+            .unwrap_or_else(|e| panic!("symlink_metadata {} failed: {e}", path.display()));
         if meta.is_dir() {
             collect_files(&path, out);
         } else if meta.is_file() {
@@ -195,7 +213,7 @@ fn run_pg_dump(cluster: &PgCluster) -> Vec<u8> {
 
 #[test]
 fn canary_absent_from_pgdata_wal_and_pg_dump() {
-    let content_cluster = PgCluster::start().expect("content cluster");
+    let mut content_cluster = PgCluster::start().expect("content cluster");
     let keyring_cluster = PgCluster::start().expect("keyring cluster");
     let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
     let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
@@ -230,7 +248,9 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
     let docs = PgDocumentStore::new(ctx.clone());
     let graph = PgGraphStore::new(ctx.clone());
     let idx_cache = tempfile::tempdir().expect("canary idx cache");
-    let index = PgIndex::open(ctx, idx_cache.path(), Duration::from_secs(5)).expect("canary index");
+    let index =
+        PgIndex::open(ctx.clone(), idx_cache.path(), Duration::from_secs(5)).expect("canary index");
+    let memory = PgMemoryStore::new(ctx);
 
     let canary = |key: &str| -> &'static str {
         CANARIES
@@ -360,17 +380,140 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
         .expect("index replace");
     idx_writer.commit(head).expect("index commit");
 
-    // Force PostgreSQL to flush dirty shared buffers to PGDATA and rotate WAL so every written
-    // page and WAL record is materialized on disk before scanning.
-    content_cluster
-        .run_sql_tcp(
-            content_cluster.superuser(),
-            "CHECKPOINT; SELECT pg_catalog.pg_switch_wal();",
+    // 6. Memory records carrying canaries in scope values (project, agent id/model, session,
+    //    capture_key), tags, subject, text, invalidation note, forgotten record, and erased record.
+    let mem_owner = canary("principal");
+    let mem_access = &[access_tok, "space"];
+    let mut live_mem = samples::memory_entry(
+        1,
+        mem_owner,
+        mem_access,
+        canary("mem_subject"),
+        canary("mem_text"),
+    );
+    live_mem.scope.space = "canary-space".to_owned();
+    live_mem.scope.project = Some(canary("mem_project").to_owned());
+    live_mem.scope.session = Some(canary("mem_session").to_owned());
+    live_mem.scope.agent = Some(Actor {
+        kind: ActorKind::Agent,
+        id: Some(canary("mem_agent_id").to_owned()),
+        label: Some(canary("mem_agent_label").to_owned()),
+        on_behalf_of: None,
+    });
+    live_mem.tags = vec![canary("mem_tag").to_owned()];
+    live_mem.envelope.space = "canary-space".to_owned();
+    live_mem.envelope.access = vec![access_tok.to_owned(), "space".to_owned()];
+    live_mem.envelope.origin = Origin::UserStated;
+    live_mem.class = MemoryClass::Semantic;
+    samples::agree(&mut live_mem);
+    let mut mem_batch = samples::memory_batch(samples::MEMORY_AT, vec![live_mem]);
+    mem_batch.capture_key = Some(canary("mem_capture_key").to_owned());
+    let live_receipt = memory.write(mem_batch).expect("write live canary memory");
+    let live_mem_id = live_receipt.entries[0].id.clone();
+
+    let reader = ReaderFilter::tokens(vec![access_tok.to_owned(), "space".to_owned()])
+        .expect("canary reader");
+    memory
+        .invalidate(
+            Invalidate {
+                id: live_mem_id,
+                at: samples::MEMORY_AT + 1_000,
+                valid_until: samples::MEMORY_AT + 500,
+                by: mem_owner.to_owned(),
+                reason: InvalidationReason::Outdated,
+                note: Some(canary("mem_inv_note").to_owned()),
+                expect_version: Some(1),
+                trace_id: Some("trace-canary-inv".to_owned()),
+            },
+            &reader,
         )
-        .expect("checkpoint and switch wal");
+        .expect("invalidate canary memory");
+
+    // Forgotten memory record (verify deleted keys/rows/WAL never leak plaintext).
+    let mut forgot_mem = samples::memory_entry(
+        2,
+        mem_owner,
+        mem_access,
+        canary("mem_forgot_subj"),
+        canary("mem_forgot_text"),
+    );
+    forgot_mem.scope.space = "canary-space".to_owned();
+    forgot_mem.envelope.space = "canary-space".to_owned();
+    samples::agree(&mut forgot_mem);
+    let forgot_receipt = memory
+        .write(samples::memory_batch(
+            samples::MEMORY_AT + 2_000,
+            vec![forgot_mem],
+        ))
+        .expect("write forgotten canary memory");
+    let forgot_id = forgot_receipt.entries[0].id.clone();
+    memory
+        .forget(Forget {
+            owner: mem_owner.to_owned(),
+            equivalents: vec![],
+            selector: ForgetSelector::Ids(vec![forgot_id]),
+            at: samples::MEMORY_AT + 3_000,
+            trace_id: Some("trace-canary-forget".to_owned()),
+        })
+        .expect("forget canary memory");
+
+    // Erased memory record (blind erasure + erasure outbox).
+    let erased_owner = canary("mem_erased_owner");
+    let mut erased_mem = samples::memory_entry(
+        3,
+        erased_owner,
+        &[&format!("principal:{erased_owner}")],
+        canary("mem_erased_subj"),
+        canary("mem_erased_text"),
+    );
+    erased_mem.scope.space = "canary-space".to_owned();
+    erased_mem.envelope.space = "canary-space".to_owned();
+    samples::agree(&mut erased_mem);
+    memory
+        .write(samples::memory_batch(
+            samples::MEMORY_AT + 4_000,
+            vec![erased_mem],
+        ))
+        .expect("write erased canary memory");
+    let targets = memory
+        .erase_targets(&[erased_owner.to_owned()], None)
+        .expect("erase_targets canary memory");
+    memory
+        .erase(Erase {
+            owners: vec![erased_owner.to_owned()],
+            ids: None,
+            plan: erase_plan(&targets),
+            request: None,
+            at: samples::MEMORY_AT + 5_000,
+            trace_id: Some("trace-canary-erase".to_owned()),
+        })
+        .expect("erase canary memory");
 
     // Dump the entire database as superuser (bypasses RLS, dumps every table and column).
     let dump_bytes = run_pg_dump(&content_cluster);
+
+    // Close all client handles and background index maintenance, flush dirty shared buffers and
+    // WAL with `CHECKPOINT`, and stop the cluster cleanly so PGDATA (including `pg_wal/`) is
+    // completely quiescent and every file can be read without skipping `NotFound`.
+    drop(memory);
+    drop(index);
+    drop(graph);
+    drop(docs);
+    drop(content_admin);
+    content_cluster
+        .run_sql_tcp(content_cluster.superuser(), "CHECKPOINT;")
+        .expect("checkpoint content cluster");
+    content_cluster
+        .shutdown()
+        .expect("stop content cluster cleanly before scanning PGDATA");
+    assert!(
+        content_cluster.pid().is_none(),
+        "content cluster must be stopped before scanning PGDATA"
+    );
+    assert!(
+        !content_cluster.data_dir().join("postmaster.pid").exists(),
+        "clean fast shutdown must remove postmaster.pid before PGDATA scan"
+    );
 
     // Positive control: confirm `pg_dump` actually contains the schema name and plain `collection`
     // column so the scanner is proven active against the real database contents.
@@ -396,8 +539,9 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
         );
     }
 
-    // 2. Scan every file in PGDATA (heap files under `base/`, WAL segments under `pg_wal/`,
-    //    `global/`, etc.), requiring readable heap and WAL files with separate positive controls.
+    // 2. Scan every file in the stopped PGDATA (heap files under `base/`, WAL segments under
+    //    `pg_wal/`, `global/`, etc.), requiring readable heap and WAL files with separate positive
+    //    controls and zero skipped `NotFound` files.
     let mut pgdata_files = Vec::new();
     collect_files(content_cluster.data_dir(), &mut pgdata_files);
     assert!(
@@ -412,11 +556,8 @@ fn canary_absent_from_pgdata_wal_and_pg_dump() {
     for path in &pgdata_files {
         let is_wal = path.components().any(|c| c.as_os_str() == "pg_wal");
         let is_base = path.components().any(|c| c.as_os_str() == "base");
-        let bytes = match fs::read(path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !is_wal && !is_base => continue,
-            Err(e) => panic!("failed to read PGDATA file {}: {e}", path.display()),
-        };
+        let bytes = fs::read(path)
+            .unwrap_or_else(|e| panic!("failed to read PGDATA file {}: {e}", path.display()));
         if is_base && !bytes.is_empty() {
             heap_files_read += 1;
             if contains_subslice(&bytes, plain_control_collection.as_bytes()) {

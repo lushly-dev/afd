@@ -820,9 +820,9 @@ impl PgKeyAdmin {
                 let remaining = count_rows_below_epoch(&tx, &schema, current_epoch).await?;
                 if rotated == 0 && remaining > 0 {
                     let stuck = tables_with_rows_below_epoch(&tx, &schema, current_epoch).await?;
-                    return Err(StoreError::Unsupported(format!(
+                    return Err(StoreError::Corrupt(format!(
                         "cannot rewrap {remaining} remaining row(s) below epoch {current_epoch} in \
-                         table(s) [{}] (dependent memory table rotation lands in step 4e)",
+                         table(s) [{}]",
                         stuck.join(", ")
                     )));
                 }

@@ -39,21 +39,32 @@ const MAX_TOKEN_SIZE: usize = 32768;
 /// Each is lower-cased, folded, stemmed and capped as the module documentation describes; their
 /// number is the column size FTS5 records for `text`.
 pub fn tokens(text: &str) -> Vec<String> {
+    token_spans(text).into_iter().map(|(_, _, t)| t).collect()
+}
+
+/// The `(byte_start, byte_end, stemmed_token)` spans of `text` as FTS5's
+/// `porter unicode61 remove_diacritics 2` tokenizes them, in order.
+///
+/// Shares the exact character-class rules (`L* N* Co`, unassigned code points, diacritics, and
+/// U+FFFE/U+FFFF separator mapping) with [`tokens`], so snippet highlighting matches FTS5
+/// boundaries byte-for-byte.
+pub fn token_spans(text: &str) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
-    let mut chars = text.chars().peekable();
+    let mut chars = text.char_indices().peekable();
     let mut token = Vec::new();
     loop {
         // Skip separators; a token starts at the first token character.
-        let first = loop {
+        let (start, first) = loop {
             match chars.next() {
                 None => return out,
-                Some(c) if starts_token(c) => break c,
+                Some((idx, c)) if starts_token(c) => break (idx, c),
                 Some(_) => {}
             }
         };
+        let mut end = start + first.len_utf8();
         token.clear();
         push_folded(&mut token, first);
-        while let Some(&c) = chars.peek() {
+        while let Some(&(idx, c)) = chars.peek() {
             if c.is_ascii() {
                 if !unicode::is_ascii_token(c as u8) {
                     break;
@@ -65,9 +76,10 @@ pub fn tokens(text: &str) -> Vec<String> {
                 }
             }
             push_folded(&mut token, c);
+            end = idx + c.len_utf8();
             chars.next();
         }
-        out.push(indexed(&stem(&token)));
+        out.push((start, end, indexed(&stem(&token))));
     }
 }
 

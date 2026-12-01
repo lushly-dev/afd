@@ -42,6 +42,7 @@ pub mod graph;
 pub mod index;
 pub mod keyring;
 pub mod keyservice;
+pub mod memory;
 pub mod migrate;
 pub mod mirrors;
 mod records;
@@ -91,6 +92,9 @@ pub use keyservice::{
     Destroyed, KeyHandle, KeyService, KeyServiceDescriptor, KeyServiceError, KeyServiceKind,
     KeyState, Pkcs11Config, Pkcs11KeyService,
 };
+pub use memory::PgMemoryStore;
+#[cfg(feature = "testkit")]
+pub use memory::testkit_carry::carry_memory_keys_after_import;
 pub use migrate::{
     MigrationReport, MigrationStatus, RlsCheckReport, check_database_schemas, check_rls,
     check_schema_version, drop_space_schema, migrate_meta, migrate_space,

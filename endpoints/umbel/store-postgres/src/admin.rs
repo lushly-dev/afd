@@ -691,6 +691,13 @@ impl StoreAdmin for PgSpaceAdmin {
                         chunks: index_chunks,
                         bytes: index_bytes,
                     };
+                    let memory_key_status = if head.memory_rev > 0 {
+                        Some(umbel_store::MemoryStore::key_status(
+                            &crate::memory::PgMemoryStore::new(self.ctx.clone()),
+                        )?)
+                    } else {
+                        None
+                    };
                     return Ok(SpaceShow {
                         space: self.ctx.space_id.clone(),
                         backend: BackendKind::Postgres,
@@ -711,7 +718,7 @@ impl StoreAdmin for PgSpaceAdmin {
                             database_bytes: 0,
                             wal_bytes: 0,
                             keys_bytes: 0,
-                            key_status: None,
+                            key_status: memory_key_status,
                         },
                         epochs,
                         frozen,
@@ -820,12 +827,16 @@ impl StoreAdmin for PgSpaceAdmin {
                     )
                     .await
                     .map_err(|e| map_pg_error(&e))?;
+                let mem_check = crate::memory::archive::check_memory_in_tx(
+                    &tx, s, &space_c, &head, keys_ref,
+                )
+                .await?;
 
                 let mut findings = Vec::new();
-                let mut seal_errors: Vec<String> = Vec::new();
+                let mut seal_errors: Vec<String> = mem_check.seal_errors;
                 let mut index_seal_errors: Vec<String> = Vec::new();
-                let mut access_errors: Vec<String> = Vec::new();
-                let mut log_errors: Vec<String> = Vec::new();
+                let mut access_errors: Vec<String> = mem_check.access_errors;
+                let mut log_errors: Vec<String> = mem_check.log_errors;
 
                 // Verify sealed index tables inside the same REPEATABLE READ snapshot using its
                 // own error cap so damaged index rows cannot crowd out document/record seal

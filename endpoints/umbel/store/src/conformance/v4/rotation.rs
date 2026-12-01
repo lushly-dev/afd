@@ -187,7 +187,7 @@ fn write_more(stores: &Stores, n: u64) -> Result<Rev, String> {
                     ADA,
                     &[P_ADA],
                     "Rotated",
-                    "written mid-rotation",
+                    &format!("written mid-rotation {n}"),
                 )],
             ))
             .ctx("memory write")?;
