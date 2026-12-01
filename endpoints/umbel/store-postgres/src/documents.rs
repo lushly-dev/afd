@@ -9,8 +9,8 @@ use std::sync::Arc;
 use serde_json::Value;
 use tokio_postgres::Transaction;
 use umbel_store::lane::{
-    Decided, DeclaredPut, FindPage, LaneRecord, LaneStatus, LaneWrite, Marked, MatchPage,
-    MatchVectors, OwnInfo, OwnMark, RecordDecision, RecordDecl, RecordFind, RecordMatch,
+    Decided, DeclaredPut, FindPage, LaneLimits, LaneRecord, LaneStatus, LaneWrite, Marked,
+    MatchPage, MatchVectors, OwnInfo, OwnMark, RecordDecision, RecordDecl, RecordFind, RecordMatch,
     ReindexReport, StandingView,
 };
 use umbel_store::{
@@ -20,9 +20,9 @@ use umbel_store::{
 };
 
 use crate::documents_codec::{
-    CHANGE_FULL_SELECT, DOC_FULL_SELECT, DOC_HEAD_SELECT, StoredDocumentMeta, check_expect,
-    doc_meta_from_head, open_change_full, open_document_full, open_document_head, seal_change_row,
-    seal_document_row, sync_graph_origin_access,
+    CHANGE_FULL_SELECT, DOC_FULL_SELECT, DOC_HEAD_SELECT, check_expect, doc_meta_from_head,
+    open_change_full, open_document_full, open_document_head, seal_change_row, seal_document_row,
+    sync_graph_origin_access,
 };
 use crate::error::{map_pg_error, map_pool_error};
 use crate::mirrors::{DocumentMirror, DocumentRowColumns};
@@ -31,7 +31,7 @@ use crate::records::{
 };
 use crate::seal::{
     AAD_VERSION_V2, LookupDomain, PaddingBucket, ValueAad, canonical_access_tokens, open_mirror,
-    open_value, seal_value, unwrap_data_key,
+    open_value, unwrap_data_key,
 };
 use crate::space::{
     ListScope, MAX_EPOCH_RETRIES, PgSpaceContext, SortedIdKey, all_epoch_lookups,
@@ -43,13 +43,30 @@ use crate::tx::{TxAccess, TxMode, begin_space_write_tx, next_doc_rev};
 #[derive(Debug, Clone)]
 pub struct PgDocumentStore {
     ctx: PgSpaceContext,
+    lane_limits: LaneLimits,
 }
 
 impl PgDocumentStore {
-    /// Construct a [`PgDocumentStore`] sharing `ctx`.
+    /// Construct a [`PgDocumentStore`] sharing `ctx` with default [`LaneLimits`].
     #[must_use]
     pub fn new(ctx: PgSpaceContext) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            lane_limits: LaneLimits::default(),
+        }
+    }
+
+    /// Override the record-lane posting and rebuild-chunk bounds (used by conformance tests).
+    #[must_use]
+    pub fn with_lane_limits(mut self, lane_limits: LaneLimits) -> Self {
+        self.lane_limits = lane_limits;
+        self
+    }
+
+    /// Active record-lane bounds.
+    #[must_use]
+    pub fn lane_limits(&self) -> LaneLimits {
+        self.lane_limits
     }
 
     /// Underlying shared space context.
@@ -170,7 +187,7 @@ impl PgDocumentStore {
                         &doc_c,
                         rev,
                         held_hash,
-                        prev_own,
+                        prev_own.clone(),
                     )?;
 
                     // Step 4b writer contract: if the replaced row lived on an older epoch, remove
@@ -228,6 +245,28 @@ impl PgDocumentStore {
                     )
                     .await
                     .map_err(|e| map_pg_error(&e))?;
+
+                    let standing_own =
+                        crate::lane::codec::StoredDocOwn::from_opt_value(prev_own.as_ref())?;
+                    crate::lane::codec::upsert_doc_standing(
+                        &tx,
+                        &schema_c,
+                        &space_c,
+                        head.current_epoch,
+                        cur_ek,
+                        cur_lk,
+                        &head.live_epochs,
+                        &keys_c,
+                        &crate::lane::codec::StoredDocStanding {
+                            doc_id: doc_c.id.clone(),
+                            rev,
+                            collection: doc_c.collection.clone(),
+                            content_hash: doc_c.content_hash.as_str().to_owned(),
+                            held,
+                            own: standing_own,
+                        },
+                    )
+                    .await?;
 
                     let change = seal_change_row(
                         &space_c,
@@ -317,13 +356,6 @@ pub(crate) fn check_limit(limit: u32, max: u32) -> Result<(), StoreError> {
     }
 }
 
-fn unsupported_lane<T>() -> Result<T, StoreError> {
-    umbel_store::blocking::check()?;
-    Err(StoreError::Unsupported(
-        "declared record lane methods are not implemented on PostgreSQL schema v1".to_owned(),
-    ))
-}
-
 impl DocumentStore for PgDocumentStore {
     fn put_document(&self, doc: DocumentWrite, expect: Expect) -> Result<DocMeta, StoreError> {
         self.write_document(doc, expect, false)
@@ -338,7 +370,11 @@ impl DocumentStore for PgDocumentStore {
         check_identifier("a document id", doc)?;
 
         let hint = self.ctx.read_head_hint()?;
-        let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
+        let mut needed = hint.live_epochs;
+        if !needed.contains(&hint.current_epoch) {
+            needed.push(hint.current_epoch);
+        }
+        let mut keys = self.ctx.preload_epochs(&needed)?;
         let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
@@ -355,12 +391,15 @@ impl DocumentStore for PgDocumentStore {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let (tx, head) =
                     begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !keys_c.contains_key(ep))
-                    .collect();
+                let mut missing = Vec::new();
+                if !keys_c.contains_key(&head.current_epoch) {
+                    missing.push(head.current_epoch);
+                }
+                for &ep in &head.live_epochs {
+                    if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
+                        missing.push(ep);
+                    }
+                }
                 if !missing.is_empty() {
                     return Ok(Err(missing));
                 }
@@ -410,35 +449,36 @@ impl DocumentStore for PgDocumentStore {
                     return Ok(Ok(true));
                 }
 
-                let rev = parse_rev_i64(opened.mirror.rev)?;
-                let new_meta = StoredDocumentMeta {
-                    record_json: opened.meta.record_json,
-                    held_hash: Some(hash_c.as_str().to_owned()),
-                    own: opened.meta.own,
-                };
-                let payload = serde_json::to_vec(&new_meta)
-                    .map_err(|e| StoreError::Corrupt(format!("document meta json: {e}")))?;
-                let sealed_meta = seal_value(
-                    &opened.dk,
-                    &ValueAad {
-                        space_id: &space_c,
-                        table: "documents",
-                        row_id: &opened.mirror.id,
-                        rev,
-                        column: "sealed_meta",
-                    },
-                    &payload,
-                    PaddingBucket::Content,
-                )?;
-                tx.execute(
-                    &format!(
-                        "UPDATE {s}.documents SET sealed_meta = $1 \
-                         WHERE id_lookup OPERATOR(pg_catalog.=) $2"
-                    ),
-                    &[&sealed_meta, &opened.id_lookup],
+                let mut opened = opened;
+                opened.meta.held_hash = Some(hash_c.as_str().to_owned());
+                let (cur_ek, cur_lk) =
+                    keys_c
+                        .get(&head.current_epoch)
+                        .ok_or(StoreError::EpochMissing {
+                            epoch: head.current_epoch,
+                        })?;
+                crate::lane::standing::update_document_meta_at_current_epoch(
+                    &tx,
+                    &schema_c,
+                    &space_c,
+                    head.current_epoch,
+                    cur_ek,
+                    cur_lk,
+                    &mut opened,
                 )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
+                .await?;
+                crate::lane::codec::sync_doc_standing_from_head(
+                    &tx,
+                    &schema_c,
+                    &space_c,
+                    head.current_epoch,
+                    cur_ek,
+                    cur_lk,
+                    &head.live_epochs,
+                    &keys_c,
+                    &opened,
+                )
+                .await?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
                 Ok(Ok(true))
             })?;
@@ -575,6 +615,14 @@ impl DocumentStore for PgDocumentStore {
                 )
                 .await
                 .map_err(|e| map_pg_error(&e))?;
+                crate::lane::codec::delete_doc_standing(
+                    &tx,
+                    &schema_c,
+                    &doc_id,
+                    &head.live_epochs,
+                    &keys_c,
+                )
+                .await?;
 
                 let (cur_ek, cur_lk) =
                     keys_c
@@ -1064,116 +1112,162 @@ impl DocumentStore for PgDocumentStore {
 
     fn put_declared_record(
         &self,
-        _ns: &str,
-        _decl: &RecordDecl,
-        _id: &str,
-        _body: Value,
-        _envelope: Envelope,
-        _expect: Expect,
-        _lane: LaneWrite,
-        _writer: &ReaderFilter,
+        ns: &str,
+        decl: &RecordDecl,
+        id: &str,
+        body: Value,
+        envelope: Envelope,
+        expect: Expect,
+        lane: LaneWrite,
+        writer: &ReaderFilter,
     ) -> Result<DeclaredPut, StoreError> {
-        unsupported_lane()
+        crate::lane::write::put_declared_record_impl(
+            &self.ctx, ns, decl, id, body, envelope, expect, lane, writer,
+        )
     }
 
     fn put_record_vector(
         &self,
-        _ns: &str,
-        _decl: &RecordDecl,
-        _id: &str,
-        _digest: &[u8; 32],
-        _model: &ModelId,
-        _vector: Vec<f32>,
+        ns: &str,
+        decl: &RecordDecl,
+        id: &str,
+        digest: &[u8; 32],
+        model: &ModelId,
+        vector: Vec<f32>,
     ) -> Result<bool, StoreError> {
-        unsupported_lane()
+        crate::lane::write::put_record_vector_impl(&self.ctx, ns, decl, id, digest, model, vector)
     }
 
     fn read_record(
         &self,
-        _ns: &str,
-        _decl: &RecordDecl,
-        _id: &str,
-        _view: &StandingView,
-        _reader: &ReaderFilter,
+        ns: &str,
+        decl: &RecordDecl,
+        id: &str,
+        view: &StandingView,
+        reader: &ReaderFilter,
     ) -> Result<Option<LaneRecord>, StoreError> {
-        unsupported_lane()
+        crate::lane::read::read_record_impl(&self.ctx, ns, decl, id, view, reader)
     }
 
     fn find_records(
         &self,
-        _ns: &str,
-        _decl: &RecordDecl,
-        _query: &RecordFind,
-        _view: &StandingView,
-        _reader: &ReaderFilter,
+        ns: &str,
+        decl: &RecordDecl,
+        query: &RecordFind,
+        view: &StandingView,
+        reader: &ReaderFilter,
     ) -> Result<FindPage, StoreError> {
-        unsupported_lane()
+        crate::lane::read::find_records_impl(
+            &self.ctx,
+            self.lane_limits,
+            ns,
+            decl,
+            query,
+            view,
+            reader,
+        )
     }
 
     fn match_records(
         &self,
-        _ns: &str,
-        _decl: &RecordDecl,
-        _query: &RecordMatch,
-        _vectors: Option<&MatchVectors>,
-        _view: &StandingView,
-        _reader: &ReaderFilter,
+        ns: &str,
+        decl: &RecordDecl,
+        query: &RecordMatch,
+        vectors: Option<&MatchVectors>,
+        view: &StandingView,
+        reader: &ReaderFilter,
     ) -> Result<MatchPage, StoreError> {
-        unsupported_lane()
+        crate::lane::matching::match_records_impl(
+            &self.ctx,
+            self.lane_limits,
+            ns,
+            decl,
+            query,
+            vectors,
+            view,
+            reader,
+        )
     }
 
     fn decide_record(
         &self,
-        _ns: &str,
-        _decl: &RecordDecl,
-        _id: &str,
-        _decision: RecordDecision,
-        _view: &StandingView,
-        _reader: &ReaderFilter,
+        ns: &str,
+        decl: &RecordDecl,
+        id: &str,
+        decision: RecordDecision,
+        view: &StandingView,
+        reader: &ReaderFilter,
     ) -> Result<Decided, StoreError> {
-        unsupported_lane()
+        crate::lane::standing::decide_record_impl(&self.ctx, ns, decl, id, decision, view, reader)
     }
 
     fn mark_document_own(
         &self,
-        _mark: OwnMark,
-        _reader: &ReaderFilter,
+        mark: OwnMark,
+        reader: &ReaderFilter,
     ) -> Result<Marked, StoreError> {
-        unsupported_lane()
+        crate::lane::standing::mark_document_own_impl(&self.ctx, mark, reader)
     }
 
     fn unmark_document_own(
         &self,
-        _doc: &str,
-        _at: &str,
-        _trace_id: Option<&str>,
-        _reader: &ReaderFilter,
+        doc: &str,
+        at: &str,
+        trace_id: Option<&str>,
+        reader: &ReaderFilter,
     ) -> Result<Rev, StoreError> {
-        unsupported_lane()
+        crate::lane::standing::unmark_document_own_impl(&self.ctx, doc, at, trace_id, None, reader)
+    }
+
+    fn unmark_document_own_by(
+        &self,
+        doc: &str,
+        at: &str,
+        trace_id: Option<&str>,
+        by: Option<&str>,
+        reader: &ReaderFilter,
+    ) -> Result<Rev, StoreError> {
+        crate::lane::standing::unmark_document_own_impl(&self.ctx, doc, at, trace_id, by, reader)
     }
 
     fn document_own(
         &self,
-        _doc: &str,
-        _view: &StandingView,
-        _reader: &ReaderFilter,
+        doc: &str,
+        view: &StandingView,
+        reader: &ReaderFilter,
     ) -> Result<Option<OwnInfo>, StoreError> {
-        unsupported_lane()
+        crate::lane::standing::document_own_impl(&self.ctx, doc, view, reader)
     }
 
     fn reindex_records(
         &self,
-        _ns: &str,
-        _decl: &RecordDecl,
-        _scan: &dyn Fn(&str) -> Vec<MemoryFlag>,
-        _embedder: Option<&dyn Embedder>,
-        _vectors_only: bool,
+        ns: &str,
+        decl: &RecordDecl,
+        scan: &dyn Fn(&str) -> Vec<MemoryFlag>,
+        embedder: Option<&dyn Embedder>,
+        vectors_only: bool,
     ) -> Result<ReindexReport, StoreError> {
-        unsupported_lane()
+        crate::lane::reindex::reindex_records_impl(
+            &self.ctx,
+            self.lane_limits,
+            ns,
+            decl,
+            scan,
+            embedder,
+            vectors_only,
+        )
     }
 
-    fn lane_status(&self, _ns: &str, _decl: &RecordDecl) -> Result<LaneStatus, StoreError> {
-        unsupported_lane()
+    fn lane_state(
+        &self,
+        ns: &str,
+        decl: &RecordDecl,
+    ) -> Result<umbel_store::lane::LaneState, StoreError> {
+        crate::lane::status::lane_state_only_impl(&self.ctx, ns, decl)
+    }
+
+    fn lane_status(&self, ns: &str, decl: &RecordDecl) -> Result<LaneStatus, StoreError> {
+        crate::lane::status::lane_status_impl(&self.ctx, ns, decl)
     }
 }
 

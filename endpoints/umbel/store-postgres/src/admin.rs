@@ -45,6 +45,15 @@ use crate::tx::{
 /// Non-`head` per-space data tables deleted during retirement step 3, in FK-safe order.
 const RETIRE_DATA_TABLES: &[&str] = &[
     "documents",
+    "doc_standing",
+    "record_terms",
+    "record_keys",
+    "record_vectors",
+    "record_evidence",
+    "record_charges",
+    "record_decisions",
+    "record_lane",
+    "record_kinds",
     "records",
     "changes",
     "graph_nodes",
@@ -228,6 +237,15 @@ impl PgSpaceAdmin {
             tx.execute(
                 &format!(
                     "UPDATE {s}.index_meta SET generation = 0, applied_rev = 0, updated_at = 0 \
+                     WHERE id OPERATOR(pg_catalog.=) 1"
+                ),
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            tx.execute(
+                &format!(
+                    "UPDATE {s}.record_lane_meta SET next_lane = 0 \
                      WHERE id OPERATOR(pg_catalog.=) 1"
                 ),
                 &[],
@@ -848,6 +866,15 @@ impl StoreAdmin for PgSpaceAdmin {
                     keys_ref,
                     &mut index_seal_errors,
                     10,
+                )
+                .await?;
+
+                crate::lane::check::verify_lane_tables_in_tx(
+                    &tx,
+                    &schema_c,
+                    &space_c,
+                    keys_ref,
+                    &mut findings,
                 )
                 .await?;
 

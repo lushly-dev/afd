@@ -1,5 +1,5 @@
 //! Forced row-level security tests (phase 6 specification, section 4.5):
-//! runs a deliberately unfiltered `SELECT` on EVERY table (`umbel_meta` and all 20 space tables)
+//! runs a deliberately unfiltered `SELECT` on EVERY table (`umbel_meta` and all 30 space tables)
 //! under each conformance reader (`outsider`, `engineer`, `ada`), under no declared mode, under
 //! missing/empty `umbel.reader`, under every privileged mode, and as the table owner (`FORCE ROW
 //! LEVEL SECURITY`).
@@ -35,7 +35,7 @@ const ACCESS_SHAPES: &[&[&str]] = &[
     &["group:secret"],
 ];
 
-/// Identifying `bytea` column for each of the 11 access-checked tables (seeded with `row-{idx}`).
+/// Identifying `bytea` column for each of the 17 access-checked tables (seeded with `row-{idx}`).
 const ACCESS_TABLE_ID_COLS: &[(&str, &str)] = &[
     ("documents", "id_lookup"),
     ("records", "id_lookup"),
@@ -48,6 +48,12 @@ const ACCESS_TABLE_ID_COLS: &[(&str, &str)] = &[
     ("memory_partitions", "partition_id"),
     ("memory_terms", "record_lookup"),
     ("memory_changes", "record_lookup"),
+    ("record_lane", "id_lookup"),
+    ("record_terms", "term_lookup"),
+    ("record_keys", "value_lookup"),
+    ("record_vectors", "wrapped_key"),
+    ("record_evidence", "doc_lookup"),
+    ("record_decisions", "id_lookup"),
 ];
 
 fn expected_visible_ids(reader_tokens: &[String]) -> Vec<Vec<u8>> {
@@ -111,7 +117,8 @@ async fn seed_all_tables(client: &mut Client, schema: &SchemaName) {
     .await
     .expect("seed meta index_files");
 
-    // Seed remaining SPACE_SHARED_TABLES (`head`, `graph_applied`, `index_meta` already have 1 row).
+    // Seed remaining SPACE_SHARED_TABLES (`head`, `graph_applied`, `index_meta`, `record_lane_meta`
+    // already have 1 row).
     tx.execute(
         &format!(
             "INSERT INTO {s}.index_atomic \
@@ -141,8 +148,28 @@ async fn seed_all_tables(client: &mut Client, schema: &SchemaName) {
     )
     .await
     .expect("seed index_chunks");
+    tx.execute(
+        &format!(
+            "INSERT INTO {s}.record_kinds \
+             (ns, kind, decl_hash, decl_json, stale, generation, postings, updated_rev) \
+             VALUES ('fixture', 'note', 'hash', '{{}}', false, 1, 0, 1)"
+        ),
+        &[],
+    )
+    .await
+    .expect("seed record_kinds");
+    tx.execute(
+        &format!(
+            "INSERT INTO {s}.doc_standing \
+             (id_lookup, epoch, wrapped_key, sealed_attest, sealed_mirror) \
+             VALUES ($1, 1, $1, $1, $1)"
+        ),
+        &[&b],
+    )
+    .await
+    .expect("seed doc_standing");
 
-    // Seed all 11 SPACE_ACCESS_TABLES with one row per access shape (6 rows each).
+    // Seed all 17 SPACE_ACCESS_TABLES with one row per access shape (6 rows each).
     for (idx, shape) in ACCESS_SHAPES.iter().enumerate() {
         let id_bytes = format!("row-{idx}").into_bytes();
         let rev = (idx + 1) as i64;
@@ -162,17 +189,20 @@ async fn seed_all_tables(client: &mut Client, schema: &SchemaName) {
         .await
         .expect("seed documents");
 
-        tx.execute(
-            &format!(
-                "INSERT INTO {s}.records \
-                 (ns, kind, id_lookup, rev, epoch, updated_at, access, wrapped_key, \
-                  sealed_id, sealed_body, sealed_meta, sealed_mirror) \
-                 VALUES ('fixture', 'note', $1, $2, 1, 1, $3, $1, $1, $1, $1, $1)"
-            ),
-            &[&id_bytes, &rev, &access],
-        )
-        .await
-        .expect("seed records");
+        let rec_uid: i64 = tx
+            .query_one(
+                &format!(
+                    "INSERT INTO {s}.records \
+                     (ns, kind, id_lookup, rev, epoch, updated_at, access, wrapped_key, \
+                      sealed_id, sealed_body, sealed_meta, sealed_mirror) \
+                     VALUES ('fixture', 'note', $1, $2, 1, 1, $3, $1, $1, $1, $1, $1) \
+                     RETURNING rec_uid"
+                ),
+                &[&id_bytes, &rev, &access],
+            )
+            .await
+            .expect("seed records")
+            .get(0);
 
         tx.execute(
             &format!(
@@ -279,9 +309,80 @@ async fn seed_all_tables(client: &mut Client, schema: &SchemaName) {
         )
         .await
         .expect("seed memory_changes");
+
+        tx.execute(
+            &format!(
+                "INSERT INTO {s}.record_lane \
+                 (lane, rec_uid, ns, kind, id_lookup, epoch, rev, created_rev, created_at, \
+                  updated_at, match_digest_lookup, n0, n1, n2, n3, affirmed_seq, access, \
+                  wrapped_key, sealed_lane, sealed_mirror) \
+                 VALUES ($1, $4, 'fixture', 'note', $2, 1, $1, $1, 1, 1, $2, 1, 0, 0, 0, NULL, \
+                         $3, $2, $2, $2)"
+            ),
+            &[&rev, &id_bytes, &access, &rec_uid],
+        )
+        .await
+        .expect("seed record_lane");
+
+        tx.execute(
+            &format!(
+                "INSERT INTO {s}.record_terms \
+                 (ns, kind, field, term_lookup, lane, tf, epoch, access) \
+                 VALUES ('fixture', 'note', 0, $1, $2, 1, 1, $3)"
+            ),
+            &[&id_bytes, &rev, &access],
+        )
+        .await
+        .expect("seed record_terms");
+
+        tx.execute(
+            &format!(
+                "INSERT INTO {s}.record_keys \
+                 (ns, kind, key_pos, value_lookup, lane, epoch, access) \
+                 VALUES ('fixture', 'note', 0, $1, $2, 1, $3)"
+            ),
+            &[&id_bytes, &rev, &access],
+        )
+        .await
+        .expect("seed record_keys");
+
+        tx.execute(
+            &format!(
+                "INSERT INTO {s}.record_vectors \
+                 (lane, model, epoch, dims, access, wrapped_key, sealed_vector, sealed_mirror) \
+                 VALUES ($1, 'm@0123456789abcdef', 1, 3, $3, $2, $2, $2)"
+            ),
+            &[&rev, &id_bytes, &access],
+        )
+        .await
+        .expect("seed record_vectors");
+
+        tx.execute(
+            &format!(
+                "INSERT INTO {s}.record_evidence \
+                 (lane, epoch, doc_lookup, verbatim, access, wrapped_key, sealed_evidence, \
+                  sealed_mirror) \
+                 VALUES ($1, 1, $2, true, $3, $2, $2, $2)"
+            ),
+            &[&rev, &id_bytes, &access],
+        )
+        .await
+        .expect("seed record_evidence");
+
+        tx.execute(
+            &format!(
+                "INSERT INTO {s}.record_decisions \
+                 (seq, ns, kind, id_lookup, epoch, decision, by_lookup, at, trace_id, access, \
+                  wrapped_key, sealed_decision, sealed_mirror) \
+                 VALUES ($1, 'fixture', 'note', $2, 1, 'affirm', $2, 1, NULL, $3, $2, $2, $2)"
+            ),
+            &[&rev, &id_bytes, &access],
+        )
+        .await
+        .expect("seed record_decisions");
     }
 
-    // Seed all 3 SPACE_PRIVILEGED_TABLES (1 row each).
+    // Seed all 4 SPACE_PRIVILEGED_TABLES (1 row each).
     tx.execute(
         &format!(
             "INSERT INTO {s}.memory_markers \
@@ -313,6 +414,16 @@ async fn seed_all_tables(client: &mut Client, schema: &SchemaName) {
     )
     .await
     .expect("seed memory_erasure_outbox");
+    tx.execute(
+        &format!(
+            "INSERT INTO {s}.record_charges \
+             (lane, ns, kind, principal_lookup, postings, epoch, wrapped_key, sealed_mirror) \
+             VALUES (1, 'fixture', 'note', $1, 1, 1, $1, $1)"
+        ),
+        &[&b],
+    )
+    .await
+    .expect("seed record_charges");
 
     tx.commit().await.expect("commit seed");
 }

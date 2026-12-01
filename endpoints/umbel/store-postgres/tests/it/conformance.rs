@@ -25,9 +25,10 @@ use serde_json::json;
 use umbel_store::admin::{KeyAdmin, RetiredMark, StoreAdmin};
 use umbel_store::archive::ArchiveItem;
 use umbel_store::conformance::{
-    BeginEpoch, CarryKeys, Damage, ENV_COUNT, ENV_ID, ENV_KIND, ENV_WRITER, Hooks, SealedRow,
-    SealedUnder, SeededFault, Stores, WROTE_PREFIX, run_child, run_groups, samples,
+    BeginEpoch, CarryKeys, Damage, ENV_COUNT, ENV_ID, ENV_KIND, ENV_WRITER, Hooks, LaneOpen,
+    SealedRow, SealedUnder, SeededFault, Stores, WROTE_PREFIX, run_child, run_groups, samples,
 };
+use umbel_store::lane::LaneLimits;
 use umbel_store::{
     ContentHash, DocGraph, DocumentStore, DocumentWrite, Edge, Envelope, Expect, GraphBatch,
     GraphStore, ListQuery, Node, ReaderFilter, StoreError,
@@ -411,6 +412,16 @@ fn pg_sealed_under(dir: &Path, _space: &str, row: SealedRow<'_>) -> Result<u64, 
     Err(StoreError::Busy)
 }
 
+fn pg_lane_open(
+    dir: &Path,
+    _space: &str,
+    limits: LaneLimits,
+) -> Result<Arc<dyn DocumentStore>, StoreError> {
+    let desc = read_descriptor(dir)?;
+    let ctx = open_context(&desc)?;
+    Ok(Arc::new(PgDocumentStore::new(ctx).with_lane_limits(limits)))
+}
+
 fn build_stores_from_dir(dir: &Path) -> Result<Stores, StoreError> {
     let desc = read_descriptor(dir)?;
     let cache_root = dir.join("index-cache");
@@ -432,6 +443,7 @@ fn build_stores_from_dir(dir: &Path) -> Result<Stores, StoreError> {
     let damage: Damage = pg_damage;
     let begin: BeginEpoch = pg_begin_epoch;
     let sealed: SealedUnder = pg_sealed_under;
+    let lane_open: LaneOpen = pg_lane_open;
 
     Ok(Stores {
         documents: docs,
@@ -439,7 +451,7 @@ fn build_stores_from_dir(dir: &Path) -> Result<Stores, StoreError> {
         index: Some(index),
         memory: Some(memory),
         memory_restore: None,
-        lane: None,
+        lane: Some(lane_open),
         admin: Some(admin),
         hooks: Hooks {
             carry_keys: Some(carry),
@@ -616,6 +628,16 @@ fn index_conformance_groups_against_postgres_and_softhsm() {
     run_conformance_with_clusters(
         "conformance::index_conformance_groups_against_postgres_and_softhsm",
         &["index", "exactness"],
+        &[],
+    );
+}
+
+// --- #3655: PostgreSQL record-lane conformance groups (`lane`, `standing`, `matching`, `quota`) ---
+#[test]
+fn lane_conformance_groups_against_postgres_and_softhsm() {
+    run_conformance_with_clusters(
+        "conformance::lane_conformance_groups_against_postgres_and_softhsm",
+        &["lane", "standing", "matching", "quota"],
         &[],
     );
 }

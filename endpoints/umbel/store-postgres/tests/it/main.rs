@@ -32,6 +32,8 @@ mod canary;
 mod conformance;
 mod connect;
 mod keyring;
+mod lane;
+mod lane_regressions;
 mod memory_lookup;
 mod migrate;
 mod rls;

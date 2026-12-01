@@ -1101,6 +1101,13 @@ mod tests {
             self.inner
                 .reindex_records(ns, decl, scan, embedder, vectors_only)
         }
+        fn lane_state(
+            &self,
+            ns: &str,
+            decl: &RecordDecl,
+        ) -> Result<umbel_store::lane::LaneState, StoreError> {
+            self.inner.lane_state(ns, decl)
+        }
         fn lane_status(&self, ns: &str, decl: &RecordDecl) -> Result<LaneStatus, StoreError> {
             self.inner.lane_status(ns, decl)
         }

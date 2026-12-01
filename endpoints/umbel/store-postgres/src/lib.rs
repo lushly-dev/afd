@@ -42,6 +42,7 @@ pub mod graph;
 pub mod index;
 pub mod keyring;
 pub mod keyservice;
+pub mod lane;
 pub mod memory;
 pub mod migrate;
 pub mod mirrors;
@@ -91,6 +92,10 @@ pub use keyservice::TestKeyService;
 pub use keyservice::{
     Destroyed, KeyHandle, KeyService, KeyServiceDescriptor, KeyServiceError, KeyServiceKind,
     KeyState, Pkcs11Config, Pkcs11KeyService,
+};
+pub use lane::mirrors::{
+    DocStandingMirror, RecordChargeMirror, RecordDecisionMirror, RecordDecisionRowColumns,
+    RecordEvidenceMirror, RecordLaneMirror, RecordLaneRowColumns, RecordVectorMirror,
 };
 pub use memory::PgMemoryStore;
 #[cfg(feature = "testkit")]

@@ -18,8 +18,8 @@ use crate::error::Result;
 use crate::graph::{Direction, Edge, EdgeKey, GraphBatch, Node, Subgraph};
 use crate::index::{ChunkHit, IndexChunk, IndexQuery};
 use crate::lane::{
-    Decided, DeclaredPut, FindPage, LaneRecord, LaneStatus, LaneWrite, Marked, MatchPage,
-    MatchVectors, OwnInfo, OwnMark, RecordDecision, RecordDecl, RecordFind, RecordMatch,
+    Decided, DeclaredPut, FindPage, LaneRecord, LaneState, LaneStatus, LaneWrite, Marked,
+    MatchPage, MatchVectors, OwnInfo, OwnMark, RecordDecision, RecordDecl, RecordFind, RecordMatch,
     ReindexReport, StandingView,
 };
 use crate::memory::MemoryFlag;
@@ -459,6 +459,16 @@ pub trait DocumentStore: Send + Sync {
         embedder: Option<&dyn Embedder>,
         vectors_only: bool,
     ) -> Result<ReindexReport>;
+
+    /// Whether a declared kind's lane is ready for `decl`, without scanning record counts or
+    /// decrypting records. Defaults to [`Self::lane_status`]'s `state`; backends with shared
+    /// kind metadata override it to read only that metadata without escalating transaction mode.
+    ///
+    /// # Errors
+    /// `Invalid`, `Busy`, `Corrupt`, `Io`.
+    fn lane_state(&self, ns: &str, decl: &RecordDecl) -> Result<LaneState> {
+        self.lane_status(ns, decl).map(|status| status.state)
+    }
 
     /// What the store holds for one declared kind: whether its lane is this declaration's, the
     /// stored declaration, and counts. It names no record, so it takes no reader: it is for

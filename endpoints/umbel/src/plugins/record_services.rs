@@ -615,17 +615,17 @@ impl CallServices {
         })?;
         let view = self.standing_view(space, decl, &query.standings, query.verified_only)?;
         // Section 9.4: embed incoming texts only when meaning is served for this (space, plugin,
-        // kind) AND after the query passed every check AND `lane_status` says the kind is ready.
+        // kind) AND after the query passed every check AND `lane_state` says the kind is ready.
         let mut page = if let Some((embedder, weight)) =
             self.shared
                 .meaning
                 .serving(space, &self.shared.instance, &query.kind)
         {
-            let status = stores
+            let state = stores
                 .documents
-                .lane_status(&self.shared.instance, decl)
+                .lane_state(&self.shared.instance, decl)
                 .map_err(|error| lane_error(&query.kind, error))?;
-            if status.state == LaneState::Stale {
+            if state == LaneState::Stale {
                 return Err(lane_error(&query.kind, StoreError::LaneStale));
             }
             match embed_match_texts(embedder.as_ref(), &query.texts) {

@@ -201,3 +201,264 @@ fn an_affirmation_is_of_the_wording_its_lane_row_holds_now() {
     assert_eq!(standing(store, "a"), Standing::Affirmed);
     assert_eq!(affirmed_total(store), 2);
 }
+
+#[test]
+fn stale_and_unindexed_archives_preserve_state_and_clear_unbound_stale_dependents() {
+    use umbel_store::archive::ArchiveItem;
+    use umbel_store::lane::{
+        Evidence, LaneState, MatchVectors, MeaningState, OwnCollection, RecordMatch, match_digest,
+    };
+    use umbel_store::{ModelId, StoreAdmin};
+    use umbel_store_embedded::EmbeddedBackend;
+
+    let decl = RecordDecl {
+        kind: "note".to_owned(),
+        text: vec![Pointer::parse("/body").expect("body")],
+        keys: Vec::new(),
+        matched: Some(0),
+        standing: true,
+    };
+    let model = ModelId::parse("emb-arch@0123456789abcdef").expect("model");
+    let v = StandingView {
+        own: vec![OwnCollection {
+            id: "own".to_owned(),
+            speaker: None,
+        }],
+        command_writable: Vec::new(),
+        person: vec![PERSON.to_owned()],
+        admit: vec![Standing::Unverified, Standing::Attested, Standing::Affirmed],
+        levels: Vec::new(),
+    };
+    let r = everyone();
+
+    // 1. Ready kind with only an unindexed record and zero decisions preserves Ready state across
+    //    export/import with identical archive_digest.
+    let src_dir = tempfile::tempdir().expect("src dir");
+    let src = EmbeddedBackend::new(src_dir.path(), StoreOptions::default())
+        .open_space_concrete("emb-unidx")
+        .expect("open src");
+    let mut env0 = samples::envelope(&["space"], "bad", AT);
+    env0.space = "emb-unidx".to_owned();
+    src.sqlite
+        .put_record(
+            NS,
+            "note",
+            "bad-only",
+            json!({ "body": 123 }),
+            env0,
+            Expect::Absent,
+        )
+        .expect("put invalid");
+    let rep = src
+        .sqlite
+        .reindex_records(NS, &decl, &|_| Vec::new(), None, false)
+        .expect("reindex invalid");
+    assert_eq!(rep.unindexed, 1);
+    assert_eq!(
+        src.sqlite.lane_state(NS, &decl).expect("src state"),
+        LaneState::Ready
+    );
+    let snap = src.admin.snapshot().expect("src snap");
+    let digest = snap.archive_digest().expect("digest");
+    let mut items = Vec::new();
+    snap.export(&mut |item| {
+        items.push(item);
+        Ok(())
+    })
+    .expect("export");
+    drop(snap);
+
+    let dst_dir = tempfile::tempdir().expect("dst dir");
+    let dst = EmbeddedBackend::new(dst_dir.path(), StoreOptions::default())
+        .open_space_concrete("emb-unidx")
+        .expect("open dst");
+    let mut iter = items.into_iter().map(Ok);
+    dst.admin.import(&mut iter).expect("import unindexed");
+    assert_eq!(
+        dst.sqlite.lane_state(NS, &decl).expect("dst state"),
+        LaneState::Ready,
+        "embedded restore must keep Ready state for unindexed-only kind with zero decisions"
+    );
+    let dst_snap = dst.admin.snapshot().expect("dst snap");
+    assert_eq!(dst_snap.archive_digest().expect("dst digest"), digest);
+    drop(dst_snap);
+
+    // 2. Older stale archive without `laneWordingHash`/`laneMatchDigest` for an un-affirmed edited
+    //    record clears unproven evidence and vectors fail-closed on import.
+    let s2_dir = tempfile::tempdir().expect("s2 dir");
+    let s2 = EmbeddedBackend::new(s2_dir.path(), StoreOptions::default())
+        .open_space_concrete("emb-stale")
+        .expect("open s2");
+    let mut doc = samples::document("own/src", &["space"], "src", "tr-d");
+    doc.space = "emb-stale".to_owned();
+    doc.envelope.space = "emb-stale".to_owned();
+    let doc_meta = s2
+        .sqlite
+        .put_document_held(doc, Expect::Absent)
+        .expect("doc");
+    let mut env1 = samples::envelope(&["space"], "r1", AT);
+    env1.space = "emb-stale".to_owned();
+    s2.sqlite
+        .put_declared_record(
+            NS,
+            &decl,
+            "r1",
+            json!({ "body": "original text" }),
+            env1.clone(),
+            Expect::Absent,
+            LaneWrite {
+                evidence: Some(Evidence {
+                    doc: "own/src".to_owned(),
+                    doc_hash: doc_meta.content_hash,
+                    units: vec![1],
+                    rule: "sentences/1".to_owned(),
+                    speaker: None,
+                    verbatim: true,
+                }),
+                ..LaneWrite::default()
+            },
+            &r,
+        )
+        .expect("put r1");
+    s2.sqlite
+        .put_record_vector(
+            NS,
+            &decl,
+            "r1",
+            &match_digest("original text").expect("digest"),
+            &model,
+            vec![1.0, 0.0, 0.0],
+        )
+        .expect("vec r1");
+    s2.sqlite
+        .put_record(
+            NS,
+            "note",
+            "r1",
+            json!({ "body": "edited text" }),
+            env1,
+            Expect::Any,
+        )
+        .expect("edit r1");
+    let snap2 = s2.admin.snapshot().expect("snap2");
+    let mut old_items = Vec::new();
+    snap2
+        .export(&mut |mut item| {
+            if let ArchiveItem::Record {
+                standing: Some(serde_json::Value::Object(ref mut map)),
+                ..
+            } = item
+            {
+                map.remove("laneWordingHash");
+                map.remove("laneMatchDigest");
+            }
+            old_items.push(item);
+            Ok(())
+        })
+        .expect("export stale");
+    drop(snap2);
+
+    let d2_dir = tempfile::tempdir().expect("d2 dir");
+    let d2 = EmbeddedBackend::new(d2_dir.path(), StoreOptions::default())
+        .open_space_concrete("emb-stale")
+        .expect("open d2");
+    let mut iter2 = old_items.into_iter().map(Ok);
+    d2.admin.import(&mut iter2).expect("import old stale");
+    d2.sqlite
+        .reindex_records(NS, &decl, &|_| Vec::new(), None, false)
+        .expect("reindex d2");
+    let rec = d2
+        .sqlite
+        .read_record(NS, &decl, "r1", &v, &r)
+        .expect("read r1")
+        .expect("present");
+    assert_eq!(rec.label.as_ref().unwrap().standing, Standing::Unverified);
+    assert!(rec.label.as_ref().unwrap().source.is_none());
+    let page = d2
+        .sqlite
+        .match_records(
+            NS,
+            &decl,
+            &RecordMatch {
+                kind: "note".to_owned(),
+                texts: vec!["edited text".to_owned()],
+                k: 5,
+                keys: Vec::new(),
+                standings: Vec::new(),
+                verified_only: false,
+                exclude: Vec::new(),
+            },
+            Some(&MatchVectors {
+                model,
+                weight: 0.5,
+                vectors: vec![vec![1.0, 0.0, 0.0]],
+            }),
+            &v,
+            &r,
+        )
+        .expect("match d2");
+    assert_eq!(page.meaning, MeaningState::Incomplete);
+
+    // 3. Conflicting declarations for the same `(ns, kind)` in one archive are rejected
+    //    atomically (leaving zero records written).
+    let s3_dir = tempfile::tempdir().expect("s3 dir");
+    let s3 = EmbeddedBackend::new(s3_dir.path(), StoreOptions::default())
+        .open_space_concrete("emb-conflict")
+        .expect("open s3");
+    let mut env3 = samples::envelope(&["space"], "c", AT);
+    env3.space = "emb-conflict".to_owned();
+    for rid in ["c1", "c2"] {
+        s3.sqlite
+            .put_declared_record(
+                NS,
+                &decl,
+                rid,
+                json!({ "body": format!("text {rid}") }),
+                env3.clone(),
+                Expect::Absent,
+                LaneWrite::default(),
+                &r,
+            )
+            .expect("put c");
+    }
+    let alt_decl = RecordDecl {
+        standing: false,
+        ..decl
+    };
+    let snap3 = s3.admin.snapshot().expect("snap3");
+    let mut conflict_items = Vec::new();
+    snap3
+        .export(&mut |mut item| {
+            if let ArchiveItem::Record {
+                ref id,
+                standing: Some(serde_json::Value::Object(ref mut map)),
+                ..
+            } = item
+                && id == "c2"
+            {
+                map.insert("decl".to_owned(), alt_decl.to_json());
+            }
+            conflict_items.push(item);
+            Ok(())
+        })
+        .expect("export conflict");
+    drop(snap3);
+
+    let d3_dir = tempfile::tempdir().expect("d3 dir");
+    let d3 = EmbeddedBackend::new(d3_dir.path(), StoreOptions::default())
+        .open_space_concrete("emb-conflict")
+        .expect("open d3");
+    let mut iter3 = conflict_items.into_iter().map(Ok);
+    let err = d3
+        .admin
+        .import(&mut iter3)
+        .expect_err("embedded must reject conflicting declarations for one kind");
+    assert!(matches!(err, umbel_store::StoreError::Invalid(_)));
+    assert!(
+        d3.sqlite
+            .list_records(NS, "note", None, 10, &r)
+            .expect("list")
+            .items
+            .is_empty()
+    );
+}
