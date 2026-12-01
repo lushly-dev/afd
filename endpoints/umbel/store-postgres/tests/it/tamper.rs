@@ -482,6 +482,7 @@ fn memory_mirror_detects_revived_expiry_invalidation_changed_owner_and_aad_tampe
         sensitivity: "private".to_owned(),
         aad_version: AAD_VERSION_V2,
         access: access_plain.clone(),
+        meta: None,
     };
     let pk = rec_mirror.partition_key(&lk);
     let rec_lookup = lookup_value(&lk, LookupDomain::MemoryRecord, b"mem-0001");
@@ -551,6 +552,7 @@ fn memory_mirror_detects_revived_expiry_invalidation_changed_owner_and_aad_tampe
         text_tokens: 12,
         aad_version: AAD_VERSION_V2,
         access: access_plain,
+        meta: None,
     };
     let ver_cols = MemoryVersionRowColumns {
         record_lookup: &rec_lookup,

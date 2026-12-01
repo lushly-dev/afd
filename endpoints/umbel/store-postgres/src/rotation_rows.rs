@@ -14,13 +14,13 @@ use umbel_store::StoreError;
 use crate::mirrors::{
     ChangeMirror, ChangeRowColumns, DocumentMirror, DocumentRowColumns, GraphEdgeMirror,
     GraphNodeMirror, IndexAtomicMirror, IndexFileMirror, MemoryChangeMirror,
-    MemoryEraseRequestMirror, MemoryErasureOutboxMirror, MemoryKeyMirror, MemoryMarkerMirror,
-    MemoryPartitionMirror, RecordMirror, RecordRowColumns, composite_row_pk,
+    MemoryEraseRequestMirror, MemoryErasureOutboxMirror, MemoryMarkerMirror, RecordMirror,
+    RecordRowColumns, composite_row_pk,
 };
 use crate::schema::SchemaName;
 use crate::seal::{
     AAD_VERSION_V2, EpochKey, LookupDomain, LookupKey, access_lookups, lookup_value, open_mirror,
-    partition_id_lookup, unwrap_data_key, wrap_data_key,
+    unwrap_data_key, wrap_data_key,
 };
 
 /// All 17 space tables carrying an `epoch` column (counted by `remaining_rows` and
@@ -137,7 +137,7 @@ pub(crate) struct RewrapCtx<'a> {
 }
 
 impl RewrapCtx<'_> {
-    fn old_keys(&self, old_epoch: u64) -> Result<(&EpochKey, &LookupKey), StoreError> {
+    pub(crate) fn old_keys(&self, old_epoch: u64) -> Result<(&EpochKey, &LookupKey), StoreError> {
         let (ek, lk) = self
             .epoch_keys
             .get(&old_epoch)
@@ -157,7 +157,7 @@ pub(crate) async fn rewrap_batch(
     let mut rotated = 0u64;
 
     macro_rules! step_table {
-        ($func:ident) => {
+        ($func:path) => {
             if remaining > 0 {
                 let n = $func(tx, ctx, remaining).await?;
                 rotated += n;
@@ -173,8 +173,13 @@ pub(crate) async fn rewrap_batch(
     step_table!(rewrap_graph_edges);
     step_table!(rewrap_index_atomic);
     step_table!(rewrap_index_files);
-    step_table!(rewrap_memory_partitions);
-    step_table!(rewrap_memory_keys);
+    if remaining > 0 {
+        let n =
+            crate::memory::rotation::rewrap_memory_units(tx, ctx, remaining, rotated == 0).await?;
+        rotated += n;
+        remaining = remaining.saturating_sub(n);
+    }
+    step_table!(crate::memory::rotation::rewrap_memory_partitions_safe);
     step_table!(rewrap_memory_changes);
     step_table!(rewrap_memory_markers);
     step_table!(rewrap_memory_erase_requests);
@@ -889,161 +894,6 @@ async fn rewrap_index_files(
     Ok(count)
 }
 
-async fn rewrap_memory_partitions(
-    tx: &Transaction<'_>,
-    ctx: &RewrapCtx<'_>,
-    limit: u64,
-) -> Result<u64, StoreError> {
-    let s = ctx.schema.as_str();
-    let cur =
-        i64::try_from(ctx.current_epoch).map_err(|_| StoreError::invalid("epoch overflow"))?;
-    let lim = i64::try_from(limit).unwrap_or(i64::MAX);
-    let sql = format!(
-        "SELECT partition_id, epoch, access, wrapped_key, sealed_mirror \
-         FROM {s}.memory_partitions WHERE epoch OPERATOR(pg_catalog.<) $1 \
-         ORDER BY partition_id ASC LIMIT $2 FOR UPDATE"
-    );
-    let rows = tx
-        .query(&sql, &[&cur, &lim])
-        .await
-        .map_err(|e| crate::error::map_pg_error(&e))?;
-
-    let update_sql = format!(
-        "UPDATE {s}.memory_partitions \
-         SET partition_id = $1, epoch = $2, access = $3, wrapped_key = $4 \
-         WHERE partition_id OPERATOR(pg_catalog.=) $5"
-    );
-    let mut count = 0u64;
-    for row in rows {
-        let old_pid: Vec<u8> = row.get(0);
-        let old_epoch = parse_epoch(row.get(1))?;
-        let access: Vec<Vec<u8>> = row.get(2);
-        let wrapped_key: Vec<u8> = row.get(3);
-        let sealed_mirror: Vec<u8> = row.get(4);
-
-        let (old_ek, old_lk) = ctx.old_keys(old_epoch)?;
-        let dk = unwrap_data_key(
-            old_ek,
-            ctx.space_id,
-            old_epoch,
-            "memory_partitions",
-            &old_pid,
-            &wrapped_key,
-        )?;
-        let (mirror, _): (MemoryPartitionMirror, _) = open_mirror(
-            &dk,
-            ctx.space_id,
-            "memory_partitions",
-            AAD_VERSION_V2,
-            &sealed_mirror,
-        )?;
-        mirror.verify(old_lk, &old_pid, &access)?;
-
-        let new_pid = partition_id_lookup(ctx.current_lk, &mirror.access);
-        let new_access = access_lookups(ctx.current_lk, &mirror.access);
-        let new_wrapped = wrap_data_key(
-            ctx.current_key,
-            ctx.space_id,
-            ctx.current_epoch,
-            "memory_partitions",
-            &new_pid,
-            &dk,
-        )?;
-        tx.execute(
-            &update_sql,
-            &[&new_pid, &cur, &new_access, &new_wrapped, &old_pid],
-        )
-        .await
-        .map_err(|e| crate::error::map_pg_error(&e))?;
-        count += 1;
-    }
-    Ok(count)
-}
-
-async fn rewrap_memory_keys(
-    tx: &Transaction<'_>,
-    ctx: &RewrapCtx<'_>,
-    limit: u64,
-) -> Result<u64, StoreError> {
-    let s = ctx.schema.as_str();
-    let cur =
-        i64::try_from(ctx.current_epoch).map_err(|_| StoreError::invalid("epoch overflow"))?;
-    let lim = i64::try_from(limit).unwrap_or(i64::MAX);
-    let sql = format!(
-        "SELECT record_lookup, partition_id, epoch, access, wrapped_key, sealed_mirror \
-         FROM {s}.memory_keys WHERE epoch OPERATOR(pg_catalog.<) $1 \
-         ORDER BY record_lookup ASC LIMIT $2 FOR UPDATE"
-    );
-    let rows = tx
-        .query(&sql, &[&cur, &lim])
-        .await
-        .map_err(|e| crate::error::map_pg_error(&e))?;
-
-    let update_sql = format!(
-        "UPDATE {s}.memory_keys \
-         SET record_lookup = $1, partition_id = $2, epoch = $3, access = $4, wrapped_key = $5 \
-         WHERE record_lookup OPERATOR(pg_catalog.=) $6"
-    );
-    let mut count = 0u64;
-    for row in rows {
-        let old_rec: Vec<u8> = row.get(0);
-        let old_pid: Vec<u8> = row.get(1);
-        let old_epoch = parse_epoch(row.get(2))?;
-        let access: Vec<Vec<u8>> = row.get(3);
-        let wrapped_key: Vec<u8> = row.get(4);
-        let sealed_mirror: Vec<u8> = row.get(5);
-
-        let (old_ek, old_lk) = ctx.old_keys(old_epoch)?;
-        let dk = unwrap_data_key(
-            old_ek,
-            ctx.space_id,
-            old_epoch,
-            "memory_keys",
-            &old_rec,
-            &wrapped_key,
-        )?;
-        let (mirror, _): (MemoryKeyMirror, _) = open_mirror(
-            &dk,
-            ctx.space_id,
-            "memory_keys",
-            AAD_VERSION_V2,
-            &sealed_mirror,
-        )?;
-        mirror.verify(old_lk, &old_rec, &old_pid, &access)?;
-
-        let new_rec = lookup_value(
-            ctx.current_lk,
-            LookupDomain::MemoryRecord,
-            mirror.record_id.as_bytes(),
-        );
-        let new_pid = partition_id_lookup(ctx.current_lk, &mirror.access);
-        let new_access = access_lookups(ctx.current_lk, &mirror.access);
-        let new_wrapped = wrap_data_key(
-            ctx.current_key,
-            ctx.space_id,
-            ctx.current_epoch,
-            "memory_keys",
-            &new_rec,
-            &dk,
-        )?;
-        tx.execute(
-            &update_sql,
-            &[
-                &new_rec,
-                &new_pid,
-                &cur,
-                &new_access,
-                &new_wrapped,
-                &old_rec,
-            ],
-        )
-        .await
-        .map_err(|e| crate::error::map_pg_error(&e))?;
-        count += 1;
-    }
-    Ok(count)
-}
-
 async fn rewrap_memory_changes(
     tx: &Transaction<'_>,
     ctx: &RewrapCtx<'_>,
@@ -1197,17 +1047,42 @@ async fn rewrap_memory_markers(
             LookupDomain::MemoryRecord,
             mirror.record_id.as_bytes(),
         );
-        let new_wrapped = wrap_data_key(
-            ctx.current_key,
-            ctx.space_id,
-            ctx.current_epoch,
-            "memory_markers",
-            &new_rec,
-            &dk,
-        )?;
-        tx.execute(&update_sql, &[&new_rec, &cur, &new_wrapped, &old_rec])
+        let target_exists: bool = tx
+            .query_one(
+                &format!(
+                    "SELECT EXISTS ( \
+                         SELECT 1 FROM {s}.memory_markers \
+                         WHERE record_lookup OPERATOR(pg_catalog.=) $1 \
+                     )"
+                ),
+                &[&new_rec],
+            )
+            .await
+            .map_err(|e| crate::error::map_pg_error(&e))?
+            .get(0);
+        if target_exists {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {s}.memory_markers \
+                     WHERE record_lookup OPERATOR(pg_catalog.=) $1"
+                ),
+                &[&old_rec],
+            )
             .await
             .map_err(|e| crate::error::map_pg_error(&e))?;
+        } else {
+            let new_wrapped = wrap_data_key(
+                ctx.current_key,
+                ctx.space_id,
+                ctx.current_epoch,
+                "memory_markers",
+                &new_rec,
+                &dk,
+            )?;
+            tx.execute(&update_sql, &[&new_rec, &cur, &new_wrapped, &old_rec])
+                .await
+                .map_err(|e| crate::error::map_pg_error(&e))?;
+        }
         count += 1;
     }
     Ok(count)

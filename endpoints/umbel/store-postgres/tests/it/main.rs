@@ -1,4 +1,4 @@
-//! Single integration test binary for `umbel-store-postgres` (#1774, phase 6 steps 4a–4d):
+//! Single integration test binary for `umbel-store-postgres` (#1774, phase 6 steps 4a–4e):
 //! - `connect`: sections 4.1 and 4.2 (TLS `verify-full`, SCRAM channel binding, Unix socket,
 //!   session settings, blocking guard, role privileges, `backends.pooling`, pool/connection errors)
 //! - `migrate`: sections 4.3, 4.4 and 4.10 (admin-only idempotent migrations, schema version
@@ -10,14 +10,17 @@
 //!   generation reload & zeroization, root-key rotation, period-key destruction)
 //! - `tamper`: section 4.6 (widened access, revived expiry/invalidation, changed owner, moved row,
 //!   swapped keys, wrong space/revision, swapped columns, bad padding, memory D82 v1/v2 AAD)
-//! - `conformance`: section 3.3 & 4.3–4.8 (all 11 step-4c/4d `#3513` conformance groups —
+//! - `conformance`: section 3.3 & 4.3–4.9 (all 22 step-4c/4d/4e conformance groups —
 //!   `documents`, `records`, `changes`, `envelope`, `access`, `graph`, `admin`, `archive`,
-//!   `rotation`, `index`, `exactness` — against PostgreSQL + SoftHSM using the real
-//!   `PgDocumentStore`, `PgGraphStore`, `PgIndex`, and `PgSpaceAdmin`)
-//! - `canary`: section 8.2 (canary-absent scan across `PGDATA`, `pg_wal`, and `pg_dump`)
+//!   `rotation`, `index`, `exactness`, plus all 11 memory groups — against PostgreSQL + SoftHSM
+//!   using `PgDocumentStore`, `PgGraphStore`, `PgIndex`, `PgMemoryStore`, and `PgSpaceAdmin`)
 //! - `cache`: section 4.8 (`PgDirectory`, 1 MiB sealed chunks, CAS generation, `INDEX_WRITER_LOCK`,
 //!   deferred deletion + idle purge, tamper refusal, mid-rotation reads, retired/unregistered cache
 //!   cleanup, orphan reconciliation, and prefix-timing measurement against `TantivyIndex`)
+//! - `memory_lookup`: section 4.9 & 8.2 (partition-keyed memory lookup disjointness, AD v1/v2
+//!   restore compatibility, >512 partition chunked recall, and exit-scale recall measurement)
+//! - `canary`: section 8.2 (canary-absent scan across `PGDATA`, `pg_wal`, and `pg_dump`, including
+//!   lexical index and memory scope/tag/subject/text/invalidation/forgotten/erased canaries)
 //! - `rotation`: section 4.7 (`index_*` and `memory_*` table rewrapping, `RotationLease`
 //!   contention, `EpochInUse` across auxiliary tables, and RLS/replay fail-closed checks)
 
@@ -29,6 +32,7 @@ mod canary;
 mod conformance;
 mod connect;
 mod keyring;
+mod memory_lookup;
 mod migrate;
 mod rls;
 mod rotation;

@@ -591,6 +591,11 @@ pub struct MemoryRecordMirror {
     pub aad_version: i16,
     /// Canonical access tokens.
     pub access: Vec<String>,
+    /// Sealed record metadata (`agent`, `supersedes`, `observations`) not indexed in plain
+    /// columns, kept inside the record-key-sealed mirror so `sealed_record` stays pure D82 body
+    /// ciphertext across both AD v1 and AD v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
 }
 
 /// Plain and lookup columns read from `<schema>.memory_records`.
@@ -796,6 +801,11 @@ pub struct MemoryVersionMirror {
     pub aad_version: i16,
     /// Canonical access tokens.
     pub access: Vec<String>,
+    /// Sealed version metadata (`envelope`, `invBy`, `invReason`, `supersededBy`) not indexed in
+    /// plain columns, kept inside the record-key-sealed mirror so `sealed_version` stays pure D82
+    /// version ciphertext across both AD v1 and AD v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
 }
 
 /// Plain and lookup columns read from `<schema>.memory_versions`.

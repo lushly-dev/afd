@@ -1086,12 +1086,12 @@ fn stop_child(binaries: &PgBinaries, data_dir: &Path, child: &mut Child) -> Resu
         let _ = Command::new(pg_ctl)
             .arg("-D")
             .arg(data_dir)
-            .args(["-m", "fast", "-w", "-t", "5", "stop"])
+            .args(["-m", "fast", "-w", "-t", "15", "stop"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => return Ok(()),

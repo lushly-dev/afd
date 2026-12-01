@@ -544,3 +544,106 @@ fn import_validates_memory_items_before_committing_documents() {
         "malformed memory item must prevent earlier documents from committing"
     );
 }
+
+/// Generator for the golden embedded AD v1 archive fixture verified by
+/// `umbel-store-postgres`'s `memory_lookup::review_embedded_exporter_v1_fixture_restores_reads_recalls_and_rotates`.
+/// Run with:
+/// `cargo test -p umbel-store-embedded --test it admin_archive::generate_postgres_embedded_v1_fixture -- --ignored --nocapture`
+#[test]
+#[ignore = "fixture generator for store-postgres cross-backend AD v1 restore test"]
+fn generate_postgres_embedded_v1_fixture() {
+    use umbel_store::memory::{Invalidate, InvalidationReason, MemoryWrite};
+
+    let dir = tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let space = backend.provision_space("mem-embedded-v1").unwrap();
+    let reader = ReaderFilter::tokens(["principal:human:ada"]).unwrap();
+
+    let mut entry: MemoryWrite = samples::memory_entry(
+        10,
+        "human:ada",
+        &["principal:human:ada"],
+        "Embedded v1 fixture",
+        "Genuine rusqlite embedded archive body with sealed constraints and note.",
+    );
+    entry.scope.space = "mem-embedded-v1".into();
+    entry.envelope.space = "mem-embedded-v1".into();
+    entry.envelope.constraints = Some(vec!["no-external-share".into()]);
+    samples::agree(&mut entry);
+
+    space
+        .memory
+        .write(samples::memory_batch(samples::MEMORY_AT, vec![entry]))
+        .expect("write v1");
+
+    let id = samples::memory_id(10);
+    space
+        .memory
+        .invalidate(
+            Invalidate {
+                id: id.clone(),
+                by: "human:ada".into(),
+                at: samples::MEMORY_AT + 50,
+                valid_until: samples::MEMORY_AT + 10,
+                reason: InvalidationReason::Outdated,
+                note: Some("Superseded by newer calibration measurement.".into()),
+                trace_id: Some("tr-inv-v1".into()),
+                expect_version: None,
+            },
+            &reader,
+        )
+        .expect("invalidate to v2");
+
+    let mut items = Vec::new();
+    space
+        .admin
+        .export(&mut |item| {
+            items.push(item);
+            Ok(())
+        })
+        .expect("export");
+
+    assert!(
+        items.iter().any(|i| matches!(
+            i,
+            ArchiveItem::Memory {
+                version: 1,
+                aad: 1,
+                sealed,
+                ..
+            } if sealed.get("version").is_some_and(|v| !v.is_empty())
+        )),
+        "exported v1 must have aad=1 and non-empty sealed.version"
+    );
+    assert!(
+        items.iter().any(|i| matches!(
+            i,
+            ArchiveItem::Memory {
+                version: 2,
+                aad: 1,
+                sealed,
+                ..
+            } if sealed.get("version").is_some_and(|v| !v.is_empty())
+        )),
+        "exported v2 must have aad=1 and non-empty sealed.version"
+    );
+
+    let concrete = backend.open_space_concrete("mem-embedded-v1").unwrap();
+    let keyfile_path = concrete.sqlite_memory.keys_path();
+    let conn = rusqlite::Connection::open_with_flags(
+        &keyfile_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open memory.keys");
+    let raw_key: Vec<u8> = conn
+        .query_row("SELECT key FROM record_keys WHERE id = ?1", [&id], |r| {
+            r.get(0)
+        })
+        .expect("read record key");
+    assert_eq!(raw_key.len(), 32);
+
+    let b64 = umbel_store::base64url_encode(&raw_key);
+    let json = serde_json::to_string(&items).expect("serialize items");
+    println!("TEST_EMBEDDED_V1_RECORD_KEY_B64 = {b64:?}");
+    println!("TEST_EMBEDDED_V1_ARCHIVE_JSON = {json}");
+}
