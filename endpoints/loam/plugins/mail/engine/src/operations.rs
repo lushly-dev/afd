@@ -1320,8 +1320,9 @@ impl CommandHandler for Dismiss {
             Ok(id) => id,
             Err(error) => return failure(*error),
         };
-        // The person dismisses any at the command line; a caller its own.
-        let person = person_at_terminal(&context);
+        // The person dismisses any at the command line, and an approver any
+        // over HTTP (the app's amendment, E4); any other caller its own.
+        let anyone = person_at_terminal(&context) || crate::is_approver(&self.engine, &context);
         let caller = proposer_of(&context);
         let now = context.clock().now();
         let dismissed = self.engine.with_store(|store| {
@@ -1336,12 +1337,12 @@ impl CommandHandler for Dismiss {
                 .proposal
                 .as_ref()
                 .is_some_and(|proposal| proposal.proposer == caller);
-            if !person && !theirs {
+            if !anyone && !theirs {
                 return Ok(Err(CommandError::new(
                     "FORBIDDEN",
-                    "only the person, or the caller that proposed it, may dismiss a proposal",
+                    "only the person, an approver, or the caller that proposed it, may dismiss a proposal",
                 )
-                .with_suggestion("Dismiss only your own proposals.")));
+                .with_suggestion("Dismiss only your own proposals; the person dismisses any at the terminal.")));
             }
             if store.dismiss_proposal(id, now)?.is_none() {
                 return Ok(Err(not_open(&row)));
@@ -1359,14 +1360,15 @@ impl CommandHandler for Dismiss {
     }
 }
 
-/// `mail-operation-dismiss`: discards a proposal: the person's, or its
-/// proposer's own. A change that never ran is dropped with its frozen set;
+/// `mail-operation-dismiss`: discards a proposal: any, for the person at a
+/// terminal or an approver over HTTP (the app's amendment, E4); otherwise
+/// the caller's own alone. A change that never ran is dropped with its frozen set;
 /// a stopped operation proposed to be carried on is stopped again.
 #[must_use]
 pub fn dismiss(engine: Arc<Engine>) -> CommandDefinition {
     CommandDefinition::new(
         "mail-operation-dismiss",
-        "Dismiss a proposed change to mail: the person's, or its proposer's own",
+        "Dismiss a proposed change to mail: any for the person or an approver, else the proposer's own",
         vec![parameter(
             "operation",
             JsonSchemaType::Integer,

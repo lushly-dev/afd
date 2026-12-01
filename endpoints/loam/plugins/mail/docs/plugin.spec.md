@@ -241,7 +241,10 @@ run as separate walks.
   other's token. Setting `Credentials` would claim an OAuth issuer the engine does not have. Test
   F-T4 holds the engine to this.
 - An approver's token is also an agent's token for every other call: Loam's copilot, its apps and
-  the person's own gestures in Loam all reach the engine with it (section 8.3).
+  the person's own gestures in Loam all reach the engine with it (section 8.3). One exception
+  since step F7d (the app's amendment, E4): `mail-operation-dismiss` and `mail-sender-dismiss`
+  take an approver as they take the person at the terminal, for any caller's open proposal or
+  suggestion.
 
 ### 4.3 Listed and revoked
 
@@ -603,6 +606,11 @@ therefore reach the engine as one agent, the approver token's actor. That means:
 - the five proposals waiting are shared, so five proposals from the copilot make a sixth from the
   person's own bulk change fail with `POLICY_LIMIT`, until the person approves or dismisses one;
 - a proposal is listed as "proposed by the agent with the token "Loam"", whichever of them made it;
+- since step F7d (the app's amendment, E4), whatever reaches the engine through Loam may dismiss
+  any caller's open proposal or sender suggestion, so only Loam's entry keeps the copilot from it:
+  the entry names neither dismissal with `agent = true` (it names them for the app alone, or not
+  at all), so Loam gives neither to the copilot (M49). This cost was accepted with that
+  amendment's Q3 (b) on 2026-11-30, not with Q4 below;
 - **a draft's "who wrote each part"** (the engine's 9.5) records the token for every part written
   through Loam, so the engine cannot tell the person's words from the copilot's. Loam's journal
   records which of them called.

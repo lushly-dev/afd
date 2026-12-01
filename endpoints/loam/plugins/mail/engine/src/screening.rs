@@ -11,7 +11,8 @@
 //! - `mail-sender-accept` makes a suggestion the person's decision. A
 //!   person's command, held for approval, because the idea was not theirs.
 //! - `mail-sender-dismiss` drops a suggestion: any, for the person at a
-//!   terminal, or a caller's own.
+//!   terminal or an approver over HTTP (the app's amendment, E4), or a
+//!   caller's own.
 //! - `mail-message-list` gives the mail of one class, newest first: `known`
 //!   is the inbox, `unknown` the queue to be screened.
 //!
@@ -546,20 +547,21 @@ impl CommandHandler for Dismiss {
             Ok(id) => id,
             Err(error) => return failure(*error),
         };
-        // The person dismisses any at the command line; an agent its own.
-        let person = person_at_terminal(&context);
+        // The person dismisses any at the command line, and an approver any
+        // over HTTP (the app's amendment, E4); any other caller its own.
+        let anyone = person_at_terminal(&context) || crate::is_approver(&self.engine, &context);
         let caller = proposer_of(&context);
         let now = context.clock().now();
         let done = self.engine.with_store(|store| {
             let Some(row) = store.suggestion(id)? else {
                 return Ok(Err(suggestion_not_found()));
             };
-            if !person && row.proposer != caller {
+            if !anyone && row.proposer != caller {
                 return Ok(Err(CommandError::new(
                     "FORBIDDEN",
-                    "only the person, or the caller that proposed it, may dismiss a suggestion",
+                    "only the person, an approver, or the caller that proposed it, may dismiss a suggestion",
                 )
-                .with_suggestion("Dismiss only your own suggestions.")));
+                .with_suggestion("Dismiss only your own suggestions; the person dismisses any at the terminal.")));
             }
             if !store.dismiss(id, now)? {
                 return Ok(Err(not_open(&row)));
@@ -579,12 +581,13 @@ impl CommandHandler for Dismiss {
 }
 
 /// `mail-sender-dismiss`: drops a suggestion. Any, for the person at a
-/// terminal; otherwise the caller's own alone.
+/// terminal or an approver over HTTP (the app's amendment, E4); otherwise
+/// the caller's own alone.
 #[must_use]
 pub fn dismiss(engine: Arc<Engine>) -> CommandDefinition {
     CommandDefinition::new(
         "mail-sender-dismiss",
-        "Dismiss a suggestion: the person's, or its proposer's own",
+        "Dismiss a suggestion: any for the person or an approver, else the proposer's own",
         vec![parameter(
             "suggestion",
             JsonSchemaType::Integer,

@@ -1236,7 +1236,14 @@ A decision on a sender is in, out or undecided, and is the person's alone.
   has written to it, and who suggested it, before the summary and the question.
 - **`mail-sender-dismiss`** is the person's at a terminal, for any suggestion, and any other
   caller's for its own alone (`FORBIDDEN` otherwise): an agent's by its token, stdio's one
-  caller's, a script's.
+  caller's, a script's. **Step F7d** (the app's amendment, E4, its Q3 (b)): an approver, a caller
+  over HTTP MCP whose token has the `approver` role (`is_approver`, the plugin's specification,
+  4.2), dismisses any open suggestion as the person does, so the person can refuse in Loam what
+  Loam shows them. An agent's token, stdio's caller and a script still dismiss their own alone.
+  The engine cannot tell Loam's callers apart: through Loam this is every caller Loam has, its
+  copilot included, and Loam's entry keeps both dismissals from the copilot (the app's amendment,
+  M49, Q3 (b); the plugin's specification, 8.3). The journal records the dismissal under the
+  approver's token id, and the suggestion keeps its proposer.
 - **`mail-sender-show`** gives the decision, how many of the sender's messages are in each class
   (null while screening waits), and its open suggestions; with a suggestion's id in place of a
   sender's, it is the preview. `mail-sender-list` gives each sender's decision, and filters to
@@ -1839,7 +1846,8 @@ frozen set and its proposer, and returns the operation's id and that state. The 
   moved or went in between is reported and left alone.
 - An agent's resume or undo of an operation is under the same policy by the operation's size:
   over a limit it is a proposal. An agent may always cancel.
-- `mail-operation-dismiss` discards a proposal. The person or its proposer may run it.
+- `mail-operation-dismiss` discards a proposal. The person, an approver (step F7d) or its proposer
+  may run it.
 - A caller may have five proposals waiting. A further one fails with `POLICY_LIMIT`, so mail
   that steers an agent cannot bury the person in requests.
 
@@ -1864,7 +1872,14 @@ frozen set and its proposer, and returns the operation's id and that state. The 
   never ran is `expired`, and a resume proposed is stopped again. The engine ends them when a
   command reads or acts on operations, and when a process opens the store.
 - **Dismissed.** `mail-operation-dismiss` takes the operation's id. The person at the terminal
-  may dismiss any proposal, and a caller its own; anyone else's is `FORBIDDEN`. A change that
+  may dismiss any proposal, and a caller its own; anyone else's is `FORBIDDEN`. **Step F7d** (the
+  app's amendment, E4, its Q3 (b)): an approver, a caller over HTTP MCP whose token has the
+  `approver` role (`is_approver`), may dismiss any proposal as the person may, so the person can
+  refuse in Loam what Loam asks them to approve; through Loam that is every caller Loam has, its
+  copilot included, and Loam's entry keeps the dismissal from the copilot (the app's amendment,
+  M49). The journal records it under the approver's token id, and the proposal keeps its
+  proposer. Records and proposed stories stay with their
+  proposer ([10.1](#101-records), [10.2](#102-situation-and-cohort-stories)). A change that
   never ran is `dismissed`; a resume proposed is stopped again. A change dismissed or expired
   drops its items, so that proposals refused do not fill the disk: its row keeps the command,
   the count and the proposer. It is not approved, resumed or undone after. A resume proposed
@@ -2322,13 +2337,13 @@ says otherwise.
 | `mail-sender-screen` | C | Local, undoable; a person | cli | No approval prompt ([7.3](#73-the-persons-decisions)). Step C2: in, out, mine or undecided, by a sender's id or a typed address |
 | `mail-sender-suggest` | C | Local | cli, mcp | Changes no class. Step C2: in or out, at most 20 waiting for each caller |
 | `mail-sender-accept` | C | Local, undoable; a person | cli | Accepts an agent's suggestion (M28) |
-| `mail-sender-dismiss` | C | Local | cli, mcp | The person's or the proposer's |
+| `mail-sender-dismiss` | C, F7d | Local | cli, mcp | The person's or the proposer's. Step F7d (the app's amendment, E4): an approver's too, for any open suggestion ([7.3](#73-the-persons-decisions)) |
 | `mail-message-list` | C | Read | cli, mcp | Added by step C2 ([7.2](#72-the-screening-class)): one class's messages, newest first, paged by cursor, while a mailbox other than junk and trash shows them. Step F7b: each message gains `account` ([12.1](#121-content-labels)) |
 | `mail-story-list`, `mail-story-open`, `mail-story-changes` | C, E | Read | cli, mcp | Step C2's second part ([section 8](#8-stories)): the list newest first and the open paged by cursor, the open with a story's kinds and its exceptions; the changes with a cursor of the stories' epoch and a change's number. Step E2 ([10.2](#102-situation-and-cohort-stories)): includes active proposed stories (`by: "proposed"`, `proposed: true`, `proposer`, `proposedAt`) and each member's verified `passage` in `content`. Step F7b: each of `mail-story-open`'s messages gains `account` ([12.1](#121-content-labels)) |
 | `mail-selection-create` | D | Local | cli, mcp | Step D1 ([9.1](#91-selections)): the query's fields, the items it freezes, its counts and a labelled sample; ten a caller. Step F7b: each message of the sample gains `account`, as every listed message does ([12.1](#121-content-labels)). Step F7c: an optional `snoozed`, which leaves out or keeps only the mail of snoozed threads ([9.1](#91-selections)) |
 | `mail-archive`, `mail-label`, `mail-mark`, `mail-trash` | D | Remote, undoable | cli, mcp | Under the policy; over a limit, a proposal ([9.4](#94-the-policy)). Step D1's second part ([9.2](#92-the-commands)): a selection with its count or up to 200 ids. Its third part: over a limit, the operation waits in `proposed`, five a caller. Step F7c: with ids, an optional `account` acts on that account's copies alone ([9.1](#91-selections)) |
 | `mail-operation-approve` | D, F2a | Remote, undoable; a person (released) | cli, mcp | Runs an agent's proposal (M28). Step D1's third part; released over MCP in step F2a (`{ operation, digest }`, `ApprovalPolicy::Required`, pre-hold + transactional check, CLI auto-fills `digest`) |
-| `mail-operation-dismiss` | D | Local | cli, mcp | The person's or the proposer's. Step D1's third part: a change that never ran is dropped with its items; a resume proposed is stopped again |
+| `mail-operation-dismiss` | D, F7d | Local | cli, mcp | The person's or the proposer's. Step D1's third part: a change that never ran is dropped with its items; a resume proposed is stopped again. Step F7d (the app's amendment, E4): an approver's too, for any open proposal ([9.4](#94-the-policy)) |
 | `mail-operation-list`, `mail-operation-show` | D, F2a | Read | cli, mcp | Step D1's second part ([9.1](#91-selections)): the list newest first, the show with a page of items, both by cursor. Third part: `proposed` filter and proposal preview. Step F2a: `mail-operation-show` gains `MOST_BUDGET` default/max, `preview.proposal`, `preview.digest`, and optional `digest` preview-only mode (`PREVIEW_CHANGED`, `PREVIEW_TOO_LARGE`) |
 | `mail-operation-undo`, `mail-operation-resume`, `mail-operation-cancel` | D | Remote, undoable | cli, mcp | Under the policy, as the operation's own command. Step D1's second part: cancel stops after the batch in hand, for any caller. Its third part: an undo or a resume over a limit is a proposal |
 | `mail-thread-snooze` | D | Local, undoable | cli, mcp | Step D3: until a time within a year, or until mail arrives in the thread; `mail-thread-list` with `snoozed` lists the snoozed threads ([9.5](#95-drafts-and-sending)) |
