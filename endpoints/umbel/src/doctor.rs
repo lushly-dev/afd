@@ -220,8 +220,11 @@ pub const AUTH_CHECKS: [&str; 14] = [
     "auth.confirmations",
 ];
 
-/// What the hosted profile's checks take from a sealed host: the outbound client's test seams
-/// and the commands with `person.mcp`. The default is a shipped build's, knowing no command.
+pub use crate::backends::{BACKEND_CHECKS, KEYRING_CHECKS, STORE_EPOCHS_CHECK};
+
+/// What the hosted profile's checks take from a sealed host: the outbound client's test seams,
+/// the commands with `person.mcp`, and the clock time for epoch/root-key age checks. The default
+/// is a shipped build's, knowing no command.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AuthInputs {
     /// The roots, clock, time limit and secrets the verifier would use.
@@ -229,6 +232,10 @@ pub(crate) struct AuthInputs {
     pub(crate) environment: crate::auth::fetch::AuthEnvironment,
     /// The commands with `person.mcp`, once a host has loaded its plugins.
     pub(crate) person_mcp: Option<Vec<String>>,
+    /// Clock time in epoch milliseconds (when called from `workspace-doctor` with a host clock).
+    pub(crate) now_ms: Option<i64>,
+    /// Omit operator-only backend, keyring, and epoch diagnostics (`true` for non-operators).
+    pub(crate) hide_backends: bool,
 }
 
 /// Inspect the workspace at `path` as if `--workspace` named it. Needs no registry and no
@@ -356,6 +363,14 @@ pub(crate) fn inspect_with(
         &located.root,
         auth,
     ));
+    if !auth.hide_backends
+        && let Some(cfg) = config.as_ref()
+    {
+        let now_ms = auth
+            .now_ms
+            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        checks.extend(crate::backends::doctor_checks(cfg, &located.root, now_ms));
+    }
     checks.push(person_local(config.as_ref()));
     checks.push(Check::skip_sealed("mcp.surface"));
     checks.push(Check::skip_sealed("cli.verbs"));

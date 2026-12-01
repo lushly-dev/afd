@@ -23,6 +23,12 @@ impl HostError {
         }
     }
 
+    #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
+    pub(crate) fn with_retryable(mut self, retryable: bool) -> Self {
+        self.error.retryable = Some(retryable);
+        self
+    }
+
     /// A command that breaks a registration rule, or a key of `umbel.toml` that `seal` finds
     /// unusable: `WORKSPACE_CONFIG_INVALID` naming `what`.
     pub(crate) fn config_invalid(what: &str, problem: &str, suggestion: &str) -> Self {

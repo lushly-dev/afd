@@ -25,13 +25,13 @@ mod ledger;
 mod ledger_gate_tests;
 pub(crate) mod loader;
 mod manifest;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod memory_services;
 #[cfg(feature = "mounted")]
 mod mounted;
 mod packs;
 mod pipelines;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) mod record_services;
 mod skills;
 mod source;
@@ -45,7 +45,7 @@ pub(crate) use check::single_plugin_config;
 pub(crate) use compiled::space_unreadable;
 pub use compiled::{Asset, CompiledPlugin, PluginCommand, sdk};
 pub(crate) use compiled_gate::CompiledGate;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use content::file_hash as own_file_hash;
 pub(crate) use doctor::{
     checks as doctor_checks, config_checks_check, first_class_check, loaded_check,
@@ -78,7 +78,7 @@ pub use mounted::{InjectionHit, mount_command_name, scan_description, scan_schem
 pub(crate) use packs::PackState;
 pub use packs::{MAX_PACK_BYTES, MAX_PACK_FILES, PackManifest, PackReport, check_pack};
 pub(crate) use pipelines::PipelineState;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use record_services::scan_text as scan_record_text;
 pub(crate) use skills::{LoadedSkill, ORIGIN_FILE, origin_file};
 pub use skills::{MAX_SKILL_BYTES, MAX_SKILL_FILES, SkillReport, check_skill};

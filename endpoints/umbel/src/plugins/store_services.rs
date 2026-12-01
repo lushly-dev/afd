@@ -130,7 +130,7 @@ impl CallServices {
 
     /// The invocation put or decided a declared record of `space` whose stored access set is
     /// `tokens` (#3296).
-    #[cfg(feature = "store-embedded")]
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     pub(super) fn note_record_access(&self, space: &str, tokens: &[String]) {
         self.note(|ledger, call| ledger.note_record_access(call, space, tokens));
     }
@@ -660,7 +660,7 @@ impl CallServices {
         };
         // A kind the instance's manifest declares is written with its lane rows (records host
         // specification, section 4.2); an undeclared kind behaves as it always has.
-        #[cfg(feature = "store-embedded")]
+        #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
         if let Some(decl) = self.declared_kind(kind) {
             return self.put_declared(
                 space,
@@ -779,19 +779,15 @@ impl CallServices {
         let (stores, filter) = self.reading("graph", space)?;
         // The embedded backend serves the whole-graph read from its per-process cache: one built
         // graph per applied revision, filtered for each reader on the origins' current access
-        // sets (step 3, C5; D216).
+        // sets (step 3, C5; D216). PostgreSQL spaces serve directly through `GraphStore::subgraph`.
         #[cfg(feature = "store-embedded")]
-        {
-            stores
-                .sqlite
+        if let Some(sqlite) = &stores.sqlite {
+            return sqlite
                 .readable_graph(&filter)
                 .map(|graph| graph.to_subgraph())
-                .map_err(host_error)
+                .map_err(host_error);
         }
-        #[cfg(not(feature = "store-embedded"))]
-        {
-            stores.graph.subgraph(&filter).map_err(host_error)
-        }
+        stores.graph.subgraph(&filter).map_err(host_error)
     }
 
     pub(super) fn svc_graph_applied(&self, space: &str) -> Result<Rev> {
@@ -854,22 +850,26 @@ impl CallServices {
         self.maintaining(space)?;
         let stores = self.stores(space)?;
         #[cfg(feature = "store-embedded")]
-        {
+        if let Some(sqlite) = &stores.sqlite {
             use umbel_store_embedded::WalCheckpoint as Embedded;
-            stores
-                .sqlite
+            return sqlite
                 .truncate_wal()
                 .map(|state| match state {
                     Embedded::Clean => umbel_sdk::WalCheckpoint::Clean,
                     Embedded::Pending => umbel_sdk::WalCheckpoint::Pending,
                 })
-                .map_err(host_error)
+                .map_err(host_error);
         }
-        #[cfg(not(feature = "store-embedded"))]
+        #[cfg(feature = "store-postgres")]
+        {
+            let _ = stores;
+            Ok(umbel_sdk::WalCheckpoint::Clean)
+        }
+        #[cfg(not(feature = "store-postgres"))]
         {
             let _ = stores;
             Err(ServiceError::Io(
-                "this build of umbel links no store backend (feature store-embedded)".to_owned(),
+                "this build of umbel links no store backend".to_owned(),
             ))
         }
     }

@@ -95,6 +95,8 @@ pub(crate) const UNPROJECTED_MUTATIONS: &[&str] = &[
     "store-records-reindex",
     "store-records-eval",
     "store-documents-hold",
+    "store-init",
+    "store-certify",
 ];
 
 /// Resolves a call's space (`Workspace::resolve_space`).
@@ -334,6 +336,141 @@ pub(crate) fn access_check(
                 Some(error) => Box::pin(async move { failure(error) }),
                 None => next(context),
             }
+        },
+    )
+}
+
+/// Backend certification gate (phase 6 section 4.11; D134, D235), installed after `space_check`,
+/// `access_check` and `scope_gate`: any unreadable or undeclared space has already received phase
+/// 5 section 5.4's uniform refusal before this runs. For spaces mapped to a PostgreSQL backend,
+/// refuses commands with `STORE_BACKEND_UNCERTIFIED` (or `STORE_CORRUPT` on MAC tampering) when
+/// the backend lacks a verified `Space`-scope (or better) certification.
+pub(crate) fn backend_certification_check(
+    workspace: Arc<Workspace>,
+    stores: crate::store::Hub,
+    spaced: Arc<BTreeMap<String, bool>>,
+    resolve_many: ResolveSpaces,
+) -> CommandMiddleware {
+    Arc::new(
+        move |name: String,
+              input: std::sync::Arc<Value>,
+              context: CommandContext,
+              next: MiddlewareNext|
+              -> BoxFuture<'static, CommandResult<Value>> {
+            let is_operator = crate::access::is_operator(&context);
+            // Enforce CLI-only/operator-only exposure BEFORE any backend inspection so a
+            // non-operator library caller (whose context has no interface set) never observes
+            // certification errors on `store-show` or `store-check` before `COMMAND_NOT_EXPOSED`.
+            if crate::backends::has_backend_config(workspace.config())
+                && !is_operator
+                && matches!(
+                    name.as_str(),
+                    "store-show"
+                        | "store-check"
+                        | "workspace-doctor"
+                        | "store-init"
+                        | "store-certify"
+                )
+            {
+                let cmd_name = name.clone();
+                return Box::pin(async move {
+                    failure(
+                        CommandError::new(
+                            error_codes::COMMAND_NOT_EXPOSED,
+                            format!(
+                                "{cmd_name} is CLI-only and operator-only when PostgreSQL backends are configured"
+                            ),
+                        )
+                        .with_suggestion("Run this command at the host's command line.")
+                        .with_retryable(false),
+                    )
+                });
+            }
+
+            let has_state_backend = workspace.config().backends.state.is_some();
+            let has_pg_keyring = !workspace.config().backends.backends.is_empty()
+                && matches!(
+                    workspace.config().backends.keyring,
+                    Some(crate::workspace::KeyringConfig::Postgres { .. })
+                );
+            let is_repair_or_inspect = matches!(
+                name.as_str(),
+                "workspace-doctor"
+                    | "workspace-show"
+                    | "store-init"
+                    | "store-certify"
+                    | "event-rebuild"
+            );
+            let check_state = has_state_backend && !is_repair_or_inspect;
+            let check_declared_separation = has_pg_keyring && !is_repair_or_inspect;
+
+            let pg_spaces: Vec<String> = if workspace.config().backends.space_backends.is_empty()
+                || matches!(name.as_str(), "event-list" | "event-ack" | "event-rebuild")
+            {
+                Vec::new()
+            } else {
+                let spaces = match spaced.get(&name) {
+                    None => Ok(Vec::new()),
+                    Some(true) => resolve_many(&input, &context),
+                    Some(false) => Ok(vec![workspace.default_space().as_str().to_owned()]),
+                };
+                match spaces {
+                    Ok(spaces) => spaces
+                        .into_iter()
+                        .filter(|space| {
+                            crate::workspace::SpaceId::parse(space).is_ok_and(|id| {
+                                workspace.config().backends.backend_of(&id)
+                                    != crate::workspace::EMBEDDED_BACKEND
+                            })
+                        })
+                        .collect(),
+                    Err(_) => Vec::new(),
+                }
+            };
+            if pg_spaces.is_empty() && !check_state && !check_declared_separation {
+                return next(context);
+            }
+            if !is_operator && !pg_spaces.is_empty() {
+                let config = workspace.config();
+                let caller = Caller::of(config, &context);
+                if let Some(err) = pg_spaces
+                    .iter()
+                    .find_map(|space| reader_filter(config, space, &caller).err())
+                {
+                    return Box::pin(async move { failure(err) });
+                }
+            }
+            let stores = Arc::clone(&stores);
+            Box::pin(async move {
+                let checked = crate::store::store_blocking(move || {
+                    if check_declared_separation {
+                        stores.check_declared_backends_separated()?;
+                    }
+                    if check_state {
+                        stores.check_state_backend_certified()?;
+                    }
+                    for space in &pg_spaces {
+                        stores.check_space_backend_certified(space)?;
+                    }
+                    Ok(())
+                })
+                .await;
+                match checked {
+                    Ok(Ok(())) => next(context).await,
+                    Ok(Err(cert_err)) => failure(crate::backends::cert_error_to_command_error(
+                        &cert_err,
+                        is_operator,
+                    )),
+                    Err(join_err) => failure(
+                        CommandError::new(
+                            error_codes::INTERNAL_ERROR,
+                            format!("Backend certification check did not finish: {join_err}"),
+                        )
+                        .with_suggestion("Retry the command or run `umbel call workspace-doctor`.")
+                        .with_retryable(true),
+                    ),
+                }
+            })
         },
     )
 }

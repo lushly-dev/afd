@@ -708,13 +708,13 @@ fn map_errno(path: &Path, err: rustix::io::Errno) -> StoreError {
 }
 
 #[cfg(unix)]
-struct CacheDirHandle {
-    fd: rustix::fd::OwnedFd,
+pub(crate) struct CacheDirHandle {
+    pub(crate) fd: rustix::fd::OwnedFd,
 }
 
 #[cfg(unix)]
 impl CacheDirHandle {
-    fn open_or_create_root(path: &Path) -> Result<Self, StoreError> {
+    pub(crate) fn open_or_create_root(path: &Path) -> Result<Self, StoreError> {
         Self::open_root_inner(path, true)?.ok_or_else(|| {
             StoreError::Io(format!("failed to open cache root `{}`", path.display()))
         })
@@ -802,7 +802,11 @@ impl CacheDirHandle {
         Ok(Some(Self { fd: cur_fd }))
     }
 
-    fn walk_child_dir(&self, name: &str, create: bool) -> Result<Option<Self>, StoreError> {
+    pub(crate) fn walk_child_dir(
+        &self,
+        name: &str,
+        create: bool,
+    ) -> Result<Option<Self>, StoreError> {
         use rustix::fs::{Mode, OFlags, fchmod, fsync, mkdirat, openat};
         use rustix::io::Errno;
 
@@ -941,16 +945,25 @@ impl CacheDirHandle {
         }
     }
 
-    fn list_entry_names(&self) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn list_entry_names(&self) -> Result<Vec<String>, StoreError> {
         use rustix::fs::{Dir, Mode, OFlags, openat};
+        use rustix::io::Errno;
 
-        let dup = openat(
+        let dup = match openat(
             &self.fd,
             ".",
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
-        )
-        .map_err(|e| StoreError::Io(format!("reopen cache dir fd for listing: {e}")))?;
+        ) {
+            Ok(fd) => fd,
+            // A concurrently unlinked directory returns ENOENT when reopening "."; treat it as empty.
+            Err(Errno::NOENT) => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(StoreError::Io(format!(
+                    "reopen cache dir fd for listing: {e}"
+                )));
+            }
+        };
         let mut dir = Dir::new(dup).map_err(|e| StoreError::Io(format!("read cache dir: {e}")))?;
         let mut names = Vec::new();
         for entry in &mut dir {
@@ -1044,7 +1057,7 @@ impl CacheDirHandle {
         Ok(())
     }
 
-    fn remove_child_tree(&self, name: &str) -> Result<(), StoreError> {
+    pub(crate) fn remove_child_tree(&self, name: &str) -> Result<(), StoreError> {
         use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat, unlinkat};
         use rustix::io::Errno;
 
@@ -1095,13 +1108,13 @@ impl CacheDirHandle {
 }
 
 #[cfg(not(unix))]
-struct CacheDirHandle {
-    path: PathBuf,
+pub(crate) struct CacheDirHandle {
+    pub(crate) path: PathBuf,
 }
 
 #[cfg(not(unix))]
 impl CacheDirHandle {
-    fn open_or_create_root(path: &Path) -> Result<Self, StoreError> {
+    pub(crate) fn open_or_create_root(path: &Path) -> Result<Self, StoreError> {
         std::fs::create_dir_all(path)
             .map_err(|e| StoreError::Io(format!("create cache root `{}`: {e}", path.display())))?;
         Ok(Self {
@@ -1125,7 +1138,11 @@ impl CacheDirHandle {
         }
     }
 
-    fn walk_child_dir(&self, name: &str, create: bool) -> Result<Option<Self>, StoreError> {
+    pub(crate) fn walk_child_dir(
+        &self,
+        name: &str,
+        create: bool,
+    ) -> Result<Option<Self>, StoreError> {
         let child = self.path.join(name);
         match std::fs::symlink_metadata(&child) {
             Ok(meta) if meta.file_type().is_dir() && !meta.file_type().is_symlink() => {
@@ -1211,11 +1228,19 @@ impl CacheDirHandle {
         }
     }
 
-    fn list_entry_names(&self) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn list_entry_names(&self) -> Result<Vec<String>, StoreError> {
         let mut names = Vec::new();
-        for entry in std::fs::read_dir(&self.path)
-            .map_err(|e| StoreError::Io(format!("read dir `{}`: {e}", self.path.display())))?
-        {
+        let entries = match std::fs::read_dir(&self.path) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(StoreError::Io(format!(
+                    "read dir `{}`: {e}",
+                    self.path.display()
+                )));
+            }
+        };
+        for entry in entries {
             let entry = entry.map_err(|e| StoreError::Io(format!("read dir entry: {e}")))?;
             names.push(entry.file_name().to_string_lossy().into_owned());
         }
@@ -1287,7 +1312,7 @@ impl CacheDirHandle {
         Ok(())
     }
 
-    fn remove_child_tree(&self, name: &str) -> Result<(), StoreError> {
+    pub(crate) fn remove_child_tree(&self, name: &str) -> Result<(), StoreError> {
         let p = self.path.join(name);
         let meta = match std::fs::symlink_metadata(&p) {
             Ok(m) => m,

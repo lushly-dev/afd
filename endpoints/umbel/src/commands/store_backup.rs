@@ -106,6 +106,15 @@ pub(super) fn copy_space(
     target: &Path,
 ) -> Result<SpaceCopy, CommandError> {
     let opened = stores.space(space).map_err(|e| command_error(&e))?;
+    let (Some(sqlite), Some(tantivy), Some(sqlite_memory)) = (
+        opened.sqlite.as_ref(),
+        opened.tantivy.as_ref(),
+        opened.sqlite_memory.as_ref(),
+    ) else {
+        return Err(command_error(&StoreError::Unsupported(
+            "store-backup copies embedded SQLite/Tantivy spaces; PostgreSQL archive backup arrives in phase 6 step 6".to_owned(),
+        )));
+    };
     // Hold the index writer for the whole copy: no indexer commits or merges meanwhile.
     let mut writer = opened.index.writer().map_err(|e| command_error(&e))?;
     // Created here, before the copy whose failure removes it, so a failure never removes a
@@ -132,14 +141,11 @@ pub(super) fn copy_space(
         };
         let mut files: Vec<(String, PathBuf)> = Vec::new();
         let database = target.join("store.sqlite3");
-        opened
-            .sqlite
-            .backup_to(&database)
-            .map_err(|e| command_error(&e))?;
+        sqlite.backup_to(&database).map_err(|e| command_error(&e))?;
         files.push(("store.sqlite3".to_owned(), database));
         // The memory store's stripped copy (phase 3 section 5.4): sealed blobs, no index and
         // never the key file. Nothing to copy before the first memory write.
-        let memory = match opened.sqlite_memory.backup(target) {
+        let memory = match sqlite_memory.backup(target) {
             Ok(receipt) => {
                 files.push((umbel_store_embedded::MEMORY_FILE.to_owned(), receipt.file));
                 true
@@ -151,8 +157,8 @@ pub(super) fn copy_space(
             .join("index")
             .join(umbel_store_embedded::INDEX_SCHEMA_DIR);
         fs::create_dir_all(&index_dir).map_err(|e| io(&index_dir, e))?;
-        for name in opened.tantivy.live_files().map_err(|e| command_error(&e))? {
-            let from = opened.tantivy.path().join(&name);
+        for name in tantivy.live_files().map_err(|e| command_error(&e))? {
+            let from = tantivy.path().join(&name);
             let to = index_dir.join(&name);
             // tantivy names the delete file of a segment whose last delete pass removed nothing
             // in `meta.json` without writing it; every other listed file must exist.

@@ -321,6 +321,48 @@ impl KeyringCache {
         Ok(loaded)
     }
 
+    /// Load an existing long-lived key without creating one if absent (used by read-only
+    /// verification, open, and doctor paths so inspection can never mint a replacement key).
+    ///
+    /// # Errors
+    /// [`StoreError::NotFound`] if the key does not exist, or [`StoreError`] from `backend`.
+    pub fn load_long_lived(
+        &self,
+        backend: &dyn KeyringBackend,
+        name: &str,
+    ) -> Result<Zeroizing<[u8; KEY_BYTES]>, StoreError> {
+        self.maybe_refresh(backend)?;
+        let (gen_before, caching_enabled) = {
+            let guard = self
+                .state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.caching_enabled
+                && let Some(found) = guard.long_lived.get(name)
+            {
+                return Ok((**found).clone());
+            }
+            (guard.generation, guard.caching_enabled)
+        };
+        let loaded = backend.load_long_lived(name)?.ok_or(StoreError::NotFound)?;
+        if caching_enabled {
+            let mut guard = self
+                .state
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.caching_enabled
+                && gen_before != 0
+                && guard.generation == gen_before
+                && guard.last_checked.is_some()
+            {
+                guard
+                    .long_lived
+                    .insert(name.to_owned(), Box::new(loaded.clone()));
+            }
+        }
+        Ok(loaded)
+    }
+
     /// Whether `(backend_id, schema_name, epoch)` is currently held in memory.
     #[must_use]
     pub fn has_cached_epoch(&self, backend_id: &str, schema_name: &str, epoch: u64) -> bool {

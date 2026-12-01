@@ -110,8 +110,11 @@ pub fn parse(args: &[OsString]) -> Result<ServeArgs, String> {
 }
 
 fn failed(code: &str, message: &str, suggestion: &str) -> i32 {
-    let result =
-        afd::failure::<()>(afd::CommandError::new(code, message).with_suggestion(suggestion));
+    failed_error(afd::CommandError::new(code, message).with_suggestion(suggestion))
+}
+
+fn failed_error(error: afd::CommandError) -> i32 {
+    let result = afd::failure::<()>(error);
     let line = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_owned());
     let _ = writeln!(std::io::stderr(), "{line}");
     1
@@ -225,6 +228,9 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
             );
         }
     };
+    if let Err(error) = host.check_backends_at_start() {
+        return failed_error(error.to_command_error());
+    }
     if let Err(error) = host.repair_events() {
         return failed(
             error.code(),
@@ -266,11 +272,7 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
             let server = match host.http_server() {
                 Ok(server) => server,
                 Err(error) => {
-                    return failed(
-                        error.code(),
-                        error.message(),
-                        "Run loam-os workspace-doctor to see what is wrong with the workspace.",
-                    );
+                    return failed_error(error.to_command_error());
                 }
             };
             let address = host.workspace().config().http.bind;

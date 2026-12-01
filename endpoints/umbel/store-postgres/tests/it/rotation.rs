@@ -40,8 +40,9 @@ fn rotation_rewraps_index_and_memory_tables_enforces_lease_and_epoch_in_use() {
     .expect("migrate_space");
 
     let ks = Arc::new(TestKeyService::new());
+    let ks_dyn: Arc<dyn umbel_store_postgres::KeyService> = ks.clone();
     let pg_kr = Arc::new(
-        PostgresKeyring::open_verified(&content_pool, keyring_pool, ks).expect("open keyring"),
+        PostgresKeyring::open_verified(&content_pool, keyring_pool, ks_dyn).expect("open keyring"),
     );
     let keyring = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
     let key_admin = PgKeyAdmin::new(
@@ -559,6 +560,17 @@ fn rotation_rewraps_index_and_memory_tables_enforces_lease_and_epoch_in_use() {
         schema_gamma,
         24,
     );
+    // Keyring / key-service outage during epoch initialization MUST preserve the keyring source
+    // (`KEYRING_UNAVAILABLE`) rather than collapsing into generic `STORE_UNAVAILABLE`.
+    ks.set_unavailable(true);
+    let outage_err = gamma_admin
+        .initialize_epoch()
+        .expect_err("keyring outage during initialize_epoch must fail");
+    assert!(
+        matches!(&outage_err, StoreError::Invalid(msg) if msg.starts_with("KEYRING_UNAVAILABLE:")),
+        "initialize_epoch keyring outage must preserve KEYRING_UNAVAILABLE: {outage_err:?}"
+    );
+    ks.set_unavailable(false);
     assert_eq!(
         gamma_admin
             .initialize_epoch()

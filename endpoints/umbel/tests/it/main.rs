@@ -1,6 +1,9 @@
 //! Consolidated integration tests for this crate (one test binary; #1774).
 #![allow(dead_code, unreachable_pub, clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(all(feature = "store-postgres", feature = "cli"))]
+#[path = "../support/backends_pg.rs"]
+mod backends_pg;
 #[path = "../support/components.rs"]
 mod components;
 #[path = "../support/mounted.rs"]
@@ -16,6 +19,8 @@ mod auth_keys;
 mod auth_layers;
 mod auth_show;
 mod call_person;
+#[cfg(all(feature = "store-postgres", feature = "cli"))]
+mod certify;
 #[cfg(feature = "cli")]
 mod cli;
 mod cli_authority_prompt;
@@ -46,6 +51,8 @@ mod cursors;
 mod default_tools;
 mod doctor;
 mod doctor_auth;
+#[cfg(all(feature = "store-postgres", feature = "cli"))]
+mod doctor_backends;
 mod doctor_config_checks;
 mod doctor_pack_checks;
 mod doctor_plugins;

@@ -37,18 +37,50 @@ impl CommandHandler for Handler {
         if let Some(refused) = super::operator_only(&self.workspace, &context, "store-show") {
             return failure(refused);
         }
+        let is_operator = crate::access::is_operator(&context);
+        if crate::backends::has_backend_config(self.workspace.config()) && !is_operator {
+            return failure(
+                afd::CommandError::new(
+                    afd::error_codes::COMMAND_NOT_EXPOSED,
+                    "store-show is CLI-only and operator-only when PostgreSQL backends are configured",
+                )
+                .with_suggestion("Run `umbel call store-show` at the host's command line.")
+                .with_retryable(false),
+            );
+        }
         let (space, filter) = match view(&self.workspace, &input, &context) {
             Ok(view) => view,
             Err(error) => return failure(error),
         };
         let totals = is_cli_human(&context);
+        let backend_instance = self
+            .workspace
+            .config()
+            .backends
+            .backend_of(&space)
+            .to_owned();
         let now = context.clock().now();
         let stores = Arc::clone(&self.stores);
         let space = space.to_string();
         let shown = blocking(move || {
-            let stores = stores.space(&space).map_err(|e| command_error(&e))?;
-            let fail = |e: umbel_store::StoreError| command_error(&e);
-            let show = stores.admin.show(&filter, totals).map_err(fail)?;
+            let fail = |e: umbel_store::StoreError| {
+                if is_operator {
+                    command_error(&e)
+                } else {
+                    let sanitized = crate::store::sanitize_store_error(e);
+                    let mut cmd = command_error(&sanitized);
+                    if matches!(
+                        sanitized,
+                        umbel_store::StoreError::EpochMissing { .. }
+                            | umbel_store::StoreError::Corrupt(_)
+                    ) {
+                        cmd.details = None;
+                    }
+                    cmd
+                }
+            };
+            let space_stores = stores.space(&space).map_err(&fail)?;
+            let show = space_stores.admin.show(&filter, totals).map_err(&fail)?;
             let mut data = json!({
                 "space": show.space,
                 "backend": show.backend.as_str(),
@@ -72,12 +104,37 @@ impl CommandHandler for Handler {
                 data["totals"] = counts_json(all);
             }
             data["memory"] = super::store_memory::show(
-                stores.memory.as_ref(),
+                space_stores.memory.as_ref(),
                 &show.memory,
                 &filter,
                 totals,
                 now,
             )?;
+            // Section 7.3: backend instance, server, certification, epochs, and honest erasure
+            // horizon are strictly operator-only.
+            if is_operator {
+                data["backendInstance"] = json!(backend_instance);
+                #[cfg(feature = "store-postgres")]
+                if let Some(pg_info) = stores.pg_space_show_info(&space).map_err(fail)? {
+                    data["erasureHorizon"] = pg_info.erasure_horizon;
+                    data["server"] = json!(pg_info.server);
+                    data["certification"] = json!({
+                        "scope": pg_info.certification.scope.as_str(),
+                        "at": pg_info.certification.at,
+                        "suiteVersion": pg_info.certification.suite_version,
+                        "groups": pg_info.certification.groups,
+                        "cases": pg_info.certification.cases,
+                    });
+                    data["epochs"] = json!({
+                        "current": pg_info.epochs.current_epoch,
+                        "live": pg_info.epochs.live_epochs,
+                        "rowsBelowCurrent": pg_info.epochs.rows_below_current,
+                    });
+                    data["idCacheSize"] = json!(pg_info.id_cache_size);
+                    data["frozen"] = json!(pg_info.epochs.frozen);
+                    data["retired"] = json!(pg_info.epochs.retired);
+                }
+            }
             Ok(data)
         })
         .await;
@@ -90,7 +147,9 @@ impl CommandHandler for Handler {
 
 /// `store-show`.
 pub(crate) fn store_show(workspace: Arc<Workspace>, stores: Hub) -> Builtin {
-    let expose = if workspace.config().auth.mode.is_hosted() {
+    let expose = if workspace.config().auth.mode.is_hosted()
+        || crate::backends::has_backend_config(workspace.config())
+    {
         afd::ExposeOptions::new()
             .with_palette(false)
             .with_mcp(false)

@@ -27,6 +27,7 @@ use crate::index::codec::{
     INDEX_ATOMIC_SELECT, INDEX_FILES_SELECT, open_index_atomic_row, open_index_file_row,
     seal_index_atomic_row,
 };
+#[cfg(feature = "testkit")]
 use crate::keyring::PostgresKeyring;
 use crate::lane::codec::{
     DOC_STANDING_SELECT, RECORD_CHARGE_SELECT, RECORD_DECISION_SELECT, RECORD_EVIDENCE_SELECT,
@@ -51,13 +52,26 @@ use super::codec::{
 };
 use super::write::{insert_sealed_marker, insert_sealed_memory_change};
 
-/// Copy `source_ctx`'s live epoch keys to `target_ctx` in `pg_keyring`, rewrap `target_ctx`'s
-/// non-memory-unit rows under `source_ctx`'s current epoch key, and bind pending memory rows.
+/// Test-only alias accepting an explicit [`PostgresKeyring`] reference (for existing
+/// `store-postgres` conformance tests).
+#[cfg(feature = "testkit")]
+pub fn carry_memory_keys_after_import(
+    _pg_keyring: &PostgresKeyring,
+    source_ctx: &PgSpaceContext,
+    target_ctx: &PgSpaceContext,
+) -> Result<(), StoreError> {
+    carry_memory_keys_between_schemas(source_ctx, target_ctx)
+}
+
+/// Copy `source_ctx`'s live epoch keys to `target_ctx` via the keyring backend (`postgres` or
+/// `files`), rewrap `target_ctx`'s non-memory-unit rows under `source_ctx`'s current epoch key,
+/// and bind pending memory rows.
+///
+/// Used by conformance `Hooks::carry_keys` in `store-certify` and `store-postgres` tests.
 ///
 /// # Errors
 /// Keyring, database, or sealing errors.
-pub fn carry_memory_keys_after_import(
-    pg_keyring: &PostgresKeyring,
+pub fn carry_memory_keys_between_schemas(
     source_ctx: &PgSpaceContext,
     target_ctx: &PgSpaceContext,
 ) -> Result<(), StoreError> {
@@ -74,13 +88,19 @@ pub fn carry_memory_keys_after_import(
     let mut old_keys: EpochKeyMap = HashMap::new();
     old_keys.insert(old_epoch, (old_ek.clone(), old_lk));
 
-    // Copy source's live epoch keys into target's schema in `umbel_keyring`.
-    pg_keyring.copy_epoch_keys_for_test(
+    // Copy source's live epoch keys into target's schema via the shared keyring backend.
+    source_ctx.keyring().copy_epoch_keys(
         source_ctx.backend_id(),
         source_ctx.schema().as_str(),
         target_ctx.schema().as_str(),
         &src_head.live_epochs,
     )?;
+    target_ctx.keyring().evict_epochs(
+        target_ctx.backend_id(),
+        target_ctx.schema().as_str(),
+        &src_head.live_epochs,
+    );
+    let _ = target_ctx.keyring().force_refresh();
 
     // Build target's new EpochKeyMap from the copied keys.
     let mut new_keys: EpochKeyMap = HashMap::with_capacity(src_head.live_epochs.len());

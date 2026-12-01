@@ -42,15 +42,17 @@ use umbel::{
 /// when the host does not start, and the commands Umbel registers for the command line and not for
 /// MCP, which no surface of the server reaches. A test holds the rest of this list to the sealed
 /// host's registry, so a new one of Umbel's cannot be forwarded by mistake.
-pub const LOCAL: [&str; 14] = [
+pub const LOCAL: [&str; 16] = [
     "event-rebuild",
     "person-page-serve",
     "plugin-check",
     "plugin-new",
     "skill-export",
     "store-backup",
+    "store-certify",
     "store-check",
     "store-documents-hold",
+    "store-init",
     "store-records-eval",
     "store-records-reindex",
     "store-restore",
@@ -304,6 +306,35 @@ impl Forwarder {
 impl Forward for Forwarder {
     fn forwards(&self, command: &str) -> bool {
         !LOCAL.contains(&command)
+    }
+
+    fn forwards_in(&self, workspace: &Path, command: &str) -> bool {
+        if !self.forwards(command) {
+            return false;
+        }
+        // `store-show` becomes CLI-only when a workspace is hosted or declares PostgreSQL
+        // backends/keyring. Decide from `umbel.toml` alone (never touching state directories or
+        // keys), and keep the call local if configuration cannot be read or parsed so local
+        // errors are never masked by forwarding over MCP.
+        if command == "store-show" {
+            let Ok(raw) = std::fs::read_to_string(workspace.join("umbel.toml")) else {
+                return false;
+            };
+            let Ok(cfg) = umbel::workspace::ConfigFile::parse(&raw)
+                .and_then(|file| file.into_config(workspace))
+            else {
+                return false;
+            };
+            if cfg.auth.mode.is_hosted()
+                || !cfg.backends.backends.is_empty()
+                || cfg.backends.keyring.is_some()
+                || !cfg.backends.space_backends.is_empty()
+                || cfg.backends.state.is_some()
+            {
+                return false;
+            }
+        }
+        true
     }
 
     fn call<'a>(

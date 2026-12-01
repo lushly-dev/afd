@@ -105,7 +105,11 @@ fn kind_of(relative: &Path) -> Option<&'static str> {
         return None;
     }
     match parts.as_slice() {
-        ["lock"] | ["keys", ..] | ["spaces", _, "projection.lock"] => None,
+        ["lock"]
+        | ["locks", ..]
+        | ["cache", ..]
+        | ["keys", ..]
+        | ["spaces", _, "projection.lock"] => None,
         ["journal.jsonl"] => Some("journal"),
         ["journal", name] if crate::journal::parse_segment_name(name).is_some() => Some("journal"),
         ["projection.pending"] | ["spaces", _, "pending", _] => Some("pending"),
@@ -172,6 +176,11 @@ fn backup(
     path: &str,
     now: &str,
 ) -> Result<Value, CommandError> {
+    if !workspace.config().backends.space_backends.is_empty() {
+        return Err(command_error(&umbel_store::StoreError::Unsupported(
+            "workspace-backup copies embedded SQLite/Tantivy spaces only; PostgreSQL space archive backup arrives in phase 6 step 6".to_owned(),
+        )));
+    }
     let target = destination(workspace, path)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
@@ -468,6 +477,11 @@ fn restore(
     path: &str,
     now_ms: i64,
 ) -> Result<Value, CommandError> {
+    if !workspace.config().backends.space_backends.is_empty() {
+        return Err(command_error(&umbel_store::StoreError::Unsupported(
+            "workspace-restore restores embedded SQLite/Tantivy spaces only; PostgreSQL archive restore arrives in phase 6 step 6".to_owned(),
+        )));
+    }
     let backup = backup_source(workspace, path)?;
     let manifest = read_manifest(&backup)?;
     if manifest.get("scope").and_then(Value::as_str) != Some("workspace") {

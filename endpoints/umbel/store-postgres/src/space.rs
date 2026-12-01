@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -948,20 +948,32 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
     Some(era * 146_097 + doe - 719_468)
 }
 
-/// Abort the process when `UMBEL_TEST_CRASH_AT` matches `point` (only compiled under the
-/// `testkit` feature, matching conformance suite v4's `CRASH_LINE` protocol).
-#[cfg(feature = "testkit")]
+static CERTIFY_CRASH_POINTS: AtomicBool = AtomicBool::new(false);
+
+/// Enable [`crash_point`] handling for the current process.
+///
+/// Called **only** by the host's `store certify --child` writer process (phase 6 specification,
+/// section 4.11) so the production certification runner can exercise the conformance suite's
+/// `crash` group without compiling `testkit`. `serve` and every other host command never call
+/// this function, so `UMBEL_TEST_CRASH_AT` has zero effect outside the certify child and
+/// `testkit` builds.
+pub fn enable_certify_crash_points() {
+    CERTIFY_CRASH_POINTS.store(true, Ordering::Release);
+}
+
+/// Abort the process when `UMBEL_TEST_CRASH_AT` matches `point` (only active in `testkit` builds
+/// or when [`enable_certify_crash_points`] was called by `store-certify --child`, matching
+/// conformance suite v4's `CRASH_LINE` protocol).
 pub(crate) fn crash_point(point: &str) {
-    if std::env::var("UMBEL_TEST_CRASH_AT").ok().as_deref() == Some(point) {
+    if (cfg!(feature = "testkit") || CERTIFY_CRASH_POINTS.load(Ordering::Acquire))
+        && std::env::var("UMBEL_TEST_CRASH_AT").ok().as_deref() == Some(point)
+    {
         use std::io::Write as _;
         let _ = writeln!(std::io::stderr(), "UMBEL-CRASH-AT {point}");
         let _ = std::io::stderr().flush();
         std::process::abort();
     }
 }
-
-#[cfg(not(feature = "testkit"))]
-pub(crate) fn crash_point(_point: &str) {}
 
 #[cfg(test)]
 mod tests {

@@ -12,6 +12,7 @@ pub mod cache;
 mod cache_tests;
 pub(crate) mod codec;
 pub mod directory;
+pub mod instance_cache;
 mod locks;
 mod storage;
 mod storage_gc;
@@ -47,6 +48,7 @@ pub use directory::{
     BeforeAtomicCasCommitHook, set_after_atomic_load_hook, set_after_publish_before_reopen_hook,
     set_after_write_publish_hook, set_before_atomic_cas_commit_hook,
 };
+pub use instance_cache::InstanceCacheRoot;
 #[cfg(feature = "testkit")]
 pub use storage::{UploadAfterChunkHook, set_upload_after_chunk_hook};
 

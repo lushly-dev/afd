@@ -413,11 +413,16 @@ impl HostBuilder {
         let catalog = Catalog::new(&self.compiled)?;
         let compiled_catalog = Arc::new(catalog.manifests().clone());
 
-        let builtins: Vec<Builtin> = vec![
+        #[cfg_attr(
+            not(any(feature = "store-embedded", feature = "store-postgres")),
+            allow(unused_mut)
+        )]
+        let mut builtins: Vec<Builtin> = vec![
             commands::workspace_show(
                 Arc::clone(&workspace),
                 Arc::clone(&first_class_cell),
                 Arc::clone(&loaded_cell),
+                Arc::clone(&stores),
             ),
             commands::auth_show(),
             #[cfg(feature = "auth")]
@@ -454,30 +459,13 @@ impl HostBuilder {
                 Arc::clone(&local_page_cell),
             ),
         ];
-        #[cfg(feature = "store-embedded")]
-        let builtins = {
-            let mut builtins = builtins;
+        #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
+        {
             builtins.push(commands::store_show(
                 Arc::clone(&workspace),
                 Arc::clone(&stores),
             ));
             builtins.push(commands::store_check(
-                Arc::clone(&workspace),
-                Arc::clone(&stores),
-            ));
-            builtins.push(commands::store_backup(
-                Arc::clone(&workspace),
-                Arc::clone(&stores),
-            ));
-            builtins.push(commands::store_restore(
-                Arc::clone(&workspace),
-                Arc::clone(&stores),
-            ));
-            builtins.push(commands::workspace_backup(
-                Arc::clone(&workspace),
-                Arc::clone(&stores),
-            ));
-            builtins.push(commands::workspace_restore(
                 Arc::clone(&workspace),
                 Arc::clone(&stores),
             ));
@@ -497,8 +485,28 @@ impl HostBuilder {
                 Arc::clone(&workspace),
                 Arc::clone(&stores),
             ));
-            builtins
-        };
+        }
+        #[cfg(feature = "store-embedded")]
+        {
+            builtins.push(commands::store_backup(
+                Arc::clone(&workspace),
+                Arc::clone(&stores),
+            ));
+            builtins.push(commands::store_restore(
+                Arc::clone(&workspace),
+                Arc::clone(&stores),
+            ));
+            builtins.push(commands::workspace_backup(
+                Arc::clone(&workspace),
+                Arc::clone(&stores),
+            ));
+            builtins.push(commands::workspace_restore(
+                Arc::clone(&workspace),
+                Arc::clone(&stores),
+            ));
+        }
+        builtins.push(commands::store_init(Arc::clone(&workspace)));
+        builtins.push(commands::store_certify(Arc::clone(&workspace)));
         let builtin_names: HashSet<String> = builtins
             .iter()
             .map(|builtin| builtin.definition.name.clone())
@@ -665,6 +673,7 @@ impl HostBuilder {
         Ok(Host {
             journal_health: journal.as_ref().map(|journal| journal.health()),
             workspace,
+            stores,
             registry,
             first_class,
             projector,
@@ -931,12 +940,19 @@ fn install_middleware(
         Arc::clone(&resolve),
         Arc::clone(&resolve_many),
     ));
+    let spaced = Arc::new(spaced);
     registry.add_middleware(middleware::access_check(
         Arc::clone(workspace),
-        Arc::new(spaced),
+        Arc::clone(&spaced),
         Arc::clone(&resolve_many),
     ));
     registry.add_middleware(crate::auth::scope_gate::scope_gate(Arc::clone(&policy)));
+    registry.add_middleware(middleware::backend_certification_check(
+        Arc::clone(workspace),
+        Arc::clone(stores),
+        spaced,
+        Arc::clone(&resolve_many),
+    ));
     // The read limit's store opens on the first limited call, so the operator, never limited,
     // never depends on `state/shared/`.
     #[cfg(feature = "auth")]
@@ -1114,6 +1130,7 @@ pub struct Host {
     /// The journal policies' live state, when the embedder set any (D208, D224).
     journal_health: Option<crate::JournalHealth>,
     workspace: Arc<Workspace>,
+    stores: Hub,
     registry: Arc<CommandRegistry>,
     first_class: Vec<String>,
     projector: Arc<Projector>,
@@ -1171,6 +1188,19 @@ impl Host {
     /// The workspace.
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
+    }
+
+    /// Verify all configured PostgreSQL backends at `serve` startup (reachability, server
+    /// major/EOL, pooling proxy, schema version, runtime-role keyring separation, and
+    /// certification with `Space` scope for space backends and `Full` scope for
+    /// `deployment.state`; phase 6 sections 4.2, 4.7, 4.10, 4.11 and D235).
+    ///
+    /// # Errors
+    /// [`HostError`] refusing to start if any configured PostgreSQL backend fails verification.
+    pub fn check_backends_at_start(&self) -> Result<(), HostError> {
+        let workspace = Arc::clone(&self.workspace);
+        let stores = Arc::clone(&self.stores);
+        crate::store::run_off_runtime(move || crate::backends::check_at_start(&workspace, &stores))
     }
 
     /// Whether `command` is a plugin command with `confirm = "require-human"`: only a person at a
@@ -1256,6 +1286,7 @@ impl Host {
     /// `[http.tls]`, which only [`Self::http_server`]'s listener serves; `WORKSPACE_KEY_INVALID`
     /// for a malformed token, `WORKSPACE_STATE_UNWRITABLE` when it cannot be created.
     pub fn http_router(&self) -> Result<axum::Router, HostError> {
+        self.check_backends_at_start()?;
         surfaces::http::plain_router(
             &self.server,
             &self.workspace,
@@ -1281,6 +1312,7 @@ impl Host {
     /// in mode `none`; `WORKSPACE_STATE_UNWRITABLE` when `state/shared/limits.sqlite3` cannot be
     /// opened.
     pub fn http_server(&self) -> Result<crate::HttpServer, HostError> {
+        self.check_backends_at_start()?;
         surfaces::http::server(
             &self.server,
             &self.workspace,

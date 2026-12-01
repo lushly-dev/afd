@@ -31,9 +31,15 @@ struct Handler {
     plan: Arc<OnceLock<FirstClassPlan>>,
     loaded: Arc<OnceLock<Arc<LoadedPlugins>>>,
     catalog: Arc<CompiledCatalog>,
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     stores: Hub,
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     meaning: Arc<crate::meaning::MeaningHub>,
     #[cfg(feature = "auth")]
     auth_environment: crate::auth::fetch::AuthEnvironment,
@@ -128,8 +134,11 @@ impl CommandHandler for Handler {
         // Hosted by the configuration this host sealed, or by the file the report will read: a
         // mode-`none` host whose umbel.toml was since edited to a hosted mode reports a hosted
         // profile too, and that report is the operator's as well.
-        if (self.workspace.config().auth.mode.is_hosted() || file_is_hosted(&self.workspace))
-            && !crate::access::is_operator(&context)
+        let is_operator = crate::access::is_operator(&context);
+        if (self.workspace.config().auth.mode.is_hosted()
+            || file_is_hosted(&self.workspace)
+            || crate::backends::has_backend_config(self.workspace.config()))
+            && !is_operator
         {
             return afd::failure(operator_only());
         }
@@ -145,8 +154,13 @@ impl CommandHandler for Handler {
                 #[cfg(feature = "auth")]
                 environment: self.auth_environment.clone(),
                 person_mcp: self.loaded.get().map(|loaded| person_mcp(loaded)),
+                now_ms: Some(context.clock().now()),
+                hide_backends: !is_operator,
             };
-            #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
+            #[cfg_attr(
+                not(any(feature = "store-embedded", feature = "store-postgres")),
+                allow(unused_mut)
+            )]
             let mut report = crate::store::store_blocking(move || {
                 doctor::inspect_with(
                     Ok(Located {
@@ -159,7 +173,7 @@ impl CommandHandler for Handler {
             })
             .await
             .unwrap_or_else(|_| doctor::run_with_catalog(self.workspace.root(), &self.catalog));
-            #[cfg(feature = "store-embedded")]
+            #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
             {
                 let stores = Arc::clone(&self.stores);
                 let workspace = Arc::clone(&self.workspace);
@@ -262,7 +276,9 @@ pub(crate) fn workspace_doctor(
     meaning: Arc<crate::meaning::MeaningHub>,
     #[cfg(feature = "auth")] auth_environment: crate::auth::fetch::AuthEnvironment,
 ) -> Builtin {
-    let expose = if workspace.config().auth.mode.is_hosted() {
+    let expose = if workspace.config().auth.mode.is_hosted()
+        || crate::backends::has_backend_config(workspace.config())
+    {
         afd::ExposeOptions::new()
             .with_palette(false)
             .with_mcp(false)

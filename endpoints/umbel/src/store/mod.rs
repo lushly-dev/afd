@@ -4,14 +4,11 @@
 
 use std::sync::Arc;
 
-#[cfg(feature = "store-embedded")]
 use afd::CommandError;
 use umbel_store::StoreError;
 
 #[cfg(feature = "store-embedded")]
 mod embedded;
-#[cfg(feature = "store-embedded")]
-pub(crate) use embedded::Stores;
 
 /// Run synchronous store or host-state I/O on Tokio's blocking pool with
 /// [`umbel_store::blocking::in_blocking`] set so `umbel_store::blocking::check()` admits it.
@@ -48,55 +45,236 @@ pub(crate) fn run_off_runtime<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     }
 }
 
-/// One space's stores as the services use them: the trait handles, and under the embedded backend
-/// its concrete types, which `store-backup`, `store-doctor` and WAL truncation need.
+/// One space's stores as the services use them: the trait handles, and for embedded spaces
+/// their concrete types, which `store-backup`, `store-doctor` and WAL truncation need.
 pub(crate) struct SpaceStores {
     pub(crate) documents: Arc<dyn umbel_store::DocumentStore>,
     pub(crate) graph: Arc<dyn umbel_store::GraphStore>,
     pub(crate) index: Arc<dyn umbel_store::SearchIndex>,
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) memory: Arc<dyn umbel_store::MemoryStore>,
-    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) admin: Arc<dyn umbel_store::StoreAdmin>,
     #[cfg(feature = "store-embedded")]
-    pub(crate) sqlite: Arc<umbel_store_embedded::SqliteStore>,
+    pub(crate) sqlite: Option<Arc<umbel_store_embedded::SqliteStore>>,
     #[cfg(feature = "store-embedded")]
-    pub(crate) tantivy: Arc<umbel_store_embedded::TantivyIndex>,
-    /// The memory store (phase 3): opens nothing until the first write.
+    pub(crate) tantivy: Option<Arc<umbel_store_embedded::TantivyIndex>>,
+    /// The embedded memory store (phase 3): opens nothing until the first write (`None` on
+    /// PostgreSQL spaces).
     #[cfg(feature = "store-embedded")]
-    pub(crate) sqlite_memory: Arc<umbel_store_embedded::SqliteMemoryStore>,
+    pub(crate) sqlite_memory: Option<Arc<umbel_store_embedded::SqliteMemoryStore>>,
 }
 
-/// A build without a backend has no stores: every open fails, and no grant reaches it.
-#[cfg(not(feature = "store-embedded"))]
-pub(crate) struct Stores;
+/// The stores of every space of a workspace, routed per space to its configured backend
+/// (`embedded` or a declared `[backends.<id>]` PostgreSQL instance).
+///
+/// Field declaration order matters: `pg_opened` drops before `pg` so cached `PgIndex` handles
+/// close before `PgBackendHub` removes its per-instance index cache directories.
+pub(crate) struct Stores {
+    workspace: Arc<crate::workspace::Workspace>,
+    #[cfg(feature = "store-embedded")]
+    embedded: embedded::EmbeddedStores,
+    #[cfg(feature = "store-postgres")]
+    pg_opened: std::sync::Mutex<std::collections::BTreeMap<String, Arc<SpaceStores>>>,
+    #[cfg(feature = "store-postgres")]
+    pg: crate::backends::postgres::PgBackendHub,
+}
 
-#[cfg(not(feature = "store-embedded"))]
 impl Stores {
-    pub(crate) fn new(_workspace: Arc<crate::workspace::Workspace>) -> Self {
-        Self
+    pub(crate) fn new(workspace: Arc<crate::workspace::Workspace>) -> Self {
+        Self {
+            #[cfg(feature = "store-embedded")]
+            embedded: embedded::EmbeddedStores::new(Arc::clone(&workspace)),
+            #[cfg(feature = "store-postgres")]
+            pg: crate::backends::postgres::PgBackendHub::new(Arc::clone(&workspace)),
+            #[cfg(feature = "store-postgres")]
+            pg_opened: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            workspace,
+        }
     }
 
-    pub(crate) fn space(&self, _space: &str) -> Result<Arc<SpaceStores>, StoreError> {
-        Err(StoreError::Io(
-            "this build of umbel links no store backend (feature store-embedded)".to_owned(),
-        ))
+    fn checked_space(&self, space: &str) -> Result<crate::workspace::SpaceId, StoreError> {
+        let id = crate::workspace::SpaceId::parse(space).map_err(StoreError::invalid)?;
+        if !self.workspace.has_space(space) {
+            return Err(StoreError::invalid(format!(
+                "the space `{space}` is not declared in this workspace"
+            )));
+        }
+        Ok(id)
     }
 
-    #[allow(dead_code)]
+    /// Check that `space`'s configured backend is certified (`Space` scope) and passes MAC and
+    /// keyring-separation checks. Always `Ok(())` for embedded spaces.
+    pub(crate) fn check_space_backend_certified(
+        &self,
+        space: &str,
+    ) -> Result<(), crate::backends::CertError> {
+        let Ok(id) = crate::workspace::SpaceId::parse(space) else {
+            return Ok(());
+        };
+        let backend_id = self.workspace.config().backends.backend_of(&id);
+        if backend_id == crate::workspace::EMBEDDED_BACKEND {
+            return Ok(());
+        }
+        #[cfg(feature = "store-postgres")]
+        {
+            self.pg.check_space_certified(&id)
+        }
+        #[cfg(not(feature = "store-postgres"))]
+        {
+            Err(crate::backends::CertError::FeatureDisabled {
+                backend: backend_id.to_owned(),
+            })
+        }
+    }
+
+    /// Check that `deployment.state` (if configured) is certified at `Full` scope and passes MAC
+    /// and keyring-separation checks (D235). Always `Ok(())` when `deployment.state` is absent.
+    pub(crate) fn check_state_backend_certified(&self) -> Result<(), crate::backends::CertError> {
+        let Some(backend_id) = self.workspace.config().backends.state.as_deref() else {
+            return Ok(());
+        };
+        #[cfg(feature = "store-postgres")]
+        {
+            self.pg.check_state_certified(backend_id)
+        }
+        #[cfg(not(feature = "store-postgres"))]
+        {
+            Err(crate::backends::CertError::FeatureDisabled {
+                backend: backend_id.to_owned(),
+            })
+        }
+    }
+
+    /// Check runtime-role keyring separation for every declared PostgreSQL content backend
+    /// (including unassigned backends). Always `Ok(())` when no PostgreSQL keyring is configured.
+    pub(crate) fn check_declared_backends_separated(
+        &self,
+    ) -> Result<(), crate::backends::CertError> {
+        let config = self.workspace.config();
+        if config.backends.backends.is_empty()
+            || !matches!(
+                config.backends.keyring,
+                Some(crate::workspace::KeyringConfig::Postgres { .. })
+            )
+        {
+            return Ok(());
+        }
+        #[cfg(feature = "store-postgres")]
+        {
+            self.pg.check_declared_backends_separated()
+        }
+        #[cfg(not(feature = "store-postgres"))]
+        {
+            let backend = config.backends.backends[0].id.clone();
+            Err(crate::backends::CertError::FeatureDisabled { backend })
+        }
+    }
+
+    /// Underlying PostgreSQL runtime hub (for `serve` startup checks and `workspace-show`).
+    #[cfg(feature = "store-postgres")]
+    pub(crate) fn pg_hub(&self) -> &crate::backends::postgres::PgBackendHub {
+        &self.pg
+    }
+
+    /// Operator-only PostgreSQL metadata for `store-show` (`Ok(None)` on embedded spaces).
+    #[cfg(feature = "store-postgres")]
+    pub(crate) fn pg_space_show_info(
+        &self,
+        space: &str,
+    ) -> Result<Option<crate::backends::postgres::PgSpaceShowInfo>, StoreError> {
+        let id = self.checked_space(space)?;
+        if self.workspace.config().backends.backend_of(&id) == crate::workspace::EMBEDDED_BACKEND {
+            return Ok(None);
+        }
+        self.pg.space_show_info(&id).map(Some)
+    }
+
+    /// Open `space`'s stores, routing to embedded or PostgreSQL per `spaces.<id>.backend`.
+    pub(crate) fn space(&self, space: &str) -> Result<Arc<SpaceStores>, StoreError> {
+        let id = self.checked_space(space)?;
+        let backend_id = self.workspace.config().backends.backend_of(&id);
+        if backend_id == crate::workspace::EMBEDDED_BACKEND {
+            #[cfg(feature = "store-embedded")]
+            {
+                return self.embedded.space(space);
+            }
+            #[cfg(not(feature = "store-embedded"))]
+            {
+                return Err(StoreError::Unavailable { retryable: false });
+            }
+        }
+        #[cfg(feature = "store-postgres")]
+        {
+            let mut opened = self
+                .pg_opened
+                .lock()
+                .map_err(|_| StoreError::Io("the postgres store table is poisoned".into()))?;
+            if let Some(stores) = opened.get(space) {
+                return Ok(Arc::clone(stores));
+            }
+            let stores = self.pg.open_space(&id)?;
+            opened.insert(space.to_owned(), Arc::clone(&stores));
+            Ok(stores)
+        }
+        #[cfg(not(feature = "store-postgres"))]
+        {
+            Err(StoreError::Io(format!(
+                "space `{space}` uses backend `{backend_id}`, which requires the `store-postgres` feature"
+            )))
+        }
+    }
+
+    /// Open `space`'s memory store (`SqliteMemoryStore` lazily on embedded, `PgMemoryStore` on
+    /// PostgreSQL).
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(dead_code)
+    )]
     pub(crate) fn memory(
         &self,
-        _space: &str,
+        space: &str,
     ) -> Result<Arc<dyn umbel_store::MemoryStore>, StoreError> {
-        Err(StoreError::Io(
-            "this build of umbel links no store backend (feature store-embedded)".to_owned(),
-        ))
+        let id = self.checked_space(space)?;
+        if self.workspace.config().backends.backend_of(&id) == crate::workspace::EMBEDDED_BACKEND {
+            #[cfg(feature = "store-embedded")]
+            {
+                return Ok(self.embedded.memory(space)?);
+            }
+            #[cfg(not(feature = "store-embedded"))]
+            {
+                return Err(StoreError::Unavailable { retryable: false });
+            }
+        }
+        Ok(Arc::clone(&self.space(space)?.memory))
+    }
+
+    /// Concrete embedded memory store handle (`Ok(None)` for PostgreSQL spaces), used by
+    /// embedded-only local file checks in `store_doctor`.
+    #[cfg(feature = "store-embedded")]
+    pub(crate) fn embedded_memory(
+        &self,
+        space: &str,
+    ) -> Result<Option<Arc<umbel_store_embedded::SqliteMemoryStore>>, StoreError> {
+        let id = self.checked_space(space)?;
+        if self.workspace.config().backends.backend_of(&id) != crate::workspace::EMBEDDED_BACKEND {
+            return Ok(None);
+        }
+        self.embedded.memory(space).map(Some)
     }
 }
 
-/// Whether this build links a store backend. Without one every store grant is
-/// `PLUGIN_GRANT_UNAVAILABLE` and the `store-*` commands are absent.
-pub(crate) const AVAILABLE: bool = cfg!(feature = "store-embedded");
+/// Whether this build links at least one store backend (`store-embedded` or `store-postgres`).
+/// Without one every store grant is `PLUGIN_GRANT_UNAVAILABLE` and the `store-*` commands are
+/// absent.
+pub(crate) const AVAILABLE: bool =
+    cfg!(any(feature = "store-embedded", feature = "store-postgres"));
 
 /// The grants that read or write the stores or files (phase 2 specification, section 3.3).
 pub const STORE_GRANTS: &[&str] = &[
@@ -181,6 +359,17 @@ pub mod codes {
     pub const KEYRING_EPOCH_MISSING: &str = "KEYRING_EPOCH_MISSING";
     /// An epoch destruction refused because rows still reference it (phase 6 section 7.4).
     pub const KEYRING_EPOCH_IN_USE: &str = "KEYRING_EPOCH_IN_USE";
+    /// A PostgreSQL backend has no valid, verified certification matching this binary, server,
+    /// suite, and required scope (phase 6 sections 4.11 and 7.4; D235).
+    pub const STORE_BACKEND_UNCERTIFIED: &str = "STORE_BACKEND_UNCERTIFIED";
+    /// The keyring or its key service cannot be reached (phase 6 section 7.4).
+    pub const KEYRING_UNAVAILABLE: &str = "KEYRING_UNAVAILABLE";
+    /// A space's configured backend disagrees with a switched move record (phase 6 section 7.4).
+    pub const SPACE_BACKEND_UNSYNCED: &str = "SPACE_BACKEND_UNSYNCED";
+    /// An archive restore failed integrity or schema checks (phase 6 section 7.4).
+    pub const STORE_RESTORE_INVALID: &str = "STORE_RESTORE_INVALID";
+    /// A filesystem collection sync targeted a store-held collection (phase 6 section 7.4).
+    pub const SOURCES_STORE_HELD: &str = "SOURCES_STORE_HELD";
 }
 
 /// The record lane's codes and their messages (the records host specification, section 13). No
@@ -353,7 +542,10 @@ pub(crate) fn sanitize_store_error(error: StoreError) -> StoreError {
 }
 
 /// The AFD error a built-in command answers for a store failure.
-#[cfg(feature = "store-embedded")]
+#[cfg_attr(
+    not(any(feature = "store-embedded", feature = "store-postgres")),
+    allow(dead_code)
+)]
 pub(crate) fn command_error(error: &StoreError) -> CommandError {
     let (code, suggestion, retryable) = match error {
         StoreError::Conflict { .. } => (
@@ -423,7 +615,7 @@ pub(crate) fn command_error(error: &StoreError) -> CommandError {
             } else {
                 (
                     codes::STORE_SCHEMA_OUTDATED,
-                    "Upgrade the backend schema to the version this build requires.",
+                    "Run `umbel call store-init` with admin credentials to upgrade the backend schema.",
                     false,
                 )
             }
@@ -437,6 +629,21 @@ pub(crate) fn command_error(error: &StoreError) -> CommandError {
             codes::KEYRING_EPOCH_IN_USE,
             "Complete key rotation before destroying this epoch.",
             false,
+        ),
+        StoreError::Invalid(msg) if msg.starts_with(codes::STORE_BACKEND_UNCERTIFIED) => (
+            codes::STORE_BACKEND_UNCERTIFIED,
+            "Run `umbel call store-certify backend=<id>` to certify this backend.",
+            false,
+        ),
+        StoreError::Invalid(msg) if msg.starts_with(codes::KEYRING_UNAVAILABLE) => (
+            codes::KEYRING_UNAVAILABLE,
+            "Check keyring and key-service availability and retry.",
+            true,
+        ),
+        StoreError::Invalid(msg) if msg.starts_with(codes::STORE_UNAVAILABLE) => (
+            codes::STORE_UNAVAILABLE,
+            "Check database connectivity and retry.",
+            true,
         ),
         StoreError::Invalid(_) | StoreError::TooLarge(_) | StoreError::NotFound => (
             afd::error_codes::VALIDATION_ERROR,
@@ -454,16 +661,50 @@ pub(crate) fn command_error(error: &StoreError) -> CommandError {
             true,
         ),
     };
-    CommandError::new(code, error.to_string())
+    let mut cmd = CommandError::new(code, error.to_string())
         .with_suggestion(suggestion)
-        .with_retryable(retryable)
+        .with_retryable(retryable);
+    let details: Option<std::collections::HashMap<String, serde_json::Value>> = match error {
+        StoreError::SchemaMismatch { found, supported } => Some(
+            [
+                ("found".to_owned(), serde_json::json!(found)),
+                ("supported".to_owned(), serde_json::json!(supported)),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        StoreError::EpochMissing { epoch } => Some(
+            [("epoch".to_owned(), serde_json::json!(epoch))]
+                .into_iter()
+                .collect(),
+        ),
+        StoreError::EpochInUse { epoch, rows } => Some(
+            [
+                ("epoch".to_owned(), serde_json::json!(epoch)),
+                ("rows".to_owned(), serde_json::json!(rows)),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        _ => None,
+    };
+    if let Some(details) = details {
+        cmd = cmd.with_details(details);
+    }
+    cmd
 }
 
 /// What to do about `MEMORY_KEYS_MISSING` (phase 3 section 5.4).
-#[cfg(feature = "store-embedded")]
+#[cfg_attr(
+    not(any(feature = "store-embedded", feature = "store-postgres")),
+    allow(dead_code)
+)]
 pub(crate) const KEYS_MISSING_SUGGESTION: &str = "Restore memory.keys from your own backup; or, to start empty, stop every process using the space and remove memory.sqlite3 with its -wal and -shm, which loses all memory.";
 /// What to do about `MEMORY_KEYS_MISMATCH` (phase 3 section 5.4).
-#[cfg(feature = "store-embedded")]
+#[cfg_attr(
+    not(any(feature = "store-embedded", feature = "store-postgres")),
+    allow(dead_code)
+)]
 pub(crate) const KEYS_MISMATCH_SUGGESTION: &str = "Put back the memory.keys that belongs to this memory.sqlite3; or restore memory.sqlite3. Never remove either file while you want its memory.";
 
 /// What the services and commands share: the stores of a workspace's spaces.

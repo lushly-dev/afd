@@ -671,9 +671,7 @@ impl PostgresKeyring {
         })
     }
 
-    /// Test-only helper for conformance `Hooks::carry_keys`: copy `src_schema`'s epoch keys
-    /// into `dst_schema` (preserving raw 32-byte `EpochKey` material wrapped under `dst_schema`'s
-    /// AAD) so an archive exported from `src_schema` unwraps identically in `dst_schema`.
+    /// Test-only alias for [`KeyringBackend::copy_epoch_keys`].
     #[cfg(feature = "testkit")]
     pub fn copy_epoch_keys_for_test(
         &self,
@@ -682,83 +680,7 @@ impl PostgresKeyring {
         dst_schema: &str,
         epochs: &[u64],
     ) -> Result<(), StoreError> {
-        let pool = self.pool.inner().clone();
-        let ks = Arc::clone(&self.key_service);
-        let backend = backend_id.to_owned();
-        let src = src_schema.to_owned();
-        let dst = dst_schema.to_owned();
-        let eps = epochs.to_vec();
-
-        self.pool.runtime().block_on(async move {
-            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
-            let now = now_ms();
-            for ep in eps {
-                let ep_i64 =
-                    i64::try_from(ep).map_err(|_| StoreError::invalid("epoch exceeds i64"))?;
-                let row = tx
-                    .query_opt(
-                        "SELECT e.period_id, e.state, e.wrapped_key, p.key_handle \
-                         FROM umbel_keyring.epoch_keys e \
-                         JOIN umbel_keyring.period_keys p \
-                           ON p.backend_id OPERATOR(pg_catalog.=) e.backend_id \
-                          AND p.period_id OPERATOR(pg_catalog.=) e.period_id \
-                         WHERE e.backend_id OPERATOR(pg_catalog.=) $1 \
-                           AND e.schema_name OPERATOR(pg_catalog.=) $2 \
-                           AND e.epoch OPERATOR(pg_catalog.=) $3",
-                        &[&backend, &src, &ep_i64],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?
-                    .ok_or(StoreError::EpochMissing { epoch: ep })?;
-                let period_i64: i64 = row.get(0);
-                let period_id = u64::try_from(period_i64)
-                    .map_err(|_| StoreError::Corrupt("negative period_id".to_owned()))?;
-                let state: String = row.get(1);
-                let src_wrapped: Vec<u8> = row.get(2);
-                let handle_str: String = row.get(3);
-                let handle = KeyHandle::parse(&handle_str).map_err(|e| e.to_store_error())?;
-
-                let src_aad = epoch_key_aad(&backend, &src, ep, period_id);
-                let raw = ks
-                    .unwrap(&handle, &src_wrapped, &src_aad)
-                    .map_err(|e| e.to_store_error())?;
-                let dst_aad = epoch_key_aad(&backend, &dst, ep, period_id);
-                let dst_wrapped = ks
-                    .wrap(&handle, &raw, &dst_aad)
-                    .map_err(|e| e.to_store_error())?;
-
-                tx.execute(
-                    "INSERT INTO umbel_keyring.epoch_keys \
-                     (backend_id, schema_name, epoch, period_id, state, wrapped_key, created_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7) \
-                     ON CONFLICT (backend_id, schema_name, epoch) DO UPDATE SET \
-                         period_id = EXCLUDED.period_id, \
-                         state = EXCLUDED.state, \
-                         wrapped_key = EXCLUDED.wrapped_key",
-                    &[
-                        &backend,
-                        &dst,
-                        &ep_i64,
-                        &period_i64,
-                        &state,
-                        &dst_wrapped,
-                        &now,
-                    ],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-            }
-            tx.execute(
-                "UPDATE umbel_keyring.state SET generation = generation OPERATOR(pg_catalog.+) 1 \
-                 WHERE id OPERATOR(pg_catalog.=) 1",
-                &[],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(())
-        })
+        <Self as KeyringBackend>::copy_epoch_keys(self, backend_id, src_schema, dst_schema, epochs)
     }
 }
 
@@ -1460,6 +1382,92 @@ impl KeyringBackend for PostgresKeyring {
                     "missing umbel_keyring.state row".to_owned(),
                 ));
             }
+            Ok(())
+        })
+    }
+
+    fn copy_epoch_keys(
+        &self,
+        backend_id: &str,
+        src_schema: &str,
+        dst_schema: &str,
+        epochs: &[u64],
+    ) -> Result<(), StoreError> {
+        let pool = self.pool.inner().clone();
+        let ks = Arc::clone(&self.key_service);
+        let backend = backend_id.to_owned();
+        let src = src_schema.to_owned();
+        let dst = dst_schema.to_owned();
+        let eps = epochs.to_vec();
+
+        self.pool.runtime().block_on(async move {
+            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+            let now = now_ms();
+            for ep in eps {
+                let ep_i64 =
+                    i64::try_from(ep).map_err(|_| StoreError::invalid("epoch exceeds i64"))?;
+                let row = tx
+                    .query_opt(
+                        "SELECT e.period_id, e.state, e.wrapped_key, p.key_handle \
+                         FROM umbel_keyring.epoch_keys e \
+                         JOIN umbel_keyring.period_keys p \
+                           ON p.backend_id OPERATOR(pg_catalog.=) e.backend_id \
+                          AND p.period_id OPERATOR(pg_catalog.=) e.period_id \
+                         WHERE e.backend_id OPERATOR(pg_catalog.=) $1 \
+                           AND e.schema_name OPERATOR(pg_catalog.=) $2 \
+                           AND e.epoch OPERATOR(pg_catalog.=) $3",
+                        &[&backend, &src, &ep_i64],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?
+                    .ok_or(StoreError::EpochMissing { epoch: ep })?;
+                let period_i64: i64 = row.get(0);
+                let period_id = u64::try_from(period_i64)
+                    .map_err(|_| StoreError::Corrupt("negative period_id".to_owned()))?;
+                let state: String = row.get(1);
+                let src_wrapped: Vec<u8> = row.get(2);
+                let handle_str: String = row.get(3);
+                let handle = KeyHandle::parse(&handle_str).map_err(|e| e.to_store_error())?;
+
+                let src_aad = epoch_key_aad(&backend, &src, ep, period_id);
+                let raw = ks
+                    .unwrap(&handle, &src_wrapped, &src_aad)
+                    .map_err(|e| e.to_store_error())?;
+                let dst_aad = epoch_key_aad(&backend, &dst, ep, period_id);
+                let dst_wrapped = ks
+                    .wrap(&handle, &raw, &dst_aad)
+                    .map_err(|e| e.to_store_error())?;
+
+                tx.execute(
+                    "INSERT INTO umbel_keyring.epoch_keys \
+                     (backend_id, schema_name, epoch, period_id, state, wrapped_key, created_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                     ON CONFLICT (backend_id, schema_name, epoch) DO UPDATE SET \
+                         period_id = EXCLUDED.period_id, \
+                         state = EXCLUDED.state, \
+                         wrapped_key = EXCLUDED.wrapped_key",
+                    &[
+                        &backend,
+                        &dst,
+                        &ep_i64,
+                        &period_i64,
+                        &state,
+                        &dst_wrapped,
+                        &now,
+                    ],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            }
+            tx.execute(
+                "UPDATE umbel_keyring.state SET generation = generation OPERATOR(pg_catalog.+) 1 \
+                 WHERE id OPERATOR(pg_catalog.=) 1",
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
             Ok(())
         })
     }
