@@ -9,9 +9,9 @@ name: CI verdict
 # commits the group holds that main does not, as the queue will land them, and waits for a
 # run of every workflow that has the `merge_group` trigger: none may be missing.
 #
-# The verdict's code (scripts/ci-verdict.mjs, scripts/commit-credit.mjs, scripts/found-by.mjs and
-# scripts/findings-lists.mjs, which found-by.mjs imports beside commit-credit.mjs) comes from the
-# commit the change is built on (main for a pull request; for a merge group, main with the groups
+# The verdict's code (scripts/ci-verdict.mjs, scripts/commit-credit.mjs, scripts/found-by.mjs,
+# scripts/findings.mjs and scripts/findings-lists.mjs, which found-by.mjs and findings.mjs import)
+# comes from the commit the change is built on (main for a pull request; for a merge group, main with the groups
 # queued ahead of it), never from the change it judges, so an edit to any of them takes effect once
 # it has landed. A change's own run drives the base's scripts with its own copy of this file: land a new
 # argument or variable in the scripts first, as optional, and use it here in a later change; make
@@ -61,6 +61,7 @@ jobs:
             scripts/ci-verdict.mjs
             scripts/commit-credit.mjs
             scripts/found-by.mjs
+            scripts/findings.mjs
             scripts/findings-lists.mjs
           sparse-checkout-cone-mode: false
 
@@ -85,6 +86,17 @@ jobs:
           HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           HEAD_REF: ${{ github.event.merge_group.head_ref }}
         run: node .verdict/scripts/found-by.mjs ${{ github.event_name == 'merge_group' && '--merge-group' || '--pull-request' }}
+
+      # A Review section carries an afd-findings block that parses (docs/operations/findings-block.md),
+      # read from the body GitHub holds now, on pull requests opened from the rule's date on. A merge
+      # group is read through the pull request its branch names. `edited` above reruns this on a
+      # new body.
+      - name: Check the findings block
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: node .verdict/scripts/findings.mjs check-body ${{ github.event_name == 'merge_group' && '--merge-group "$HEAD_REF"' || '--pull-request "$PR_NUMBER"' }}
 
       - name: Wait for the head commit's workflows
         env:
