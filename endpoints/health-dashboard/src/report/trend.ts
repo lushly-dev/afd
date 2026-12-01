@@ -199,8 +199,14 @@ export interface PlotGeometry {
 	plot: { left: number; right: number; top: number; bottom: number };
 }
 
+/** The size drawn when the page can't measure the plot; the page draws at its real width. */
 export const PLOT_SIZE = { width: 640, height: 240 };
-const MARGIN = { left: 64, right: 24, top: 16, bottom: 36 };
+/** Narrower than this, the plot is drawn at this width and scaled down. */
+export const MIN_PLOT_WIDTH = 280;
+// The right margin holds half of the last date label, which is centred on the last point.
+const MARGIN = { left: 64, right: 40, top: 16, bottom: 36 };
+/** A date label is about 64 px wide at 12 px; labels closer than this would touch. */
+export const X_LABEL_SPACING = 80;
 
 /** Round tick steps (1, 2 or 5 times a power of ten) for about four intervals. */
 function niceTicks(min: number, max: number): number[] {
@@ -272,16 +278,10 @@ export function plotGeometry(trend: Trend, size = PLOT_SIZE): PlotGeometry {
 	}
 	if (run.length > 1) runs.push(run.join(' '));
 
-	// Label at most six days, always the first and the last, so labels never collide.
-	const every = Math.max(1, Math.ceil(slots.length / 6));
-	const xTicks = slots
-		.filter(
-			(_, index) =>
-				index === slots.length - 1 ||
-				(index % every === 0 && (index === 0 || slots.length - 1 - index >= every / 2))
-		)
-		.filter((slot, index, all) => all.findIndex((other) => other.x === slot.x) === index)
-		.map((slot) => ({ x: slot.x, label: slot.point.generatedAt.slice(0, 10) }));
+	const xTicks = spacedLabels(slots).map((slot) => ({
+		x: slot.x,
+		label: slot.point.generatedAt.slice(0, 10),
+	}));
 	return {
 		...size,
 		runs,
@@ -291,4 +291,24 @@ export function plotGeometry(trend: Trend, size = PLOT_SIZE): PlotGeometry {
 		xTicks,
 		plot,
 	};
+}
+
+/**
+ * The days to label: the first, then each at least `X_LABEL_SPACING` from the one before,
+ * and always the last, which replaces the one before it when the two would touch. Spacing
+ * by distance, not by count, keeps labels apart at any width and with uneven days.
+ */
+function spacedLabels<T extends { x: number }>(slots: readonly T[]): T[] {
+	const kept: T[] = [];
+	for (const slot of slots) {
+		const previous = kept.at(-1);
+		if (!previous || slot.x - previous.x >= X_LABEL_SPACING) kept.push(slot);
+	}
+	const last = slots.at(-1);
+	if (last && kept.at(-1) !== last) {
+		const previous = kept.at(-1);
+		if (previous && last.x - previous.x < X_LABEL_SPACING) kept.pop();
+		kept.push(last);
+	}
+	return kept;
 }
