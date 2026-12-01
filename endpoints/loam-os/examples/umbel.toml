@@ -43,6 +43,14 @@ cpus = 8
 memory_gb = 16
 disk_gb = 60
 
+# On the 16 GB Colima VM lane host, lower `sizes.lane` to cpus = 6, memory_gb = 12 and uncomment
+# `sizes.cell` so one lane validation and one cell reproduction machine fit together without
+# swapping (docs/operations/loam-os.md):
+# [plugins.loamos.config.sizes.cell]
+# cpus = 2
+# memory_gb = 4
+# disk_gb = 30
+
 [plugins.loamos.config.policies.none]
 hosts = []
 

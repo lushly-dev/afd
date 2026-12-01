@@ -5,7 +5,8 @@ image with the toolchains `main` pins, built from
 [`endpoints/loam-os/image/Containerfile`](../../endpoints/loam-os/image/Containerfile) and named
 in the host's configuration by digest, never by tag. This runbook is the operator's: building the
 image, pinning it, checking it before use, moving to a new one, and installing the host as a
-service. The design is the proposal's [Images](../features/active/loam-os/loam-os.proposal.md#images)
+service. For day-to-day host operation, factory lane configuration, cell reproduction runs and
+incident recovery, see the [Loam OS host runbook](loam-os.md). The design is the proposal's [Images](../features/active/loam-os/loam-os.proposal.md#images)
 and [M0](../features/active/loam-os/loam-os.proposal.md#m0-stand-it-up); progress and
 measurements are in the [STATUS](../features/active/loam-os/STATUS.md).
 

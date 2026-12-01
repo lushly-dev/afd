@@ -100,7 +100,7 @@ fn json_of_yaml(yaml: &Yaml) -> Value {
     }
 }
 
-fn load(name: &str) -> Value {
+pub(crate) fn load(name: &str) -> Value {
     let path = fixture::scenarios_dir().join(format!("{name}.scenario.yaml"));
     let text = std::fs::read_to_string(&path).unwrap();
     let docs = YamlLoader::load_from_str(&text).unwrap();
@@ -133,7 +133,7 @@ fn refers(value: &Value) -> bool {
 
 /// Resolve every `${{ steps[i].path }}` in `value`. A string that is exactly one reference keeps
 /// the referenced value's type.
-fn resolve(value: &Value, outputs: &[Value]) -> Value {
+pub(crate) fn resolve(value: &Value, outputs: &[Value]) -> Value {
     match value {
         Value::String(text) => {
             let trimmed = text.trim();
@@ -283,7 +283,7 @@ fn check_value(actual: Option<&Value>, expected: &Value, path: &str, failed: &mu
 const EXPECT_KEYS: [&str; 3] = ["success", "data", "error"];
 const ERROR_KEYS: [&str; 3] = ["code", "message", "suggestion"];
 
-fn evaluate(result: &Value, expect: &Value) -> Vec<String> {
+pub(crate) fn evaluate(result: &Value, expect: &Value) -> Vec<String> {
     for key in expect.as_object().unwrap().keys() {
         assert!(
             EXPECT_KEYS.contains(&key.as_str()),
@@ -346,7 +346,7 @@ fn evaluate(result: &Value, expect: &Value) -> Vec<String> {
 }
 
 /// The scenario's fixture, merged over its base.
-fn fixture_of(scenario: &Value) -> Value {
+pub(crate) fn fixture_of(scenario: &Value) -> Value {
     let part = &scenario["fixture"];
     fixture::load(part["file"].as_str().unwrap(), part["base"].as_str())
 }
