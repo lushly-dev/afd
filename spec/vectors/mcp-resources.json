@@ -56,7 +56,7 @@
 				"files": [
 					{
 						"path": "SKILL.md",
-						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\n---\n\nRun the linter, then fix every error.\n"
+						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
 					}
 				]
 			}
@@ -97,13 +97,15 @@
 						"updated": "2026-11-01",
 						"severity": "error",
 						"scope": { "paths": ["src", "tests -"] },
-						"note": "fix\tevery error"
+						"note": "fix\tevery error",
+						"owners": "lint-team",
+						"example": " keep this line indented\n"
 					},
 					"resources": [
 						{
 							"uri": "skill://acme/lint-rules/SKILL.md",
-							"digest": "sha256:6acbf869936f91cf06f427d64fdae463d326a6611458468baeb470c831bf304d",
-							"size": 208
+							"digest": "sha256:c541946a3a854e2f780f804c6fd814964431edbc6241361a873555e359e6a4ec",
+							"size": 271
 						}
 					]
 				}
@@ -144,9 +146,9 @@
 					"name": "lint-rules",
 					"description": "Team lint rules. Use before committing.",
 					"mimeType": "text/markdown",
-					"size": 208,
+					"size": 271,
 					"_meta": {
-						"dev.afd/digest": "sha256:6acbf869936f91cf06f427d64fdae463d326a6611458468baeb470c831bf304d"
+						"dev.afd/digest": "sha256:c541946a3a854e2f780f804c6fd814964431edbc6241361a873555e359e6a4ec"
 					}
 				}
 			]
@@ -178,7 +180,7 @@
 					{
 						"uri": "skill://acme/lint-rules/SKILL.md",
 						"mimeType": "text/markdown",
-						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\n---\n\nRun the linter, then fix every error.\n"
+						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
 					}
 				]
 			}

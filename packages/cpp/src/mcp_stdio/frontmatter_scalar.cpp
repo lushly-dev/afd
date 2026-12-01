@@ -10,8 +10,13 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace afd::inline v0_3::mcp::surface::frontmatter_scalar {
+
+bool is_flow_closer(char c) noexcept {
+    return c == ',' || c == ']' || c == '}';
+}
 
 bool is_space_or_tab(char c) noexcept {
     return c == ' ' || c == '\t';
@@ -294,6 +299,118 @@ Expected<Json> resolve_plain_scalar(std::string_view raw) {
     }
 
     return Json(std::string(s));
+}
+
+std::string_view rtrim_spaces(std::string_view text) noexcept {
+    while (!text.empty() && is_space_or_tab(text.back())) {
+        text.remove_suffix(1U);
+    }
+    return text;
+}
+
+void append_utf8(std::string& out, char32_t cp) {
+    if (cp <= 0x7FU) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFU) {
+        out.push_back(static_cast<char>(0xC0U | ((cp >> 6) & 0x1FU)));
+        out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+    } else if (cp <= 0xFFFFU) {
+        out.push_back(static_cast<char>(0xE0U | ((cp >> 12) & 0x0FU)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 6) & 0x3FU)));
+        out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+    } else {
+        out.push_back(static_cast<char>(0xF0U | ((cp >> 18) & 0x07U)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 12) & 0x3FU)));
+        out.push_back(static_cast<char>(0x80U | ((cp >> 6) & 0x3FU)));
+        out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+    }
+}
+
+bool is_blank_or_comment(std::string_view line) noexcept {
+    std::size_t i = 0;
+    while (i < line.size() && is_space_or_tab(line[i])) {
+        ++i;
+    }
+    return i == line.size() || line[i] == '#';
+}
+
+bool is_sequence_dash(std::string_view line, std::size_t col) noexcept {
+    if (col >= line.size() || line[col] != '-') {
+        return false;
+    }
+    return col + 1U == line.size() || is_space_or_tab(line[col + 1U]);
+}
+
+bool is_explicit_key(std::string_view line, std::size_t col) noexcept {
+    if (col >= line.size() || line[col] != '?') {
+        return false;
+    }
+    return col + 1U == line.size() || is_space_or_tab(line[col + 1U]);
+}
+
+bool is_colon_separator(std::string_view text, std::size_t pos) noexcept {
+    if (pos >= text.size() || text[pos] != ':') {
+        return false;
+    }
+    return pos + 1U == text.size() || is_space_or_tab(text[pos + 1U]);
+}
+
+/// Finds an unquoted `: ` (or `:` at end of text / before comment) in a single block line.
+std::optional<std::size_t> find_block_mapping_colon(std::string_view line, std::size_t start) {
+    for (std::size_t i = start; i < line.size(); ++i) {
+        const char c = line[i];
+        if (c == '#' && (i == start || is_space_or_tab(line[i - 1U]))) {
+            return std::nullopt;
+        }
+        if (c == ':' && is_colon_separator(line, i)) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+Expected<IndentedLine> indented_line(std::string_view line, std::size_t parent_indent) {
+    std::size_t indent = 0;
+    while (indent < line.size() && line[indent] == ' ') {
+        ++indent;
+    }
+    std::size_t content = indent;
+    if (content < line.size() && line[content] == '\t') {
+        if (indent <= parent_indent) {
+            return unexpected(std::string("tabs are not allowed for indentation in YAML"));
+        }
+        while (content < line.size() && is_space_or_tab(line[content])) {
+            ++content;
+        }
+    }
+    return IndentedLine{indent, content};
+}
+
+std::optional<std::string> continuation_indent_error(const std::vector<std::string_view>& lines,
+                                                     const std::vector<bool>& quoted_lines,
+                                                     std::size_t first_line, std::size_t last_line,
+                                                     std::size_t parent_indent) {
+    for (std::size_t i = first_line + 1U; i <= last_line && i < lines.size(); ++i) {
+        const std::string_view ln = lines[i];
+        std::size_t sp = 0;
+        while (sp < ln.size() && ln[sp] == ' ') {
+            ++sp;
+        }
+        // Between flow tokens an empty or comment line needs no indentation; inside a quoted
+        // scalar an empty line's tab still may not stand in for it, and every other line needs it.
+        const bool quoted = i < quoted_lines.size() && quoted_lines[i];
+        const bool empty = ln.find_first_not_of(" \t") == std::string_view::npos;
+        const bool exempt =
+            quoted ? (empty && (sp == ln.size() || sp > parent_indent)) : is_blank_or_comment(ln);
+        if (!exempt && sp <= parent_indent) {
+            return std::string("a continuation line is not indented past its node");
+        }
+    }
+    return std::nullopt;
+}
+
+std::string on_line(std::size_t index) {
+    return " (line " + std::to_string(index + 2U) + ")";
 }
 
 } // namespace afd::inline v0_3::mcp::surface::frontmatter_scalar
