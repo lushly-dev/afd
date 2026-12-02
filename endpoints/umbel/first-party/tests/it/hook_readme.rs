@@ -1,4 +1,5 @@
-//! Umbel's README section "Capture sessions with umbel-hook", walked as written (#3699): the
+//! Umbel's README section "Capture sessions with umbel-hook", walked as written (#3699): its
+//! workspace is what its `init --plugins` commands print and write (#3700); the
 //! settings it shows are what `umbel-hook print-settings claude-code` prints; its workspace, with
 //! and without `context`, takes the synthetic session through every hook those settings name, as
 //! the section says it does; and every `umbel-first-party` and `umbel-hook` command in its `sh`
@@ -44,7 +45,32 @@ fn block_after(marker: &str, lang: &str) -> &'static str {
 
 /// The section's workspace, as written.
 fn instance() -> &'static str {
-    block_after("make `~/umbel-ws/umbel.toml`:", "toml")
+    block_after("It writes `~/umbel-ws/umbel.toml`:", "toml")
+}
+
+/// The section's `umbel-first-party init` commands, `~/` being `home`.
+fn inits(home: &Path) -> Vec<Vec<String>> {
+    commands("umbel-first-party", home)
+        .into_iter()
+        .filter(|words| words.first().map(String::as_str) == Some("init"))
+        .collect()
+}
+
+/// `umbel-first-party` with `words`, in no workspace; its exit code and its one JSON result.
+fn first_party(words: &[String]) -> (i32, Value) {
+    let output = Command::new(BIN)
+        .args(words)
+        .env_remove("UMBEL_WORKSPACE")
+        .env_remove("UMBEL_LOG")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let value = result(
+        words,
+        &output.stdout,
+        &String::from_utf8_lossy(&output.stderr),
+    );
+    (output.status.code().unwrap(), value)
 }
 
 /// The settings the section says `print-settings` prints, as written.
@@ -325,12 +351,133 @@ fn the_readme_instance_starts_captures_recalls_and_forgets() {
     assert_eq!(code, 0, "{forgot}{stderr}");
 
     // Each of the section's `umbel-first-party` commands ran above: remember, doctor, recall and
-    // the two forgets. One added to the section must be walked here too.
+    // the two forgets, besides the two `init`s that `the_readme_init_writes_the_readme_instance`
+    // runs. One added to the section must be walked here too.
     assert_eq!(
-        commands("umbel-first-party", root.path()).len(),
+        commands("umbel-first-party", root.path()).len() - inits(root.path()).len(),
         5,
         "a command in the section that this test does not run"
     );
+}
+
+/// The section's `init --plugins memory,context --dry-run` prints the section's workspace and
+/// writes nothing; without `--dry-run` it writes exactly that file, which opens healthy with
+/// memory's write grant held; and run again it refuses `ALREADY_EXISTS` and leaves the file as it
+/// is (#3700).
+#[test]
+fn the_readme_init_writes_the_readme_instance() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = home.path().join("umbel-ws");
+    let inits = inits(home.path());
+    assert_eq!(inits.len(), 2, "{inits:?}");
+    let (dry, write) = (&inits[0], &inits[1]);
+    assert!(dry.iter().any(|w| w == "--dry-run"), "{dry:?}");
+    assert!(!write.iter().any(|w| w == "--dry-run"), "{write:?}");
+    for words in &inits {
+        assert_eq!(Path::new(&words[1]), ws, "{words:?}");
+        let at = words.iter().position(|w| w == "--plugins").unwrap();
+        assert_eq!(words[at + 1], "memory,context", "{words:?}");
+    }
+
+    let (code, printed) = first_party(dry);
+    assert_eq!(code, 0, "{printed}");
+    assert_eq!(printed["data"]["dryRun"], true, "{printed}");
+    assert_eq!(
+        printed["data"]["toml"].as_str().unwrap(),
+        instance(),
+        "the README's workspace differs from what init --dry-run prints"
+    );
+    assert_eq!(
+        printed["data"]["plugins"][0]["grants"],
+        json!([{"name": "memory_write", "allow": ["main"]}]),
+        "{printed}"
+    );
+    assert!(!ws.exists(), "--dry-run wrote {}", ws.display());
+
+    let (code, written) = first_party(write);
+    assert_eq!(code, 0, "{written}");
+    let text = std::fs::read_to_string(ws.join("umbel.toml")).unwrap();
+    assert_eq!(
+        text,
+        instance(),
+        "the README's workspace differs from what init writes"
+    );
+    let words = vec!["--workspace".to_owned(), ws.display().to_string()];
+    for (check, path) in [
+        (["workspace", "doctor"], "/data/healthy"),
+        (["plugin", "list"], "/data/plugins"),
+    ] {
+        let mut args = words.clone();
+        args.extend(check.iter().map(|w| (*w).to_owned()));
+        let (code, value) = first_party(&args);
+        assert_eq!(code, 0, "{value}");
+        let found = value.pointer(path).unwrap();
+        if check[0] == "workspace" {
+            assert_eq!(found, &json!(true), "{value}");
+        } else {
+            let loaded: Vec<(&str, &str)> = found
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["id"].as_str().unwrap(), p["status"].as_str().unwrap()))
+                .collect();
+            assert_eq!(
+                loaded,
+                [("memory", "loaded"), ("context", "loaded")],
+                "{value}"
+            );
+        }
+    }
+
+    let (code, again) = first_party(write);
+    assert_eq!(code, 1, "{again}");
+    assert_eq!(again["error"]["code"], "ALREADY_EXISTS", "{again}");
+    assert!(
+        again["error"]["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("workspace doctor"),
+        "{again}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("umbel.toml")).unwrap(),
+        text
+    );
+}
+
+/// `init --plugins` refuses a name this binary does not compile in, and a name given twice, with
+/// a suggestion naming the plugins it has, and writes nothing (#3700).
+#[test]
+fn init_refuses_a_plugin_the_binary_lacks() {
+    let home = tempfile::tempdir().unwrap();
+    let ws = home.path().join("umbel-ws");
+    let at = |plugins: &str| {
+        vec![
+            "init".to_owned(),
+            ws.display().to_string(),
+            "--plugins".to_owned(),
+            plugins.to_owned(),
+        ]
+    };
+    let (code, refused) = first_party(&at("memory,compost"));
+    assert_eq!(code, 1, "{refused}");
+    assert_eq!(refused["error"]["code"], "PLUGIN_NOT_FOUND", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("compost"),
+        "{refused}"
+    );
+    let suggestion = refused["error"]["suggestion"].as_str().unwrap();
+    for id in ["memory", "context", "ideas", "knowledge"] {
+        assert!(suggestion.contains(id), "{suggestion}");
+    }
+    let (code, twice) = first_party(&at("memory,memory"));
+    assert_eq!(code, 1, "{twice}");
+    assert_eq!(twice["error"]["code"], "INVALID_INPUT", "{twice}");
+    assert!(twice["error"]["suggestion"].is_string(), "{twice}");
+    assert!(!ws.exists(), "a refused init wrote {}", ws.display());
 }
 
 /// Every `umbel-first-party` command in the section reaches the workspace lookup (so its words
@@ -343,7 +490,8 @@ fn every_readme_command_parses_as_written() {
     let empty = tempfile::tempdir().unwrap();
     let first_party = commands("umbel-first-party", empty.path());
     assert!(first_party.len() >= 5, "{first_party:?}");
-    for words in &first_party {
+    // The `init`s create the workspace, so they run in `the_readme_init_writes_the_readme_instance`.
+    for words in first_party.iter().filter(|words| words[0] != "init") {
         let output = Command::new(BIN)
             .args(words)
             .env_remove("UMBEL_WORKSPACE")

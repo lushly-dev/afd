@@ -19,6 +19,7 @@ mod hosted_leaks;
 mod hosted_not_request_path;
 mod ideas_first_use;
 mod import_export;
+mod init_plugins;
 mod knowledge_process;
 mod leak_probes;
 mod memory_process;

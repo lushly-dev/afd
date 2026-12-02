@@ -111,6 +111,12 @@ pub(super) const RECORDS_WRITE_GRANT_KEYS_V6: &[&str] = &["allow", "default_acce
 pub(super) const RECORDS_WRITE_GRANT_KEYS_V9: &[&str] = &["allow", "default_access", "writers"];
 /// The grants configuration version 4 adds to `deny` and `grants`.
 const GRANTS_V4: &[&str] = &["memory_write"];
+/// Whether the allow list of `grant` names `<space>/<collection>` or `<space>/*` rather than a
+/// space: `content_write` and `documents_write`.
+pub(crate) fn is_collection_level(grant: &str) -> bool {
+    matches!(grant, "content_write" | "documents_write")
+}
+
 /// The component limits.
 pub(super) const LIMITS_KEYS: &[&str] = &["fuel", "timeout_ms", "memory_bytes", "table_elements"];
 
@@ -730,7 +736,7 @@ fn allow_lists(
                     format!("names `{text}` twice"),
                 ));
             }
-            let collection_level = matches!(grant.as_str(), "content_write" | "documents_write");
+            let collection_level = is_collection_level(grant);
             let space = if collection_level {
                 match text.split_once('/') {
                     Some((space, "*")) => space,

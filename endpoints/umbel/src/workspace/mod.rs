@@ -161,25 +161,23 @@ impl Workspace {
     /// `ALREADY_EXISTS` when `dir` holds `umbel.toml`; `WORKSPACE_CONFIG_INVALID` for a bad
     /// `name`; `WORKSPACE_STATE_UNWRITABLE` when something cannot be written.
     pub fn init(dir: impl AsRef<Path>, name: Option<&str>) -> Result<Self, WorkspaceError> {
+        Self::init_with(dir, name, &[])
+    }
+
+    /// [`init`](Self::init), with `plugins` enabled in their order, as [`init_config`] writes
+    /// them (`init --plugins`, #3700). Never overwrites an existing `umbel.toml`.
+    ///
+    /// # Errors
+    /// As [`init`](Self::init), and `WORKSPACE_CONFIG_INVALID` when a plugin's table does not
+    /// validate.
+    pub fn init_with(
+        dir: impl AsRef<Path>,
+        name: Option<&str>,
+        plugins: &[InitPlugin],
+    ) -> Result<Self, WorkspaceError> {
         let dir = std::path::absolute(dir.as_ref()).unwrap_or_else(|_| dir.as_ref().to_path_buf());
         let layout = Layout::new(&dir);
-        let mut table = toml::Table::new();
-        table.insert(
-            "config_version".into(),
-            toml::Value::Integer(i64::from(CONFIG_VERSION)),
-        );
-        if let Some(name) = name {
-            table.insert("name".into(), toml::Value::String(name.to_owned()));
-        }
-        let mut principal = toml::Table::new();
-        principal.insert(
-            "on_behalf_of".into(),
-            toml::Value::String(DEFAULT_LOCAL_ID.to_owned()),
-        );
-        table.insert("principal".into(), toml::Value::Table(principal));
-        let text = toml::to_string(&table)
-            .map_err(|error| WorkspaceError::config_invalid("name", error))?;
-        ConfigFile::parse(&text)?.into_config(&dir)?;
+        let text = init_config(&dir, name, plugins)?;
 
         fs::create_dir_all(&dir).map_err(|error| WorkspaceError::unwritable(&dir, error))?;
         let mut file = OpenOptions::new()
@@ -216,6 +214,31 @@ impl Workspace {
             Err(error) => return Err(WorkspaceError::unwritable(&ignore, error)),
         }
         Ok(workspace)
+    }
+
+    /// A workspace at `dir` as `init` would write it with no plugins, held in memory and
+    /// written nowhere, never opened, and with no `state/`: only for asking a binary's
+    /// [`HostBuilder`](crate::HostBuilder) which plugins it compiles in before a workspace exists
+    /// (`init --plugins`). Never seal a host on it.
+    ///
+    /// # Errors
+    /// `WORKSPACE_CONFIG_INVALID`, which the default configuration never is.
+    #[cfg(feature = "cli")]
+    pub(crate) fn unwritten(dir: &Path) -> Result<Self, WorkspaceError> {
+        let file = ConfigFile::parse(&init_config(dir, None, &[])?)?;
+        let calls = file.call_limits()?;
+        let config = file.into_config(dir)?;
+        Ok(Self {
+            layout: Layout::new(dir),
+            config,
+            found_by: FoundBy::Flag,
+            calls,
+            compiled: std::sync::Arc::new(crate::plugins::CompiledGate::of(calls)),
+            #[cfg(feature = "store-embedded")]
+            connections: umbel_store_embedded::ConnectionLimit::new(
+                usize::try_from(calls.max_connections).unwrap_or(usize::MAX),
+            ),
+        })
     }
 
     /// The workspace directory (absolute).
@@ -391,6 +414,104 @@ impl Workspace {
         keys::ensure_key(&self.layout.confirmation_key())?;
         Ok(())
     }
+}
+
+/// A plugin that `init --plugins` enables (#3700): the compiled plugin `id`, enabled as
+/// `source = "compiled:<id>"`, and the write grants (those that need an allow list) that its
+/// manifest declares, each allowed for the default space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InitPlugin {
+    /// The compiled plugin's id, also the instance id.
+    pub id: String,
+    /// The write grants allowed for the default space, in the manifest's order.
+    pub write_grants: Vec<String>,
+}
+
+impl InitPlugin {
+    /// The compiled plugin `id`, with `write_grants` allowed for the default space.
+    pub fn new(id: impl Into<String>, write_grants: Vec<String>) -> Self {
+        Self {
+            id: id.into(),
+            write_grants,
+        }
+    }
+
+    /// The allow-list entry that gives `grant` the whole default space: `main/*` for a grant
+    /// that lists collections (`content_write`, `documents_write`), else `main`.
+    pub fn allow_entry(grant: &str) -> String {
+        if plugins_config::is_collection_level(grant) {
+            format!("{}/*", SpaceId::MAIN)
+        } else {
+            SpaceId::MAIN.to_owned()
+        }
+    }
+}
+
+/// The `umbel.toml` that [`Workspace::init_with`] writes in `dir`, validated through the
+/// configuration parser and written nowhere: `init --dry-run` prints it. It is a local,
+/// single-person workspace, so every write grant of an enabled plugin is allowed for the
+/// default space, `main` (the owner's decision 4 on #3700); it sets no hosted mode.
+///
+/// # Errors
+/// `WORKSPACE_CONFIG_INVALID` for a bad `name` or a plugin table that does not validate.
+pub fn init_config(
+    dir: &Path,
+    name: Option<&str>,
+    plugins: &[InitPlugin],
+) -> Result<String, WorkspaceError> {
+    use toml::{Table, Value};
+    let mut table = Table::new();
+    table.insert(
+        "config_version".into(),
+        Value::Integer(i64::from(CONFIG_VERSION)),
+    );
+    if let Some(name) = name {
+        table.insert("name".into(), Value::String(name.to_owned()));
+    }
+    let mut principal = Table::new();
+    principal.insert(
+        "on_behalf_of".into(),
+        Value::String(DEFAULT_LOCAL_ID.to_owned()),
+    );
+    table.insert("principal".into(), Value::Table(principal));
+    if !plugins.is_empty() {
+        let mut section = Table::new();
+        section.insert(
+            "enabled".into(),
+            Value::Array(
+                plugins
+                    .iter()
+                    .map(|plugin| Value::String(plugin.id.clone()))
+                    .collect(),
+            ),
+        );
+        for plugin in plugins {
+            let mut instance = Table::new();
+            instance.insert(
+                "source".into(),
+                Value::String(format!("compiled:{}", plugin.id)),
+            );
+            if !plugin.write_grants.is_empty() {
+                let mut grants = Table::new();
+                for grant in &plugin.write_grants {
+                    let mut allow = Table::new();
+                    allow.insert(
+                        "allow".into(),
+                        Value::Array(vec![Value::String(InitPlugin::allow_entry(grant))]),
+                    );
+                    grants.insert(grant.clone(), Value::Table(allow));
+                }
+                instance.insert("grants".into(), Value::Table(grants));
+            }
+            section.insert(plugin.id.clone(), Value::Table(instance));
+        }
+        table.insert("plugins".into(), Value::Table(section));
+    }
+    let text =
+        toml::to_string(&table).map_err(|error| WorkspaceError::config_invalid("name", error))?;
+    ConfigFile::parse(&text)?.into_config(dir)?;
+    Ok(text)
 }
 
 pub(crate) fn shared_sink(layout: &Layout, lock_timeout_ms: u64) -> FileJournalSink {

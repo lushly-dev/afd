@@ -11,6 +11,7 @@
 //! logs go to stderr.
 
 mod args;
+mod init;
 mod output;
 mod parse;
 mod person;
@@ -189,7 +190,9 @@ pub fn with_test_plugins(builder: HostBuilder) -> HostBuilder {
 /// completed with failed commands.
 ///
 /// `configure` receives the builder before it is sealed; the binary passes the identity, and
-/// tests register fixtures through it.
+/// tests register fixtures through it. `init --plugins` also calls it, on a builder whose
+/// workspace is held in memory and not on disk yet, only to read the compiled plugins: it must
+/// add plugins and set options, and never read or write files under the builder's workspace.
 pub async fn run<I, T>(
     args: I,
     environment: &Environment,
@@ -279,6 +282,17 @@ where
         }
     };
     let bin_name = binary.map_or("umbel", |(name, _)| name);
+    // The name `init`'s suggestions give: this binary's own, from its path when it did not pass
+    // one, so `umbel-memory` never suggests the stock `umbel`, which compiles in no plugin.
+    let program = args
+        .first()
+        .and_then(|path| Path::new(path).file_stem())
+        .and_then(|stem| stem.to_str())
+        .map(str::to_owned);
+    let init_name = binary.map_or_else(
+        || program.unwrap_or_else(|| "umbel".to_owned()),
+        |(name, _)| name.to_owned(),
+    );
     let mut command = Cli::command();
     if let Some((name, version)) = binary {
         command = command.name(name).bin_name(name).version(version);
@@ -328,9 +342,21 @@ where
         Verb::Help { .. } | Verb::Docs { .. } | Verb::Schema { .. }
     );
     let (command, words, flags) = match cli.command {
-        Verb::Init { dir, name } => {
+        Verb::Init {
+            dir,
+            name,
+            plugins,
+            dry_run,
+        } => {
             let dir = environment.cwd.join(dir.unwrap_or_default());
-            return init(&dir, name.as_deref(), &mut writers);
+            let request = init::Request {
+                dir: &dir,
+                name: name.as_deref(),
+                plugins: &plugins,
+                dry_run,
+                bin_name: &init_name,
+            };
+            return init::run(&request, configure, &mut writers);
         }
         Verb::Serve {
             stdio,
@@ -625,24 +651,6 @@ enum Target {
 enum Input {
     Ready(Value),
     Stdin,
-}
-
-fn init(dir: &Path, name: Option<&str>, writers: &mut Writers<'_>) -> i32 {
-    match Workspace::init(dir, name) {
-        Ok(workspace) => {
-            let result = afd::success(json!({
-                "workspace": workspace.root().display().to_string(),
-                "name": workspace.config().name,
-                "config": workspace.layout().config_file().display().to_string(),
-                "spaces": workspace.spaces().iter().map(|space| space.id.as_str()).collect::<Vec<_>>(),
-            }));
-            writers.exit_for(&result)
-        }
-        Err(error) => {
-            writers.result(&error.into_result::<Value>());
-            1
-        }
-    }
 }
 
 /// Find the workspace, open it, install logging and seal a host. On failure prints the failure

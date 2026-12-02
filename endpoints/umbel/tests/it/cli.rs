@@ -62,6 +62,84 @@ fn init_creates_the_layout_with_private_keys_and_refuses_an_existing_workspace()
     assert_eq!(stdout_json(&again)["error"]["code"], "ALREADY_EXISTS");
 }
 
+/// `init --plugins` on the stock binary, which compiles in no plugin (#3700): a plugin is refused
+/// with a suggestion naming a binary that has one, and nothing is written; `--dry-run` prints the
+/// configuration and writes nothing; neither ever touches an existing `umbel.toml`.
+#[test]
+fn init_plugins_refuses_what_the_stock_binary_lacks_and_dry_run_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("ws");
+
+    let refused = umbel(dir.path(), &["init", "ws", "--plugins", "memory"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let error = &stdout_json(&refused)["error"];
+    assert_eq!(error["code"], "PLUGIN_NOT_FOUND", "{error}");
+    let suggestion = error["suggestion"].as_str().unwrap();
+    assert!(
+        suggestion.contains("compiles in no plugin") && suggestion.contains("umbel-first-party"),
+        "{suggestion}"
+    );
+    assert!(
+        !target.exists(),
+        "a refused init wrote {}",
+        target.display()
+    );
+
+    // An empty entry in the list is refused before any plugin is looked up.
+    let empty = umbel(dir.path(), &["init", "ws", "--plugins", "memory,"]);
+    assert_eq!(empty.status.code(), Some(1), "{empty:?}");
+    let error = &stdout_json(&empty)["error"];
+    assert_eq!(error["code"], "INVALID_INPUT", "{error}");
+    assert!(error["suggestion"].is_string(), "{error}");
+    assert!(
+        !target.exists(),
+        "a refused init wrote {}",
+        target.display()
+    );
+
+    // So is a repeated name, even one the binary does not have.
+    let twice = umbel(dir.path(), &["init", "ws", "--plugins", "memory,memory"]);
+    assert_eq!(stdout_json(&twice)["error"]["code"], "INVALID_INPUT");
+
+    // A dangling umbel.toml link counts as a workspace for --dry-run, as the real run's
+    // create_new does.
+    #[cfg(unix)]
+    {
+        let linked = dir.path().join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("nowhere.toml"), linked.join("umbel.toml"))
+            .unwrap();
+        let dangling = umbel(dir.path(), &["init", "linked", "--dry-run"]);
+        assert_eq!(dangling.status.code(), Some(1), "{dangling:?}");
+        assert_eq!(stdout_json(&dangling)["error"]["code"], "ALREADY_EXISTS");
+    }
+
+    let dry = umbel(dir.path(), &["init", "ws", "--dry-run"]);
+    assert_eq!(dry.status.code(), Some(0), "{dry:?}");
+    let data = &stdout_json(&dry)["data"];
+    assert_eq!(data["dryRun"], true, "{data}");
+    assert_eq!(data["plugins"], json!([]), "{data}");
+    let toml = data["toml"].as_str().unwrap();
+    assert!(toml.starts_with("config_version = "), "{toml}");
+    assert!(!toml.contains("[plugins"), "{toml}");
+    assert!(!target.exists(), "--dry-run wrote {}", target.display());
+
+    assert_eq!(umbel(dir.path(), &["init", "ws"]).status.code(), Some(0));
+    let before = std::fs::read(target.join("umbel.toml")).unwrap();
+    let again = umbel(dir.path(), &["init", "ws", "--dry-run"]);
+    assert_eq!(again.status.code(), Some(1), "{again:?}");
+    let error = &stdout_json(&again)["error"];
+    assert_eq!(error["code"], "ALREADY_EXISTS", "{error}");
+    assert!(
+        error["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("workspace doctor"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(target.join("umbel.toml")).unwrap(), before);
+}
+
 #[test]
 fn the_projection_equals_umbel_call_and_prints_one_indented_result() {
     let dir = minimal();

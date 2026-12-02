@@ -52,6 +52,13 @@ pub(crate) enum Verb {
         /// The workspace name written to umbel.toml.
         #[arg(long)]
         name: Option<String>,
+        /// Compiled plugins to enable, comma-separated, in load order; on this local
+        /// workspace each one's write grants are allowed for the default space.
+        #[arg(long, value_delimiter = ',', value_name = "LIST")]
+        plugins: Vec<String>,
+        /// Print the umbel.toml it would write, grants included, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Serve MCP over stdio or Streamable HTTP.
     Serve {
