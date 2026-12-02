@@ -157,19 +157,21 @@ impl PgDocumentStore {
                         }
                     }
 
-                    let (current_hash, prev_access, prev_own, prev_lookup) = match existing {
-                        Some(prev) => {
-                            let meta = doc_meta_from_head(&prev)?;
-                            (
-                                Some(meta.content_hash.as_str().to_owned()),
-                                Some(prev.mirror.access),
-                                prev.meta.own,
-                                Some(prev.id_lookup),
-                            )
-                        }
-                        None => (None, None, None, None),
-                    };
-                    check_expect(&expect_c, current_hash.as_deref())?;
+                    let (current_hash, current_rev, prev_access, prev_own, prev_lookup) =
+                        match existing {
+                            Some(prev) => {
+                                let meta = doc_meta_from_head(&prev)?;
+                                (
+                                    Some(meta.content_hash.as_str().to_owned()),
+                                    Some(meta.rev),
+                                    Some(prev.mirror.access),
+                                    prev.meta.own,
+                                    Some(prev.id_lookup),
+                                )
+                            }
+                            None => (None, None, None, None, None),
+                        };
+                    check_expect(&expect_c, current_hash.as_deref(), current_rev)?;
 
                     let (rev, _) = next_doc_rev(&tx, &schema_c).await?;
                     let (cur_ek, cur_lk) =
@@ -606,7 +608,11 @@ impl DocumentStore for PgDocumentStore {
                     return Err(StoreError::NotFound);
                 };
                 let prev_meta = doc_meta_from_head(&prev)?;
-                check_expect(&expect_c, Some(prev_meta.content_hash.as_str()))?;
+                check_expect(
+                    &expect_c,
+                    Some(prev_meta.content_hash.as_str()),
+                    Some(prev_meta.rev),
+                )?;
 
                 let (rev, _) = next_doc_rev(&tx, &schema_c).await?;
                 tx.execute(

@@ -36,6 +36,9 @@ pub enum Expect {
     Absent,
     /// What is stored has this content hash.
     Hash(ContentHash),
+    /// What is stored is at this revision (protects against metadata- and access-only changes
+    /// whose content hash is unchanged).
+    Rev(Rev),
 }
 
 /// A document's lifecycle status.

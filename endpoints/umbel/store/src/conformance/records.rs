@@ -12,6 +12,7 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
     ("put_then_get_and_namespaces_are_separate", roundtrip),
     ("records_share_the_revision_sequence", shared_revisions),
     ("expect_is_a_compare_and_set", expect_cas),
+    ("expect_rev_is_a_compare_and_set", expect_rev_cas),
     ("listing_pages_by_id_within_a_kind", listing),
     ("coordinates_and_size_limits", limits),
 ];
@@ -178,6 +179,93 @@ fn expect_cas(env: &Env<'_>) -> CaseResult {
         .ctx("get")?
         .ok_or("the record vanished")?;
     ensure_eq(got.body, json!({"v": 2}), "the replacement is stored")?;
+    pass()
+}
+
+fn expect_rev_cas(env: &Env<'_>) -> CaseResult {
+    let s = env.fresh()?;
+    let d = &s.stores.documents;
+    expect_err(
+        d.put_record(
+            "k",
+            "sync",
+            "r",
+            json!({"v": 1}),
+            env_for("t", &["space"]),
+            Expect::Rev(1),
+        ),
+        "Rev against an absent record",
+        |e| matches!(e, StoreError::Conflict { current: None }),
+    )?;
+    ensure_eq(
+        d.head().ctx("head")?,
+        0,
+        "absent Rev conflict writes nothing",
+    )?;
+    let first = d
+        .put_record(
+            "k",
+            "sync",
+            "r",
+            json!({"v": 1}),
+            env_for("t", &["space"]),
+            Expect::Absent,
+        )
+        .ctx("create")?;
+    ensure_eq(first.rev, 1, "initial rev")?;
+    ensure_eq(d.head().ctx("head")?, 1, "head after create")?;
+    // Access-only change with identical body advances rev; Expect::Rev detects it (#3776).
+    let tightened = d
+        .put_record(
+            "k",
+            "sync",
+            "r",
+            json!({"v": 1}),
+            env_for("t", &["group:sec"]),
+            Expect::Rev(first.rev),
+        )
+        .ctx("a matching rev for access-only update")?;
+    ensure_eq(tightened.rev, 2, "rev after access-only update")?;
+    ensure_eq(d.head().ctx("head")?, 2, "head after access-only update")?;
+    expect_err(
+        d.put_record(
+            "k",
+            "sync",
+            "r",
+            json!({"v": 2}),
+            env_for("t", &["space"]),
+            Expect::Rev(first.rev),
+        ),
+        "a stale rev after access-only change",
+        |e| matches!(e, StoreError::Conflict { current: Some(c) } if c == &tightened.rev.to_string()),
+    )?;
+    ensure_eq(
+        d.head().ctx("head")?,
+        2,
+        "stale Rev conflict writes nothing",
+    )?;
+    let updated = d
+        .put_record(
+            "k",
+            "sync",
+            "r",
+            json!({"v": 2}),
+            env_for("t", &["group:sec"]),
+            Expect::Rev(tightened.rev),
+        )
+        .ctx("a matching rev")?;
+    ensure_eq(updated.rev, 3, "rev after matching rev")?;
+    ensure_eq(d.head().ctx("head")?, 3, "head after rev checks")?;
+    let got = d
+        .get_record("k", "sync", "r", &super::reader(&["group:sec"]))
+        .ctx("get")?
+        .ok_or("the record vanished")?;
+    ensure_eq(got.body, json!({"v": 2}), "the replacement is stored")?;
+    ensure_eq(
+        got.envelope.access,
+        vec!["group:sec".to_owned()],
+        "the tightened access is preserved",
+    )?;
     pass()
 }
 

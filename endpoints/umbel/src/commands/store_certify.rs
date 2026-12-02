@@ -81,25 +81,27 @@ impl CommandHandler for Handler {
             // so `instances::a_call_from_an_async_task_is_refused` can enter a nested Tokio runtime
             // and observe the blocking-guard refusal accurately without inheriting `BLOCKING_DEPTH`.
             let (tx, rx) = tokio::sync::oneshot::channel();
-            if let Err(err) = std::thread::Builder::new()
+            let handle = match std::thread::Builder::new()
                 .name("umbel-store-certify".to_owned())
                 .spawn(move || {
                     let res = certify_backend(&workspace, &backend, now_ms)
                         .map_err(|e| command_error(&e));
                     let _ = tx.send(res);
-                })
-            {
-                return failure(
-                    CommandError::new(
-                        afd::error_codes::INTERNAL_ERROR,
-                        format!("Could not start store-certify worker thread: {err}"),
-                    )
-                    .with_suggestion(
-                        "Retry `umbel call store-certify` once system resources free up.",
-                    )
-                    .with_retryable(true),
-                );
-            }
+                }) {
+                Ok(handle) => handle,
+                Err(err) => {
+                    return failure(
+                        CommandError::new(
+                            afd::error_codes::INTERNAL_ERROR,
+                            format!("Could not start store-certify worker thread: {err}"),
+                        )
+                        .with_suggestion(
+                            "Retry `umbel call store-certify` once system resources free up.",
+                        )
+                        .with_retryable(true),
+                    );
+                }
+            };
             let run = match rx.await {
                 Ok(res) => res,
                 Err(_) => Err(CommandError::new(
@@ -109,6 +111,10 @@ impl CommandHandler for Handler {
                 .with_suggestion("Re-run `umbel call store-certify` and inspect stderr logs.")
                 .with_retryable(false)),
             };
+            // Join the OS thread before returning so `Arc<Workspace>` drops and any SoftHSM/OpenSSL
+            // thread-local teardown completes before `main` can reach `std::process::exit`
+            // (#3767, #3846).
+            let _ = tokio::task::spawn_blocking(move || handle.join()).await;
             match run {
                 Ok(outcome) if outcome.passed => success(outcome.data),
                 Ok(outcome) => {

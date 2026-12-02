@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
@@ -137,9 +138,12 @@ impl Pkcs11Config {
 /// drop: libraries backed by OpenSSL 3 or Botan (including SoftHSM2) register per-thread
 /// `pthread` TSD destructors on calling threads, so unloading the shared object before those
 /// threads exit triggers a `SIGSEGV` inside `_pthread_tsd_cleanup`. Individual [`Session`] handles
-/// still close cleanly via `C_CloseSession` when each [`Pkcs11KeyService`] drops.
+/// still close cleanly via `C_CloseSession` when each [`Pkcs11KeyService`] drops, and
+/// [`finalize_pkcs11_modules`] invokes `C_Finalize` once all worker threads and sessions are gone
+/// right before `std::process::exit` so SoftHSM2 tears down while OpenSSL 3 is still alive.
 struct Pkcs11ModuleGuard {
     context: Pkcs11,
+    finalized: AtomicBool,
 }
 
 fn module_registry() -> &'static Mutex<HashMap<PathBuf, Arc<Pkcs11ModuleGuard>>> {
@@ -158,6 +162,22 @@ fn load_module(path: &Path) -> Result<Arc<Pkcs11ModuleGuard>, KeyServiceError> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(existing) = reg.get(&canonical) {
+        if existing.finalized.load(Ordering::Acquire) {
+            match existing
+                .context
+                .initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
+            {
+                Ok(()) | Err(CryptokiError::Pkcs11(RvError::CryptokiAlreadyInitialized, _)) => {
+                    existing.finalized.store(false, Ordering::Release);
+                }
+                Err(err) => {
+                    return Err(KeyServiceError::Unavailable(format!(
+                        "C_Initialize failed for {}: {err}",
+                        canonical.display()
+                    )));
+                }
+            }
+        }
         return Ok(Arc::clone(existing));
     }
     let ctx = Pkcs11::new(&canonical).map_err(|err| {
@@ -175,9 +195,31 @@ fn load_module(path: &Path) -> Result<Arc<Pkcs11ModuleGuard>, KeyServiceError> {
             )));
         }
     }
-    let guard = Arc::new(Pkcs11ModuleGuard { context: ctx });
+    let guard = Arc::new(Pkcs11ModuleGuard {
+        context: ctx,
+        finalized: AtomicBool::new(false),
+    });
     reg.insert(canonical, Arc::clone(&guard));
     Ok(guard)
+}
+
+/// Explicitly invoke `C_Finalize` on every loaded PKCS#11 module that has no live
+/// [`Pkcs11KeyService`] sessions, while keeping each shared library pinned in memory.
+///
+/// Called in `umbel`'s `main` after worker threads and [`crate::PgRuntime`] runtimes have exited
+/// and right before `std::process::exit`: SoftHSMv2's C++ static destructors run inside glibc
+/// `__cxa_finalize` on process exit and can double-free or corrupt the heap against OpenSSL 3's
+/// `OPENSSL_cleanup()` if `C_Finalize` was never called (#3767, #3846). Holding the registry's
+/// `Pkcs11` prevents `dlclose`, preserving the `_pthread_tsd_cleanup` invariant.
+pub fn finalize_pkcs11_modules() {
+    let reg = module_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for guard in reg.values() {
+        if Arc::strong_count(guard) == 1 && !guard.finalized.swap(true, Ordering::AcqRel) {
+            let _ = guard.context.clone().finalize();
+        }
+    }
 }
 
 /// PKCS#11 [`KeyService`] backed by a loaded module and authenticated read-write session.

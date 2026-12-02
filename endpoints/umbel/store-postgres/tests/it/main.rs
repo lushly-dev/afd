@@ -11,7 +11,7 @@
 //! - `tamper`: section 4.6 (widened access, revived expiry/invalidation, changed owner, moved row,
 //!   swapped keys, wrong space/revision, swapped columns, bad padding, memory D82 v1/v2 AAD)
 //! - `conformance`: section 3.3 & 4.3–4.9 (full space-scope certification via `run_space` +
-//!   `assert_space_certified` across all 30 space conformance groups — 212 cases, 0 failures,
+//!   `assert_space_certified` across all 30 space conformance groups — 215 cases, 0 failures,
 //!   0 skips, including `concurrency`, `durability`, `instances`, `crash`, `rotation`,
 //!   `exactness`, `memory_exactness`, `memory_erase`, and the four record-lane groups — against
 //!   PostgreSQL + SoftHSM as the runtime role)

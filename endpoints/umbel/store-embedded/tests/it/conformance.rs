@@ -38,7 +38,7 @@ fn the_suite_certifies_the_embedded_backend() {
     // Every group whole: the record lane's (the records host specification, section 15.1) and
     // each of version 4's.
     for (group, cases) in [
-        ("lane", 18),
+        ("lane", 19),
         ("standing", 17),
         ("matching", 18),
         ("quota", 7),

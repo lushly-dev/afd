@@ -226,7 +226,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
   - 9, shared deployments: not started.
 
-  - 10, store-held collections: done in [#3763](https://github.com/lushly-dev/afd/pull/3763) ([#3318](https://github.com/lushly-dev/afd/issues/3318); [session](sessions/2026-12-02-t3-umbel-store-held-step-10.md)): `source = "store"` acts; see the [specification's amendments](phases/6-backends/spec.md#amendments-from-step-10). A concurrent access-only change can be lost by an apply or import until the store gains a revision condition ([#3776](https://github.com/lushly-dev/afd/issues/3776)).
+  - 10, store-held collections: done in [#3763](https://github.com/lushly-dev/afd/pull/3763) ([#3318](https://github.com/lushly-dev/afd/issues/3318); [session](sessions/2026-12-02-t3-umbel-store-held-step-10.md)): `source = "store"` acts; see the [specification's amendments](phases/6-backends/spec.md#amendments-from-step-10). Revision-based compare-and-set (`Expect::Rev`) closed [#3776](https://github.com/lushly-dev/afd/issues/3776) ([session](sessions/2026-12-02-t3-umbel-bug-sweep-store-certify.md)).
 
   - 11, the exit: not started.
 

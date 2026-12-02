@@ -154,6 +154,11 @@ impl RecordWriteServices for Stub {
             {
                 return Err(HostError::Conflict { current: None });
             }
+            Expect::Rev(rev) if !state.records.contains_key(&key) || *rev != 1 => {
+                return Err(HostError::Conflict {
+                    current: state.records.contains_key(&key).then(|| "1".to_owned()),
+                });
+            }
             _ => {}
         }
         let hash = ContentHash::of(body.to_string().as_bytes());

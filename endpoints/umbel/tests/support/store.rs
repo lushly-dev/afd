@@ -449,6 +449,9 @@ fn files(cx: &Cx, space: &str, op: &str, args: &Value) -> Outcome {
             match args.get("expect").and_then(Value::as_str) {
                 None => Expect::Any,
                 Some("absent") => Expect::Absent,
+                Some(rev) if rev.starts_with("rev:") => {
+                    Expect::Rev(rev["rev:".len()..].parse().unwrap())
+                }
                 Some(hash) => {
                     Expect::Hash(umbel_sdk::umbel_store::ContentHash::parse(hash).unwrap())
                 }

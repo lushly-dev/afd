@@ -590,20 +590,24 @@ fn apply(
     // A store-held collection's document is its source (phase 6 section 5.8, D146): the proposal is
     // checked against the document and applied to it alone; no file is read or written.
     let store_held = info.as_ref().is_some_and(|info| info.source == "store");
-    let current: Option<Vec<u8>> = if store_held {
-        cx.doc_get(space, &proposal.change.doc)
+    let (current, current_rev): (Option<Vec<u8>>, Option<u64>) = if store_held {
+        match cx
+            .doc_get(space, &proposal.change.doc)
             .map_err(|error| match error {
                 HostError::NotGranted(_) => unavailable(),
                 other => host(&other),
-            })?
-            .map(|document| document.write.bytes)
+            })? {
+            Some(document) => (Some(document.write.bytes), Some(document.rev)),
+            None => (None, None),
+        }
     } else {
-        match cx.content_read(space, &collection, &file) {
+        let bytes = match cx.content_read(space, &collection, &file) {
             Ok(bytes) => Some(bytes),
             Err(HostError::NotFound(_)) => None,
             Err(HostError::NotGranted(_)) => return Err(unavailable()),
             Err(error) => return Err(host(&error)),
-        }
+        };
+        (bytes, None)
     };
     let current_hash = current
         .as_ref()
@@ -727,11 +731,15 @@ fn apply(
     let mut written = None;
     // A file collection's document follows its file, so a lost race is retried against what is
     // stored; a store-held collection's document is the source, so it is written once, under
-    // compare-and-set on the hash checked above, and a change since then fails the apply.
+    // compare-and-set on the revision checked above, and any change since then (including an
+    // access- or sensitivity-only change with identical bytes) fails the apply.
     for _ in 0..if store_held { 1 } else { 2 } {
         let stored = cx
             .doc_get(space, &proposal.change.doc)
             .map_err(|e| host(&e))?;
+        if store_held && stored.as_ref().map(|stored| stored.rev) != current_rev {
+            break;
+        }
         if let Some(stored) = &stored
             && stored.write.content_hash == final_hash
         {
@@ -770,17 +778,11 @@ fn apply(
         })?;
         let access = write.access.tokens().to_vec();
         let sensitivity = write.sensitivity;
-        if store_held
-            && stored
-                .as_ref()
-                .map(|stored| stored.write.content_hash.to_string())
-                != current_hash
-        {
-            break;
-        }
-        let expect = stored.as_ref().map_or(Expect::Absent, |stored| {
-            Expect::Hash(stored.write.content_hash.clone())
-        });
+        let expect = match (&stored, store_held) {
+            (None, _) => Expect::Absent,
+            (Some(stored), true) => Expect::Rev(stored.rev),
+            (Some(stored), false) => Expect::Hash(stored.write.content_hash.clone()),
+        };
         match cx.doc_put(space, write, expect) {
             Ok(put) => {
                 written = Some((put.rev, access, sensitivity));

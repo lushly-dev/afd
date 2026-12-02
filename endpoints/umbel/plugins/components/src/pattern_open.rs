@@ -312,8 +312,14 @@ fn build_implementation(
         if let Some(sheet) = &copy.theme_stylesheet {
             map.insert("themeStylesheet".to_owned(), Value::String(sheet.clone()));
         }
+        // A31.6: author-written `changeNote` prose carries `authored` strength and is omitted
+        // (and left out of `own_flags`) whenever `minimum_basis > authored`.
         if let Some(note) = &copy.change_note {
-            map.insert("changeNote".to_owned(), Value::String(note.clone()));
+            if serves_authored {
+                map.insert("changeNote".to_owned(), Value::String(note.clone()));
+            } else {
+                left_out += 1;
+            }
         }
         map.insert("css".to_owned(), Value::String(copy.css.clone()));
         map.insert("html".to_owned(), Value::String(stamped_html.clone()));
@@ -325,7 +331,9 @@ fn build_implementation(
             Some(stamped_html.as_str()),
             Some(copy.css.as_str()),
             copy.theme_stylesheet.as_deref(),
-            copy.change_note.as_deref(),
+            serves_authored
+                .then_some(copy.change_note.as_deref())
+                .flatten(),
         ]
         .into_iter()
         .flatten()

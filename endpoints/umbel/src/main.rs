@@ -45,9 +45,32 @@ fn main() {
         runtime.shutdown_background();
     } else {
         // Give Tokio worker threads a bounded window to wind down before `std::process::exit` runs
-        // C/C++ atexit destructors (for `store-certify`, the child thread itself is joined
-        // synchronously before `run` returns).
+        // C/C++ atexit destructors (for `store-certify`, the child and parent OS worker threads are
+        // joined synchronously before `run` returns).
         runtime.shutdown_timeout(Duration::from_secs(2));
+    }
+    #[cfg(feature = "store-postgres")]
+    {
+        // Confirm every handed-off `PgRuntime` has joined its `umbel-pg` worker threads before
+        // `std::process::exit` runs C/C++ atexit destructors (SoftHSM/OpenSSL TLS teardown, #3767,
+        // #3846). On graceful `serve` exit this never waits on stdin; if workers fail to exit
+        // within the budget (or a fallback left unjoined workers), abort instead of racing atexit.
+        let pg_timeout = if interrupted {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(10)
+        };
+        if !umbel_store_postgres::wait_for_pg_runtimes_exit(pg_timeout) {
+            eprintln!(
+                "umbel: postgres runtime teardown did not finish within {}s; aborting to avoid teardown race",
+                pg_timeout.as_secs()
+            );
+            std::process::abort();
+        }
+        // Explicitly call `C_Finalize` on idle pinned PKCS#11 modules before `std::process::exit`
+        // runs glibc `__cxa_finalize` / `OPENSSL_cleanup()`, avoiding SoftHSMv2 C++ destructor
+        // heap corruption against OpenSSL 3 (#3767, #3846).
+        umbel_store_postgres::finalize_pkcs11_modules();
     }
     std::process::exit(code);
 }

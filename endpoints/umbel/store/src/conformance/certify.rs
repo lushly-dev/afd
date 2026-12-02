@@ -702,7 +702,7 @@ mod tests {
             std::panic::catch_unwind(|| with_skipped_state.assert_space_certified(&embedded(), 0))
                 .is_err()
         );
-        // A signed `full` report carrying space-only suite counts (30/212) is rejected by both
+        // A signed `full` report carrying space-only suite counts (30/215) is rejected by both
         // `satisfies` and `verify_signed_for_scope`.
         let mut forged_full = cert.clone();
         forged_full.scope = CertificationScope::Full;
@@ -818,6 +818,39 @@ mod tests {
             &seq_suite,
             key,
             CertificationScope::Space
+        ));
+    }
+
+    #[test]
+    fn pre_expect_rev_signed_certificate_is_rejected_by_expanded_suite_counts() {
+        let mut key = Vec::with_capacity(32);
+        for i in 0u64..4 {
+            let word = std::hash::BuildHasher::hash_one(
+                &std::collections::hash_map::RandomState::new(),
+                i,
+            );
+            key.extend_from_slice(&word.to_le_bytes());
+        }
+        let mut space_cert =
+            whole_space(&Outcome::Passed).assert_space_certified(&embedded(), 1_795_946_400_000);
+        // Pre-#3776 space suite had 30 groups / 212 cases before dedicated Expect::Rev cases.
+        space_cert.suite.cases = 212;
+        assert!(!space_cert.satisfies(CertificationScope::Space));
+        assert!(!Certification::verify_signed_for_scope(
+            &space_cert.sign(&key),
+            &key,
+            CertificationScope::Space
+        ));
+
+        let mut full_cert =
+            whole(&Outcome::Passed).assert_certified(&embedded(), 1_795_946_400_000);
+        // Pre-#3776 full suite had 38 groups / 246 cases before dedicated Expect::Rev cases.
+        full_cert.suite.cases = 246;
+        assert!(!full_cert.satisfies(CertificationScope::Full));
+        assert!(!Certification::verify_signed_for_scope(
+            &full_cert.sign(&key),
+            &key,
+            CertificationScope::Full
         ));
     }
 }

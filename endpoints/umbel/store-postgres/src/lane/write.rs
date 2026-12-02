@@ -431,7 +431,8 @@ pub(crate) fn put_declared_record_impl(
             let current_hash = existing_rec
                 .as_ref()
                 .map(|(r, _, _, _)| r.content_hash.as_str());
-            check_expect(&expect_c, current_hash)?;
+            let current_rev = existing_rec.as_ref().map(|(r, _, _, _)| r.rev);
+            check_expect(&expect_c, current_hash, current_rev)?;
 
             // Step 7.4: check existing lane row and fixed wording on standing kinds.
             let existing_lane = find_lane_row(

@@ -12,17 +12,110 @@
 //! - On a guarded `spawn_blocking` thread (`umbel_store::blocking::in_blocking`): spawns onto
 //!   [`PgRuntime`]'s dedicated runtime and waits on a `std::sync::mpsc` channel, avoiding Tokio's
 //!   nested-`block_on` panic even when the outer runtime is `current_thread`.
-//! - Dropping the last [`PgRuntime`] inside an async Tokio runtime calls `shutdown_background()`
-//!   so it never panics with "Cannot drop a runtime in a context where blocking is not allowed".
+//! - Dropping the last [`PgRuntime`] inside an async Tokio runtime hands the inner runtime to a
+//!   pre-started `umbel-pg-shutdown` OS thread so `drop(rt)` joins every `umbel-pg` worker without
+//!   panicking in async context; [`wait_for_pg_runtimes_exit`] awaits completion before process
+//!   exit. Only if the handoff channel is closed does drop fall back to `shutdown_background()`,
+//!   marking teardown unconfirmed so [`wait_for_pg_runtimes_exit`] returns `false`.
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
-use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Notify;
 use umbel_store::StoreError;
+
+struct ShutdownTracker {
+    in_flight: usize,
+    unjoined: bool,
+    reaper_tx: Option<mpsc::Sender<Runtime>>,
+}
+
+fn shutdown_tracker() -> &'static (Mutex<ShutdownTracker>, Condvar) {
+    static TRACKER: OnceLock<(Mutex<ShutdownTracker>, Condvar)> = OnceLock::new();
+    TRACKER.get_or_init(|| {
+        (
+            Mutex::new(ShutdownTracker {
+                in_flight: 0,
+                unjoined: false,
+                reaper_tx: None,
+            }),
+            Condvar::new(),
+        )
+    })
+}
+
+fn ensure_shutdown_reaper() -> Result<(), StoreError> {
+    let (lock, _) = shutdown_tracker();
+    let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.reaper_tx.is_some() {
+        return Ok(());
+    }
+    let (tx, rx) = mpsc::channel::<Runtime>();
+    std::thread::Builder::new()
+        .name("umbel-pg-shutdown".to_owned())
+        .spawn(move || {
+            for rt in rx {
+                let _guard = InFlightGuard;
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(rt)));
+            }
+        })
+        .map_err(|error| {
+            StoreError::Io(format!(
+                "cannot start postgres runtime shutdown reaper: {error}"
+            ))
+        })?;
+    state.reaper_tx = Some(tx);
+    Ok(())
+}
+
+struct InFlightGuard;
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = shutdown_tracker();
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.in_flight = state.in_flight.saturating_sub(1);
+        if state.in_flight == 0 {
+            cvar.notify_all();
+        }
+    }
+}
+
+fn wait_on_tracker(tracker: &(Mutex<ShutdownTracker>, Condvar), timeout: Duration) -> bool {
+    let (lock, cvar) = tracker;
+    let deadline = Instant::now() + timeout;
+    let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    while state.in_flight > 0 {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        if remaining.is_zero() {
+            return false;
+        }
+        let (guard, _) = cvar
+            .wait_timeout(state, remaining)
+            .unwrap_or_else(PoisonError::into_inner);
+        state = guard;
+    }
+    !state.unjoined
+}
+
+/// Wait up to `timeout` for every detached [`PgRuntime`] teardown in this process to finish
+/// joining its `umbel-pg` worker threads.
+///
+/// Returns `true` only when every handed-off runtime finished joining its workers within `timeout`
+/// and no runtime had to fall back to `shutdown_background()`. Called before `std::process::exit`
+/// so `PgRuntime` instances dropped inside an outer Tokio runtime never leave `umbel-pg` worker
+/// threads unwinding SoftHSM/OpenSSL thread-local state concurrently with C/C++ `atexit`
+/// destructors (#3767, #3846).
+#[must_use]
+pub fn wait_for_pg_runtimes_exit(timeout: Duration) -> bool {
+    wait_on_tracker(shutdown_tracker(), timeout)
+}
 
 /// Dedicated Tokio runtime driving PostgreSQL I/O for a backend instance.
 pub struct PgRuntime {
@@ -39,9 +132,38 @@ impl Drop for PgRuntime {
     fn drop(&mut self) {
         if let Some(rt) = self.runtime.take() {
             if tokio::runtime::Handle::try_current().is_ok() {
-                // Dropping a Tokio `Runtime` synchronously inside another runtime panics;
-                // `shutdown_background` detaches cleanly without blocking or panicking.
-                rt.shutdown_background();
+                // Dropping a Tokio `Runtime` synchronously inside another runtime panics.
+                // Hand `rt` to the pre-started `umbel-pg-shutdown` OS thread so `drop(rt)` joins
+                // every `umbel-pg` worker thread before `wait_for_pg_runtimes_exit` returns `true`.
+                let (lock, cvar) = shutdown_tracker();
+                let tx = {
+                    let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(tx) = state.reaper_tx.clone() {
+                        state.in_flight += 1;
+                        Some(tx)
+                    } else {
+                        state.unjoined = true;
+                        None
+                    }
+                };
+                match tx {
+                    Some(tx) => {
+                        if let Err(mpsc::SendError(rt)) = tx.send(rt) {
+                            {
+                                let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                                state.in_flight = state.in_flight.saturating_sub(1);
+                                state.unjoined = true;
+                                if state.in_flight == 0 {
+                                    cvar.notify_all();
+                                }
+                            }
+                            rt.shutdown_background();
+                        }
+                    }
+                    None => {
+                        rt.shutdown_background();
+                    }
+                }
             } else {
                 drop(rt);
             }
@@ -57,9 +179,10 @@ impl PgRuntime {
     /// # Errors
     /// - [`StoreError::Invalid`] (`"store called from an async task"`) when called on a Tokio
     ///   runtime thread without [`umbel_store::blocking::in_blocking`].
-    /// - [`StoreError::Io`] if the OS cannot spawn the runtime threads.
+    /// - [`StoreError::Io`] if the OS cannot spawn the runtime or shutdown reaper threads.
     pub fn new() -> Result<Self, StoreError> {
         umbel_store::blocking::check()?;
+        ensure_shutdown_reaper()?;
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("umbel-pg")
@@ -366,5 +489,76 @@ mod tests {
         })
         .expect("spawn");
         assert!(done_rx.recv().expect("recv").is_empty());
+    }
+
+    #[test]
+    fn async_drop_hands_off_runtime_and_wait_for_pg_runtimes_exit_joins_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let outer = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("outer current_thread runtime");
+        let pg_rt = PgRuntime::new().expect("pg runtime");
+        let (entered_tx, entered_rx) = mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        let completed = Arc::new(AtomicBool::new(false));
+        let completed_worker = Arc::clone(&completed);
+
+        // Hold a blocking worker thread inside `pg_rt` until released so `drop(rt)` in the
+        // shutdown reaper cannot finish until we signal `release_tx`.
+        let inner_handle = pg_rt
+            .runtime
+            .as_ref()
+            .expect("inner runtime")
+            .handle()
+            .clone();
+        inner_handle.spawn_blocking(move || {
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+            completed_worker.store(true, Ordering::Release);
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("blocking worker entered");
+
+        outer.block_on(async move {
+            drop(pg_rt);
+        });
+
+        assert!(
+            !wait_for_pg_runtimes_exit(Duration::from_millis(30)),
+            "waiter must report timeout while a PgRuntime worker is still running"
+        );
+        assert!(
+            !completed.load(Ordering::Acquire),
+            "held worker must still be running before release"
+        );
+
+        release_tx.send(()).expect("release held worker");
+        assert!(
+            wait_for_pg_runtimes_exit(Duration::from_secs(2)),
+            "detached PgRuntime shutdown must report completion once workers exit"
+        );
+        assert!(
+            completed.load(Ordering::Acquire),
+            "wait_for_pg_runtimes_exit must not return true before the worker finishes"
+        );
+    }
+
+    #[test]
+    fn unjoined_fallback_prevents_wait_for_pg_runtimes_exit_from_reporting_confirmed() {
+        let tracker = (
+            Mutex::new(ShutdownTracker {
+                in_flight: 0,
+                unjoined: true,
+                reaper_tx: None,
+            }),
+            Condvar::new(),
+        );
+        assert!(
+            !wait_on_tracker(&tracker, Duration::from_millis(50)),
+            "unjoined fallback must never report confirmed teardown even when in_flight == 0"
+        );
     }
 }

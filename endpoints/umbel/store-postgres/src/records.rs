@@ -115,15 +115,24 @@ pub(crate) fn put_record_impl(
                             "duplicate record `{ns_c}/{kind_c}/{id_c}` across live epochs"
                         )));
                     }
-                    existing = Some((rec.content_hash, rec.body, meta.standing, old_lookup));
+                    existing = Some((
+                        rec.content_hash,
+                        rec.rev,
+                        rec.body,
+                        meta.standing,
+                        old_lookup,
+                    ));
                 }
             }
 
-            let (current_hash, old_body, mut prev_standing, prev_lookup) = match existing {
-                Some((h, b, st, lk)) => (Some(h.as_str().to_owned()), Some(b), st, Some(lk)),
-                None => (None, None, None, None),
-            };
-            check_expect(&expect_c, current_hash.as_deref())?;
+            let (current_hash, current_rev, old_body, mut prev_standing, prev_lookup) =
+                match existing {
+                    Some((h, r, b, st, lk)) => {
+                        (Some(h.as_str().to_owned()), Some(r), Some(b), st, Some(lk))
+                    }
+                    None => (None, None, None, None, None),
+                };
+            check_expect(&expect_c, current_hash.as_deref(), current_rev)?;
             if current_hash.as_deref() != Some(hash_c.as_str())
                 && let Some(serde_json::Value::Object(map)) = prev_standing.as_mut()
             {
