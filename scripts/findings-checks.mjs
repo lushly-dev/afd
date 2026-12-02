@@ -5,7 +5,7 @@
  * a pull request's checks would run for the same files, without their lints and type checks.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveScope } from './affected/scope.mjs';
 import { SUITES } from './affected/suites.generated.mjs';
@@ -102,6 +102,316 @@ function crateOf(worktree, path) {
 		if (dir === '.' || dir === '') return null;
 		dir = posix.dirname(dir);
 	}
+}
+
+/** A package's `scripts`, or none when its manifest cannot be read. */
+function packageScripts(worktree, dir) {
+	try {
+		return JSON.parse(readFileSync(join(worktree, dir, 'package.json'), 'utf8')).scripts ?? {};
+	} catch {
+		return {};
+	}
+}
+
+/** The package script a step's command runs: the longest of `scripts` it names as a word. */
+export function scriptIn(run, scripts) {
+	const runs = (name) => new RegExp(`(?:^|\\s)${escapeRegExp(name)}(?:\\s|$)`).test(run);
+	return (
+		Object.keys(scripts)
+			.filter(runs)
+			.sort((a, b) => b.length - a.length)[0] ?? null
+	);
+}
+
+/** A glob's regular expression: `**` any folders, `*` and `?` within one, `{a,b}` either. */
+export function globPattern(glob) {
+	let out = '';
+	for (let i = 0; i < glob.length; i++) {
+		const char = glob[i];
+		if (glob.startsWith('**/', i)) {
+			out += '(?:.*/)?';
+			i += 2;
+		} else if (glob.startsWith('**', i)) {
+			out += '.*';
+			i += 1;
+		} else if (char === '*') out += '[^/]*';
+		else if (char === '?') out += '[^/]';
+		else if (char === '{') {
+			const end = glob.indexOf('}', i);
+			if (end === -1) out += '\\{';
+			else {
+				out += `(?:${glob
+					.slice(i + 1, end)
+					.split(',')
+					.map((part) => globPattern(part).source.slice(1, -1))
+					.join('|')})`;
+				i = end;
+			}
+		} else out += escapeRegExp(char);
+	}
+	return new RegExp(`^${out}$`);
+}
+
+/** The index just past the bracket that closes the one at `open`, skipping strings; -1 if none. */
+function closing(text, open) {
+	const pairs = { '[': ']', '{': '}', '(': ')' };
+	const stack = [];
+	for (let i = open; i < text.length; i++) {
+		const char = text[i];
+		if (char === "'" || char === '"' || char === '`') {
+			const end = text.indexOf(char, i + 1);
+			if (end === -1) return -1;
+			i = end;
+		} else if (pairs[char]) stack.push(pairs[char]);
+		else if (char === stack.at(-1)) {
+			stack.pop();
+			if (stack.length === 0) return i + 1;
+		}
+	}
+	return -1;
+}
+
+/** A source text without its `//` and `/* *\/` comments; a string's text, globs included, is kept. */
+// A string holding a backslash escape becomes `(0)`, which no list reads as a glob, and a regular
+// expression literal becomes `0`, so what remains has only plain strings for `closing` and
+// `elements` to skip. Null when a string or a regular expression does not end.
+function withoutComments(text) {
+	let out = '';
+	for (let i = 0; i < text.length; i++) {
+		const char = text[i];
+		if (char === "'" || char === '"' || char === '`') {
+			let end = i + 1;
+			while (end < text.length && text[end] !== char) end += text[end] === '\\' ? 2 : 1;
+			if (end >= text.length) return null;
+			const literal = text.slice(i, end + 1);
+			out += literal.includes('\\') ? '(0)' : literal;
+			i = end;
+		} else if (text.startsWith('//', i)) {
+			const end = text.indexOf('\n', i);
+			i = (end === -1 ? text.length : end) - 1;
+		} else if (text.startsWith('/*', i)) {
+			const end = text.indexOf('*/', i + 2);
+			i = (end === -1 ? text.length : end + 2) - 1;
+		} else if (
+			char === '/' &&
+			/(?:^|[(,=:[!&|?{};+\-*%<>~^]|\b(?:return|typeof|in|of))\s*$/.test(out)
+		) {
+			let end = i + 1;
+			let inClass = false;
+			while (end < text.length && (inClass || text[end] !== '/')) {
+				if (text[end] === '\n') return null;
+				if (text[end] === '[') inClass = true;
+				else if (text[end] === ']') inClass = false;
+				end += text[end] === '\\' ? 2 : 1;
+			}
+			if (end >= text.length) return null;
+			while (/[a-z]/i.test(text[end + 1] ?? '')) end++;
+			out += '0';
+			i = end;
+		} else out += char;
+	}
+	return out;
+}
+
+/** The top-level elements of an array literal's inside, split at its commas. */
+function elements(inside) {
+	const out = [];
+	let start = 0;
+	for (let i = 0; i < inside.length; i++) {
+		const char = inside[i];
+		if (char === "'" || char === '"' || char === '`') i = inside.indexOf(char, i + 1);
+		else if ('[{('.includes(char)) i = closing(inside, i) - 1;
+		else if (char === ',') {
+			out.push(inside.slice(start, i).trim());
+			start = i + 1;
+		}
+		if (i < 0) return null;
+	}
+	out.push(inside.slice(start).trim());
+	return out.filter(Boolean);
+}
+
+/**
+ * The `test.include` and `test.exclude` globs a vitest config file names, read from its text with
+ * its comments and `coverage: { ... }` blocks (whose lists name source files) removed. Each is
+ * the list's string literals; `...configDefaults.exclude` adds nothing a test file matches. A
+ * list named twice (projects), or holding anything else (a variable, a conditional spread), cannot
+ * be read: `include` is null when the file names none or it cannot be read, and `exclude` null
+ * when it cannot be read, so what the config collects is not known.
+ */
+export function vitestGlobs(text, readBase = null) {
+	let own = withoutComments(text);
+	if (own === null) return { include: null, exclude: null };
+	for (
+		let at = own.search(/\bcoverage\s*:\s*\{/);
+		at !== -1;
+		at = own.search(/\bcoverage\s*:\s*\{/)
+	) {
+		const end = closing(own, own.indexOf('{', at));
+		if (end === -1) return { include: null, exclude: null };
+		own = own.slice(0, at) + own.slice(end);
+	}
+	// The string literals of the array literal opening at `open`; a spread of a `const` array this
+	// file declares is read in place.
+	const array = (open, depth = 0) => {
+		const end = closing(own, open);
+		const items = end === -1 ? null : elements(own.slice(open + 1, end - 1));
+		if (!items || depth > 3) return null;
+		const globs = [];
+		for (const item of items) {
+			const literal = /^(['"`])([^'"`$]*)\1$/.exec(item);
+			const spread = /^\.\.\.([A-Za-z_$][\w$]*)$/.exec(item);
+			if (literal) globs.push(literal[2]);
+			else if (item === '...configDefaults.exclude') continue;
+			else if (spread) {
+				const declared = [
+					...own.matchAll(new RegExp(`\\bconst\\s+${escapeRegExp(spread[1])}\\s*=\\s*\\[`, 'g')),
+				];
+				const inner =
+					declared.length === 1
+						? array(declared[0].index + declared[0][0].length - 1, depth + 1)
+						: null;
+				if (!inner) return null;
+				globs.push(...inner);
+			} else return null;
+		}
+		return globs;
+	};
+	// `test: { ...base.test }` with `base` imported from a relative file: its lists, when read.
+	const name = /\.\.\.([A-Za-z_$][\w$]*)\.test\b/.exec(own)?.[1];
+	const from = name
+		? new RegExp(`\\bimport\\s+${escapeRegExp(name)}\\s+from\\s+(['"])(\\.{1,2}/[^'"]+)\\1`).exec(
+				own
+			)?.[2]
+		: null;
+	const base = name ? (from && readBase ? readBase(from) : null) : { include: null, exclude: [] };
+	const list = (key) => {
+		const found = [...own.matchAll(new RegExp(`\\b${key}\\s*:\\s*\\[`, 'g'))];
+		if (found.length === 0) return base ? base[key] : null;
+		if (found.length > 1) return null;
+		return array(found[0].index + found[0][0].length - 1);
+	};
+	const include = list('include');
+	return { include: include?.length ? include : null, exclude: list('exclude') };
+}
+
+/**
+ * Each vitest run a package script makes: its config (`--config`, `-c`, else null for the
+ * package's `vitest.config.*`), the file filters it passes, its `--exclude` globs, and whether it
+ * runs once (`run`, `--run`) rather than watching. A script's commands are split at `&&`, `||`,
+ * `;` and `|`.
+ */
+export function vitestRuns(script) {
+	const runs = [];
+	for (const command of (script ?? '').split(/&&|\|\||;|\|/)) {
+		const words = command.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+		const at = words.findIndex((word) => /(?:^|\/)vitest$/.test(word));
+		if (at === -1) continue;
+		const run = { config: null, filters: [], exclude: [], once: false };
+		const unquote = (word) => word.replace(/^["']|["']$/g, '');
+		for (let i = at + 1; i < words.length; i++) {
+			const word = unquote(words[i]);
+			const [flag, inline] = word.startsWith('--') ? word.split(/=(.*)/s) : [word];
+			const value = () => inline ?? unquote(words[++i] ?? '');
+			if (word === 'run' && i === at + 1) run.once = true;
+			else if (flag === '--run') run.once = true;
+			else if (flag === '--config' || flag === '-c') run.config = value();
+			else if (flag === '--exclude') run.exclude.push(value());
+			else if (
+				[
+					'--project',
+					'--reporter',
+					'--root',
+					'--dir',
+					'--mode',
+					'-t',
+					'--testNamePattern',
+				].includes(flag)
+			)
+				value();
+			else if (
+				['--coverage', '--watch', '--passWithNoTests', '--silent', '--globals'].includes(flag)
+			) {
+				// Flags that take no value.
+			} else if (word.startsWith('-')) run.unknown = true;
+			else run.filters.push(word.replace(/^\.\//, ''));
+		}
+		runs.push(run);
+	}
+	return runs;
+}
+
+/**
+ * A vitest config file's globs (`vitestGlobs`), reading a config it extends (`...base.test`) from
+ * the file it imports, `.js` read as the `.ts` beside it as vitest does; at most `depth` deep.
+ */
+function configGlobs(file, depth = 2) {
+	const readBase = (spec) => {
+		if (depth === 0) return null;
+		const target = join(dirname(file), spec);
+		const found = [target, target.replace(/\.(m?)js$/, '.$1ts')].find((path) => existsSync(path));
+		try {
+			return found ? configGlobs(found, depth - 1) : null;
+		} catch {
+			return null;
+		}
+	};
+	return vitestGlobs(readFileSync(file, 'utf8'), readBase);
+}
+
+/**
+ * Whether a package script runs `rel` (the file's path in the package): true when one of its
+ * vitest runs collects it (its config's include and not its exclude, then the run's own filters
+ * and `--exclude`), false when none does, null when a config cannot be read or the script runs no
+ * vitest.
+ */
+export function scriptCollects(worktree, dir, script, rel) {
+	// A `node --test` (or `tsx --test`) command that names the file runs it.
+	const named = new RegExp(`(?:^|[\\s"'])(?:\\./)?${escapeRegExp(rel)}(?:[\\s"']|$)`);
+	if (
+		(script ?? '')
+			.split(/&&|\|\||;|\|/)
+			.some(
+				(command) =>
+					/(?:^|\s)(?:node|tsx)\s+(?:\S+\s+)*?--test\b/.test(command) && named.test(command)
+			)
+	)
+		return true;
+	const runs = vitestRuns(script);
+	if (runs.length === 0) return null;
+	const matches = (globs) => globs.some((glob) => globPattern(glob).test(rel));
+	let known = true;
+	for (const run of runs) {
+		const config =
+			run.config ??
+			['ts', 'mts', 'js', 'mjs']
+				.map((ext) => `vitest.config.${ext}`)
+				.find((file) => existsSync(join(worktree, dir, file)));
+		let globs = { include: null, exclude: null };
+		try {
+			if (config) globs = configGlobs(join(worktree, dir, config));
+		} catch {}
+		// A flag not read here may take a value that reads as a file filter, so the run is unknown.
+		if (!globs.include || !globs.exclude || run.unknown) {
+			known = false;
+			continue;
+		}
+		if (!matches(globs.include) || matches(globs.exclude)) continue;
+		// A file filter is matched as vitest matches it: a part of the file's path.
+		if (run.filters.length && !run.filters.some((filter) => rel.includes(filter))) continue;
+		if (matches(run.exclude)) continue;
+		return true;
+	}
+	return known ? false : null;
+}
+
+/** The package scripts that run once (not watch) and run `rel`, for a refusal to name. */
+function scriptsFor(worktree, dir, scripts, rel) {
+	return Object.keys(scripts).filter(
+		(name) =>
+			vitestRuns(scripts[name]).every((run) => run.once) &&
+			scriptCollects(worktree, dir, scripts[name], rel) === true
+	);
 }
 
 /**
@@ -230,6 +540,46 @@ export function checkFor(
 	if (!owner) return { reason: `${path} belongs to no workspace package` };
 	const scope = resolveScope({ root: worktree, files: [path] });
 	const lane = scope.lanes.some((entry) => entry.packages.includes(owner.name));
+	const named = new RegExp(
+		`(?:-F|--filter)\\s+"?${escapeRegExp(owner.name)}(?:\\.\\.\\.)?"?(?:\\s|$)`
+	);
+	// Which of the package's scripts run the file, read from their vitest configs: a browser or e2e
+	// suite runs in a workflow of its own, not in ci.yml's `test` (lushly-dev/afd#3696).
+	const scripts = packageScripts(worktree, owner.dir);
+	const rel = posix.relative(owner.dir, path);
+	const collects = (name) => scriptCollects(worktree, owner.dir, scripts[name], rel);
+	// A step of a workflow that names the package; `sure` asks that its script is known to run the
+	// file, where a lane's steps are kept unless their script is known not to.
+	const stepRuns = (sure) => (step) => {
+		if (!named.test(step.run)) return false;
+		const script = scriptIn(step.run, scripts);
+		const runs = script ? collects(script) : null;
+		return sure ? runs === true : runs !== false;
+	};
+	// Two scripts of one workflow are two checks, so their findings are not run as one group.
+	const own = (check) => {
+		const names = [
+			...new Set(
+				check.steps
+					.filter((step) => step.kind === 'test')
+					.map((step) => scriptIn(step.label, scripts) ?? 'test')
+			),
+		];
+		return { ...check, id: `${check.id} (${owner.name}: ${names.join(', ')})`, cwd: owner.dir };
+	};
+	if (!lane && (scripts.test === undefined || collects('test') === false)) {
+		const check = fromSuite(plan(), stepRuns(true));
+		if (check) return own(check);
+		const others = scriptsFor(worktree, owner.dir, scripts, rel).filter((name) => name !== 'test');
+		const which = others.length ? `the script that does (${others.join(', ')})` : 'it';
+		const why =
+			scripts.test === undefined
+				? `${owner.name} has no test script`
+				: `${owner.name}'s test script does not run ${path} (its vitest config's include or exclude, or the script's own filters, leave it out)`;
+		return {
+			reason: `${why}, and no step pnpm verify plans runs ${which}: prove it with --command, such as "pnpm -F ${owner.name} ${others[0] ?? '<script>'}"`,
+		};
+	}
 	if (!lane) {
 		const build = pnpmArgs(scope, 'build');
 		return {
@@ -257,11 +607,9 @@ export function checkFor(
 			],
 		};
 	}
-	const named = new RegExp(
-		`(?:-F|--filter)\\s+"?${escapeRegExp(owner.name)}(?:\\.\\.\\.)?"?(?:\\s|$)`
-	);
-	// The suite's setup and builds come along; its test steps are the ones that name the package.
-	const check = fromSuite(plan(), (step) => named.test(step.run));
+	// The suite's setup and builds come along; its test steps are the ones that name the package
+	// and run a script that may run the file.
+	const check = fromSuite(plan(), stepRuns(false));
 	if (!check) return { reason: `no step pnpm verify plans runs ${owner.name}'s tests` };
-	return { ...check, cwd: owner.dir };
+	return own(check);
 }
