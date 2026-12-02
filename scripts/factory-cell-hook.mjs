@@ -173,103 +173,406 @@ export function defaultReadOnlyTokenPath(env = process.env, home = homedir()) {
 	return join(home, ...DEFAULT_READ_ONLY_TOKEN_PARTS);
 }
 
+const WINDOWS_SID_RE = /^S-1-\d+(?:-\d+)+$/u;
+const SYSTEM_SID = 'S-1-5-18';
+const ADMINISTRATORS_SID = 'S-1-5-32-544';
+const SDDL_TRUSTEE_SIDS = Object.freeze({
+	SY: SYSTEM_SID,
+	BA: ADMINISTRATORS_SID,
+	WD: 'S-1-1-0',
+	CO: 'S-1-3-0',
+	CG: 'S-1-3-1',
+	OW: 'S-1-3-4',
+	NU: 'S-1-5-2',
+	IU: 'S-1-5-4',
+	SU: 'S-1-5-6',
+	AN: 'S-1-5-7',
+	PS: 'S-1-5-10',
+	AU: 'S-1-5-11',
+	RC: 'S-1-5-12',
+	LS: 'S-1-5-19',
+	NS: 'S-1-5-20',
+	WR: 'S-1-5-33',
+	SS: 'S-1-5-64-10',
+	UD: 'S-1-5-84-0-0-0-0-0',
+	BU: 'S-1-5-32-545',
+	BG: 'S-1-5-32-546',
+	PU: 'S-1-5-32-547',
+	AO: 'S-1-5-32-548',
+	SO: 'S-1-5-32-549',
+	PO: 'S-1-5-32-550',
+	BO: 'S-1-5-32-551',
+	RO: 'S-1-5-32-552',
+	RU: 'S-1-5-32-554',
+	RD: 'S-1-5-32-555',
+	NO: 'S-1-5-32-556',
+	MU: 'S-1-5-32-558',
+	LU: 'S-1-5-32-559',
+	IS: 'S-1-5-32-568',
+	CY: 'S-1-5-32-569',
+	ER: 'S-1-5-32-573',
+	CD: 'S-1-5-32-574',
+	RA: 'S-1-5-32-575',
+	ES: 'S-1-5-32-576',
+	MS: 'S-1-5-32-577',
+	HA: 'S-1-5-32-578',
+	AA: 'S-1-5-32-579',
+	RM: 'S-1-5-32-580',
+	AC: 'S-1-15-2-1',
+});
+
+const WINDOWS_ACL_INSPECT_PS = [
+	"$ErrorActionPreference = 'Stop'",
+	'$p = $env:AFD_ACL_TARGET',
+	'$item = Get-Item -LiteralPath $p -Force',
+	'$reparse = [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)',
+	'$acl = Get-Acl -LiteralPath $p',
+	'$sidType = [System.Security.Principal.SecurityIdentifier]',
+	'$userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+	'$ownerSid = $acl.GetOwner($sidType).Value',
+	"$sddl = $acl.GetSecurityDescriptorSddlForm('Owner,Access')",
+	"$nullDacl = ($sddl -match 'D:NO_ACCESS_CONTROL') -or (-not ($sddl -match 'D:'))",
+	'$aces = @($acl.GetAccessRules($true, $true, $sidType) | ForEach-Object { @{ type = $_.AccessControlType.ToString(); sid = $_.IdentityReference.Value } })',
+	'@{ userSid = $userSid; ownerSid = $ownerSid; reparse = $reparse; nullDacl = $nullDacl; aces = $aces } | ConvertTo-Json -Compress -Depth 4',
+].join('; ');
+
+let cachedWindowsUserSid = null;
+
 /**
- * Parse Windows `icacls` output and verify only the exact current user (`domain\user` when
- * `domain` is known, never a different domain sharing the short name), SYSTEM, and Administrators
- * hold access entries.
+ * Resolve a trusted Windows System32 executable by absolute path so CreateProcess never searches
+ * the cell worktree's current directory or a tampered PATH.
  */
-export function isWindowsAclPrivate(icaclsStdout, { username, domain, filePath } = {}) {
-	const allowed = new Set(['nt authority\\system', 'builtin\\administrators']);
-	if (username) {
-		const u = username.toLowerCase();
-		if (domain) {
-			allowed.add(`${domain.toLowerCase()}\\${u}`);
-			allowed.add(u);
-		} else {
-			allowed.add(u);
-		}
-	}
-	const lines = String(icaclsStdout || '')
+export function windowsSystemBinary(relativeParts) {
+	const root = (
+		process.env.SystemRoot ||
+		process.env.SYSTEMROOT ||
+		process.env.WINDIR ||
+		// portability-ok: Windows SystemRoot fallback when SystemRoot and WINDIR env vars are unset
+		'C:\\Windows'
+	).replace(/[\\/]+$/u, '');
+	return `${root}\\System32\\${relativeParts.join('\\')}`;
+}
+
+/** Extract the current Windows user's SID from `whoami /user /fo csv /nh` (or plain `whoami /user`) output. */
+export function parseWhoamiUserSid(stdout) {
+	const lines = String(stdout || '')
+		.replace(/^\uFEFF/u, '')
 		.split(/\r?\n/u)
 		.map((l) => l.trim())
-		.filter((l) => l && !/^Successfully processed/iu.test(l));
-	let seenPrincipal = false;
-	for (let idx = 0; idx < lines.length; idx++) {
-		let line = lines[idx];
-		if (idx === 0) {
-			if (filePath && line.toLowerCase().startsWith(filePath.toLowerCase())) {
-				line = line.slice(filePath.length).trim();
-			} else {
-				line = line.replace(/^(?:[A-Za-z]:\\|\\\\)[^\s]+\s+/u, '');
+		.filter(Boolean);
+	for (const line of lines) {
+		const match = line.match(/(?:^|[\s,])"?(S-1-\d+(?:-\d+)+)"?\s*$/iu);
+		if (match) return match[1].toUpperCase();
+	}
+	return null;
+}
+
+/** Resolve the current Windows user's SID via System32 `whoami.exe /user /fo csv /nh` (locale-independent). */
+export function getWindowsCurrentUserSid(run = spawnSync) {
+	if (run === spawnSync && cachedWindowsUserSid) return cachedWindowsUserSid;
+	try {
+		const res = run(windowsSystemBinary(['whoami.exe']), ['/user', '/fo', 'csv', '/nh'], {
+			encoding: 'utf8',
+			windowsHide: true,
+		});
+		if (!res || res.error || res.status !== 0) return null;
+		const sid = parseWhoamiUserSid(res.stdout);
+		if (run === spawnSync && sid) cachedWindowsUserSid = sid;
+		return sid;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Inspect a Windows file/directory's owner SID, DACL ACEs (as raw SIDs), reparse-point bit, and
+ * current process user SID directly via System32 Windows PowerShell without creating any temp file.
+ */
+export function readWindowsAclDescriptor(filePath, run = spawnSync) {
+	try {
+		const res = run(
+			windowsSystemBinary(['WindowsPowerShell', 'v1.0', 'powershell.exe']),
+			['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_INSPECT_PS],
+			{
+				encoding: 'utf8',
+				windowsHide: true,
+				env: { ...process.env, AFD_ACL_TARGET: filePath },
 			}
+		);
+		if (!res || res.error || res.status !== 0) {
+			return { ok: false, error: `Cannot verify Windows ACL on ${filePath}.` };
 		}
-		const match = line.match(/^([^:]+):\([^)]*\)/u);
-		if (!match) continue;
-		seenPrincipal = true;
-		const principal = match[1].trim().toLowerCase();
-		if (!allowed.has(principal)) {
-			return { ok: false, principal: match[1].trim() };
+		const parsed = JSON.parse(String(res.stdout || '').trim());
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			return { ok: false, error: `Cannot verify Windows ACL on ${filePath} (malformed output).` };
+		}
+		return { ok: true, descriptor: parsed };
+	} catch (error) {
+		return {
+			ok: false,
+			error: `Cannot verify Windows ACL on ${filePath} (${error?.code || error?.message || 'unknown error'}).`,
+		};
+	}
+}
+
+function canonicalizeSddlTrustee(trustee) {
+	const upper = trustee.trim().toUpperCase();
+	if (!upper) return null;
+	return SDDL_TRUSTEE_SIDS[upper] || upper;
+}
+
+function extractSddlLine(savedAclOrSddl) {
+	const lines = String(savedAclOrSddl || '')
+		.replace(/^\uFEFF/u, '')
+		.split(/\r?\n/u)
+		.map((l) => l.trim())
+		.filter(Boolean);
+	if (lines.length === 1 && /^[OGDS]:/u.test(lines[0])) return lines[0];
+	if (lines.length === 2 && /^[OGDS]:/u.test(lines[1])) return lines[1];
+	return null;
+}
+
+function verifyStructuredWindowsAcl(descriptor, userSidOverride) {
+	const rawUserSid =
+		typeof userSidOverride === 'string' && userSidOverride.trim()
+			? userSidOverride
+			: typeof descriptor.userSid === 'string'
+				? descriptor.userSid
+				: '';
+	const normalizedUserSid = rawUserSid.trim().toUpperCase();
+	if (!WINDOWS_SID_RE.test(normalizedUserSid)) {
+		return { ok: false, principal: 'unknown current user SID' };
+	}
+	if (descriptor.reparse === true) {
+		return { ok: false, principal: 'reparse point' };
+	}
+	if (descriptor.nullDacl === true) {
+		return { ok: false, principal: 'NO_ACCESS_CONTROL' };
+	}
+	const allowed = new Set([SYSTEM_SID, ADMINISTRATORS_SID, normalizedUserSid]);
+
+	const ownerSid =
+		typeof descriptor.ownerSid === 'string' ? descriptor.ownerSid.trim().toUpperCase() : '';
+	if (!WINDOWS_SID_RE.test(ownerSid)) {
+		return { ok: false, principal: 'unknown owner' };
+	}
+	if (!allowed.has(ownerSid)) {
+		return { ok: false, principal: ownerSid };
+	}
+
+	if (!Array.isArray(descriptor.aces)) {
+		return { ok: false, principal: 'unreadable ACL' };
+	}
+	let seenAllowAce = false;
+	for (const ace of descriptor.aces) {
+		if (!ace || typeof ace !== 'object') {
+			return { ok: false, principal: 'unreadable ACL' };
+		}
+		const aceType = String(ace.type || '')
+			.trim()
+			.toLowerCase();
+		if (aceType === 'deny') continue;
+		if (aceType !== 'allow') {
+			return { ok: false, principal: `unsupported ACE (${aceType || 'empty'})` };
+		}
+		seenAllowAce = true;
+		const sid = typeof ace.sid === 'string' ? ace.sid.trim().toUpperCase() : '';
+		if (!WINDOWS_SID_RE.test(sid)) {
+			return { ok: false, principal: sid || 'unreadable ACL' };
+		}
+		if (!allowed.has(sid)) {
+			return { ok: false, principal: sid };
 		}
 	}
-	if (!seenPrincipal) return { ok: false, principal: 'unreadable ACL' };
+	if (!seenAllowAce) return { ok: false, principal: 'unreadable ACL' };
 	return { ok: true };
 }
 
-function checkWindowsPrivatePath(filePath, env = process.env, run = spawnSync) {
+/**
+ * Verify a Windows security descriptor (either the structured JSON/object emitted by
+ * `readWindowsAclDescriptor` or an SDDL string with both `O:` owner and `D:` DACL) grants access
+ * and ownership ONLY to the current user's SID, SYSTEM (`S-1-5-18`), and Administrators
+ * (`S-1-5-32-544`). Compares principals strictly by SID so localized Windows installs match
+ * reliably without relying on English display names or ambiguous aliases like `LA`.
+ */
+export function isWindowsAclPrivate(descriptorOrSddl, { userSid } = {}) {
+	if (descriptorOrSddl && typeof descriptorOrSddl === 'object') {
+		return verifyStructuredWindowsAcl(descriptorOrSddl, userSid);
+	}
+	const rawText = String(descriptorOrSddl || '').trim();
+	if (rawText.startsWith('{')) {
+		try {
+			const parsed = JSON.parse(rawText);
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+				return verifyStructuredWindowsAcl(parsed, userSid);
+			}
+		} catch {
+			return { ok: false, principal: 'unreadable ACL' };
+		}
+	}
+
+	const normalizedUserSid = typeof userSid === 'string' ? userSid.trim().toUpperCase() : '';
+	if (!WINDOWS_SID_RE.test(normalizedUserSid)) {
+		return { ok: false, principal: 'unknown current user SID' };
+	}
+	const allowed = new Set([SYSTEM_SID, ADMINISTRATORS_SID, normalizedUserSid]);
+
+	const sddl = extractSddlLine(rawText);
+	if (!sddl) return { ok: false, principal: 'unreadable ACL' };
+
+	let rest = sddl;
+	const ownerMatch = rest.match(/^O:([^:()]+)(?=(?:[GDS]:|$))/u);
+	if (!ownerMatch) {
+		return { ok: false, principal: 'missing owner' };
+	}
+	const ownerSid = canonicalizeSddlTrustee(ownerMatch[1]);
+	if (!ownerSid || !allowed.has(ownerSid)) {
+		return { ok: false, principal: ownerSid || ownerMatch[1].trim() };
+	}
+	rest = rest.slice(ownerMatch[0].length);
+
+	const groupMatch = rest.match(/^G:([^:()]+)(?=(?:[DS]:|$))/u);
+	if (groupMatch) {
+		rest = rest.slice(groupMatch[0].length);
+	}
+	if (!rest.startsWith('D:')) {
+		return { ok: false, principal: 'unreadable ACL' };
+	}
+	rest = rest.slice(2);
+	if (rest.startsWith('NO_ACCESS_CONTROL')) {
+		return { ok: false, principal: 'NO_ACCESS_CONTROL' };
+	}
+
+	const flagMatch = rest.match(/^[A-Z]*/u);
+	let pos = flagMatch ? flagMatch[0].length : 0;
+	let seenAllowAce = false;
+
+	while (pos < rest.length && rest[pos] === '(') {
+		let depth = 0;
+		let end = pos;
+		for (; end < rest.length; end++) {
+			if (rest[end] === '(') depth++;
+			else if (rest[end] === ')') {
+				depth--;
+				if (depth === 0) break;
+			}
+		}
+		if (depth !== 0 || end >= rest.length) {
+			return { ok: false, principal: 'unreadable ACL' };
+		}
+		const aceBody = rest.slice(pos + 1, end);
+		const fields = aceBody.split(';');
+		const aceType = (fields[0] || '').trim().toUpperCase();
+		const validFieldCount =
+			fields.length === 6 || (fields.length === 7 && (aceType === 'XA' || aceType === 'XD'));
+		if (!validFieldCount) {
+			return { ok: false, principal: 'unreadable ACL' };
+		}
+		if (aceType === 'D' || aceType === 'OD' || aceType === 'XD') {
+			pos = end + 1;
+			continue;
+		}
+		if (aceType !== 'A' && aceType !== 'OA' && aceType !== 'XA') {
+			return { ok: false, principal: `unsupported ACE (${aceType || 'empty'})` };
+		}
+		seenAllowAce = true;
+		const canonical = canonicalizeSddlTrustee(fields[5] || '');
+		if (!canonical) {
+			return { ok: false, principal: 'unreadable ACL' };
+		}
+		if (!allowed.has(canonical)) {
+			return { ok: false, principal: canonical };
+		}
+		pos = end + 1;
+	}
+
+	const trailing = rest.slice(pos);
+	if (trailing && !trailing.startsWith('S:')) {
+		return { ok: false, principal: 'unreadable ACL' };
+	}
+	if (!seenAllowAce) return { ok: false, principal: 'unreadable ACL' };
+	return { ok: true };
+}
+
+function verifyWindowsPathIdentity(filePath, openFdStat = null) {
 	try {
-		const lst = lstatSync(filePath);
+		const lst = lstatSync(filePath, { bigint: true });
 		if (lst.isSymbolicLink()) {
 			return {
 				ok: false,
 				error: `${filePath} must be a regular file, not a symlink/reparse point.`,
 			};
 		}
+		if (openFdStat) {
+			if (
+				openFdStat.ino === 0n ||
+				lst.ino === 0n ||
+				openFdStat.dev !== lst.dev ||
+				openFdStat.ino !== lst.ino
+			) {
+				return {
+					ok: false,
+					error: `${filePath} changed on disk while validating permissions; refusing secret I/O.`,
+				};
+			}
+		}
+		return { ok: true };
 	} catch (error) {
 		if (error?.code !== 'ENOENT') {
 			return { ok: false, error: `Cannot inspect ${filePath} (${error?.code || error?.message}).` };
 		}
 		return { ok: false, error: `${filePath} not found.` };
 	}
-	const res = run('icacls', [filePath], { encoding: 'utf8', windowsHide: true });
-	if (res.status !== 0) {
-		return { ok: false, error: `Cannot verify Windows ACL on ${filePath}.` };
-	}
-	const verdict = isWindowsAclPrivate(res.stdout, {
-		username: env.USERNAME,
-		domain: env.USERDOMAIN,
-		filePath,
-	});
+}
+
+function checkWindowsPrivatePath(filePath, run = spawnSync, openFdStat = null) {
+	const pre = verifyWindowsPathIdentity(filePath, openFdStat);
+	if (!pre.ok) return pre;
+	const inspected = readWindowsAclDescriptor(filePath, run);
+	if (!inspected.ok) return inspected;
+	const verdict = isWindowsAclPrivate(inspected.descriptor);
 	if (!verdict.ok) {
 		return {
 			ok: false,
-			error: `${filePath} is not private on Windows (accessible by ${verdict.principal}); grant access only to the current user, SYSTEM, and Administrators.`,
+			error: `${filePath} is not private on Windows (accessible or owned by ${verdict.principal}); grant access and ownership only to the current user, SYSTEM, and Administrators.`,
 		};
 	}
-	return { ok: true };
+	const post = verifyWindowsPathIdentity(filePath, openFdStat);
+	if (!post.ok) return post;
+	return { ok: true, userSid: inspected.descriptor.userSid };
 }
 
-function lockWindowsNewFileAcl(filePath, env = process.env, run = spawnSync) {
-	const userPrincipal =
-		env.USERDOMAIN && env.USERNAME ? `${env.USERDOMAIN}\\${env.USERNAME}` : env.USERNAME;
-	if (!userPrincipal) {
-		return { ok: false, error: 'Cannot determine Windows user principal for private ACL.' };
+function lockWindowsNewFileAcl(filePath, run = spawnSync, userSid = null) {
+	const sid =
+		typeof userSid === 'string' && WINDOWS_SID_RE.test(userSid.trim().toUpperCase())
+			? userSid.trim().toUpperCase()
+			: getWindowsCurrentUserSid(run);
+	if (!sid) {
+		return { ok: false, error: 'Cannot determine Windows current user SID for private ACL.' };
 	}
-	const res = run(
-		'icacls',
-		[
-			filePath,
-			'/inheritance:r',
-			'/grant:r',
-			`${userPrincipal}:(F)`,
-			'*S-1-5-18:(F)',
-			'*S-1-5-32-544:(F)',
-		],
-		{ encoding: 'utf8', windowsHide: true }
-	);
-	if (res.status !== 0) {
-		return { ok: false, error: `Failed to apply private Windows ACL on ${filePath}.` };
+	try {
+		const res = run(
+			windowsSystemBinary(['icacls.exe']),
+			[
+				filePath,
+				'/inheritance:r',
+				'/grant:r',
+				`*${sid}:(F)`,
+				`*${SYSTEM_SID}:(F)`,
+				`*${ADMINISTRATORS_SID}:(F)`,
+			],
+			{ encoding: 'utf8', windowsHide: true }
+		);
+		if (!res || res.error || res.status !== 0) {
+			return { ok: false, error: `Failed to apply private Windows ACL on ${filePath}.` };
+		}
+		return { ok: true };
+	} catch (error) {
+		return {
+			ok: false,
+			error: `Failed to apply private Windows ACL on ${filePath} (${error?.code || error?.message || 'unknown error'}).`,
+		};
 	}
-	return { ok: true };
 }
 
 /**
@@ -370,26 +673,25 @@ export function loadReadOnlyToken({
 	}
 
 	const tokenPath = defaultReadOnlyTokenPath(env, home);
-	if (platform === 'win32') {
-		const aclCheck = checkWindowsPrivatePath(tokenPath, env, run);
-		if (!aclCheck.ok) return aclCheck;
-	}
 	let fd = -1;
 	try {
 		const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
 		fd = openSync(tokenPath, flags);
-		const info = fstatSync(fd);
+		const info = fstatSync(fd, { bigint: true });
 		if (!info.isFile()) {
 			return { ok: false, error: `${tokenPath} is not a regular file.` };
 		}
-		if (platform !== 'win32') {
-			if ((info.mode & 0o077) !== 0) {
+		if (platform === 'win32') {
+			const aclCheck = checkWindowsPrivatePath(tokenPath, run, info);
+			if (!aclCheck.ok) return aclCheck;
+		} else {
+			if ((Number(info.mode) & 0o077) !== 0) {
 				return {
 					ok: false,
 					error: `${tokenPath} is readable by group or others; run chmod 600 on it.`,
 				};
 			}
-			if (typeof process.getuid === 'function' && info.uid !== process.getuid()) {
+			if (typeof process.getuid === 'function' && Number(info.uid) !== process.getuid()) {
 				return {
 					ok: false,
 					error: `${tokenPath} is owned by another user; make it owned by the cell user.`,
@@ -436,16 +738,32 @@ export function loadReadOnlyToken({
 export function appendPrivateEnvFile(
 	envFilePath,
 	content,
-	{ env = process.env, platform = process.platform, run = spawnSync } = {}
+	{ platform = process.platform, run = spawnSync } = {}
 ) {
-	const existed = existsSync(envFilePath);
+	let existed = false;
+	try {
+		const preStat = lstatSync(envFilePath);
+		if (preStat.isSymbolicLink()) {
+			return { ok: false, error: `${envFilePath} is a symlink; refusing to write secret.` };
+		}
+		existed = true;
+	} catch (error) {
+		if (error?.code !== 'ENOENT') {
+			return {
+				ok: false,
+				error: `Cannot inspect ${envFilePath} (${error?.code || error?.message || 'unknown error'}).`,
+			};
+		}
+	}
+	let detectedUserSid = null;
 	if (platform === 'win32') {
 		// On Windows, verify privacy BEFORE creating/opening: an existing file must already have a
 		// private ACL, and a newly created file requires a private parent directory so no other
 		// principal can open a read handle against an inherited ACL during creation.
 		const preCheckPath = existed ? envFilePath : dirname(envFilePath);
-		const aclCheck = checkWindowsPrivatePath(preCheckPath, env, run);
+		const aclCheck = checkWindowsPrivatePath(preCheckPath, run);
 		if (!aclCheck.ok) return aclCheck;
+		detectedUserSid = aclCheck.userSid || null;
 	}
 	let fd = -1;
 	try {
@@ -455,25 +773,25 @@ export function appendPrivateEnvFile(
 			fsConstants.O_APPEND |
 			(fsConstants.O_NOFOLLOW ?? 0);
 		fd = openSync(envFilePath, flags, 0o600);
-		const info = fstatSync(fd);
+		const info = fstatSync(fd, { bigint: true });
 		if (!info.isFile()) {
 			return { ok: false, error: `${envFilePath} is not a regular file.` };
 		}
 		if (platform === 'win32') {
 			if (!existed) {
-				const locked = lockWindowsNewFileAcl(envFilePath, env, run);
+				const locked = lockWindowsNewFileAcl(envFilePath, run, detectedUserSid);
 				if (!locked.ok) return locked;
 			}
-			const verified = checkWindowsPrivatePath(envFilePath, env, run);
+			const verified = checkWindowsPrivatePath(envFilePath, run, info);
 			if (!verified.ok) return verified;
 		} else {
-			if ((info.mode & 0o077) !== 0) {
+			if ((Number(info.mode) & 0o077) !== 0) {
 				return {
 					ok: false,
 					error: `${envFilePath} is readable by group or others; refusing to write secret.`,
 				};
 			}
-			if (typeof process.getuid === 'function' && info.uid !== process.getuid()) {
+			if (typeof process.getuid === 'function' && Number(info.uid) !== process.getuid()) {
 				return {
 					ok: false,
 					error: `${envFilePath} is owned by another user; refusing to write secret.`,
@@ -998,7 +1316,6 @@ export function handleSessionStart(
 		lines.push(`export FACTORY_CELL_BRANCH=${shellSingleQuote(cell.branch)}`);
 	}
 	const written = appendPrivateEnvFile(env.CLAUDE_ENV_FILE.trim(), `${lines.join('\n')}\n`, {
-		env,
 		platform,
 	});
 	if (!written.ok) {

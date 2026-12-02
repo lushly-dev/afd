@@ -15,39 +15,37 @@ import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { names } from './check-process.mjs';
+import * as factoryCellHook from './factory-cell-hook.mjs';
 import {
 	appendPrivateEnvFile,
 	detectCellContext,
 	evaluateCellCommand,
 	evaluateGuardEdit,
 	evaluatePreToolUse,
+	getWindowsCurrentUserSid,
 	handleSessionStart,
 	isWindowsAclPrivate,
 	loadReadOnlyToken,
+	parseWhoamiUserSid,
 } from './factory-cell-hook.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const HOOK_SCRIPT = join(REPO_ROOT, 'scripts', 'factory-cell-hook.mjs');
 
-// On Windows the hook checks a secret file's ACL against the user named in the env it is
-// given, so a test's minimal env carries that identity there (and nowhere else).
-const winIdentity =
-	process.platform === 'win32'
-		? { USERNAME: process.env.USERNAME, USERDOMAIN: process.env.USERDOMAIN }
-		: {};
-
 // A user's temp folder need not be private on Windows (a sandbox group may hold access to
-// it), so each fixture folder grants access to the user, SYSTEM and Administrators only.
+// it), so each fixture folder grants access to the user's SID, SYSTEM and Administrators only.
 function makePrivateDir(dir) {
 	if (process.platform !== 'win32') return dir;
-	const user = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
+	const userSid = getWindowsCurrentUserSid();
+	assert.ok(userSid, 'whoami.exe /user must resolve the current Windows user SID');
+	const icacls = factoryCellHook.windowsSystemBinary(['icacls.exe']);
 	const res = spawnSync(
-		'icacls',
+		icacls,
 		[
 			dir,
 			'/inheritance:r',
 			'/grant:r',
-			`${user}:(OI)(CI)(F)`,
+			`*${userSid}:(OI)(CI)(F)`,
 			'*S-1-5-18:(OI)(CI)(F)',
 			'*S-1-5-32-544:(OI)(CI)(F)',
 		],
@@ -56,21 +54,15 @@ function makePrivateDir(dir) {
 	assert.equal(res.status, 0, `icacls could not make ${dir} private: ${res.stderr}`);
 	// `/grant:r` leaves other principals' explicit entries, such as a sandbox group's. Remove
 	// each one the hook itself would refuse, so the folder is private by the hook's own rule.
-	const identity = {
-		username: process.env.USERNAME,
-		domain: process.env.USERDOMAIN,
-		filePath: dir,
-	};
 	for (let attempt = 0; attempt < 16; attempt++) {
-		const listing = spawnSync('icacls', [dir], { encoding: 'utf8', windowsHide: true });
-		assert.equal(listing.status, 0, `icacls could not list ${dir}: ${listing.stderr}`);
-		const verdict = isWindowsAclPrivate(listing.stdout, identity);
+		const inspected = factoryCellHook.readWindowsAclDescriptor(dir);
+		assert.equal(inspected.ok, true, inspected.error);
+		const verdict = isWindowsAclPrivate(inspected.descriptor);
 		if (verdict.ok) return dir;
-		// A SID with no name prints bare, and icacls reads it as a SID only with a leading `*`.
 		const principal = /^S-1-\d/u.test(verdict.principal)
 			? `*${verdict.principal}`
 			: verdict.principal;
-		const removed = spawnSync('icacls', [dir, '/remove:g', principal], {
+		const removed = spawnSync(icacls, [dir, '/remove:g', principal], {
 			encoding: 'utf8',
 			windowsHide: true,
 		});
@@ -315,7 +307,6 @@ describe('factory-cell-hook: Windows PowerShell coverage and ACL parsing', () =>
 		try {
 			const env = {
 				FACTORY_CELL: '1',
-				...winIdentity,
 				FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 			};
 			for (const cmd of [
@@ -346,127 +337,389 @@ describe('factory-cell-hook: Windows PowerShell coverage and ACL parsing', () =>
 		}
 	});
 
-	it('validates Windows icacls ACL entries (allowing owner/SYSTEM/Admins, refusing shared principals)', () => {
-		const winTokenPath = [
-			'C:',
-			'home',
-			'alice',
-			'.config',
-			'factory-gateway',
-			'read-only.token',
-		].join('\\');
-		const privateAcl = [
-			`${winTokenPath} NT AUTHORITY\\SYSTEM:(F)`,
-			'                 BUILTIN\\Administrators:(F)',
-			'                 DESKTOP\\alice:(F)',
-			'Successfully processed 1 files; Failed processing 0 files',
-		].join('\r\n');
-		assert.deepEqual(isWindowsAclPrivate(privateAcl, { username: 'alice', domain: 'DESKTOP' }), {
-			ok: true,
+	it('validates Windows ACL descriptors and SDDL strictly by SID and owner (locale-independent)', () => {
+		const aliceSid = 'S-1-5-21-3623811015-3361044348-30300820-1013';
+		const bobSid = 'S-1-5-21-3623811015-3361044348-30300820-1014';
+
+		// whoami /user /fo csv /nh across English and localized Windows installs
+		assert.equal(parseWhoamiUserSid(`"DESKTOP\\alice","${aliceSid}"\r\n`), aliceSid);
+		assert.equal(parseWhoamiUserSid(`"AUTORITE NT\\Système","S-1-5-18"\r\n`), 'S-1-5-18');
+		assert.equal(
+			parseWhoamiUserSid(`BENUTZERINFORMATIONEN\r\nrechner\\alice   ${aliceSid}\r\n`),
+			aliceSid
+		);
+		assert.equal(parseWhoamiUserSid('not a sid'), null);
+
+		// Structured descriptor emitted by PowerShell Get-Acl + SecurityIdentifier
+		const privateDesc = {
+			userSid: aliceSid,
+			ownerSid: aliceSid,
+			reparse: false,
+			nullDacl: false,
+			aces: [
+				{ type: 'Allow', sid: 'S-1-5-18' },
+				{ type: 'Allow', sid: 'S-1-5-32-544' },
+				{ type: 'Allow', sid: aliceSid },
+				{ type: 'Deny', sid: 'S-1-1-0' },
+			],
+		};
+		assert.deepEqual(isWindowsAclPrivate(privateDesc), { ok: true });
+		assert.deepEqual(isWindowsAclPrivate(JSON.stringify(privateDesc)), { ok: true });
+
+		// Foreign-owned file with otherwise private grants MUST be refused
+		const foreignOwned = { ...privateDesc, ownerSid: bobSid };
+		assert.deepEqual(isWindowsAclPrivate(foreignOwned), { ok: false, principal: bobSid });
+
+		// Reparse point and null DACL MUST be refused
+		assert.deepEqual(isWindowsAclPrivate({ ...privateDesc, reparse: true }), {
+			ok: false,
+			principal: 'reparse point',
+		});
+		assert.deepEqual(isWindowsAclPrivate({ ...privateDesc, nullDacl: true }), {
+			ok: false,
+			principal: 'NO_ACCESS_CONTROL',
 		});
 
-		const sharedAcl = [
-			`${winTokenPath} BUILTIN\\Users:(RX)`,
-			'                 DESKTOP\\alice:(F)',
-		].join('\r\n');
-		const verdict = isWindowsAclPrivate(sharedAcl, { username: 'alice', domain: 'DESKTOP' });
-		assert.equal(verdict.ok, false);
-		assert.equal(verdict.principal, 'BUILTIN\\Users');
-
-		// Different domain with same short username must be rejected
-		const crossDomainAcl = [
-			`${winTokenPath} OTHERDOMAIN\\alice:(F)`,
-			'                 NT AUTHORITY\\SYSTEM:(F)',
-		].join('\r\n');
-		const crossVerdict = isWindowsAclPrivate(crossDomainAcl, {
-			username: 'alice',
-			domain: 'DESKTOP',
+		// Shared principals in structured descriptor are refused with their SID
+		const sharedUsersDesc = {
+			...privateDesc,
+			aces: [
+				{ type: 'Allow', sid: 'S-1-5-32-545' },
+				{ type: 'Allow', sid: aliceSid },
+			],
+		};
+		assert.deepEqual(isWindowsAclPrivate(sharedUsersDesc), {
+			ok: false,
+			principal: 'S-1-5-32-545',
 		});
-		assert.equal(crossVerdict.ok, false);
-		assert.equal(crossVerdict.principal, 'OTHERDOMAIN\\alice');
+
+		// SDDL with BOTH O: owner and D: DACL (including trailing SACL) passes
+		const ownerAndDacl = `O:${aliceSid}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${aliceSid})S:(ML;;NW;;;LW)`;
+		assert.deepEqual(isWindowsAclPrivate(ownerAndDacl, { userSid: aliceSid }), { ok: true });
+
+		// Built-in Users (BU -> S-1-5-32-545), Everyone (WD -> S-1-1-0), and another user SID refused
+		assert.deepEqual(
+			isWindowsAclPrivate(`O:${aliceSid}D:P(A;;FR;;;BU)(A;;FA;;;${aliceSid})`, {
+				userSid: aliceSid,
+			}),
+			{ ok: false, principal: 'S-1-5-32-545' }
+		);
+		assert.deepEqual(
+			isWindowsAclPrivate(`O:${aliceSid}D:P(A;;FR;;;WD)(A;;FA;;;${aliceSid})`, {
+				userSid: aliceSid,
+			}),
+			{ ok: false, principal: 'S-1-1-0' }
+		);
+		assert.deepEqual(
+			isWindowsAclPrivate(`O:${aliceSid}D:P(A;;FA;;;${bobSid})(A;;FA;;;SY)`, {
+				userSid: aliceSid,
+			}),
+			{ ok: false, principal: bobSid }
+		);
+
+		// Null DACL, empty DACL, untrusted owner, missing userSid, and malformed SDDL fail closed
+		assert.equal(
+			isWindowsAclPrivate(`O:${aliceSid}D:NO_ACCESS_CONTROL`, { userSid: aliceSid }).ok,
+			false
+		);
+		assert.equal(isWindowsAclPrivate(`O:${aliceSid}D:P`, { userSid: aliceSid }).ok, false);
+		assert.equal(
+			isWindowsAclPrivate(`O:${bobSid}D:P(A;;FA;;;SY)(A;;FA;;;${aliceSid})`, { userSid: aliceSid })
+				.ok,
+			false
+		);
+		assert.equal(isWindowsAclPrivate(ownerAndDacl, {}).ok, false);
+		assert.equal(isWindowsAclPrivate('not sddl', { userSid: aliceSid }).ok, false);
+	});
+
+	it('refuses Windows ACL missing owner or owned by another user even with private grants', () => {
+		const aliceSid = 'S-1-5-21-3623811015-3361044348-30300820-1013';
+		const bobSid = 'S-1-5-21-3623811015-3361044348-30300820-1014';
+		const daclWithoutOwner = `D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${aliceSid})`;
+		assert.deepEqual(isWindowsAclPrivate(daclWithoutOwner, { userSid: aliceSid }), {
+			ok: false,
+			principal: 'missing owner',
+		});
+		assert.deepEqual(
+			isWindowsAclPrivate({
+				userSid: aliceSid,
+				ownerSid: bobSid,
+				reparse: false,
+				nullDacl: false,
+				aces: [
+					{ type: 'Allow', sid: 'S-1-5-18' },
+					{ type: 'Allow', sid: aliceSid },
+				],
+			}),
+			{ ok: false, principal: bobSid }
+		);
+	});
+
+	it('refuses ambiguous LA alias even when current user SID ends in RID 500', () => {
+		const localAdminSid = 'S-1-5-21-3623811015-3361044348-30300820-500';
+		const localAdminAcl = 'O:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;LA)';
+		assert.deepEqual(isWindowsAclPrivate(localAdminAcl, { userSid: localAdminSid }), {
+			ok: false,
+			principal: 'LA',
+		});
+	});
+
+	it('inspects Windows ACL without writing temporary files under tmpdir', () => {
+		const dir = makeTempWorktree('cell/win-no-tempfile');
+		const { tokenFile, secret } = makePrivateTokenFile(dir);
+		const aliceSid = 'S-1-5-21-3623811015-3361044348-30300820-1013';
+		const calls = [];
+		try {
+			const res = loadReadOnlyToken({
+				platform: 'win32',
+				env: { FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
+				run: (cmd, args, opts) => {
+					calls.push({ cmd, args, target: opts?.env?.AFD_ACL_TARGET });
+					return {
+						status: 0,
+						stdout: JSON.stringify({
+							userSid: aliceSid,
+							ownerSid: aliceSid,
+							reparse: false,
+							nullDacl: false,
+							aces: [
+								{ type: 'Allow', sid: 'S-1-5-18' },
+								{ type: 'Allow', sid: 'S-1-5-32-544' },
+								{ type: 'Allow', sid: aliceSid },
+							],
+						}),
+					};
+				},
+			});
+			assert.deepEqual(res, { ok: true, token: secret, source: tokenFile });
+			assert.equal(calls.length, 1);
+			assert.ok(!calls[0].args.includes('/save'), 'must not spill ACL report to a temp file');
+			assert.equal(calls[0].target, tokenFile);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('invokes Windows security utilities via absolute System32 paths', () => {
+		const aliceSid = 'S-1-5-21-3623811015-3361044348-30300820-1013';
+		let whoamiCmd = '';
+		const sid = getWindowsCurrentUserSid((cmd) => {
+			whoamiCmd = cmd;
+			return { status: 0, stdout: `"RECHNER\\alice","${aliceSid}"\r\n` };
+		});
+		assert.equal(sid, aliceSid);
+		assert.match(whoamiCmd, /\\System32\\whoami\.exe$/iu);
+	});
+
+	it('returns structured error when Windows ACL inspection runner throws', () => {
+		const dir = makeTempWorktree('cell/win-runner-throws');
+		const { tokenFile } = makePrivateTokenFile(dir);
+		try {
+			const failed = loadReadOnlyToken({
+				platform: 'win32',
+				env: { FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
+				run: () => {
+					throw new Error('EPERM spawning powershell');
+				},
+			});
+			assert.equal(failed.ok, false);
+			assert.match(failed.error, /EPERM spawning powershell/u);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('refuses Windows secret read when file is swapped on disk during ACL inspection', () => {
+		const dir = makeTempWorktree('cell/win-toctou');
+		const { tokenFile } = makePrivateTokenFile(dir, 'github_pat_unverified_fd_secret');
+		const aliceSid = 'S-1-5-21-3623811015-3361044348-30300820-1013';
+		try {
+			const res = loadReadOnlyToken({
+				platform: 'win32',
+				env: { FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
+				run: () => {
+					// Simulate swapping tokenFile to a brand-new decoy inode while PowerShell runs.
+					rmSync(tokenFile, { force: true });
+					writeFileSync(tokenFile, 'github_pat_decoy\n', { mode: 0o600 });
+					return {
+						status: 0,
+						stdout: JSON.stringify({
+							userSid: aliceSid,
+							ownerSid: aliceSid,
+							reparse: false,
+							nullDacl: false,
+							aces: [
+								{ type: 'Allow', sid: 'S-1-5-18' },
+								{ type: 'Allow', sid: 'S-1-5-32-544' },
+								{ type: 'Allow', sid: aliceSid },
+							],
+						}),
+					};
+				},
+			});
+			assert.equal(res.ok, false);
+			assert.match(res.error, /changed on disk/u);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('refuses dangling symlink CLAUDE_ENV_FILE on Windows before creating target or invoking icacls', () => {
+		if (process.platform === 'win32') return;
+		const dir = makeTempWorktree('cell/win-dangling-link');
+		const missingTarget = join(dir, 'outside-target.env');
+		const danglingLink = join(dir, 'dangling-claude.env');
+		const calls = [];
+		try {
+			symlinkSync(missingTarget, danglingLink);
+			const res = appendPrivateEnvFile(danglingLink, "export GH_TOKEN='secret'\n", {
+				platform: 'win32',
+				run: (cmd, args) => {
+					calls.push([cmd, ...args]);
+					return { status: 0, stdout: '' };
+				},
+			});
+			assert.equal(res.ok, false);
+			assert.match(res.error, /symlink/u);
+			assert.equal(calls.length, 0);
+			assert.throws(() => readFileSync(missingTarget, 'utf8'));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it('refuses creating a new Windows CLAUDE_ENV_FILE inside a non-private parent directory before opening it', () => {
 		const dir = makeTempWorktree('cell/win-env-parent-acl');
 		const dest = join(dir, 'new-claude.env');
 		const secret = 'github_pat_win_acl_secret';
+		const aliceSid = 'S-1-5-21-3623811015-3361044348-30300820-1013';
 		const calls = [];
 		try {
 			const res = appendPrivateEnvFile(dest, `export GH_TOKEN='${secret}'\n`, {
 				platform: 'win32',
-				env: { USERNAME: 'alice', USERDOMAIN: 'DESKTOP' },
-				run: (cmd, args) => {
-					calls.push([cmd, ...args]);
-					// Parent directory grants BUILTIN\Users read access -> must refuse BEFORE creating dest!
+				run: (cmd, args, opts) => {
+					calls.push({ cmd, args, target: opts?.env?.AFD_ACL_TARGET });
+					// Parent directory grants BUILTIN\Users (S-1-5-32-545) -> refuse BEFORE creating dest!
 					return {
 						status: 0,
-						stdout: `${args[0]} BUILTIN\\Users:(RX)\r\n`,
+						stdout: JSON.stringify({
+							userSid: aliceSid,
+							ownerSid: aliceSid,
+							reparse: false,
+							nullDacl: false,
+							aces: [
+								{ type: 'Allow', sid: 'S-1-5-32-545' },
+								{ type: 'Allow', sid: aliceSid },
+							],
+						}),
 					};
 				},
 			});
 			assert.equal(res.ok, false);
-			assert.equal(calls[0][0], 'icacls');
-			assert.equal(calls[0][1], dir);
+			assert.match(res.error, /S-1-5-32-545/u);
+			assert.equal(calls.length, 1);
+			assert.match(calls[0].cmd, /\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/iu);
+			assert.equal(calls[0].target, dir);
 			assert.throws(() => readFileSync(dest, 'utf8'));
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
-	it('tightens Windows ACL on a new CLAUDE_ENV_FILE inside a private parent and withholds secret bytes if post-check is insecure', () => {
+	it('tightens Windows ACL on a new CLAUDE_ENV_FILE inside a private parent by SID via System32 icacls and withholds secret bytes if post-check is insecure', () => {
 		const dir = makeTempWorktree('cell/win-env-post-acl');
 		const dest = join(dir, 'new-claude.env');
 		const secret = 'github_pat_win_post_acl_secret';
+		const aliceSid = 'S-1-5-21-3623811015-3361044348-30300820-1013';
 		const calls = [];
 		try {
 			const res = appendPrivateEnvFile(dest, `export GH_TOKEN='${secret}'\n`, {
 				platform: 'win32',
-				env: { USERNAME: 'alice', USERDOMAIN: 'DESKTOP' },
-				run: (cmd, args) => {
-					calls.push([cmd, ...args]);
+				run: (cmd, args, opts) => {
+					calls.push({ cmd, args, target: opts?.env?.AFD_ACL_TARGET });
 					if (args.includes('/inheritance:r')) return { status: 0, stdout: '' };
-					if (args[0] === dir) {
+					if (opts?.env?.AFD_ACL_TARGET === dir) {
 						return {
 							status: 0,
-							stdout: `${dir} DESKTOP\\alice:(F)\r\nNT AUTHORITY\\SYSTEM:(F)\r\n`,
+							stdout: JSON.stringify({
+								userSid: aliceSid,
+								ownerSid: aliceSid,
+								reparse: false,
+								nullDacl: false,
+								aces: [
+									{ type: 'Allow', sid: aliceSid },
+									{ type: 'Allow', sid: 'S-1-5-18' },
+									{ type: 'Allow', sid: 'S-1-5-32-544' },
+								],
+							}),
 						};
 					}
 					// Post-creation ACL check on dest reports insecure principal -> must withhold secret bytes!
 					return {
 						status: 0,
-						stdout: `${dest} BUILTIN\\Users:(RX)\r\n`,
+						stdout: JSON.stringify({
+							userSid: aliceSid,
+							ownerSid: aliceSid,
+							reparse: false,
+							nullDacl: false,
+							aces: [{ type: 'Allow', sid: 'S-1-5-32-545' }],
+						}),
 					};
 				},
 			});
 			assert.equal(res.ok, false);
-			assert.ok(calls.some((c) => c[0] === 'icacls' && c.includes('/inheritance:r')));
+			assert.ok(
+				calls.some(
+					(c) =>
+						/\\System32\\icacls\.exe$/iu.test(c.cmd) &&
+						c.args.includes('/inheritance:r') &&
+						c.args.includes(`*${aliceSid}:(F)`) &&
+						c.args.includes('*S-1-5-18:(F)') &&
+						c.args.includes('*S-1-5-32-544:(F)')
+				)
+			);
 			assert.ok(!readFileSync(dest, 'utf8').includes(secret));
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
-	// The cases above feed icacls output to the parser; this one runs the real ACL on Windows.
+	// The cases above feed descriptors to the parser; this one runs the real ACL on Windows.
 	it('refuses a real token file another principal can read, or one checked as another user', {
 		skip: process.platform !== 'win32' && 'real Windows ACLs only',
 	}, () => {
 		const dir = makeTempWorktree('cell/real-acl');
 		const { tokenFile, secret } = makePrivateTokenFile(dir);
-		const env = { ...winIdentity, FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile };
+		const env = { FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile };
 		try {
 			assert.deepEqual(loadReadOnlyToken({ env }), {
 				ok: true,
 				token: secret,
 				source: tokenFile,
 			});
-			const otherUser = loadReadOnlyToken({ env: { ...env, USERNAME: 'not-the-owner' } });
+			const otherUser = loadReadOnlyToken({
+				env,
+				run: (cmd, args, opts) => {
+					const real = spawnSync(cmd, args, opts);
+					if (real.status === 0 && /powershell\.exe$/iu.test(cmd)) {
+						const parsed = JSON.parse(real.stdout.trim());
+						parsed.userSid = 'S-1-5-21-0-0-0-9999';
+						return { ...real, stdout: JSON.stringify(parsed) };
+					}
+					return real;
+				},
+			});
 			assert.equal(otherUser.ok, false);
 			assert.match(otherUser.error, /not private on Windows/u);
 
-			const shared = spawnSync('icacls', [tokenFile, '/grant', '*S-1-1-0:(R)'], {
-				encoding: 'utf8',
-				windowsHide: true,
-			});
+			const shared = spawnSync(
+				factoryCellHook.windowsSystemBinary(['icacls.exe']),
+				[tokenFile, '/grant', '*S-1-1-0:(R)'],
+				{
+					encoding: 'utf8',
+					windowsHide: true,
+				}
+			);
 			assert.equal(shared.status, 0, shared.stderr);
 			const everyone = loadReadOnlyToken({ env });
 			assert.equal(everyone.ok, false);
@@ -633,7 +886,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'session-start',
 					env: {
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -650,7 +902,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'claude',
 					env: {
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -665,7 +916,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'session-start',
 					env: {
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						CLAUDE_ENV_FILE: envFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
@@ -688,7 +938,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'claude',
 					env: {
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -707,7 +956,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'claude',
 					env: {
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -722,7 +970,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'session-start',
 					env: {
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -739,7 +986,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'claude',
 					env: {
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -755,7 +1001,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					{
 						mode: 'session-start',
 						env: {
-							...winIdentity,
 							FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 							CLAUDE_ENV_FILE: envFile,
 							FACTORY_CELL_SESSION_DIR: sessionDir,
@@ -770,7 +1015,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 						{
 							mode: 'session-start',
 							env: {
-								...winIdentity,
 								FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 								FACTORY_CELL_SESSION_DIR: sessionDir,
 							},
@@ -787,7 +1031,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 						{
 							mode: 'claude',
 							env: {
-								...winIdentity,
 								FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 								FACTORY_CELL_SESSION_DIR: sessionDir,
 							},
@@ -806,7 +1049,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					{
 						mode: 'session-start',
 						env: {
-							...winIdentity,
 							FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 							CLAUDE_ENV_FILE: envFile,
 							FACTORY_CELL_SESSION_DIR: sessionDir,
@@ -823,7 +1065,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 						{
 							mode: 'session-start',
 							env: {
-								...winIdentity,
 								FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 								FACTORY_CELL_SESSION_DIR: sessionDir,
 							},
@@ -840,7 +1081,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 						{
 							mode: 'claude',
 							env: {
-								...winIdentity,
 								FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 								FACTORY_CELL_SESSION_DIR: sessionDir,
 							},
@@ -862,7 +1102,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 						{
 							mode: 'session-start',
 							env: {
-								...winIdentity,
 								FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 								CLAUDE_ENV_FILE: envFile,
 								FACTORY_CELL_SESSION_DIR: immSessionDir,
@@ -882,7 +1121,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 							{
 								mode: 'session-start',
 								env: {
-									...winIdentity,
 									FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 									FACTORY_CELL_SESSION_DIR: immSessionDir,
 								},
@@ -899,7 +1137,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 							{
 								mode: 'claude',
 								env: {
-									...winIdentity,
 									FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 									FACTORY_CELL_SESSION_DIR: immSessionDir,
 								},
@@ -930,7 +1167,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					env: {
 						FACTORY_CELL: '1',
 						GH_TOKEN: 'owner_inherited_write_token',
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: missingTokenFile,
 					},
 				}
@@ -943,7 +1179,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{ cwd: dir },
 				{
 					mode: 'codex-session-start',
-					env: { FACTORY_CELL: '1', ...winIdentity, FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
+					env: { FACTORY_CELL: '1', FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
 				}
 			);
 			assert.equal(codexStartMissing.configured, false);
@@ -953,7 +1189,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{ tool_name: 'Bash', tool_input: { command: 'gh issue view 3465' }, cwd: dir },
 				{
 					mode: 'codex',
-					env: { FACTORY_CELL: '1', ...winIdentity, FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
+					env: { FACTORY_CELL: '1', FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
 				}
 			);
 			assert.equal(codexReadMissing.allow, false);
@@ -967,7 +1203,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					env: {
 						FACTORY_CELL: '1',
 						GH_TOKEN: 'owner_inherited_write_token',
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 					},
 				}
@@ -983,7 +1218,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					env: {
 						FACTORY_CELL: '1',
 						GH_TOKEN: secret,
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 					},
 				}
@@ -998,7 +1232,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					env: {
 						FACTORY_CELL: '1',
 						GH_TOKEN: secret,
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 					},
 				}
@@ -1021,7 +1254,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 			// Source: world-readable refused
 			chmodSync(tokenFile, 0o644);
 			const badPerms = loadReadOnlyToken({
-				env: { ...winIdentity, FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
+				env: { FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
 			});
 			assert.equal(badPerms.ok, false);
 			assert.match(badPerms.error, /chmod 600/);
@@ -1031,7 +1264,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 			chmodSync(tokenFile, 0o600);
 			symlinkSync(tokenFile, linkToken);
 			const symlinked = loadReadOnlyToken({
-				env: { ...winIdentity, FACTORY_CELL_READ_ONLY_TOKEN_FILE: linkToken },
+				env: { FACTORY_CELL_READ_ONLY_TOKEN_FILE: linkToken },
 			});
 			assert.equal(symlinked.ok, false);
 			assert.match(symlinked.error, /symlink/);
@@ -1053,7 +1286,6 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					mode: 'session-start',
 					env: {
 						FACTORY_CELL: '1',
-						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						CLAUDE_ENV_FILE: linkEnvFile,
 					},
@@ -1207,7 +1439,6 @@ describe('factory-cell-hook: CLI end-to-end (Claude & Codex, including subdirect
 			try {
 				const env = {
 					FACTORY_CELL: '1',
-					...winIdentity,
 					FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 					GH_TOKEN: secret,
 				};
