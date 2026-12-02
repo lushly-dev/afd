@@ -37,7 +37,11 @@ cargo install --locked --path endpoints/umbel/first-party
 mkdir -p ~/ideas
 ```
 
-Write `~/ideas/umbel.toml`:
+Write `~/ideas/umbel.toml` by hand. `umbel-first-party init <dir> --plugins memory,ideas` enables
+both plugins and allows their write grants, but only for the space `main`, and it writes no space's
+person, no `default_access`, no local page and no `first_class_tools`, which this instance needs. To
+compare, run it with `--dry-run` on a directory that holds no `umbel.toml` (it refuses one that
+does): it prints the `umbel.toml` it would write, plugin tables included, and writes nothing.
 
 ```toml
 config_version = 7
@@ -130,7 +134,9 @@ To capture the agent's sessions into this instance's memory, and start each sess
 person told memory, add `"context"` to `enabled` with a `[plugins.context]` table whose `source` is
 `"compiled:context"`, and wire `umbel-hook` into the harness as
 [Umbel's README says](../../README.md#capture-sessions-with-umbel-hook), with `UMBEL_WORKSPACE` set
-to `~/ideas`.
+to `~/ideas`. Add the table by hand: `init --plugins` writes only a new workspace, and refuses a
+directory that already holds `umbel.toml` with `ALREADY_EXISTS`. A new instance for capture alone,
+without Ideas, is one command: `umbel-first-party init ~/umbel-ws --plugins memory,context`.
 
 ### Reading the page from another computer
 
