@@ -6,7 +6,11 @@
 mod directory;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+#[cfg(not(windows))]
+use std::sync::RwLock;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use tantivy::directory::MmapDirectory;
@@ -81,28 +85,166 @@ fn meta_lock(dir: &Path) -> Arc<dyn MetaLock> {
     }
 }
 
+/// Shared slot holding the underlying [`LexicalIndex`] on Unix so retirement can release open
+/// directory mmaps and file handles in the same process before unlinking `index/`. On Windows,
+/// each operation opens and drops a fresh [`LexicalIndex`] under the shared move lock so an idle
+/// process never retains mapped segment files that would block another process from retiring the
+/// space.
+struct IndexSlot {
+    space_dir: PathBuf,
+    dir: PathBuf,
+    lock_timeout: Duration,
+    #[cfg(not(windows))]
+    lexical: RwLock<Option<LexicalIndex>>,
+    #[cfg(windows)]
+    prefix_terms_visited: AtomicU64,
+}
+
+impl IndexSlot {
+    fn open_lexical(&self) -> Result<LexicalIndex, StoreError> {
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
+        let directory = MmapDirectory::open(&self.dir).map_err(|e| {
+            if let Err(retired) = crate::move_state::check_not_retired_dir(&self.space_dir) {
+                return retired;
+            }
+            StoreError::Io(format!("{}: {e}", self.dir.display()))
+        })?;
+        let meta = meta_lock(&self.dir);
+        #[cfg(windows)]
+        {
+            LexicalIndex::open(
+                directory::GuardedDirectory::new(directory, &self.dir),
+                self.lock_timeout,
+                meta,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            LexicalIndex::open(directory, self.lock_timeout, meta)
+        }
+    }
+
+    fn with_open<T>(
+        &self,
+        work: impl FnOnce(&LexicalIndex) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        #[cfg(windows)]
+        {
+            let _move_lock =
+                crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+            let lexical = self.open_lexical()?;
+            let result = work(&lexical);
+            self.prefix_terms_visited
+                .fetch_add(lexical.prefix_terms_visited(), Ordering::AcqRel);
+            drop(lexical);
+            result
+        }
+        #[cfg(not(windows))]
+        {
+            {
+                let guard = self
+                    .lexical
+                    .read()
+                    .map_err(|_| StoreError::Io("index handle lock poisoned".to_owned()))?;
+                if let Some(lexical) = guard.as_ref() {
+                    return work(lexical);
+                }
+            }
+            let mut guard = self
+                .lexical
+                .write()
+                .map_err(|_| StoreError::Io("index handle lock poisoned".to_owned()))?;
+            let lexical = match guard.as_ref() {
+                Some(lexical) => lexical,
+                None => {
+                    let opened = self.open_lexical()?;
+                    guard.insert(opened)
+                }
+            };
+            work(lexical)
+        }
+    }
+
+    fn close(&self) {
+        #[cfg(not(windows))]
+        if let Ok(mut guard) = self.lexical.write() {
+            *guard = None;
+        }
+    }
+}
+
+impl crate::move_state::CloseHandle for IndexSlot {
+    fn close_handles(&self) {
+        self.close();
+    }
+}
+
 /// One space's embedded lexical index.
 pub struct TantivyIndex {
     space_dir: PathBuf,
     dir: PathBuf,
-    inner: LexicalIndex,
+    slot: Arc<IndexSlot>,
     lock_timeout: Duration,
 }
 
-/// A writer session that checks the space's freeze and retire marks before each change and holds
-/// `move.lock` shared across its commit. Reads check `moved.json` only: retire writes it before
-/// it destroys anything, and a read opens no database for it (D204's connection cap).
+struct WriterState {
+    session: Box<dyn IndexWriterSession>,
+    _handle_lock: crate::move_state::SpaceHandleLock,
+}
+
+struct WriterSlot {
+    state: Mutex<Option<WriterState>>,
+}
+
+impl WriterSlot {
+    fn close(&self) {
+        if let Ok(mut guard) = self.state.lock()
+            && let Some(mut state) = guard.take()
+        {
+            state.session.abort();
+        }
+    }
+}
+
+impl crate::move_state::CloseHandle for WriterSlot {
+    fn close_handles(&self) {
+        self.close();
+    }
+}
+
+/// A writer session that checks the space's freeze and retire marks before each change, registers
+/// with `move_state` so same-process retirement releases its Tantivy writer and lock files before
+/// unlinking `index/`, and holds `handle.lock` shared so cross-process retirement answers `Busy`
+/// rather than destroying keys while the writer still pins index files.
 struct CheckedWriterSession {
     space_dir: PathBuf,
-    inner: Box<dyn IndexWriterSession>,
+    slot: Arc<WriterSlot>,
     lock_timeout: Duration,
+}
+
+impl CheckedWriterSession {
+    fn with_session<T>(
+        &self,
+        work: impl FnOnce(&mut dyn IndexWriterSession) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut guard = self
+            .slot
+            .state
+            .lock()
+            .map_err(|_| StoreError::Io("index writer handle lock poisoned".to_owned()))?;
+        let Some(state) = guard.as_mut() else {
+            crate::move_state::check_not_retired_dir(&self.space_dir)?;
+            return Err(StoreError::invalid("index writer session is closed"));
+        };
+        work(state.session.as_mut())
+    }
 }
 
 impl IndexWriterSession for CheckedWriterSession {
     fn applied(&self) -> Result<Rev, StoreError> {
         umbel_store::blocking::check()?;
         crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.inner.applied()
+        self.with_session(|inner| inner.applied())
     }
 
     fn replace(
@@ -112,24 +254,24 @@ impl IndexWriterSession for CheckedWriterSession {
     ) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         crate::move_state::check_writable_space(&self.space_dir)?;
-        self.inner.replace(doc, chunks)
+        self.with_session(|inner| inner.replace(doc, chunks))
     }
 
     fn clear(&mut self) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         crate::move_state::check_writable_space(&self.space_dir)?;
-        self.inner.clear()
+        self.with_session(|inner| inner.clear())
     }
 
     fn commit(&mut self, applied: Rev) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
         crate::move_state::check_writable_space(&self.space_dir)?;
-        self.inner.commit(applied)
+        self.with_session(|inner| inner.commit(applied))
     }
 
     fn abort(&mut self) {
-        self.inner.abort();
+        self.slot.close();
     }
 }
 
@@ -164,23 +306,40 @@ impl TantivyIndex {
                 Err(e) => return Err(StoreError::Io(format!("{}: {e}", old.display()))),
             }
         }
-        let directory = MmapDirectory::open(&dir)
-            .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
-        let meta = meta_lock(&dir);
-        #[cfg(windows)]
-        let inner = LexicalIndex::open(
-            directory::GuardedDirectory::new(directory, &dir),
+        let slot = Arc::new(IndexSlot {
+            space_dir: space_dir.to_path_buf(),
+            dir: dir.clone(),
             lock_timeout,
-            meta,
-        )?;
+            #[cfg(not(windows))]
+            lexical: RwLock::new(None),
+            #[cfg(windows)]
+            prefix_terms_visited: AtomicU64::new(0),
+        });
+        // Validate or create the on-disk index immediately. On Windows, drop the initial reader
+        // handle so an idle process holds no mappings under `index/v2/` across calls.
+        let opened = slot.open_lexical()?;
         #[cfg(not(windows))]
-        let inner = LexicalIndex::open(directory, lock_timeout, meta)?;
+        {
+            if let Ok(mut guard) = slot.lexical.write() {
+                *guard = Some(opened);
+            }
+            let weak: Weak<dyn crate::move_state::CloseHandle> =
+                Arc::downgrade(&slot) as Weak<dyn crate::move_state::CloseHandle>;
+            crate::move_state::register_space_handle(space_dir, weak, false);
+        }
+        #[cfg(windows)]
+        drop(opened);
         Ok(Self {
             space_dir: space_dir.to_path_buf(),
             dir,
-            inner,
+            slot,
             lock_timeout,
         })
+    }
+
+    /// Release open reader and directory handles before retirement removes `index/`.
+    pub(crate) fn close(&self) {
+        self.slot.close();
     }
 
     /// The index directory (`index/v2/`).
@@ -203,7 +362,7 @@ impl TantivyIndex {
             .filter(std::fs::Metadata::is_file)
             .map(|m| m.len())
             .sum();
-        self.inner.info(bytes)
+        self.slot.with_open(|inner| inner.info(bytes))
     }
 
     /// The number of chunks `reader` can read (all of them for a derivation read).
@@ -213,18 +372,39 @@ impl TantivyIndex {
     pub fn count_readable(&self, reader: &ReaderFilter) -> Result<u64, StoreError> {
         umbel_store::blocking::check()?;
         crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.inner.count_readable(reader)
+        self.slot.with_open(|inner| inner.count_readable(reader))
     }
 
     /// Total term entries inspected by prefix expansion since open or reset (#3298).
     #[must_use]
     pub fn prefix_terms_visited(&self) -> u64 {
-        self.inner.prefix_terms_visited()
+        #[cfg(windows)]
+        {
+            self.slot.prefix_terms_visited.load(Ordering::Acquire)
+        }
+        #[cfg(not(windows))]
+        {
+            self.slot
+                .lexical
+                .read()
+                .ok()
+                .and_then(|guard| guard.as_ref().map(LexicalIndex::prefix_terms_visited))
+                .unwrap_or(0)
+        }
     }
 
     /// Reset the prefix-expansion work counter (#3298).
     pub fn reset_prefix_terms_visited(&self) {
-        self.inner.reset_prefix_terms_visited();
+        #[cfg(windows)]
+        {
+            self.slot.prefix_terms_visited.store(0, Ordering::Release);
+        }
+        #[cfg(not(windows))]
+        if let Ok(guard) = self.slot.lexical.read()
+            && let Some(inner) = guard.as_ref()
+        {
+            inner.reset_prefix_terms_visited();
+        }
     }
 
     /// Validate the checksum of every file of every live segment (`store-check`).
@@ -234,7 +414,7 @@ impl TantivyIndex {
     pub fn check(&self) -> Result<IndexCheck, StoreError> {
         umbel_store::blocking::check()?;
         crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.inner.check()
+        self.slot.with_open(LexicalIndex::check)
     }
 
     /// The files a copy of the index must hold: `meta.json` and the live segments' files. A copy
@@ -245,18 +425,44 @@ impl TantivyIndex {
     pub fn live_files(&self) -> Result<Vec<PathBuf>, StoreError> {
         umbel_store::blocking::check()?;
         crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.inner.live_files()
+        self.slot.with_open(LexicalIndex::live_files)
     }
 }
 
 impl SearchIndex for TantivyIndex {
     fn writer(&self) -> Result<Box<dyn IndexWriterSession>, StoreError> {
         umbel_store::blocking::check()?;
+        // Lock order: `move.lock` (shared) before `handle.lock` (shared), matching retirement's
+        // `move.lock` (exclusive) before `handle.lock` (exclusive).
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
         crate::move_state::check_writable_space(&self.space_dir)?;
-        let inner = self.inner.writer()?;
+        let handle_lock =
+            crate::move_state::lock_handle_shared(&self.space_dir, self.lock_timeout)?;
+        // Open directly while holding `_move_lock` (do not re-enter `lock_space_shared` on
+        // Windows).
+        let session = {
+            #[cfg(windows)]
+            {
+                let lexical = self.slot.open_lexical()?;
+                lexical.writer()?
+            }
+            #[cfg(not(windows))]
+            {
+                self.slot.with_open(LexicalIndex::writer)?
+            }
+        };
+        let slot = Arc::new(WriterSlot {
+            state: Mutex::new(Some(WriterState {
+                session,
+                _handle_lock: handle_lock,
+            })),
+        });
+        let weak: Weak<dyn crate::move_state::CloseHandle> =
+            Arc::downgrade(&slot) as Weak<dyn crate::move_state::CloseHandle>;
+        crate::move_state::register_space_handle(&self.space_dir, weak, true);
         Ok(Box::new(CheckedWriterSession {
             space_dir: self.space_dir.clone(),
-            inner,
+            slot,
             lock_timeout: self.lock_timeout,
         }))
     }
@@ -264,18 +470,18 @@ impl SearchIndex for TantivyIndex {
     fn applied(&self) -> Result<Rev, StoreError> {
         umbel_store::blocking::check()?;
         crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.inner.applied()
+        self.slot.with_open(LexicalIndex::applied)
     }
 
     fn search(&self, q: &IndexQuery, reader: &ReaderFilter) -> Result<Vec<ChunkHit>, StoreError> {
         umbel_store::blocking::check()?;
         crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.inner.search(q, reader)
+        self.slot.with_open(|inner| inner.search(q, reader))
     }
 
     fn chunks(&self, doc: &str, reader: &ReaderFilter) -> Result<Vec<IndexChunk>, StoreError> {
         umbel_store::blocking::check()?;
         crate::move_state::check_not_retired_dir(&self.space_dir)?;
-        self.inner.chunks(doc, reader)
+        self.slot.with_open(|inner| inner.chunks(doc, reader))
     }
 }

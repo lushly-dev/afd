@@ -5,6 +5,7 @@ import type {
   VioletDataGridFocusMode,
   VioletPresentedColumn,
   VioletPresentedRow,
+  VioletRenderedRow,
 } from "./violet-data-grid-types";
 
 export interface SelectionCellKeydownHost {
@@ -384,4 +385,102 @@ export function syncCustomCellWidgetTabIndexesInShadow(
       }
     }
   }
+}
+
+function isRenderedRowInViewport(
+  rendered: VioletRenderedRow,
+  scrollTop: number,
+  viewportHeight: number,
+): boolean {
+  if (rendered.item.end <= scrollTop) {
+    return false;
+  }
+  if (viewportHeight > 0 && rendered.item.start >= scrollTop + viewportHeight) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Picks the mounted row that owns the row-mode body Tab stop. When virtualized, ensures the
+ * returned row actually intersects the visible viewport `[scrollTop, scrollTop + viewportHeight)`
+ * (preferring the tracked row if visible, then the first row starting inside the viewport, then
+ * any tall row spanning across `scrollTop`) rather than an offscreen overscan row, so Tab entry
+ * does not scroll the container and splice recycled rows mid-navigation (#3758).
+ */
+export function resolveRowModeMountedRowId(
+  renderedRows: readonly VioletRenderedRow[],
+  focusRowId: string | null,
+  virtualize: boolean,
+  scrollTop: number,
+  viewportHeight = 0,
+): string | null {
+  if (!virtualize) {
+    if (focusRowId && renderedRows.some((rendered) => rendered.row.id === focusRowId)) {
+      return focusRowId;
+    }
+    return renderedRows[0]?.row.id ?? null;
+  }
+  if (focusRowId) {
+    const focused = renderedRows.find((rendered) => rendered.row.id === focusRowId);
+    if (focused && isRenderedRowInViewport(focused, scrollTop, viewportHeight)) {
+      return focusRowId;
+    }
+  }
+  const viewportEnd = scrollTop + viewportHeight;
+  const visibleRow =
+    renderedRows.find(
+      (rendered) =>
+        rendered.item.start >= scrollTop &&
+        (viewportHeight <= 0 || rendered.item.start < viewportEnd),
+    ) ??
+    renderedRows.find((rendered) => isRenderedRowInViewport(rendered, scrollTop, viewportHeight)) ??
+    renderedRows[0];
+  return visibleRow?.row.id ?? null;
+}
+
+/**
+ * When focusing a non-sticky header scrolls a virtualized `.table-scroll` back to the top,
+ * browsers can defer the native `scroll` event past the next `Tab` keypress. Sync the virtualizer
+ * immediately when `scrollTop` diverged from `scrollOffset` so recycled rows never race with Tab.
+ */
+export function syncVirtualScrollOffsetIfStale(
+  virtualize: boolean,
+  scroll: HTMLElement | null,
+  scrollOffset: number | null,
+): void {
+  if (virtualize && scroll && scrollOffset !== null && scroll.scrollTop !== scrollOffset) {
+    scroll.dispatchEvent(new Event("scroll"));
+  }
+}
+
+export function resolveRowModeBodyTargetState(options: {
+  focusMode: VioletDataGridFocusMode;
+  presentedRows: readonly VioletPresentedRow[];
+  columns: readonly (string | null)[];
+  rowIndexById: ReadonlyMap<string, number>;
+  rowModeFocusRowId: string | null;
+  rowModeFocusColumnId: string | null;
+  rowModeMountedRowId: string | null;
+  virtualize: boolean;
+}): { rowId: string; columnId: string | null } | null {
+  const firstRow = options.presentedRows[0];
+  const firstColumn = options.columns[0];
+  if (options.focusMode !== "row" || !firstRow || firstColumn === undefined) {
+    return null;
+  }
+  const preferredRowId =
+    options.rowModeFocusRowId && options.rowIndexById.has(options.rowModeFocusRowId)
+      ? options.rowModeFocusRowId
+      : firstRow.id;
+  const rowId =
+    options.virtualize &&
+    options.rowModeMountedRowId &&
+    options.rowIndexById.has(options.rowModeMountedRowId)
+      ? options.rowModeMountedRowId
+      : preferredRowId;
+  const columnId = options.columns.includes(options.rowModeFocusColumnId)
+    ? options.rowModeFocusColumnId
+    : firstColumn;
+  return { rowId, columnId };
 }

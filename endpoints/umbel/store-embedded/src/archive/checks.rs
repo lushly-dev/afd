@@ -280,6 +280,9 @@ pub(super) fn cleanup_interrupted_import_locked(
     let Some(mark) = read_import_mark_readonly(&store_db, timeout)? else {
         return Ok(false);
     };
+    if let Some(mem) = memory {
+        mem.reset_cached();
+    }
     if mark.created_keys {
         remove_keys_files(&store_dir, timeout)?;
     }

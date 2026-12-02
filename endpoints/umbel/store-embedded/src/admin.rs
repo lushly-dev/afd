@@ -459,6 +459,18 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
         let mem_path = space_dir.join(STORE_DIR).join(MEMORY_FILE);
         let timeout = Duration::from_millis(self.options.lock_timeout_ms);
 
+        // When this process holds no pinning handle (`EmbeddedSpaceSnapshot` or uncommitted
+        // `CheckedWriterSession`), acquire `handle.lock` exclusively BEFORE step 1 so another
+        // process pinning `store.sqlite3` or `index/` causes a clean `Busy` without writing
+        // `moved.json` or destroying keys.
+        let pre_handle_lock = if crate::move_state::has_live_handle_locks(&space_dir) {
+            None
+        } else {
+            Some(crate::move_state::lock_handle_exclusive(
+                &space_dir, timeout,
+            )?)
+        };
+
         // Step 1: write durable retired mark (completed: false) to store.sqlite3, memory.sqlite3
         // (if provisioned), AND moved.json BEFORE destroying keys or deleting any file.
         if space_store_path(&space_dir).is_file() {
@@ -475,8 +487,13 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
         write_moved_file(&space_dir, &pending)?;
         points::crash("retire-mark");
 
+        // Drop cached handles on this admin's stores before step 3 removes files.
+        self.sqlite.pool().close_idle();
+        self.memory.reset_cached();
+        self.tantivy.close();
+
         // Steps 2–4: destroy keys, remove data files, mark completed.
-        finish_retire_steps(&space_dir, &pending, self.options)
+        finish_retire_steps(&space_dir, &pending, self.options, pre_handle_lock)
     }
 
     fn retire_resume(&self) -> Result<bool, StoreError> {
@@ -562,7 +579,7 @@ pub(crate) fn retire_dir_resume(
         ..mark
     };
     write_moved_file(space_dir, &pending)?;
-    finish_retire_steps(space_dir, &pending, options)?;
+    finish_retire_steps(space_dir, &pending, options, None)?;
     Ok(true)
 }
 
@@ -622,11 +639,22 @@ fn finish_retire_steps(
     space_dir: &Path,
     mark: &RetiredMark,
     options: StoreOptions,
+    pre_handle_lock: Option<crate::move_state::SpaceHandleLock>,
 ) -> Result<(), StoreError> {
     let store_dir = space_dir.join(STORE_DIR);
     let keys_path = store_dir.join(KEYS_FILE);
     let timeout = Duration::from_millis(options.lock_timeout_ms);
     refuse_links(space_dir)?;
+
+    // Release any open same-process Tantivy, index-writer, or snapshot handles under this space
+    // BEFORE waiting on `handle.lock` and before step 2 destroys keys, so same-process handles
+    // release their locks cleanly and any other process's live snapshot/writer fails with `Busy`
+    // before key destruction or Windows sharing violations (os error 32).
+    crate::move_state::close_space_handles(space_dir);
+    let _handle_lock = match pre_handle_lock {
+        Some(lock) => lock,
+        None => crate::move_state::lock_handle_exclusive(space_dir, timeout)?,
+    };
 
     // Step 2: destroy every live key in memory.keys (if present).
     if keys_path.is_file() {

@@ -38,6 +38,11 @@ umbel-process = { path = "../process", optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "0.2.191", optional = true }
 
+# NTFS open-handle file identity (`GetFileInformationByHandle`) for event visibility stream-swap
+# invalidation (#3738); empty on non-Windows targets.
+[target.'cfg(windows)'.dependencies]
+umbel-windows = { path = "../windows", optional = true }
+
 [features]
 default = ["store"]
 # A space's stores (documents, records, graph, index and memory), `EmbeddedBackend` and
@@ -47,7 +52,7 @@ store = ["sqlite", "dep:umbel-store-lexical", "dep:tantivy", "dep:petgraph", "de
 # SqliteUsage, SqliteTasks}`), without a space's stores: what the host's `auth` needs, so a build
 # without `store-embedded` keeps one implementation of each file (#3284). Without any feature the
 # crate holds the file stores alone (`state::{FileKeys, FileCursors}`), which every host build uses.
-sqlite = ["dep:rusqlite"]
+sqlite = ["dep:rusqlite", "dep:umbel-windows"]
 # `UMBEL_TEST_CRASH_AT` and `UMBEL_TEST_FAIL_AT` (section 7.4): a process aborts, or a step answers
 # an I/O error, at a named point of provisioning, writing, forgetting, purging, backing up or the
 # rebuild. It also adds `SqliteStore::hold_reader`, a reader holding the write-ahead log, for tests

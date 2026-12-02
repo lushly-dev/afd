@@ -26,6 +26,35 @@ export function findFocusedSelectionControl(
   return selector && rowId ? { element, focusGeneration, rowId, selector } : null;
 }
 
+/**
+ * Focuses a selection control without scrolling `scrollContainer`. WebKit can ignore
+ * `{ preventScroll: true }` when forwarding `.focus()` across a `delegatesFocus: true` shadow host
+ * (such as `<violet-checkbox>`), snapping a virtualized grid back to an overscan row after
+ * `RepeatBehavior` splices `tbody`. Focusing the inner native control directly when present and
+ * restoring the container scroll offsets keeps the viewport pinned.
+ */
+export function focusControlWithoutScroll(
+  control: HTMLElement | null | undefined,
+  scrollContainer: HTMLElement | null,
+): void {
+  if (!control) {
+    return;
+  }
+  const prevTop = scrollContainer?.scrollTop ?? 0;
+  const prevLeft = scrollContainer?.scrollLeft ?? 0;
+  const focusTarget =
+    control.shadowRoot?.querySelector<HTMLElement>("input:not(:disabled)") ?? control;
+  focusTarget.focus({ preventScroll: true });
+  if (scrollContainer) {
+    if (scrollContainer.scrollTop !== prevTop) {
+      scrollContainer.scrollTop = prevTop;
+    }
+    if (scrollContainer.scrollLeft !== prevLeft) {
+      scrollContainer.scrollLeft = prevLeft;
+    }
+  }
+}
+
 export function scrollCellIntoScrollContainer(
   cell: HTMLElement | null,
   scrollContainer: HTMLDivElement | null,

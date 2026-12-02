@@ -231,17 +231,23 @@ fn a_waiting_writer_gets_its_turn_between_two_chunks() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     undeclared(&open(dir.path()), &["a", "b", "c", "d", "e"]);
     let declared = decl(false, &["/bed", "/tags"]);
+    let ready = Arc::new(AtomicBool::new(false));
     let go = Arc::new(AtomicBool::new(false));
+    let entering = Arc::new(AtomicBool::new(false));
     let got_in = Arc::new(AtomicBool::new(false));
+    // Open the writer's store before the rebuild starts so opening/syncing does not consume the
+    // pause window on slower filesystems (e.g. macOS with `fullfsync`).
+    let writer_store = open(dir.path());
     // A writer of another kind: it starts while the rebuild's second chunk holds the lock.
     let writer = {
-        let (go, path) = (Arc::clone(&go), dir.path().to_owned());
+        let (ready, go, entering) = (Arc::clone(&ready), Arc::clone(&go), Arc::clone(&entering));
         std::thread::spawn(move || {
-            let store = open(&path);
+            ready.store(true, Ordering::SeqCst);
             while !go.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            store.put_record(
+            entering.store(true, Ordering::SeqCst);
+            writer_store.put_record(
                 NS,
                 "log",
                 "watered",
@@ -251,14 +257,25 @@ fn a_waiting_writer_gets_its_turn_between_two_chunks() {
             )
         })
     };
+    while !ready.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
     let reader = Arc::new(open(dir.path()));
     let hook = {
-        let (go, got_in, reader) = (Arc::clone(&go), Arc::clone(&got_in), Arc::clone(&reader));
+        let (go, entering, got_in, reader) = (
+            Arc::clone(&go),
+            Arc::clone(&entering),
+            Arc::clone(&got_in),
+            Arc::clone(&reader),
+        );
         Arc::new(move |point: RebuildPoint| match point {
-            // The lock is held: let the writer start, and stay until it is deep in its wait,
-            // where the busy handler sleeps longest between tries.
+            // The lock is held: let the writer start, wait until it actually wakes and enters
+            // `put_record`, and hold until it is deep in SQLite's busy-handler backoff.
             RebuildPoint::InChunk(1) => {
                 go.store(true, Ordering::SeqCst);
+                while !entering.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
                 std::thread::sleep(Duration::from_millis(400));
             }
             // The very next chunk: the writer's record is committed, or it did not get in.

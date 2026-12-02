@@ -20,6 +20,7 @@ use super::seal::random;
 use crate::error::{Fail, map_sql};
 
 /// How many idle connections the pool keeps.
+#[cfg(not(windows))]
 const MAX_IDLE: usize = 8;
 
 /// The connections of one `memory.sqlite3`, and its key file.
@@ -70,6 +71,7 @@ impl MemoryPool {
         if let Ok(mut idle) = self.idle.lock() {
             idle.clear();
         }
+        self.keys.close_idle();
         if let Ok(mut sid) = self.store_id.lock() {
             *sid = None;
         }
@@ -183,6 +185,7 @@ impl MemoryPool {
         work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
         let result = work(&mut conn);
+        #[cfg(not(windows))]
         if result.is_ok()
             && let Ok(mut idle) = self.idle.lock()
             && idle.len() < MAX_IDLE
@@ -304,6 +307,7 @@ impl MemoryPool {
             self.timeout,
         )
         .map_err(StoreError::from)?;
+        #[cfg(not(windows))]
         if let Ok(mut idle) = self.idle.lock()
             && idle.len() < MAX_IDLE
         {

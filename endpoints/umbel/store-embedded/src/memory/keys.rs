@@ -194,6 +194,13 @@ impl KeyFile {
         self.path.exists()
     }
 
+    /// Drop any cached idle connection to the key file.
+    pub(crate) fn close_idle(&self) {
+        if let Ok(mut idle) = self.idle.lock() {
+            *idle = None;
+        }
+    }
+
     /// Run `work` on a connection to the key file that belongs to `store_id`.
     ///
     /// # Errors
@@ -225,6 +232,9 @@ impl KeyFile {
             }
         };
         let result = work(&mut conn);
+        // On Windows, SQLite opens files without FILE_SHARE_DELETE, so keeping an idle connection
+        // to `memory.keys` would block retirement or rollback from unlinking it.
+        #[cfg(not(windows))]
         if result.is_ok()
             && let Ok(mut idle) = self.idle.lock()
         {

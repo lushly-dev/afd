@@ -3712,6 +3712,7 @@ dependencies = [
  "umbel-process",
  "umbel-store",
  "umbel-store-lexical",
+ "umbel-windows",
 ]
 
 [[package]]

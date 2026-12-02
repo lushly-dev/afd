@@ -5219,6 +5219,7 @@ dependencies = [
  "umbel-store",
  "umbel-store-embedded",
  "umbel-store-lexical",
+ "umbel-windows",
 ]
 
 [[package]]

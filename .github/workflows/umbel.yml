@@ -271,7 +271,7 @@ jobs:
       - name: Clippy (stores)
         run: cargo clippy --locked -p umbel-store -p umbel-store-embedded --all-targets -- -D warnings
       - name: Test (stores)
-        run: cargo test --locked --no-fail-fast -p umbel-store -p umbel-store-embedded
+        run: cargo test --locked --no-fail-fast -p umbel-windows -p umbel-store -p umbel-store-embedded
       - name: Test (the person store)
         run: cargo test --locked --no-fail-fast -p umbel --lib shared::person
 

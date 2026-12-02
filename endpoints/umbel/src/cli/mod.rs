@@ -964,18 +964,39 @@ fn read_batch_request(argument: &str, cwd: &Path) -> Result<BatchRequest<Value>,
 #[cfg(feature = "store-postgres")]
 async fn run_certify_child_cli(workspace: Option<&Path>) -> i32 {
     let workspace = workspace.map(Path::to_path_buf);
-    let outcome = crate::store::store_blocking(move || {
-        crate::backends::cert::run_certify_child(workspace.as_deref())
-    })
-    .await;
-    match outcome {
-        Ok(Ok(())) => 0,
-        Ok(Err(error)) => {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // Run on a dedicated OS thread outside Tokio's runtime context so `PgRuntime::drop` shuts
+    // down synchronously instead of calling `shutdown_background()` and racing process exit.
+    let handle = match std::thread::Builder::new()
+        .name("umbel-certify-child".to_owned())
+        .spawn(move || {
+            let result = crate::backends::cert::run_certify_child(workspace.as_deref());
+            let _ = tx.send(result);
+        }) {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("store-certify child failed to spawn: {error}");
+            return 1;
+        }
+    };
+    let outcome = rx.await;
+    let joined = tokio::task::spawn_blocking(move || handle.join()).await;
+    match (outcome, joined) {
+        (Ok(Ok(())), Ok(Ok(()))) => 0,
+        (Ok(Err(error)), _) => {
             eprintln!("store-certify child failed: {error}");
             1
         }
-        Err(join_error) => {
-            eprintln!("store-certify child panicked: {join_error}");
+        (Ok(Ok(())), Ok(Err(_))) => {
+            eprintln!("store-certify child panicked during teardown");
+            1
+        }
+        (Err(_), Ok(Ok(()))) => {
+            eprintln!("store-certify child exited without reporting a result");
+            1
+        }
+        (Err(_), Ok(Err(_))) | (_, Err(_)) => {
+            eprintln!("store-certify child panicked");
             1
         }
     }

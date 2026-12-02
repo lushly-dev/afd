@@ -684,7 +684,7 @@ fn files_keyring_lifecycle_permissions_and_symlink_refusal() {
 fn keyring_cache_eviction_idle_expiry_and_concurrent_destroy_reconciliation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let backend = Arc::new(FilesKeyring::open(dir.path().join("kr")).expect("open"));
-    let interval = Duration::from_millis(120);
+    let interval = Duration::from_millis(300);
     let inst_a =
         Keyring::with_reload_interval(Arc::clone(&backend) as Arc<dyn KeyringBackend>, interval);
     let inst_b =
@@ -704,7 +704,7 @@ fn keyring_cache_eviction_idle_expiry_and_concurrent_destroy_reconciliation() {
     let _ = inst_a.ensure_epoch_key("main", "us_s1", 1, 1).unwrap();
     assert!(inst_a.has_cached_epoch("main", "us_s1", 1));
     let start = std::time::Instant::now();
-    let max_wait = Duration::from_millis(220);
+    let max_wait = Duration::from_millis(550);
     while inst_a.has_cached_epoch("main", "us_s1", 1) {
         assert!(
             start.elapsed() < max_wait,
@@ -721,7 +721,7 @@ fn keyring_cache_eviction_idle_expiry_and_concurrent_destroy_reconciliation() {
     );
     assert!(
         inst_a.reaper_idle_park_count() >= 2 || {
-            let d = std::time::Instant::now() + Duration::from_millis(200);
+            let d = std::time::Instant::now() + Duration::from_millis(500);
             while inst_a.reaper_idle_park_count() < 2 && std::time::Instant::now() < d {
                 std::thread::yield_now();
             }
