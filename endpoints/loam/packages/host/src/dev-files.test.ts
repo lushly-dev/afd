@@ -3,8 +3,11 @@ import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+	bindFreeDevPort,
 	claimDataDirectory,
 	createMailSink,
+	DEV_PORT_MAX,
+	DEV_PORT_MIN,
 	ensureAuthSecret,
 	ensureCertificate,
 	MAIL_FILE,
@@ -14,6 +17,7 @@ import {
 	writeDevPorts,
 } from './dev-files.js';
 import { HostError } from './errors.js';
+import { createHostServer } from './internal.js';
 import { resolveSecrets } from './secrets.js';
 import { expectMode, loosen, serverConfig, temporaryDirectory } from './test-support.js';
 
@@ -146,6 +150,43 @@ describe("the development profile's files (5.1)", () => {
 		expectMode(join(data, 'dev.json'), 0o600);
 		await writeDevPorts(data, { port: 8443, sandboxPort: 8444 });
 		expect(readDevPorts(data)).toEqual({ port: 8443, sandboxPort: 8444 });
+	});
+
+	it('binds new dev ports outside the OS ephemeral range and desktop plugin band, skipping busy ports (#3823)', async () => {
+		expect(DEV_PORT_MIN).toBeGreaterThan(17_999);
+		expect(DEV_PORT_MAX).toBeLessThan(32_768);
+		const first = createHostServer();
+		const second = createHostServer();
+		const third = createHostServer();
+		try {
+			const portA = await bindFreeDevPort(first);
+			expect(portA).toBeGreaterThanOrEqual(DEV_PORT_MIN);
+			expect(portA).toBeLessThanOrEqual(DEV_PORT_MAX);
+			// Skips an occupied candidate port and binds the next free one.
+			let picks = 0;
+			const portB = await bindFreeDevPort(second, {
+				pick: () => {
+					const step = picks++;
+					return step === 0
+						? portA
+						: DEV_PORT_MIN + ((portA - DEV_PORT_MIN + step) % (DEV_PORT_MAX - DEV_PORT_MIN + 1));
+				},
+			});
+			expect(portB).toBeGreaterThanOrEqual(DEV_PORT_MIN);
+			expect(portB).toBeLessThanOrEqual(DEV_PORT_MAX);
+			expect(portB).not.toBe(portA);
+			// Falls back to port 0 when every candidate is occupied.
+			const portC = await bindFreeDevPort(third, { pick: () => portA });
+			expect(portC).toBeGreaterThan(0);
+			expect(portC).not.toBe(portA);
+		} finally {
+			await Promise.all(
+				[first, second, third].map(
+					(server) =>
+						new Promise<void>((done) => (server.listening ? server.close(() => done()) : done()))
+				)
+			);
+		}
 	});
 
 	it.each([

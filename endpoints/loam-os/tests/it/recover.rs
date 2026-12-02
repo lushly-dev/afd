@@ -332,9 +332,9 @@ async fn a_prune_waits_for_the_starts_rebuild_so_it_never_takes_its_evidence() {
     let seeded = fixture::seed_over(&fixture, storage, |plugin| plugin);
     seeded.started().await;
     assert!(seeded.supervision.rebuild_due(), "the rebuild has not run");
-    seeded.runtime.fail_removals(None);
     // Until it has, a prune that would remove anything is refused, to call again; a dry run
-    // still says what would go.
+    // still says what would go. Keep removals failing until both calls finish so a background
+    // rebuild retry cannot clear the orphans before the dry run runs (#3814).
     let refused = call(&seeded.host, "host-prune", json!({})).await;
     let error = refused.error.as_ref().unwrap();
     assert_eq!(error.code, "HOST_RECOVERING", "{refused:?}");
@@ -342,6 +342,7 @@ async fn a_prune_waits_for_the_starts_rebuild_so_it_never_takes_its_evidence() {
     assert!(error.suggestion.is_some(), "{refused:?}");
     let dry = ok(&seeded.host, "host-prune", json!({ "dryRun": true })).await;
     assert_eq!(dry["orphansTotal"], 2, "{dry}");
+    seeded.runtime.fail_removals(None);
     // The rebuild then finds its evidence whole: it removes what the create made, and says the
     // host restarted over it.
     eventually("the rebuild runs", || !seeded.supervision.rebuild_due()).await;

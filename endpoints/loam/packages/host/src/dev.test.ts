@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runHostCli } from './cli.js';
 import { type DevProfile, runDev } from './dev.js';
-import { spkiOf } from './dev-files.js';
+import { bindFreeDevPort, DEV_PORT_MAX, DEV_PORT_MIN, spkiOf } from './dev-files.js';
 import type { HostError } from './errors.js';
+import { createHostServer } from './internal.js';
 import {
 	deploymentFile,
 	expectMode,
@@ -105,8 +106,11 @@ describe('the development profile, in 5.1 order', () => {
 		const { deployment, dist } = await setup();
 		const first = await dev({ deployment, dist });
 		const secret = readFileSync(join(first.data, 'secrets', 'auth'), 'utf8');
+		const firstPort = portOf(first.origin);
+		expect(firstPort).toBeGreaterThanOrEqual(DEV_PORT_MIN);
+		expect(firstPort).toBeLessThanOrEqual(DEV_PORT_MAX);
 		expect(JSON.parse(readFileSync(join(first.data, 'dev.json'), 'utf8'))).toEqual({
-			port: portOf(first.origin),
+			port: firstPort,
 		});
 		await first.host.close();
 		running.splice(running.indexOf(first), 1);
@@ -258,6 +262,29 @@ describe('the development profile, in 5.1 order', () => {
 		const { deployment, dist } = await setup();
 		await dev({ deployment, dist });
 		expect(await refusal(dev({ deployment, dist }))).toBe('HOST_DATA_LOCKED');
+	});
+
+	it('skips an excluded shell port when picking a sandbox port so bootstrap cannot assign the same port twice', async () => {
+		const server = createHostServer();
+		try {
+			const excludedPort = DEV_PORT_MIN + 7;
+			let picks = 0;
+			const bound = await bindFreeDevPort(server, {
+				exclude: new Set([excludedPort]),
+				pick: () => {
+					const step = picks++;
+					return step === 0
+						? excludedPort
+						: DEV_PORT_MIN +
+								((excludedPort - DEV_PORT_MIN + step) % (DEV_PORT_MAX - DEV_PORT_MIN + 1));
+				},
+			});
+			expect(bound).toBeGreaterThanOrEqual(DEV_PORT_MIN);
+			expect(bound).toBeLessThanOrEqual(DEV_PORT_MAX);
+			expect(bound).not.toBe(excludedPort);
+		} finally {
+			await new Promise<void>((done) => (server.listening ? server.close(() => done()) : done()));
+		}
 	});
 });
 

@@ -18,6 +18,7 @@ import { analyzeDeployment } from '@lushly-dev/loam-deployment';
 import type { ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
 import { environmentFindings, hasCopilot } from './check.js';
 import {
+	bindFreeDevPort,
 	claimDataDirectory,
 	createMailSink,
 	DEV_FILE,
@@ -118,6 +119,7 @@ async function bindRecorded(
 	source: PortSource | null,
 	which: string
 ): Promise<number> {
+	if (port === 0 && source === null) return bindFreeDevPort(server);
 	try {
 		await bindServer(server, '127.0.0.1', port);
 	} catch (cause) {
