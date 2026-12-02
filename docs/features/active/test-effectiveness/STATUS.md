@@ -48,6 +48,21 @@ the decisions taken since.
 
 ## Findings
 
+### 2026-12-02: phase 6 exit walk closed after Python extractor fix (#3866)
+
+- Re-ran `report-test-changes.mjs --base fe586d3bc~1 --head fe586d3bc --prove-added --json`
+  (`BOTCORE_PROOF_STATE` pointed at a scratch folder) with lexical Python string/comment blanking
+  in `extractPythonTestCases` (#3866): all 37 of 37 added Python test cases in `fe586d3bc` (#3615)
+  are now named and classified (6 in `endpoints/botcore/tests/test_gate_outcome_report_pairs.py`
+  and all 31 in `endpoints/botcore/tests/test_gate_outcome_report_pairs_regressions.py`, including
+  the 8 previously dropped cases after one-line `#` docstrings; all 37 `failed-otherwise` because
+  the base tree lacks `report_pairs` and `world_pairs`). `botcore disk-remove-proof --repo .`
+  confirmed zero orphaned proof worktrees afterward.
+- Combined with the 19 other commits and planted tautology test from the earlier 2026-12-02 walk,
+  all 20 commits (243 of 243 added test declarations: 51 `failed-as-expected`, 13
+  `passed-without-the-change`, 179 `failed-otherwise`, 0 `could-not-replay`, 0 `timed-out`) are
+  accounted for, closing the Phase 6 exit walk.
+
 ### 2026-12-02: phase 2 and phase 6 exit walks
 
 - **Phase 2 exit walk** (`gate-outcome-collect --since-days 4 --source reviews --source runs
@@ -520,6 +535,6 @@ The owner's decisions 2 and 3 were made on 2026-11-29. Order: #3490 follows #332
   `prepare-pr`): merged in #3542 (#3494).
 
 - Phase 6 exit walk (twenty merged changes that add test cases + planted tautology test):
-  in progress, blocked on #3866 (see the finding of 2026-12-02: 19 of 20 completed commits matched
-  every added case and the planted tautology reported `passed-without-the-change`, while #3615
-  omitted 8 Python cases because of #3866; re-run #3615 once #3866 lands).
+  completed on 2026-12-02 after fixing #3866 (merged in #3879; see both 2026-12-02 findings: all
+  20 commits and 243/243 added test declarations named and classified — including all 37/37 Python
+  cases in `fe586d3bc` / #3615 — and the planted tautology reported `passed-without-the-change`).

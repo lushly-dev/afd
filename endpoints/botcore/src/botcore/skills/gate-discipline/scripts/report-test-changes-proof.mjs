@@ -430,33 +430,165 @@ function extractJsTestCases(text) {
 	return cases;
 }
 
+const PYTHON_TWO_CHAR_PREFIX = /^(?:[rR][bBfFtT]|[bBfFtT][rR])$/;
+
+/** Return the index of the opening quote if a Python string literal starts at `i`, else -1. */
+function matchPythonStringStart(text, i) {
+	const ch = text[i];
+	if (ch === "'" || ch === '"') return i;
+	if (/[A-Za-z0-9_]/.test(text[i - 1] ?? '')) return -1;
+	const c1 = text[i + 1];
+	if ((c1 === "'" || c1 === '"') && /^[rRbBuUfFtT]$/.test(ch)) return i + 1;
+	const c2 = text[i + 2];
+	if ((c2 === "'" || c2 === '"') && PYTHON_TWO_CHAR_PREFIX.test(`${ch}${c1}`)) return i + 2;
+	return -1;
+}
+
+/** Advance past a Python f/t-string interpolation `{...}` starting right after `{`. */
+function scanPythonInterpExpr(text, start, allowFormatNewline) {
+	let depth = 0;
+	let j = start;
+	while (j < text.length) {
+		const ch = text[j];
+		if (ch === '#') {
+			while (j < text.length && text[j] !== '\n') j += 1;
+			continue;
+		}
+		const quotePos = matchPythonStringStart(text, j);
+		if (quotePos !== -1) {
+			j = scanPythonString(text, j, quotePos);
+			continue;
+		}
+		if (ch === '(' || ch === '[' || ch === '{') {
+			depth += 1;
+			j += 1;
+		} else if (ch === ')' || ch === ']') {
+			if (depth > 0) depth -= 1;
+			j += 1;
+		} else if (ch === '}') {
+			if (depth === 0) return j + 1;
+			depth -= 1;
+			j += 1;
+		} else if (ch === ':' && depth === 0) {
+			// Format specifier: `#` is a format flag here, not a comment; `{...}` may nest.
+			j += 1;
+			while (j < text.length) {
+				if (text[j] === '\\' && text[j + 1] === '\r' && text[j + 2] === '\n') {
+					j += 3;
+					continue;
+				}
+				if (text[j] === '\\' && text[j + 1] === '\n') {
+					j += 2;
+					continue;
+				}
+				if (!allowFormatNewline && text[j] === '\n') return j;
+				if (text[j] === '{') {
+					j = scanPythonInterpExpr(text, j + 1, allowFormatNewline);
+				} else if (text[j] === '}') {
+					return j + 1;
+				} else if (
+					text[j] === '\\' &&
+					(text[j + 1] === '\\' || text[j + 1] === '"' || text[j + 1] === "'")
+				) {
+					j += 2;
+				} else {
+					j += 1;
+				}
+			}
+			return j;
+		} else {
+			j += 1;
+		}
+	}
+	return j;
+}
+
+/** Advance past a Python string literal starting at `start` whose opening quote is at `quotePos`. */
+function scanPythonString(text, start, quotePos) {
+	const prefix = text.slice(start, quotePos).toLowerCase();
+	const isRaw = prefix.includes('r');
+	const isInterp = prefix.includes('f') || prefix.includes('t');
+	const quote = text[quotePos];
+	const triple = text[quotePos + 1] === quote && text[quotePos + 2] === quote;
+	let j = quotePos + (triple ? 3 : 1);
+	while (j < text.length) {
+		const ch = text[j];
+		if (!triple && ch === '\n') return j;
+		if (ch === '\\') {
+			if (!isRaw && isInterp && text[j + 1] === 'N' && text[j + 2] === '{') {
+				let k = j + 3;
+				while (k < text.length && text[k] !== '}' && (triple || text[k] !== '\n')) k += 1;
+				j = k < text.length && text[k] === '}' ? k + 1 : k;
+				continue;
+			}
+			if (text[j + 1] === '\r' && text[j + 2] === '\n') {
+				j += 3;
+				continue;
+			}
+			if (isInterp && text[j + 1] === '{') {
+				j += 1;
+				continue;
+			}
+			j += Math.min(2, text.length - j);
+			continue;
+		}
+		if (isInterp && ch === '{') {
+			if (text[j + 1] === '{') {
+				j += 2;
+				continue;
+			}
+			j = scanPythonInterpExpr(text, j + 1, triple);
+			continue;
+		}
+		if (triple) {
+			if (ch === quote && text[j + 1] === quote && text[j + 2] === quote) return j + 3;
+		} else if (ch === quote) {
+			return j + 1;
+		}
+		j += 1;
+	}
+	return j;
+}
+
+/** Blank Python comments and string literals (including triple-quoted, raw and f/t-strings), keeping line structure. */
+function blankPython(text) {
+	const out = text.split('');
+	const clear = (from, to) => {
+		for (let k = from; k < to; k++) if (out[k] !== '\n' && out[k] !== '\r') out[k] = ' ';
+	};
+	for (let i = 0; i < text.length; ) {
+		const ch = text[i];
+		if (ch === '#') {
+			const end = text.indexOf('\n', i + 1);
+			const to = end === -1 ? text.length : end;
+			clear(i, to);
+			i = to;
+			continue;
+		}
+		const quotePos = matchPythonStringStart(text, i);
+		if (quotePos !== -1) {
+			const to = scanPythonString(text, i, quotePos);
+			clear(i, to);
+			i = to;
+			continue;
+		}
+		i += 1;
+	}
+	return out.join('');
+}
+
 function extractPythonTestCases(text) {
+	const code = blankPython(text);
 	const cases = [];
 	const classes = [];
 	let pendingSkip = false;
 	let inDecorator = false;
 	let decoratorParens = 0;
 	let moduleSkipped = false;
-	let triple = null; // `"""` or `'''` when inside a multi-line string
-	const lines = text.split('\n');
+	const lines = code.split('\n');
 	for (let i = 0; i < lines.length; i++) {
-		const raw = lines[i].replace(/\r$/, '');
-		// Track triple-quoted strings so `def test_...` inside fixture strings are ignored.
-		if (triple) {
-			const end = raw.indexOf(triple);
-			if (end === -1) continue;
-			triple = null;
-			if (!raw.slice(end + 3).trim()) continue;
-		}
-		const hash = raw.indexOf('#');
-		const stripped = hash === -1 ? raw : raw.slice(0, hash);
+		const stripped = lines[i].replace(/\r$/, '');
 		const trimmed = stripped.trim();
-		const tripleStart = /(?:^|[^\\])("""|''')/.exec(stripped);
-		if (tripleStart) {
-			const delim = tripleStart[1];
-			const afterFirst = stripped.indexOf(delim, tripleStart.index) + 3;
-			if (stripped.indexOf(delim, afterFirst) === -1) triple = delim;
-		}
 		if (!trimmed) continue;
 		if (inDecorator) {
 			for (const ch of stripped) {
