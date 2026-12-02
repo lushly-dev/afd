@@ -1,0 +1,33 @@
+{
+	"config_version": 9,
+	"principal": {
+		"local_id": "work/11111111-aaaa-bbbb-cccc-222222222222"
+	},
+	"http": {
+		"bind": "127.0.0.1:8443",
+		"public_url": "https://umbel.example.com/mcp",
+		"allowed_hosts": ["umbel.example.com"]
+	},
+	"auth": {
+		"mode": "oauth",
+		"max_token_lifetime_s": 5400,
+		"namespaces": {
+			"work": {
+				"person": {
+					"issuer": "entra",
+					"client_id": "77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+					"client_secret_env": "UMBEL_PERSON_SECRET"
+				}
+			}
+		},
+		"issuers": {
+			"entra": {
+				"preset": "entra",
+				"issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+				"namespace": "work",
+				"access_tokens": true,
+				"audience": "66666666-7777-8888-9999-000000000000"
+			}
+		}
+	}
+}

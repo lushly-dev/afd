@@ -36,7 +36,7 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
 
   - A4, AFD Python, added by step S0: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
 
-  - U1, shapes: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
+  - U1, shapes: merged in [#3796](https://github.com/lushly-dev/afd/pull/3796) ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step U1](#amendments-from-step-u1).
 
   - U2, tokens: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
 
@@ -592,6 +592,28 @@ Step A1 ([#3623](https://github.com/lushly-dev/afd/issues/3623)) wrote section 2
 | --- | --- | --- | --- |
 | 2.4 | `scopeClaims`: "a qualified scope outside the prefix dropped" | A qualified scope whose bare form does not start with `<prefix>:` is stripped and **not counted against `limit`** (remaining in `credentials.scopes`), matching `spec/authorization.md` M3.2 and the pre-existing `with prefix todo, 64 counted and 10 others` case; only a token equal to `scopeQualifier` alone is dropped (2.2) | Section 2.1 rule 9 applies the existing M3.2 prefix-and-limit rule after stripping `scopeQualifier` rather than filtering non-prefixed scopes out of `credentials.scopes` |
 | 11 | `docs/language-parity.md` rows | Capability `mcp.auth.claim-profiles` is recorded as `planned` for TypeScript, Python and Rust (`na` for C++) in `spec/capabilities/` and held in `spec/registry.json` `outsideContract.capabilities` until steps A2 to A4 land and promote `authorization` to 1.1, keeping existing `authorization` 1.0 advertisement tests green | Adding a `planned` capability directly to `authorization` 1.0 demotes the advertised 1.0 profile to `Partial` across all three languages |
+
+## Amendments from step U1
+
+Step U1 ([#3624](https://github.com/lushly-dev/afd/issues/3624)) built the shapes on 2026-12-02: sections 3.1, 5 and
+6.1's keys in a new `src/workspace/auth_profiles.rs`, which `hosted.rs` calls (version 9 keys, refused before it
+through `is_v9_key`), the presets in `src/auth/presets.rs`, `Evidence` and the `declared` assurance in
+`store/src/envelope.rs`, `AssuranceLevel::Declared`, and the schemas and examples of 6.3. Where the text left a point
+open, or a statement did not hold against the code, a row below records the reading taken. Each row wins over the
+text it names.
+
+| Section | Said | Now | Why |
+| --- | --- | --- | --- |
+| 6.1, 3.2 | A half-set standard rule is refused naming the key that is set ("`...person.uv_amr`: is set without acr_values", and the reverse) | Only when the login has a declared rule. With none, the standard rule is required as before version 9, and a half-set one is refused naming the missing key ("is required: ..."), the message for a login with neither | Files of versions 5 to 8 keep their refusals byte for byte; the text's messages serve the case it adds |
+| 7.1, 7.2 | A preset applies to the issuer | It fills `algorithms` and `subject_claim` on every issuer; `services` on every issuer whose access tokens are accepted (`access_tokens` not false), introspected or not; and the five claim-profile keys and `entra`'s required `audience` only on an issuer of JWT access tokens (`verify = "jwt"` as well). On a login-only issuer it fills none of those, and its person logins still take its rules. In mode `gateway`, an issuer that names a preset or a profile key and leaves `access_tokens` out is refused at `auth.issuers.<alias>.access_tokens` by the gateway rule before any profile or preset check | 3.2 refuses the profile keys on an introspected or login-only issuer, so `entra` with a required `audience` could never open there; `services` and the qualifier concern accepted access tokens, however they are verified |
+| 7.2 | `[auth] scope_qualifier` is `http.public_url` followed by `/` | Filled when an issuer whose access tokens are accepted, introspected or not, has a preset that qualifies scopes (`entra`). Not filled when `http.public_url` is missing or is not an https URL, which `[http]`'s own check refuses in a hosted mode. A filled value longer than 255 characters is refused naming `auth.scope_qualifier` | The rule needs a value to build from; the limit is 2.2's |
+| 3.2 | No message is given for a missing `audience` on an issuer whose `token_types` admits `JWT` | It is refused naming `auth.issuers.<alias>.audience` with "is required when token_types admits \"JWT\": ..."; with the `entra` preset (whose defaults require it), with "is required: the entra preset needs the API app's application (client) ID". The guard compares `audience` with the login client ids only when `token_types` admits `JWT`, as 3.2 and D184 say | The text names the rule but not its message |
+| 6.1 | Errors name the key | A rule's own keys are named `...person.assurance.<key>`, with the rule's number in the message; an unknown key in a rule is "is not a known key" there | An array entry has no dotted key |
+| 6.3 | `rule` is `standard` or a declared rule's name; `amr` is the first 16 of the token's strings | `Evidence` is valid only with a declared rule's name (never `standard`) and 1 to 16 `amr` strings, in the store and in each schema | The standard rule records no evidence (6.3), and a declared rule matches only an `amr` holding one of its methods |
+| 6.3 | `umbel_sdk::PersonDecision` gains `evidence` | Not in U1: U3 adds it when it carries evidence. `Evidence` is re-exported by the SDK | A new field breaks the literal in `plugins/ideas/tests/support/stub.rs`, and a host pull request does not change `plugins/` (11). The stub gains `..PersonDecision::default()` in a plugin pull request before U3 |
+| 6.3, S0's correction | U3 changes the envelope's rule and its conformance case for `declared` | U1 did both: `Assurance::is_valid` admits `declared` at version 4 with its evidence, its `namespace` matching `^[a-z][a-z0-9-]{0,31}$` and its `authTime` an ISO 8601 UTC timestamp as the version 4 schema holds them (the `verified` arm is unchanged); an explicit `evidence: null` is refused, as the closed schema refuses it; `Envelope::check` holds version 4 for `local` or `declared`; the record lane's `check_decider` (`store/src/lane.rs`) admits a decision with a `declared` assurance and refuses one without its evidence; and the case `a_declared_assurance_needs_version_4` runs in both stores, making the space suite 212 cases. Nothing writes it before U3; the memory stores and the journal event are U3's, as S0 says | Shapes: the store's rule and the schema it mirrors change together |
+| 6.3 | `verified_levels` reads `declared` from U3 | `declared` is a configuration version 9 value: versions 7 and 8 refuse it with "needs config_version = 9" naming `spaces.<id>.verified_levels`, and their schemas are unchanged. Nothing records `declared` before U3, so listing it admits nothing yet | D236 puts every key and value the auth profiles add in version 9 |
+| 11 | "Nothing acts on them" | A login with declared rules only (the `entra` preset's default) fails `auth.person` with a failure naming step U3, so its namespace's verified commands are not served, and the return refuses its ID tokens with `PERSON_VERIFICATION_INSUFFICIENT` (`acr_values` is empty). `scopes` and `claims_supported_check` are parsed and not used, so the request and the check are today's | Fail closed until U2 and U3 act on the keys |
 
 ## Follow-ups
 

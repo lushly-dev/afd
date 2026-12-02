@@ -16,16 +16,17 @@ use std::net::SocketAddr;
 use toml::{Table, Value};
 
 use super::access::{ReaderEntry, parse_principal};
+use super::auth_profiles::*;
 use super::config::{ConfigFile, HttpConfig, KeyScan, Reader, scan_table};
 use super::error::WorkspaceError;
 use super::plugins_config::is_env_name;
 use super::space::SpaceId;
+use crate::auth::presets::Preset;
 use crate::auth::{
-    DEFAULT_ALGORITHMS, DEFAULT_CALLS_PER_MINUTE, DEFAULT_CLOCK_SKEW_S,
-    DEFAULT_IP_REQUESTS_PER_MINUTE, DEFAULT_MAX_ASSERTION_AGE_S, DEFAULT_MAX_TOKEN_LIFETIME_S,
-    DEFAULT_PERSON_MAX_AGE_S, DEFAULT_PERSON_PAGES_PER_HOUR, DEFAULT_READ_BYTES_PER_MINUTE,
-    DEFAULT_SCOPE_PREFIX, DEFAULT_USAGE_RETENTION_DAYS, MAX_ASSERTION_AGE_S, MAX_CLOCK_SKEW_S,
-    MAX_PERSON_MAX_AGE_S, MAX_TOKEN_LIFETIME_S, SIGNING_ALGORITHMS, Scope, is_alias, is_namespace,
+    DEFAULT_CALLS_PER_MINUTE, DEFAULT_CLOCK_SKEW_S, DEFAULT_IP_REQUESTS_PER_MINUTE,
+    DEFAULT_MAX_ASSERTION_AGE_S, DEFAULT_MAX_TOKEN_LIFETIME_S, DEFAULT_PERSON_PAGES_PER_HOUR,
+    DEFAULT_READ_BYTES_PER_MINUTE, DEFAULT_SCOPE_PREFIX, DEFAULT_USAGE_RETENTION_DAYS,
+    MAX_ASSERTION_AGE_S, MAX_CLOCK_SKEW_S, MAX_TOKEN_LIFETIME_S, Scope, is_alias, is_namespace,
     is_scope_prefix, split_namespaced,
 };
 
@@ -159,6 +160,8 @@ const NOT_SUBJECT_CLAIMS: &[&str] = &[
 ];
 /// The longest OAuth identifier (a client id, an `acr` value, a claim name or value) read here.
 const MAX_OAUTH_TEXT: usize = 255;
+/// Mode `gateway`'s rule for an issuer's `access_tokens`.
+pub(super) const GATEWAY_ACCESS_TOKENS: &str = "must be false in auth.mode = \"gateway\": no access token is accepted there, so an issuer serves only a person login";
 /// The longest file path read here.
 const MAX_PATH_CHARS: usize = 4096;
 
@@ -345,6 +348,21 @@ pub struct IssuerConfig {
     /// fetches (amendment from step 2c). When set, only these roots are trusted for it, never the
     /// platform's; `None` trusts the platform's roots.
     pub ca_file: Option<String>,
+    /// `preset` (the auth profiles specification, 7; configuration version 9): the provider
+    /// whose defaults fill the keys the file leaves out.
+    pub preset: Option<Preset>,
+    /// The claim profile (2.1, 3.1; configuration version 9); the defaults are today's rules.
+    pub profile: ClaimProfileConfig,
+    /// The dotted keys of this issuer that its preset filled, for the doctor (7.4).
+    pub preset_filled: Vec<String>,
+}
+
+impl IssuerConfig {
+    /// Whether it is an issuer of JWT access tokens: `verify = "jwt"` and its access tokens
+    /// accepted. Only such an issuer takes a claim profile (the auth profiles specification, 3.2).
+    pub fn takes_jwt_access_tokens(&self) -> bool {
+        self.verify == TokenCheck::Jwt && self.access_tokens
+    }
 }
 
 /// A namespace's `person`: the person login (7.2).
@@ -361,10 +379,32 @@ pub struct PersonLogin {
     pub subject_claim: String,
     /// The most seconds since the login's `auth_time`.
     pub max_age_s: u64,
-    /// The `acr` classes requested, each requiring user verification; never empty.
+    /// The standard rule's `acr` classes, each requiring user verification; empty exactly when
+    /// the login has no standard rule, only declared rules (the auth profiles specification,
+    /// 6.1; configuration version 9).
     pub acr_values: Vec<String>,
-    /// RFC 8176 user-verification methods, one of which `amr` must contain; never empty.
+    /// The standard rule's RFC 8176 user-verification methods, one of which `amr` must contain;
+    /// empty exactly when `acr_values` is.
     pub uv_amr: Vec<String>,
+    /// The scopes the authorization request asks for: one to eight, `openid` among them
+    /// (the auth profiles specification, 5; configuration version 9). Step U1 parses them; the
+    /// request still asks for `openid` only until step U3.
+    pub scopes: Vec<String>,
+    /// What `auth.person` does when the provider's `claims_supported` lacks a claim the rules
+    /// read (5); step U1 parses it, and `auth.person` still fails until step U3.
+    pub claims_supported_check: ClaimsSupportedCheck,
+    /// The declared assurance rules, in file order, at most eight (6.1).
+    pub assurance: Vec<AssuranceRule>,
+    /// The dotted keys of this login that its issuer's preset filled, for the doctor (7.4).
+    pub preset_filled: Vec<String>,
+}
+
+impl PersonLogin {
+    /// Whether the login has the standard rule (6.1): `acr_values` and `uv_amr`, checked as
+    /// before configuration version 9 (D115, D181).
+    pub fn has_standard_rule(&self) -> bool {
+        !self.acr_values.is_empty() && !self.uv_amr.is_empty()
+    }
 }
 
 /// `[auth.namespaces.<ns>]`: one population of people with comparable subjects (4.1).
@@ -419,6 +459,12 @@ pub struct AuthConfig {
     pub issuers: Vec<IssuerConfig>,
     /// The gateway, in mode `gateway`.
     pub gateway: Option<GatewayConfig>,
+    /// `auth.scope_qualifier` (the auth profiles specification, 2.2 and 3.1; configuration
+    /// version 9): the prefix a provider names scopes by, or the `entra` preset's default.
+    /// Step U1 parses it; nothing publishes or strips it before step U2.
+    pub scope_qualifier: Option<String>,
+    /// The dotted `[auth]` keys a preset filled (`auth.scope_qualifier`), for the doctor (7.4).
+    pub preset_filled: Vec<String>,
 }
 
 impl Default for AuthConfig {
@@ -433,6 +479,8 @@ impl Default for AuthConfig {
             namespaces: Vec::new(),
             issuers: Vec::new(),
             gateway: None,
+            scope_qualifier: None,
+            preset_filled: Vec::new(),
         }
     }
 }
@@ -612,8 +660,12 @@ impl ConfigFile {
                 "applies only to auth.mode = \"oauth\": only a token can be bound to a certificate",
             ));
         }
-        let namespaces = namespaces(table)?;
-        let issuers = issuers(table, &namespaces)?;
+        // Configuration version 9's keys (the auth profiles specification; D236) are read only
+        // there; an older file naming one was refused by the key scan.
+        let v9 = self.version() >= 9;
+        let presets = issuer_presets(table, v9)?;
+        let namespaces = namespaces(table, &presets, mode, v9)?;
+        let issuers = issuers(table, &namespaces, &presets, mode, v9)?;
         for namespace in &namespaces {
             if let Some(person) = &namespace.person {
                 let key = format!("auth.namespaces.{}.person.issuer", namespace.id);
@@ -664,12 +716,12 @@ impl ConfigFile {
                 ));
             }
             if mode == AuthMode::Gateway && issuer.access_tokens {
-                return Err(WorkspaceError::config_invalid(
-                    &key,
-                    "must be false in auth.mode = \"gateway\": no access token is accepted there, so an issuer serves only a person login",
-                ));
+                return Err(WorkspaceError::config_invalid(&key, GATEWAY_ACCESS_TOKENS));
             }
         }
+        check_audiences(&namespaces, &issuers)?;
+        let (scope_qualifier, preset_filled) =
+            self.scope_qualifier(&reader, &issuers, &scope_prefix, v9)?;
         if mode == AuthMode::Oauth && !issuers.iter().any(|issuer| issuer.access_tokens) {
             return Err(WorkspaceError::config_invalid(
                 "auth.issuers",
@@ -718,6 +770,8 @@ impl ConfigFile {
             namespaces,
             issuers,
             gateway,
+            scope_qualifier,
+            preset_filled,
         })
     }
 
@@ -856,7 +910,18 @@ impl ConfigFile {
         let Some(Value::Table(auth)) = table.get("auth") else {
             return;
         };
-        scan_table(auth, "auth", AUTH_KEYS, &[], scan);
+        // Version 9 adds the auth profiles specification's keys (3.1, 5; D236); before it each
+        // is unknown, and `backends::unknown_key` says it needs version 9.
+        let v9 = self.version() >= 9;
+        let with_v9 = |keys: &[&'static str], added: &[&'static str]| -> Vec<&'static str> {
+            keys.iter()
+                .chain(added.iter().filter(|_| v9))
+                .copied()
+                .collect()
+        };
+        scan_table(auth, "auth", &with_v9(AUTH_KEYS, AUTH_KEYS_V9), &[], scan);
+        let person_keys = with_v9(PERSON_KEYS, PERSON_KEYS_V9);
+        let issuer_keys = with_v9(ISSUER_KEYS, ISSUER_KEYS_V9);
         let nested = |key: &str| match auth.get(key) {
             Some(Value::Table(entries)) => Some(entries),
             _ => None,
@@ -866,14 +931,23 @@ impl ConfigFile {
                 let prefix = format!("auth.namespaces.{ns}");
                 scan_table(entry, &prefix, NAMESPACE_KEYS, &[], scan);
                 if let Some(Value::Table(person)) = entry.get("person") {
-                    scan_table(person, &format!("{prefix}.person"), PERSON_KEYS, &[], scan);
+                    let at = format!("{prefix}.person");
+                    scan_table(person, &at, &person_keys, &[], scan);
+                    if v9 && let Some(Value::Array(rules)) = person.get("assurance") {
+                        let at = format!("{at}.assurance");
+                        for rule in rules {
+                            if let Value::Table(rule) = rule {
+                                scan_table(rule, &at, ASSURANCE_RULE_KEYS, &[], scan);
+                            }
+                        }
+                    }
                 }
             }
         }
         for (alias, entry) in nested("issuers").into_iter().flatten() {
             if let Value::Table(entry) = entry {
                 let prefix = format!("auth.issuers.{alias}");
-                scan_table(entry, &prefix, ISSUER_KEYS, &[], scan);
+                scan_table(entry, &prefix, &issuer_keys, &[], scan);
                 if let Some(Value::Table(services)) = entry.get("services") {
                     let at = format!("{prefix}.services");
                     scan_table(services, &at, SERVICES_KEYS, &[], scan);
@@ -915,7 +989,12 @@ pub(super) fn is_v5_key(key: &str) -> bool {
 }
 
 /// `[auth.namespaces]`.
-fn namespaces(auth: &Table) -> Result<Vec<NamespaceConfig>, WorkspaceError> {
+fn namespaces(
+    auth: &Table,
+    presets: &BTreeMap<String, Preset>,
+    mode: AuthMode,
+    v9: bool,
+) -> Result<Vec<NamespaceConfig>, WorkspaceError> {
     let entries = match auth.get("namespaces") {
         None => return Ok(Vec::new()),
         Some(Value::Table(entries)) => entries,
@@ -948,7 +1027,17 @@ fn namespaces(auth: &Table) -> Result<Vec<NamespaceConfig>, WorkspaceError> {
         };
         let person = match table.get("person") {
             None => None,
-            Some(Value::Table(person)) => Some(person_login(person, &format!("{key}.person"))?),
+            Some(Value::Table(person)) => {
+                let issuer = person.get("issuer").and_then(Value::as_str);
+                let preset = issuer.and_then(|alias| presets.get(alias)).copied();
+                Some(person_login(
+                    person,
+                    &format!("{key}.person"),
+                    preset,
+                    mode,
+                    v9,
+                )?)
+            }
             Some(_) => {
                 return Err(WorkspaceError::config_invalid(
                     &format!("{key}.person"),
@@ -964,68 +1053,13 @@ fn namespaces(auth: &Table) -> Result<Vec<NamespaceConfig>, WorkspaceError> {
     Ok(parsed)
 }
 
-/// A namespace's `person` (7.2, owner decision 6): user verification is mandatory, so
-/// `acr_values` and `uv_amr` are required and non-empty, and `uv_amr` names only RFC 8176's
-/// user-verification methods, or `mfa` when every class is phishing-resistant (D181).
-fn person_login(table: &Table, key: &str) -> Result<PersonLogin, WorkspaceError> {
-    let reader = Reader::new(Some(table), key);
-    let at = |name: &str| format!("{key}.{name}");
-    let required = |name: &str, what: &str| -> Result<String, WorkspaceError> {
-        reader.string(name)?.ok_or_else(|| {
-            WorkspaceError::config_invalid(&at(name), format!("is required: {what}"))
-        })
-    };
-    let issuer = required("issuer", "the alias of an issuer of this namespace")?;
-    let client_id = required("client_id", "Umbel's client id at the identity provider")?;
-    check_oauth_text(&client_id)
-        .map_err(|p| WorkspaceError::config_invalid(&at("client_id"), p))?;
-    let client_secret_env = required(
-        "client_secret_env",
-        "the environment variable holding the client secret",
-    )?;
-    check_env_key(&client_secret_env, &at("client_secret_env"))?;
-    let subject_claim = reader
-        .string("subject_claim")?
-        .unwrap_or_else(|| "sub".to_owned());
-    check_subject_claim(&subject_claim)
-        .map_err(|p| WorkspaceError::config_invalid(&at("subject_claim"), p))?;
-    let max_age_s = reader
-        .integer("max_age_s", 1, to_i64(MAX_PERSON_MAX_AGE_S))?
-        .unwrap_or(DEFAULT_PERSON_MAX_AGE_S);
-    let acr_values = non_empty_list(
-        &reader,
-        "acr_values",
-        &at("acr_values"),
-        "the acr classes that require user verification (owner decision 6)",
-    )?;
-    for value in &acr_values {
-        check_oauth_text(value)
-            .map_err(|p| WorkspaceError::config_invalid(&at("acr_values"), p))?;
-    }
-    let uv_amr = non_empty_list(
-        &reader,
-        "uv_amr",
-        &at("uv_amr"),
-        "the RFC 8176 user-verification methods an ID token's amr must show (owner decision 6), or mfa with phishing-resistant classes only (D181)",
-    )?;
-    if let Some(problem) = crate::auth::uv_amr_problem(&acr_values, &uv_amr) {
-        return Err(WorkspaceError::config_invalid(&at("uv_amr"), problem));
-    }
-    Ok(PersonLogin {
-        issuer,
-        client_id,
-        client_secret_env,
-        subject_claim,
-        max_age_s,
-        acr_values,
-        uv_amr,
-    })
-}
-
 /// `[auth.issuers]`.
 fn issuers(
     auth: &Table,
     namespaces: &[NamespaceConfig],
+    presets: &BTreeMap<String, Preset>,
+    mode: AuthMode,
+    v9: bool,
 ) -> Result<Vec<IssuerConfig>, WorkspaceError> {
     let entries = match auth.get("issuers") {
         None => return Ok(Vec::new()),
@@ -1049,7 +1083,8 @@ fn issuers(
         let Value::Table(table) = value else {
             return Err(WorkspaceError::config_invalid(&key, "must be a table"));
         };
-        let issuer = issuer(alias, table, &key, namespaces)?;
+        let preset = presets.get(alias.as_str()).copied();
+        let issuer = issuer(alias, table, &key, namespaces, preset, mode, v9)?;
         if let Some(other) = parsed.iter().find(|other| other.issuer == issuer.issuer) {
             return Err(WorkspaceError::config_invalid(
                 &format!("{key}.issuer"),
@@ -1077,163 +1112,7 @@ fn issuers(
     Ok(parsed)
 }
 
-fn issuer(
-    alias: &str,
-    table: &Table,
-    key: &str,
-    namespaces: &[NamespaceConfig],
-) -> Result<IssuerConfig, WorkspaceError> {
-    let reader = Reader::new(Some(table), key);
-    let at = |name: &str| format!("{key}.{name}");
-    let issuer = reader.string("issuer")?.ok_or_else(|| {
-        WorkspaceError::config_invalid(&at("issuer"), "is required: the exact iss, an https URL")
-    })?;
-    split_https_url(&issuer).map_err(|p| WorkspaceError::config_invalid(&at("issuer"), p))?;
-    let namespace = reader.string("namespace")?.ok_or_else(|| {
-        WorkspaceError::config_invalid(&at("namespace"), "is required: a declared namespace")
-    })?;
-    if !namespaces.iter().any(|declared| declared.id == namespace) {
-        return Err(WorkspaceError::config_invalid(
-            &at("namespace"),
-            format!("names `{namespace}`, which no [auth.namespaces.{namespace}] table declares"),
-        ));
-    }
-    let subject_claim = reader
-        .string("subject_claim")?
-        .unwrap_or_else(|| "sub".to_owned());
-    check_subject_claim(&subject_claim)
-        .map_err(|p| WorkspaceError::config_invalid(&at("subject_claim"), p))?;
-    let verify = match reader.string("verify")?.as_deref() {
-        None | Some("jwt") => TokenCheck::Jwt,
-        Some("introspection") => TokenCheck::Introspection,
-        Some(_) => {
-            return Err(WorkspaceError::config_invalid(
-                &at("verify"),
-                "must be \"jwt\" or \"introspection\"",
-            ));
-        }
-    };
-    let algorithms = match reader.string_array("algorithms")? {
-        None => DEFAULT_ALGORITHMS.iter().map(|a| (*a).to_owned()).collect(),
-        Some(list) if list.is_empty() => {
-            return Err(WorkspaceError::config_invalid(
-                &at("algorithms"),
-                "must name at least one algorithm",
-            ));
-        }
-        Some(list) => list,
-    };
-    for (index, algorithm) in algorithms.iter().enumerate() {
-        if !SIGNING_ALGORITHMS.contains(&algorithm.as_str()) {
-            let why = if algorithm.eq_ignore_ascii_case("none") || algorithm.starts_with("HS") {
-                "is always refused: an access token is signed with a private key"
-            } else {
-                "is not an algorithm the verifier checks"
-            };
-            return Err(WorkspaceError::config_invalid(
-                &at("algorithms"),
-                format!(
-                    "names `{algorithm}`, which {why}; use {}",
-                    SIGNING_ALGORITHMS.join(", ")
-                ),
-            ));
-        }
-        if algorithms[..index].contains(algorithm) {
-            return Err(WorkspaceError::config_invalid(
-                &at("algorithms"),
-                format!("names `{algorithm}` twice"),
-            ));
-        }
-    }
-    let delegation = match reader.string("delegation")?.as_deref() {
-        None | Some("none") => Delegation::None,
-        Some("act") => Delegation::Act,
-        Some(_) => {
-            return Err(WorkspaceError::config_invalid(
-                &at("delegation"),
-                "must be \"none\" or \"act\"",
-            ));
-        }
-    };
-    let services = match table.get("services") {
-        None => None,
-        Some(Value::Table(services)) => Some(self::services(services, &at("services"))?),
-        Some(_) => {
-            return Err(WorkspaceError::config_invalid(
-                &at("services"),
-                "must be a table",
-            ));
-        }
-    };
-    let access_tokens = reader.boolean("access_tokens")?.unwrap_or(true);
-    let introspection = match (verify, table.get("introspection")) {
-        (TokenCheck::Introspection, Some(Value::Table(client))) => {
-            let at = at("introspection");
-            let reader = Reader::new(Some(client), &at);
-            let client_id = reader.string("client_id")?.ok_or_else(|| {
-                WorkspaceError::config_invalid(&format!("{at}.client_id"), "is required")
-            })?;
-            check_oauth_text(&client_id)
-                .map_err(|p| WorkspaceError::config_invalid(&format!("{at}.client_id"), p))?;
-            let client_secret_env = reader.string("client_secret_env")?.ok_or_else(|| {
-                WorkspaceError::config_invalid(&format!("{at}.client_secret_env"), "is required")
-            })?;
-            check_env_key(&client_secret_env, &format!("{at}.client_secret_env"))?;
-            Some(IntrospectionClient {
-                client_id,
-                client_secret_env,
-            })
-        }
-        (TokenCheck::Introspection, Some(_)) => {
-            return Err(WorkspaceError::config_invalid(
-                &at("introspection"),
-                "must be a table",
-            ));
-        }
-        (TokenCheck::Introspection, None) => {
-            return Err(WorkspaceError::config_invalid(
-                &at("introspection"),
-                "is required with verify = \"introspection\": { client_id, client_secret_env }, the credentials Umbel authenticates to the endpoint with",
-            ));
-        }
-        (TokenCheck::Jwt, Some(_)) => {
-            return Err(WorkspaceError::config_invalid(
-                &at("introspection"),
-                "goes with verify = \"introspection\" only",
-            ));
-        }
-        (TokenCheck::Jwt, None) => None,
-    };
-    let ca_file = match reader.string("ca_file")? {
-        Some(path) => {
-            check_file_path(&path)
-                .map_err(|p| WorkspaceError::config_invalid(&at("ca_file"), p))?;
-            Some(path)
-        }
-        None => None,
-    };
-    if !access_tokens && verify == TokenCheck::Introspection {
-        return Err(WorkspaceError::config_invalid(
-            &at("access_tokens"),
-            "must not be false with verify = \"introspection\": introspection checks access tokens",
-        ));
-    }
-    Ok(IssuerConfig {
-        alias: alias.to_owned(),
-        issuer,
-        namespace,
-        subject_claim,
-        verify,
-        algorithms,
-        delegation,
-        services,
-        introspection,
-        access_tokens,
-        ca_file,
-    })
-}
-
-fn services(table: &Table, key: &str) -> Result<ServicesConfig, WorkspaceError> {
+pub(super) fn services(table: &Table, key: &str) -> Result<ServicesConfig, WorkspaceError> {
     let reader = Reader::new(Some(table), key);
     let clients = reader.string_array("clients")?;
     let claim = match table.get("claim") {
@@ -2038,7 +1917,7 @@ pub(super) fn check_env_key(name: &str, key: &str) -> Result<(), WorkspaceError>
 }
 
 /// A client id or `acr` value: 1 to 255 visible ASCII characters.
-fn check_oauth_text(text: &str) -> Result<(), String> {
+pub(super) fn check_oauth_text(text: &str) -> Result<(), String> {
     if text.is_empty() || text.len() > MAX_OAUTH_TEXT || !text.bytes().all(|b| b.is_ascii_graphic())
     {
         return Err(format!(
@@ -2067,7 +1946,7 @@ fn check_claim_value(value: &str) -> Result<(), String> {
 }
 
 /// A `subject_claim` (4.1): a claim name that is not mutable and names someone.
-fn check_subject_claim(name: &str) -> Result<(), String> {
+pub(super) fn check_subject_claim(name: &str) -> Result<(), String> {
     check_claim_name(name)?;
     if NOT_SUBJECT_CLAIMS.contains(&name) {
         return Err(format!(
@@ -2084,9 +1963,17 @@ fn non_empty_list(
     key: &str,
     what: &str,
 ) -> Result<Vec<String>, WorkspaceError> {
-    let list = reader
-        .string_array(name)?
-        .ok_or_else(|| WorkspaceError::config_invalid(key, format!("is required: {what}")))?;
+    required_list(reader.string_array(name)?, key, what)
+}
+
+/// [`non_empty_list`] of a list already read: required, non-empty, each entry once.
+pub(super) fn required_list(
+    list: Option<Vec<String>>,
+    key: &str,
+    what: &str,
+) -> Result<Vec<String>, WorkspaceError> {
+    let list =
+        list.ok_or_else(|| WorkspaceError::config_invalid(key, format!("is required: {what}")))?;
     if list.is_empty() {
         return Err(WorkspaceError::config_invalid(
             key,
@@ -2104,7 +1991,7 @@ fn non_empty_list(
     Ok(list)
 }
 
-fn to_i64(value: u64) -> i64 {
+pub(super) fn to_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 

@@ -22,10 +22,18 @@ use crate::error::{Result, StoreError};
 pub const ENVELOPE_VERSION: u32 = 2;
 /// The envelope version memory writes use (phase 5 section 2.4): memory record version 2.
 pub const MEMORY_ENVELOPE_VERSION: u32 = 3;
-/// The newest envelope version this crate reads: version 4 holds a `local` assurance.
+/// The newest envelope version this crate reads: version 4 holds a `local` or `declared`
+/// assurance.
 pub const LATEST_ENVELOPE_VERSION: u32 = 4;
 /// The envelope version a `local` assurance needs (the Ideas host-review specification, 6.4).
 pub const LOCAL_ASSURANCE_ENVELOPE_VERSION: u32 = 4;
+/// The envelope version a `declared` assurance needs (the auth profiles specification, 6.3;
+/// D187): version 4, which version 3 readers refuse instead of misreading.
+pub const DECLARED_ASSURANCE_ENVELOPE_VERSION: u32 = 4;
+/// The most `amr` methods [`Evidence`] records: the first sixteen of the ID token's.
+pub const MAX_EVIDENCE_AMR: usize = 16;
+/// The longest `amr` method [`Evidence`] records.
+pub const MAX_EVIDENCE_AMR_CHARS: usize = 32;
 /// The longest `delegationChain` (phase 5 section 2.1).
 pub const MAX_DELEGATION_CHAIN: usize = 8;
 
@@ -135,16 +143,53 @@ pub struct Confirmation {
     pub assurance: Option<Assurance>,
 }
 
+/// How a declared assurance rule proved a person (the auth profiles specification, 6.3; D187):
+/// the rule's name, the claim its class was read from, and the ID token's `amr`. Only a
+/// `declared` assurance carries it: the standard rule's level, `verified`, names its rule, so a
+/// login it proves records no evidence and its records stay byte-identical.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Evidence {
+    /// The declared rule's name, `^[a-z][a-z0-9-]{0,31}$`, never `standard`.
+    pub rule: String,
+    /// `acr` or `acrs`.
+    pub acr_claim: String,
+    /// The ID token's `amr`: its first sixteen strings of 1 to 32 characters in `%x21-7E`, in
+    /// token order; at least one.
+    pub amr: Vec<String>,
+}
+
+impl Evidence {
+    /// Whether each field is well formed. The rule is never `standard`, whose logins record no
+    /// evidence (the strictest reading of 6.3, which lists `standard` among a rule's names).
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let mut name = self.rule.bytes();
+        let rule = self.rule.len() <= 32
+            && name.next().is_some_and(|b| b.is_ascii_lowercase())
+            && name.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && self.rule != "standard";
+        let amr = (1..=MAX_EVIDENCE_AMR).contains(&self.amr.len())
+            && self.amr.iter().all(|method| {
+                (1..=MAX_EVIDENCE_AMR_CHARS).contains(&method.len())
+                    && method.bytes().all(|b| b.is_ascii_graphic())
+            });
+        rule && matches!(self.acr_claim.as_str(), "acr" | "acrs") && amr
+    }
+}
+
 /// How a person was proven for one decision (phase 5 sections 2.4 and 7.1, owner decision 6):
 /// `terminal` (the CLI's check, `cli-terminal`) records its level and method alone; `verified`
 /// (the person page, `person-page`) also the namespace, the login's `authTime` and its `acr`;
 /// `embedder` (`library`, step 10) is the embedding application's own word for its person;
 /// from envelope version 4, `local` (the local person page, `local-page`, the Ideas host-review
-/// specification section 6.4) its level and method alone.
+/// specification section 6.4) its level and method alone, and `declared` (the person page, a
+/// login a deployer's declared rule proved; the auth profiles specification, 6.3) what
+/// `verified` records and its [`Evidence`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Assurance {
-    /// `terminal`, `verified`, `embedder` or `local`.
+    /// `terminal`, `verified`, `embedder`, `local` or `declared`.
     pub level: String,
     /// `cli-terminal`, `person-page`, `library` or `local-page`.
     pub method: String,
@@ -154,9 +199,59 @@ pub struct Assurance {
     /// The login's `auth_time`, ISO 8601 UTC, for `verified`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_time: Option<String>,
-    /// The login's `acr`, for `verified`.
+    /// The login's `acr`, for `verified` and `declared`; for `declared`, the matched value of
+    /// the rule's claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acr: Option<String>,
+    /// How a declared rule proved the person, for `declared` only (the auth profiles
+    /// specification, 6.3). Absent reads as none; a member present must be an object, so an
+    /// explicit `null` is refused, as the closed schema refuses it.
+    #[serde(
+        default,
+        deserialize_with = "present_evidence",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub evidence: Option<Evidence>,
+}
+
+/// `evidence` when the member is present: never `null`.
+fn present_evidence<'de, D>(deserializer: D) -> Result<Option<Evidence>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Evidence::deserialize(deserializer).map(Some)
+}
+
+/// Whether `text` is an identity namespace, `^[a-z][a-z0-9-]{0,31}$`, as the version 4 schema's
+/// `declaredAssurance` holds it.
+fn is_namespace(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    text.len() <= 32
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `text` is an ISO 8601 UTC timestamp as the version 4 schema's `declaredAssurance`
+/// holds `authTime`: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$`.
+fn is_utc_timestamp(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let shape = b"dddd-dd-ddTdd:dd:dd";
+    if bytes.len() < shape.len() + 1 || bytes.last() != Some(&b'Z') {
+        return false;
+    }
+    let head = bytes[..shape.len()]
+        .iter()
+        .zip(shape)
+        .all(|(b, s)| match s {
+            b'd' => b.is_ascii_digit(),
+            _ => b == s,
+        });
+    let fraction = &bytes[shape.len()..bytes.len() - 1];
+    head && match fraction.split_first() {
+        None => true,
+        Some((b'.', digits)) => !digits.is_empty() && digits.iter().all(u8::is_ascii_digit),
+        Some(_) => false,
+    }
 }
 
 impl Assurance {
@@ -169,6 +264,7 @@ impl Assurance {
             namespace: None,
             auth_time: None,
             acr: None,
+            evidence: None,
         }
     }
 
@@ -182,6 +278,7 @@ impl Assurance {
             namespace: None,
             auth_time: None,
             acr: None,
+            evidence: None,
         }
     }
 
@@ -194,6 +291,28 @@ impl Assurance {
             namespace: Some(namespace.to_owned()),
             auth_time: Some(auth_time.to_owned()),
             acr: Some(acr.to_owned()),
+            evidence: None,
+        }
+    }
+
+    /// A decision on the person page after a login a declared rule proved (the auth profiles
+    /// specification, 6.3): what [`Assurance::verified`] records and how the rule proved it. An
+    /// envelope holds it only in version 4.
+    #[must_use]
+    pub fn declared(namespace: &str, auth_time: &str, acr: &str, evidence: Evidence) -> Self {
+        Self {
+            level: "declared".to_owned(),
+            evidence: Some(evidence),
+            ..Self::verified(namespace, auth_time, acr)
+        }
+    }
+
+    /// This assurance with `evidence`; only a `declared` one is valid with it.
+    #[must_use]
+    pub fn with_evidence(self, evidence: Evidence) -> Self {
+        Self {
+            evidence: Some(evidence),
+            ..self
         }
     }
 
@@ -208,12 +327,14 @@ impl Assurance {
             namespace: None,
             auth_time: None,
             acr: None,
+            evidence: None,
         }
     }
 
     /// Whether it is one of the shapes envelope version `version` admits, each field well
-    /// formed: `terminal` and `verified` from version 3, and `local` from version 4. A decision
-    /// held outside an envelope passes the version its holder admits.
+    /// formed: `terminal` and `verified` from version 3, and `local` and `declared` from version
+    /// 4. Only `declared` carries evidence, and it always does. A decision held outside an
+    /// envelope passes the version its holder admits.
     #[must_use]
     pub fn is_valid(&self, version: u32) -> bool {
         let text = |value: &Option<String>| {
@@ -222,6 +343,9 @@ impl Assurance {
                     && !text.chars().any(|c| c.is_control() || c.is_whitespace())
             })
         };
+        if self.level != "declared" && self.evidence.is_some() {
+            return false;
+        }
         match (self.level.as_str(), self.method.as_str()) {
             ("terminal", "cli-terminal") | ("embedder", "library") => {
                 self.namespace.is_none() && self.auth_time.is_none() && self.acr.is_none()
@@ -234,6 +358,13 @@ impl Assurance {
                     && self.namespace.is_none()
                     && self.auth_time.is_none()
                     && self.acr.is_none()
+            }
+            ("declared", "person-page") => {
+                version >= DECLARED_ASSURANCE_ENVELOPE_VERSION
+                    && self.namespace.as_deref().is_some_and(is_namespace)
+                    && self.auth_time.as_deref().is_some_and(is_utc_timestamp)
+                    && text(&self.acr)
+                    && self.evidence.as_ref().is_some_and(Evidence::is_valid)
             }
             _ => false,
         }
@@ -538,8 +669,8 @@ impl Envelope {
 
     /// The fields version 3 adds: absent before it; in version 3 a `delegationChain` (possibly
     /// empty) of at most 8 `agent` or `service` entries with namespaced ids, and an `assurance` on
-    /// every `confirmation`. Version 4 holds a confirmation whose assurance is `local`, and only
-    /// that: every other envelope is version 3.
+    /// every `confirmation`. Version 4 holds a confirmation whose assurance is `local` or
+    /// `declared`, and only that: every other envelope is version 3.
     fn check_version_3_fields(&self) -> Result<()> {
         let refuse = |rule: &str| Err(StoreError::invalid(format!("provenance envelope: {rule}")));
         let assured = self
@@ -579,17 +710,17 @@ impl Envelope {
                 .is_some_and(|assurance| assurance.is_valid(self.version))
         {
             return refuse(
-                "a confirmation needs a valid assurance: terminal or verified, or local in version 4",
+                "a confirmation needs a valid assurance: terminal or verified, or local or declared in version 4",
             );
         }
-        let local = self
+        let needs_4 = self
             .confirmation
             .as_ref()
             .and_then(|confirmation| confirmation.assurance.as_ref())
-            .is_some_and(|assurance| assurance.level == "local");
-        if self.version >= LOCAL_ASSURANCE_ENVELOPE_VERSION && !local {
+            .is_some_and(|assurance| matches!(assurance.level.as_str(), "local" | "declared"));
+        if self.version >= LOCAL_ASSURANCE_ENVELOPE_VERSION && !needs_4 {
             return refuse(
-                "version 4 holds a local assurance; write any other envelope as version 3",
+                "version 4 holds a local or declared assurance; write any other envelope as version 3",
             );
         }
         Ok(())
@@ -741,6 +872,185 @@ mod tests {
             Envelope::from_value(written).unwrap(),
             confirmed(4, Assurance::local())
         );
+    }
+
+    fn evidence() -> Evidence {
+        Evidence {
+            rule: "entra-passkey".to_owned(),
+            acr_claim: "acrs".to_owned(),
+            amr: vec!["fido".to_owned(), "mfa".to_owned()],
+        }
+    }
+
+    #[test]
+    fn a_declared_assurance_needs_version_4_and_its_evidence() {
+        let declared = Assurance::declared("work", "2026-12-02T08:00:00.000Z", "c1", evidence());
+        assert_eq!(
+            (declared.level.as_str(), declared.method.as_str()),
+            ("declared", "person-page")
+        );
+        assert!(!declared.is_valid(3));
+        assert!(declared.is_valid(4));
+        // Its evidence is required, and well formed.
+        let mut bare = declared.clone();
+        bare.evidence = None;
+        assert!(!bare.is_valid(4));
+        for broken in [
+            Evidence {
+                rule: "standard".to_owned(),
+                ..evidence()
+            },
+            Evidence {
+                rule: "Entra".to_owned(),
+                ..evidence()
+            },
+            Evidence {
+                rule: String::new(),
+                ..evidence()
+            },
+            Evidence {
+                rule: "a".repeat(33),
+                ..evidence()
+            },
+            Evidence {
+                acr_claim: "amr".to_owned(),
+                ..evidence()
+            },
+            Evidence {
+                amr: Vec::new(),
+                ..evidence()
+            },
+            Evidence {
+                amr: vec!["x".to_owned(); 17],
+                ..evidence()
+            },
+            Evidence {
+                amr: vec!["a b".to_owned()],
+                ..evidence()
+            },
+            Evidence {
+                amr: vec!["x".repeat(33)],
+                ..evidence()
+            },
+        ] {
+            assert!(!broken.is_valid(), "{broken:?}");
+            let with = declared.clone().with_evidence(broken);
+            assert!(!with.is_valid(4));
+        }
+        for login in ["namespace", "auth_time", "acr"] {
+            let mut missing = declared.clone();
+            match login {
+                "namespace" => missing.namespace = None,
+                "auth_time" => missing.auth_time = None,
+                _ => missing.acr = None,
+            }
+            assert!(!missing.is_valid(4), "{login}");
+        }
+        // No other assurance carries evidence: a verified one never does.
+        let verified = Assurance::verified("work", "2026-12-02T08:00:00.000Z", "phr");
+        assert!(!verified.clone().with_evidence(evidence()).is_valid(3));
+        assert!(!verified.with_evidence(evidence()).is_valid(4));
+        assert!(!Assurance::local().with_evidence(evidence()).is_valid(4));
+        assert!(!Assurance::terminal().with_evidence(evidence()).is_valid(3));
+
+        // Version 3 refuses it; version 4 holds it beside a local one.
+        assert!(confirmed(3, declared.clone()).check("main").is_err());
+        assert!(confirmed(4, declared.clone()).check("main").is_ok());
+        let written = serde_json::to_value(confirmed(4, declared.clone())).unwrap();
+        assert_eq!(
+            written["confirmation"]["assurance"],
+            json!({
+                "level": "declared",
+                "method": "person-page",
+                "namespace": "work",
+                "authTime": "2026-12-02T08:00:00.000Z",
+                "acr": "c1",
+                "evidence": { "rule": "entra-passkey", "acrClaim": "acrs", "amr": ["fido", "mfa"] }
+            })
+        );
+        assert_eq!(
+            Envelope::from_value(written).unwrap(),
+            confirmed(4, declared)
+        );
+        // A verified assurance is written as before, with no evidence member.
+        let verified = Assurance::verified("work", "2026-12-02T08:00:00.000Z", "phr");
+        assert!(
+            serde_json::to_value(&verified)
+                .unwrap()
+                .get("evidence")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_declared_assurance_holds_the_schemas_namespace_and_auth_time() {
+        let declared = |namespace: &str, auth_time: &str| {
+            Assurance::declared(namespace, auth_time, "c1", evidence())
+        };
+        for auth_time in [
+            "2026-12-02T08:00:00Z",
+            "2026-12-02T08:00:00.000Z",
+            "2026-12-02T08:00:00.123456Z",
+        ] {
+            assert!(declared("work", auth_time).is_valid(4), "{auth_time}");
+        }
+        for (namespace, auth_time) in [
+            ("Work", "2026-12-02T08:00:00.000Z"),
+            ("work/x", "2026-12-02T08:00:00.000Z"),
+            ("1work", "2026-12-02T08:00:00.000Z"),
+            (&*"w".repeat(33), "2026-12-02T08:00:00.000Z"),
+            ("work", "yesterday"),
+            ("work", "2026-12-02T08:00:00.000+00:00"),
+            ("work", "2026-12-02 08:00:00Z"),
+            ("work", "2026-12-02T08:00:00.Z"),
+            ("work", "2026-12-02T08:00Z"),
+        ] {
+            assert!(
+                !declared(namespace, auth_time).is_valid(4),
+                "{namespace} {auth_time}"
+            );
+        }
+        // The verified arm keeps its looser reading.
+        assert!(Assurance::verified("Work", "yesterday", "phr").is_valid(3));
+    }
+
+    /// The record lane's `check_decider` (`lane.rs`) admits a decision with a declared assurance
+    /// and refuses one without its evidence.
+    #[test]
+    fn a_decision_records_a_declared_assurance_only_with_its_evidence() {
+        use crate::lane::{Decision, RecordDecision};
+        let decision = |assurance: Assurance| RecordDecision {
+            decision: Decision::Affirm,
+            by: "human:ada".to_owned(),
+            at: "2026-12-02T08:00:00.000Z".to_owned(),
+            assurance,
+            trace_id: None,
+        };
+        let declared = Assurance::declared("work", "2026-12-02T08:00:00.000Z", "c1", evidence());
+        decision(declared.clone()).check().unwrap();
+        let bare = Assurance {
+            evidence: None,
+            ..declared
+        };
+        assert!(decision(bare).check().is_err());
+    }
+
+    #[test]
+    fn evidence_is_absent_or_an_object_never_null() {
+        let assurance = |extra: serde_json::Value| {
+            let mut value = json!({ "level": "verified", "method": "person-page", "namespace": "work", "authTime": "2026-12-02T08:00:00.000Z", "acr": "phr" });
+            if let serde_json::Value::Object(map) = extra {
+                value.as_object_mut().unwrap().extend(map);
+            }
+            serde_json::from_value::<Assurance>(value)
+        };
+        assert_eq!(assurance(json!({})).unwrap().evidence, None);
+        assert!(assurance(json!({ "evidence": null })).is_err());
+        let present = assurance(
+            json!({ "evidence": { "rule": "entra-passkey", "acrClaim": "acrs", "amr": ["fido"] } }),
+        )
+        .unwrap();
+        assert_eq!(present.evidence.unwrap().rule, "entra-passkey");
     }
 
     fn version_2() -> Envelope {

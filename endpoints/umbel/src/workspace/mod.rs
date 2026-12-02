@@ -2,6 +2,7 @@
 //! workspace lock (phase 0 specification, section 2).
 
 mod access;
+mod auth_profiles;
 mod backends;
 mod call_limits;
 mod config;
@@ -24,8 +25,13 @@ use std::time::Duration;
 
 use afd::{FileJournalSink, JournalFileLock, JournalLockError};
 
+pub use crate::auth::presets::Preset;
 pub use crate::journal::WorkspaceJournalSink;
 pub use access::{AccessToken, PRINCIPAL_KINDS, ReaderEntry, check_member, parse_principal};
+pub use auth_profiles::{
+    AcrClaim, AssuranceRule, ClaimProfileConfig, ClaimsSupportedCheck, ClientIdClaim, ScopeClaim,
+    TokenIdClaim, TokenType,
+};
 pub use backends::{
     BackendConfig, BackendsConfig, CollectionSource, Connection, DEFAULT_MAX_FREEZE_MINUTES,
     DEFAULT_PG_PORT, DEFAULT_POOL_SIZE, DEFAULT_RECOVERY_DAYS, DEFAULT_ROTATE_HOURS,

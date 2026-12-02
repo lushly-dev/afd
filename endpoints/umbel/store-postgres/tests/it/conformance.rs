@@ -4,7 +4,7 @@
 //! [`PgSpaceAdmin`] implementations.
 //!
 //! Runs `run_space` + `Report::assert_space_certified` as the runtime role across all 30 space
-//! conformance groups (211 cases, 0 failures, 0 skips — including `concurrency`, `durability`,
+//! conformance groups (212 cases, 0 failures, 0 skips — including `concurrency`, `durability`,
 //! `instances`, `crash`, `rotation`, `exactness`, `memory_exactness`, `memory_erase`, and the four
 //! record-lane groups `lane`, `standing`, `matching`, `quota`), and signs the `certification.v1.json`
 //! report under the keyring's `attest` key. The eight `state_*` groups move to `Full` scope in

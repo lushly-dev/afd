@@ -18,6 +18,7 @@ mod approvals;
 mod archive;
 mod auth_keys;
 mod auth_layers;
+mod auth_profiles_config;
 mod auth_show;
 mod call_person;
 #[cfg(all(feature = "store-postgres", feature = "cli"))]

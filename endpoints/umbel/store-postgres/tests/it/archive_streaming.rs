@@ -482,13 +482,7 @@ fn streaming_import_stage_then_bind_late_versions_writer_rollback_and_in_blockin
                     equivalents: Vec::new(),
                     content_hash,
                     trace_id: Some(format!("tr-stage-confirm-{i:03}")),
-                    assurance: Some(Assurance {
-                        level: "terminal".to_owned(),
-                        method: "cli-terminal".to_owned(),
-                        namespace: None,
-                        auth_time: None,
-                        acr: None,
-                    }),
+                    assurance: Some(Assurance::terminal()),
                 },
                 &reader,
             )
