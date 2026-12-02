@@ -28,7 +28,7 @@
 	"dependencies": {
 		"@tanstack/ai": "1.4.0",
 		"@tanstack/ai-anthropic": "1.2.1",
-		"@tanstack/ai-openai": "1.1.1"
+		"@tanstack/ai-openai": "1.2.0"
 	},
 	"devDependencies": {
 		"@types/node": "^26.6.11",
