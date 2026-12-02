@@ -488,3 +488,133 @@ async fn p5_s9_6_refresh_bearer_and_close_instance_invalidate_in_flight_opens() 
 
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn modern_http_sends_mcp_param_headers_learned_from_tools_list() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let recorded_headers = Arc::new(StdMutex::new(Vec::<HashMap<String, String>>::new()));
+    let recorded_server = recorded_headers.clone();
+
+    let server = tokio::spawn(async move {
+        for index in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = stream.read(&mut buf).await.unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let mut headers = HashMap::new();
+            for line in raw.lines().skip(1) {
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                }
+            }
+            recorded_server.lock().unwrap().push(headers);
+            let body = if index == 0 {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "tools": [{
+                            "name": "mail-send",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "account": { "type": "string", "x-mcp-header": "Account" },
+                                    "retries": { "type": "integer", "x-mcp-header": "Retries" },
+                                    "label": { "type": "string", "x-mcp-header": "Label" },
+                                    "optional": { "type": "string", "x-mcp-header": "Optional" }
+                                }
+                            }
+                        }]
+                    }
+                })
+                .to_string()
+            } else {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": { "content": [], "structuredContent": { "success": true, "data": {} } }
+                })
+                .to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let entry: Access = serde_json::from_value(json!({
+        "instance": "mail",
+        "url": format!("http://127.0.0.1:{port}/mcp"),
+    }))
+    .unwrap();
+    let mounts = Mounts::new(Ok(vec![entry]));
+    let notify: Notify = Arc::new(|_, _| {});
+    let handle = mounts.open("mail", notify.clone()).await.unwrap();
+
+    let list_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {
+            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" }
+        }
+    });
+    mounts.send(handle, list_req, notify.clone()).await.unwrap();
+
+    let call_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "mail-send",
+            "arguments": {
+                "account": "work",
+                "retries": 3,
+                "label": "café",
+                "optional": null
+            },
+            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" }
+        }
+    });
+    mounts.send(handle, call_req, notify).await.unwrap();
+    mounts.close(handle).await.unwrap();
+    server.await.unwrap();
+
+    let recorded = recorded_headers.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    let call_headers = &recorded[1];
+    assert_eq!(
+        call_headers.get("mcp-protocol-version").map(String::as_str),
+        Some("2026-07-28")
+    );
+    assert_eq!(
+        call_headers.get("mcp-method").map(String::as_str),
+        Some("tools/call")
+    );
+    assert_eq!(
+        call_headers.get("mcp-name").map(String::as_str),
+        Some("mail-send")
+    );
+    assert_eq!(
+        call_headers.get("mcp-param-account").map(String::as_str),
+        Some("work")
+    );
+    assert_eq!(
+        call_headers.get("mcp-param-retries").map(String::as_str),
+        Some("3")
+    );
+    assert_eq!(
+        call_headers.get("mcp-param-label").map(String::as_str),
+        Some("=?base64?Y2Fmw6k=?=")
+    );
+    assert!(!call_headers.contains_key("mcp-param-optional"));
+}

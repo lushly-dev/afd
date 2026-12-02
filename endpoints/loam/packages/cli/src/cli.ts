@@ -24,8 +24,10 @@ export interface CliIO {
 interface Subcommand {
 	command: { inputSchema: { safeParse(input: unknown): unknown }; handler: unknown };
 	usage: string;
-	/** The options it takes, spelled on the command line, with the input key each fills. */
+	/** The string options it takes, spelled on the command line, with the input key each fills. */
 	options: Record<string, string>;
+	/** The boolean flags it takes, spelled on the command line, with the input key each fills. */
+	flags?: Record<string, string>;
 	/** The input keys its positional arguments fill, in order. */
 	positionals: string[];
 }
@@ -51,8 +53,9 @@ const SUBCOMMANDS: Record<string, Subcommand> = {
 	},
 	'deployment check': {
 		command: deploymentCheckCommand,
-		usage: 'loam deployment check <file>',
+		usage: 'loam deployment check <file> [--discover]',
 		options: {},
+		flags: { discover: 'discover' },
 		positionals: ['file'],
 	},
 	'deployment write': {
@@ -107,16 +110,24 @@ function usageFailure(message: string, usage: string = USAGE): CommandResult<nev
 }
 
 /** The input of a subcommand from its arguments. A string is a mistake to report. */
-function inputOf(subcommand: Subcommand, args: string[]): Record<string, string> | string {
+function inputOf(
+	subcommand: Subcommand,
+	args: string[]
+): Record<string, string | boolean> | string {
 	let parsed: ReturnType<typeof parseArgs>;
 	try {
 		parsed = parseArgs({
 			args,
 			allowPositionals: true,
 			strict: true,
-			options: Object.fromEntries(
-				Object.keys(subcommand.options).map((name) => [name, { type: 'string' as const }])
-			),
+			options: {
+				...Object.fromEntries(
+					Object.keys(subcommand.options).map((name) => [name, { type: 'string' as const }])
+				),
+				...Object.fromEntries(
+					Object.keys(subcommand.flags ?? {}).map((name) => [name, { type: 'boolean' as const }])
+				),
+			},
 		});
 	} catch (cause) {
 		return cause instanceof Error ? cause.message : String(cause);
@@ -124,13 +135,17 @@ function inputOf(subcommand: Subcommand, args: string[]): Record<string, string>
 	if (parsed.positionals.length > subcommand.positionals.length) {
 		return `Unexpected argument: ${parsed.positionals[subcommand.positionals.length]}`;
 	}
-	const input: Record<string, string> = {};
+	const input: Record<string, string | boolean> = {};
 	parsed.positionals.forEach((value, index) => {
 		input[subcommand.positionals[index] as string] = value;
 	});
 	for (const [name, key] of Object.entries(subcommand.options)) {
 		const value = parsed.values[name];
 		if (typeof value === 'string') input[key] = value;
+	}
+	for (const [name, key] of Object.entries(subcommand.flags ?? {})) {
+		const value = parsed.values[name];
+		if (typeof value === 'boolean') input[key] = value;
 	}
 	return input;
 }

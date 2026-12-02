@@ -52,6 +52,15 @@ export {
 	type MountAccess,
 	type StdioMountAccess,
 } from './deployment-analysis.js';
+export {
+	approvalsDiscoveryFindings,
+	type DiscoveredCommand,
+	type DiscoverInstanceFailureCode,
+	type DiscoverInstanceRequest,
+	type DiscoverInstanceResult,
+	type DiscoveryPort,
+	discoverMountedInstance,
+} from './discover-approvals.js';
 
 export interface WriteDeploymentOptions {
 	/** `loam.deployment.toml`. */

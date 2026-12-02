@@ -1,8 +1,8 @@
 //! Pre-bearer server identity verification and connection-bound loopback HTTP/1.1 transport for
 //! managed plugin engines (phase 5 no-terminal amendment, 5.2 and 5.3).
 use super::{
-    ANSWER_TIMEOUT, Notify, RESPONSE_MAX, RESULT_INVALID, UNAUTHORIZED, UNREACHABLE, event_data,
-    is_notification, next_event, response_id,
+    ANSWER_TIMEOUT, Notify, RESPONSE_MAX, RESULT_INVALID, ToolHeaders, UNAUTHORIZED, UNREACHABLE,
+    event_data, is_notification, next_event, param_decls_for, record_if_tools_list, response_id,
 };
 use crate::desktop_state::hex64;
 use bytes::Bytes;
@@ -269,12 +269,15 @@ pub(super) async fn send_verified_http(
     conn_slot: &Mutex<Option<VerifiedConn>>,
     bearer: Option<&str>,
     session: &Mutex<Option<String>>,
+    tool_headers: &ToolHeaders,
     message: &Value,
     encoded: Vec<u8>,
     notify: Notify,
 ) -> Result<Value, &'static str> {
-    let modern = crate::era::headers(message)?;
-    let held_session = if modern.is_some() {
+    let param_decls = param_decls_for(message, tool_headers).await;
+    let modern = crate::era::headers_with_params(message, param_decls.as_deref())?;
+    let is_modern = modern.is_some();
+    let held_session = if is_modern {
         None
     } else {
         session.lock().await.clone()
@@ -306,7 +309,7 @@ pub(super) async fn send_verified_http(
         builder = builder.header("Mcp-Session-Id", id.as_str());
     }
     for (name, value) in modern.into_iter().flatten() {
-        builder = builder.header(name, value);
+        builder = builder.header(name.as_ref(), value);
     }
     let request = builder
         .body(Full::new(Bytes::from(encoded)))
@@ -396,9 +399,10 @@ pub(super) async fn send_verified_http(
     })
     .await;
     match body_result {
-        Ok(Ok(Some(early))) => {
+        Ok(Ok(Some(mut early))) => {
             // SSE returned early before EOF; drop the connection so the next call re-verifies cleanly.
             *guard = None;
+            record_if_tools_list(is_modern, message, &mut early, tool_headers).await;
             return Ok(early);
         }
         Ok(Ok(None)) => {}
@@ -418,8 +422,9 @@ pub(super) async fn send_verified_http(
             Ok(Value::Null)
         };
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| RESULT_INVALID)?;
+    let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| RESULT_INVALID)?;
     if response_id(&value).is_some() && value.get("id") == message.get("id") {
+        record_if_tools_list(is_modern, message, &mut value, tool_headers).await;
         Ok(value)
     } else {
         Err(RESULT_INVALID)

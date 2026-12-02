@@ -1202,3 +1202,249 @@ async fn p5_s9_3_bearer_is_bound_to_verified_connection_and_re_proves_after_peer
         "mount_close must not open a new connection after the verified socket closed"
     );
 }
+
+#[tokio::test]
+async fn verified_http_learns_mcp_param_headers_from_json_and_sse_tools_list() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let proof_key = "ab".repeat(32);
+    let token = "sk-verified-param-0123456789abcdef";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let recorded_headers = Arc::new(StdMutex::new(Vec::<HashMap<String, String>>::new()));
+    let recorded_server = recorded_headers.clone();
+    let proof_key_server = proof_key.clone();
+
+    let server = tokio::spawn(async move {
+        // Connection 1: /health proof + JSON tools/list + tools/call + SSE tools/list (drops conn).
+        // Connection 2: /health proof + tools/call using SSE-learned declarations.
+        let mut mcp_step = 0usize;
+        for _conn in 0..2 {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            loop {
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let first_line = raw.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("");
+                if let Some(nonce) = target.strip_prefix("/health?nonce=") {
+                    let proof = compute_proof(&proof_key_server, nonce).unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nX-Loam-Proof: {proof}\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    continue;
+                }
+                let mut headers = HashMap::new();
+                for line in raw.lines().skip(1) {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                    }
+                }
+                recorded_server.lock().unwrap().push(headers);
+                mcp_step += 1;
+                match mcp_step {
+                    1 => {
+                        let body = json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": {
+                                "tools": [
+                                    {
+                                        "name": "mail-send",
+                                        "inputSchema": {
+                                            "type": "object",
+                                            "properties": {
+                                                "account": { "type": "string", "x-mcp-header": "Account" }
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "name": "bad-tool",
+                                        "inputSchema": {
+                                            "type": "object",
+                                            "properties": {
+                                                "n": { "type": "number", "x-mcp-header": "Bad" }
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        })
+                        .to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    }
+                    2 => {
+                        let body = json!({
+                            "jsonrpc": "2.0",
+                            "id": 2,
+                            "result": { "content": [], "structuredContent": { "success": true, "data": {} } }
+                        })
+                        .to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    }
+                    3 => {
+                        let event = json!({
+                            "jsonrpc": "2.0",
+                            "id": 3,
+                            "result": {
+                                "tools": [{
+                                    "name": "mail-archive",
+                                    "inputSchema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "folder": { "type": "string", "x-mcp-header": "Folder" }
+                                        }
+                                    }
+                                }]
+                            }
+                        })
+                        .to_string();
+                        let sse = format!("data: {event}\n\n");
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        break;
+                    }
+                    _ => {
+                        let body = json!({
+                            "jsonrpc": "2.0",
+                            "id": 4,
+                            "result": { "content": [], "structuredContent": { "success": true, "data": {} } }
+                        })
+                        .to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let mounts = Mounts::with_test_config(
+        Ok(vec![http_entry(
+            format!("http://127.0.0.1:{port}/mcp"),
+            Some(("loam-plugin-mount", "mail.tok_1")),
+            Some(proof_key),
+        )]),
+        Arc::new(move |_, _| Some(token.to_owned())),
+        PROOF_TIMEOUT,
+    );
+    let notify: Notify = Arc::new(|_, _| {});
+    let handle = mounts.open("mail", notify.clone()).await.unwrap();
+
+    // 1. JSON tools/list learns `mail-send` and excludes invalid `bad-tool`.
+    let listed = mounts
+        .send(
+            handle,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": { "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }
+            }),
+            notify.clone(),
+        )
+        .await
+        .unwrap();
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["mail-send"]);
+
+    // 2. tools/call sends Mcp-Param-Account over verified HTTP.
+    mounts
+        .send(
+            handle,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "mail-send",
+                    "arguments": { "account": "primary" },
+                    "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" }
+                }
+            }),
+            notify.clone(),
+        )
+        .await
+        .unwrap();
+
+    // 3. SSE tools/list learns `mail-archive`.
+    mounts
+        .send(
+            handle,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/list",
+                "params": { "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }
+            }),
+            notify.clone(),
+        )
+        .await
+        .unwrap();
+
+    // 4. tools/call sends Mcp-Param-Folder after SSE early-return reconnect.
+    mounts
+        .send(
+            handle,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "mail-archive",
+                    "arguments": { "folder": "café" },
+                    "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" }
+                }
+            }),
+            notify,
+        )
+        .await
+        .unwrap();
+
+    mounts.close(handle).await.unwrap();
+    server.await.unwrap();
+
+    let recorded = recorded_headers.lock().unwrap();
+    assert_eq!(recorded.len(), 4);
+    assert_eq!(
+        recorded[1].get("mcp-param-account").map(String::as_str),
+        Some("primary")
+    );
+    assert_eq!(
+        recorded[3].get("mcp-param-folder").map(String::as_str),
+        Some("=?base64?Y2Fmw6k=?=")
+    );
+}

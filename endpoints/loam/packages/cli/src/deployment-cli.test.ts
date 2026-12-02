@@ -5,6 +5,7 @@
  */
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli } from './cli.js';
@@ -574,5 +575,101 @@ describe('P6-E1: deployment write --host, through the bin (phase 6 specification
 		);
 		expect(code).toBe(1);
 		expect(JSON.parse(text).error.code).toBe('CLI_USAGE');
+	});
+
+	it('`deployment check --discover` refuses held commands lacking a preview (#3583)', async () => {
+		const server = createServer(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(chunk as Buffer);
+			const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+				id: number;
+				method: string;
+				params?: { name?: string };
+			};
+			let result: unknown;
+			if (msg.method === 'server/discover') {
+				result = { supportedVersions: ['2026-07-28'] };
+			} else if (msg.method === 'tools/call' && msg.params?.name === 'afd-help') {
+				result = {
+					structuredContent: {
+						success: true,
+						data: { commands: [{ name: 'draft-show' }, { name: 'draft-send' }, { name: 'wipe' }] },
+					},
+				};
+			} else if (msg.method === 'tools/call' && msg.params?.name === 'afd-detail') {
+				result = {
+					structuredContent: {
+						success: true,
+						data: [
+							{
+								name: 'draft-show',
+								mutation: false,
+								inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+							},
+							{
+								name: 'draft-send',
+								mutation: true,
+								approval: 'required',
+								inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+							},
+							{
+								name: 'wipe',
+								mutation: true,
+								approval: 'required',
+								inputSchema: { type: 'object', properties: { all: { type: 'boolean' } } },
+							},
+						],
+					},
+				};
+			}
+			res.writeHead(200, { 'Content-Type': 'application/json' });
+			res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
+		});
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+		try {
+			const address = server.address();
+			if (!address || typeof address === 'string') throw new Error('no port');
+			const url = `http://127.0.0.1:${address.port}/mcp`;
+			const paths = await layout(
+				`deployment_version = 4
+
+[apps.mail]
+app = "mailfix"
+package = "mailfix"
+prefix = "mailfix"
+audience = "person"
+transport = "http"
+url = "${url}"
+bearer_env = "LOAM_TEST_TOKEN"
+approvals = "shell"
+
+[apps.mail.commands."mailfix-draft-send"]
+expose = { agent = true }
+preview = { command = "mailfix-draft-show", input = ["draft"] }
+`,
+				{ mailfix: mountedPackage('mailfix') }
+			);
+			// Without --discover, static check passes (no network).
+			let staticOut = '';
+			const staticCode = await runCli(['deployment', 'check', paths.config], {
+				stdout: (chunk) => (staticOut += chunk),
+			});
+			expect(staticCode).toBe(0);
+			expect(JSON.parse(staticOut).success).toBe(true);
+
+			// With --discover, held command `mailfix-wipe` lacking a preview is refused.
+			let discoverOut = '';
+			const discoverCode = await runCli(['deployment', 'check', paths.config, '--discover'], {
+				stdout: (chunk) => (discoverOut += chunk),
+			});
+			expect(discoverCode).toBe(1);
+			expect(discoverOut).not.toContain(TOKEN);
+			expect(discoverOut).not.toContain(url);
+			const parsed = JSON.parse(discoverOut);
+			expect(parsed.error.code).toBe('INSTANCE_APPROVAL_UNRELEASED');
+			expect(parsed.error.details.refusals[0].key).toBe('apps.mail.commands["mailfix-wipe"]');
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
 	});
 });

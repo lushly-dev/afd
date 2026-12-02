@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { readDeployment, readProjection } from '@lushly-dev/loam-manifest/validate';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -1149,5 +1150,476 @@ package = "grad"
 			hid: true,
 			grad: undefined,
 		});
+	});
+});
+
+describe('deployment check --discover for approvals = "shell" (#3583)', () => {
+	const shellApprovalToml = (
+		url = 'http://127.0.0.1:1/mcp',
+		extraCommands = ''
+	) => `deployment_version = 4
+
+[apps.mail]
+app = "mailfix"
+package = "mailfix"
+prefix = "mailfix"
+audience = "person"
+transport = "http"
+url = "${url}"
+bearer_env = "LOAM_TEST_TOKEN"
+approvals = "shell"
+
+[apps.mail.commands."mailfix-draft-send"]
+expose = { agent = true }
+preview = { command = "mailfix-draft-show", input = ["draft"] }
+${extraCommands}`;
+
+	it('refuses held commands lacking a preview via injectable discovery port', async () => {
+		const paths = await layout(shellApprovalToml(), { mailfix: mountedPackage('mailfix') });
+		const analysis = await analyzeDeployment(paths.config, {
+			discover: async () => ({
+				ok: true,
+				commands: [
+					{
+						name: 'mailfix-draft-show',
+						mutation: false,
+						destructive: false,
+						inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+					},
+					{
+						name: 'mailfix-draft-send',
+						mutation: true,
+						approval: 'required',
+						inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+					},
+					{
+						name: 'mailfix-message-delete',
+						mutation: true,
+						destructive: true,
+						approval: 'required',
+						inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+					},
+				],
+			}),
+		});
+		expect(analysis.refusals).toEqual([]);
+		expect(analysis.instanceRefusals).toHaveLength(1);
+		expect(analysis.instanceRefusals[0]).toMatchObject({
+			code: 'INSTANCE_APPROVAL_UNRELEASED',
+			key: 'apps.mail.commands["mailfix-message-delete"]',
+		});
+		expect(analysis.instanceRefusals[0]?.suggestion).toContain('preview');
+	});
+
+	it('refuses previews naming a mutating command or missing input key', async () => {
+		const paths = await layout(shellApprovalToml(), { mailfix: mountedPackage('mailfix') });
+		const analysis = await analyzeDeployment(paths.config, {
+			discover: async () => ({
+				ok: true,
+				commands: [
+					{
+						name: 'mailfix-draft-show',
+						mutation: true,
+						inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+					},
+					{
+						name: 'mailfix-draft-send',
+						mutation: true,
+						approval: 'required',
+						inputSchema: { type: 'object', properties: { other: { type: 'string' } } },
+					},
+				],
+			}),
+		});
+		expect(analysis.instanceRefusals.map((f) => f.code)).toEqual([
+			'INSTANCE_PREVIEW_INVALID',
+			'INSTANCE_PREVIEW_INVALID',
+		]);
+	});
+
+	it('passes when every held command has a valid read preview and matching input keys', async () => {
+		const paths = await layout(shellApprovalToml(), { mailfix: mountedPackage('mailfix') });
+		const analysis = await analyzeDeployment(paths.config, {
+			discover: async () => ({
+				ok: true,
+				commands: [
+					{
+						name: 'mailfix-draft-show',
+						mutation: false,
+						destructive: false,
+						inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+					},
+					{
+						name: 'mailfix-draft-send',
+						mutation: true,
+						approval: 'required',
+						inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+					},
+				],
+			}),
+		});
+		expect(analysis.refusals).toEqual([]);
+		expect(analysis.instanceRefusals).toEqual([]);
+	});
+
+	it('discovers a live HTTP AFD server on MCP 2026-07-28 and catches unpreviewed held commands without leaking credentials', async () => {
+		const server = createServer(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(chunk as Buffer);
+			const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+				id: number;
+				method: string;
+				params?: { name?: string; arguments?: Record<string, unknown> };
+			};
+			if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+				res.writeHead(401).end();
+				return;
+			}
+			let result: unknown;
+			if (msg.method === 'server/discover') {
+				result = { supportedVersions: ['2026-07-28'] };
+			} else if (msg.method === 'tools/call' && msg.params?.name === 'afd-help') {
+				result = {
+					structuredContent: {
+						success: true,
+						data: {
+							commands: [{ name: 'draft-show' }, { name: 'draft-send' }, { name: 'account-purge' }],
+						},
+					},
+				};
+			} else if (msg.method === 'tools/call' && msg.params?.name === 'afd-detail') {
+				result = {
+					structuredContent: {
+						success: true,
+						data: [
+							{
+								name: 'draft-show',
+								mutation: false,
+								destructive: false,
+								inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+							},
+							{
+								name: 'draft-send',
+								mutation: true,
+								approval: 'required',
+								inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+							},
+							{
+								name: 'account-purge',
+								mutation: true,
+								destructive: true,
+								approval: 'required',
+								inputSchema: { type: 'object', properties: { account: { type: 'string' } } },
+							},
+						],
+					},
+				};
+			}
+			res.writeHead(200, { 'Content-Type': 'application/json' });
+			res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
+		});
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+		try {
+			const address = server.address();
+			if (!address || typeof address === 'string') throw new Error('no port');
+			const url = `http://127.0.0.1:${address.port}/mcp`;
+			const paths = await layout(shellApprovalToml(url), { mailfix: mountedPackage('mailfix') });
+			const analysis = await analyzeDeployment(paths.config, { discover: true });
+			expect(analysis.instanceRefusals).toHaveLength(1);
+			expect(analysis.instanceRefusals[0]).toMatchObject({
+				code: 'INSTANCE_APPROVAL_UNRELEASED',
+				key: 'apps.mail.commands["mailfix-account-purge"]',
+			});
+			const serialized = JSON.stringify(analysis.instanceRefusals);
+			expect(serialized).not.toContain(TOKEN);
+			expect(serialized).not.toContain(url);
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
+
+	it('never lets entry overrides downgrade a server-mutating or destructive preview target', async () => {
+		const server = createServer(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(chunk as Buffer);
+			const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+				id: number;
+				method: string;
+				params?: { name?: string };
+			};
+			let result: unknown;
+			if (msg.method === 'server/discover') {
+				result = { supportedVersions: ['2026-07-28'] };
+			} else if (msg.method === 'tools/call' && msg.params?.name === 'afd-help') {
+				result = {
+					structuredContent: {
+						success: true,
+						data: { commands: [{ name: 'draft-show' }, { name: 'draft-send' }] },
+					},
+				};
+			} else if (msg.method === 'tools/call' && msg.params?.name === 'afd-detail') {
+				result = {
+					structuredContent: {
+						success: true,
+						data: [
+							{
+								name: 'draft-show',
+								mutation: true,
+								destructive: false,
+								inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+							},
+							{
+								name: 'draft-send',
+								mutation: true,
+								approval: 'required',
+								inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+							},
+						],
+					},
+				};
+			}
+			res.writeHead(200, { 'Content-Type': 'application/json' });
+			res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
+		});
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+		try {
+			const address = server.address();
+			if (!address || typeof address === 'string') throw new Error('no port');
+			const url = `http://127.0.0.1:${address.port}/mcp`;
+			const paths = await layout(
+				shellApprovalToml(
+					url,
+					'\n[apps.mail.commands."mailfix-draft-show"]\neffects = ["inspect"]\ndestructive = false\n'
+				),
+				{ mailfix: mountedPackage('mailfix') }
+			);
+			const analysis = await analyzeDeployment(paths.config, { discover: true });
+			expect(analysis.refusals).toEqual([]);
+			expect(analysis.instanceRefusals).toHaveLength(1);
+			expect(analysis.instanceRefusals[0]).toMatchObject({
+				code: 'INSTANCE_PREVIEW_INVALID',
+				key: 'apps.mail.commands["mailfix-draft-send"].preview.command',
+			});
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
+
+	it('refuses preview.input when the held command omits inputSchema', async () => {
+		const paths = await layout(shellApprovalToml(), { mailfix: mountedPackage('mailfix') });
+		const analysis = await analyzeDeployment(paths.config, {
+			discover: async () => ({
+				ok: true,
+				commands: [
+					{ name: 'mailfix-draft-show', mutation: false, destructive: false },
+					{ name: 'mailfix-draft-send', mutation: true, approval: 'required' },
+				],
+			}),
+		});
+		expect(analysis.instanceRefusals).toHaveLength(1);
+		expect(analysis.instanceRefusals[0]).toMatchObject({
+			code: 'INSTANCE_PREVIEW_INVALID',
+			key: 'apps.mail.commands["mailfix-draft-send"].preview.input',
+		});
+	});
+
+	it('stops on 401 MOUNT_UNAUTHORIZED without sending initialize and skips discovery on credential refusal', async () => {
+		const methods: string[] = [];
+		const server = createServer(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(chunk as Buffer);
+			const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { method: string };
+			methods.push(msg.method);
+			res.writeHead(401).end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+		try {
+			const address = server.address();
+			if (!address || typeof address === 'string') throw new Error('no port');
+			const url = `http://127.0.0.1:${address.port}/mcp`;
+			const paths = await layout(shellApprovalToml(url), { mailfix: mountedPackage('mailfix') });
+			const analysis = await analyzeDeployment(paths.config, { discover: true });
+			expect(methods).toEqual(['server/discover']);
+			expect(analysis.instanceRefusals).toHaveLength(1);
+			expect(analysis.instanceRefusals[0]?.code).toBe('MOUNT_UNAUTHORIZED');
+			expect(JSON.stringify(analysis.instanceRefusals)).not.toContain(url);
+			expect(JSON.stringify(analysis.instanceRefusals)).not.toContain(TOKEN);
+
+			// Unset bearer_env: credential refusal goes to `refusals` and discovery is skipped.
+			delete process.env.LOAM_TEST_TOKEN;
+			methods.length = 0;
+			const missingCred = await analyzeDeployment(paths.config, { discover: true });
+			expect(methods).toEqual([]);
+			expect(missingCred.refusals.map((f) => f.code)).toContain('DEPLOYMENT_CREDENTIAL_UNREADABLE');
+			expect(missingCred.instanceRefusals).toEqual([]);
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
+
+	it('falls back to MCP 2025-06-18 initialize with SSE responses and to plain MCP tools/list', async () => {
+		const server = createServer(async (req, res) => {
+			if (req.method === 'DELETE') {
+				res.writeHead(200).end();
+				return;
+			}
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(chunk as Buffer);
+			const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+				id?: number;
+				method: string;
+				params?: { name?: string };
+			};
+			if (msg.method === 'notifications/initialized') {
+				res.writeHead(202).end();
+				return;
+			}
+			if (msg.method === 'server/discover') {
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end(
+					JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'nope' } })
+				);
+				return;
+			}
+			if (msg.method === 'initialize') {
+				const event = JSON.stringify({
+					jsonrpc: '2.0',
+					id: msg.id,
+					result: { protocolVersion: '2025-06-18' },
+				});
+				res.writeHead(200, {
+					'Content-Type': 'text/event-stream',
+					'Mcp-Session-Id': 'sess-legacy',
+				});
+				res.end(`data: ${event}\n\n`);
+				return;
+			}
+			if (msg.method === 'tools/call' && msg.params?.name === 'afd-help') {
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end(
+					JSON.stringify({
+						jsonrpc: '2.0',
+						id: msg.id,
+						error: { code: -32602, message: 'unknown tool' },
+					})
+				);
+				return;
+			}
+			if (msg.method === 'tools/list') {
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end(
+					JSON.stringify({
+						jsonrpc: '2.0',
+						id: msg.id,
+						result: {
+							tools: [
+								{
+									name: 'draft-show',
+									annotations: { readOnlyHint: true },
+									inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+								},
+								{
+									name: 'draft-send',
+									inputSchema: { type: 'object', properties: { draft: { type: 'string' } } },
+								},
+							],
+						},
+					})
+				);
+				return;
+			}
+			res.writeHead(404).end();
+		});
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+		try {
+			const address = server.address();
+			if (!address || typeof address === 'string') throw new Error('no port');
+			const url = `http://127.0.0.1:${address.port}/mcp`;
+			// Untrusted plain-MCP `annotations.readOnlyHint: true` alone is refused (T43/D65/D156).
+			const untrustedPaths = await layout(shellApprovalToml(url), {
+				mailfix: mountedPackage('mailfix'),
+			});
+			const untrusted = await analyzeDeployment(untrustedPaths.config, { discover: true });
+			expect(untrusted.refusals).toEqual([]);
+			expect(untrusted.instanceRefusals).toHaveLength(1);
+			expect(untrusted.instanceRefusals[0]).toMatchObject({
+				code: 'INSTANCE_PREVIEW_INVALID',
+				key: 'apps.mail.commands["mailfix-draft-send"].preview.command',
+			});
+
+			// With a deployer `effects = ["inspect"]` override, the plain-MCP read preview is accepted.
+			const overriddenPaths = await layout(
+				shellApprovalToml(
+					url,
+					'\n[apps.mail.commands."mailfix-draft-show"]\neffects = ["inspect"]\n'
+				),
+				{ mailfix: mountedPackage('mailfix') }
+			);
+			const overridden = await analyzeDeployment(overriddenPaths.config, { discover: true });
+			expect(overridden.refusals).toEqual([]);
+			expect(overridden.instanceRefusals).toEqual([]);
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
+
+	it('discovers a live stdio server and handles immediate-exit EPIPE without leaking command line', async () => {
+		const stdioServerScript = `
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id === undefined) return;
+  let result;
+  if (msg.method === 'server/discover') result = { supportedVersions: ['2026-07-28'] };
+  else if (msg.params?.name === 'afd-help') result = { structuredContent: { success: true, data: { commands: [{ name: 'draft-show' }, { name: 'draft-send' }, { name: 'purge' }] } } };
+  else if (msg.params?.name === 'afd-detail') result = { structuredContent: { success: true, data: [
+    { name: 'draft-show', mutation: false, inputSchema: { type: 'object', properties: { draft: { type: 'string' } } } },
+    { name: 'draft-send', mutation: true, approval: 'required', inputSchema: { type: 'object', properties: { draft: { type: 'string' } } } },
+    { name: 'purge', mutation: true, approval: 'required', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } },
+  ] } };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');
+});
+`;
+		const stdioToml = (command: string[]) => `deployment_version = 4
+
+[host]
+kind = "desktop"
+
+[apps.mail]
+app = "mailfix"
+package = "mailfix"
+prefix = "mailfix"
+audience = "person"
+transport = "stdio"
+command = ${JSON.stringify(command)}
+approvals = "shell"
+
+[apps.mail.commands."mailfix-draft-send"]
+expose = { agent = true }
+preview = { command = "mailfix-draft-show", input = ["draft"] }
+`;
+		const livePaths = await layout(stdioToml([process.execPath, '-e', stdioServerScript]), {
+			mailfix: mountedPackage('mailfix', 'stdio'),
+		});
+		const live = await analyzeDeployment(livePaths.config, { desktop: {}, discover: true });
+		expect(live.refusals).toEqual([]);
+		expect(live.instanceRefusals).toHaveLength(1);
+		expect(live.instanceRefusals[0]).toMatchObject({
+			code: 'INSTANCE_APPROVAL_UNRELEASED',
+			key: 'apps.mail.commands["mailfix-purge"]',
+		});
+
+		// Immediate-exit child triggers EPIPE on stdin without crashing and without leaking command args.
+		const secretArg = 'secret-stdio-workspace-path-3583';
+		const exitPaths = await layout(
+			stdioToml([process.execPath, '-e', 'process.exit(0)', secretArg]),
+			{ mailfix: mountedPackage('mailfix', 'stdio') }
+		);
+		const exited = await analyzeDeployment(exitPaths.config, { desktop: {}, discover: true });
+		expect(exited.instanceRefusals).toHaveLength(1);
+		expect(exited.instanceRefusals[0]?.code).toBe('MOUNT_UNREACHABLE');
+		expect(JSON.stringify(exited.instanceRefusals)).not.toContain(secretArg);
 	});
 });

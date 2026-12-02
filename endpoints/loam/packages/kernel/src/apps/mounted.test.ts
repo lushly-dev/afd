@@ -4,7 +4,7 @@ import { MemoryJournalSink } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestV1, ProjectionV3 } from '@lushly-dev/loam-manifest';
 import { MemoryAdapter } from '@lushly-dev/local-db';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { INTERNAL_COMMANDS } from '../commands.js';
 import { createKernelParts } from '../kernel.js';
@@ -26,6 +26,7 @@ import {
 	AUTO_DISCOVERY_MS,
 	boundRecorded,
 	createMountedHost,
+	DISCOVERY_DEADLINE_MS,
 	DISCOVERY_LIMITS,
 	discoverInstance,
 	flagsOf,
@@ -2494,5 +2495,54 @@ describe('R1 and R3: a replay reaches no port, and a kept kernel is live again',
 		expect((await kernel.call('app-instance-refresh', { instance: 'work' })).success).toBe(true);
 		expect((await kernel.call('work-a-read', {})).success).toBe(true);
 		await kernel.dispose();
+	});
+});
+
+describe('late mounted transport past discovery deadline (#3583)', () => {
+	it('closes a transport that ports.mountTransport resolves after the 10 s discovery deadline', async () => {
+		const controllers: AbortController[] = [];
+		const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+			const controller = new AbortController();
+			controllers.push(controller);
+			return controller.signal;
+		});
+		try {
+			let resolveLate: ((transport: MountTransport) => void) | undefined;
+			const close = vi.fn(async () => {});
+			const lateTransport: MountTransport = {
+				connect: vi.fn(async () => ({ protocolVersion: '2025-06-18' })),
+				listTools: vi.fn(async () => []),
+				callTool: vi.fn(async () => ({ structuredContent: { success: true, data: {} } })),
+				close,
+			};
+			const { kernel } = await boot({
+				work: () =>
+					new Promise<MountTransport>((resolve) => {
+						resolveLate = resolve;
+					}),
+			});
+			const pending = kernel.call('app-instance-refresh', { instance: 'work' });
+			// Wait until `ports.mountTransport` has been invoked under the discovery deadline signal.
+			await vi.waitFor(() => expect(resolveLate).toBeDefined());
+			expect(timeoutSpy).toHaveBeenCalledWith(DISCOVERY_DEADLINE_MS);
+			// Fire the discovery deadline signal before `ports.mountTransport` resolves.
+			for (const controller of controllers) {
+				controller.abort(
+					new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+				);
+			}
+			const result = await pending;
+			expect(result.success).toBe(false);
+			expect(result.error?.code).toBe('MOUNT_TIMEOUT');
+			expect(close).not.toHaveBeenCalled();
+
+			// Now the slow mountTransport finally resolves past the deadline.
+			resolveLate?.(lateTransport);
+			await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+			expect(lateTransport.connect).not.toHaveBeenCalled();
+			await kernel.dispose();
+		} finally {
+			timeoutSpy.mockRestore();
+		}
 	});
 });
