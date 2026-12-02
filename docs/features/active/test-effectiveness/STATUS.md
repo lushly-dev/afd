@@ -48,6 +48,71 @@ the decisions taken since.
 
 ## Findings
 
+### 2026-12-02: phase 2 and phase 6 exit walks
+
+- **Phase 2 exit walk** (`gate-outcome-collect --since-days 4 --source reviews --source runs
+  --source main` on `shadow-3`, 14 requests, 2026-11-29 to 2026-12-02, reading this machine's
+  local `proofs.jsonl` and `runs.jsonl` into a scratch state dir):
+  - Across all 187 reviewed pull requests merged from #3333 (`2026-11-29T23:13:16Z`) onward
+    (2,294 valid defects plus 278 valid `missing-test`): 0 missing reviewed-state `tree` IDs, 0
+    missing defect `decision`s, and 0 `no-check` entries without a `reason`.
+  - Walking valid defects in merge order from #3333 stops at 149 valid defects across 19 pull
+    requests (#3333 through #3424; 187 valid findings including `missing-test`):
+    - First `no-check` with its reason: #3333 finding 5 (`claim`, tree
+      `784a28746919507ab1364ed6cf8115369354e9c8`, `no-check` / `judgment`).
+    - First proof cited in a block without a local proof line on `shadow-3`: #3333 finding 1
+      (`logic`, run `119e2f93-7e4f-43f9-bcc2-c9bb7a174210`), reported `claimed`
+      (`check-unproven`).
+    - First `check-added` with a `recorded` `failed-as-expected` proof: #3424 finding 4
+      (`contract`, tree `5e954abbc1b440694a0c7ff988c92db21c7a5687`, run
+      `a9dd8ed1-4e87-48dd-826e-f38cab3d8eac` matched in `shadow-3`'s `proofs.jsonl`), confirmed
+      by `gate-outcome-report --days 4 --by class --pull-request 3424` (`check-added: 3`,
+      `proof_runs: {recorded: 3, claimed: 0}`).
+  - Over the whole 4-day window (`--days 4 --by class`): 388 merged pull requests (192 reviewed,
+    53 unreviewed, 143 unreadable pre-rollout `no-block`), 2,404 valid defects (73 `check-added`,
+    1,216 `check-unproven`, 1,078 `no-check`, 37 `deferred`, 0 `open`), and 1,119 cited proofs
+    (88 `recorded` on `shadow-3`, 1,031 `claimed`). On those 2,404 valid defects,
+    `checks_on_state` is 2,378 `not-run`, 25 `unknown` and 1 `passed` (`concurrency`); `not-run`
+    here means no verify run or proof on `shadow-3` answered for that tree, and other machines'
+    runs were not read.
+  - Record hygiene check: the collected `record.jsonl` (655 lines), local `proofs.jsonl` (110
+    lines) and local `runs.jsonl` (376 lines) hold zero `stdout`/`stderr`/`output`/`log`/`body`/
+    `diff`/`content` fields and zero command output or file contents.
+- **Phase 6 exit walk** (`report-test-changes.mjs --prove-added` on `origin/main` @ `c67e53d61`,
+  `BOTCORE_PROOF_STATE` pointed at a scratch folder):
+  - Ran 20 completed merged changes adding test cases across JS/TS (`node --test` and Vitest),
+    Python (`pytest`) and Rust (`cargo`):
+    - JS/TS scripts (`node --test`): `4045fc04d` (#3783), `17d1504c2` (#3766), `6be5aaaea`
+      (#3757), `b1063e7d0` (#3764), `390ed05aa` (#3728), `bc138ef95` (#3661), `b858069b0`
+      (#3658), `6ea70a250` (#3771), `68cb48ddf` (#3807), `c12bd485b` (#3815), `a482dab53` (#3781).
+    - TS packages (Vitest) and mixed JS/TS + Python: `897e5a456` (#3769), `6a31bd734` (#3733),
+      `9254e1904` (#3800), `519e39160` (#3774), `007284115` (#3794).
+    - Python (`pytest`) and Rust (`cargo`): `5d49dcc50` (#3743), `13e9ee1f5` (#3643), `fe586d3bc`
+      (#3615), `ae2871bb1` (#3564).
+  - Of 243 added test declarations across the 20 commits, 235 were named and classified: 19
+    commits matched every added case, while `fe586d3bc` (#3615) added 37 and reported 29. Eight
+    `def test_` declarations in `endpoints/botcore/tests/test_gate_outcome_report_pairs_regressions.py`
+    were omitted because `extractPythonTestCases` (`scripts/report-test-changes-proof.mjs`)
+    strips from `#` before looking for the closing `"""`, so a one-line docstring containing `#`
+    hides the following test until the next `"""` (filed as #3866 under #1387). Across the 235
+    reported cases: 51 `failed-as-expected` (45 JS/TS, 6 Python), 13 `passed-without-the-change`
+    (8 JS/TS, 3 Python, 2 Rust; regression-pin/guard cases such as #3564's two `saphyr-parser
+    0.4.1` frontmatter pins), 171 `failed-otherwise` (84 JS/TS, 87 Python: 163 base-tree
+    load/setup failures from names or modules the base lacks or a failed setup, plus 2 unrun
+    `python/tests/test_tasks_client.py` cases in #3743 and 6 unrun
+    `endpoints/botcore/tests/test_gate_outcome_report_pairs.py` cases in #3615), 0
+    `could-not-replay` and 0 `timed-out`. The Markdown `### Added test proof` section was
+    verified directly on `6a31bd734` (#3733), listing every added case with its file, line and
+    result.
+  - Planted tautology test (`it('planted tautology asserts nothing', () => {});` appended to
+    `scripts/findings.test.mjs`, then restored): `report-test-changes.mjs --base origin/main
+    --prove-added` reported `passed-without-the-change` with the reviewer-reason prompt.
+  - Heavy-unit wall time (for "Not yet known"): four additional candidate commits hit the walk
+    harness's 180–300 s script cap on a fresh proof worktree without prebuilt artifacts
+    (`4f283bb9d` and `dd15baba8` C++ fresh CMake builds, `cd6767466` Umbel components Rust crate
+    build, and `0622bbeb7` full `botcore-factory.yml` suite); `botcore disk-remove-proof --repo .`
+    confirmed zero orphaned proof worktrees afterward.
+
 ### 2026-11-29: what the gates missed while phase 2 was built
 
 - Two changes that each passed every gate broke the proof together, and no pull request's or
@@ -356,7 +421,7 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   other cases `unknown`, so only a verify run on the reviewed tree says the check passed.
 
 - Hardening the findings record, `where: local` by check, and resumable PR listing (#3324):
-  PR #3499. Free-text fields in `review`, `proof` and `verify` lines resolve against the
+  merged in #3499. Free-text fields in `review`, `proof` and `verify` lines resolve against the
   default branch's known checks and commands (with `covered_by` also accepting path-shaped
   repository paths) and keep `digest:<16hex>` otherwise, failing closed on write and report
   read; `gate-outcome-report --by check --where local` tallies local `pnpm verify` runs and
@@ -376,7 +441,7 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   - A command whose runner ran no test is `failed-otherwise`, not a catch, whatever its exit
     (#3539, in #3757): vitest, vite, jest, pytest and node:test lines that say so, and test files
     that did not load. A command run from a package's folder may name a file by its path there.
-    Three narrower shapes are left for #3748.
+    Three narrower shapes were fixed in #3812 (#3748).
   - A step that hangs is stopped at `--timeout` (default 1800 s), with its whole process tree,
     by `taskkill /T /F` on Windows (#3665, in #3771). The check's step is recorded `timed-out`.
   - A browser or e2e test file goes to the planned step whose script runs it (#3696, in #3766).
@@ -387,8 +452,10 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
 - The exit walk: the `valid` findings of pull requests merged after the block lands, walked to the
   end in order, at least ten and until one is `check-added` with a `recorded`
   `failed-as-expected` and one is `no-check` with its reason, each with the tree id of its
-  reviewed state, what the checks had done, a disposition and a decision: not started; after
-  #3187 and #3188.
+  reviewed state, what the checks had done, a disposition and a decision: completed on 2026-12-02
+  (see the finding of 2026-12-02: 149 valid defects across 19 PRs, #3333 through #3424, with 0
+  missing `tree` IDs or decisions, plus record-hygiene check across `record.jsonl`, `proofs.jsonl`
+  and `runs.jsonl`).
 
 ## Phase 3. What changed after a failure, and what review did
 
@@ -403,11 +470,11 @@ Order: #3487 has no dependency on #3324 or the other phase 3 pieces. #3488 follo
   merged in #3566.
 
 - Reporting check failure labels, catches, `findings_passed`, review comparison, and pair examples
-  in `gate-outcome-report --by check` (#3489): implemented in `report_pairs.py` and wired into
-  `report_checks.py` and `report.py` (`failures`, `labels`, `catches`, `findings_passed`,
-  `review`, `review_by_model`, `review_rates`, `coverage.named_tests_share`, bounded pair
-  `examples`); scenarios 06 and 10 run in `test_gate_outcome_scenarios.py` with zero `WAITING`
-  entries.
+  in `gate-outcome-report --by check` (#3489): merged in #3615; implemented in `report_pairs.py`
+  and wired into `report_checks.py` and `report.py` (`failures`, `labels`, `catches`,
+  `findings_passed`, `review`, `review_by_model`, `review_rates`, `coverage.named_tests_share`,
+  bounded pair `examples`); scenarios 06 and 10 run in `test_gate_outcome_scenarios.py` with zero
+  `WAITING` entries.
 
 - The exit audit: every fifth pair in a real record read blind from logs and pull requests, with
   per-label agreement reported and any label disagreeing in more than one case in ten narrowed or
@@ -421,18 +488,19 @@ The owner's decisions 2 and 3 were made on 2026-11-29. Order: #3490 follows #332
 
 - Format 2 gate decisions (`trigger-narrowed`, `moved-to-daily`, `kept`, `restored`, `retired`),
   workflow-change guard in `pnpm check`, `prepare-pr` step 9 owner hold, and factory lane
-  `gate-change` hold (#3490): implemented in `scripts/gate-decisions.mjs`,
+  `gate-change` hold (#3490): merged in #3554; implemented in `scripts/gate-decisions.mjs`,
   `scripts/gate-decisions-workflows.mjs`, Botcore's `gate_outcome/decisions.py`, `prepare-pr`, and
   `botcore-factory`.
 
 - `gate-outcome-replay` and full `--by decision` tracking (`holding`, `kept`, `contradicted`,
-  `superseded`, `due`, `since`, `undecided`), with scenarios 07 and 08 (#3491): implemented in
-  `gate_outcome/replay.py`, `gate_outcome/report_decisions.py`, `gate_outcome/collect.py` (`paths`
-  lines), `gate_outcome/record.py`, and `gate_outcome/report_classes.py`; scenarios 07 and 08 run
-  in `test_gate_outcome_scenarios.py` with zero `WAITING` entries.
+  `superseded`, `due`, `since`, `undecided`), with scenarios 07 and 08 (#3491): merged in #3657;
+  implemented in `gate_outcome/replay.py`, `gate_outcome/report_decisions.py`,
+  `gate_outcome/collect.py` (`paths` lines), `gate_outcome/record.py`, and
+  `gate_outcome/report_classes.py`; scenarios 07 and 08 run in `test_gate_outcome_scenarios.py`
+  with zero `WAITING` entries.
 
 - `triage-issues` reading contradicted and due decisions and filing sub-issues under #1387
-  (#3492): implemented in `scripts/triage-gate-decisions.mjs`,
+  (#3492): merged in #3661; implemented in `scripts/triage-gate-decisions.mjs`,
   `scripts/triage-gate-decisions.test.mjs`, and `.claude/skills/triage-issues/SKILL.md` (`check`
   proposes read-only, `file` creates sub-issues under `#1387` with GraphQL `addSubIssue` readback
   and exact marker/title deduplication, skipping cleanly when no gate-outcome record exists).
@@ -443,10 +511,15 @@ The owner's decisions 2 and 3 were made on 2026-11-29. Order: #3490 follows #332
   `by_type`, `by_unit`), authoring-session attribution from skill-usage (`coverage.attributed_share`
   and `coverage.models`, single-session authoring rule with `mixed`/`unknown` kept apart), and
   per-check `changes` and `catches_per_100_changes` (fold-invariant), with scenario 09 (#3493):
-  implemented on `lush/gate-outcome-compare-periods-3493` (in review).
+  merged in #3643.
 
 ## Phase 6. Every added test
 
-- Every added test case proven against base source (`report-test-changes.mjs --prove-added` + `scripts/findings-prove-added.mjs`, reviewer guidance in `review-code` / `maintain-gates` / `prepare-pr`): #3494 (in progress on `lush/prove-added-tests-3494`).
+- Every added test case proven against base source (`report-test-changes.mjs --prove-added` +
+  `scripts/findings-prove-added.mjs`, reviewer guidance in `review-code` / `maintain-gates` /
+  `prepare-pr`): merged in #3542 (#3494).
 
-- Phase 6 exit walk (twenty merged changes that add test cases + planted tautology test): not started; after #3494 merges.
+- Phase 6 exit walk (twenty merged changes that add test cases + planted tautology test):
+  in progress, blocked on #3866 (see the finding of 2026-12-02: 19 of 20 completed commits matched
+  every added case and the planted tautology reported `passed-without-the-change`, while #3615
+  omitted 8 Python cases because of #3866; re-run #3615 once #3866 lands).
