@@ -1,0 +1,168 @@
+{
+	"a11y": {
+		"axe": {
+			"basis": "observed",
+			"exceptions": [],
+			"violations": 0
+		},
+		"role": [],
+		"statements": [
+			{
+				"basis": "authored",
+				"id": "undo-notice.announce",
+				"text": "The heading and message sit in a polite role=status region, announced when its text changes (mount before setting message to announce reliably). The undo and dismiss buttons sit outside that region so they are not read twice."
+			},
+			{
+				"basis": "authored",
+				"id": "undo-notice.heading",
+				"text": "heading renders inside the alert's p title, not a heading element, so it does not change the page outline."
+			}
+		]
+	},
+	"api": {
+		"attributes": [
+			{
+				"basis": "observed",
+				"default": false,
+				"name": "busy",
+				"property": "busy",
+				"rules": [
+					"taxonomy.busy"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": false,
+				"name": "dismissible",
+				"property": "dismissible",
+				"rules": [
+					"taxonomy.dismissible"
+				],
+				"type": "boolean"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "heading",
+				"property": "heading",
+				"rules": [
+					"taxonomy.heading"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "",
+				"name": "message",
+				"property": "message",
+				"rules": [
+					"taxonomy.message"
+				],
+				"type": "string"
+			},
+			{
+				"basis": "observed",
+				"default": "Undo",
+				"name": "undo-label",
+				"property": "undoLabel",
+				"rules": [
+					"taxonomy.undo-label"
+				],
+				"type": "string"
+			}
+		],
+		"commands": [],
+		"cssProperties": [],
+		"events": [
+			{
+				"basis": "declared",
+				"description": "Emitted when the dismiss control is activated, while dismissible is set and busy is not.",
+				"name": "dismiss"
+			},
+			{
+				"basis": "declared",
+				"description": "Emitted when the undo button is activated, unless busy is set.",
+				"name": "undo"
+			}
+		],
+		"slots": []
+	},
+	"examples": [
+		{
+			"basis": "observed",
+			"from": "components-undo-notice--dismissible",
+			"html": "<div style=\"max-inline-size: 32rem;\"><violet-undo-notice dismissible heading=\"Draft deleted\" message=\"Quarterly planting plan was moved to trash.\" undo-label=\"Undo\"></violet-undo-notice></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-undo-notice--overview",
+			"html": "<div style=\"max-inline-size: 32rem;\"><violet-undo-notice heading message=\"Archived 3 completed todos.\" undo-label=\"Undo\"></violet-undo-notice></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-undo-notice--pattern-undo-offer",
+			"html": "<div style=\"max-inline-size: 32rem;\"><violet-undo-notice heading message=\"Todo marked complete.\" undo-label=\"Undo\"></violet-undo-notice></div>"
+		}
+	],
+	"format": 2,
+	"gaps": [
+		{
+			"kind": "role"
+		}
+	],
+	"import": "@lushly-dev/violet-elements",
+	"patterns": [
+		{
+			"keep": [
+				{
+					"basis": "verified",
+					"id": "undo-offer.keep.status-region"
+				},
+				{
+					"basis": "verified",
+					"id": "undo-offer.keep.undo-operable"
+				},
+				{
+					"basis": "verified",
+					"id": "undo-offer.keep.fits-narrow"
+				},
+				{
+					"basis": "ungated",
+					"id": "undo-offer.keep.invokes-undo-command"
+				}
+			],
+			"library": "afd-defaults",
+			"pattern": "undo-offer"
+		}
+	],
+	"rules": [
+		"import.root",
+		"taxonomy.busy",
+		"taxonomy.dismissible",
+		"taxonomy.heading",
+		"taxonomy.message",
+		"taxonomy.undo-label",
+		"theme.install"
+	],
+	"status": "stable",
+	"summary": "Polite status notice with an operable undo button and optional dismiss control, built on an info violet-alert.",
+	"tag": "violet-undo-notice",
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "undo-notice.plain-properties",
+			"text": "It takes plain text and knows nothing about commands. Map a reversible result yourself: describe what happened in message (with an optional heading) and invoke the result's undoCommand with its undoArgs when undo fires."
+		},
+		{
+			"basis": "authored",
+			"id": "undo-notice.undo",
+			"text": "Always renders an undo button labelled by undo-label (default \"Undo\") that fires undo. While busy it shows a spinner, is described as \"Working\", ignores clicks and keeps focus. Clear busy, and remove the notice, yourself."
+		},
+		{
+			"basis": "authored",
+			"id": "undo-notice.dismiss",
+			"text": "dismissible shows the alert's \"Dismiss alert\" button and fires dismiss once from the host without removing the notice (remove it and move focus yourself). While busy, the dismiss button is hidden and dismiss is not fired."
+		}
+	]
+}

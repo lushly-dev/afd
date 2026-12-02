@@ -113,7 +113,7 @@ async fn the_export_is_served_whole_beside_the_example_library() {
     );
     assert_eq!(
         committed.len(),
-        80,
+        81,
         "B4's pack covers every tag of the library"
     );
 }

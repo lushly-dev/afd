@@ -49160,6 +49160,215 @@
           }
         }
       ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "src/undo-notice/violet-undo-notice.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "description": "A completed reversible action shown in a polite status notice with an immediate Undo button.\nIt takes plain properties and knows nothing about commands: an application maps a reversible\nresult's summary onto it and invokes its undo action when `undo` fires.",
+          "name": "VioletUndoNotice",
+          "cssParts": [
+            {
+              "description": "The violet-alert surface.",
+              "name": "alert"
+            },
+            {
+              "description": "The optional heading text.",
+              "name": "heading"
+            },
+            {
+              "description": "What changed and can be undone.",
+              "name": "message"
+            },
+            {
+              "description": "The undo button.",
+              "name": "undo-button"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "#alert",
+              "privacy": "private",
+              "type": {
+                "text": "VioletAlert | null"
+              },
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "busy",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "busy",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "dismissible",
+              "type": {
+                "text": "boolean"
+              },
+              "privacy": "public",
+              "default": "false",
+              "attribute": "dismissible",
+              "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "handleDismiss",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "Re-emits the inner alert's `dismiss` from this host, suppressing it while busy."
+            },
+            {
+              "kind": "method",
+              "name": "handleUndo",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Fires `undo`, unless an undo is already under way."
+            },
+            {
+              "kind": "field",
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "heading",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "message",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"\"",
+              "attribute": "message",
+              "reflects": true
+            },
+            {
+              "kind": "field",
+              "name": "undoLabel",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "default": "\"Undo\"",
+              "attribute": "undo-label",
+              "reflects": true
+            }
+          ],
+          "events": [
+            {
+              "description": "Emitted when the undo button is activated, unless busy is set.",
+              "name": "undo"
+            },
+            {
+              "description": "Emitted when the dismiss control is activated, while dismissible is set and busy is not.",
+              "name": "dismiss"
+            }
+          ],
+          "superclass": {
+            "name": "FASTElement",
+            "package": "@lushly-dev/fast-element"
+          },
+          "summary": "Polite status notice with an operable undo button and optional dismiss control, built on violet-alert.",
+          "attributes": [
+            {
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "heading"
+            },
+            {
+              "name": "message",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"\"",
+              "fieldName": "message"
+            },
+            {
+              "name": "undo-label",
+              "type": {
+                "text": "string"
+              },
+              "default": "\"Undo\"",
+              "fieldName": "undoLabel"
+            },
+            {
+              "name": "busy",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "busy"
+            },
+            {
+              "name": "dismissible",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "fieldName": "dismissible"
+            }
+          ],
+          "customElement": true,
+          "tagName": "violet-undo-notice",
+          "slots": []
+        },
+        {
+          "kind": "variable",
+          "name": "violetUndoNoticeDefinition",
+          "default": "{ name: \"violet-undo-notice\", template, styles, } satisfies PartialFASTElementDefinition",
+          "description": "The FAST definition of `<violet-undo-notice>`; `defineVioletUndoNotice` in `./violet-undo-notice.define` registers it."
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "VioletUndoNotice",
+          "declaration": {
+            "name": "VioletUndoNotice",
+            "module": "src/undo-notice/violet-undo-notice.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "violetUndoNoticeDefinition",
+          "declaration": {
+            "name": "violetUndoNoticeDefinition",
+            "module": "src/undo-notice/violet-undo-notice.ts"
+          }
+        }
+      ]
     }
   ]
 }

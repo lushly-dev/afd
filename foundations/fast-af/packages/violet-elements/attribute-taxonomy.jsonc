@@ -474,7 +474,7 @@
       "definition": "Provides the primary title text for a component that owns an internal heading treatment.",
       "useFor": ["empty states", "callouts", "other surfaces with a compact owned title slot"],
       "doNotUseFor": ["slotted arbitrary heading markup when the consumer should control semantics directly", "button labels"],
-      "usedBy": ["violet-empty-state", "violet-error-notice", "violet-confirm-dialog"]
+      "usedBy": ["violet-empty-state", "violet-error-notice", "violet-confirm-dialog", "violet-undo-notice"]
     },
     {
       "name": "message",
@@ -484,7 +484,7 @@
       "definition": "Provides the main descriptive copy for a compact message surface that owns its text layout internally.",
       "useFor": ["empty states", "message surfaces", "simple guided placeholders"],
       "doNotUseFor": ["rich multi-slot body content", "ARIA live-region text that should stay separate from visible copy"],
-      "usedBy": ["violet-empty-state", "violet-error-notice", "violet-confirm-dialog"]
+      "usedBy": ["violet-empty-state", "violet-error-notice", "violet-confirm-dialog", "violet-undo-notice"]
     },
     {
       "name": "decorative",
@@ -838,7 +838,7 @@
       "definition": "Indicates the component is currently performing work and should present a loading or in-progress state.",
       "useFor": ["rich components with asynchronous loading or refresh behavior", "conversation threads during streaming"],
       "doNotUseFor": ["disabled controls unless they are actually loading", "one-off hover or pressed state"],
-      "usedBy": ["violet-data-grid", "violet-conversation-thread", "violet-file-explorer", "violet-error-notice", "violet-confirm-dialog", "violet-collection-state"]
+      "usedBy": ["violet-data-grid", "violet-conversation-thread", "violet-file-explorer", "violet-error-notice", "violet-confirm-dialog", "violet-collection-state", "violet-undo-notice"]
     },
     {
       "name": "inline",
@@ -1060,7 +1060,7 @@
       "definition": "Adds a built-in dismiss control so the user can explicitly remove a message surface.",
       "useFor": ["alerts", "toasts", "snackbars", "persistent notices that should expose a standard dismiss affordance"],
       "doNotUseFor": ["disabling light-dismiss on overlays", "hiding content conditionally without user control"],
-      "usedBy": ["violet-alert", "violet-toast", "violet-snackbar"]
+      "usedBy": ["violet-alert", "violet-toast", "violet-snackbar", "violet-undo-notice"]
     },
     {
       "name": "announcement",
@@ -1354,6 +1354,16 @@
       "useFor": ["error notices", "failed collection reads"],
       "doNotUseFor": ["labels of slotted actions"],
       "usedBy": ["violet-error-notice", "violet-collection-state"]
+    },
+    {
+      "name": "undo-label",
+      "property": "undoLabel",
+      "valueType": "string",
+      "category": "content",
+      "definition": "Provides the visible text, and so the accessible name, of the undo action a component owns.",
+      "useFor": ["undo notices"],
+      "doNotUseFor": ["labels of slotted actions"],
+      "usedBy": ["violet-undo-notice"]
     },
     {
       "name": "confirm-label",

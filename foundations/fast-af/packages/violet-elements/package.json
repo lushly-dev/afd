@@ -822,6 +822,16 @@
       "import": "./dist/tree-item/violet-tree-item.define.js",
       "default": "./dist/tree-item/violet-tree-item.define.js"
     },
+    "./undo-notice": {
+      "types": "./dist/undo-notice/violet-undo-notice.d.ts",
+      "import": "./dist/undo-notice/violet-undo-notice.js",
+      "default": "./dist/undo-notice/violet-undo-notice.js"
+    },
+    "./undo-notice/define": {
+      "types": "./dist/undo-notice/violet-undo-notice.define.d.ts",
+      "import": "./dist/undo-notice/violet-undo-notice.define.js",
+      "default": "./dist/undo-notice/violet-undo-notice.define.js"
+    },
     "./icon-registry": {
       "types": "./dist/icon/icon-registry.d.ts",
       "import": "./dist/icon/icon-registry.js",
