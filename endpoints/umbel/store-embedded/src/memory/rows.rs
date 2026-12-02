@@ -575,7 +575,13 @@ pub(crate) fn erase_rows(conn: &Connection, rec: &RecordRow, index: bool) -> Res
         conn.execute("DELETE FROM records_fts WHERE rowid = ?1", [rec.rowid])?;
         conn.execute("DELETE FROM record_derived WHERE id = ?1", [&rec.id])?;
     }
-    for table in ["observations", "record_access", "versions"] {
+    for table in [
+        "observations",
+        "record_access",
+        "pending_wrapped_versions",
+        "pending_wrapped_records",
+        "versions",
+    ] {
         conn.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [&rec.id])?;
     }
     conn.execute("DELETE FROM records WHERE rowid = ?1", [rec.rowid])?;

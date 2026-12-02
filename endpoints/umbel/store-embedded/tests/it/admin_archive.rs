@@ -647,3 +647,601 @@ fn generate_postgres_embedded_v1_fixture() {
     println!("TEST_EMBEDDED_V1_RECORD_KEY_B64 = {b64:?}");
     println!("TEST_EMBEDDED_V1_ARCHIVE_JSON = {json}");
 }
+
+/// #3701: embedded schema v3 persists unresolved PostgreSQL `Wrapped` descriptors and AD v2
+/// mirrors (`aad`, `recordMirror`, `versionMirror`), re-exports them verbatim with stable
+/// `archive_digest`, copies them in `MemoryStore::backup`, cleans them up on `forget`, and
+/// rejects malformed wrapped/mirror invariants atomically.
+#[test]
+fn embedded_v3_preserves_unresolved_pg_wrapped_keys_and_ad_v2_mirrors() {
+    use umbel_store::StoreAdmin as _;
+    use umbel_store::archive::{
+        ArchiveDigestHasher, ArchiveMemoryKey, MemoryArchiveState, base64url_encode,
+    };
+    use umbel_store::memory::{Invalidate, InvalidationReason};
+
+    let dir = tempdir().unwrap();
+    let src_backend = EmbeddedBackend::new(dir.path().join("src"), opts());
+    let src = src_backend.open_space("main").unwrap();
+    let reader = ReaderFilter::tokens(["space"]).unwrap();
+    let t0 = samples::MEMORY_AT;
+
+    let e1 = samples::memory_entry(
+        1,
+        "human:ada",
+        &["space"],
+        "live-v1",
+        "Readable local record.",
+    );
+    let id1 = e1.id.clone();
+    let e2 = samples::memory_entry(
+        2,
+        "human:ada",
+        &["space"],
+        "wrapped-v2",
+        "Pending AD v2 record.",
+    );
+    let id2 = e2.id.clone();
+    let e3 = samples::memory_entry(
+        3,
+        "human:ada",
+        &["space"],
+        "wrapped-mixed",
+        "Pending migrated v1+v2 record.",
+    );
+    let id3 = e3.id.clone();
+
+    src.memory
+        .write(samples::memory_batch(t0, vec![e1, e2, e3]))
+        .unwrap();
+    for (target, note) in [(&id2, "v2 invalidation"), (&id3, "v3 invalidation")] {
+        src.memory
+            .invalidate(
+                Invalidate {
+                    id: target.clone(),
+                    by: "human:ada".into(),
+                    at: t0 + 10,
+                    valid_until: t0 + 5,
+                    reason: InvalidationReason::Outdated,
+                    note: Some(note.into()),
+                    trace_id: Some(format!("tr-inv-{target}")),
+                    expect_version: None,
+                },
+                &reader,
+            )
+            .unwrap();
+    }
+
+    let mut base_items = Vec::new();
+    src.admin
+        .export(&mut |item| {
+            base_items.push(item);
+            Ok(())
+        })
+        .unwrap();
+
+    let rec2_mirror = base64url_encode(b"opaque-pg-record-mirror-v2");
+    let rec2_v1_mirror = base64url_encode(b"opaque-pg-version-mirror-rec2-v1");
+    let rec2_v2_mirror = base64url_encode(b"opaque-pg-version-mirror-rec2-v2");
+    let rec3_v2_mirror = base64url_encode(b"opaque-pg-version-mirror-rec3-v2");
+    let rec2_wrapped = base64url_encode(&[0x01; 73]);
+    let rec3_wrapped = base64url_encode(&[0x01; 73]);
+
+    let mixed_items: Vec<ArchiveItem> = base_items
+        .into_iter()
+        .map(|item| match item {
+            ArchiveItem::Memory {
+                id,
+                version,
+                state: MemoryArchiveState::Live,
+                metadata,
+                mut sealed,
+                capture_erased,
+                ..
+            } if id == id2 => {
+                sealed
+                    .entry("version".to_owned())
+                    .or_insert_with(|| base64url_encode(b"opaque-pg-version-v2"));
+                sealed.insert("recordMirror".to_owned(), rec2_mirror.clone());
+                sealed.insert(
+                    "versionMirror".to_owned(),
+                    if version == 1 {
+                        rec2_v1_mirror.clone()
+                    } else {
+                        rec2_v2_mirror.clone()
+                    },
+                );
+                ArchiveItem::Memory {
+                    id,
+                    version,
+                    state: MemoryArchiveState::Live,
+                    metadata,
+                    sealed,
+                    aad: 2,
+                    capture_erased,
+                }
+            }
+            ArchiveItem::Memory {
+                id,
+                version,
+                state: MemoryArchiveState::Live,
+                metadata,
+                mut sealed,
+                aad,
+                capture_erased,
+            } if id == id3 => {
+                if version == 2 {
+                    sealed.insert("versionMirror".to_owned(), rec3_v2_mirror.clone());
+                }
+                ArchiveItem::Memory {
+                    id,
+                    version,
+                    state: MemoryArchiveState::Live,
+                    metadata,
+                    sealed,
+                    aad,
+                    capture_erased,
+                }
+            }
+            ArchiveItem::MemoryKey { id, .. } if id == id2 => ArchiveItem::MemoryKey {
+                id,
+                key: ArchiveMemoryKey::Wrapped {
+                    epoch: 7,
+                    wrapped: rec2_wrapped.clone(),
+                },
+            },
+            ArchiveItem::MemoryKey { id, .. } if id == id3 => ArchiveItem::MemoryKey {
+                id,
+                key: ArchiveMemoryKey::Wrapped {
+                    epoch: 9,
+                    wrapped: rec3_wrapped.clone(),
+                },
+            },
+            other => other,
+        })
+        .collect();
+
+    let mut expected_hasher = ArchiveDigestHasher::new();
+    for item in &mixed_items {
+        expected_hasher.push(item).unwrap();
+    }
+    let expected_digest = expected_hasher.finish();
+
+    // Extract keyfile containing ONLY `id1` (matching a partial PG->Embedded restore where `id2`
+    // and `id3` had missing epochs).
+    let src_keys_path = src_backend
+        .space_dir("main")
+        .join("store")
+        .join(umbel_store_embedded::KEYS_FILE);
+    let mut partial_keys = umbel_store_embedded::read_keyfile_entries(
+        &src_keys_path,
+        None,
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    partial_keys.entries.retain(|k, _| k == &id1);
+
+    let dst_backend = EmbeddedBackend::new(dir.path().join("dst"), opts());
+    let dst = dst_backend.open_space_concrete("main").unwrap();
+    let mut stream = mixed_items.clone().into_iter().map(Ok);
+    dst.admin
+        .import_with_memory_keys(&mut stream, Some(&partial_keys))
+        .expect("import mixed Keyfile + Wrapped AD v2 items into embedded v3");
+
+    // Snapshot re-export must reproduce every descriptor, aad, and mirror verbatim, with identical
+    // archive_digest.
+    let snap = dst.admin.snapshot().unwrap();
+    assert_eq!(snap.archive_digest().unwrap(), expected_digest);
+    let mut reexported = Vec::new();
+    snap.export(&mut |item| {
+        reexported.push(item);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(reexported, mixed_items);
+
+    // Readable local record opens normally; unresolved wrapped record is absent/unreadable.
+    let got1 = dst
+        .handle
+        .memory
+        .get(
+            &id1,
+            AsOf {
+                valid: t0,
+                recorded: t0 + 100,
+            },
+            ReadFlags::at(t0 + 100),
+            &reader,
+        )
+        .unwrap()
+        .expect("id1 must remain readable");
+    assert_eq!(got1.text, "Readable local record.");
+
+    // `MemoryStore::backup` copies `pending_wrapped_records` and `pending_wrapped_versions` too.
+    let copy_dir = dir.path().join("mem-copy");
+    dst.handle.memory.backup(&copy_dir).unwrap();
+    let copy_conn = rusqlite::Connection::open(copy_dir.join("memory.sqlite3")).unwrap();
+    let wrapped_rec_count: i64 = copy_conn
+        .query_row("SELECT COUNT(*) FROM pending_wrapped_records", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let wrapped_ver_count: i64 = copy_conn
+        .query_row("SELECT COUNT(*) FROM pending_wrapped_versions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(wrapped_rec_count, 2);
+    assert_eq!(wrapped_ver_count, 3);
+
+    // Forgetting an unresolved wrapped record removes its `pending_wrapped_*` rows cleanly.
+    dst.handle
+        .memory
+        .forget(Forget {
+            owner: "human:ada".into(),
+            equivalents: Vec::new(),
+            selector: ForgetSelector::Ids(vec![id2.clone()]),
+            at: t0 + 100,
+            trace_id: Some("tr-forget-wrapped".into()),
+        })
+        .unwrap();
+    let live_conn =
+        rusqlite::Connection::open(dst_backend.space_dir("main").join("store/memory.sqlite3"))
+            .unwrap();
+    let left_rec: i64 = live_conn
+        .query_row(
+            "SELECT COUNT(*) FROM pending_wrapped_records WHERE id = ?1",
+            [&id2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let left_ver: i64 = live_conn
+        .query_row(
+            "SELECT COUNT(*) FROM pending_wrapped_versions WHERE id = ?1",
+            [&id2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        left_rec, 0,
+        "forget must remove pending_wrapped_records row"
+    );
+    assert_eq!(
+        left_ver, 0,
+        "forget must remove pending_wrapped_versions rows"
+    );
+
+    // Negative validation cases must reject with `StoreError::Invalid` naming the specific cause
+    // and leave target empty.
+    let check_rejected = |label: &str, expected_substr: &str, bad: Vec<ArchiveItem>| {
+        let bad_backend = EmbeddedBackend::new(dir.path().join(format!("bad-{label}")), opts());
+        let bad_space = bad_backend.open_space("main").unwrap();
+        let mut iter = bad.into_iter().map(Ok);
+        let err = bad_space
+            .admin
+            .import(&mut iter)
+            .expect_err(&format!("{label} must be rejected"));
+        match &err {
+            StoreError::Invalid(reason) => assert!(
+                reason.contains(expected_substr),
+                "{label}: expected reason containing `{expected_substr}`, got `{reason}`"
+            ),
+            other => panic!("{label}: expected StoreError::Invalid, got {other:?}"),
+        }
+        assert!(
+            umbel_store_embedded::is_space_empty_readonly(&bad_backend.space_dir("main"), opts())
+                .unwrap(),
+            "{label}: target space must stay empty after rejection"
+        );
+    };
+
+    // 1. aad == 2 paired with Keyfile descriptor (not Wrapped).
+    let bad_keyfile_aad2 = mixed_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            ArchiveItem::MemoryKey { id, .. } if id == id2 => ArchiveItem::MemoryKey {
+                id,
+                key: ArchiveMemoryKey::Keyfile {
+                    store_id: partial_keys.store_id.clone(),
+                },
+            },
+            other => other,
+        })
+        .collect();
+    check_rejected(
+        "aad2-with-keyfile",
+        "without a wrapped key descriptor",
+        bad_keyfile_aad2,
+    );
+
+    // 2. aad == 2 missing `recordMirror`.
+    let bad_missing_rm = mixed_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            ArchiveItem::Memory {
+                id,
+                version,
+                state,
+                metadata,
+                mut sealed,
+                aad,
+                capture_erased,
+            } if id == id2 => {
+                sealed.remove("recordMirror");
+                ArchiveItem::Memory {
+                    id,
+                    version,
+                    state,
+                    metadata,
+                    sealed,
+                    aad,
+                    capture_erased,
+                }
+            }
+            other => other,
+        })
+        .collect();
+    check_rejected(
+        "aad2-missing-record-mirror",
+        "missing sealed.recordMirror",
+        bad_missing_rm,
+    );
+
+    // 3. Orphan `Wrapped` key referencing no live record.
+    let mut bad_orphan = mixed_items.clone();
+    bad_orphan.push(ArchiveItem::MemoryKey {
+        id: "mem_orphan_wrapped".to_owned(),
+        key: ArchiveMemoryKey::Wrapped {
+            epoch: 7,
+            wrapped: rec2_wrapped.clone(),
+        },
+    });
+    check_rejected(
+        "orphan-wrapped-key",
+        "wrapped memory key references non-live record",
+        bad_orphan,
+    );
+
+    // 4. Conflicting `recordMirror` across versions of the same record.
+    let bad_conflict_rm = mixed_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            ArchiveItem::Memory {
+                id,
+                version: 2,
+                state,
+                metadata,
+                mut sealed,
+                aad,
+                capture_erased,
+            } if id == id2 => {
+                sealed.insert(
+                    "recordMirror".to_owned(),
+                    base64url_encode(b"different-mirror"),
+                );
+                ArchiveItem::Memory {
+                    id,
+                    version: 2,
+                    state,
+                    metadata,
+                    sealed,
+                    aad,
+                    capture_erased,
+                }
+            }
+            other => other,
+        })
+        .collect();
+    check_rejected(
+        "conflicting-record-mirror",
+        "disagrees with earlier versions on aad or recordMirror",
+        bad_conflict_rm,
+    );
+
+    // 5. aad == 2 missing `versionMirror`.
+    let bad_missing_vm = mixed_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            ArchiveItem::Memory {
+                id,
+                version: 1,
+                state,
+                metadata,
+                mut sealed,
+                aad,
+                capture_erased,
+            } if id == id2 => {
+                sealed.remove("versionMirror");
+                ArchiveItem::Memory {
+                    id,
+                    version: 1,
+                    state,
+                    metadata,
+                    sealed,
+                    aad,
+                    capture_erased,
+                }
+            }
+            other => other,
+        })
+        .collect();
+    check_rejected(
+        "aad2-missing-version-mirror",
+        "missing sealed.versionMirror",
+        bad_missing_vm,
+    );
+
+    // 6. aad == 2 missing `sealed.version`.
+    let bad_missing_ver = mixed_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            ArchiveItem::Memory {
+                id,
+                version: 1,
+                state,
+                metadata,
+                mut sealed,
+                aad,
+                capture_erased,
+            } if id == id2 => {
+                sealed.remove("version");
+                ArchiveItem::Memory {
+                    id,
+                    version: 1,
+                    state,
+                    metadata,
+                    sealed,
+                    aad,
+                    capture_erased,
+                }
+            }
+            other => other,
+        })
+        .collect();
+    check_rejected(
+        "aad2-missing-version",
+        "missing non-empty sealed.version",
+        bad_missing_ver,
+    );
+
+    // 7. Empty `recordMirror` and empty `versionMirror`.
+    let bad_empty_rm = mixed_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            ArchiveItem::Memory {
+                id,
+                version,
+                state,
+                metadata,
+                mut sealed,
+                aad,
+                capture_erased,
+            } if id == id2 => {
+                sealed.insert("recordMirror".to_owned(), String::new());
+                ArchiveItem::Memory {
+                    id,
+                    version,
+                    state,
+                    metadata,
+                    sealed,
+                    aad,
+                    capture_erased,
+                }
+            }
+            other => other,
+        })
+        .collect();
+    check_rejected(
+        "empty-record-mirror",
+        "empty sealed.recordMirror",
+        bad_empty_rm,
+    );
+
+    let bad_empty_vm = mixed_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            ArchiveItem::Memory {
+                id,
+                version: 2,
+                state,
+                metadata,
+                mut sealed,
+                aad,
+                capture_erased,
+            } if id == id3 => {
+                sealed.insert("versionMirror".to_owned(), String::new());
+                ArchiveItem::Memory {
+                    id,
+                    version: 2,
+                    state,
+                    metadata,
+                    sealed,
+                    aad,
+                    capture_erased,
+                }
+            }
+            other => other,
+        })
+        .collect();
+    check_rejected(
+        "empty-version-mirror",
+        "empty sealed.versionMirror",
+        bad_empty_vm,
+    );
+
+    // 8. aad == 1 carrying a `recordMirror`.
+    let bad_aad1_rm = mixed_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            ArchiveItem::Memory {
+                id,
+                version: 1,
+                state,
+                metadata,
+                mut sealed,
+                aad,
+                capture_erased,
+            } if id == id3 => {
+                sealed.insert("recordMirror".to_owned(), rec2_mirror.clone());
+                ArchiveItem::Memory {
+                    id,
+                    version: 1,
+                    state,
+                    metadata,
+                    sealed,
+                    aad,
+                    capture_erased,
+                }
+            }
+            other => other,
+        })
+        .collect();
+    check_rejected(
+        "aad1-with-record-mirror",
+        "must not carry sealed.recordMirror",
+        bad_aad1_rm,
+    );
+
+    // 9. aad == 1 with `versionMirror` paired with `Keyfile` key (instead of `Wrapped`).
+    let bad_aad1_vm_keyfile = mixed_items
+        .iter()
+        .cloned()
+        .map(|item| match item {
+            ArchiveItem::MemoryKey { id, .. } if id == id3 => ArchiveItem::MemoryKey {
+                id,
+                key: ArchiveMemoryKey::Keyfile {
+                    store_id: partial_keys.store_id.clone(),
+                },
+            },
+            other => other,
+        })
+        .collect();
+    check_rejected(
+        "aad1-version-mirror-with-keyfile",
+        "without a wrapped key descriptor",
+        bad_aad1_vm_keyfile,
+    );
+
+    // 10. Duplicate `Wrapped` key descriptor for the same record ID.
+    let mut bad_dup_wrapped = mixed_items.clone();
+    bad_dup_wrapped.push(ArchiveItem::MemoryKey {
+        id: id2.clone(),
+        key: ArchiveMemoryKey::Wrapped {
+            epoch: 7,
+            wrapped: rec2_wrapped.clone(),
+        },
+    });
+    check_rejected(
+        "duplicate-wrapped-key",
+        "names one memory-keys.jsonl item twice",
+        bad_dup_wrapped,
+    );
+}

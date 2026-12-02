@@ -256,18 +256,34 @@ pub(super) fn export_memory_items(
     let mut obs_stmt = conn
         .prepare("SELECT session, at FROM observations WHERE id = ?1 ORDER BY rowid")
         .map_err(sql)?;
-    let mut live_stmt = conn
-        .prepare(
-            "SELECT r.id, r.class, r.owner, r.project, r.agent_id, r.agent, r.session,
-                    r.capture_key, r.flags, r.flagged, r.expires, r.created_rev, r.stored_bytes,
-                    r.sensitivity, r.access, r.supersedes, r.sealed,
-                    v.record_version, v.valid_from, v.valid_until, v.recorded_at, v.recorded_until,
-                    v.authority, v.inv_at, v.inv_by, v.inv_reason, v.superseded_by, v.envelope,
-                    v.sealed
-             FROM records r JOIN versions v ON v.id = r.id
-             ORDER BY r.id, v.record_version",
-        )
-        .map_err(sql)?;
+    let has_pending_wrapped =
+        has_table(conn, "pending_wrapped_records")? && has_table(conn, "pending_wrapped_versions")?;
+    let live_sql = if has_pending_wrapped {
+        "SELECT r.id, r.class, r.owner, r.project, r.agent_id, r.agent, r.session,
+                r.capture_key, r.flags, r.flagged, r.expires, r.created_rev, r.stored_bytes,
+                r.sensitivity, r.access, r.supersedes, r.sealed,
+                v.record_version, v.valid_from, v.valid_until, v.recorded_at, v.recorded_until,
+                v.authority, v.inv_at, v.inv_by, v.inv_reason, v.superseded_by, v.envelope,
+                v.sealed,
+                COALESCE(pr.aad_version, 1), pr.record_mirror, pv.version_mirror
+         FROM records r
+         JOIN versions v ON v.id = r.id
+         LEFT JOIN pending_wrapped_records pr ON pr.id = r.id
+         LEFT JOIN pending_wrapped_versions pv
+                ON pv.id = v.id AND pv.record_version = v.record_version
+         ORDER BY r.id, v.record_version"
+    } else {
+        "SELECT r.id, r.class, r.owner, r.project, r.agent_id, r.agent, r.session,
+                r.capture_key, r.flags, r.flagged, r.expires, r.created_rev, r.stored_bytes,
+                r.sensitivity, r.access, r.supersedes, r.sealed,
+                v.record_version, v.valid_from, v.valid_until, v.recorded_at, v.recorded_until,
+                v.authority, v.inv_at, v.inv_by, v.inv_reason, v.superseded_by, v.envelope,
+                v.sealed,
+                1, NULL, NULL
+         FROM records r JOIN versions v ON v.id = r.id
+         ORDER BY r.id, v.record_version"
+    };
+    let mut live_stmt = conn.prepare(live_sql).map_err(sql)?;
     let mut tomb_stmt = conn
         .prepare("SELECT id, erased_at, trace_id, kind FROM tombstones ORDER BY id")
         .map_err(sql)?;
@@ -345,6 +361,11 @@ fn read_next_live(
     let superseded_by: Option<String> = row.get(26).map_err(sql)?;
     let envelope_raw: String = row.get(27).map_err(sql)?;
     let version_sealed: Option<Vec<u8>> = row.get(28).map_err(sql)?;
+    let aad_raw: i64 = row.get(29).map_err(sql)?;
+    let aad: u32 = u32::try_from(aad_raw)
+        .map_err(|_| StoreError::Corrupt(format!("invalid pending aad_version `{aad_raw}`")))?;
+    let record_mirror: Option<Vec<u8>> = row.get(30).map_err(sql)?;
+    let version_mirror: Option<Vec<u8>> = row.get(31).map_err(sql)?;
 
     let agent: Value = match agent_raw {
         Some(raw) => serde_json::from_str(&raw)
@@ -374,6 +395,12 @@ fn read_next_live(
     sealed.insert("body".to_owned(), base64url_encode(&body_sealed));
     if let Some(blob) = version_sealed {
         sealed.insert("version".to_owned(), base64url_encode(&blob));
+    }
+    if let Some(blob) = record_mirror {
+        sealed.insert("recordMirror".to_owned(), base64url_encode(&blob));
+    }
+    if let Some(blob) = version_mirror {
+        sealed.insert("versionMirror".to_owned(), base64url_encode(&blob));
     }
 
     let metadata = json!({
@@ -410,7 +437,7 @@ fn read_next_live(
         state: MemoryArchiveState::Live,
         metadata,
         sealed,
-        aad: 1,
+        aad,
         capture_erased: None,
     }))
 }
@@ -443,21 +470,37 @@ pub(super) fn export_memory_keys(
     store_id: &str,
     sink: &mut dyn FnMut(ArchiveItem) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
+    let query = if has_table(conn, "pending_wrapped_records")? {
+        "SELECT r.id, p.epoch, p.wrapped_key
+         FROM records r
+         LEFT JOIN pending_wrapped_records p ON p.id = r.id
+         ORDER BY r.id"
+    } else {
+        "SELECT id, NULL, NULL FROM records ORDER BY id"
+    };
     let mut stmt = conn
-        .prepare("SELECT id FROM records ORDER BY id")
+        .prepare(query)
         .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    let ids: Vec<String> = stmt
-        .query_map([], |r| r.get(0))
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?
-        .collect::<Result<_, _>>()
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    for id in ids {
-        sink(ArchiveItem::MemoryKey {
-            id,
-            key: ArchiveMemoryKey::Keyfile {
+    let mut rows = stmt.query([]).map_err(sql)?;
+    while let Some(row) = rows.next().map_err(sql)? {
+        let id: String = row.get(0).map_err(sql)?;
+        let epoch: Option<i64> = row.get(1).map_err(sql)?;
+        let wrapped: Option<String> = row.get(2).map_err(sql)?;
+        let key = match (epoch, wrapped) {
+            (Some(ep), Some(wk)) => ArchiveMemoryKey::Wrapped {
+                epoch: to_u64(ep)?,
+                wrapped: wk,
+            },
+            (None, None) => ArchiveMemoryKey::Keyfile {
                 store_id: store_id.to_owned(),
             },
-        })?;
+            _ => {
+                return Err(StoreError::Corrupt(format!(
+                    "pending_wrapped_records row for `{id}` is incomplete"
+                )));
+            }
+        };
+        sink(ArchiveItem::MemoryKey { id, key })?;
     }
     Ok(())
 }

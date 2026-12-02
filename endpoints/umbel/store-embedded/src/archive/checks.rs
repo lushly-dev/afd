@@ -198,6 +198,8 @@ pub(super) fn clear_memory(
     for table in [
         "record_access",
         "observations",
+        "pending_wrapped_versions",
+        "pending_wrapped_records",
         "versions",
         "change_access",
         "change_actor",

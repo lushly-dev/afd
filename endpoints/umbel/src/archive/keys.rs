@@ -470,15 +470,93 @@ fn prepare_for_postgres(
         let mut preserved_wrapped_ids: BTreeSet<String> = BTreeSet::new();
         let mut missing_epochs: BTreeSet<u64> = BTreeSet::new();
 
-        // 1. Resolve epoch-wrapped descriptors across ALL supplied keyrings (target keyring plus
-        //    optional external `--keys` keyring) in one unified pass so mixed duplicate-epoch
-        //    archives resolve per-record before classifying authentication failures.
-        if !wrapped_entries.is_empty() {
+        // 1. Resolve keyfile descriptors and D83 destroyed-key markers from `--keys <memory.keys>`
+        //    BEFORE unwrapping `Wrapped` entries, so a D83 forget/purge marker recorded on an
+        //    embedded space for an unresolved wrapped record takes precedence over epoch unwrap
+        //    (preventing resurrection and suppressing spurious `missing_epochs`).
+        #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
+        let mut keyfile_live: HashMap<String, DataKey> = HashMap::new();
+        #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
+        let mut pg_destroyed_keys: HashMap<String, DestroyedMemoryKey> = HashMap::new();
+        let should_read_keyfile =
+            !keyfile_ids.is_empty() || manifest.source.kind == BackendKind::Embedded;
+        if should_read_keyfile
+            && let Some(kp) = keys_path
+            && !(is_keyring_source(kp) && !wrapped_entries.is_empty())
+        {
+            #[cfg(feature = "store-embedded")]
+            {
+                if !kp.is_file() {
+                    return Err(restore_invalid(
+                        "keys path must name a memory.keys file when restoring an embedded archive into PostgreSQL",
+                        None,
+                        "Run `umbel call store-restore path=<archive> keys=<path-to-memory.keys>`.",
+                    ));
+                }
+                let manifest_keyfile_store_id = match &manifest.memory_keys {
+                    ArchiveMemoryKeys::Keyfile { store_id } => Some(store_id.as_str()),
+                    ArchiveMemoryKeys::Epochs { .. } => None,
+                };
+                let timeout = Duration::from_millis(workspace.config().store.lock_timeout_ms);
+                let expected_sid = keyfile_store_id.or(manifest_keyfile_store_id);
+                let exported =
+                    umbel_store_embedded::read_keyfile_entries(kp, expected_sid, timeout)
+                        .map_err(|e| map_keyfile_error(&e))?;
+                for (id, entry) in exported.entries {
+                    match entry {
+                        umbel_store_embedded::ExportedKeyEntry::Live(rk) => {
+                            // Restrict live keys strictly to records whose archive descriptor is
+                            // `Keyfile`, so an embedded keyfile can never alter a `Wrapped` record.
+                            if keyfile_ids.contains(&id) {
+                                keyfile_live.insert(id, DataKey::from_bytes(*rk.as_bytes()));
+                            }
+                        }
+                        umbel_store_embedded::ExportedKeyEntry::Destroyed { kind, at, .. } => {
+                            // For embedded archives (where `memory.keys` is authenticated against
+                            // `manifest.memoryKeys.storeId`), D83 destroyed markers are
+                            // authoritative for every live record of that store, including
+                            // unresolved `Wrapped` records forgotten while held on embedded.
+                            // For mixed PostgreSQL archives, keep the strict `keyfile_ids` gate so
+                            // an embedded keyfile can never erase native PostgreSQL records.
+                            let applies = if manifest.source.kind == BackendKind::Embedded {
+                                verified.live_memory_ids.contains(&id)
+                            } else {
+                                keyfile_ids.contains(&id)
+                            };
+                            if applies {
+                                let forget =
+                                    matches!(kind, umbel_store_embedded::DestroyedKeyKind::Forget);
+                                pg_destroyed_keys.insert(id, DestroyedMemoryKey { forget, at });
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(not(feature = "store-embedded"))]
+            {
+                let _ = (workspace, keyfile_store_id);
+                return Err(restore_invalid(
+                    "reading an embedded memory.keys file requires a build with the `store-embedded` feature",
+                    None,
+                    "Rebuild umbel with both `store-embedded` and `store-postgres` features enabled.",
+                ));
+            }
+        }
+
+        // 2. Resolve non-destroyed epoch-wrapped descriptors across ALL supplied keyrings (target
+        //    keyring plus optional external `--keys` keyring) in one unified pass so mixed
+        //    duplicate-epoch archives resolve per-record before classifying authentication failures.
+        let active_wrapped_entries: Vec<(String, ArchiveMemoryKey)> = wrapped_entries
+            .iter()
+            .filter(|(id, _)| !pg_destroyed_keys.contains_key(id))
+            .cloned()
+            .collect();
+        if !active_wrapped_entries.is_empty() {
             let ext_keyring = if let Some(kp) = keys_path {
                 if is_keyring_source(kp) {
                     Some(open_external_keyring(kp)?)
-                } else if keyfile_ids.is_empty() {
-                    // Pure wrapped archive with a non-keyring `--keys` path: reject clearly.
+                } else if keyfile_ids.is_empty() && manifest.source.kind == BackendKind::Postgres {
+                    // Pure wrapped PostgreSQL archive with a non-keyring `--keys` path: reject clearly.
                     let _ = open_external_keyring(kp)?;
                     None
                 } else {
@@ -496,10 +574,10 @@ fn prepare_for_postgres(
                 &keyring_sources,
                 space.as_str(),
                 primary_same_store,
-                wrapped_entries,
+                &active_wrapped_entries,
             )
             .map_err(|e| map_unwrap_error(&e, "memory-keys.jsonl"))?;
-            for (id, desc) in wrapped_entries {
+            for (id, desc) in &active_wrapped_entries {
                 if let ArchiveMemoryKey::Wrapped { epoch, .. } = desc
                     && unwrapped.preferred_keys.contains(id)
                     && target_live_epochs.contains(epoch)
@@ -511,60 +589,6 @@ fn prepare_for_postgres(
                 wrapped_unwrapped.insert(id, rk);
             }
             missing_epochs.extend(unwrapped.missing_epochs);
-        }
-
-        // 2. Resolve keyfile descriptors from `--keys <memory.keys>` if supplied (including D83
-        //    destroyed-key markers).
-        #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
-        let mut keyfile_live: HashMap<String, DataKey> = HashMap::new();
-        #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
-        let mut pg_destroyed_keys: HashMap<String, DestroyedMemoryKey> = HashMap::new();
-        if !keyfile_ids.is_empty()
-            && let Some(kp) = keys_path
-            && !(is_keyring_source(kp) && !wrapped_entries.is_empty())
-        {
-            #[cfg(feature = "store-embedded")]
-            {
-                if !kp.is_file() {
-                    return Err(restore_invalid(
-                        "keys path must name a memory.keys file when restoring an embedded archive into PostgreSQL",
-                        None,
-                        "Run `umbel call store-restore path=<archive> keys=<path-to-memory.keys>`.",
-                    ));
-                }
-                let timeout = Duration::from_millis(workspace.config().store.lock_timeout_ms);
-                let exported =
-                    umbel_store_embedded::read_keyfile_entries(kp, keyfile_store_id, timeout)
-                        .map_err(|e| map_keyfile_error(&e))?;
-                for (id, entry) in exported.entries {
-                    // Restrict both live keys and D83 destruction markers from an embedded keyfile
-                    // strictly to records whose archive descriptor is `Keyfile`, so a supplied
-                    // embedded keyfile can never alter or erase a `Wrapped` PostgreSQL record in a
-                    // mixed archive.
-                    if !keyfile_ids.contains(&id) {
-                        continue;
-                    }
-                    match entry {
-                        umbel_store_embedded::ExportedKeyEntry::Live(rk) => {
-                            keyfile_live.insert(id, DataKey::from_bytes(*rk.as_bytes()));
-                        }
-                        umbel_store_embedded::ExportedKeyEntry::Destroyed { kind, at, .. } => {
-                            let forget =
-                                matches!(kind, umbel_store_embedded::DestroyedKeyKind::Forget);
-                            pg_destroyed_keys.insert(id, DestroyedMemoryKey { forget, at });
-                        }
-                    }
-                }
-            }
-            #[cfg(not(feature = "store-embedded"))]
-            {
-                let _ = (workspace, keyfile_store_id);
-                return Err(restore_invalid(
-                    "reading an embedded memory.keys file requires a build with the `store-embedded` feature",
-                    None,
-                    "Rebuild umbel with both `store-embedded` and `store-postgres` features enabled.",
-                ));
-            }
         }
 
         // 3. Stream `memory.jsonl` to authenticate every unlocked live record and collect
@@ -714,6 +738,10 @@ fn prepare_for_embedded(
 ) -> Result<PreparedRestoreKeys, CommandError> {
     #[cfg(feature = "store-embedded")]
     {
+        let manifest_keyfile_store_id = match &verified.manifest.memory_keys {
+            ArchiveMemoryKeys::Keyfile { store_id } => Some(store_id.as_str()),
+            ArchiveMemoryKeys::Epochs { .. } => None,
+        };
         if wrapped_entries.is_empty() {
             prepare_embedded_from_keyfile(
                 workspace,
@@ -721,8 +749,41 @@ fn prepare_for_embedded(
                 backup_dir,
                 verified,
                 keyfile_store_id,
+                wrapped_entries,
                 keys_path,
             )
+        } else if verified.manifest.source.kind == BackendKind::Embedded {
+            // Conservatively preserve pending wrapped descriptors verbatim on embedded-to-embedded
+            // restores (even if `[backends.keyring]` is configured for another space in the same
+            // workspace), unwrapping them into a fresh keyfile only when the caller explicitly
+            // passes `keys=<keyring>` for a wrapped-only embedded archive.
+            #[cfg(feature = "store-postgres")]
+            let unwrap_with_keyring =
+                keyfile_ids.is_empty() && keys_path.is_some_and(is_keyring_source);
+            #[cfg(not(feature = "store-postgres"))]
+            let unwrap_with_keyring = false;
+            if unwrap_with_keyring {
+                prepare_embedded_from_epochs(
+                    workspace,
+                    stores,
+                    space,
+                    backup_dir,
+                    verified,
+                    keyfile_ids,
+                    wrapped_entries,
+                    keys_path,
+                )
+            } else {
+                prepare_embedded_from_keyfile(
+                    workspace,
+                    space,
+                    backup_dir,
+                    verified,
+                    keyfile_store_id.or(manifest_keyfile_store_id),
+                    wrapped_entries,
+                    keys_path,
+                )
+            }
         } else {
             prepare_embedded_from_epochs(
                 workspace,
@@ -799,6 +860,7 @@ fn prepare_embedded_from_keyfile(
     backup_dir: &Path,
     verified: &VerifiedArchiveSummary,
     archive_store_id: Option<&str>,
+    wrapped_entries: &[(String, ArchiveMemoryKey)],
     keys_path: Option<&Path>,
 ) -> Result<PreparedRestoreKeys, CommandError> {
     let manifest = &verified.manifest;
@@ -809,6 +871,16 @@ fn prepare_embedded_from_keyfile(
         .join("store")
         .join(umbel_store_embedded::KEYS_FILE);
 
+    let mut wrapped_ids: BTreeSet<&str> = BTreeSet::new();
+    let mut wrapped_epochs: BTreeSet<u64> = BTreeSet::new();
+    for (id, key) in wrapped_entries {
+        wrapped_ids.insert(id.as_str());
+        if let ArchiveMemoryKey::Wrapped { epoch, .. } = key {
+            wrapped_epochs.insert(*epoch);
+        }
+    }
+    let missing_epochs: Vec<u64> = wrapped_epochs.into_iter().collect();
+
     let (source_path, adopt_in_place) = resolve_embedded_keyfile_source(&local_keys, keys_path)?;
 
     let Some(kp) = source_path else {
@@ -816,7 +888,7 @@ fn prepare_embedded_from_keyfile(
             target_kind: BackendKind::Embedded,
             has_memory: true,
             memory_keys_status: "missing",
-            missing_epochs: Vec::new(),
+            missing_epochs,
             unreadable_memory: verified.live_memory_ids.len() as u64,
             expected_content_digest: None,
             verify_archive_digest: manifest.source.kind == BackendKind::Embedded,
@@ -833,7 +905,7 @@ fn prepare_embedded_from_keyfile(
         });
     };
 
-    let exported = umbel_store_embedded::read_keyfile_entries(&kp, archive_store_id, timeout)
+    let mut exported = umbel_store_embedded::read_keyfile_entries(&kp, archive_store_id, timeout)
         .map_err(|e| map_keyfile_error(&e))?;
 
     let mut plaintext_hashes: HashMap<(String, u32), ContentHash> = HashMap::new();
@@ -851,6 +923,20 @@ fn prepare_embedded_from_keyfile(
             ..
         } = item
         {
+            // Check D83 destroyed markers FIRST so an unresolved wrapped record forgotten on
+            // embedded is dropped by `erase::rebuild` consistently with `verify_archive_digest`,
+            // `unreadable_memory`, and `missing_epochs`.
+            if matches!(
+                exported.entries.get(&id),
+                Some(umbel_store_embedded::ExportedKeyEntry::Destroyed { .. })
+            ) {
+                destroyed_live_ids.insert(id);
+                return Ok(());
+            }
+            if wrapped_ids.contains(id.as_str()) {
+                unreadable_ids.insert(id);
+                return Ok(());
+            }
             match exported.entries.get(&id) {
                 Some(umbel_store_embedded::ExportedKeyEntry::Live(rk)) => {
                     let hash =
@@ -869,8 +955,29 @@ fn prepare_embedded_from_keyfile(
         Ok(())
     })?;
 
+    // Drop any stray `Live` keyfile entry for a `Wrapped` record (keeping `Destroyed` markers) so
+    // `erase::rebuild` never indexes a record whose archive descriptor is `Wrapped` + AD v2.
+    if !wrapped_ids.is_empty() {
+        exported.entries.retain(|id, entry| {
+            !(wrapped_ids.contains(id.as_str())
+                && matches!(entry, umbel_store_embedded::ExportedKeyEntry::Live(_)))
+        });
+    }
+
+    let missing_epochs: Vec<u64> = wrapped_entries
+        .iter()
+        .filter(|(id, _)| !destroyed_live_ids.contains(id))
+        .filter_map(|(_, key)| match key {
+            ArchiveMemoryKey::Wrapped { epoch, .. } => Some(*epoch),
+            ArchiveMemoryKey::Keyfile { .. } => None,
+        })
+        .collect::<BTreeSet<u64>>()
+        .into_iter()
+        .collect();
+
     let unreadable = unreadable_ids.len() as u64;
     let all_live_readable = unreadable == 0
+        && missing_epochs.is_empty()
         && readable_ids.len() + destroyed_live_ids.len() == verified.live_memory_ids.len();
     let expected_content_digest = if all_live_readable && destroyed_live_ids.is_empty() {
         Some(compute_content_digest_streaming(
@@ -895,7 +1002,7 @@ fn prepare_embedded_from_keyfile(
         target_kind: BackendKind::Embedded,
         has_memory: true,
         memory_keys_status,
-        missing_epochs: Vec::new(),
+        missing_epochs,
         unreadable_memory: unreadable,
         expected_content_digest,
         verify_archive_digest,

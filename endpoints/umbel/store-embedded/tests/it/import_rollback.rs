@@ -744,13 +744,20 @@ fn embedded_import_migrates_v1_memory_db_and_refuses_newer_schema() {
                 "change_actor",
                 "capture_erasures",
                 "idempotency",
+                "pending_wrapped_versions",
+                "pending_wrapped_records",
                 "records_fts",
                 "record_derived",
             ] {
                 let _ = conn.execute(&format!("DELETE FROM {tbl}"), []);
             }
-            conn.execute_batch("DROP TABLE change_actor; PRAGMA user_version = 1;")
-                .unwrap();
+            conn.execute_batch(
+                "DROP TABLE change_actor;
+                 DROP TABLE pending_wrapped_versions;
+                 DROP TABLE pending_wrapped_records;
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
         }
         std::fs::remove_file(store_dir.join("memory.keys")).unwrap();
 
@@ -775,10 +782,21 @@ fn embedded_import_migrates_v1_memory_db_and_refuses_newer_schema() {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, 2);
+        let has_pending_wrapped: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_wrapped_records')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ver, umbel_store_embedded::MEMORY_SCHEMA_VERSION);
         assert!(
             has_change_actor,
-            "v1 -> v2 migration must create change_actor"
+            "v1 -> v3 migration must create change_actor"
+        );
+        assert!(
+            has_pending_wrapped,
+            "v1 -> v3 migration must create pending_wrapped_records"
         );
 
         // D214 pre-migration recovery copy must be created at v1 before upgrading in place (#81).
