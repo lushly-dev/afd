@@ -123,7 +123,8 @@ export interface CopilotDeps {
 	/** Read one attached resource link as the calling person under `decideAccess` (3.5, 5.1). */
 	readAttachment?(
 		link: ResourceLinkV1,
-		context?: CommandContext
+		context?: CommandContext,
+		signal?: AbortSignal
 	): Promise<AttachedContentV1 | CommandResult<never>>;
 	/** Current workspace `copilot.turn.*` limits (4.4 / 9.5); defaults when absent. */
 	turnLimits?(): CopilotTurnLimitsV1 | undefined;

@@ -267,8 +267,9 @@ describe("Loam's profile", () => {
 				((valueAt(document, '/commands') as unknown[] | undefined) ?? []).some(
 					(command) => valueAt(command, '/expose/apps') !== undefined
 				) ||
-				// Phase 5's step 11a: `agents` is version 4's (its 9.5), which `manifest-version-keys` refuses below it.
+				// Phase 5's step 11a (`agents`) and #3586 (`ui.route_reader`) are version 4's, which `manifest-version-keys` refuses below it.
 				valueAt(document, '/agents') !== undefined ||
+				valueAt(document, '/ui/route_reader') !== undefined ||
 				valueAt(document, '/ui/surfaces/sidebar/shape') === 'tree';
 			if (holdsVersionTwo) continue;
 			expect(v2).toBe(false);

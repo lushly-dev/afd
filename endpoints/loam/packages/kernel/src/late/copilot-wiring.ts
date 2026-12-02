@@ -472,17 +472,79 @@ export interface CopilotWiringRefs {
 	canWithdrawServer?(): boolean;
 }
 
+async function readContent(
+	deps: LateCommandDeps,
+	command: string,
+	input: Record<string, unknown>,
+	instance: string,
+	what: 'document' | 'route',
+	scope: ResourceLinkV1['scope'],
+	context: CommandContext,
+	signal?: AbortSignal
+): Promise<{ content: unknown } | CommandResult<never>> {
+	const result = await deps.run<{ content?: unknown }>(
+		'palette',
+		command,
+		input,
+		signal ? { signal } : {},
+		{
+			...(context.traceId !== undefined ? { parent: context.traceId } : {}),
+			scope,
+			...(context.actor ? { actor: context.actor } : {}),
+		}
+	);
+	if (!result.success) {
+		const error = result.error;
+		return {
+			success: false,
+			error: {
+				code: error?.code ?? 'HANDLER_RESULT_INVALID',
+				message: error?.message ?? `'${command}' failed while reading the attached ${what}`,
+				suggestion:
+					error?.suggestion && error.suggestion.trim().length > 0
+						? error.suggestion
+						: `Check the app '${instance}' or send the message without this attachment`,
+				retryable: error?.retryable ?? false,
+				...(error?.details !== undefined ? { details: error.details } : {}),
+			},
+		};
+	}
+	let value: unknown;
+	let valid = false;
+	try {
+		const data = result.data as { content?: unknown } | undefined;
+		if (data !== null && typeof data === 'object' && !Array.isArray(data) && 'content' in data) {
+			value = data.content;
+			valid = value !== undefined;
+		}
+	} catch {
+		valid = false;
+	}
+	if (!valid) {
+		return kernelFailure(
+			'HANDLER_RESULT_INVALID',
+			`'${command}' did not return { content }`,
+			`Report this to the owner of the app '${instance}'`
+		);
+	}
+	return { content: value };
+}
+
 /**
- * Read one attached resource link as the calling person under `decideAccess` (phase 5 specification, 3.5, 5.1):
- * a document link reads its record (verifying workspace, exact scope and access, returning `DOCUMENT_NOT_FOUND`
- * identically for missing, wrong scope or forbidden) and exports its content via `export_command` when available;
- * an app link verifies scope access (`PROJECT_NOT_FOUND`) and `canOpen` and returns the link's metadata.
+ * Read one attached resource link as the calling person under `decideAccess` (phase 5 specification, 3.5, 5.1;
+ * #3586): a document link reads its record (verifying workspace, exact scope and access, returning
+ * `DOCUMENT_NOT_FOUND` identically for missing, wrong scope or forbidden) and exports its content via
+ * `export_command` when available; an app link verifies scope access (`PROJECT_NOT_FOUND`) and `canOpen`,
+ * returns the link's metadata, and resolves routed payload bodies via the app's manifest-declared
+ * `ui.route_reader` command when `link.route` and the hook are present.
  */
 async function readAttachment(
 	deps: LateCommandDeps,
 	documents: DocumentCheck,
+	confirmPromptOf: CopilotWiringRefs['confirmPromptOf'],
 	link: ResourceLinkV1,
-	context: CommandContext
+	context: CommandContext,
+	signal?: AbortSignal
 ): Promise<AttachedContentV1 | CommandResult<never>> {
 	const actor = context.actor as AccessActorV1;
 	if (link.kind === 'document') {
@@ -517,42 +579,18 @@ async function readAttachment(
 		const type = documents.types().types.get(record.type);
 		const command = type?.declared.export_command;
 		if (type !== undefined && command !== undefined && !documents.opens(type, record.scope)) {
-			const exported = await deps.run<{ content?: unknown }>(
-				'palette',
+			const read = await readContent(
+				deps,
 				command,
 				{ document: record.id },
-				{},
-				{
-					...(context.traceId !== undefined ? { parent: context.traceId } : {}),
-					scope: record.scope,
-					...(context.actor ? { actor: context.actor } : {}),
-				}
+				type.instance,
+				'document',
+				record.scope,
+				context,
+				signal
 			);
-			if (!exported.success) {
-				const error = exported.error;
-				return {
-					success: false,
-					error: {
-						code: error?.code ?? 'HANDLER_RESULT_INVALID',
-						message: error?.message ?? `'${command}' failed while reading the attached document`,
-						suggestion:
-							error?.suggestion && error.suggestion.trim().length > 0
-								? error.suggestion
-								: `Check the app '${type.instance}' or send the message without this attachment`,
-						retryable: error?.retryable ?? false,
-						...(error?.details !== undefined ? { details: error.details } : {}),
-					},
-				};
-			}
-			const data = exported.data as { content?: unknown } | undefined;
-			if (data === null || typeof data !== 'object' || !('content' in data)) {
-				return kernelFailure(
-					'HANDLER_RESULT_INVALID',
-					`'${command}' did not return { content }`,
-					`Report this to the owner of the app '${type.instance}'`
-				);
-			}
-			content.content = data.content;
+			if ('success' in read) return read;
+			content.content = read.content;
 		}
 		return { source: record.instance, link, content };
 	}
@@ -565,12 +603,10 @@ async function readAttachment(
 	) {
 		return DOCUMENT_KIT.projectNotFound();
 	}
-	const blocked = canOpen(deps.apps(), deps.scope, link.instance, link.scope.project);
+	const apps = deps.apps();
+	const blocked = canOpen(apps, deps.scope, link.instance, link.scope.project);
 	if (blocked) return blocked;
-	const summary = deps
-		.apps()
-		.summaries()
-		.find((candidate) => candidate.instance === link.instance);
+	const summary = apps.summaries().find((candidate) => candidate.instance === link.instance);
 	if (summary?.state !== 'ready') {
 		return kernelFailure(
 			'APP_NOT_READY',
@@ -578,17 +614,47 @@ async function readAttachment(
 			'Check the app with app-get, then retry'
 		);
 	}
-	return {
-		source: link.instance,
-		link,
-		content: {
-			kind: 'app',
-			instance: link.instance,
-			title: summary.title,
-			...(link.route !== undefined ? { route: link.route } : {}),
-			scope: link.scope,
-		},
+	const content: Record<string, unknown> = {
+		kind: 'app',
+		instance: link.instance,
+		title: summary.title,
+		...(link.route !== undefined ? { route: link.route } : {}),
+		scope: link.scope,
 	};
+	if (link.route !== undefined) {
+		let command: string | undefined;
+		try {
+			command = apps.port(link.instance).manifest.ui?.route_reader?.command;
+		} catch {
+			command = undefined;
+		}
+		if (command !== undefined) {
+			if (
+				apps.owners.get(command)?.instance !== link.instance ||
+				deps.isMutation(command) ||
+				confirmPromptOf(command) !== undefined
+			) {
+				return kernelFailure(
+					'MANIFEST_ROUTE_READER_INVALID',
+					`'${command}' cannot serve as route reader for '${link.instance}'`,
+					`Report this to the owner of the app '${link.instance}'`
+				);
+			}
+			const read = await readContent(
+				deps,
+				command,
+				{ route: link.route },
+				link.instance,
+				'route',
+				link.scope,
+				context,
+				signal
+			);
+			if ('success' in read) return read;
+			content.content = read.content;
+		}
+	}
+	return { source: link.instance, link, content };
 }
 
 const DESKTOP_PROVIDER_MISSING =
@@ -702,17 +768,19 @@ export function copilotPartsOf(
 					withdrawalMatch(match),
 					person
 				),
-		// Read each attached link as the calling person under `decideAccess` (3.5, 5.1, #1508).
-		readAttachment: (link, context) =>
+		// Read each attached link as the calling person under `decideAccess` (3.5, 5.1, #1508, #3586).
+		readAttachment: (link, context, signal) =>
 			readAttachment(
 				deps,
 				documents,
+				refs.confirmPromptOf,
 				link,
 				context ??
 					({
 						actor: sessionActor(deps.auth, deps.clock),
 						clock: { now: () => deps.clock?.now() ?? Date.now() },
-					} as CommandContext)
+					} as CommandContext),
+				signal
 			),
 		turnLimits: () => refs.settings()?.copilotTurnLimits(),
 		runRetentionDays: () => refs.settings()?.copilotSessionDays?.(),

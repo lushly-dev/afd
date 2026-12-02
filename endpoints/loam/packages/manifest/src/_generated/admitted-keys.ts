@@ -114,6 +114,7 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"compositions",
 			"resources",
 			"project_summary",
+			"route_reader",
 			"documents",
 			"new",
 			"settings",
@@ -237,6 +238,9 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 		"/ui/resources/*/permissions/geolocation": [],
 		"/ui/resources/*/permissions/clipboardWrite": [],
 		"/ui/project_summary": [
+			"command"
+		],
+		"/ui/route_reader": [
 			"command"
 		],
 		"/ui/documents": [],

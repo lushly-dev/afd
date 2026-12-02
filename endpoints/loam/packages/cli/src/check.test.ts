@@ -50,6 +50,26 @@ describe('checkApp', () => {
 		]);
 	});
 
+	it('validates ui.route_reader after inlining input_schema through readManifest (#3586)', () => {
+		const routeSchema =
+			'{"type":"object","properties":{"route":{"type":"string"}},"required":["route"],"additionalProperties":false}';
+		const withReader = NATIVE.replace('manifest_version = 1', 'manifest_version = 4')
+			.replace('expose = { mcp = true, palette = false }', 'expose = { agent = false }')
+			.concat('\n[ui.route_reader]\ncommand = "hello-greet"\n');
+		const ok = checkApp({
+			...files(withReader),
+			'schemas/in.json': routeSchema,
+		});
+		expect(ok.refusals).toEqual([]);
+		expect(ok.ok).toBe(true);
+
+		const badSchema = checkApp(files(withReader));
+		expect(badSchema.ok).toBe(false);
+		expect(badSchema.refusals).toEqual([
+			expect.objectContaining({ code: 'MANIFEST_ROUTE_READER_INVALID', key: 'ui.route_reader' }),
+		]);
+	});
+
 	it('P2-D3: inlines a content schema, and refuses a template off it as DOCUMENT_TEMPLATE_INVALID', () => {
 		const typed = (content: string) =>
 			NATIVE.replace('manifest_version = 1', 'manifest_version = 2')
