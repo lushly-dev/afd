@@ -10,6 +10,7 @@ Imported from [lushly-dev/violet](https://github.com/lushly-dev/violet) (`packag
 - **Authenticated routes (`X-API-Key`):** `/api/v1/nodes`, `/api/v1/tokens`, `/api/v1/export`, `/api/v1/analyze`, `/api/v1/audit`
 - **Migrations:** [`migrations/`](./migrations/) (`0001_core_schema.sql` through `0005_constraint_disabled_reason.sql`), applied with `pnpm -F @lushly-dev/violet-api migrate` (or checked read-only with `pnpm -F @lushly-dev/violet-api migrate:check`). The `webhooks` and `webhook_deliveries` tables in `0001` are retained for Phase C1b ([#3718](https://github.com/lushly-dev/afd/issues/3718)).
 - **Smoke checks:** `pnpm -F @lushly-dev/violet-api smoke [--allow-production] [--keep] [--json]` (reads `VIOLET_SMOKE_BASE_URL`, `VIOLET_SMOKE_API_KEY`, and `VIOLET_SMOKE_LIMITED_KEY`).
+- **Live gate:** `pnpm -F @lushly-dev/violet-api live:gate` starts this service as a real HTTP process after its migrations, on a database it creates on `VIOLET_TEST_POSTGRES_URL`'s server (with `VIOLET_NEON_LOCAL_PROXY=1`), runs `violet-runtime` and the fetch step of the generated `tokens-sync.yml` against it, then stops it and requires every case to fail on a refused connection ([`test/live/`](./test/live/), [#3714](https://github.com/lushly-dev/afd/issues/3714)). `violet.yml`'s `stores` job runs it; it needs `bash`, `curl` and `jq`.
 - **Vercel entry point:** exported from `src/vercel.ts` (`@lushly-dev/violet-api`). No root `vercel.json` is added to `lushly-dev/afd`.
 
 ## Smoke checks cleanup

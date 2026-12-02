@@ -46,9 +46,12 @@
 		"smoke": "tsx scripts/smoke.ts",
 		"lint": "biome check src test scripts package.json",
 		"test": "vitest run",
+		"test:live": "vitest run --config vitest.live.config.ts",
 		"test:coverage": "vitest run --coverage",
 		"test:watch": "vitest",
-		"clean": "rm -rf dist *.tsbuildinfo"
+		"clean": "rm -rf dist *.tsbuildinfo",
+		"live:serve": "node --import tsx test/live/serve.ts",
+		"live:gate": "node test/live/gate.mjs"
 	},
 	"dependencies": {
 		"@hono/zod-validator": "^0.9.1",
@@ -61,12 +64,15 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.9",
+		"@lushly-dev/violet-cli": "workspace:*",
+		"@lushly-dev/violet-runtime": "workspace:*",
 		"@types/node": "^26.6.11",
 		"@types/ws": "^8.18.2",
 		"@vitest/coverage-v8": "^5.1.2",
 		"tsx": "^4.23.15",
 		"typescript": "^7.0.2",
-		"vitest": "^5.1.2"
+		"vitest": "^5.1.2",
+		"yaml": "^2.9.1"
 	},
 	"files": [
 		"dist",

@@ -10,6 +10,10 @@
 				"endpoints/botcore/tests/integration/**"
 			],
 			"exclude": ["endpoints/botcore/plugins/botcore-factory/tests/**"]
+		},
+		{
+			"script": "endpoints/violet-service/test/live/gate.mjs",
+			"vitest": "endpoints/violet-service/vitest.live.config.ts"
 		}
 	],
 	"unrun": [
