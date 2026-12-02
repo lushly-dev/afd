@@ -628,6 +628,66 @@ async fn a_host_challenge_changes_only_the_403s_challenge() {
 }
 
 #[tokio::test]
+async fn a_host_challenge_qualifies_missing_scopes_when_scope_qualifier_is_set() {
+    let qualifier = "https://todo.example.com/mcp/";
+    let mut served = served(ToolStrategy::Individual, Rule::Static);
+    let source = "a new assertion from the gateway";
+    let authorization = Authorization::new(
+        metadata()
+            .with_scope_source(source)
+            .with_scope_qualifier(qualifier)
+            .unwrap(),
+        verifier_with(rules().with_scope_qualifier(qualifier).unwrap()),
+    )
+    .unwrap()
+    .with_max_body_bytes(4096)
+    .with_required_scopes(["todo:read"])
+    .unwrap();
+    served.server = served.server.with_authorization(authorization.clone());
+    served.authorization = authorization;
+    let challenge = ScopeChallenge::new("Umbel-Gateway")
+        .unwrap()
+        .with_param("realm", "umbel")
+        .unwrap();
+    let check = served
+        .server
+        .pre_dispatch_check()
+        .unwrap()
+        .with_challenge(challenge);
+
+    let token = token_with_scope(Some("todo:read"));
+    let batch = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call("afd-batch", json!({ "commands": [
+        { "command": "todo-purge" }, { "command": "todo-create" }, { "command": "todo-list" },
+    ] })) });
+    let reached = Arc::new(AtomicUsize::new(0));
+    let response = through_host(
+        &check,
+        &served.authorization,
+        Arc::clone(&reached),
+        raw("POST", batch.to_string().into_bytes(), &token),
+    )
+    .await;
+    let host = seen(response, &reached, Vec::new()).await;
+    assert_eq!(host.status, 403);
+    assert_eq!(host.reached, 0);
+    assert_eq!(
+        host.headers["www-authenticate"],
+        format!(
+            "Umbel-Gateway realm=\"umbel\", error=\"insufficient_scope\", scope=\"{qualifier}todo:admin {qualifier}todo:write\""
+        )
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&host.body).unwrap(),
+        json!({
+            "error": "INSUFFICIENT_SCOPE",
+            "suggestion": format!(
+                "Obtain {source} that also grants {qualifier}todo:admin {qualifier}todo:write, then retry."
+            ),
+        })
+    );
+}
+
+#[tokio::test]
 async fn the_check_decides_only_credentials_admitted_for_its_own_authorization() {
     let served = served(ToolStrategy::Individual, Rule::Static);
     let check = served.server.pre_dispatch_check().unwrap();

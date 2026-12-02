@@ -5,6 +5,8 @@ use serde_json::{json, Map, Value};
 
 use crate::credentials::is_scope_token;
 
+use super::claims::check_scope_qualifier;
+
 /// The well-known suffix of protected-resource metadata (RFC 9728 3.1).
 pub const PROTECTED_RESOURCE_WELL_KNOWN: &str = "/.well-known/oauth-protected-resource";
 
@@ -122,6 +124,7 @@ pub struct ProtectedResource {
     resource: String,
     authorization_servers: Vec<String>,
     scopes_supported: Vec<String>,
+    scope_qualifier: Option<String>,
     resource_name: Option<String>,
     bound_tokens_required: bool,
     /// What a caller obtains to gain a scope, in the step-up suggestion; `None` for "a token for
@@ -168,6 +171,7 @@ impl ProtectedResource {
             resource,
             authorization_servers: servers,
             scopes_supported: Vec::new(),
+            scope_qualifier: None,
             resource_name: None,
             bound_tokens_required: false,
             scope_source: None,
@@ -200,6 +204,22 @@ impl ProtectedResource {
             supported.push(scope);
         }
         self.scopes_supported = supported;
+        Ok(self)
+    }
+
+    /// Prefix every published scope (`scopes_supported`, 401 and 403 challenges, 403 body
+    /// suggestions and `INSUFFICIENT_SCOPE` details) with `qualifier` (`spec/authorization.md`,
+    /// M5, M6, M7). Scope decisions inside the server stay bare. Default: none.
+    ///
+    /// # Errors
+    /// `qualifier` is empty, longer than 255 characters, or not an OAuth scope token.
+    pub fn with_scope_qualifier(
+        mut self,
+        qualifier: impl Into<String>,
+    ) -> Result<Self, super::AuthConfigError> {
+        let qualifier = qualifier.into();
+        check_scope_qualifier(&qualifier)?;
+        self.scope_qualifier = Some(qualifier);
         Ok(self)
     }
 
@@ -237,14 +257,30 @@ impl ProtectedResource {
         &self.authorization_servers
     }
 
-    /// The published scopes.
+    /// The configured scopes (bare; [`Self::document`] and [`Self::unauthorized_challenge`] apply
+    /// [`Self::scope_qualifier`] when set).
     pub fn scopes_supported(&self) -> &[String] {
         &self.scopes_supported
+    }
+
+    /// The scope qualifier prefixed to published scopes, when set.
+    pub fn scope_qualifier(&self) -> Option<&str> {
+        self.scope_qualifier.as_deref()
     }
 
     /// Whether bound tokens are required.
     pub fn bound_tokens_required(&self) -> bool {
         self.bound_tokens_required
+    }
+
+    /// Prefix every valid scope token in `scopes` with `scope_qualifier`, when configured.
+    pub(crate) fn qualify_scopes(&self, scopes: &[String]) -> Vec<String> {
+        let qualifier = self.scope_qualifier.as_deref().unwrap_or("");
+        scopes
+            .iter()
+            .filter(|scope| is_scope_token(scope))
+            .map(|scope| format!("{qualifier}{scope}"))
+            .collect()
     }
 
     /// The metadata URLs (RFC 9728 3.1): `/.well-known/oauth-protected-resource` inserted between
@@ -280,9 +316,9 @@ impl ProtectedResource {
     }
 
     /// The metadata document (`spec/authorization.md`, M7): `resource`, `authorization_servers`,
-    /// `scopes_supported` (left out when empty), `bearer_methods_supported: ["header"]`,
-    /// `resource_name` (only when configured) and `tls_client_certificate_bound_access_tokens`.
-    /// Nothing else is published.
+    /// `scopes_supported` (left out when empty; qualified when [`Self::scope_qualifier`] is set),
+    /// `bearer_methods_supported: ["header"]`, `resource_name` (only when configured) and
+    /// `tls_client_certificate_bound_access_tokens`. Nothing else is published.
     pub fn document(&self) -> Value {
         let mut document = Map::new();
         document.insert("resource".into(), json!(self.resource));
@@ -291,7 +327,10 @@ impl ProtectedResource {
             json!(self.authorization_servers),
         );
         if !self.scopes_supported.is_empty() {
-            document.insert("scopes_supported".into(), json!(self.scopes_supported));
+            document.insert(
+                "scopes_supported".into(),
+                json!(self.qualify_scopes(&self.scopes_supported)),
+            );
         }
         document.insert("bearer_methods_supported".into(), json!(["header"]));
         if let Some(name) = &self.resource_name {
@@ -310,7 +349,10 @@ impl ProtectedResource {
     pub fn unauthorized_challenge(&self, token_sent: bool) -> String {
         let mut challenge = format!("Bearer resource_metadata=\"{}\"", self.metadata_url());
         if !self.scopes_supported.is_empty() {
-            challenge.push_str(&format!(", scope=\"{}\"", self.scopes_supported.join(" ")));
+            challenge.push_str(&format!(
+                ", scope=\"{}\"",
+                self.qualify_scopes(&self.scopes_supported).join(" ")
+            ));
         }
         if token_sent {
             challenge.push_str(", error=\"invalid_token\"");
@@ -335,7 +377,7 @@ impl ProtectedResource {
     /// A name that is not a scope token is left out, so the value stays one quoted string, and
     /// with no scope left `scope` is left out rather than sent empty.
     pub fn forbidden_challenge(&self, missing: &[String]) -> String {
-        let scopes = joined_tokens(missing);
+        let scopes = self.qualify_scopes(missing).join(" ");
         if scopes.is_empty() {
             format!(
                 "Bearer error=\"insufficient_scope\", resource_metadata=\"{}\"",
@@ -359,7 +401,7 @@ impl ProtectedResource {
 
     /// The suggestion of a 403 body and of an `INSUFFICIENT_SCOPE` result.
     pub(crate) fn insufficient_scope_suggestion(&self, missing: &[String]) -> String {
-        let scopes = joined_tokens(missing);
+        let scopes = self.qualify_scopes(missing).join(" ");
         let source = self
             .scope_source
             .clone()
