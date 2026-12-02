@@ -21,7 +21,7 @@ use cryptoki::mechanism::Mechanism;
 use cryptoki::mechanism::aead::GcmParams;
 use cryptoki::object::{Attribute, AttributeType, KeyType, ObjectClass, ObjectHandle};
 use cryptoki::session::{Session, UserType};
-use cryptoki::types::AuthPin;
+use cryptoki::types::{AuthPin, Ulong};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -34,7 +34,10 @@ use crate::seal::{KEY_BYTES, fill_random};
 /// AES-GCM IV length in bytes (96 bits, NIST SP 800-38D standard).
 const GCM_IV_BYTES: usize = 12;
 /// AES-GCM authentication tag length in bits (128 bits = 16 bytes).
-const GCM_TAG_BITS: u64 = 128;
+const GCM_TAG_BITS: Ulong = Ulong::new(128);
+const _: () = assert!(KEY_BYTES == 32);
+/// AES-256 key length in bytes as a PKCS#11 `CK_ULONG` (`u32` on Windows, `u64` on 64-bit Unix).
+const KEY_LEN_ULONG: Ulong = Ulong::new(32);
 const GCM_TAG_BYTES: usize = 16;
 /// Exact wrapped secret size: `[version: 1][iv: 12][ciphertext: 32][tag: 16]`.
 const WRAPPED_LEN: usize = 1 + GCM_IV_BYTES + KEY_BYTES + GCM_TAG_BYTES;
@@ -331,7 +334,7 @@ impl Pkcs11KeyService {
         let template = [
             Attribute::Class(ObjectClass::SECRET_KEY),
             Attribute::KeyType(KeyType::AES),
-            Attribute::ValueLen((KEY_BYTES as u64).into()),
+            Attribute::ValueLen(KEY_LEN_ULONG),
             Attribute::Token(true),
             Attribute::Private(true),
             Attribute::Sensitive(false),
@@ -544,7 +547,7 @@ impl Pkcs11KeyService {
         let template = [
             Attribute::Class(ObjectClass::SECRET_KEY),
             Attribute::KeyType(KeyType::AES),
-            Attribute::ValueLen((KEY_BYTES as u64).into()),
+            Attribute::ValueLen(KEY_LEN_ULONG),
             Attribute::Token(true),
             Attribute::Private(true),
             Attribute::Sensitive(true),
@@ -678,7 +681,7 @@ impl KeyService for Pkcs11KeyService {
             })?;
             Self::verify_non_extractable(session, key, obj)?;
             let mut iv_buf = iv_param;
-            let params = GcmParams::new(&mut iv_buf, aad, GCM_TAG_BITS.into()).map_err(|err| {
+            let params = GcmParams::new(&mut iv_buf, aad, GCM_TAG_BITS).map_err(|err| {
                 Pkcs11OpErr::Direct(KeyServiceError::Invalid(format!(
                     "invalid AES-GCM parameters: {err}"
                 )))
@@ -726,7 +729,7 @@ impl KeyService for Pkcs11KeyService {
             Self::verify_non_extractable(session, key, obj)?;
             let mut iv = [0u8; GCM_IV_BYTES];
             iv.copy_from_slice(&wrapped[1..1 + GCM_IV_BYTES]);
-            let params = GcmParams::new(&mut iv, aad, GCM_TAG_BITS.into()).map_err(|err| {
+            let params = GcmParams::new(&mut iv, aad, GCM_TAG_BITS).map_err(|err| {
                 Pkcs11OpErr::Direct(KeyServiceError::Invalid(format!(
                     "invalid AES-GCM parameters: {err}"
                 )))

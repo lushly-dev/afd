@@ -1,7 +1,7 @@
 //! Private directories and files (mode 0700 and 0600 on Unix), for a space's stores and the
 //! host-state stores alike.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, OpenOptions};
 use std::path::Path;
 
 /// Create `dir` recursively with mode `0700` on Unix, narrowing permissions if wider.
@@ -30,6 +30,7 @@ pub(crate) fn ensure_file_private(path: &Path) -> std::io::Result<()> {
 pub(crate) fn restrict_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     #[cfg(unix)]
     {
+        use std::fs;
         use std::os::unix::fs::PermissionsExt;
         let current = fs::metadata(path)?.permissions().mode();
         if current & 0o777 & !mode != 0 {
