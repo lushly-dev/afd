@@ -8,7 +8,7 @@
  * walked here so those rules are ours and not the library's defaults.
  */
 
-import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument } from 'yaml';
+import { isAlias, isMap, isPair, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
 
 /** Nesting deeper than this is refused: the frontmatter is metadata. */
 const MAX_DEPTH = 64;
@@ -40,23 +40,23 @@ type Node = unknown;
 function readMapping(yaml: string): Record<string, unknown> {
 	let value: unknown;
 	try {
+		const lineCounter = new LineCounter();
 		const document = parseDocument(yaml, {
 			version: '1.2',
 			schema: 'core',
-			uniqueKeys: true,
+			uniqueKeys: false,
 			merge: false,
+			lineCounter,
 		});
 		const [first] = document.errors;
 		if (first) {
 			throw new Error(
-				first.code === 'DUPLICATE_KEY'
-					? `the frontmatter repeats a key (${first.message.split('\n')[0]})`
-					: first.code === 'MULTIPLE_DOCS'
-						? 'the frontmatter must be one YAML document'
-						: `the frontmatter is not valid YAML: ${first.message.split('\n')[0]}`
+				first.code === 'MULTIPLE_DOCS'
+					? 'the frontmatter must be one YAML document'
+					: `the frontmatter is not valid YAML: ${first.message.split('\n')[0]}`
 			);
 		}
-		value = read(document.contents, 1);
+		value = read(document.contents, 1, lineCounter);
 	} catch (error) {
 		if (error instanceof RangeError) {
 			throw new Error(`the frontmatter is nested more than ${MAX_DEPTH} levels`);
@@ -70,7 +70,7 @@ function readMapping(yaml: string): Record<string, unknown> {
 }
 
 /** The JSON value of a parsed node, refusing everything the spec refuses. */
-function read(node: Node, depth: number): unknown {
+function read(node: Node, depth: number, lineCounter: LineCounter): unknown {
 	if (node === null || node === undefined) return null;
 	if (isAlias(node)) throw new Error('the frontmatter uses a YAML alias');
 	const decorated = node as { anchor?: string; tag?: string };
@@ -85,7 +85,7 @@ function read(node: Node, depth: number): unknown {
 		throw new Error('the frontmatter holds a value that is not a string, number, boolean or null');
 	}
 	if (depth > MAX_DEPTH) throw new Error(`the frontmatter is nested more than ${MAX_DEPTH} levels`);
-	if (isSeq(node)) return node.items.map((item) => read(item, depth + 1));
+	if (isSeq(node)) return node.items.map((item) => read(item, depth + 1, lineCounter));
 	if (isMap(node)) {
 		const entries: Record<string, unknown> = {};
 		for (const pair of node.items) {
@@ -93,10 +93,14 @@ function read(node: Node, depth: number): unknown {
 			const key =
 				isScalar(pair.key) && !pair.key.anchor && !pair.key.tag ? pair.key.value : undefined;
 			if (typeof key !== 'string') throw new Error('a mapping key must be a string');
-			if (Object.hasOwn(entries, key)) throw new Error(`the frontmatter repeats the key "${key}"`);
+			if (Object.hasOwn(entries, key)) {
+				const offset = isScalar(pair.key) ? pair.key.range?.[0] : undefined;
+				const where = offset !== undefined ? ` (line ${lineCounter.linePos(offset).line + 1})` : '';
+				throw new Error(`the frontmatter repeats the key "${key}"${where}`);
+			}
 			// `defineProperty`, so a key such as `__proto__` stays an own property.
 			Object.defineProperty(entries, key, {
-				value: read(pair.value, depth + 1),
+				value: read(pair.value, depth + 1, lineCounter),
 				enumerable: true,
 				writable: true,
 				configurable: true,

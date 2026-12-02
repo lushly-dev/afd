@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { createContextState } from './context-scope.js';
 import { defineCommand, type ZodCommandDefinition } from './schema.js';
 import { createToolRouter } from './tool-router.js';
 import { GROUPED_PARAMS_SCHEMA_BUDGET, getToolsList } from './tools.js';
@@ -227,8 +228,97 @@ describe('grouped tool names under every strategy (#2632)', () => {
 			expect(parse(result).data).toEqual({ name: 'todo-create', input: { title: 'x' } });
 			const missing = parse(await router([create, list], strategy)('todo', {}));
 			expect(missing.error.code).toBe('INVALID_GROUPED_CALL');
+			const empty = parse(await router([create, list], strategy)('todo', { action: '' }));
+			expect(empty.error.code).toBe('INVALID_GROUPED_CALL');
 		}
 	);
+
+	it('checks grouped action ambiguity across contexts before context filtering (#3302)', async () => {
+		const opsRun = defineCommand({
+			name: 'ops-run',
+			description: 'Run in alpha',
+			category: 'ops',
+			contexts: ['alpha'],
+			expose: { mcp: true },
+			input: z.object({}),
+			handler: async () => ({ success: true, data: 'ops-run' }),
+		});
+		const extraRun = defineCommand({
+			name: 'extra-run',
+			description: 'Run in beta',
+			category: 'ops',
+			contexts: ['beta'],
+			expose: { mcp: true },
+			input: z.object({}),
+			handler: async () => ({ success: true, data: 'extra-run' }),
+		});
+		const opsOnly = defineCommand({
+			name: 'ops-only',
+			description: 'Only in alpha',
+			category: 'ops',
+			contexts: ['alpha'],
+			expose: { mcp: true },
+			input: z.object({}),
+			handler: async () => ({ success: true, data: 'ops-only' }),
+		});
+
+		const contextState = createContextState();
+		contextState.enter('alpha');
+		const call = createToolRouter({
+			executeCommand: async (name, input) => ({ success: true, data: { name, input } }),
+			executeBatch: async () => {
+				throw new Error('unused');
+			},
+			executePipeline: async () => {
+				throw new Error('unused');
+			},
+			commands: [opsRun, extraRun, opsOnly],
+			toolStrategy: 'grouped',
+			devMode: false,
+			contextState,
+		});
+
+		const ambiguous = parse(await call('ops', { action: 'run', params: {} }));
+		expect(ambiguous.error.code).toBe('AMBIGUOUS_ACTION');
+
+		const empty = parse(await call('ops', { action: '' }));
+		expect(empty.error.code).toBe('INVALID_GROUPED_CALL');
+
+		contextState.exit();
+		contextState.enter('beta');
+		const wrongContext = parse(await call('ops', { action: 'only', params: {} }));
+		expect(wrongContext.error.code).toBe('COMMAND_NOT_IN_CONTEXT');
+
+		// Empty action when every shown member belongs to another context still returns
+		// INVALID_GROUPED_CALL naming the shown actions (matches Python and Rust, #3302).
+		const docRead = defineCommand({
+			name: 'doc-read',
+			description: 'Read in edit',
+			category: 'doc',
+			contexts: ['edit'],
+			expose: { mcp: true },
+			input: z.object({}),
+			handler: async () => ({ success: true, data: 'doc-read' }),
+		});
+		const docContextState = createContextState();
+		docContextState.enter('review');
+		const docCall = createToolRouter({
+			executeCommand: async (name, input) => ({ success: true, data: { name, input } }),
+			executeBatch: async () => {
+				throw new Error('unused');
+			},
+			executePipeline: async () => {
+				throw new Error('unused');
+			},
+			commands: [docRead],
+			toolStrategy: 'grouped',
+			devMode: false,
+			contextState: docContextState,
+		});
+		const emptyOtherCtx = parse(await docCall('doc', { action: '' }));
+		expect(emptyOtherCtx.error.code).toBe('INVALID_GROUPED_CALL');
+		expect(emptyOtherCtx.error.suggestion).toContain('read');
+	});
 
 	it('still runs a command by its own name, with its own input', async () => {
 		const result = await router([create, list], 'individual')('todo-create', { title: 'y' });

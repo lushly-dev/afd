@@ -46,7 +46,6 @@ class GroupedSelection:
         "command",
         "ambiguous",
         "not_in_context_action",
-        "not_in_context_group",
         "missing_action",
         "unknown_action",
         "fallthrough",
@@ -77,39 +76,26 @@ def select_grouped_call(
     if not members:
         return GroupedSelection(kind="fallthrough")
 
-    accessible = [cmd for cmd in members if _command_in_context(cmd, active_context)]
-    if not accessible:
-        if isinstance(action, str):
-            hidden_in_ctx = next(
-                (cmd for cmd in members if derive_group_action(cmd) == action),
-                None,
-            )
-            if hidden_in_ctx is not None:
-                return GroupedSelection(kind="not_in_context_action", command=hidden_in_ctx)
-        return GroupedSelection(kind="not_in_context_group")
+    # Check ambiguity across all known members before applying the context check, matching
+    # TypeScript, Rust and C++, and treat an empty action as missing (#3302).
+    if isinstance(action, str) and action != "":
+        candidates = [cmd for cmd in members if derive_group_action(cmd) == action]
+        if len(candidates) > 1:
+            return GroupedSelection(kind="ambiguous")
+        if not candidates:
+            return GroupedSelection(kind="unknown_action")
+        command = candidates[0]
+        if not _command_in_context(command, active_context):
+            return GroupedSelection(kind="not_in_context_action", command=command)
+        return GroupedSelection(kind="command", command=command)
 
-    if not isinstance(action, str):
-        shown_group = [cmd for cmd in accessible if is_shown(cmd)]
-        if shown_group:
-            return GroupedSelection(
-                kind="missing_action",
-                available_actions=tuple(derive_group_action(cmd) for cmd in shown_group),
-            )
-        return GroupedSelection(kind="fallthrough")
-
-    candidates = [cmd for cmd in accessible if derive_group_action(cmd) == action]
-    if len(candidates) > 1:
-        return GroupedSelection(kind="ambiguous")
-    if len(candidates) == 1:
-        return GroupedSelection(kind="command", command=candidates[0])
-
-    hidden_in_ctx = next(
-        (cmd for cmd in members if derive_group_action(cmd) == action),
-        None,
-    )
-    if hidden_in_ctx is not None:
-        return GroupedSelection(kind="not_in_context_action", command=hidden_in_ctx)
-    return GroupedSelection(kind="unknown_action")
+    shown_members = [cmd for cmd in members if is_shown(cmd)]
+    if shown_members:
+        return GroupedSelection(
+            kind="missing_action",
+            available_actions=tuple(derive_group_action(cmd) for cmd in shown_members),
+        )
+    return GroupedSelection(kind="fallthrough")
 
 
 @dataclass(frozen=True)
@@ -289,7 +275,10 @@ class ScopeView:
                 action=record.get("action"),
                 is_shown=lambda command: command.name in self._shown_set,
             )
-            if selection.kind == "command" and selection.command is not None:
+            if (
+                selection.kind in ("command", "not_in_context_action")
+                and selection.command is not None
+            ):
                 return [
                     _NamedCall(
                         kind="command",

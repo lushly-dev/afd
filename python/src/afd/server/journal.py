@@ -19,11 +19,20 @@ import inspect
 import json
 import logging
 import math
+import weakref
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, is_dataclass
+from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from typing import Any, Literal, Protocol, TypeVar, cast
 
+from pydantic import (
+    BaseModel,
+    PydanticSchemaGenerationError,
+    PydanticUndefinedAnnotation,
+    TypeAdapter,
+)
 from pydantic_core import to_jsonable_python
 
 from afd.core._canonical_json import _utf16_key
@@ -362,14 +371,210 @@ def _trace_id(context: Any) -> str | None:
     return trace_id if isinstance(trace_id, str) else None
 
 
+_DATACLASS_ADAPTERS: weakref.WeakKeyDictionary[type[Any], TypeAdapter[Any] | None] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _dataclass_adapter(cls: type[Any]) -> TypeAdapter[Any] | None:
+    """Cached Pydantic :class:`TypeAdapter` for a dataclass type, or ``None`` when its
+    annotations cannot be resolved into a Pydantic schema (e.g. locally scoped nested types)."""
+    try:
+        return _DATACLASS_ADAPTERS[cls]
+    except KeyError:
+        pass
+    adapter: TypeAdapter[Any] | None
+    try:
+        built = TypeAdapter(cls)
+        adapter = built if built.pydantic_complete else None
+    except (PydanticUndefinedAnnotation, PydanticSchemaGenerationError):
+        adapter = None
+    with contextlib.suppress(TypeError):
+        _DATACLASS_ADAPTERS[cls] = adapter
+    return adapter
+
+
+def _reject_non_json_raw(value: Any, ancestors: set[int]) -> None:
+    """Reject raw Python values that Pydantic's JSON-mode dump would coerce into JSON
+    (``set``/``frozenset``, ``bytes``-like values, non-finite numbers, non-string dict keys and
+    cycles), while leaving validated types such as ``date``/``datetime``/``UUID`` to Pydantic."""
+    if value is None or isinstance(value, (bool, str)):
+        return
+    if isinstance(value, Enum):
+        _reject_non_json_raw(value.value, ancestors)
+        return
+    if isinstance(value, int):
+        try:
+            if not math.isfinite(float(value)):
+                raise ValueError("a non-finite number has no canonical JSON form")
+        except OverflowError as exc:
+            raise ValueError("a non-finite number has no canonical JSON form") from exc
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("a non-finite number has no canonical JSON form")
+        return
+    if isinstance(value, (bytes, bytearray, memoryview, set, frozenset)):
+        raise TypeError(f"Not JSON: {type(value).__name__}")
+    if isinstance(value, BaseModel):
+        marker = id(value)
+        if marker in ancestors:
+            raise ValueError("a cyclic value has no canonical JSON form")
+        ancestors.add(marker)
+        try:
+            for field_name in type(value).model_fields:
+                _reject_non_json_raw(getattr(value, field_name), ancestors)
+            for computed_name in type(value).model_computed_fields:
+                _reject_non_json_raw(getattr(value, computed_name), ancestors)
+            extra = value.model_extra
+            if isinstance(extra, dict):
+                for key, member in extra.items():
+                    if not isinstance(key, str):
+                        raise TypeError(f"Not a JSON object key: {type(key).__name__}")
+                    _reject_non_json_raw(member, ancestors)
+        finally:
+            ancestors.discard(marker)
+        return
+    if is_dataclass(value) and not isinstance(value, type):
+        marker = id(value)
+        if marker in ancestors:
+            raise ValueError("a cyclic value has no canonical JSON form")
+        ancestors.add(marker)
+        try:
+            for field_info in dataclass_fields(value):
+                _reject_non_json_raw(getattr(value, field_info.name), ancestors)
+        finally:
+            ancestors.discard(marker)
+        return
+    if isinstance(value, dict):
+        marker = id(value)
+        if marker in ancestors:
+            raise ValueError("a cyclic value has no canonical JSON form")
+        ancestors.add(marker)
+        try:
+            for key, member in value.items():
+                if not isinstance(key, str):
+                    raise TypeError(f"Not a JSON object key: {type(key).__name__}")
+                _reject_non_json_raw(member, ancestors)
+        finally:
+            ancestors.discard(marker)
+        return
+    if isinstance(value, (list, tuple)):
+        marker = id(value)
+        if marker in ancestors:
+            raise ValueError("a cyclic value has no canonical JSON form")
+        ancestors.add(marker)
+        try:
+            for member in value:
+                _reject_non_json_raw(member, ancestors)
+        finally:
+            ancestors.discard(marker)
+
+
+def _context_field_json(value: Any) -> Any:
+    """``value`` as plain JSON for :func:`journal_context_fields`.
+
+    Accepts plain JSON values, Pydantic models (dumped in JSON mode by alias),
+    dataclasses and enums whose underlying values are JSON. Refuses anything
+    else — an unknown class instance, a ``set`` or ``frozenset``, ``bytes``, a
+    non-string dict key, a non-finite number or a cycle — so the journal leaves
+    it out and names it in ``context_omitted`` (#3418).
+    """
+    ancestors: set[int] = set()
+
+    def convert(item: Any) -> Any:
+        if item is None:
+            return None
+        # Check Enum before str/int: in Python 3.11+, str(MyStrEnum.X) on a (str, Enum)
+        # subclass returns "MyStrEnum.X" instead of its value.
+        if isinstance(item, Enum):
+            return convert(item.value)
+        if isinstance(item, bool):
+            return item
+        if isinstance(item, int):
+            try:
+                if not math.isfinite(float(item)):
+                    raise ValueError("a non-finite number has no canonical JSON form")
+            except OverflowError as exc:
+                raise ValueError("a non-finite number has no canonical JSON form") from exc
+            return int(item)
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                raise ValueError("a non-finite number has no canonical JSON form")
+            return item
+        if isinstance(item, str):
+            return str(item)
+        if isinstance(item, (bytes, bytearray, memoryview, set, frozenset)):
+            raise TypeError(f"Not JSON: {type(item).__name__}")
+        if isinstance(item, BaseModel):
+            marker = id(item)
+            if marker in ancestors:
+                raise ValueError("a cyclic value has no canonical JSON form")
+            _reject_non_json_raw(item, set(ancestors))
+            ancestors.add(marker)
+            try:
+                return convert(item.model_dump(mode="json", by_alias=True))
+            finally:
+                ancestors.discard(marker)
+        if is_dataclass(item) and not isinstance(item, type):
+            marker = id(item)
+            if marker in ancestors:
+                raise ValueError("a cyclic value has no canonical JSON form")
+            _reject_non_json_raw(item, set(ancestors))
+            ancestors.add(marker)
+            try:
+                adapter = _dataclass_adapter(type(item))
+                if adapter is not None:
+                    dumped = adapter.dump_python(item, mode="json", by_alias=True)
+                    return convert(dumped)
+                return {
+                    field_info.name: convert(getattr(item, field_info.name))
+                    for field_info in dataclass_fields(item)
+                }
+            finally:
+                ancestors.discard(marker)
+        if isinstance(item, dict):
+            marker = id(item)
+            if marker in ancestors:
+                raise ValueError("a cyclic value has no canonical JSON form")
+            ancestors.add(marker)
+            try:
+                out: dict[str, Any] = {}
+                for key, member in item.items():
+                    if not isinstance(key, str):
+                        raise TypeError(f"Not a JSON object key: {type(key).__name__}")
+                    key_str = key.value if isinstance(key, Enum) else str(key)
+                    if not isinstance(key_str, str):
+                        raise TypeError(f"Not a JSON object key: {type(key_str).__name__}")
+                    out[key_str] = convert(member)
+                return out
+            finally:
+                ancestors.discard(marker)
+        if isinstance(item, (list, tuple)):
+            marker = id(item)
+            if marker in ancestors:
+                raise ValueError("a cyclic value has no canonical JSON form")
+            ancestors.add(marker)
+            try:
+                return [convert(member) for member in item]
+            finally:
+                ancestors.discard(marker)
+        raise TypeError(f"Not JSON: {type(item).__name__}")
+
+    return convert(value)
+
+
 def journal_context_fields(context: Any, names: Sequence[str]) -> JournalContextFields:
     """The values of the context fields ``names`` (those declared ``journal=True``) that
     ``context`` has in ``extra``, as an entry keeps them.
 
     Each value is kept as JSON with its object keys sorted. A value over
     :data:`MAX_JOURNAL_CONTEXT_BYTES` of canonical JSON is left out and its name
-    listed in ``context_omitted``. A value of ``None`` counts as no value. Both
-    members are ``None`` when empty.
+    listed in ``context_omitted``, as is a value that is not JSON or fails to
+    serialize (such as an unknown class instance, a ``set``, ``bytes``, a cycle,
+    a non-finite number or a raising serializer), since recording never fails
+    the call or drops sibling fields. A value of ``None`` counts as no value.
+    Both members are ``None`` when empty.
     """
     extra = getattr(context, "extra", None)
     values = extra if isinstance(extra, dict) else {}
@@ -380,7 +585,11 @@ def journal_context_fields(context: Any, names: Sequence[str]) -> JournalContext
         value = values.get(name)
         if value is None:
             continue
-        text = canonical_json(_input_json(value))
+        try:
+            text = canonical_json(_context_field_json(value))
+        except Exception:
+            omitted.append(name)
+            continue
         # canonical_json escapes lone surrogates, so the text always encodes.
         if len(text.encode("utf-8")) > MAX_JOURNAL_CONTEXT_BYTES:
             omitted.append(name)

@@ -1467,8 +1467,9 @@ async def test_mcp_client_drives_url_elicitation_end_to_end() -> None:
 async def test_mixed_context_grouped_tool_preserves_form_confirmation_and_rejects_bad_state() -> (
     None
 ):
-    """Grouped tool sharing an action across contexts must NOT strip SDK-sealed requestState
-    for the non-host-verified command, and non-string requestState must fail -32602."""
+    """Grouped tool mixing host-verified and form-confirmed actions across contexts must NOT strip
+    SDK-sealed requestState for the non-host-verified command, and non-string requestState must
+    fail -32602."""
     from afd.server import ContextConfig
 
     relay = _ScriptedRelay()
@@ -1495,23 +1496,23 @@ async def test_mixed_context_grouped_tool_preserves_form_confirmation_and_reject
         return success({"which": "pay"})
 
     @server.command(
-        "draft-send",
-        "Send draft",
+        "draft-preview",
+        "Preview draft",
         category="wire",
         contexts=["drafts"],
         confirm_prompt="Send draft?",
         expose=MCP,
     )
-    async def draft_send(input: Any) -> Any:
-        ran.append("draft-send")
+    async def draft_preview(input: Any) -> Any:
+        ran.append("draft-preview")
         return success({"which": "draft"})
 
-    # 1. Calling wire(action="send") in context="drafts" runs draft-send's form confirmation,
+    # 1. Calling wire(action="preview") in context="drafts" runs draft-preview's form confirmation,
     #    keeping its SDK-sealed requestState intact on retry.
     ask_draft = await _http_call(
         server,
         "wire",
-        {"action": "send", "params": {}},
+        {"action": "preview", "params": {}},
         caps={"elicitation": {"form": {}, "url": {}}},
         extra_meta={"dev.afd/context": "drafts"},
     )
@@ -1521,7 +1522,7 @@ async def test_mixed_context_grouped_tool_preserves_form_confirmation_and_reject
     done_draft = await _http_call(
         server,
         "wire",
-        {"action": "send", "params": {}},
+        {"action": "preview", "params": {}},
         caps={"elicitation": {"form": {}, "url": {}}},
         request_state=sealed,
         input_responses={"confirm": {"action": "accept", "content": {"confirm": True}}},
@@ -1529,11 +1530,11 @@ async def test_mixed_context_grouped_tool_preserves_form_confirmation_and_reject
     )
     assert json.loads(done_draft["result"]["content"][0]["text"])["data"] == {"which": "draft"}
 
-    # 2. Forged requestState on draft-send MUST still be rejected by RequestStateBoundary (-32602).
+    # 2. Forged requestState on draft-preview MUST still be rejected by RequestStateBoundary (-32602).
     forged_draft = await _http_call(
         server,
         "wire",
-        {"action": "send", "params": {}},
+        {"action": "preview", "params": {}},
         caps={"elicitation": {"form": {}, "url": {}}},
         request_state="forged",
         extra_meta={"dev.afd/context": "drafts"},

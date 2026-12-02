@@ -14,6 +14,7 @@ from typing import Any
 from afd.server.auth_resource import ProtectedResource
 from afd.server.auth_scopes import ScopeChallenge
 from afd.server.auth_view import ScopeView
+from afd.server.bootstrap.afd_context import AFD_CONTEXT_META_KEY
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,7 @@ def decide_body(
     *,
     challenge: ScopeChallenge | None = None,
     scope_source: str | None = None,
+    active_context: str | None = None,
 ) -> PreDispatch:
     """Decide a ``POST`` JSON-RPC body for the caller ``view`` describes (M6).
 
@@ -114,8 +116,17 @@ def decide_body(
         params = message.get("params")
         if isinstance(params, dict) and isinstance(params.get("name"), str):
             raw_args = params.get("arguments")
+            raw_meta = params.get("_meta")
+            meta_context = (
+                raw_meta.get(AFD_CONTEXT_META_KEY)
+                if isinstance(raw_meta, dict)
+                and isinstance(raw_meta.get(AFD_CONTEXT_META_KEY), str)
+                else None
+            )
             decision = view.decide_call(
-                params["name"], raw_args if isinstance(raw_args, dict) else {}
+                params["name"],
+                raw_args if isinstance(raw_args, dict) else {},
+                active_context=active_context if active_context is not None else meta_context,
             )
 
     if decision == "proceed":

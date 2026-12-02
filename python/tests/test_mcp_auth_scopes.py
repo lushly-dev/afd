@@ -1268,6 +1268,18 @@ async def test_grouped_context_narrowing_and_direct_fallthrough_enforce_scopes()
         return success({"ok": True})
 
     @server.command(
+        "ops-status",
+        "Status in alpha (unique action 'status' in group 'ops')",
+        category="ops",
+        contexts=["alpha"],
+        expose=MCP,
+        scopes=["ops:alpha"],
+    )
+    async def ops_status(_inp: dict[str, Any], _ctx: CommandContext | None = None):
+        ran.append("ops-status")
+        return success({"ok": True})
+
+    @server.command(
         "solo-direct",
         "Direct command with an 'action' input",
         category="other",
@@ -1279,10 +1291,12 @@ async def test_grouped_context_narrowing_and_direct_fallthrough_enforce_scopes()
         return success({"ok": True})
 
     base_only = _token("base:read")
+    with_alpha = _token("base:read ops:alpha")
     async with _http_client(server) as client:
-        # Pre-dispatch sees 2 candidates for ops/run across contexts (unresolved), but
-        # post-routing narrows to active_context='alpha' (ops-run) and MUST refuse scopes!
+        # Ambiguity is checked across all known members before context filtering (#3302):
+        # two `run` actions in different contexts stay ambiguous even with active_context='alpha'.
         meta_alpha = {**MODERN_META, "dev.afd/context": "alpha"}
+        meta_beta = {**MODERN_META, "dev.afd/context": "beta"}
         res = await client.post(
             "/mcp",
             json=_rpc(
@@ -1294,8 +1308,72 @@ async def test_grouped_context_narrowing_and_direct_fallthrough_enforce_scopes()
         assert res.status_code == 200
         payload = json.loads(res.json()["result"]["content"][0]["text"])
         assert payload["success"] is False
-        assert payload["error"]["code"] == "INSUFFICIENT_SCOPE"
-        assert payload["error"]["details"] == {"scopes": ["ops:alpha"]}
+        assert payload["error"]["code"] == "AMBIGUOUS_ACTION"
+
+        # A unique scoped action in context gets a 403 before dispatch naming its scope,
+        # whether called in its context or outside it.
+        _expect_forbidden(
+            await client.post(
+                "/mcp",
+                json=_rpc(
+                    "tools/call",
+                    {
+                        "name": "ops",
+                        "arguments": {"action": "status", "params": {}},
+                        "_meta": meta_alpha,
+                    },
+                ),
+                headers=_headers("tools/call", "ops", base_only),
+            ),
+            "ops:alpha",
+        )
+        _expect_forbidden(
+            await client.post(
+                "/mcp",
+                json=_rpc(
+                    "tools/call",
+                    {
+                        "name": "ops",
+                        "arguments": {"action": "status", "params": {}},
+                        "_meta": meta_beta,
+                    },
+                ),
+                headers=_headers("tools/call", "ops", base_only),
+            ),
+            "ops:alpha",
+        )
+
+        # With the required scope, calling the unique action outside its context fails in context.
+        out_of_ctx = await client.post(
+            "/mcp",
+            json=_rpc(
+                "tools/call",
+                {
+                    "name": "ops",
+                    "arguments": {"action": "status", "params": {}},
+                    "_meta": meta_beta,
+                },
+            ),
+            headers=_headers("tools/call", "ops", with_alpha),
+        )
+        assert out_of_ctx.status_code == 200
+        out_payload = json.loads(out_of_ctx.json()["result"]["content"][0]["text"])
+        assert out_payload["success"] is False
+        assert out_payload["error"]["code"] == "COMMAND_NOT_IN_CONTEXT"
+
+        # Empty action is treated as missing (INVALID_GROUPED_CALL), matching TS/Rust/C++.
+        empty_res = await client.post(
+            "/mcp",
+            json=_rpc(
+                "tools/call",
+                {"name": "ops", "arguments": {"action": ""}, "_meta": meta_alpha},
+            ),
+            headers=_headers("tools/call", "ops", base_only),
+        )
+        assert empty_res.status_code == 200
+        empty_payload = json.loads(empty_res.json()["result"]["content"][0]["text"])
+        assert empty_payload["success"] is False
+        assert empty_payload["error"]["code"] == "INVALID_GROUPED_CALL"
 
         # Calling a non-group direct command with {"action": "anything"} under grouped strategy
         # must NOT be classified as unresolved; it must get a 403 naming solo:admin!
@@ -1304,6 +1382,52 @@ async def test_grouped_context_narrowing_and_direct_fallthrough_enforce_scopes()
             "solo:admin",
         )
     assert ran == []
+
+
+def test_decide_body_forwards_active_context_to_scope_view() -> None:
+    from afd.server.auth_dispatch import decide_body
+
+    seen: list[tuple[str, Any, str | None]] = []
+
+    class _SpyView:
+        def decide_request(self) -> str:
+            return "proceed"
+
+        def decide_call(self, tool: str, args: Any, *, active_context: str | None = None) -> str:
+            seen.append((tool, args, active_context))
+            return "proceed"
+
+    server = create_server(
+        "ctx-forward",
+        clock=fixed_clock(NOW * 1000),
+        auth=_auth_options(required_scopes=["base:read"]),
+    )
+    resource = server.protected_resource
+    assert resource is not None
+    body = json.dumps(
+        _rpc(
+            "tools/call",
+            {
+                "name": "ops",
+                "arguments": {"action": "status", "params": {}},
+                "_meta": {**MODERN_META, "dev.afd/context": "alpha"},
+            },
+        )
+    )
+    res = decide_body(_SpyView(), body, resource)  # type: ignore[arg-type]
+    assert res.proceed is True
+    assert seen == [("ops", {"action": "status", "params": {}}, "alpha")]
+
+    # Explicit active_context override takes precedence over _meta.
+    seen.clear()
+    res_override = decide_body(
+        _SpyView(),  # type: ignore[arg-type]
+        body,
+        resource,
+        active_context="beta",
+    )
+    assert res_override.proceed is True
+    assert seen == [("ops", {"action": "status", "params": {}}, "beta")]
 
 
 @pytest.mark.asyncio

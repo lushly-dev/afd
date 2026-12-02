@@ -763,18 +763,6 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             )
             if selection.kind == "not_in_context_action" and selection.command is not None:
                 return not_in_context(selection.command, active_context, view)
-            if selection.kind == "not_in_context_group":
-                return not_in_context_error(
-                    tool_name,
-                    active_context,
-                    can=lambda name: context_command_callable(name, view, active_context),
-                    belongs_to=list(
-                        dict.fromkeys(context for member in members for context in member.contexts)
-                    ),
-                    message=(
-                        f"Grouped tool '{tool_name}' is not available in context '{active_context}'"
-                    ),
-                )
             if selection.kind == "missing_action":
                 return error(
                     "INVALID_GROUPED_CALL",
