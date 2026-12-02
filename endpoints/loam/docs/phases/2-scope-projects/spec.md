@@ -261,7 +261,7 @@
   | Phase 0's A4 reference index budget | The [documents specification](../2-documents/spec.md#9-references) |
   | #706, #707, #708 | Not closed here. New elements add to #708's passes and #707's fixtures; each stays open, and E12 records what it could not judge |
   | #710, limits on a view's size, rate and storage | Not closed here. Documents widen what a view stores, so [section 13](#13-security) names the limit that matters; the issue stays open for phases 6 and 7 |
-  | #711, D65's reach | Open with the owner. Phase 2 does not depend on the answer: every view it ships is first-party ([section 13](#13-security)) |
+  | #711, D65's reach | #711 decided 2026-11-26 (D185): accepted while views are first-party. D65's reach is open with the owner. Phase 2 does not depend on the answer: every view it ships is first-party ([section 13](#13-security)) |
   | #712, #713 | #713 is phase 5's. #712's `violet-listbox` press bug is met by the tree and New: the [documents specification](../2-documents/spec.md#8-the-documents-section) says how |
 
 ## Trajectory refresh
