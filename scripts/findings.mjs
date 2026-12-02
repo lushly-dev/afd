@@ -805,9 +805,10 @@ export const USAGE = `Usage:
       [--tests <path,path>] [--command <command>] [--covered-by <check>] [--issue <n>]
   node scripts/findings.mjs amend --finding <id> --withdraw <why>
   node scripts/findings.mjs amend --finding <id> --restore <why>
-  node scripts/findings.mjs prove [--finding <id,id>] [--with <path,path>] [--json]
+  node scripts/findings.mjs prove [--finding <id,id>] [--with <path,path>] [--timeout <seconds>]
+      [--json]
   node scripts/findings.mjs prove (--commit <rev> | --tree <id>) (--tests <path,path> | --command <command>)
-      [--with <path,path>] [--json]
+      [--with <path,path>] [--timeout <seconds>] [--json]
   node scripts/findings.mjs render
   node scripts/findings.mjs check-body --body-file <file|->
   node scripts/findings.mjs check-body (--pull-request <number> | --merge-group <queue branch>)

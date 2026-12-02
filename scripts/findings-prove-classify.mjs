@@ -285,6 +285,13 @@ export function pytestErrors(log) {
 const MISSING =
 	/\bCannot find module\b|\bERR_MODULE_NOT_FOUND\b|\bENOENT\b|No such file or directory|command not found|\bModuleNotFoundError\b|is not recognized as an internal or external command|The system cannot find the (?:file|path) specified/;
 
+/** How a step ended, for a result's sentence: its exit, or the time limit that stopped it. */
+export function ended(ran) {
+	return ran.timedOut
+		? `did not finish within ${ran.timedOut}s and was stopped (raise it with --timeout)`
+		: `exited ${ran.code ?? 'without starting'}`;
+}
+
 /** Terminal control sequences (a runner's colours), which split a summary's words. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: a terminal's escape is what is matched.
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;

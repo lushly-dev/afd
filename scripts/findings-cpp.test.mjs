@@ -36,6 +36,8 @@ import {
 	parseCmakeCommands,
 	parseCtestJson,
 	parseListedCppCases,
+	rebuildCppTargets,
+	runCppTestStep,
 	splitCommandArgs,
 } from './findings-cpp.mjs';
 import { botcoreFrom, NOT_PROVEN, proofRecordPath, prove, readProofs } from './findings-prove.mjs';
@@ -362,6 +364,62 @@ add_test(NAME my_tests COMMAND $<TARGET_FILE:my_tests>)
 
 // ---------------------------------------------------------------------------------------------
 // Output parsing and failure classification.
+
+// #3665: a C++ step stopped at prove's time limit is neither a pass nor a catch.
+describe('C++ steps stopped at the time limit', () => {
+	// The step's log is written, as runStep writes it, so the code reads what it would.
+	const logs = mkdtempSync(join(tmpdir(), 'afd-cpp-stopped-'));
+	after(() => rmSync(logs, { recursive: true, force: true }));
+	const stopped = async (_step, { log }) => {
+		writeFileSync(log, '');
+		return { code: null, timedOut: 2 };
+	};
+	const never = () => {
+		throw new Error('nothing is read from a stopped step');
+	};
+	const io = { runStep: stopped, readFailures: never, botcore: never, interrupted: () => null };
+
+	it('reads a rebuild that did not finish as could-not-replay', async () => {
+		const result = await rebuildCppTargets(
+			{
+				builds: [{ label: 'cmake --build build', shell: 'cmake --build build', kind: 'build' }],
+				jobs: [{ cppTargets: ['afd_tests'] }],
+				written: ['tests/a_test.cpp'],
+				worktree: '.',
+				groupCwd: '',
+				env: {},
+				log: (name) => join(logs, name),
+				steps: [],
+			},
+			io
+		);
+		assert.equal(result.result, 'could-not-replay');
+		assert.match(result.why, /did not finish within 2s and was stopped/);
+	});
+
+	it('reads a ctest step that did not finish as timed-out', async () => {
+		const job = { cpp: { framework: 'doctest' }, cppCtests: ['afd_tests'], cppCases: [] };
+		const pending = new Set([job]);
+		const settled = [];
+		await runCppTestStep(
+			{
+				step: { label: 'ctest --test-dir build', shell: 'ctest --test-dir build', kind: 'test' },
+				stepIndex: 0,
+				moreCtest: false,
+				pending,
+				worktree: '.',
+				groupCwd: '',
+				env: {},
+				log: (name) => join(logs, name),
+				steps: [],
+			},
+			{ ...io, settle: (entry, result) => settled.push([entry, result]) }
+		);
+		assert.equal(settled.length, 1);
+		assert.equal(settled[0][1].result, 'timed-out');
+		assert.equal(pending.size, 0);
+	});
+});
 
 describe('C++ output parsing and classification', () => {
 	it('parses doctest failures and ignores MESSAGE/WARNING and allowed-to-fail blocks', () => {

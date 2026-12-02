@@ -226,8 +226,8 @@ right; `--json` gives the same report to a program and `--measures-out <file>` w
 1.0 measures file. Pass `--prove-added` (with optional `--with <path,path>` for shared test
 helpers) to run every added test case against the base's source through the repository's proof
 engine (`scripts/findings-prove-added.mjs`) and append an `Added test proof` section classifying
-each case as `failed-as-expected`, `passed-without-the-change`, `failed-otherwise` or
-`could-not-replay`. Put the Markdown in the pull request
+each case as `failed-as-expected`, `passed-without-the-change`, `failed-otherwise`,
+`could-not-replay` or `timed-out` (a check stopped at the proof's step time limit). Put the Markdown in the pull request
 with a reason for each item (including any `passed-without-the-change` case, such as pinning
 behaviour before a refactor): a reviewer treats an unexplained one as a blocker.
 

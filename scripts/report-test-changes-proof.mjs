@@ -40,6 +40,7 @@ export const PROOF_VERDICTS = [
 	'passed-without-the-change',
 	'failed-otherwise',
 	'could-not-replay',
+	'timed-out',
 ];
 
 const UNCONDITIONAL_JS_SKIPS = new Set(['skip', 'todo', 'fixme']);
@@ -828,6 +829,10 @@ export function classifyAddedCasesForFile(file, cases, proofEntry, { beforeCases
 		if (baseResult === 'failed-otherwise') {
 			return { ...base, result: 'failed-otherwise', ...(baseWhy ? { why: baseWhy } : {}) };
 		}
+		// A check stopped at the proof's time limit is neither a pass nor a catch.
+		if (baseResult === 'timed-out') {
+			return { ...base, result: 'timed-out', ...(baseWhy ? { why: baseWhy } : {}) };
+		}
 		if (baseResult === 'could-not-replay' && failedNames.length === 0) {
 			return { ...base, result: 'could-not-replay', ...(baseWhy ? { why: baseWhy } : {}) };
 		}
@@ -1082,7 +1087,8 @@ export function formatAddedProofSection(addedProof) {
 			`${summary['failed-as-expected']} failed-as-expected, ` +
 			`${summary['passed-without-the-change']} passed-without-the-change, ` +
 			`${summary['failed-otherwise']} failed-otherwise, ` +
-			`${summary['could-not-replay']} could-not-replay.`,
+			`${summary['could-not-replay']} could-not-replay, ` +
+			`${summary['timed-out']} timed-out.`,
 		''
 	);
 	for (const entry of cases) {

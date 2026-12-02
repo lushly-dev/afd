@@ -39,6 +39,7 @@ export const PROOF_RESULTS = Object.freeze([
 	'passed-without-the-change',
 	'failed-otherwise',
 	'could-not-replay',
+	'timed-out',
 ]);
 /** How a `Found-by:` line says a bug was found (lushly-dev/afd#3185). */
 export const CHANNELS = Object.freeze(['review', 'check', 'daily', 'use', 'sweep', 'unknown']);
