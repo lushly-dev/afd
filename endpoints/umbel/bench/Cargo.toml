@@ -11,7 +11,8 @@ repository = "https://github.com/lushly-dev/afd"
 # Issue #3697. The benchmark is a client: it reaches Umbel only through a built binary's served
 # commands, never by linking a crate of the workspace, and `tests/it/no_store.rs` fails if any
 # `umbel` or `umbel-*` crate enters this crate's dependency closure. Every dependency below was
-# already in `endpoints/umbel/Cargo.lock`. Slice 1 has no server driver yet.
+# already in `endpoints/umbel/Cargo.lock`. The driver speaks MCP's JSON-RPC lines itself over the
+# child's stdio, so it needs no MCP client crate.
 
 [[bin]]
 name = "umbel-bench"
@@ -22,10 +23,9 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-toml = "1"
-
-[dev-dependencies]
+# The throwaway workspace per question.
 tempfile = "3"
+toml = "1"
 
 [lints]
 workspace = true

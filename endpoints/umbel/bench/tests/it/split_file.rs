@@ -4,13 +4,18 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
+use umbel_bench::longmemeval::split_group;
 use umbel_bench::pins::Pins;
-use umbel_bench::split::{self, LONGMEMEVAL_S_V1, SPLITS, SplitFile, SplitSpec, assignment_key};
+use umbel_bench::split::{
+    self, LONGMEMEVAL_S_V1, SPLITS, SplitFile, SplitSpec, Unit, assignment_key,
+};
 
 /// The SHA-256 of `splits/longmemeval-s.v1.json`. A split is never edited: a changed split is a
-/// new version, and the figures recorded on the old one are marked superseded in STATUS.
+/// new version, and the figures recorded on the old one are marked superseded in STATUS. The one
+/// exception was decided before any figure was recorded on v1: slice 2 of #3697 re-cut it so an
+/// abstention question and its base question share a side.
 const LONGMEMEVAL_S_V1_SHA256: &str =
-    "4054b0df8a4568b90b744e90a3f08775f7a3cee4a4baa41d1bbbb1dc3568cbb9";
+    "7f0012141e720467b597d7709949a21f51ce5ae963e1cad4ed113b452e1b0dc6";
 
 fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -76,7 +81,9 @@ fn the_committed_split_holds_ids_and_its_method_only() {
     assert_eq!(split.method.stratify_by, "question_type");
     assert_eq!(
         split.method.key,
-        "sha256(\"umbel-bench:longmemeval-s:v1:\" + id), as lowercase hex"
+        "sha256(\"umbel-bench:longmemeval-s:v1:\" + group), as lowercase hex, where a question's \
+         group is its id without the suffix `_abs`, so an abstention question and its base \
+         question share one key"
     );
     for id in split.dev.iter().chain(&split.held_out) {
         assert!(
@@ -89,6 +96,52 @@ fn the_committed_split_holds_ids_and_its_method_only() {
     let mut sorted = split.dev.clone();
     sorted.sort();
     assert_eq!(sorted, split.dev, "dev is listed in ascending order");
+}
+
+/// An abstention question is its base question reworded, so tuning on one would inform the other:
+/// the two share a side (the owner's decision on #3697, 2026-12-02).
+#[test]
+fn no_abstention_question_is_split_from_its_base_question() {
+    let split = SplitFile::parse(LONGMEMEVAL_S_V1.committed).unwrap();
+    assert_no_pair_split(&split);
+    let abstentions = split
+        .dev
+        .iter()
+        .chain(&split.held_out)
+        .filter(|id| id.ends_with("_abs"))
+        .count();
+    assert_eq!(
+        abstentions, 30,
+        "longmemeval_s holds 30 abstention questions"
+    );
+}
+
+fn assert_no_pair_split(split: &SplitFile) {
+    let dev: HashSet<&str> = split.dev.iter().map(String::as_str).collect();
+    let held_out: HashSet<&str> = split.held_out.iter().map(String::as_str).collect();
+    for (side, other) in [(&dev, &held_out), (&held_out, &dev)] {
+        for id in side {
+            let base = split_group(id);
+            assert!(
+                base == *id || !other.contains(base),
+                "`{id}` and its base question `{base}` are on different sides"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_pair_check_finds_a_split_pair() {
+    let mut split = SplitFile::parse(LONGMEMEVAL_S_V1.committed).unwrap();
+    let abs = split
+        .dev
+        .iter()
+        .position(|id| id.ends_with("_abs") && split.dev.contains(&split_group(id).to_owned()))
+        .unwrap();
+    let moved = split.dev.remove(abs);
+    split.held_out.push(moved);
+    let caught = std::panic::catch_unwind(|| assert_no_pair_split(&split));
+    assert!(caught.is_err(), "a pair moved apart is caught");
 }
 
 #[test]
@@ -114,12 +167,22 @@ const INVENTED: SplitSpec = SplitSpec {
 
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-/// 25 `alpha`, 15 `beta` and 9 `gamma` units, 49 in all.
-fn invented_units() -> Vec<(String, String)> {
+/// 25 `alpha`, 15 `beta` and 9 `gamma` units, 49 in all, each a group of its own.
+fn invented_units() -> Vec<Unit> {
     let mut units = Vec::new();
     for (stratum, count) in [("alpha", 25), ("beta", 15), ("gamma", 9)] {
         for n in 0..count {
-            units.push((format!("{stratum}-{n}"), stratum.to_owned()));
+            units.push(Unit::alone(format!("{stratum}-{n}"), stratum));
+        }
+    }
+    units
+}
+
+fn units_of(strata: &[(&str, usize)]) -> Vec<Unit> {
+    let mut units = Vec::new();
+    for (stratum, count) in strata {
+        for n in 0..*count {
+            units.push(Unit::alone(format!("{stratum}{n}"), *stratum));
         }
     }
     units
@@ -140,7 +203,7 @@ fn the_cut_is_stratified_by_largest_remainder() {
     let split = split::cut(&INVENTED, DIGEST, &units).unwrap();
     let stratum: BTreeMap<&str, &str> = units
         .iter()
-        .map(|(id, s)| (id.as_str(), s.as_str()))
+        .map(|unit| (unit.id.as_str(), unit.stratum.as_str()))
         .collect();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for id in &split.dev {
@@ -156,12 +219,7 @@ fn the_cut_is_stratified_by_largest_remainder() {
 
 #[test]
 fn remainder_ties_go_to_the_larger_stratum_then_the_name() {
-    let mut units = Vec::new();
-    for (stratum, count) in [("a", 3), ("b", 3), ("c", 6)] {
-        for n in 0..count {
-            units.push((format!("{stratum}{n}"), stratum.to_owned()));
-        }
-    }
+    let units = units_of(&[("a", 3), ("b", 3), ("c", 6)]);
     let spec = SplitSpec { dev: 2, ..INVENTED };
     let split = split::cut(&spec, DIGEST, &units).unwrap();
     // 2 of 12: a 0.5, b 0.5, c 1.0. One left after the floors; a and b tie, a wins by name.
@@ -176,12 +234,7 @@ fn remainder_ties_go_to_the_larger_stratum_then_the_name() {
 
     // 5 of 10: a 0.5, b 1.5, c 3.0. One left after the floors; a and b tie on the remainder, and
     // b, the larger, wins though a comes first by name.
-    let mut units = Vec::new();
-    for (stratum, count) in [("a", 1), ("b", 3), ("c", 6)] {
-        for n in 0..count {
-            units.push((format!("{stratum}{n}"), stratum.to_owned()));
-        }
-    }
+    let units = units_of(&[("a", 1), ("b", 3), ("c", 6)]);
     let spec = SplitSpec { dev: 5, ..INVENTED };
     let split = split::cut(&spec, DIGEST, &units).unwrap();
     let count = |prefix: char| split.dev.iter().filter(|id| id.starts_with(prefix)).count();
@@ -194,8 +247,8 @@ fn dev_takes_the_smallest_keys_of_each_stratum() {
     let split = split::cut(&INVENTED, DIGEST, &units).unwrap();
     let mut beta: Vec<(String, &str)> = units
         .iter()
-        .filter(|(_, s)| s == "beta")
-        .map(|(id, _)| (assignment_key("invented", 1, id), id.as_str()))
+        .filter(|unit| unit.stratum == "beta")
+        .map(|unit| (assignment_key("invented", 1, &unit.id), unit.id.as_str()))
         .collect();
     beta.sort();
     for (index, (_, id)) in beta.iter().enumerate() {
@@ -241,7 +294,7 @@ fn the_cut_refuses_repeated_ids_and_too_few_units() {
         split::cut(&INVENTED, DIGEST, &units).unwrap_err().code,
         "SPLIT_UNITS_INVALID"
     );
-    let few = vec![("q1".to_owned(), "alpha".to_owned())];
+    let few = vec![Unit::alone("q1", "alpha")];
     assert_eq!(
         split::cut(&INVENTED, DIGEST, &few).unwrap_err().code,
         "SPLIT_UNITS_INVALID"
@@ -252,7 +305,7 @@ fn the_cut_refuses_repeated_ids_and_too_few_units() {
 fn check_covers_refuses_a_split_that_is_not_the_datasets() {
     let units = invented_units();
     let split = split::cut(&INVENTED, DIGEST, &units).unwrap();
-    let ids: Vec<&str> = units.iter().map(|(id, _)| id.as_str()).collect();
+    let ids: Vec<&str> = units.iter().map(|unit| unit.id.as_str()).collect();
     split.check_covers(DIGEST, &ids).unwrap();
 
     let other = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -282,4 +335,115 @@ fn a_split_with_an_id_on_both_sides_is_refused() {
     split.held_out[0] = moved;
     let error = SplitFile::parse(&split.to_json().unwrap()).unwrap_err();
     assert_eq!(error.code, "SPLIT_OVERLAP");
+}
+
+/// Each beta unit `beta-<n>` gets an abstention twin `beta-<n>_abs` in the same group.
+fn units_with_pairs() -> Vec<Unit> {
+    let mut units = invented_units();
+    let twins: Vec<Unit> = units
+        .iter()
+        .filter(|unit| unit.stratum == "beta")
+        .map(|unit| Unit {
+            id: format!("{}_abs", unit.id),
+            stratum: unit.stratum.clone(),
+            group: unit.id.clone(),
+        })
+        .collect();
+    units.extend(twins);
+    units
+}
+
+#[test]
+fn a_group_lands_on_one_side_and_dev_still_takes_its_share() {
+    let units = units_with_pairs();
+    // 64 units: alpha 25, beta 30 (15 pairs), gamma 9. Dev 11: alpha 4.30, beta 5.16, gamma
+    // 1.55; floors give 10, and gamma's remainder is largest. Beta's share of 5 is odd, so a pair
+    // that would overflow it is held out and a later group cannot fill it: the cut refuses.
+    let spec = SplitSpec {
+        dev: 11,
+        ..INVENTED
+    };
+    let error = split::cut(&spec, DIGEST, &units).unwrap_err();
+    assert_eq!(error.code, "SPLIT_UNITS_INVALID");
+    assert!(error.message.contains("`beta`"), "{}", error.message);
+
+    // Dev 13: alpha 5.08, beta 6.09, gamma 1.83; floors give 12, and gamma's remainder is
+    // largest. Beta's share of 6 is three pairs.
+    let spec = SplitSpec {
+        dev: 13,
+        ..INVENTED
+    };
+    let split = split::cut(&spec, DIGEST, &units).unwrap();
+    assert_eq!(split.dev.len(), 13);
+    assert_no_pair_split(&split);
+    let beta_dev: Vec<&String> = split
+        .dev
+        .iter()
+        .filter(|id| id.starts_with("beta"))
+        .collect();
+    assert_eq!(beta_dev.len(), 6, "{beta_dev:?}");
+    // The pairs are the beta groups with the smallest keys.
+    let mut keys: Vec<(String, String)> = (0..15)
+        .map(|n| {
+            let id = format!("beta-{n}");
+            (assignment_key("invented", 1, &id), id)
+        })
+        .collect();
+    keys.sort();
+    for (_, id) in &keys[..3] {
+        assert!(
+            split.dev.contains(id) && split.dev.contains(&format!("{id}_abs")),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_group_that_would_overflow_the_share_is_held_out_and_the_next_is_tried() {
+    // One stratum: the first group by key is a pair, then singles. A share of 1 skips the pair.
+    let mut units: Vec<Unit> = (0..6)
+        .map(|n| Unit::alone(format!("q{n}"), "only"))
+        .collect();
+    let mut keyed: Vec<(String, usize)> = units
+        .iter()
+        .enumerate()
+        .map(|(index, unit)| (assignment_key("invented", 1, &unit.id), index))
+        .collect();
+    keyed.sort();
+    let first = units[keyed[0].1].id.clone();
+    units.push(Unit {
+        id: format!("{first}_abs"),
+        stratum: "only".to_owned(),
+        group: first.clone(),
+    });
+    let spec = SplitSpec { dev: 1, ..INVENTED };
+    let split = split::cut(&spec, DIGEST, &units).unwrap();
+    assert_eq!(split.dev, vec![units[keyed[1].1].id.clone()]);
+    assert!(split.held_out.contains(&first));
+    assert_no_pair_split(&split);
+}
+
+#[test]
+fn a_group_across_strata_is_refused() {
+    let units = vec![
+        Unit::alone("q1", "alpha"),
+        Unit {
+            id: "q1_abs".to_owned(),
+            stratum: "beta".to_owned(),
+            group: "q1".to_owned(),
+        },
+    ];
+    let spec = SplitSpec { dev: 1, ..INVENTED };
+    assert_eq!(
+        split::cut(&spec, DIGEST, &units).unwrap_err().code,
+        "SPLIT_UNITS_INVALID"
+    );
+}
+
+#[test]
+fn the_group_is_the_id_without_the_abstention_suffix() {
+    assert_eq!(split_group("0a1b2c3d_abs"), "0a1b2c3d");
+    assert_eq!(split_group("0a1b2c3d"), "0a1b2c3d");
+    assert_eq!(split_group("_abs"), "_abs");
+    assert_eq!(split_group("x_abs_abs"), "x_abs");
 }

@@ -2,10 +2,15 @@
 //! here is invented; no test reads or fetches a real one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod end_to_end;
+mod held_out_record;
 mod loader;
+mod mapping;
 mod no_store;
 mod readme;
 mod refusals;
+mod run_checks;
+mod scoring;
 mod split_file;
 
 use serde_json::{Value, json};
