@@ -895,8 +895,9 @@ export async function createKernelParts(
 				runApps: (name, input, callOptions, fields) =>
 					run('apps', name, input, callOptions, fields),
 				clock: () => options.clock?.() ?? Date.now(),
-				// Only in `provider` mode, where each person's records are theirs: a person's editor calls as no one else (#3157).
-				...(provider ? { person } : {}),
+				// Only in `provider` mode (and never on a principal-gated server), where each person's records are theirs:
+				// a person's editor and mounted discovery stay bound to the signed-in person (#3157, #3861).
+				...(provider && !gated ? { person } : {}),
 				scope,
 				limits,
 				keysCollide: (a, b) => keybindings.collide(a, b),

@@ -26,7 +26,7 @@ import { replayKernel } from '../testing.js';
 import { documentsDeployment, documentsPorts } from '../testing-documents.js';
 import { createFixturePorts } from '../testing-probe.js';
 import type { LoamKernel, ProjectSummaryResult } from '../types.js';
-import { type AgentMemberRowV1, widens } from './agent-members.js';
+import { type AgentMemberRowV1, createAgentMembers, widens } from './agent-members.js';
 import type { LoamAccountAccessV1 } from './member-commands.js';
 
 const BEA = 'mock-user-bea@example.com';
@@ -1115,6 +1115,132 @@ describe('P3-E5: a sponsor who leaves suspends what they sponsor, persisted by a
 		expect(order.indexOf('agent-member-settle')).toBeGreaterThan(
 			order.lastIndexOf('session-settle')
 		);
+	});
+
+	it('P3-E5: agent-member-settle writes every suspension in one batch, and a mid-settle fault leaves nothing written (#3832)', async () => {
+		const made = await provider({
+			agents: [
+				agentMember({ id: AGENT, sponsor: BEA, name: 'First' }),
+				agentMember({ id: OTHER, sponsor: BEA, name: 'Second' }),
+			],
+		});
+		const store = made.store;
+		const realBatch = store.batch.bind(store);
+		let faultOnSecond = false;
+		const settleBatches: number[] = [];
+		vi.spyOn(store, 'batch').mockImplementation(async (operations) => {
+			const agentOps = operations.filter((op) => op.path.startsWith('/agent-member/'));
+			if (agentOps.length > 0) settleBatches.push(agentOps.length);
+			if (faultOnSecond && agentOps.some((op) => op.path.includes(OTHER))) {
+				return {
+					results: operations.map(() => ({ status: 500 })),
+					summary: { total: operations.length, success: 0, failed: operations.length },
+				};
+			}
+			return realBatch(operations);
+		});
+		await signIn(made.kernel, 'olu@example.com');
+
+		// Fault mid-settle when writing the second agent: neither agent may be suspended in store or cache.
+		faultOnSecond = true;
+		settleBatches.length = 0;
+		const removed = await made.kernel.call('member-remove', { member: BEA });
+		expect(removed.data).toEqual({ removed: true, suspended: [AGENT, OTHER] });
+		// Trigger the next call so the follow-up agent-member-settle finishes (and fails on the batch).
+		const afterFault = await made.kernel.call<{ agents: AgentMemberRowV1[] }>('agent-member-list');
+		expect(settleBatches).toEqual([4]);
+		expect(await store.get<AgentMemberV1>('agent-member', AGENT)).toMatchObject({
+			status: 'active',
+		});
+		expect(await store.get<AgentMemberV1>('agent-member', OTHER)).toMatchObject({
+			status: 'active',
+		});
+		expect(afterFault.data?.agents.map((agent) => [agent.id, agent.status])).toEqual([
+			[AGENT, 'active'],
+			[OTHER, 'active'],
+		]);
+
+		// Now clear the fault: the next roster read settles both in a single batch of 4 operations (DELETE+PUT x2).
+		faultOnSecond = false;
+		settleBatches.length = 0;
+		const settled = await made.kernel.call<{ agents: AgentMemberRowV1[] }>('agent-member-list');
+		expect(settleBatches).toEqual([4]);
+		expect(await store.get<AgentMemberV1>('agent-member', AGENT)).toMatchObject({
+			status: 'suspended',
+			suspended: 'sponsor-left',
+		});
+		expect(await store.get<AgentMemberV1>('agent-member', OTHER)).toMatchObject({
+			status: 'suspended',
+			suspended: 'sponsor-left',
+		});
+		expect(settled.data?.agents.map((agent) => [agent.id, agent.status])).toEqual([
+			[AGENT, 'suspended'],
+			[OTHER, 'suspended'],
+		]);
+	});
+
+	it('P3-E5: agent-member-settle names all failed batch ids and skips duplicate lookups (#3832)', async () => {
+		const store = new MemoryAdapter();
+		await store.create(AGENT_MEMBER_TABLE, agentMember({ id: AGENT, sponsor: BEA, name: 'First' }));
+		await store.create(
+			AGENT_MEMBER_TABLE,
+			agentMember({ id: OTHER, sponsor: BEA, name: 'Second' })
+		);
+		const MISSING = 'agt_cccccccccccccccccccc';
+		const getSpy = vi.spyOn(store, 'get');
+		const batchSpy = vi.spyOn(store, 'batch').mockResolvedValueOnce({
+			results: [0, 1, 2, 3].map(() => ({ status: 500 })),
+			summary: { total: 4, success: 0, failed: 4 },
+		});
+		const { z } = await import('zod/mini');
+		const members = createAgentMembers({
+			auth: new MockAuthAdapter(),
+			store,
+			scope: {
+				workspace: { id: 'personal', name: 'Personal' },
+				membership: ACME(),
+				membershipOf: () => ACME(),
+				projects: { get: () => undefined, all: () => [] },
+			} as never,
+			runBoot: async () => ({ success: true }),
+			replaying: () => false,
+			kit: {
+				define: (definition) => definition as never,
+				success: (data) => ({ success: true, data }),
+				z,
+				kernelFailure: (code, message, suggestion) => ({
+					success: false,
+					error: { code, message, suggestion },
+				}),
+				personOf: () => OLU,
+				callNow: () => 123,
+				decideAccess: () => ({ allowed: true }),
+				isOwner: () => true,
+				membershipUnavailable: () => ({
+					success: false,
+					error: { code: 'MEMBERSHIP_UNAVAILABLE', message: 'unavailable' },
+				}),
+			},
+		});
+		const settle = members.commands.find((command) => command.name === 'agent-member-settle');
+		expect(settle).toBeDefined();
+		// Duplicate ids (including missing ones) are read once, and a failed multi-record batch names every id.
+		await expect(
+			settle?.handler(
+				{
+					agents: [
+						{ agent: MISSING, suspended: 'sponsor-left' },
+						{ agent: MISSING, suspended: 'sponsor-left' },
+						{ agent: AGENT, suspended: 'sponsor-left' },
+						{ agent: AGENT, suspended: 'sponsor-left' },
+						{ agent: OTHER, suspended: 'sponsor-left' },
+					],
+				},
+				{} as CommandContext
+			)
+		).rejects.toThrow(`The store could not write '${AGENT}', '${OTHER}'`);
+		expect(getSpy.mock.calls.filter(([, id]) => id === MISSING)).toHaveLength(1);
+		expect(batchSpy).toHaveBeenCalledTimes(1);
 	});
 });
 

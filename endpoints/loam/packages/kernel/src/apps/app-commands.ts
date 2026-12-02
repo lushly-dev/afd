@@ -15,6 +15,7 @@ import * as z from 'zod/mini';
 import type { AppCommandRowV1, AppsRuntime } from '../apps-runtime.js';
 import { EMPTY_INPUT_JSON, emptyInput } from '../boot-commands.js';
 import type { KernelFieldContext } from '../context-fields.js';
+import { type AccessActorV1, personKey } from '../scope/access.js';
 import { canOpen, disabledRefusal, setMain } from '../scope/main-state.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { ShellState } from '../shell-state.js';
@@ -225,8 +226,9 @@ export function createAppCommands(deps: AppCommandDeps): ZodCommandDefinition[] 
 		input: instanceInput,
 		jsonSchema: INSTANCE_INPUT_JSON,
 		// A disabled instance is not discovered until it is enabled (4.1).
-		handler: async (input) =>
-			disabledRefusal(scope, input.instance) ?? apps().refreshInstance(input.instance),
+		handler: async (input, context) =>
+			disabledRefusal(scope, input.instance) ??
+			apps().refreshInstance(input.instance, personKey(context.actor as AccessActorV1)),
 	});
 
 	const appSelectionGet = defineCommandWithSchema<typeof instanceInput, AppSelection>({

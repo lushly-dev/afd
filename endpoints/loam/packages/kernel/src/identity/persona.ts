@@ -518,24 +518,30 @@ export function createPersona(deps: PersonaDeps) {
 			const held = input.persona === DEFAULT_PERSONA ? undefined : await own(person, input.persona);
 			if (input.persona !== DEFAULT_PERSONA && !held) return notFound();
 			const previous = await activeOf(person);
-			// Choosing the active persona again changes nothing, its appearance included (the step 5 review's I4).
-			if (previous === input.persona) return kit.success({ persona: input.persona, previous });
-			// A persona's density and theme, through `appearance-set`'s own code, in this call (6.2); `appearance`, which
-			// an undo passes, is what the switch it undoes replaced, and wins.
-			const { density, theme } = held?.defaults ?? {};
+			const same = previous === input.persona;
+			const defaults = same ? undefined : held?.defaults;
+			const density = input.appearance?.density ?? defaults?.density;
+			const theme = input.appearance?.theme ?? defaults?.theme;
 			const patch = {
 				...(density !== undefined ? { density } : {}),
 				...(theme !== undefined ? { theme } : {}),
-				...input.appearance,
 			};
+			const hasPatch = Object.keys(patch).length > 0;
+			// Choosing the active persona again changes nothing, its appearance included (the step 5 review's I4),
+			// unless an undo carries `appearance` to restore what an earlier switch replaced (#3844).
+			if (same && !hasPatch) return kit.success({ persona: input.persona, previous });
+			// A persona's density and theme, through `appearance-set`'s own code, in this call (6.2); `appearance`, which
+			// an undo passes, is what the switch it undoes replaced, and wins (without `held?.defaults` when already active).
 			let replaced: Record<string, unknown> | undefined;
-			if (Object.keys(patch).length > 0) {
+			if (hasPatch) {
 				const applied = await deps.appearance(patch, context);
 				if (!applied.success) return applied as CommandResult<never>;
 				replaced = applied.undoArgs;
 			}
-			await activate(person, input.persona, kit.callNow(context));
-			deps.scope.note(context.traceId, { personaChanged: true });
+			if (!same) {
+				await activate(person, input.persona, kit.callNow(context));
+				deps.scope.note(context.traceId, { personaChanged: true });
+			}
 			// The undo switches back and restores the appearance this switch replaced (6.3, amended in step 5).
 			return kit.success(
 				{ persona: input.persona, previous },

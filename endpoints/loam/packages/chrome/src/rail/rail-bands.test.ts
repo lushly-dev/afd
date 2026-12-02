@@ -1,7 +1,7 @@
 /** `RailBands`' announcement of a change of scope (phase 2 specification, 7.8). */
 
 import type { ScopeChangeV2 } from '@lushly-dev/loam-kernel';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { LoamShell } from '../elements/shell.js';
 import { RailBands } from './rail-bands.js';
 
@@ -73,5 +73,32 @@ describe('RailBands: the live region (7.8)', () => {
 		// Announced once: the next change says only where it went.
 		await rail.refresh(change({}));
 		expect(shell.announcement).toBe('No project');
+	});
+
+	it('skips redundant renders for identical emphasis and deferred refresh, while keeping immediate clear on person change (#3844)', async () => {
+		const shell = shellAt(null);
+		const rail = new RailBands(shell as unknown as LoamShell);
+		await rail.refresh();
+		const renderSpy = vi.spyOn(rail, 'render');
+
+		// Identical empty emphasis is a no-op.
+		rail.emphasis = [];
+		expect(renderSpy).toHaveBeenCalledTimes(0);
+
+		// Deferred emphasis update followed by refresh renders once, not twice.
+		rail.setEmphasis(['tracker'], false);
+		expect(renderSpy).toHaveBeenCalledTimes(0);
+		expect(rail.emphasis).toEqual(['tracker']);
+		await rail.refresh();
+		expect(renderSpy).toHaveBeenCalledTimes(1);
+
+		// Identical non-empty emphasis is a no-op.
+		rail.emphasis = ['tracker'];
+		expect(renderSpy).toHaveBeenCalledTimes(1);
+
+		// I2: clearing emphasis on person change renders immediately once.
+		rail.emphasis = [];
+		expect(renderSpy).toHaveBeenCalledTimes(2);
+		expect(rail.emphasis).toEqual([]);
 	});
 });

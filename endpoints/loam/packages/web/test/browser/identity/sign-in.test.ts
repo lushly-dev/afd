@@ -597,4 +597,89 @@ describe('P6-E9: only a hosted provider shell loads `late-hosted` (phase 6 speci
 		expect(urls.filter((url) => /\/late-hosted-[^/]+\.js$/.test(url))).toEqual([]);
 		await context.close();
 	});
+
+	it('preserves active persona title and rail emphasis on a same-person membership settle (#3844)', async () => {
+		const page = await open();
+		await signInWithPassword(page.page, BEA);
+		const made = (await kernelCall(page.page, 'persona-create', {
+			title: 'Reviewer',
+			emphasis: { apps: ['hello'] },
+		})) as { success: boolean; data: { id: string }; error?: unknown };
+		expect(made.success, JSON.stringify(made.error)).toBe(true);
+		await kernelCall(page.page, 'persona-set', { persona: made.data.id });
+		await settle(page.page);
+		await page.page.waitForFunction(() => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				persona: string;
+				rail: { emphasis: readonly string[] };
+			};
+			return shell.persona === 'Reviewer' && shell.rail.emphasis.includes('hello');
+		});
+
+		// Delay persona-list so any clear on `session-settle` is caught before the re-read finishes.
+		await page.page.evaluate(() => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				persona: string;
+				rail: { emphasis: readonly string[] };
+				kernel: {
+					call(name: string, ...rest: unknown[]): Promise<unknown>;
+					subscribe(
+						listener: (event: {
+							command: string;
+							actorChanged?: true;
+							personChanged?: true;
+						}) => void
+					): () => void;
+				};
+			};
+			const cleared: string[] = [];
+			const settles: Array<{ actorChanged?: true; personChanged?: true }> = [];
+			(window as unknown as { settleProbe: unknown }).settleProbe = { cleared, settles };
+			const originalCall = shell.kernel.call.bind(shell.kernel);
+			shell.kernel.call = async (name: string, ...rest: unknown[]) => {
+				if (name === 'persona-list') await new Promise((resolve) => setTimeout(resolve, 250));
+				return originalCall(name, ...rest);
+			};
+			shell.kernel.subscribe((event) => {
+				if (event.command !== 'session-settle') return;
+				settles.push({
+					...(event.actorChanged ? { actorChanged: true } : {}),
+					...(event.personChanged ? { personChanged: true } : {}),
+				});
+				if (shell.persona !== 'Reviewer') cleared.push(`persona:${shell.persona}`);
+				if (!shell.rail.emphasis.includes('hello'))
+					cleared.push(`emphasis:${JSON.stringify(shell.rail.emphasis)}`);
+			});
+		});
+
+		// Change Bea's role in the provider DB so Bea's membership changes while Bea remains signed in.
+		const beaId = site.authHost?.people[BEA] as string;
+		const db = site.authHost?.db({ writable: true });
+		db?.prepare("UPDATE member SET role = 'owner' WHERE userId = ?").run(beaId);
+		try {
+			const created = (await kernelCall(page.page, 'project-create', { name: 'DigestCheck' })) as {
+				success: boolean;
+				error?: unknown;
+			};
+			expect(created.success, JSON.stringify(created.error)).toBe(true);
+			await settle(page.page);
+			await page.page.waitForTimeout(300);
+
+			const probe = await page.page.evaluate(
+				() =>
+					(
+						window as unknown as {
+							settleProbe: {
+								cleared: string[];
+								settles: Array<{ actorChanged?: true; personChanged?: true }>;
+							};
+						}
+					).settleProbe
+			);
+			expect(probe.settles).toEqual([{ actorChanged: true }]);
+			expect(probe.cleared).toEqual([]);
+		} finally {
+			db?.prepare("UPDATE member SET role = 'member' WHERE userId = ?").run(beaId);
+		}
+	});
 });

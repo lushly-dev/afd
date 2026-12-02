@@ -167,8 +167,8 @@ async function signedIn(email: string): Promise<ShellPage> {
 	expect(answer.success, JSON.stringify(answer.error)).toBe(true);
 	for (const cookie of await page.context.cookies(host.origin))
 		if (cookie.value.length >= 16) seenSecrets.add(cookie.value);
-	// The shell's first discovery ran signed out, after first paint, and the kernel refused it before any request; a
-	// sign-in in the page does not discover again (a follow-up), so the person's discovery is the console's refresh.
+	// Await explicit refreshes so beforeAll completes with every instance settled before tests begin;
+	// automatic sign-in rediscovery without a manual refresh is proved by the dedicated #3834 case below.
 	for (const instance of INSTANCES)
 		await kernelCall(page.page, 'app-instance-refresh', { instance });
 	return page;
@@ -202,6 +202,52 @@ const relay = (
 const posts = (fixture: Fixture) => fixture.log.filter((request) => request.method === 'POST');
 
 describe('P6-H6: the hosted relay', () => {
+	it('P6-H6: a signed-out hosted shell discovers mounted instances again after sign-in without a manual refresh or reload (#3834)', async () => {
+		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+		const page = await openShell(browser, host.root, {}, context);
+		opened.push(page);
+		// Load app surfaces while signed out (e.g. a signed-out toast) and wait until the shell's initial
+		// post-first-paint `startInstances()` has actually run signed out and been refused.
+		const beforeSignIn = team.log.length;
+		await page.page.evaluate(() => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				kernel: {
+					subscribe(listener: (event: { command: string; success: boolean }) => void): () => void;
+				};
+			};
+			const win = window as unknown as { __refusedRefresh?: boolean };
+			win.__refusedRefresh = false;
+			const off = shell.kernel.subscribe((event) => {
+				if (event.command === 'app-instance-refresh' && !event.success) {
+					win.__refusedRefresh = true;
+					off();
+				}
+			});
+		});
+		await kernelCall(page.page, 'toast-show', { message: 'Signed out notice' });
+		await page.page.waitForFunction(
+			() => (window as unknown as { __refusedRefresh?: boolean }).__refusedRefresh === true
+		);
+		expect(team.log.length).toBe(beforeSignIn);
+		// Sign in without calling app-instance-refresh or reloading: the shell discovers automatically.
+		const signed = (await kernelCall(page.page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'bea@acme.example',
+			password: PASSWORD,
+		})) as { success: boolean; error?: unknown };
+		expect(signed.success, JSON.stringify(signed.error)).toBe(true);
+		for (const cookie of await page.context.cookies(host.origin))
+			if (cookie.value.length >= 16) seenSecrets.add(cookie.value);
+		await untilInstance(page.page, 'team', 'ready', 30_000);
+		const answered = await callIn(page.page, 'team-notes-get', { text: 'auto' }, ids.atlas);
+		expect(answered.success, JSON.stringify(answered.error)).toBe(true);
+		expect(team.ran.at(-1)).toEqual({
+			command: 'notes-get',
+			scope: { workspace: WORKSPACE, project: ids.atlas },
+			input: { text: 'auto', space: 'main' },
+		});
+	});
+
 	it("P6-H6: a member's call reaches the instance with its scope in `_meta`, the pinned space, the deployer's bearer and only the relay's headers", async () => {
 		await untilInstance(bea.page, 'team', 'ready', 30_000);
 		const from = team.log.length;

@@ -47,8 +47,10 @@ export interface ScopeSeen {
 	mainChanged?: 'push' | 'replace';
 	/** `shell-open`'s mounted-ui slot changed: its view, or `null` (phase 5 specification, 9.3). */
 	mountedUi?: MountedUiSlotV1 | null;
-	/** The person the kernel decides for changed, by `session-settle` (phase 3 specification, 4.4). */
+	/** The person or membership the kernel decides for changed, by `session-settle` (phase 3 specification, 4.4). */
 	actorChanged?: true;
+	/** The person signed in changed (not a same-person membership settle; #3834, #3844). */
+	personChanged?: true;
 	/** The active persona changed, by `persona-set` or `persona-remove` (phase 3 specification, 6.3). */
 	personaChanged?: true;
 	/** A type's instance command that changed this document succeeded (documents specification, 5.7). */

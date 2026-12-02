@@ -66,8 +66,17 @@ export class RailBands {
 		return this.#emphasis;
 	}
 	set emphasis(apps: readonly string[]) {
+		this.setEmphasis(apps, true);
+	}
+	/** Set the active persona's emphasized apps; skip redundant renders when unchanged or when a refresh follows (#3844). */
+	setEmphasis(apps: readonly string[], render = true): void {
+		if (
+			apps.length === this.#emphasis.length &&
+			apps.every((app, index) => app === this.#emphasis[index])
+		)
+			return;
 		this.#emphasis = apps;
-		if (this.#state) this.render(this.#list, this.#state);
+		if (render && this.#state) this.render(this.#list, this.#state);
 	}
 
 	constructor(shell: LoamShell) {

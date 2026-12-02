@@ -364,6 +364,10 @@ export async function createLateParts(
 		DOCUMENT_KIT
 	);
 	editor = editorParts;
+	/** Whether `startInstances` has run once (after first paint), so a change of person rediscovers (#3834). */
+	let instancesStarted = false;
+	/** Set by `session-settle`'s `change(to)` when another person arrives (`null` clears); consumed in `authGate.after`. */
+	let rediscoverAfterAuth = false;
 	// The server reads each person's membership per request and hears no adapter (9.5): no session logic at all.
 	if (!deps.gated)
 		sessions = createSessionSettle({
@@ -377,6 +381,10 @@ export async function createLateParts(
 			ensureEditor: (project) => editorParts.ensure(project),
 			// Phase 4's 7.2: a change of person withdraws the leaving person's pending confirmations, built below.
 			personLeft: (person, context) => confirmations.withdraw(context, () => true, person),
+			// Phase 6 (#3834): a person-changing settle or sign-in rediscovers mounted instances once `startInstances` has run.
+			onPersonChange: (person) => {
+				rediscoverAfterAuth = person !== null;
+			},
 			kit: {
 				define: DOCUMENT_KIT.define,
 				success: DOCUMENT_KIT.success,
@@ -1159,6 +1167,17 @@ export async function createLateParts(
 					if (name === 'app-instance-refresh' || name === 'workspace-app-set')
 						sessions?.follow(() => settleAutonomy());
 					trust?.after(name);
+					if (rediscoverAfterAuth && (name === 'auth-sign-in' || name === 'session-settle')) {
+						rediscoverAfterAuth = false;
+						if (
+							instancesStarted &&
+							deps.internals?.replaying !== true &&
+							!deps.disposed?.() &&
+							deps.apps().mountedInstances().length > 0
+						) {
+							void parts.startInstances().catch(reportLate);
+						}
+					}
 				},
 				before: (name, context) => sessions?.settleFirst(name, context),
 			}),
@@ -1336,6 +1355,7 @@ export async function createLateParts(
 		},
 		setPacks: packs.setLoaded,
 		async startInstances() {
+			instancesStarted = true;
 			const instances = deps.apps().mountedInstances();
 			const fields = deps.instanceFields ?? {};
 			await Promise.all(

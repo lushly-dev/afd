@@ -2546,3 +2546,332 @@ describe('late mounted transport past discovery deadline (#3583)', () => {
 		}
 	});
 });
+
+describe('rediscovery on change of person (#3834) and person-aware refresh (#3861)', () => {
+	const PROVIDER_ID = {
+		mode: 'provider' as const,
+		organization: 'acme',
+		path: 'api/auth',
+		methods: ['password' as const],
+	};
+
+	async function providerBoot(options: {
+		transports: (person: string | undefined) => MountTransport | Promise<MountTransport>;
+		members: Record<string, 'owner' | 'member'>;
+		store?: MemoryAdapter;
+	}) {
+		const auth = new MockAuthAdapter();
+		const asked: Array<string | undefined> = [];
+		const currentPerson = () => {
+			const state = auth.getSession();
+			return state.status === 'authenticated' ? state.user.id : undefined;
+		};
+		const ports: KernelPorts = {
+			...createFixturePorts({ 'apps/work/': { manifest: umbelManifest() } }),
+			readMembership: async () => {
+				const person = currentPerson();
+				const role = person ? options.members[person] : undefined;
+				return role ? { role, digest: `d-${person}-${role}` } : null;
+			},
+			async mountTransport() {
+				const person = currentPerson();
+				asked.push(person);
+				return options.transports(person);
+			},
+		};
+		const journal = new MemoryJournalSink();
+		const store = options.store ?? new MemoryAdapter();
+		const deployment = {
+			deployment_version: 2,
+			generation: 'test',
+			workspace: { id: 'personal', name: 'Personal' },
+			sandbox_origin: null,
+			apps: [work()],
+		} as ProjectionV3;
+		const parts = await createKernelParts({
+			store,
+			storeKind: 'memory',
+			journal,
+			auth,
+			identity: PROVIDER_ID,
+			environment: createFixedEnvironment(),
+			host: 'test',
+			deployment,
+			ports,
+		});
+		return { ...parts, auth, journal, store, asked };
+	}
+
+	it('discovers mounted instances again after sign-in and cross-tab person change (#3834)', async () => {
+		const alice = 'mock-user-alice@acme.example';
+		const bob = 'mock-user-bob@acme.example';
+		const { kernel, auth, asked } = await providerBoot({
+			members: { [alice]: 'owner', [bob]: 'member' },
+			transports: (person) =>
+				person === alice
+					? fakeTransport({ 'alice-read': { mutation: false } })
+					: fakeTransport({ 'bob-read': { mutation: false } }),
+		});
+		try {
+			// First discovery runs signed out and is refused before any transport opens.
+			const events: Array<{ command: string; success: boolean }> = [];
+			const off = kernel.subscribe((event) =>
+				events.push({ command: event.command, success: event.success })
+			);
+			await kernel.startInstances();
+			off();
+			expect(asked).toEqual([]);
+			expect(events).toContainEqual({ command: 'app-instance-refresh', success: false });
+
+			// Sign in as Alice: automatic rediscovery waits for membership and installs Alice's catalog.
+			const signedIn = await kernel.call('auth-sign-in', {
+				method: 'credentials',
+				email: 'alice@acme.example',
+				password: 'x',
+			});
+			expect(signedIn.success).toBe(true);
+			await vi.waitFor(async () => expect((await instance(kernel))?.state).toBe('ready'));
+			expect(asked).toEqual([alice]);
+			expect((await kernel.call('work-alice-read', {})).success).toBe(true);
+
+			// Signing out does not trigger a futile signed-out discovery.
+			const signedOut = await kernel.call('auth-sign-out', {});
+			expect(signedOut.success).toBe(true);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(asked).toEqual([alice]);
+
+			// Another tab signs in as Bob (`session-settle` with `reason: 'tab'`): rediscovers Bob's catalog.
+			await auth.signIn({ method: 'credentials', email: 'bob@acme.example', password: 'x' });
+			await vi.waitFor(() => expect(asked).toEqual([alice, bob]));
+			await vi.waitFor(async () =>
+				expect((await kernel.call('work-bob-read', {})).success).toBe(true)
+			);
+			expect((await kernel.call('work-alice-read', {})).error?.code).toBe('COMMAND_NOT_FOUND');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('supersedes an in-flight discovery when the person changes mid-discovery and installs the second person catalog (#3861)', async () => {
+		const alice = 'mock-user-alice@acme.example';
+		const bob = 'mock-user-bob@acme.example';
+		let releaseAlice: (() => void) | undefined;
+		let aliceTransportClosed = 0;
+		const { kernel, auth, journal, asked } = await providerBoot({
+			members: { [alice]: 'owner', [bob]: 'member' },
+			transports: (person) => {
+				if (person === alice) {
+					const inner = fakeTransport({ 'alice-only': { mutation: false } });
+					return {
+						...inner,
+						async callTool(tool, args, signal, meta) {
+							if (tool === 'afd-help') {
+								await new Promise<void>((resolve, reject) => {
+									releaseAlice = resolve;
+									signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+								});
+							}
+							return inner.callTool(tool, args, signal, meta);
+						},
+						async close() {
+							aliceTransportClosed++;
+							await inner.close();
+						},
+					};
+				}
+				return fakeTransport({ 'bob-only': { mutation: false } });
+			},
+		});
+		try {
+			// Initial signed-out boot marks startInstances as having run.
+			await kernel.startInstances();
+			// Sign in as Alice: her discovery starts and blocks on slow `afd-help`.
+			expect(
+				(
+					await kernel.call('auth-sign-in', {
+						method: 'credentials',
+						email: 'alice@acme.example',
+						password: 'x',
+					})
+				).success
+			).toBe(true);
+			await vi.waitFor(() => expect(releaseAlice).toBeDefined());
+			expect(asked).toEqual([alice]);
+
+			// Mid-discovery, another tab switches to Bob.
+			await auth.signIn({ method: 'credentials', email: 'bob@acme.example', password: 'x' });
+			// Bob's refresh aborts Alice's in-flight discovery, closes Alice's transport, and discovers Bob's catalog.
+			await vi.waitFor(() => expect(asked).toEqual([alice, bob]));
+			await vi.waitFor(async () =>
+				expect((await kernel.call('work-bob-only', {})).success).toBe(true)
+			);
+			expect((await kernel.call('work-alice-only', {})).error?.code).toBe('COMMAND_NOT_FOUND');
+			expect(aliceTransportClosed).toBeGreaterThanOrEqual(1);
+
+			// Releasing Alice's old latch after abort does nothing.
+			releaseAlice?.();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect((await kernel.call('work-bob-only', {})).success).toBe(true);
+			expect((await kernel.call('work-alice-only', {})).error?.code).toBe('COMMAND_NOT_FOUND');
+
+			// Verify Bob's journaled app-instance-refresh recorded Bob's catalog, never Alice's.
+			const refreshes = (await journal.read()).filter(
+				(entry) => entry.command === 'app-instance-refresh' && entry.result.success
+			);
+			const bobRefresh = refreshes.findLast((entry) => entry.actor?.id === bob);
+			expect(bobRefresh).toBeDefined();
+			const bobData = bobRefresh?.result.data as {
+				catalog?: { commands: Array<{ name: string }> };
+			};
+			expect(bobData.catalog?.commands.map((command) => command.name)).toEqual(['work-bob-only']);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('does not install an in-flight catalog if the person signs out mid-discovery (#3861)', async () => {
+		const alice = 'mock-user-alice@acme.example';
+		let releaseAlice: (() => void) | undefined;
+		let closed = 0;
+		const { kernel, journal } = await providerBoot({
+			members: { [alice]: 'owner' },
+			transports: () => {
+				const inner = fakeTransport({ 'alice-only': { mutation: false } });
+				return {
+					...inner,
+					async callTool(tool, args, signal, meta) {
+						if (tool === 'afd-help') {
+							await new Promise<void>((resolve) => {
+								releaseAlice = resolve;
+							});
+						}
+						return inner.callTool(tool, args, signal, meta);
+					},
+					async close() {
+						closed++;
+						await inner.close();
+					},
+				};
+			},
+		});
+		try {
+			await kernel.startInstances();
+			expect(
+				(
+					await kernel.call('auth-sign-in', {
+						method: 'credentials',
+						email: 'alice@acme.example',
+						password: 'x',
+					})
+				).success
+			).toBe(true);
+			await vi.waitFor(() => expect(releaseAlice).toBeDefined());
+
+			// Alice signs out before her discovery returns.
+			expect((await kernel.call('auth-sign-out', {})).success).toBe(true);
+			releaseAlice?.();
+			await vi.waitFor(() => expect(closed).toBe(1));
+			// The stale discovery must not have registered Alice's command, and must end SESSION_CHANGED (not failed).
+			expect((await kernel.call('work-alice-only', {})).error?.code).toBe('COMMAND_NOT_FOUND');
+			await vi.waitFor(async () => {
+				const refreshes = (await journal.read()).filter(
+					(entry) => entry.command === 'app-instance-refresh'
+				);
+				expect(refreshes.at(-1)?.result.error?.code).toBe('SESSION_CHANGED');
+			});
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	it('keeps same-person refreshes coalesced, ignores stale callers, and aborts on dispose (#3861)', async () => {
+		function makeMounted(person: () => string | undefined) {
+			let connects = 0;
+			const releases: Array<() => void> = [];
+			const signals: AbortSignal[] = [];
+			const record = { instance: 'work', app: 'umbel', state: 'loading', commands: [] as string[] };
+			const commands: ZodCommandDefinition[] = [];
+			const host = {
+				taken: new Set<string>(),
+				setCommands() {},
+				clock: () => 0,
+				commandRows: () => [],
+				runAs: async () => ({ success: true }),
+				person,
+				scope: {
+					active: () => ({ workspace: 'personal' }),
+					allows: () => true,
+					projects: { get: () => undefined, all: () => [] },
+					workspaceApps: { get: () => undefined },
+				},
+			};
+			const mounted = createMountedHost({
+				record: record as unknown as AppRecord,
+				entry: work() as never,
+				manifest: umbelManifest() as never,
+				host: host as unknown as AppsHost,
+				ports: {
+					...createFixturePorts({}),
+					mountTransport: async () => {
+						connects++;
+						const inner = fakeTransport({ ping: { mutation: false } });
+						return {
+							...inner,
+							async callTool(tool, args, signal, meta) {
+								if (tool === 'afd-help') {
+									if (signal) signals.push(signal);
+									await new Promise<void>((resolve, reject) => {
+										releases.push(resolve);
+										signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+									});
+								}
+								return inner.callTool(tool, args, signal, meta);
+							},
+						};
+					},
+				},
+				commands,
+				owners: new Map(),
+			});
+			return { mounted, record, releases, signals, connects: () => connects };
+		}
+
+		// 1. Stale caller (`alice`) arriving while `bob` is live must return SESSION_CHANGED without aborting `bob`.
+		let current: string | undefined = 'bob';
+		const a = makeMounted(() => current);
+		const bobRun = a.mounted.refresh('bob');
+		await vi.waitFor(() => expect(a.releases.length).toBe(1));
+		// Same-person concurrent refresh coalesces onto Bob's single discovery.
+		const bobCoalesced = a.mounted.refresh('bob');
+		// Stale Alice call does not abort Bob's in-flight discovery.
+		const staleAlice = await a.mounted.refresh('alice');
+		expect(staleAlice.error?.code).toBe('SESSION_CHANGED');
+		expect(a.signals[0]?.aborted).toBe(false);
+		expect(a.connects()).toBe(1);
+		a.releases[0]?.();
+		expect((await bobRun).success).toBe(true);
+		expect((await bobCoalesced).success).toBe(true);
+		expect(a.connects()).toBe(1);
+
+		// 2. Post-sign-out discovery leaves record.state neither ready nor failed, and dispose() aborts in-flight discovery immediately.
+		const b = makeMounted(() => current);
+		current = 'alice';
+		const signOutRun = b.mounted.refresh('alice');
+		await vi.waitFor(() => expect(b.releases.length).toBe(1));
+		current = undefined;
+		b.releases[0]?.();
+		expect((await signOutRun).error?.code).toBe('SESSION_CHANGED');
+		expect(b.record.state).toBe('loading');
+		// Now test dispose() aborting an active discovery and rejecting a post-dispose refresh without opening a transport.
+		current = 'bob';
+		const beforeDispose = b.mounted.refresh('bob');
+		await vi.waitFor(() => expect(b.releases.length).toBe(2));
+		await b.mounted.dispose();
+		expect(b.signals[1]?.aborted).toBe(true);
+		expect((await beforeDispose).error?.code).toBe('MOUNT_UNREACHABLE');
+		const connectsBefore = b.connects();
+		expect((await b.mounted.refresh('bob')).error?.code).toBe('MOUNT_UNREACHABLE');
+		expect(b.connects()).toBe(connectsBefore);
+		await a.mounted.dispose();
+	});
+});
