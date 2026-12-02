@@ -642,12 +642,14 @@ allow = ["main"]
                         "path=backups/store-fixture",
                     ],
                 ));
-                assert_ne!(st_res.code, 0, "store-restore must refuse PG destination");
+                assert_ne!(
+                    st_res.code, 0,
+                    "store-restore must refuse non-empty PG destination"
+                );
                 let st_res_json = st_res.json();
-                let st_res_msg = st_res_json["error"]["message"].as_str().unwrap_or("");
-                assert!(
-                    st_res_msg.contains("PostgreSQL") && st_res_msg.contains("step 6"),
-                    "store-restore must fail with PG-specific refusal: {st_res_json}"
+                assert_eq!(
+                    st_res_json["error"]["code"], "STORE_RESTORE_INVALID",
+                    "store-restore into non-empty PG space must fail with STORE_RESTORE_INVALID: {st_res_json}"
                 );
                 assert!(
                     !ws.path()

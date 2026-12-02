@@ -485,9 +485,6 @@ impl HostBuilder {
                 Arc::clone(&workspace),
                 Arc::clone(&stores),
             ));
-        }
-        #[cfg(feature = "store-embedded")]
-        {
             builtins.push(commands::store_backup(
                 Arc::clone(&workspace),
                 Arc::clone(&stores),
@@ -495,7 +492,11 @@ impl HostBuilder {
             builtins.push(commands::store_restore(
                 Arc::clone(&workspace),
                 Arc::clone(&stores),
+                Arc::downgrade(&registry),
             ));
+        }
+        #[cfg(feature = "store-embedded")]
+        {
             builtins.push(commands::workspace_backup(
                 Arc::clone(&workspace),
                 Arc::clone(&stores),

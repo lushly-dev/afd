@@ -70,12 +70,15 @@ impl Pool {
         })
     }
 
-    /// Run `work` on a pooled connection after checking blocking context and retirement.
+    /// Run `work` on a pooled connection after checking blocking context, retirement, and active
+    /// import fences under the shared space lock so an active import cannot commit between the
+    /// marker check and `work(conn)`.
     pub(crate) fn with<T>(
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
         umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
         crate::move_state::check_not_retired_dir(&self.space_dir)?;
         self.with_raw(|conn| {
             crate::move_state::check_not_retired(conn, &self.space_dir)?;

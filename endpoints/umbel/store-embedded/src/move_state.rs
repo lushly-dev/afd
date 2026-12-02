@@ -34,6 +34,36 @@ pub(crate) const META_STORE_ID: &str = "store_id";
 pub(crate) const META_MOVE_FROZEN: &str = "move_frozen";
 /// `meta` key holding the serialized [`RetiredMark`].
 pub(crate) const META_MOVE_RETIRED: &str = "move_retired";
+/// `meta` key recording a multi-database archive import that has committed `store.sqlite3`
+/// and not yet finished `memory.sqlite3` (and, when supplied, `memory.keys`).
+pub(crate) const META_IMPORT_IN_PROGRESS: &str = "import_in_progress";
+
+fn default_true() -> bool {
+    true
+}
+
+/// Durable marker written inside `store.sqlite3`'s transaction before an archive import
+/// commits, so a crash (`SIGKILL`) between commits or verification failure empties the space on
+/// next open or import.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ImportInProgress {
+    /// Whether this import staged or touched `memory.sqlite3` (documents-only imports leave any
+    /// pre-existing empty `memory.sqlite3` and its `erasure_log` untouched on recovery).
+    #[serde(default = "default_true")]
+    pub(crate) touched_memory: bool,
+    /// Whether `memory.sqlite3` already existed (empty) before the import started.
+    pub(crate) memory_existed: bool,
+    /// Whether `memory.sqlite3` already held the memory schema (`meta` table) before import.
+    #[serde(default)]
+    pub(crate) memory_initialized: bool,
+    /// Maximum `erasure_log.seq` present in an initialized empty `memory.sqlite3` before import,
+    /// so rollback deletes only outbox notices added by the failed import.
+    #[serde(default)]
+    pub(crate) pre_erasure_seq: i64,
+    /// Whether this import is creating a new `memory.keys` file from supplied keys.
+    #[serde(default)]
+    pub(crate) created_keys: bool,
+}
 
 /// Path to `moved.json` under `space_dir`.
 #[must_use]
@@ -229,6 +259,49 @@ pub(crate) fn delete_meta_frozen(conn: &Connection) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Read `meta.import_in_progress` from an open SQLite connection.
+pub(crate) fn read_meta_import_in_progress(
+    conn: &Connection,
+) -> Result<Option<ImportInProgress>, Fail> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [META_IMPORT_IN_PROGRESS],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match raw {
+        Some(text) => {
+            let mark: ImportInProgress = serde_json::from_str(&text).map_err(|error| {
+                StoreError::Corrupt(format!("meta import_in_progress: {error}"))
+            })?;
+            Ok(Some(mark))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Write `meta.import_in_progress` inside an open SQLite connection or transaction.
+pub(crate) fn write_meta_import_in_progress(
+    conn: &Connection,
+    mark: &ImportInProgress,
+) -> Result<(), Fail> {
+    let text = serde_json::to_string(mark)
+        .map_err(|error| StoreError::Corrupt(format!("import_in_progress json: {error}")))?;
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![META_IMPORT_IN_PROGRESS, text],
+    )?;
+    Ok(())
+}
+
+/// Delete `meta.import_in_progress` inside an open SQLite connection or transaction.
+pub(crate) fn delete_meta_import_in_progress(conn: &Connection) -> Result<(), Fail> {
+    conn.execute("DELETE FROM meta WHERE key = ?1", [META_IMPORT_IN_PROGRESS])?;
+    Ok(())
+}
+
 /// Read `meta.store_id`, generating and persisting a 128-bit random hex id if absent.
 pub(crate) fn ensure_store_id(conn: &Connection) -> Result<String, Fail> {
     if let Some(existing) = read_store_id(conn)? {
@@ -378,21 +451,26 @@ pub(crate) fn check_writable_dir(space_dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Check both `moved.json`/`frozen.json` and `store.sqlite3`'s `meta` marks for writers outside
-/// SQLite (Tantivy, memory provisioning).
+/// Check both `moved.json`/`frozen.json` and `store.sqlite3`'s `meta` marks (retired, frozen, or
+/// import in progress) for writers outside SQLite (Tantivy, memory provisioning).
 pub(crate) fn check_writable_space(space_dir: &Path) -> Result<(), StoreError> {
     check_not_retired_dir(space_dir)?;
     if frozen_path(space_dir).exists() {
         return Err(StoreError::Frozen);
     }
     let marks = read_store_marks(space_dir, |conn| {
-        Ok((read_meta_retired(conn)?, read_meta_frozen(conn)?))
+        Ok((
+            read_meta_retired(conn)?,
+            read_meta_frozen(conn)?,
+            read_meta_import_in_progress(conn)?,
+        ))
     })?;
     match marks {
-        Some((Some(mark), _)) => Err(StoreError::Retired {
+        Some((Some(mark), _, _)) => Err(StoreError::Retired {
             to: Some(mark.target_backend),
         }),
-        Some((None, Some(_))) => Err(StoreError::Frozen),
+        Some((None, Some(_), _)) => Err(StoreError::Frozen),
+        Some((None, None, Some(_))) => Err(StoreError::Busy),
         _ => Ok(()),
     }
 }
@@ -403,7 +481,9 @@ pub(crate) fn is_frozen_dir(space_dir: &Path) -> Result<bool, StoreError> {
     Ok(frozen_path(space_dir).exists())
 }
 
-/// Check both `moved.json` and `meta.move_retired` on an open SQLite connection.
+/// Check `moved.json`, `meta.move_retired`, and `meta.import_in_progress` on an open SQLite
+/// connection so neither readers nor snapshots can observe half-imported state across a split
+/// document/memory commit.
 pub(crate) fn check_not_retired(conn: &Connection, space_dir: &Path) -> Result<(), Fail> {
     check_not_retired_dir(space_dir)?;
     if let Some(mark) = read_meta_retired(conn)? {
@@ -412,14 +492,21 @@ pub(crate) fn check_not_retired(conn: &Connection, space_dir: &Path) -> Result<(
         }
         .into());
     }
+    if read_meta_import_in_progress(conn)?.is_some() {
+        return Err(StoreError::Busy.into());
+    }
     Ok(())
 }
 
-/// Check retirement and freeze marks across both `space_dir` and an open SQLite connection.
+/// Check retirement, freeze, and import-in-progress marks across both `space_dir` and an open
+/// SQLite connection.
 pub(crate) fn check_writable(conn: &Connection, space_dir: &Path) -> Result<(), Fail> {
     check_not_retired(conn, space_dir)?;
     if frozen_path(space_dir).exists() || read_meta_frozen(conn)?.is_some() {
         return Err(StoreError::Frozen.into());
+    }
+    if read_meta_import_in_progress(conn)?.is_some() {
+        return Err(StoreError::Busy.into());
     }
     Ok(())
 }

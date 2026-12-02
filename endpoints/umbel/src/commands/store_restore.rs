@@ -1,65 +1,108 @@
-//! `store-restore`: a `store-backup` directory put back as a space's stores (D214; phase 6
-//! specification section 6.2, its embedded part).
-//!
-//! It reads the backup's manifest, refuses a file the manifest does not account for or a backup
-//! of another space, and puts every file in place through [`super::backup_files::place`], which
-//! checks each against its size and digest and never overwrites. The index of memory is not in a
-//! backup and is rebuilt when memory first opens (phase 3 section 5.4); the memory key file never
-//! is (D82), and stays where the deployer keeps it. The restored stores are then checked as
-//! `store-check` checks them.
+//! `store-restore`: restore a space archive v1 (`space-archive.v1.json`) into any empty space
+//! across embedded and PostgreSQL backends, with in-process memory key rewrapping, or restore a
+//! D214 embedded physical backup (`store-backup.v1.json`) into an embedded space only (phase 6
+//! specification, section 6.2; D214).
 
-use super::backup_files::{
-    Planned, backup_source, damaged, manifest_file, place, plain_relative, refusal, undo,
-};
+#[cfg(feature = "store-embedded")]
+use super::backup_files::{Planned, damaged, manifest_file, place, plain_relative, undo};
+use super::backup_files::{backup_source, refusal};
 use super::store_common::{space_property, view};
 use super::{Builtin, blocking, returns_object};
+#[cfg(feature = "store-embedded")]
 use crate::doctor::CheckStatus;
-use crate::store::{Hub, codes, command_error};
+#[cfg(feature = "store-embedded")]
+use crate::store::command_error;
+use crate::store::{Hub, codes};
 use crate::workspace::{SpaceId, Workspace};
 use afd::{
-    CommandContext, CommandDefinition, CommandError, CommandHandler, CommandResult, ExposeOptions,
-    ResultOptions, Warning, failure, success_with,
+    CommandContext, CommandDefinition, CommandError, CommandHandler, CommandRegistry,
+    CommandResult, ExposeOptions, ResultOptions, Warning, failure, success_with,
 };
 use async_trait::async_trait;
 use serde_json::{Value, json};
+#[cfg(feature = "store-embedded")]
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::io::Read;
+use std::path::Path;
+#[cfg(feature = "store-embedded")]
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
+#[cfg(feature = "store-embedded")]
 use umbel_store_embedded::{INDEX_SCHEMA_DIR, KEYS_FILE, MEMORY_FILE};
+
+/// Maximum `manifest.json` size accepted on restore (4 MiB).
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 
 struct Handler {
     workspace: Arc<Workspace>,
     stores: Hub,
+    registry: Weak<CommandRegistry>,
 }
 
-/// The backups this build restores: `store-backup`'s manifest version 1.
+/// The D214 physical backups this build restores: `store-backup`'s physical manifest version 1.
+#[cfg(feature = "store-embedded")]
 const MANIFEST_VERSIONS: &[u32] = &[crate::versions::STORE_BACKUP_VERSION];
 
-/// Read `dir/manifest.json`, refusing what this build cannot restore.
-pub(super) fn read_manifest(dir: &Path) -> Result<Value, CommandError> {
+/// Read up to [`MAX_MANIFEST_BYTES`] from a regular non-symlink `dir/manifest.json`.
+fn read_manifest_bytes(dir: &Path) -> Result<Vec<u8>, CommandError> {
     let path = dir.join("manifest.json");
-    let bytes = fs::read(&path).map_err(|_| {
+    let file = crate::archive::open_regular_nofollow(&path, "manifest.json")?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            crate::archive::restore_invalid(
+                format!("archive file `manifest.json` cannot be read: {e}"),
+                Some("manifest.json"),
+                "Name the directory store-backup or workspace-backup wrote; it holds manifest.json.",
+            )
+        })?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(crate::archive::restore_invalid(
+            "archive file `manifest.json` exceeds the 4 MiB limit",
+            Some("manifest.json"),
+            "Restore from an undamaged archive written by store-backup.",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Read `dir/manifest.json` for `workspace-restore` (D214 physical backup), refusing symlinks,
+/// non-regular files, oversized files, and non-JSON with `STORE_BACKUP_DAMAGED`.
+#[cfg(feature = "store-embedded")]
+pub(super) fn read_manifest(dir: &Path) -> Result<Value, CommandError> {
+    let bytes = read_manifest_bytes(dir).map_err(|_| {
         refusal(
             codes::STORE_BACKUP_DAMAGED,
-            format!("{} cannot be read", path.display()),
+            format!("{} cannot be read", dir.join("manifest.json").display()),
             "Name the directory store-backup or workspace-backup wrote; it holds manifest.json.",
         )
     })?;
     serde_json::from_slice(&bytes).map_err(|_| damaged("manifest.json", "is not JSON"))
 }
 
-/// The files of a `store-backup` manifest, each planned to its place under `space_dir`
-/// (`state/spaces/<space>`): `store.sqlite3` and `memory.sqlite3` under `store/`, and the index's
-/// files under `index/<schema>/`. `store.sqlite3` goes last, so a process that opens the space
-/// meanwhile finds no store until every other file is in place. The files of a retired index
-/// schema (`index/v1/`, before #830) are left out and counted: the index is derived, and
-/// `knowledge-index rebuild=true` writes the current one.
+/// Read `dir/manifest.json` for `store-restore`, refusing symlinks, non-regular files, oversized
+/// files, and malformed JSON with `STORE_RESTORE_INVALID` and `details.file = "manifest.json"`.
+fn read_store_manifest(dir: &Path) -> Result<Value, CommandError> {
+    let bytes = read_manifest_bytes(dir)?;
+    serde_json::from_slice(&bytes).map_err(|e| {
+        crate::archive::restore_invalid(
+            format!("archive file `manifest.json` is not valid JSON: {e}"),
+            Some("manifest.json"),
+            "Restore from an undamaged archive written by store-backup.",
+        )
+    })
+}
+
+/// The files of a D214 physical `store-backup` manifest, planned to `space_dir`.
+#[cfg(feature = "store-embedded")]
 pub(super) struct SpacePlan {
     pub(super) files: Vec<Planned>,
     pub(super) memory: bool,
     pub(super) index_retired: usize,
 }
 
+#[cfg(feature = "store-embedded")]
 pub(super) fn plan_space(
     manifest: &Value,
     backup: &Path,
@@ -134,8 +177,8 @@ pub(super) fn plan_space(
     })
 }
 
-/// What would make a space not empty: its database and write-ahead log, memory's database, and
-/// any file of the current index.
+/// What would make an embedded space not empty for a D214 physical restore.
+#[cfg(feature = "store-embedded")]
 pub(super) fn occupied(space_dir: &Path) -> Option<PathBuf> {
     let store = space_dir.join("store");
     let index = space_dir.join("index").join(INDEX_SCHEMA_DIR);
@@ -159,90 +202,100 @@ pub(super) fn occupied(space_dir: &Path) -> Option<PathBuf> {
     })
 }
 
-fn run(
+/// Restore a D214 physical embedded backup (`store-backup.v1.json`) into an embedded space only.
+fn run_physical(
     workspace: &Workspace,
     stores: &Hub,
     space: &SpaceId,
     path: &str,
+    backup: &Path,
+    manifest: &Value,
     now_ms: i64,
 ) -> Result<Value, CommandError> {
     if workspace.config().backends.backend_of(space) != crate::workspace::EMBEDDED_BACKEND {
-        return Err(command_error(&umbel_store::StoreError::Unsupported(
-            "store-restore restores embedded SQLite/Tantivy backups only; PostgreSQL archive restore arrives in phase 6 step 6".to_owned(),
-        )));
-    }
-    let backup = backup_source(workspace, path)?;
-    let manifest = read_manifest(&backup)?;
-    if manifest.get("scope").and_then(Value::as_str) == Some("workspace") {
-        return Err(refusal(
-            codes::STORE_BACKUP_UNSUPPORTED,
-            "the backup is a workspace backup".to_owned(),
-            "Restore it with workspace-restore, into a workspace that holds none of its files.",
+        return Err(crate::archive::restore_invalid(
+            "physical store-backup.v1 directories restore into embedded spaces only; take a space archive with store-backup to restore into PostgreSQL",
+            Some("manifest.json"),
+            "Take a space archive v1 with `umbel call store-backup path=<dir>`, then restore it.",
         ));
     }
-    let version = manifest.get("version").and_then(Value::as_u64);
-    if !version.is_some_and(|v| MANIFEST_VERSIONS.iter().any(|&known| u64::from(known) == v)) {
-        return Err(refusal(
-            codes::STORE_BACKUP_UNSUPPORTED,
-            format!(
-                "the backup's manifest version is {}; this build restores {MANIFEST_VERSIONS:?}",
-                version.map_or_else(|| "missing".to_owned(), |v| v.to_string())
-            ),
-            "Restore it with a build that reads that version.",
-        ));
+    #[cfg(feature = "store-embedded")]
+    {
+        let version = manifest.get("version").and_then(Value::as_u64);
+        if !version.is_some_and(|v| MANIFEST_VERSIONS.iter().any(|&known| u64::from(known) == v)) {
+            return Err(refusal(
+                codes::STORE_BACKUP_UNSUPPORTED,
+                format!(
+                    "the backup's manifest version is {}; this build restores {MANIFEST_VERSIONS:?}",
+                    version.map_or_else(|| "missing".to_owned(), |v| v.to_string())
+                ),
+                "Restore it with a build that reads that version.",
+            ));
+        }
+        let of = manifest
+            .get("space")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if of != space.as_str() {
+            return Err(refusal(
+                codes::STORE_RESTORE_SPACE_MISMATCH,
+                format!("the backup is of space `{of}`, not `{space}`"),
+                "Restore it into the space it was taken from (space=<that space>); a store records its space.",
+            ));
+        }
+        let space_dir = workspace.layout().space_state_dir(space);
+        if let Some(present) = occupied(&space_dir) {
+            return Err(refusal(
+                codes::STORE_RESTORE_NOT_EMPTY,
+                format!("{} already exists", present.display()),
+                "A restore writes only into an empty space: move state/spaces/<space>/store/store.sqlite3, memory.sqlite3 and the index aside first, and keep memory.keys where it is.",
+            ));
+        }
+        let SpacePlan {
+            files: planned,
+            memory,
+            index_retired,
+        } = plan_space(manifest, backup, &space_dir, "")?;
+        let bytes = place(
+            &planned,
+            backup,
+            &workspace.layout().state_dir(),
+            &space_dir.join(".restore-staging"),
+        )?;
+        // Open the restored stores: an open that fails leaves the space empty again.
+        if let Err(error) = stores.space(space.as_str()) {
+            undo(&planned);
+            return Err(command_error(&error));
+        }
+        let checks = super::store_check::run(workspace, stores, space.as_str(), now_ms)?;
+        let keys = space_dir.join("store").join(KEYS_FILE);
+        Ok(json!({
+            "space": space.as_str(),
+            "path": path,
+            "format": "store-backup.v1",
+            "files": planned.len(),
+            "bytes": bytes,
+            "memory": memory,
+            "memoryKeys": memory_keys(memory, &keys),
+            "indexRetired": index_retired,
+            "healthy": checks.iter().all(|check| check.status != CheckStatus::Fail),
+            "checks": checks,
+        }))
     }
-    let of = manifest
-        .get("space")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if of != space.as_str() {
-        return Err(refusal(
-            codes::STORE_RESTORE_SPACE_MISMATCH,
-            format!("the backup is of space `{of}`, not `{space}`"),
-            "Restore it into the space it was taken from (space=<that space>); a store records its space.",
-        ));
+    #[cfg(not(feature = "store-embedded"))]
+    {
+        let _ = (stores, path, backup, manifest, now_ms);
+        Err(crate::archive::restore_invalid(
+            "physical store-backup.v1 restore requires a build with the `store-embedded` feature",
+            Some("manifest.json"),
+            "Rebuild umbel with `store-embedded` or restore a space-archive.v1 backup.",
+        ))
     }
-    let space_dir = workspace.layout().space_state_dir(space);
-    if let Some(present) = occupied(&space_dir) {
-        return Err(refusal(
-            codes::STORE_RESTORE_NOT_EMPTY,
-            format!("{} already exists", present.display()),
-            "A restore writes only into an empty space: move state/spaces/<space>/store/store.sqlite3, memory.sqlite3 and the index aside first, and keep memory.keys where it is.",
-        ));
-    }
-    let SpacePlan {
-        files: planned,
-        memory,
-        index_retired,
-    } = plan_space(&manifest, &backup, &space_dir, "")?;
-    let bytes = place(
-        &planned,
-        &backup,
-        &workspace.layout().state_dir(),
-        &space_dir.join(".restore-staging"),
-    )?;
-    // Open the restored stores: an open that fails leaves the space empty again.
-    if let Err(error) = stores.space(space.as_str()) {
-        undo(&planned);
-        return Err(command_error(&error));
-    }
-    let checks = super::store_check::run(workspace, stores, space.as_str(), now_ms)?;
-    let keys = space_dir.join("store").join(KEYS_FILE);
-    Ok(json!({
-        "space": space.as_str(),
-        "path": path,
-        "files": planned.len(),
-        "bytes": bytes,
-        "memory": memory,
-        "memoryKeys": memory_keys(memory, &keys),
-        "indexRetired": index_retired,
-        "healthy": checks.iter().all(|check| check.status != CheckStatus::Fail),
-        "checks": checks,
-    }))
 }
 
 /// Where the space's memory key file stands after a restore: `none` (no memory, no key file),
 /// `present`, `missing` (memory without it) or `unused` (a key file, but no memory restored).
+#[cfg(feature = "store-embedded")]
 pub(super) fn memory_keys(memory: bool, keys: &Path) -> &'static str {
     match (memory, keys.is_file()) {
         (false, false) => "none",
@@ -252,10 +305,27 @@ pub(super) fn memory_keys(memory: bool, keys: &Path) -> &'static str {
     }
 }
 
-/// The warnings a restore's result carries: memory without its key file or a key file without
-/// memory, a retired index left out, and each check that did not pass.
+/// The warnings a restore's result carries: missing/destroyed epochs, memory without its key file
+/// or a key file without memory, a retired index left out, and each check that did not pass.
 pub(super) fn restore_warnings(data: &Value, space: &str) -> Vec<Warning> {
     let mut warnings = Vec::new();
+    if let Some(missing) = data["missingEpochs"].as_array()
+        && !missing.is_empty()
+    {
+        let list: Vec<String> = missing
+            .iter()
+            .filter_map(Value::as_u64)
+            .map(|e| e.to_string())
+            .collect();
+        let unreadable = data["unreadableMemory"].as_u64().unwrap_or(0);
+        warnings.push(Warning::new(
+            codes::KEYRING_EPOCH_MISSING,
+            format!(
+                "keyring epoch(s) [{}] are absent or destroyed; {unreadable} memory record(s) stay unreadable and are reported by memory-reindex",
+                list.join(", ")
+            ),
+        ));
+    }
     if data["memoryKeys"] == "unused" {
         warnings.push(Warning::new(
             codes::MEMORY_KEYS_MISMATCH,
@@ -268,11 +338,37 @@ pub(super) fn restore_warnings(data: &Value, space: &str) -> Vec<Warning> {
             "the backup's index is of a retired schema and was left out: run knowledge-index rebuild=true to write the current one",
         ));
     }
-    if data["memoryKeys"] == "missing" {
+    if let Some(err) = data["indexRebuildError"].as_str()
+        && !err.is_empty()
+    {
         warnings.push(Warning::new(
-            codes::MEMORY_KEYS_MISSING,
-            format!("memory was restored without its key file, which no backup holds: put the key file kept apart from this backup at state/spaces/{space}/store/memory.keys, then run store-check; until then no memory reads"),
+            codes::STORE_INDEX_REBUILD_FAILED,
+            format!(
+                "the archive was committed to the store, but rebuilding the search index failed ({err}): run `umbel call knowledge-index rebuild=true` to finish indexing"
+            ),
         ));
+    } else if data["format"] == crate::archive::ARCHIVE_FORMAT
+        && data["keysBound"].is_null()
+        && data["heads"]["documents"].as_u64().unwrap_or(0) > 0
+        && data["indexRebuilt"] == json!(false)
+    {
+        warnings.push(Warning::new(
+            codes::STORE_INDEX_NOT_REBUILT,
+            "the archive was committed to the store, but `knowledge-index` was not registered so the search index and graph were not rebuilt: run `umbel call knowledge-index rebuild=true` to finish indexing",
+        ));
+    }
+    let has_missing_epochs = data["missingEpochs"]
+        .as_array()
+        .is_some_and(|arr| !arr.is_empty());
+    if (data["memoryKeys"] == "missing" || data["memoryKeys"] == "partial") && !has_missing_epochs {
+        let msg = if data["targetKind"] == "postgres" {
+            "memory was restored without all of its keys: re-run `umbel call store-restore path=<dir> keys=<path-to-memory.keys>` to bind pending records, or inspect unreadable records with memory-reindex".to_owned()
+        } else {
+            format!(
+                "memory was restored without its key file, which no backup holds: put the key file kept apart from this backup at state/spaces/{space}/store/memory.keys, then run store-check; until then no memory reads"
+            )
+        };
+        warnings.push(Warning::new(codes::MEMORY_KEYS_MISSING, msg));
     }
     for check in data["checks"].as_array().into_iter().flatten() {
         if check["status"] == "warn" || check["status"] == "fail" {
@@ -292,6 +388,18 @@ pub(super) fn restore_warnings(data: &Value, space: &str) -> Vec<Warning> {
 #[async_trait]
 impl CommandHandler for Handler {
     async fn execute(&self, input: Value, context: CommandContext) -> CommandResult<Value> {
+        if !crate::access::is_operator(&context) {
+            return failure(
+                CommandError::new(
+                    afd::error_codes::COMMAND_NOT_EXPOSED,
+                    "store-restore is CLI-only and operator-only",
+                )
+                .with_suggestion(
+                    "Run `umbel call store-restore path=<dir>` at the host's command line.",
+                )
+                .with_retryable(false),
+            );
+        }
         if let Some(refused) = super::operator_only(&self.workspace, &context, "store-restore") {
             return failure(refused);
         }
@@ -306,11 +414,68 @@ impl CommandHandler for Handler {
                 "Name the directory store-backup wrote.",
             ));
         };
-        let workspace = Arc::clone(&self.workspace);
-        let stores = Arc::clone(&self.stores);
-        let now = context.clock().now();
+        let keys_arg = input.get("keys").and_then(Value::as_str).map(str::to_owned);
+
+        let ws_open = Arc::clone(&self.workspace);
+        let path_open = path.clone();
+        let opened_manifest = blocking(move || {
+            let backup = backup_source(&ws_open, &path_open)?;
+            let manifest = read_store_manifest(&backup)?;
+            if manifest.get("scope").and_then(Value::as_str) == Some("workspace") {
+                return Err(refusal(
+                    codes::STORE_BACKUP_UNSUPPORTED,
+                    "the backup is a workspace backup".to_owned(),
+                    "Restore it with workspace-restore, into a workspace that holds none of its files.",
+                ));
+            }
+            Ok((backup, manifest))
+        })
+        .await;
+        let (backup_dir, manifest) = match opened_manifest {
+            Ok(pair) => pair,
+            Err(error) => return failure(error),
+        };
+
         let name = space.to_string();
-        match blocking(move || run(&workspace, &stores, &space, &path, now)).await {
+        let outcome = if crate::archive::is_space_archive_manifest(&manifest) {
+            crate::archive::restore::run_archive(
+                Arc::clone(&self.workspace),
+                Arc::clone(&self.stores),
+                Weak::clone(&self.registry),
+                space,
+                path,
+                backup_dir,
+                manifest,
+                keys_arg,
+                context,
+            )
+            .await
+        } else {
+            if keys_arg.is_some() {
+                return failure(refusal(
+                    afd::error_codes::VALIDATION_ERROR,
+                    "keys is only supported for space-archive.v1 backups".to_owned(),
+                    "For physical store-backup.v1 restores, place memory.keys beside state/spaces/<space>/store/memory.keys.",
+                ));
+            }
+            let workspace = Arc::clone(&self.workspace);
+            let stores = Arc::clone(&self.stores);
+            let now = context.clock().now();
+            blocking(move || {
+                run_physical(
+                    &workspace,
+                    &stores,
+                    &space,
+                    &path,
+                    &backup_dir,
+                    &manifest,
+                    now,
+                )
+            })
+            .await
+        };
+
+        match outcome {
             Ok(data) => {
                 let warnings = restore_warnings(&data, &name);
                 let options = ResultOptions {
@@ -325,16 +490,24 @@ impl CommandHandler for Handler {
 }
 
 /// `store-restore`.
-pub(crate) fn store_restore(workspace: Arc<Workspace>, stores: Hub) -> Builtin {
+pub(crate) fn store_restore(
+    workspace: Arc<Workspace>,
+    stores: Hub,
+    registry: Weak<CommandRegistry>,
+) -> Builtin {
     let definition = CommandDefinition::new(
         "store-restore",
-        "Put a store-backup directory back as an empty space's stores, checking every file's SHA-256, then check the stores; the memory key file is never in a backup and stays where it is kept",
+        "Restore a space archive v1 into an empty space across embedded or PostgreSQL backends (rewrapping memory keys in process), or restore a D214 physical backup into an embedded space",
         vec![],
-        Handler { workspace, stores },
+        Handler {
+            workspace,
+            stores,
+            registry,
+        },
     )
     .with_category("store")
     .with_returns(returns_object(
-        "space, path, files, bytes, memory, memoryKeys, healthy and checks",
+        "space, path, format, sourceKind, targetKind, files, items, bytes, heads, archiveDigest, contentDigest, memory, memoryKeys, unreadableMemory, missingEpochs, indexRebuilt, keysBound, keysErased, indexRebuildError, healthy and checks",
     ))
     .as_mutation()
     .with_expose(
@@ -354,6 +527,11 @@ pub(crate) fn store_restore(workspace: Arc<Workspace>, stores: Hub) -> Builtin {
                     "type": "string",
                     "minLength": 1,
                     "description": "The directory store-backup wrote, inside the workspace and outside state/"
+                },
+                "keys": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Optional path to source memory.keys (embedded -> PostgreSQL or external keyfile) or source keyring directory/workspace"
                 },
             },
             "required": ["path"],

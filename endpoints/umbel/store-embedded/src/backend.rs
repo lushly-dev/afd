@@ -8,6 +8,7 @@ use rusqlite::{Connection, OpenFlags};
 use umbel_store::{Backend, BackendDescriptor, BackendKind, SpaceHandle, StoreError};
 
 use crate::admin::{EmbeddedSpaceAdmin, is_space_empty, retire_dir_resume};
+use crate::archive::cleanup_interrupted_import;
 use crate::move_state::{check_not_retired_dir, read_meta_retired, read_moved_file};
 use crate::{
     ConnectionLimit, DATABASE_FILE, MEMORY_FILE, SCHEMA_VERSION, STORE_DIR, SqliteMemoryStore,
@@ -89,7 +90,9 @@ impl EmbeddedBackend {
             ));
         }
         let dir = self.space_dir(space);
-        self.finish_pending_retire(&dir)
+        self.finish_pending_retire(&dir)?;
+        cleanup_interrupted_import(&dir, self.options)?;
+        Ok(())
     }
 
     /// Open `space`, returning both the trait [`SpaceHandle`] and the concrete embedded stores.
@@ -119,6 +122,7 @@ impl EmbeddedBackend {
         }
         let dir = dir.to_path_buf();
         self.finish_pending_retire(&dir)?;
+        cleanup_interrupted_import(&dir, self.options)?;
         let sqlite = Arc::new(match &self.limit {
             Some(limit) => SqliteStore::open_with_limit(&dir, space, self.options, limit.clone())?,
             None => SqliteStore::open(&dir, space, self.options)?,
@@ -213,6 +217,7 @@ impl Backend for EmbeddedBackend {
                 current: Some("retired".to_owned()),
             });
         }
+        cleanup_interrupted_import(&dir, self.options)?;
         if !is_space_empty(&dir)? {
             return Err(StoreError::Conflict {
                 current: Some("non-empty".to_owned()),

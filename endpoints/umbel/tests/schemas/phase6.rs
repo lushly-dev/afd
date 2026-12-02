@@ -130,11 +130,26 @@ fn an_archive_item_is_one_of_seven_kinds_each_closed() {
         "kind": "memory-change", "rev": 1, "change": "created", "id": "mem-01",
         "recordVersion": 1, "traceId": null, "at": "2026-11-09T10:00:00.000Z"
     })));
+    // Optional non-empty principal on change and memory-change (#3406 / step 6).
+    assert!(validator.is_valid(&edited(&change, |v| {
+        v["principal"] = json!("human:ada");
+    })));
+    assert!(validator.is_valid(&json!({
+        "kind": "memory-change", "rev": 1, "change": "created", "id": "mem-01",
+        "recordVersion": 1, "traceId": null, "at": "2026-11-09T10:00:00.000Z",
+        "principal": "human:ada"
+    })));
     assert_refuses(
         &validator,
         "archive-item.v1",
         &[
             set(&document, "/kind", json!("index")),
+            edited(&change, |v| v["principal"] = json!("")),
+            json!({
+                "kind": "memory-change", "rev": 1, "change": "created", "id": "mem-01",
+                "recordVersion": 1, "traceId": null, "at": "2026-11-09T10:00:00.000Z",
+                "principal": ""
+            }),
             // A field of another kind is refused: each kind is closed.
             edited(&document, |v| v["recordKind"] = json!("proposal")),
             edited(&change, |v| v["bytes"] = json!("AAAA")),

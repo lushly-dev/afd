@@ -16,10 +16,11 @@ use umbel_store::{
 };
 
 use crate::archive::{
-    EmbeddedSpaceSnapshot, import_items, is_memory_empty, is_store_tx_empty, space_store_path,
+    EmbeddedSpaceSnapshot, import_items, import_items_with_keys, is_memory_empty,
+    is_store_tx_empty, space_store_path,
 };
 use crate::error::Fail;
-use crate::memory::keys;
+use crate::memory::keys::{self, KeyfileExport};
 use crate::memory::points;
 use crate::move_state::{
     check_not_retired, check_not_retired_space, delete_meta_frozen, lock_space_exclusive,
@@ -60,6 +61,63 @@ impl EmbeddedSpaceAdmin {
             tantivy,
             memory,
         }
+    }
+
+    /// Import archive items into an empty embedded space while atomically creating `memory.keys`
+    /// from `provided_keys` (used by `store-restore` for cross-backend restores and external
+    /// `--keys` files).
+    ///
+    /// # Errors
+    /// Same as [`StoreAdmin::import`], plus [`StoreError::Conflict`] if `memory.keys` already
+    /// exists beside the target space.
+    pub fn import_with_memory_keys(
+        &self,
+        items: &mut dyn Iterator<Item = Result<ArchiveItem, StoreError>>,
+        provided_keys: Option<&KeyfileExport>,
+    ) -> Result<(), StoreError> {
+        import_items_with_keys(
+            &self.space_dir,
+            &self.space,
+            self.options,
+            &self.sqlite,
+            &self.memory,
+            items,
+            provided_keys,
+        )
+    }
+
+    /// Import archive items, verify any expected post-import digests over a WAL snapshot pinned
+    /// BEFORE `meta.import_in_progress` is cleared (rolling back cleanly on mismatch), and return
+    /// the post-import heads and computed digests.
+    ///
+    /// # Errors
+    /// Same as [`Self::import_with_memory_keys`], plus [`StoreError::Invalid`] if an expected
+    /// digest does not match (after rolling back the target space to empty).
+    #[allow(clippy::too_many_arguments)]
+    pub fn import_archive_verified(
+        &self,
+        items: &mut dyn Iterator<Item = Result<ArchiveItem, StoreError>>,
+        provided_keys: Option<&KeyfileExport>,
+        expected_memory_store_id: Option<&str>,
+        expected_archive_digest: Option<&umbel_store::ContentHash>,
+        expected_content_digest: Option<&umbel_store::ContentHash>,
+        compute_archive_digest: bool,
+        compute_content_digest: bool,
+    ) -> Result<crate::archive::EmbeddedImportReport, StoreError> {
+        crate::archive::import_archive_verified(
+            &self.space_dir,
+            &self.space,
+            self.options,
+            &self.sqlite,
+            &self.memory,
+            items,
+            provided_keys,
+            expected_memory_store_id,
+            expected_archive_digest,
+            expected_content_digest,
+            compute_archive_digest,
+            compute_content_digest,
+        )
     }
 
     fn space_counts(&self, reader: &ReaderFilter) -> Result<SpaceCounts, StoreError> {

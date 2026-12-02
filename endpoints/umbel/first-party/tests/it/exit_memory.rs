@@ -549,7 +549,9 @@ fn forget_holds(bin: &mut Bin, report: &mut Map<String, Value>, windows: &[Strin
     assert!(!bundled(&bin.call("context-bundle", &task)).contains(&fact_id));
 
     // The backup restored beside the current key file cannot read the record.
-    restore_memory(&store, &backup_dir);
+    clear_space_stores_keeping_keys(&bin.ws.join("state/spaces/alpha"));
+    let restored = bin.call("store-restore", &json!({ "path": "backups/exit" }));
+    assert_eq!(restored["success"], true, "{restored}");
     for id in &forgotten {
         let result = bin.call("memory-show", &json!({ "id": id }));
         assert_eq!(code(&result), "MEMORY_NOT_FOUND", "{id}");

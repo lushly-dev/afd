@@ -20,6 +20,8 @@ pub mod principal;
 pub mod provenance;
 pub mod workspace;
 
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
+pub(crate) mod archive;
 pub(crate) mod backends;
 mod commands;
 mod host;

@@ -79,6 +79,10 @@ impl MemoryPool {
         self.exclude = exclude;
     }
 
+    pub(crate) fn exclude(&self) -> bool {
+        self.exclude
+    }
+
     /// Put the pool's work, and its key file's, under `limit`.
     pub(crate) fn set_limit(&mut self, limit: crate::ConnectionLimit) {
         self.keys.set_limit(limit.clone());
@@ -98,13 +102,36 @@ impl MemoryPool {
     }
 
     /// Run `work` on a connection to the provisioned database, or answer `NotProvisioned`
-    /// without creating anything.
+    /// without creating any file (neither `move.lock` nor `store.sqlite3` WAL sidecars) when
+    /// `memory.sqlite3` does not exist yet — including while an import that has not yet created
+    /// `memory.sqlite3` is in flight. Once `memory.sqlite3` exists, holds the shared space lock
+    /// across the `store.sqlite3` `import_in_progress` check, `existing()` (preventing premature
+    /// FTS rebuilds during a crashed or active import), and `work(conn)`.
     pub(crate) fn read<T>(
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
         umbel_store::blocking::check()?;
+        // Preserve the side-effect-free absent-store path: when `memory.sqlite3` does not exist
+        // yet, there is no memory database to read or rebuild, so neither `move.lock` nor
+        // `store.sqlite3` WAL sidecars (`-wal`/`-shm`) are created.
+        if !self.path.is_file() {
+            crate::move_state::check_not_retired_dir(&self.space_dir)?;
+            return Err(if self.keys.exists() {
+                StoreError::KeysMismatch
+            } else {
+                StoreError::NotProvisioned
+            });
+        }
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
         crate::move_state::check_not_retired_dir(&self.space_dir)?;
+        let store_db = self
+            .space_dir
+            .join(crate::STORE_DIR)
+            .join(crate::DATABASE_FILE);
+        if crate::archive::checks::read_import_mark_readonly(&store_db, self.timeout)?.is_some() {
+            return Err(StoreError::Busy);
+        }
         let _turn = crate::limit::enter(self.limit.as_ref(), self.timeout)?;
         let conn = self.existing()?;
         self.run(conn, |conn| {
@@ -225,16 +252,7 @@ impl MemoryPool {
         if version >= MEMORY_SCHEMA_VERSION {
             return Ok(());
         }
-        let copy = crate::migration_copy::copy_before_migration(&self.path, version)?;
-        // D87: apply machine-backup exclusion to the pre-migration copy (which holds plaintext
-        // `records_fts`) just like the live database.
-        let _ = exclusion::apply(&copy, self.exclude);
-        if version < 2 {
-            tx.execute_batch(MEMORY_MIGRATE_V1_TO_V2)
-                .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        }
-        tx.pragma_update(None, "user_version", MEMORY_SCHEMA_VERSION)
-            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        migrate_in_tx(&tx, &self.path, self.exclude, version)?;
         tx.commit().map_err(|e| StoreError::from(Fail::Sql(e)))?;
         Ok(())
     }
@@ -495,5 +513,30 @@ fn create_schema(
         [store_id],
     )?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Upgrade an existing memory database inside an active `BEGIN IMMEDIATE` transaction from
+/// `version` to [`MEMORY_SCHEMA_VERSION`], taking D214's pre-migration copy first and applying
+/// D87's machine-backup exclusion to the copy.
+pub(crate) fn migrate_in_tx(
+    conn: &Connection,
+    path: &Path,
+    exclude: bool,
+    version: u32,
+) -> Result<(), StoreError> {
+    if version >= MEMORY_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let copy = crate::migration_copy::copy_before_migration(path, version)?;
+    // D87: apply machine-backup exclusion to the pre-migration copy (which holds plaintext
+    // `records_fts`) just like the live database.
+    let _ = exclusion::apply(&copy, exclude);
+    if version < 2 {
+        conn.execute_batch(MEMORY_MIGRATE_V1_TO_V2)
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    }
+    conn.pragma_update(None, "user_version", MEMORY_SCHEMA_VERSION)
+        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
     Ok(())
 }

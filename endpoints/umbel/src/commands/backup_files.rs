@@ -5,28 +5,32 @@
 use crate::store::{codes, command_error};
 use crate::workspace::Workspace;
 use afd::CommandError;
+#[cfg(feature = "store-embedded")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "store-embedded")]
 use std::fs;
+#[cfg(feature = "store-embedded")]
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use umbel_store::StoreError;
 
-pub(super) fn refusal(code: &str, message: String, suggestion: &str) -> CommandError {
+pub(crate) fn refusal(code: &str, message: String, suggestion: &str) -> CommandError {
     CommandError::new(code, message)
         .with_suggestion(suggestion)
         .with_retryable(false)
 }
 
-pub(super) fn io_error(what: &Path, error: impl std::fmt::Display) -> CommandError {
+pub(crate) fn io_error(what: &Path, error: impl std::fmt::Display) -> CommandError {
     command_error(&StoreError::Io(format!("{}: {error}", what.display())))
 }
 
 /// The `sha256:<hex>` digest of `bytes`.
-#[cfg(test)]
+#[cfg(all(test, feature = "store-embedded"))]
 fn sha256(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+#[cfg(feature = "store-embedded")]
 fn hex(digest: &[u8]) -> String {
     let mut text = String::from("sha256:");
     for byte in digest {
@@ -37,6 +41,7 @@ fn hex(digest: &[u8]) -> String {
 
 /// Read `from` in blocks, hashing each and handing it to `sink`: a store is never held in memory
 /// whole. Answers the digest and the size.
+#[cfg(feature = "store-embedded")]
 fn stream(
     from: &Path,
     mut sink: impl FnMut(&[u8]) -> std::io::Result<()>,
@@ -59,13 +64,14 @@ fn stream(
 }
 
 /// The digest and size of the file at `path`.
+#[cfg(feature = "store-embedded")]
 pub(super) fn digest(path: &Path) -> Result<(String, u64), CommandError> {
     stream(path, |_| Ok(())).map_err(|e| io_error(path, e))
 }
 
 /// A backup directory to read: relative to the workspace (or absolute inside it), without `..`,
 /// an existing directory inside the workspace and outside `state/` once resolved.
-pub(super) fn backup_source(workspace: &Workspace, path: &str) -> Result<PathBuf, CommandError> {
+pub(crate) fn backup_source(workspace: &Workspace, path: &str) -> Result<PathBuf, CommandError> {
     let invalid = |why: &str| {
         refusal(
             afd::error_codes::VALIDATION_ERROR,
@@ -105,9 +111,79 @@ pub(super) fn backup_source(workspace: &Workspace, path: &str) -> Result<PathBuf
     Ok(resolved)
 }
 
+/// The destination: relative to the workspace (or absolute inside it), without `..`, not
+/// existing, and whose parent exists inside the workspace once resolved.
+pub(crate) fn backup_destination(
+    workspace: &Workspace,
+    path: &str,
+) -> Result<PathBuf, CommandError> {
+    let invalid = |why: &str| {
+        refusal(
+            afd::error_codes::VALIDATION_ERROR,
+            format!("path `{path}` {why}"),
+            "Name a new directory inside the workspace, such as backups/2026-11-01.",
+        )
+    };
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return Err(invalid("is empty or holds a control character"));
+    }
+    let given = Path::new(path);
+    if given
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(invalid("must not hold a `..` segment"));
+    }
+    let root = workspace.root().canonicalize().map_err(|e| {
+        invalid(&format!(
+            "cannot be resolved: the workspace is unreadable ({e})"
+        ))
+    })?;
+    let target = if given.is_absolute() {
+        given.to_path_buf()
+    } else {
+        root.join(given)
+    };
+    // The parent need not exist yet (`backups/2026-11-01`): the deepest ancestor that does must
+    // be inside the workspace and outside `state/`, and nothing below it can be a link yet.
+    let parent = target
+        .parent()
+        .ok_or_else(|| invalid("has no parent directory"))?;
+    let mut existing = parent;
+    let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
+    while !existing.exists() {
+        missing.push(
+            existing
+                .file_name()
+                .ok_or_else(|| invalid("cannot be resolved"))?,
+        );
+        existing = existing
+            .parent()
+            .ok_or_else(|| invalid("cannot be resolved"))?;
+    }
+    let mut parent = existing
+        .canonicalize()
+        .map_err(|_| invalid("cannot be resolved"))?;
+    for part in missing.into_iter().rev() {
+        parent.push(part);
+    }
+    let target = parent.join(target.file_name().ok_or_else(|| invalid("has no name"))?);
+    if !target.starts_with(&root) || target.starts_with(root.join("state")) {
+        return Err(invalid("must be inside the workspace and outside state/"));
+    }
+    if target.symlink_metadata().is_ok() {
+        return Err(refusal(
+            codes::STORE_BACKUP_EXISTS,
+            format!("path `{path}` already exists"),
+            "Name a directory that does not exist; a backup is written to a new one.",
+        ));
+    }
+    Ok(target)
+}
+
 /// A relative path a manifest names: plain components only, so it stays under the directory it
 /// is joined to.
-pub(super) fn plain_relative(path: &str) -> bool {
+pub(crate) fn plain_relative(path: &str) -> bool {
     !path.is_empty()
         && !path.contains('\\')
         && Path::new(path)
@@ -117,6 +193,7 @@ pub(super) fn plain_relative(path: &str) -> bool {
 
 /// One file to restore: where it is in the backup, where it goes, and what the manifest says of
 /// its bytes.
+#[cfg(feature = "store-embedded")]
 pub(super) struct Planned {
     /// The manifest's name of the file, for messages.
     pub(super) name: String,
@@ -127,6 +204,7 @@ pub(super) struct Planned {
 }
 
 /// A manifest's `files` entry: `path`, `bytes` and `sha256`.
+#[cfg(feature = "store-embedded")]
 pub(super) fn manifest_file(entry: &serde_json::Value) -> Option<(&str, u64, &str)> {
     Some((
         entry.get("path")?.as_str()?,
@@ -135,6 +213,7 @@ pub(super) fn manifest_file(entry: &serde_json::Value) -> Option<(&str, u64, &st
     ))
 }
 
+#[cfg(feature = "store-embedded")]
 pub(super) fn damaged(name: &str, why: &str) -> CommandError {
     refusal(
         codes::STORE_BACKUP_DAMAGED,
@@ -149,6 +228,7 @@ pub(super) fn damaged(name: &str, why: &str) -> CommandError {
 /// is linked to its target, which fails rather than replace a file that appeared meanwhile, so a
 /// process that opens a target sees it whole or not at all. On any failure the links made are
 /// removed; the staging directory is removed either way. Answers the bytes restored.
+#[cfg(feature = "store-embedded")]
 pub(super) fn place(
     planned: &[Planned],
     backup: &Path,
@@ -215,6 +295,7 @@ pub(super) fn place(
     outcome
 }
 
+#[cfg(feature = "store-embedded")]
 fn stage_and_link(planned: &[Planned], state: &Path, staging: &Path) -> Result<u64, CommandError> {
     let mut staged = Vec::with_capacity(planned.len());
     let mut total = 0;
@@ -299,6 +380,7 @@ fn stage_and_link(planned: &[Planned], state: &Path, staging: &Path) -> Result<u
 
 /// Remove what a restore put in place, and the write-ahead log and shared memory SQLite made
 /// beside a restored database when it was opened, so the restore can be retried.
+#[cfg(feature = "store-embedded")]
 pub(super) fn undo(planned: &[Planned]) {
     for file in planned {
         let _ = fs::remove_file(&file.to);

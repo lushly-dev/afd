@@ -75,9 +75,24 @@ pub use limit::ConnectionLimit;
 pub use limit::Hold;
 #[cfg(feature = "store")]
 pub use memory::{
-    KEYS_FILE, MEMORY_FILE, MEMORY_SCHEMA_VERSION, MemoryCheck, MemoryInfo, MemoryKeysInfo,
-    MemoryMaintenance, SqliteMemoryStore, is_excluded_from_machine_backup,
+    DestroyedKeyKind, ExportedKeyEntry, KEYS_FILE, KeyfileExport, MEMORY_FILE,
+    MEMORY_SCHEMA_VERSION, MemoryCheck, MemoryInfo, MemoryKeysInfo, MemoryMaintenance,
+    RawRecordKey, SqliteMemoryStore, is_excluded_from_machine_backup, open_memory_v1,
+    read_keyfile_entries, seal_memory_v1,
 };
+
+#[cfg(feature = "store")]
+pub use archive::{EmbeddedImportReport, is_space_empty_readonly};
+
+/// Generate a fresh 128-bit random hex `store_id` for a newly created embedded `memory.keys`
+/// (e.g. when restoring a PostgreSQL archive into an embedded space).
+///
+/// # Errors
+/// [`StoreError::Io`] if the operating system's random source fails.
+#[cfg(feature = "store")]
+pub fn new_keyfile_store_id() -> Result<String, StoreError> {
+    move_state::random_hex_128()
+}
 #[cfg(feature = "sqlite")]
 pub use migration_copy::{
     PRE_MIGRATION_SUFFIX, copy_before_migration, copy_database, pre_migration_path,

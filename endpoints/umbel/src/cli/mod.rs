@@ -453,16 +453,19 @@ where
     let input = match words {
         Target::Input(input) => Input::Ready(input),
         Target::Words(words) if stdin::is_stdin(&words) => Input::Stdin,
-        Target::Words(words) => match args::parse_input(&words) {
-            Ok(input) => Input::Ready(input),
-            Err(reason) => {
-                return writers.failure(
-                    error_codes::INVALID_INPUT,
-                    &args::describe_error(&reason),
-                    "Pass one JSON object, key=value pairs such as space=main, or @- to read one JSON object from stdin.",
-                );
+        Target::Words(words) => {
+            let words = normalize_command_flags(&command, words);
+            match args::parse_input(&words) {
+                Ok(input) => Input::Ready(input),
+                Err(reason) => {
+                    return writers.failure(
+                        error_codes::INVALID_INPUT,
+                        &args::describe_error(&reason),
+                        "Pass one JSON object, key=value pairs such as space=main, or @- to read one JSON object from stdin.",
+                    );
+                }
             }
-        },
+        }
     };
     if let Some(forward) = forward.filter(|forward| !bootstrap && forward.forwards(&command)) {
         let Some(workspace) = locate(&cli.workspace, environment, &mut writers) else {
@@ -930,6 +933,32 @@ async fn run_certify_child_cli(workspace: Option<&Path>) -> i32 {
             1
         }
     }
+}
+
+/// Translate command-specific CLI flags into AFD `key=value` arguments before `args::parse_input`.
+///
+/// Currently normalizes `--keys <path>` and `--keys=<path>` on `store-restore` into `keys=<path>`
+/// so both the spec's flag spelling and standard AFD `keys=<path>` work identically.
+fn normalize_command_flags(command: &str, words: Vec<String>) -> Vec<String> {
+    if command != "store-restore" {
+        return words;
+    }
+    let mut out = Vec::with_capacity(words.len());
+    let mut iter = words.into_iter();
+    while let Some(word) = iter.next() {
+        if word == "--keys" {
+            if let Some(value) = iter.next() {
+                out.push(format!("keys={value}"));
+            } else {
+                out.push(word);
+            }
+        } else if let Some(value) = word.strip_prefix("--keys=") {
+            out.push(format!("keys={value}"));
+        } else {
+            out.push(word);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

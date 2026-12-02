@@ -229,7 +229,7 @@ fn each_admin_fault_is_caught() {
             AdminFault::ExportDropsRecords,
             "archive",
             "an_imported_export_reads_alike_for_three_readers",
-            "the digests",
+            "archive change log expects live record",
         ),
         (
             AdminFault::KeysInvalid,

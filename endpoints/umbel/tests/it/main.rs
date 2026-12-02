@@ -15,6 +15,7 @@ mod support;
 
 mod access_filter;
 mod approvals;
+mod archive;
 mod auth_keys;
 mod auth_layers;
 mod auth_show;

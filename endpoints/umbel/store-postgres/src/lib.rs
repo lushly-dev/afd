@@ -34,6 +34,7 @@
 
 pub mod admin;
 mod archive;
+pub mod archive_keys;
 pub mod connect;
 pub mod documents;
 mod documents_codec;
@@ -62,6 +63,11 @@ pub use admin::PgSpaceAdmin;
 #[cfg(feature = "testkit")]
 pub use admin::{ShowBeforeBareCountHook, set_show_before_bare_count_hook};
 pub use archive::PgSpaceSnapshot;
+pub use archive_keys::{
+    DestroyedMemoryKey, OpenedArchivedMemory, PendingMemoryBindReport, PgImportReport,
+    UnwrappedArchiveKeys, open_archived_memory_v2, unwrap_archive_memory_keys,
+    unwrap_archive_memory_keys_multi,
+};
 pub use connect::{
     DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS, DEFAULT_LOCK_TIMEOUT_MS, DEFAULT_POOL_SIZE,
     DEFAULT_STATEMENT_TIMEOUT_MS, MIN_SUPPORTED_MAJOR, PgAdminConnection, PgConnectConfig,

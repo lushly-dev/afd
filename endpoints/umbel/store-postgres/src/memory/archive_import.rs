@@ -1,7 +1,7 @@
 //! Memory archive v1 validation and transactional import for `umbel-store-postgres` (phase 6
 //! specification, sections 4.9 and 6.2; D82, D143).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 use tokio_postgres::Transaction;
@@ -265,6 +265,15 @@ struct InsertedRecordState {
     access: Vec<String>,
 }
 
+struct DroppedByKey {
+    dk: crate::archive_keys::DestroyedMemoryKey,
+    owner: String,
+    agent_id: Option<String>,
+    capture_key: Option<String>,
+    access: Vec<String>,
+    max_ver: u32,
+}
+
 pub(crate) fn verify_archived_record_mirror(
     id: &str,
     opened: &MemoryRecordMirror,
@@ -317,6 +326,11 @@ pub(crate) fn verify_archived_version_mirror(
 }
 
 /// Import validated memory items into an empty PostgreSQL space inside `import_items`'s write tx.
+///
+/// Any record id present in `provided_keys` (supplied in process from `--keys` or unwrapped from
+/// another PostgreSQL backend's keyring epoch) is wrapped under `head.current_epoch`, verified
+/// against its sealed body/version/mirrors, and indexed into `memory_terms` in the same
+/// transaction.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn import_memory_items_in_tx(
     tx: &Transaction<'_>,
@@ -327,6 +341,9 @@ pub(crate) async fn import_memory_items_in_tx(
     ek_cur: &EpochKey,
     lk_cur: &LookupKey,
     archive: &ValidatedMemoryArchive,
+    provided_keys: &HashMap<String, DataKey>,
+    destroyed_keys: &HashMap<String, crate::archive_keys::DestroyedMemoryKey>,
+    source_archive_digest: Option<&str>,
 ) -> Result<(), StoreError> {
     if archive.is_empty() {
         return Ok(());
@@ -352,6 +369,9 @@ pub(crate) async fn import_memory_items_in_tx(
             let wk = base64url_decode(wrapped)?;
             if wk.len() != WRAPPED_KEY_LEN || wk[0] != 0x01 {
                 return Err(StoreError::SealInvalid { id: rec_id.clone() });
+            }
+            if provided_keys.contains_key(rec_id) {
+                continue;
             }
             if let Some((ek_src, lk_src)) = keys.get(epoch) {
                 let r_lookup = lookup_value(lk_src, LookupDomain::MemoryRecord, rec_id.as_bytes());
@@ -385,6 +405,7 @@ pub(crate) async fn import_memory_items_in_tx(
     let mut rec_meta: HashMap<String, (String, Option<String>, Vec<String>)> = HashMap::new();
     let mut inserted_records: HashMap<String, InsertedRecordState> = HashMap::new();
     let mut max_ver_by_record: HashMap<String, EraseTargetEntry> = HashMap::new();
+    let mut dropped_by_key: BTreeMap<String, DroppedByKey> = BTreeMap::new();
     let mut tombstones: Vec<String> = Vec::new();
     let mut latest_tomb_at: i64 = 0;
 
@@ -443,6 +464,24 @@ pub(crate) async fn import_memory_items_in_tx(
                     id.clone(),
                     (owner.clone(), agent_id.clone(), canonical_access.clone()),
                 );
+                if let Some(&dk) = destroyed_keys.get(id) {
+                    dropped_by_key
+                        .entry(id.clone())
+                        .and_modify(|d| {
+                            if *version > d.max_ver {
+                                d.max_ver = *version;
+                            }
+                        })
+                        .or_insert_with(|| DroppedByKey {
+                            dk,
+                            owner: owner.clone(),
+                            agent_id: agent_id.clone(),
+                            capture_key: capture_key.clone(),
+                            access: canonical_access.clone(),
+                            max_ver: *version,
+                        });
+                    continue;
+                }
                 max_ver_by_record
                     .entry(id.clone())
                     .and_modify(|entry| {
@@ -521,21 +560,25 @@ pub(crate) async fn import_memory_items_in_tx(
                     let created_rev = req_i64("createdRev")?;
 
                     // Use the pre-probed unwrapped key when this keyring holds the archive's
-                    // matching epoch key; otherwise preserve verbatim wrapped bytes (or Keyfile
-                    // store_id descriptor) as pending.
-                    let (key_epoch, wrapped_bytes, keyfile_store_id, rk_opt) =
+                    // matching epoch key, or a caller-provided in-process key (from `--keys` or
+                    // cross-backend keyring unwrap); otherwise preserve verbatim wrapped bytes
+                    // (or Keyfile store_id descriptor) as pending.
+                    let (key_epoch, wrapped_bytes, keyfile_store_id, rk_opt, preserve_wrapped) =
                         if let Some((ep, wk, rk)) = unwrapped_keys.remove(id) {
-                            (ep, Some(wk), None, Some(rk))
+                            let is_live = head.live_epochs.contains(&ep);
+                            (ep, Some(wk), None, Some(rk), is_live)
+                        } else if let Some(rk) = provided_keys.get(id) {
+                            (cur_ep, None, None, Some(rk.clone()), false)
                         } else {
                             match archive.keys.get(id) {
                                 Some(ArchiveMemoryKey::Wrapped { epoch, wrapped }) => {
                                     let wk = base64url_decode(wrapped)?;
-                                    (*epoch, Some(wk), None, None)
+                                    (*epoch, Some(wk), None, None, false)
                                 }
                                 Some(ArchiveMemoryKey::Keyfile { store_id }) => {
-                                    (cur_ep, None, Some(store_id.clone()), None)
+                                    (cur_ep, None, Some(store_id.clone()), None, false)
                                 }
-                                None => (cur_ep, None, None, None),
+                                None => (cur_ep, None, None, None, false),
                             }
                         };
 
@@ -573,10 +616,10 @@ pub(crate) async fn import_memory_items_in_tx(
                     if let Some(rk) = &rk_opt {
                         // When the record's source epoch is live on this space, preserve its exact
                         // `(key_epoch, wrapped_bytes)`. When it was retired-but-kept outside
-                        // `head.live_epochs`, rewrap and rederive lookups under `cur_ep` so normal
-                        // readers find and recall the restored record immediately.
-                        let is_live_ep = head.live_epochs.contains(&key_epoch);
-                        let (target_ep, ek_row, lk_row) = if is_live_ep {
+                        // `head.live_epochs` or provided in process from another backend/keyfile,
+                        // rewrap and rederive lookups under `cur_ep` so normal readers find and
+                        // recall the restored record immediately.
+                        let (target_ep, ek_row, lk_row) = if preserve_wrapped {
                             let (e, l) = lookup_epoch(keys, key_epoch)?;
                             (key_epoch, e, l)
                         } else {
@@ -595,7 +638,7 @@ pub(crate) async fn import_memory_items_in_tx(
 
                         let key_lookup =
                             lookup_value(lk_row, LookupDomain::MemoryRecord, id.as_bytes());
-                        let wk = if is_live_ep {
+                        let wk = if preserve_wrapped {
                             wrapped_bytes.ok_or_else(|| {
                                 StoreError::Corrupt(
                                     "wrapped bytes missing for unwrapped memory key".to_owned(),
@@ -778,6 +821,12 @@ pub(crate) async fn import_memory_items_in_tx(
                                 obj_map.insert(
                                     "_archivedKeyfileStoreId".to_owned(),
                                     Value::String(store_id),
+                                );
+                            }
+                            if let Some(dig) = source_archive_digest {
+                                obj_map.insert(
+                                    "_pendingArchiveDigest".to_owned(),
+                                    Value::String(dig.to_owned()),
                                 );
                             }
                             rec_mirror.meta = Some(extra_val);
@@ -1350,11 +1399,88 @@ pub(crate) async fn import_memory_items_in_tx(
         insert_sealed_marker(tx, s, &sealed_m).await?;
     }
 
+    let mut next_change_rev = archive
+        .changes
+        .iter()
+        .filter_map(|item| match item {
+            ArchiveItem::MemoryChange { rev, .. } => Some(*rev),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+
+    // Apply D83 destroyed-key markers (from a post-forget/post-purge embedded keyfile supplied
+    // alongside an earlier archive) inside the same transaction so forgotten/purged records never
+    // enter PostgreSQL as bindable pending rows.
+    for (rec_id, dropped) in &dropped_by_key {
+        next_change_rev = next_change_rev.saturating_add(1);
+        let change_kind = if dropped.dk.forget {
+            let sealed_m = seal_marker_row(
+                space_id,
+                cur_ep,
+                ek_cur,
+                lk_cur,
+                rec_id,
+                MARKER_TOMBSTONE_RECOVERED,
+                dropped.dk.at,
+                None,
+                &MemoryMarkerPayload::Tombstone {
+                    tombstone_kind: "forget-recovered".to_owned(),
+                },
+            )?;
+            insert_sealed_marker(tx, s, &sealed_m).await?;
+            tombstones.push(rec_id.clone());
+            latest_tomb_at = latest_tomb_at.max(dropped.dk.at);
+            if let Some(ck) = &dropped.capture_key {
+                let mid = super::codec::capture_erasure_marker_id(&dropped.owner, ck);
+                let sealed_ce = seal_marker_row(
+                    space_id,
+                    cur_ep,
+                    ek_cur,
+                    lk_cur,
+                    &mid,
+                    MARKER_CAPTURE_ERASURE,
+                    dropped.dk.at,
+                    None,
+                    &MemoryMarkerPayload::CaptureErasure {
+                        owner: dropped.owner.clone(),
+                        key_prefix: ck.clone(),
+                    },
+                )?;
+                insert_sealed_marker(tx, s, &sealed_ce).await?;
+            }
+            umbel_store::memory::MemoryChangeKind::Erased
+        } else {
+            umbel_store::memory::MemoryChangeKind::Purged
+        };
+        let sealed_c = seal_memory_change_row(
+            space_id,
+            cur_ep,
+            ek_cur,
+            lk_cur,
+            next_change_rev,
+            change_kind,
+            rec_id,
+            dropped.max_ver,
+            &dropped.owner,
+            None,
+            dropped.dk.at,
+            0,
+            &dropped.access,
+            &MemoryChangePayload {
+                agent: dropped.agent_id.clone(),
+                principal: None,
+                archived_bytes: None,
+            },
+        )?;
+        insert_sealed_memory_change(tx, s, &sealed_c).await?;
+    }
+
     if !tombstones.is_empty() {
         append_outbox_notices(tx, s, space_id, cur_ep, keys, &tombstones, latest_tomb_at).await?;
     }
 
-    let head_rev = archive.changes.len() as Rev;
+    let head_rev = next_change_rev.max(archive.changes.len() as Rev);
     update_memory_rev(tx, s, head_rev).await?;
     Ok(())
 }

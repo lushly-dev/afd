@@ -13,19 +13,9 @@ use crate::document::is_slug;
 use crate::error::{Result, StoreError};
 
 use super::{
-    ARCHIVE_VERSION, ArchiveItem, ArchiveManifest, ArchiveMemoryKey, ArchiveMemoryKeys,
-    base64url_decode,
+    ARCHIVE_FILES, ARCHIVE_VERSION, ArchiveItem, ArchiveManifest, ArchiveMemoryKey,
+    ArchiveMemoryKeys, base64url_decode,
 };
-
-const ARCHIVE_FILES: &[&str] = &[
-    "documents.jsonl",
-    "records.jsonl",
-    "changes.jsonl",
-    "graph.jsonl",
-    "memory.jsonl",
-    "memory-keys.jsonl",
-    "memory-changes.jsonl",
-];
 
 const SENSITIVITIES: &[&str] = &["public", "internal", "confidential", "restricted"];
 
@@ -347,6 +337,7 @@ impl ArchiveItem {
                 content_hash,
                 at,
                 access,
+                principal,
                 ..
             } => {
                 if *rev < 1 {
@@ -368,6 +359,13 @@ impl ArchiveItem {
                 check_utc_ms("change archive item at", at)?;
                 if let Some(access) = access {
                     check_access_list("change access", access)?;
+                }
+                if let Some(principal) = principal
+                    && principal.is_empty()
+                {
+                    return Err(StoreError::invalid(
+                        "change archive item principal must be non-empty",
+                    ));
                 }
             }
             Self::Graph {
@@ -440,6 +438,7 @@ impl ArchiveItem {
                 access,
                 owner,
                 agent,
+                principal,
                 ..
             } => {
                 if *rev < 1 {
@@ -478,6 +477,13 @@ impl ArchiveItem {
                 {
                     return Err(StoreError::invalid(
                         "memory-change archive item agent must be non-empty",
+                    ));
+                }
+                if let Some(principal) = principal
+                    && principal.is_empty()
+                {
+                    return Err(StoreError::invalid(
+                        "memory-change archive item principal must be non-empty",
                     ));
                 }
             }

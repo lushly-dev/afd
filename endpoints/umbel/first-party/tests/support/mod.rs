@@ -293,6 +293,18 @@ impl Ws {
         .await
     }
 
+    /// Close the host, remove a space's store databases and index while keeping `memory.keys`
+    /// intact, run `store-restore` on a portable `space-archive.v1` backup at `backup`, and reopen.
+    pub async fn restore_archive_keeping_keys(&mut self, space: &str, backup: &str) -> Value {
+        self.host = None;
+        clear_space_stores_keeping_keys(&self.dir.join("state/spaces").join(space));
+        let result = self
+            .script("store-restore", json!({ "path": backup }))
+            .await;
+        self.reopen();
+        result
+    }
+
     /// `command` at a terminal where the person answers `answer`; the result and what was asked.
     pub async fn terminal(
         &self,
@@ -601,26 +613,17 @@ pub fn canary(first: char) -> String {
     out
 }
 
-/// Section 5.4's restore by hand, with no connection open: remove `memory.sqlite3-wal` and
-/// `-shm` (SQLite would replay a stale WAL into the copy), then copy the backup's
-/// `memory.sqlite3` into place, mode `0600`, beside the current key file.
-pub fn restore_memory(store_dir: &Path, backup: &Path) {
-    let db = store_dir.join("memory.sqlite3");
-    for suffix in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+/// Clear a space's `store.sqlite3`, `memory.sqlite3` (and WAL/SHM sidecars), and `index/`
+/// directory while leaving `store/memory.keys` in place, so a `store-restore` of a portable
+/// `space-archive.v1` backup can run beside the existing key file.
+pub fn clear_space_stores_keeping_keys(space_dir: &Path) {
+    let store_dir = space_dir.join("store");
+    for base in ["store.sqlite3", "memory.sqlite3"] {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(store_dir.join(format!("{base}{suffix}")));
+        }
     }
-    let bytes = std::fs::read(backup.join("memory.sqlite3")).unwrap();
-    std::fs::remove_file(&db).unwrap();
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&db).unwrap();
-    std::io::Write::write_all(&mut file, &bytes).unwrap();
-    file.sync_all().unwrap();
+    let _ = std::fs::remove_dir_all(space_dir.join("index"));
 }
 
 /// The key file's entry of each id: `(destroyed, settled)`, `None` when there is no entry.

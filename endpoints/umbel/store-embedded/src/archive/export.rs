@@ -253,11 +253,10 @@ pub(super) fn export_memory_items(
     conn: &Connection,
     sink: &mut dyn FnMut(ArchiveItem) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
-    let mut entries: Vec<ArchiveItem> = Vec::new();
     let mut obs_stmt = conn
         .prepare("SELECT session, at FROM observations WHERE id = ?1 ORDER BY rowid")
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    let mut stmt = conn
+        .map_err(sql)?;
+    let mut live_stmt = conn
         .prepare(
             "SELECT r.id, r.class, r.owner, r.project, r.agent_id, r.agent, r.session,
                     r.capture_key, r.flags, r.flagged, r.expires, r.created_rev, r.stored_bytes,
@@ -268,145 +267,175 @@ pub(super) fn export_memory_items(
              FROM records r JOIN versions v ON v.id = r.id
              ORDER BY r.id, v.record_version",
         )
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    let mut rows = stmt.query([]).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    while let Some(row) = rows.next().map_err(|e| StoreError::from(Fail::Sql(e)))? {
-        let id: String = row.get(0).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let class: String = row.get(1).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let owner: String = row.get(2).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let project: Option<String> = row.get(3).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let agent_id: Option<String> = row.get(4).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let agent_raw: Option<String> = row.get(5).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let session: Option<String> = row.get(6).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let capture_key: Option<String> = row.get(7).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let flags_raw: String = row.get(8).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let flagged: i64 = row.get(9).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let expires: i64 = row.get(10).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let created_rev: i64 = row.get(11).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let stored_bytes: i64 = row.get(12).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let sensitivity: String = row.get(13).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let access_raw: String = row.get(14).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let supersedes_raw: String = row.get(15).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let body_sealed: Vec<u8> = row.get(16).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let version: u32 = row.get(17).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let valid_from: i64 = row.get(18).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let valid_until: Option<i64> = row.get(19).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let recorded_at: i64 = row.get(20).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let recorded_until: Option<i64> =
-            row.get(21).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let authority: String = row.get(22).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let inv_at: Option<i64> = row.get(23).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let inv_by: Option<String> = row.get(24).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let inv_reason: Option<String> = row.get(25).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let superseded_by: Option<String> =
-            row.get(26).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let envelope_raw: String = row.get(27).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let version_sealed: Option<Vec<u8>> =
-            row.get(28).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-
-        let agent: Value = match agent_raw {
-            Some(raw) => serde_json::from_str(&raw)
-                .map_err(|e| StoreError::Corrupt(format!("memory agent json: {e}")))?,
-            None => Value::Null,
-        };
-        let flags: Value = serde_json::from_str(&flags_raw)
-            .map_err(|e| StoreError::Corrupt(format!("memory flags json: {e}")))?;
-        let access: Value = serde_json::from_str(&access_raw)
-            .map_err(|e| StoreError::Corrupt(format!("memory access json: {e}")))?;
-        let supersedes: Value = serde_json::from_str(&supersedes_raw)
-            .map_err(|e| StoreError::Corrupt(format!("memory supersedes json: {e}")))?;
-        let envelope: Value = serde_json::from_str(&envelope_raw)
-            .map_err(|e| StoreError::Corrupt(format!("memory envelope json: {e}")))?;
-        let observations: Vec<Value> = obs_stmt
-            .query_map([&id], |r| {
-                Ok(json!({
-                    "session": r.get::<_, Option<String>>(0)?,
-                    "at": r.get::<_, i64>(1)?,
-                }))
-            })
-            .map_err(|e| StoreError::from(Fail::Sql(e)))?
-            .collect::<Result<_, _>>()
-            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-
-        let mut sealed = BTreeMap::new();
-        sealed.insert("body".to_owned(), base64url_encode(&body_sealed));
-        if let Some(blob) = version_sealed {
-            sealed.insert("version".to_owned(), base64url_encode(&blob));
-        }
-
-        let metadata = json!({
-            "class": class,
-            "owner": owner,
-            "project": project,
-            "agentId": agent_id,
-            "agent": agent,
-            "session": session,
-            "captureKey": capture_key,
-            "flags": flags,
-            "flagged": flagged != 0,
-            "expires": expires,
-            "createdRev": created_rev,
-            "storedBytes": stored_bytes,
-            "sensitivity": sensitivity,
-            "access": access,
-            "supersedes": supersedes,
-            "validFrom": valid_from,
-            "validUntil": valid_until,
-            "recordedAt": recorded_at,
-            "recordedUntil": recorded_until,
-            "authority": authority,
-            "invAt": inv_at,
-            "invBy": inv_by,
-            "invReason": inv_reason,
-            "supersededBy": superseded_by,
-            "envelope": envelope,
-            "observations": observations,
-        });
-        entries.push(ArchiveItem::Memory {
-            id,
-            version,
-            state: MemoryArchiveState::Live,
-            metadata,
-            sealed,
-            aad: 1,
-            capture_erased: None,
-        });
-    }
-
+        .map_err(sql)?;
     let mut tomb_stmt = conn
         .prepare("SELECT id, erased_at, trace_id, kind FROM tombstones ORDER BY id")
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    let mut tomb_rows = tomb_stmt
-        .query([])
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    while let Some(row) = tomb_rows
-        .next()
-        .map_err(|e| StoreError::from(Fail::Sql(e)))?
-    {
-        let id: String = row.get(0).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let erased_at: i64 = row.get(1).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let trace_id: Option<String> = row.get(2).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let kind: String = row.get(3).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        entries.push(ArchiveItem::Memory {
-            id,
-            version: 1,
-            state: MemoryArchiveState::Tombstone,
-            metadata: json!({
-                "erasedAt": erased_at,
-                "traceId": trace_id,
-                "tombstoneKind": kind,
-            }),
-            sealed: BTreeMap::new(),
-            aad: 1,
-            capture_erased: None,
-        });
-    }
+        .map_err(sql)?;
 
-    entries.sort_by_key(ArchiveItem::sort_key);
-    for item in entries {
-        sink(item)?;
+    let mut live_rows = live_stmt.query([]).map_err(sql)?;
+    let mut tomb_rows = tomb_stmt.query([]).map_err(sql)?;
+
+    let mut next_live = read_next_live(&mut live_rows, &mut obs_stmt)?;
+    let mut next_tomb = read_next_tomb(&mut tomb_rows)?;
+
+    // Merge-stream both ordered cursors so live records and tombstones emit in exact
+    // `ArchiveItem::sort_key()` order with O(1) memory.
+    loop {
+        match (next_live, next_tomb) {
+            (Some(live), Some(tomb)) => {
+                if live.sort_key() <= tomb.sort_key() {
+                    next_live = read_next_live(&mut live_rows, &mut obs_stmt)?;
+                    next_tomb = Some(tomb);
+                    sink(live)?;
+                } else {
+                    next_live = Some(live);
+                    next_tomb = read_next_tomb(&mut tomb_rows)?;
+                    sink(tomb)?;
+                }
+            }
+            (Some(live), None) => {
+                next_live = read_next_live(&mut live_rows, &mut obs_stmt)?;
+                next_tomb = None;
+                sink(live)?;
+            }
+            (None, Some(tomb)) => {
+                next_live = None;
+                next_tomb = read_next_tomb(&mut tomb_rows)?;
+                sink(tomb)?;
+            }
+            (None, None) => break,
+        }
     }
     Ok(())
+}
+
+fn read_next_live(
+    rows: &mut rusqlite::Rows<'_>,
+    obs_stmt: &mut rusqlite::Statement<'_>,
+) -> Result<Option<ArchiveItem>, StoreError> {
+    let Some(row) = rows.next().map_err(sql)? else {
+        return Ok(None);
+    };
+    let id: String = row.get(0).map_err(sql)?;
+    let class: String = row.get(1).map_err(sql)?;
+    let owner: String = row.get(2).map_err(sql)?;
+    let project: Option<String> = row.get(3).map_err(sql)?;
+    let agent_id: Option<String> = row.get(4).map_err(sql)?;
+    let agent_raw: Option<String> = row.get(5).map_err(sql)?;
+    let session: Option<String> = row.get(6).map_err(sql)?;
+    let capture_key: Option<String> = row.get(7).map_err(sql)?;
+    let flags_raw: String = row.get(8).map_err(sql)?;
+    let flagged: i64 = row.get(9).map_err(sql)?;
+    let expires: i64 = row.get(10).map_err(sql)?;
+    let created_rev: i64 = row.get(11).map_err(sql)?;
+    let stored_bytes: i64 = row.get(12).map_err(sql)?;
+    let sensitivity: String = row.get(13).map_err(sql)?;
+    let access_raw: String = row.get(14).map_err(sql)?;
+    let supersedes_raw: String = row.get(15).map_err(sql)?;
+    let body_sealed: Vec<u8> = row.get(16).map_err(sql)?;
+    let version: u32 = row.get(17).map_err(sql)?;
+    let valid_from: i64 = row.get(18).map_err(sql)?;
+    let valid_until: Option<i64> = row.get(19).map_err(sql)?;
+    let recorded_at: i64 = row.get(20).map_err(sql)?;
+    let recorded_until: Option<i64> = row.get(21).map_err(sql)?;
+    let authority: String = row.get(22).map_err(sql)?;
+    let inv_at: Option<i64> = row.get(23).map_err(sql)?;
+    let inv_by: Option<String> = row.get(24).map_err(sql)?;
+    let inv_reason: Option<String> = row.get(25).map_err(sql)?;
+    let superseded_by: Option<String> = row.get(26).map_err(sql)?;
+    let envelope_raw: String = row.get(27).map_err(sql)?;
+    let version_sealed: Option<Vec<u8>> = row.get(28).map_err(sql)?;
+
+    let agent: Value = match agent_raw {
+        Some(raw) => serde_json::from_str(&raw)
+            .map_err(|e| StoreError::Corrupt(format!("memory agent json: {e}")))?,
+        None => Value::Null,
+    };
+    let flags: Value = serde_json::from_str(&flags_raw)
+        .map_err(|e| StoreError::Corrupt(format!("memory flags json: {e}")))?;
+    let access: Value = serde_json::from_str(&access_raw)
+        .map_err(|e| StoreError::Corrupt(format!("memory access json: {e}")))?;
+    let supersedes: Value = serde_json::from_str(&supersedes_raw)
+        .map_err(|e| StoreError::Corrupt(format!("memory supersedes json: {e}")))?;
+    let envelope: Value = serde_json::from_str(&envelope_raw)
+        .map_err(|e| StoreError::Corrupt(format!("memory envelope json: {e}")))?;
+    let observations: Vec<Value> = obs_stmt
+        .query_map([&id], |r| {
+            Ok(json!({
+                "session": r.get::<_, Option<String>>(0)?,
+                "at": r.get::<_, i64>(1)?,
+            }))
+        })
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)?;
+
+    let mut sealed = BTreeMap::new();
+    sealed.insert("body".to_owned(), base64url_encode(&body_sealed));
+    if let Some(blob) = version_sealed {
+        sealed.insert("version".to_owned(), base64url_encode(&blob));
+    }
+
+    let metadata = json!({
+        "class": class,
+        "owner": owner,
+        "project": project,
+        "agentId": agent_id,
+        "agent": agent,
+        "session": session,
+        "captureKey": capture_key,
+        "flags": flags,
+        "flagged": flagged != 0,
+        "expires": expires,
+        "createdRev": created_rev,
+        "storedBytes": stored_bytes,
+        "sensitivity": sensitivity,
+        "access": access,
+        "supersedes": supersedes,
+        "validFrom": valid_from,
+        "validUntil": valid_until,
+        "recordedAt": recorded_at,
+        "recordedUntil": recorded_until,
+        "authority": authority,
+        "invAt": inv_at,
+        "invBy": inv_by,
+        "invReason": inv_reason,
+        "supersededBy": superseded_by,
+        "envelope": envelope,
+        "observations": observations,
+    });
+    Ok(Some(ArchiveItem::Memory {
+        id,
+        version,
+        state: MemoryArchiveState::Live,
+        metadata,
+        sealed,
+        aad: 1,
+        capture_erased: None,
+    }))
+}
+
+fn read_next_tomb(rows: &mut rusqlite::Rows<'_>) -> Result<Option<ArchiveItem>, StoreError> {
+    let Some(row) = rows.next().map_err(sql)? else {
+        return Ok(None);
+    };
+    let id: String = row.get(0).map_err(sql)?;
+    let erased_at: i64 = row.get(1).map_err(sql)?;
+    let trace_id: Option<String> = row.get(2).map_err(sql)?;
+    let kind: String = row.get(3).map_err(sql)?;
+    Ok(Some(ArchiveItem::Memory {
+        id,
+        version: 1,
+        state: MemoryArchiveState::Tombstone,
+        metadata: json!({
+            "erasedAt": erased_at,
+            "traceId": trace_id,
+            "tombstoneKind": kind,
+        }),
+        sealed: BTreeMap::new(),
+        aad: 1,
+        capture_erased: None,
+    }))
 }
 
 pub(super) fn export_memory_keys(
