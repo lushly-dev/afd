@@ -637,84 +637,9 @@ async fn the_readme_public_origin_opens_and_serves_the_page() {
 }
 
 /// Every `umbel-first-party` command in the README's `sh` blocks, split into words as a shell
-/// would: `~/` is `home`, and `"$input"` (the export loop's) is `{}`. A command ends at the end
-/// of its line or at the `)` that closes a `$(...)`.
+/// would: `~/` is `home`, and `"$input"` (the export loop's) is `{}`.
 fn readme_commands(home: &std::path::Path) -> Vec<Vec<String>> {
-    let mut commands = Vec::new();
-    for block in README.split("```sh\n").skip(1) {
-        let block = block.split_once("```").unwrap().0;
-        for line in block.lines() {
-            let mut rest = line;
-            while let Some(at) = rest.find("umbel-first-party ") {
-                rest = &rest[at + "umbel-first-party ".len()..];
-                let (words, end) = shell_words(rest, home);
-                commands.push(words);
-                rest = &rest[end..];
-            }
-        }
-    }
-    commands
-}
-
-/// The words of `text` up to an unquoted `)` or its end, and where they stopped.
-fn shell_words(text: &str, home: &std::path::Path) -> (Vec<String>, usize) {
-    let home = format!("{}/", home.display());
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut chars = text.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            ')' => return (finish(words, word), at),
-            ' ' | '\t' => {
-                if let Some(done) = word.take() {
-                    words.push(done);
-                }
-            }
-            '\'' => {
-                let current = word.get_or_insert_with(String::new);
-                for (_, q) in chars.by_ref() {
-                    if q == '\'' {
-                        break;
-                    }
-                    current.push(q);
-                }
-            }
-            '"' => {
-                let mut quoted = String::new();
-                for (_, q) in chars.by_ref() {
-                    if q == '"' {
-                        break;
-                    }
-                    quoted.push(q);
-                }
-                let quoted = match quoted.as_str() {
-                    "$input" => "{}".to_owned(),
-                    other => {
-                        assert!(
-                            !other.contains('$'),
-                            "a variable the test does not know: {other}"
-                        );
-                        quoted
-                    }
-                };
-                word.get_or_insert_with(String::new).push_str(&quoted);
-            }
-            '~' if word.is_none() && chars.peek().is_some_and(|(_, next)| *next == '/') => {
-                chars.next();
-                word = Some(home.clone());
-            }
-            '$' | '`' | '|' | ';' | '&' | '>' | '<' => {
-                panic!("a shell construct the test does not read, in: {text}")
-            }
-            other => word.get_or_insert_with(String::new).push(other),
-        }
-    }
-    (finish(words, word), text.len())
-}
-
-fn finish(mut words: Vec<String>, word: Option<String>) -> Vec<String> {
-    words.extend(word);
-    words
+    crate::support::readme::commands(README, "umbel-first-party", home, &[("input", "{}")])
 }
 
 /// The owner's first use (amendment F-1): the README put `--workspace` after `call`'s input,

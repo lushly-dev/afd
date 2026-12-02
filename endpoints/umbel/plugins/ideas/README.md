@@ -126,6 +126,12 @@ Then:
 `afd-call`, and runs every `umbel-first-party` command in this README's `sh` blocks through the
 binary's own argument parser.
 
+To capture the agent's sessions into this instance's memory, and start each session with what the
+person told memory, add `"context"` to `enabled` with a `[plugins.context]` table whose `source` is
+`"compiled:context"`, and wire `umbel-hook` into the harness as
+[Umbel's README says](../../README.md#capture-sessions-with-umbel-hook), with `UMBEL_WORKSPACE` set
+to `~/ideas`.
+
 ### Reading the page from another computer
 
 The page listens only on loopback: it checks that a request's `Host` is `127.0.0.1:<port>`, and

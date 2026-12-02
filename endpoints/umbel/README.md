@@ -334,6 +334,208 @@ hash, flags and evidence, and the first 80 lines of its diff, each line prefixed
 terminal and to `--yes` or `--approve`, and refuses with `CONFIRMATION_PREVIEW_FAILED` when the
 preview cannot be shown, such as for a proposal you may not read.
 
+## Capture sessions with umbel-hook
+
+`umbel-hook` connects an agent harness to a workspace's memory (the
+[phase 3 specification](docs/phases/3-memory-context/spec.md#10-capture-contract-and-harness-adapters-d79),
+section 10). The harness runs it on its own events, and it runs `umbel-first-party` as a child: at a
+session's start, `context-bundle`, whose text the harness adds to the session; at a stop, before a
+compaction and at the session's end, `memory-capture` with the session's user and assistant text. It
+is opt-in: nothing is captured until you add its hooks to a harness's settings.
+
+Install both binaries, from the repository's root:
+
+```sh
+cargo install --locked --path endpoints/umbel/first-party
+cargo install --locked --path endpoints/umbel/adapters/hook
+```
+
+The workspace needs two plugins: `memory`, with its `memory_write` grant allowed for the space, to
+store what is captured, and `context`, to build the session-start bundle. `umbel-first-party init
+~/umbel-ws` writes the version and `[principal]`; make `~/umbel-ws/umbel.toml`:
+
+```toml
+config_version = 9
+default_space = "main"
+
+# The person at this machine's command line is human:ada; their agents are agent:ada.
+[principal]
+local_id = "ada"
+on_behalf_of = "ada"
+
+[spaces.main]
+
+[plugins]
+enabled = ["memory", "context"]
+
+[plugins.memory]
+source = "compiled:memory"
+[plugins.memory.grants.memory_write]
+allow = ["main"]
+
+[plugins.context]
+source = "compiled:context"
+```
+
+Without `context`, capture still works, and each session start fails open: the session starts with
+no added context, and `umbel-hook status` reports the event `session-start` with the code
+`COMMAND_NOT_FOUND`.
+
+**The harness's settings.** `umbel-hook print-settings claude-code` prints the hooks for Claude
+Code. It prints and never writes them: you add them yourself.
+
+```sh
+umbel-hook print-settings claude-code
+```
+
+It prints:
+
+```json
+{
+  "hooks": {
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "command": "umbel-hook claude-code pre-compact",
+            "timeout": 30,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "command": "umbel-hook claude-code session-end",
+            "timeout": 30,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "umbel-hook claude-code session-start",
+            "timeout": 10,
+            "type": "command"
+          }
+        ],
+        "matcher": "startup|clear|compact"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "async": true,
+            "command": "umbel-hook claude-code stop",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Merge its `hooks` into a Claude Code settings file: the one in your home directory for every
+project, or a project's own. Where the file already has hooks for one of these events, add these
+entries to that event's list. `Stop` is `async`, so capture never runs in a turn's path, and the
+timeouts give a session's end room to capture its last windows.
+
+**Where the hook looks.** It reads its environment, which it inherits from the harness, so set these
+where the harness starts (a shell profile, for one):
+
+| Variable | What it is | When unset |
+| --- | --- | --- |
+| `UMBEL_WORKSPACE` | The workspace, passed to the child as `--workspace` | The child looks for the nearest `umbel.toml` upward from the directory the harness runs the hook in, which is usually none |
+| `UMBEL_BIN` | The Umbel binary to run | `umbel-first-party`, found on `PATH` |
+| `UMBEL_TASK` | A task for the session-start bundle | No task: the bundle leaves out knowledge |
+| `XDG_STATE_HOME` | The hook's state is kept in `umbel-hook` under it | `~/.local/state` |
+
+```sh
+export UMBEL_WORKSPACE="$HOME/umbel-ws"
+```
+
+**What the session start adds.** The bundle holds what you told memory yourself, the facts and
+procedures of authority `person` that bear on the session's project or on no project. Remember one
+at a terminal, and the next session that starts, clears or compacts begins with it; a resumed or
+forked session gets nothing, since its transcript already holds what it was given:
+
+```sh
+umbel-first-party --workspace ~/umbel-ws call memory-remember '{"class": "semantic", "subject": "Seed trays", "text": "Seed trays are watered from below."}'
+```
+
+The memory plugin asks first whether you are recording this as your own word; answer yes.
+
+**What is captured, and what never is.** Only the user's and the assistant's text, in windows of 20
+turns. Tool calls, tool output, thinking, summaries, the harness's own lines and the context the
+session start added are always left out, with no setting to include them. A captured window is an
+`episodic` record of authority `transcript`, always private to you, that expires after 30 days by
+default. Its project is the name of the repository the session ran in; no path, email or account is
+sent. Episodes are not added at session start: recall them, from any words of the session:
+
+```sh
+umbel-first-party --workspace ~/umbel-ws call memory-recall '{"query": "<words from the session>", "authorities": ["transcript"]}'
+```
+
+**How a failure shows.** The hook never blocks a session: whatever fails (no binary, no workspace, a
+transcript it cannot read, a refused call), it exits 0, adds nothing and writes one line to stderr,
+which the harness does not show. It also records the failure in its state directory, and the next
+event that succeeds clears it. Two places show it:
+
+```sh
+umbel-hook status
+umbel-first-party --workspace ~/umbel-ws workspace doctor
+```
+
+`status` prints the state directory and the last failure, never any text:
+
+```json
+{"lastError": {"at": "2026-11-02T09:00:00Z", "code": "COMMAND_NOT_FOUND", "count": 1, "event": "session-start", "profile": "claude-code"}, "stateDir": "/home/ada/.local/state/umbel-hook"}
+```
+
+The doctor's `stores.capture` check warns with the same profile, event and code while it is unresolved.
+A window that failed is sent again at the next event, and resending one writes nothing twice.
+
+**Turning capture off.** Remove the `Stop`, `PreCompact` and `SessionEnd` entries from the harness's
+settings, and nothing more is captured; keep `SessionStart` to keep the bundle, or remove all four.
+Nothing of the hook keeps running between events.
+
+**Forgetting what was captured.** At a terminal, forget a session's records by its id (a recalled
+episode's subject names it), or every record of a project:
+
+```sh
+umbel-first-party --workspace ~/umbel-ws call memory-forget '{"session": "<session id>"}'
+umbel-first-party --workspace ~/umbel-ws call memory-forget '{"project": "<repository name>"}'
+```
+
+A forget destroys each record's key and removes its text from Umbel, and asks first; a
+`store-backup` copy can no longer open it either. It does not reach the harness's own transcript,
+file or machine backups of the store taken earlier, or exports: remove the transcript too, or a later
+capture can bring the text back. The journal and events keep each record's id, project and session
+labels, never its text.
+
+**A harness with no profile of its own.** The `generic` profile takes the capture contract (the
+specification's section 10.1) on stdin and passes it to `memory-capture` unchanged; you build the
+windows and their keys yourself. `generic session-start` reads an optional JSON object with `space`,
+`project`, `session` and `task`, and prints the bundle's text plainly. It has no settings to print:
+
+```sh
+umbel-hook generic session-start
+umbel-hook generic session-end
+```
+
+`first-party/tests/it/hook_readme.rs` walks this section as written: the settings above against
+`print-settings`, the instance above, the synthetic session in
+`adapters/hook/tests/fixtures/claude-code/session.jsonl` through every hook the settings name, and
+every `umbel-first-party` and `umbel-hook` command in the section's `sh` blocks through the binaries'
+own argument parsers.
+
 ## Run the curator
 
 `umbel-first-party` is the `umbel` command line with all five first-party plugins compiled in:
