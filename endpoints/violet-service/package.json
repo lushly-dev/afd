@@ -58,7 +58,7 @@
 		"@lushly-dev/violet-afd": "workspace:*",
 		"@lushly-dev/violet-core": "workspace:*",
 		"@neondatabase/serverless": "^1.2.2",
-		"hono": "^4.13.17",
+		"hono": "^4.13.23",
 		"ws": "^8.23.0",
 		"zod": "^4.6.7"
 	},
