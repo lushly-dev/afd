@@ -59,6 +59,7 @@ export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output>
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' has been deleted`,
+				suggestion: `Use 'node.list' to see the nodes that are not deleted`,
 			});
 		}
 
@@ -79,6 +80,7 @@ export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output>
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
 					message: error.message,
+					suggestion: 'Remove the copy or include that creates the loop, then try again',
 				});
 			}
 			throw error;

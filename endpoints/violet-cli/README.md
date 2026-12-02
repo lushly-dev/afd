@@ -43,6 +43,18 @@ A node ID defined in two directories fails with `NODE_ALREADY_EXISTS` and names 
 
 Without `--from`, the CLI keeps nodes in a SQLite database (`~/.violet/violet.db`, or `--db <path>`), which needs the optional `better-sqlite3` package. `violet call <command>` runs any registered command by name, and `violet mcp start` starts the MCP server. `violet compare <a> <b> [c] [d]` puts two to four nodes side by side and prints the tokens that differ from the first, with how alike each pair is (`--all` for every token, `--category`, `--filter`). It runs `tokens.compare`; the older two-node `compare.nodes` is deprecated and will be removed in `@lushly-dev/violet-afd` 0.5.0.
 
+## A hosted service
+
+`--service <url>` sends a command to a hosted Violet service ([`endpoints/violet-service`](../violet-service/README.md)) instead of a database. The service runs it under its API key and scopes, and the CLI prints the service's result as it came, `suggestion` included. You need a key, not the database's credentials:
+
+```bash
+export VIOLET_API_KEY=...   # a key with the scopes the command needs
+npx --no -- violet --service https://violet.example.com call import.tree -i "$(cat tree.json)"
+npx --no -- violet --service https://violet.example.com token override --node-id brand-dark --token-id color.accent --value '#34D399'
+```
+
+Every command generated from the registry, and `violet call`, go to the service (the key commands, which only the deployment's root key runs, through `call`: `violet --service <url> call violet-key-create -i '{...}'`); the offline `apikeys` commands stay on your machine, and a command that needs a local database (`init`, `demo seed`, `cicd export`) is refused with `UNSUPPORTED_OPTION`. The key comes from `VIOLET_API_KEY` or from a file with `--api-key-file <path>` (`-` reads stdin). No flag takes the key itself, since other users of the machine can read a command line, and the CLI never prints it. `--service` must be `https`, except to `localhost` or `127.0.0.1`, and must not carry a user name or password. A command the service refuses exits 1 with the service's error, such as `INSUFFICIENT_SCOPE` with the scopes it needs. When no answer arrives, the CLI reports `CONNECTION_ERROR`, or for a write `OUTCOME_UNKNOWN`, because the write may have applied.
+
 ## Daily rule-check snapshots
 
 Generate the opt-in schedule for a node and its descendants:

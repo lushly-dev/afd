@@ -14,6 +14,11 @@ export const LIVE_KEYS = {
 	runtime: { token: 'vlt_live_gate_runtime', scopes: ['tokens:read'] },
 	/** What tokens-sync.yml's VIOLET_API_KEY secret holds: "a key with the export:read scope". */
 	sync: { token: 'vlt_live_gate_sync', scopes: ['export:read'] },
+	/** An author's key for `violet --service` (#3715): imports a tree and changes and reads its tokens. */
+	author: {
+		token: 'vlt_live_gate_author',
+		scopes: ['nodes:write', 'tokens:write', 'tokens:read'],
+	},
 } as const;
 
 /** A root and a theme under it that overrides one token and inherits the other. */
@@ -30,6 +35,24 @@ export const LIVE_NODES = {
 		tokens: {},
 		overrides: { 'color.surface': '#101014' },
 	},
+} as const;
+
+/** The tree an author loads through the service with `violet --service ... import tree` (#3715). */
+export const LIVE_IMPORT = {
+	files: [
+		{
+			name: 'live-cli-brand.tokens.json',
+			content: JSON.stringify({ color: { accent: { $type: 'color', $value: '#0B6E4F' } } }),
+		},
+		{
+			name: 'live-cli-brand-dark.tokens.json',
+			content: JSON.stringify({
+				$extensions: { 'dev.lushly.violet': { parent: 'live-cli-brand', type: 'theme' } },
+				color: { text: { $type: 'color', $value: '#F4F4F5' } },
+			}),
+		},
+	],
+	override: { nodeId: 'live-cli-brand-dark', tokenId: 'color.accent', value: '#34D399' },
 } as const;
 
 /** The variable holding the service's base URL: `serve.ts` prints it as `VIOLET_LIVE_URL=<url>` once seeded. */

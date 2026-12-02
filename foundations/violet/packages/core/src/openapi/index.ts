@@ -95,6 +95,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 			{ name: 'export', description: 'Token export' },
 			{ name: 'analyze', description: 'Analysis and compliance' },
 			{ name: 'audit', description: 'Audit log of changes' },
+			{ name: 'commands', description: 'Any Violet command by name, under its scopes' },
 			{ name: 'system', description: 'Health and metadata' },
 		],
 		paths: {
@@ -744,6 +745,47 @@ function baseSpec(options: OpenApiSpecOptions) {
 					},
 				},
 			},
+			'/api/v1/command': {
+				post: {
+					tags: ['commands'],
+					summary: 'Run a Violet command by name',
+					description:
+						"Runs one violet-afd command, as `violet --service <url> <command>` sends it, and answers with the command's own CommandResult. Each command needs the scopes GET /api/v1/commands lists for it (a tree import needs nodes:write and tokens:write; the key commands need the root key); a command the service has no scope rule for, or one that runs on the host (doctor, validate, webhooks), is refused with COMMAND_NOT_ALLOWED. A failure carries the HTTP status of its code. Bodies over 4 MiB are refused with 413.",
+					requestBody: {
+						required: true,
+						content: {
+							'application/json': { schema: { $ref: '#/components/schemas/CommandRequest' } },
+						},
+					},
+					responses: {
+						'200': {
+							description: "The command's result",
+							content: {
+								'application/json': { schema: { $ref: '#/components/schemas/CommandResult' } },
+							},
+						},
+						'400': { description: 'Validation error, from the body or from the command' },
+						'403': {
+							description:
+								'INSUFFICIENT_SCOPE: the key lacks a scope the command needs (error.details.scopes); COMMAND_NOT_ALLOWED: not run over HTTP',
+						},
+						'404': { description: 'COMMAND_NOT_FOUND, or a record the command did not find' },
+						'409': { description: 'The command found a conflict, such as an id in use' },
+						'413': { description: 'PAYLOAD_TOO_LARGE: the body is over 4 MiB' },
+					},
+				},
+			},
+			'/api/v1/commands': {
+				get: {
+					tags: ['commands'],
+					summary: 'List the commands POST /api/v1/command runs',
+					description:
+						"Each command with its description, whether it writes, the scopes it needs and whether the caller's key has them. Commands the route refuses are left out.",
+					responses: {
+						'200': { description: 'The commands, with their scopes and `allowed` for this key' },
+					},
+				},
+			},
 			'/api/v1/export/{nodeId}/{format}': {
 				get: {
 					tags: ['export'],
@@ -956,6 +998,22 @@ function baseSpec(options: OpenApiSpecOptions) {
 						includeViolations: { type: 'boolean', default: true },
 					},
 				},
+				CommandRequest: {
+					type: 'object',
+					required: ['command'],
+					properties: {
+						command: {
+							type: 'string',
+							minLength: 1,
+							maxLength: 100,
+							description: 'The command name, e.g. import.tree or token.override',
+						},
+						input: {
+							type: 'object',
+							description: "The command's input, as `violet call <command> --schema` shows it",
+						},
+					},
+				},
 				CommandResult: {
 					type: 'object',
 					properties: {
@@ -967,7 +1025,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 								code: {
 									type: 'string',
 									description:
-										'Command error codes (e.g. NODE_NOT_FOUND, VALIDATION_ERROR) or HTTP-level codes: BAD_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, RATE_LIMITED, SERVICE_UNAVAILABLE, INTERNAL_ERROR (5xx only)',
+										'Command error codes (e.g. NODE_NOT_FOUND, VALIDATION_ERROR) or HTTP-level codes: BAD_REQUEST, UNAUTHORIZED, INSUFFICIENT_SCOPE (403, with error.details.scopes), COMMAND_NOT_ALLOWED, NOT_FOUND, PAYLOAD_TOO_LARGE, RATE_LIMITED, SERVICE_UNAVAILABLE, INTERNAL_ERROR (5xx only)',
 								},
 								message: { type: 'string' },
 								suggestion: { type: 'string' },

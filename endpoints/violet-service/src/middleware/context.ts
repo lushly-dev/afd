@@ -113,9 +113,10 @@ function getKeyStore(env?: Bindings): KeyStore | undefined {
 }
 
 /**
- * The context every route runs a command with: the database, the trace id, the key store and the
- * caller's call scope. Every command a request runs gets its context here, so none runs without
- * the caller's scope. Call it after auth; a request with no authenticated key is refused.
+ * The context every route runs a command with: the database, the caller's key id as the actor, the
+ * trace id, the key store and the caller's call scope. Every command a request runs gets its context
+ * here, so none runs without the caller's scope. Call it after auth; a request with no authenticated
+ * key is refused.
  */
 export function commandContext(
 	c: Context<{ Bindings: Bindings; Variables: Variables }>,
@@ -128,6 +129,8 @@ export function commandContext(
 	const keys = getKeyStore(c.env);
 	return {
 		db,
+		// Writes record the key that made them in the audit log and the operation's author
+		actor: apiKey.id,
 		traceId: getRequestId(c),
 		scope: callScopeOf(apiKey),
 		...(keys ? { keys } : {}),

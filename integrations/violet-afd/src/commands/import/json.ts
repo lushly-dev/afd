@@ -209,6 +209,7 @@ export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = 
 		for (const token of toImport) {
 			const opType =
 				existingTokenIds.has(token.id) || inheritedTokens.has(token.id) ? 'override' : 'add';
+			const now = contextNow(context);
 
 			try {
 				await db.appendOperation({
@@ -219,7 +220,7 @@ export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = 
 					value: JSON.stringify(token.value),
 					// The resolver only reads metadata from 'add' ops
 					metadata: opType === 'add' && token.metadata ? JSON.stringify(token.metadata) : null,
-					createdAt: contextNow(context),
+					createdAt: now,
 					author: context.actor || 'import',
 					reason: token.reason ?? null,
 					fromNode: null,
@@ -232,7 +233,25 @@ export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = 
 					tokenId: token.id,
 					error: err instanceof Error ? err.message : String(err),
 				});
+				continue;
 			}
+
+			// Each imported token is in the audit log, as token.add and token.override record theirs
+			const before = resolvedHere.get(token.id);
+			await db.addAuditEvent({
+				id: contextId(context),
+				timestamp: now,
+				eventType: opType === 'add' ? 'token_created' : 'token_updated',
+				actor: context.actor || 'import',
+				targetNode: input.targetNode,
+				targetToken: token.id,
+				oldValue: before ? JSON.stringify(before.value) : null,
+				// The shapes token.add and token.override record for these event types
+				newValue: JSON.stringify(
+					opType === 'add' ? { value: token.value, metadata: token.metadata } : token.value,
+				),
+				metadata: JSON.stringify({ source: 'import.json', reason: token.reason }),
+			});
 		}
 
 		return success(

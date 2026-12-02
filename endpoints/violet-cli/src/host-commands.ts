@@ -41,6 +41,12 @@ export interface HostCommandDeps {
 	getDatabase: (opts: GlobalCliOptions, request: DatabaseAccess) => Promise<Database | undefined>;
 	createContext: (db: Database) => CommandContext;
 	outputResult: (result: CommandResult<unknown>, opts: GlobalCliOptions) => void;
+	/** As RegisterCommandsDeps.runHosted: the hosted service `--service` names runs `call`. */
+	runHosted?: (
+		commandName: string,
+		input: Record<string, unknown>,
+		opts: GlobalCliOptions,
+	) => Promise<CommandResult<unknown>> | undefined;
 }
 
 /** Register all CLI-only host/transport/scaffolding commands on `program`. */
@@ -73,6 +79,29 @@ function addCallCommand(program: Command, deps: HostCommandDeps): void {
 				return;
 			}
 
+			let input: Record<string, unknown>;
+			try {
+				input = options.input ? JSON.parse(options.input) : {};
+			} catch {
+				// The input is not repeated: it can hold anything, a key included
+				deps.outputResult(
+					{
+						success: false,
+						error: {
+							code: 'INVALID_INPUT',
+							message: '--input is not valid JSON',
+							suggestion: `Pass the command's input as one JSON object; 'violet call ${commandName} --schema' shows its fields`,
+						},
+					},
+					globalOpts,
+				);
+				return;
+			}
+			const hosted = deps.runHosted?.(commandName, input, globalOpts);
+			if (hosted) {
+				deps.outputResult(await hosted, globalOpts);
+				return;
+			}
 			const cmdDef = registry.get(commandName);
 			const access: DatabaseAccess =
 				!cmdDef || cmdDef.mutation === false
@@ -81,7 +110,6 @@ function addCallCommand(program: Command, deps: HostCommandDeps): void {
 			const db = await deps.getDatabase(globalOpts, access);
 			if (!db) return;
 			const context = deps.createContext(db);
-			const input = options.input ? JSON.parse(options.input) : {};
 			const result = await registry.execute(commandName, input, context);
 			deps.outputResult(result, globalOpts);
 		});

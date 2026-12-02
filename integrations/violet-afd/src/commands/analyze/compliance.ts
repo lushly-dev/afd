@@ -74,6 +74,9 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 			error: {
 				code: 'VALIDATION_FAILED',
 				message: 'Failed to validate tokens',
+				suggestion:
+					validationResult.error?.suggestion ??
+					"Run 'constraints.validate' on the node to see why validation failed",
 			},
 		};
 	}

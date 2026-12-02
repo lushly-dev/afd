@@ -119,6 +119,7 @@ export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
 					message: error.message,
+					suggestion: 'Remove the copy or include that creates the loop, then try again',
 				});
 			}
 			throw error;

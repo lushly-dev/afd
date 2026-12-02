@@ -667,7 +667,7 @@ describe('GET /tokens/matrix', () => {
 
 		const denied = await get(path, scopedEnv(['nodes:read', 'tokens:write']), headers);
 		expect(denied.status).toBe(403);
-		expect((await denied.json()).error.code).toBe('FORBIDDEN');
+		expect((await denied.json()).error.code).toBe('INSUFFICIENT_SCOPE');
 
 		expect((await get(path, scopedEnv(['tokens:read']))).status).toBe(401);
 	});
@@ -870,7 +870,7 @@ describe('GET /nodes/graph', () => {
 
 		const denied = await get(path, scopedEnv(['nodes:read', 'tokens:write']), headers);
 		expect(denied.status).toBe(403);
-		expect((await denied.json()).error.code).toBe('FORBIDDEN');
+		expect((await denied.json()).error.code).toBe('INSUFFICIENT_SCOPE');
 
 		expect((await get(path, scopedEnv(['tokens:read']))).status).toBe(401);
 	});
