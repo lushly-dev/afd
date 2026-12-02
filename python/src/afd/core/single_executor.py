@@ -380,9 +380,13 @@ class CommandExecutionConfig:
     admission_scope: (
         Callable[[CommandContext, CommandDefinition], AbstractContextManager[Any]] | None
     ) = None
-    check_admission: Callable[[Any, CommandDefinition, Any], CommandResult[Any] | None] | None = (
-        None
-    )
+    check_admission: (
+        Callable[
+            [Any, CommandDefinition, Any],
+            CommandResult[Any] | Awaitable[CommandResult[Any] | None] | None,
+        ]
+        | None
+    ) = None
     invoke_handler: Callable[[CommandDefinition, Any, CommandContext], Awaitable[Any]] | None = None
     after_execute: Callable[[str, Any], None] | None = None
     # The idempotency step (afd.server.idempotency_step.IdempotencyStep), or None.
@@ -869,6 +873,8 @@ async def _execute_command_inner(
                 return _cancelled_before_start(name)
             if config.check_admission is not None:
                 denied = config.check_admission(admission_record, command, data)
+                if inspect.isawaitable(denied):
+                    denied = await denied
                 if denied is not None:
                     return denied
             clock = getattr(exec_context, "clock", None) or system_clock

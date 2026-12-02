@@ -354,6 +354,33 @@ class ScopeView:
             self._warn,
         )
 
+    def decide_task_input(self, command: str, input: Any) -> RequestDecision:
+        """The input-specific decision on a gated task's creation, a ``tasks/get`` that would
+        carry ``inputRequests`` or a stored approval refusal, and a ``tasks/update`` carrying a
+        response under the outstanding key (``spec/tasks.md``, "Asking a person in a task"):
+        requires the command's ``scopes``, or under a resolver ``resolve`` returning ``"allowed"``
+        (``"defer"`` counts as a failure)."""
+        if not self._is_known_command(command):
+            return RequestForbidden(())
+        if self._resolver is not None:
+            decision = merge_decisions(
+                self._required, self._ask_resolve(command, _input_or_empty(input))
+            )
+            if decision == "allowed":
+                return "proceed"
+            if decision == "defer":
+                return RequestForbidden(())
+            return request_decision([decision], self._warn)
+        cmd = self._by_name[command]
+        return request_decision(
+            [
+                merge_decisions(
+                    self._required, static_decision((), cmd.scopes, self._credentials.scopes)
+                )
+            ],
+            self._warn,
+        )
+
     def insufficient_scope(self, missing: Sequence[str]) -> CommandError:
         """The ``INSUFFICIENT_SCOPE`` failure naming ``missing``."""
         from afd.core.errors import Recovery

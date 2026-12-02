@@ -698,7 +698,7 @@ class StreamableHttpTransport(SseTransport):
             raise RuntimeError("Transport not connected. Call connect() first.")
         session = self._session
         effective_timeout = self._timeout if timeout is None else timeout
-        task_id_params, get_task_request, _, detailed_task_result = _client_task_models()
+        task_id_params, _, get_task_request, _, _, detailed_task_result = _client_task_models()
         before_seq = self._post_http_auth_seq
         try:
             result = await self._bounded(
@@ -719,6 +719,40 @@ class StreamableHttpTransport(SseTransport):
             self._raise_operation_error(exc, session, since_seq=before_seq)
             raise  # unreachable
 
+    async def update_task(
+        self,
+        task_id: str,
+        input_responses: dict[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> None:
+        """Submit answers to a task's pending input requests via ``tasks/update`` (SEP-2663)."""
+        if self._session is None:
+            raise RuntimeError("Transport not connected. Call connect() first.")
+        session = self._session
+        effective_timeout = self._timeout if timeout is None else timeout
+        from mcp_types import EmptyResult
+
+        _, update_task_params, _, update_task_request, _, _ = _client_task_models()
+        before_seq = self._post_http_auth_seq
+        try:
+            await self._bounded(
+                session.session.send_request(
+                    update_task_request(
+                        params=update_task_params(taskId=task_id, inputResponses=input_responses)
+                    ),
+                    EmptyResult,
+                    request_read_timeout_seconds=float(effective_timeout),
+                ),
+                timeout=effective_timeout,
+            )
+        except Exception as exc:
+            if _is_task_request_timeout(exc):
+                raise TimeoutError(
+                    str(exc) or f"tasks/update timed out after {effective_timeout}s"
+                ) from exc
+            self._raise_operation_error(exc, session, since_seq=before_seq)
+
     async def cancel_task(self, task_id: str, *, timeout: float | None = None) -> None:
         """Request cooperative cancellation of an MCP task via ``tasks/cancel`` (SEP-2663)."""
         if self._session is None:
@@ -727,7 +761,7 @@ class StreamableHttpTransport(SseTransport):
         effective_timeout = self._timeout if timeout is None else timeout
         from mcp_types import EmptyResult
 
-        task_id_params, _, cancel_task_request, _ = _client_task_models()
+        task_id_params, _, _, _, cancel_task_request, _ = _client_task_models()
         before_seq = self._post_http_auth_seq
         try:
             await self._bounded(
@@ -770,7 +804,7 @@ def _is_task_request_timeout(exc: Exception) -> bool:
 _CLIENT_TASK_MODELS: tuple[Any, ...] | None = None
 
 
-def _client_task_models() -> tuple[Any, Any, Any, Any]:
+def _client_task_models() -> tuple[Any, Any, Any, Any, Any, Any]:
     global _CLIENT_TASK_MODELS
     if _CLIENT_TASK_MODELS is None:
         from mcp_types import Request, RequestParams, Result
@@ -780,9 +814,19 @@ def _client_task_models() -> tuple[Any, Any, Any, Any]:
             model_config = ConfigDict(populate_by_name=True, extra="ignore")
             task_id: str = Field(alias="taskId")
 
+        class _UpdateTaskParams(RequestParams):
+            model_config = ConfigDict(populate_by_name=True, extra="ignore")
+            task_id: str = Field(alias="taskId")
+            input_responses: dict[str, Any] = Field(alias="inputResponses")
+
         class _GetTaskRequest(Request[_TaskIdParams, Literal["tasks/get"]]):
             method: Literal["tasks/get"] = "tasks/get"
             params: _TaskIdParams
+            name_param = "taskId"
+
+        class _UpdateTaskRequest(Request[_UpdateTaskParams, Literal["tasks/update"]]):
+            method: Literal["tasks/update"] = "tasks/update"
+            params: _UpdateTaskParams
             name_param = "taskId"
 
         class _CancelTaskRequest(Request[_TaskIdParams, Literal["tasks/cancel"]]):
@@ -799,12 +843,15 @@ def _client_task_models() -> tuple[Any, Any, Any, Any]:
             last_updated_at: str = Field(alias="lastUpdatedAt")
             ttl_ms: int = Field(alias="ttlMs")
             poll_interval_ms: int | None = Field(default=None, alias="pollIntervalMs")
+            input_requests: dict[str, Any] | None = Field(default=None, alias="inputRequests")
             result: dict[str, Any] | None = None
             error: dict[str, Any] | None = None
 
         _CLIENT_TASK_MODELS = (
             _TaskIdParams,
+            _UpdateTaskParams,
             _GetTaskRequest,
+            _UpdateTaskRequest,
             _CancelTaskRequest,
             _DetailedTaskResult,
         )

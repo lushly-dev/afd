@@ -1,29 +1,27 @@
-"""MCP Tasks runtime: creation, background execution, cancellation, deadlines and
-``tasks/get``, ``tasks/update``, ``tasks/cancel`` handlers (``spec/tasks.md``,
-"Tasks"; SEP-2663).
+"""MCP Tasks runtime: creation, background execution, cancellation, deadlines,
+``input_required`` gate asking, and ``tasks/get``, ``tasks/update``, ``tasks/cancel`` handlers
+(``spec/tasks.md``, "Tasks"; SEP-2663).
 """
 
 from __future__ import annotations
 
 import asyncio
 import copy
-import json
 import logging
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
-from contextvars import ContextVar
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import replace
 from typing import Any, Literal, cast
 
 from afd.core.actor import Actor
 from afd.core.clock import Clock, system_clock
 from afd.core.commands import CommandContext, CommandDefinition
-from afd.core.errors import CommandError, ErrorCodes, Recovery
+from afd.core.errors import CommandError, ErrorCodes
 from afd.core.idempotency_keys import idempotency_fields
-from afd.core.result import failure
-from afd.core.similarity import truncate_name
-from afd.server.approval_relay import bind_approval_relay
+from afd.core.result import CommandResult, failure
+from afd.server.approval import _canonical_json, _canonical_or_none, _plain_input
+from afd.server.approval_relay import ApprovalAnswers, bind_approval_relay, current_approval_relay
+from afd.server.approver import ApproverPredicate, bind_approver, current_approver_call
 from afd.server.auth import credentials_actor
 from afd.server.auth_rules import (
     Credentials,
@@ -31,17 +29,41 @@ from afd.server.auth_rules import (
     _unbrand_verified_credentials,
 )
 from afd.server.auth_view import ScopeView, scope_view_of
-from afd.server.confirmations import bind_confirmation_channel
+from afd.server.confirmations import (
+    ConfirmationMode,
+    ConfirmationStep,
+    bind_confirmation_channel,
+    confirmation_binding,
+    current_confirmation_channel,
+)
+from afd.server.context_fields import ContextField
 from afd.server.context_hook import HookOutcome, copy_extra, current_hook_outcome
+from afd.server.human_relay import (
+    HumanRelay,
+    HumanRelayGate,
+    bind_human_relay_channel,
+)
 from afd.server.principal import (
     IncompleteCredentials,
     principal_binding,
     sdk_access_token,
     sdk_credentials,
 )
-from afd.server.relay_evidence import attach_task_validated_input
+from afd.server.relay_evidence import (
+    attach_before_task_handler,
+    attach_relay_dispatch_admission,
+    attach_relay_evidence,
+    attach_relay_validated_input,
+    attach_task_input_snapshot,
+    attach_task_validated_input,
+    clear_relay_state,
+    clear_task_input_snapshot,
+    pop_before_task_handler,
+)
+from afd.server.relay_wire import validated_input_for_resolver
 from afd.server.session_context import is_modern_protocol
 from afd.server.tasks import (
+    DEFAULT_TASK_FORM_TIMEOUT_MS,
     TASKS_EXTENSION_ID,
     InMemoryTaskStore,
     TaskCall,
@@ -50,11 +72,10 @@ from afd.server.tasks import (
     TaskChange,
     TaskCompletedChange,
     TaskFailedChange,
+    TaskInputAnsweredChange,
     TaskOptions,
     TaskProgressChange,
     TaskRecord,
-    TaskRpcError,
-    TaskStatus,
     TaskStore,
     TaskStoreError,
     finished_task_ttl_for,
@@ -66,396 +87,80 @@ from afd.server.tasks import (
     task_tool_result,
     task_ttl_for,
 )
+from afd.server.tasks_input_gate import (
+    PreparedRelayApproval,
+    allows_request_elicitation_mode,
+    apply_validated_relay_context,
+    confirm_declined_error,
+    confirm_input_not_canonical_error,
+    confirm_required_error,
+    confirm_unanswered_error,
+    has_approval_token_in_result,
+    missing_elicitation_capability,
+    strip_approval_token_from_result,
+    validate_task_input_response,
+)
+from afd.server.tasks_input_runner import (
+    RunningTask,
+    StopStage,
+    TaskInputRunner,
+    TaskJob,
+    TaskOutcome,
+    TaskRelayJob,
+)
+from afd.server.tasks_wire import (
+    _CreatedTaskSentinel,
+    _get_wire_models,
+    _insufficient_scope_rpc_error,
+    _internal_error_object,
+    _internal_rpc_error,
+    _method_not_found,
+    _request_client_capabilities,
+    _task_not_found,
+    _TaskCallSlot,
+    _wire_create_task,
+    _wire_detailed_task,
+    bind_task_slot,
+    completion_change,
+    composite_task_error,
+    current_task_slot,
+    due_task_stop,
+    is_created_task_sentinel,
+    iso_timestamp,
+    missing_tasks_capability,
+    request_declares_tasks,
+    task_limit_error,
+    task_run_timeout_error,
+    token_expired_error,
+    unidentified_callers_error,
+)
 
 logger = logging.getLogger("afd.server")
 
-StopReason = Literal["cancelled", "token-expired", "ttl-ended", "run-timeout", "lost"]
-StopStage = Literal["not-started", "running", "finished"]
-
-
-@dataclass
-class _CreatedTaskSentinel:
-    """Returned through the tool router when ``tools/call`` started an MCP task."""
-
-    wire_result: Any
-
-
-@dataclass
-class _TaskCallSlot:
-    """Per-request slot shared between ``TasksExtension.intercept_tool_call`` and ``TaskRuntime``."""
-
-    request_context: Any
-    created_task: Any = None
-
-
-_TASK_CALL_SLOT: ContextVar[_TaskCallSlot | None] = ContextVar("afd_task_call_slot", default=None)
-
-
-@contextmanager
-def bind_task_slot(slot: _TaskCallSlot | None) -> Iterator[None]:
-    token = _TASK_CALL_SLOT.set(slot)
-    try:
-        yield
-    finally:
-        _TASK_CALL_SLOT.reset(token)
-
-
-def current_task_slot() -> _TaskCallSlot | None:
-    return _TASK_CALL_SLOT.get()
-
-
-def is_created_task_sentinel(value: Any) -> bool:
-    return isinstance(value, _CreatedTaskSentinel)
+__all__ = [
+    "TaskRuntime",
+    "_CreatedTaskSentinel",
+    "_TaskCallSlot",
+    "_internal_rpc_error",
+    "bind_task_slot",
+    "completion_change",
+    "composite_task_error",
+    "current_task_slot",
+    "due_task_stop",
+    "is_created_task_sentinel",
+    "iso_timestamp",
+    "missing_tasks_capability",
+    "request_declares_tasks",
+    "task_limit_error",
+    "task_run_timeout_error",
+    "token_expired_error",
+    "unidentified_callers_error",
+]
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# WIRE HELPERS & PROTOCOL ERRORS
+# RUNTIME
 # ═══════════════════════════════════════════════════════════════════════════════
-
-
-def iso_timestamp(ms: int) -> str:
-    """Format epoch milliseconds as UTC ISO-8601 with millisecond precision (``...Z``)."""
-    seconds, millis = divmod(int(ms), 1000)
-    dt = datetime.fromtimestamp(seconds, tz=UTC)
-    return f"{dt.strftime('%Y-%m-%dT%H:%M:%S')}.{millis:03d}Z"
-
-
-def request_declares_tasks(request_context: Any) -> bool:
-    """Whether ``request_context`` is an MCP 2026-07-28 request declaring the Tasks extension.
-
-    A 2025-era request never does, whatever its session declared at ``initialize``.
-    """
-    if request_context is None:
-        return False
-    if not is_modern_protocol(getattr(request_context, "protocol_version", None)):
-        return False
-    params = getattr(request_context, "params", None)
-    if isinstance(params, Mapping):
-        meta = params.get("_meta")
-        if isinstance(meta, Mapping):
-            caps = meta.get("io.modelcontextprotocol/clientCapabilities")
-            if isinstance(caps, Mapping):
-                extensions = caps.get("extensions")
-                return isinstance(extensions, Mapping) and isinstance(
-                    extensions.get(TASKS_EXTENSION_ID), Mapping
-                )
-    session = getattr(request_context, "session", None)
-    capabilities = getattr(session, "client_capabilities", None) if session is not None else None
-    extensions = getattr(capabilities, "extensions", None) if capabilities is not None else None
-    return isinstance(extensions, Mapping) and isinstance(
-        extensions.get(TASKS_EXTENSION_ID), Mapping
-    )
-
-
-def missing_tasks_capability() -> Exception:
-    """JSON-RPC ``-32021`` naming ``io.modelcontextprotocol/tasks``."""
-    from mcp import MCPError
-    from mcp_types import (
-        MISSING_REQUIRED_CLIENT_CAPABILITY,
-        ClientCapabilities,
-        MissingRequiredClientCapabilityErrorData,
-    )
-
-    data = MissingRequiredClientCapabilityErrorData(
-        required_capabilities=ClientCapabilities(extensions={TASKS_EXTENSION_ID: {}})
-    ).model_dump(by_alias=True, mode="json", exclude_none=True)
-    return MCPError(
-        code=MISSING_REQUIRED_CLIENT_CAPABILITY,
-        message=f"Client does not declare required capability: {TASKS_EXTENSION_ID}",
-        data=data,
-    )
-
-
-def _method_not_found(method: str) -> Exception:
-    from mcp import MCPError
-    from mcp_types import METHOD_NOT_FOUND
-
-    return MCPError(code=METHOD_NOT_FOUND, message="Method not found", data=method)
-
-
-def _task_not_found() -> Exception:
-    from mcp import MCPError
-    from mcp_types import INVALID_PARAMS
-
-    return MCPError(code=INVALID_PARAMS, message="Task not found")
-
-
-def _internal_rpc_error() -> Exception:
-    from mcp import MCPError
-    from mcp_types import INTERNAL_ERROR
-
-    return MCPError(code=INTERNAL_ERROR, message="Internal error")
-
-
-def _internal_error_object() -> TaskRpcError:
-    return TaskRpcError(code=-32603, message="Internal error")
-
-
-def task_limit_error() -> CommandError:
-    return CommandError(
-        code=ErrorCodes.RATE_LIMITED,
-        message="The task could not start: a task limit was reached, so nothing ran",
-        suggestion="Wait for one of your tasks to finish or expire, then call again.",
-        retryable=True,
-        recovery=Recovery(kind="retry"),
-    )
-
-
-def composite_task_error(tool: Literal["afd-batch", "afd-pipe"], command_name: str) -> CommandError:
-    shown = truncate_name(command_name)
-    return CommandError(
-        code=(
-            ErrorCodes.INVALID_BATCH_REQUEST
-            if tool == "afd-batch"
-            else ErrorCodes.INVALID_PIPELINE_REQUEST
-        ),
-        message=f"Command '{shown}' requires MCP Tasks and cannot run inside {tool}",
-        suggestion=(
-            f"Call '{shown}' directly or through afd-call on an MCP 2026-07-28 client "
-            f"declaring {TASKS_EXTENSION_ID}"
-        ),
-        retryable=False,
-    )
-
-
-def unidentified_callers_error(command_name: str) -> CommandError:
-    from afd.core.errors import Recovery
-
-    shown = truncate_name(command_name)
-    return CommandError(
-        code=ErrorCodes.UNAUTHORIZED,
-        message=(
-            f"Command '{shown}' runs only as a task, and this server cannot tell its callers "
-            "apart, so it starts no task"
-        ),
-        suggestion=(
-            "Nothing ran. The server's operator must configure authorization, or declare that "
-            "the server's context hook identifies every caller; calling again will not help "
-            "until then."
-        ),
-        retryable=False,
-        recovery=Recovery(kind="external"),
-    )
-
-
-def due_task_stop(
-    token_deadline_ms: int | None,
-    ttl_deadline_ms: int,
-    now_ms: int,
-    run_deadline_ms: int | None = None,
-) -> StopReason | None:
-    """What deadline is due at ``now_ms``: token expiry first, then TTL, then optional run budget."""
-    if token_deadline_ms is not None and now_ms >= token_deadline_ms:
-        return "token-expired"
-    if now_ms >= ttl_deadline_ms:
-        return "ttl-ended"
-    if run_deadline_ms is not None and now_ms >= run_deadline_ms:
-        return "run-timeout"
-    return None
-
-
-def task_run_timeout_error(stage: StopStage, mutation: bool) -> CommandError:
-    """Build ``TIMEOUT`` for a task whose run budget elapsed, retryable unless a mutation may have run."""
-    from afd.core.errors import Recovery
-
-    if stage == "not-started":
-        return CommandError(
-            code=ErrorCodes.TIMEOUT,
-            message="The task did not start before its run budget elapsed",
-            suggestion=(
-                "Nothing ran. Increase the task run budget or simplify the request and start it again."
-            ),
-            retryable=True,
-            recovery=Recovery(kind="retry"),
-        )
-    return CommandError(
-        code=ErrorCodes.TIMEOUT,
-        message="The task stopped because its run budget elapsed",
-        suggestion=(
-            "The command may have made part of its change before it stopped: check its effect "
-            "before starting it again."
-            if mutation
-            else "Simplify or narrow the request, or increase the task run budget, and start it again."
-        ),
-        retryable=not mutation,
-        recovery=Recovery(kind="external"),
-    )
-
-
-def token_expired_error(stage: StopStage, mutation: bool) -> CommandError:
-    """Build ``TASK_TOKEN_EXPIRED``, retryable unless a mutation may have started."""
-    from afd.core.errors import Recovery
-
-    if stage == "not-started":
-        message = "The task did not start: the access token that started it had expired"
-        suggestion = "Nothing ran. Obtain a new access token and start the task again."
-    elif stage == "running":
-        message = "The task stopped because the access token that started it expired"
-        suggestion = (
-            "The command may have made part of its change before it stopped: check its effect, "
-            "then start it again with a new access token if it is still needed."
-            if mutation
-            else "Obtain a new access token and start the task again."
-        )
-    else:
-        message = (
-            "The task finished after the access token that started it expired, so its result "
-            "is not delivered"
-        )
-        suggestion = (
-            "The command ran to the end and made its change: check its effect before starting "
-            "it again with a new access token."
-            if mutation
-            else "Obtain a new access token and start the task again."
-        )
-    return CommandError(
-        code=ErrorCodes.TASK_TOKEN_EXPIRED,
-        message=message,
-        suggestion=suggestion,
-        retryable=stage == "not-started" or not mutation,
-        recovery=Recovery(kind="external"),
-    )
-
-
-def completion_change(
-    result: Any, max_result_bytes: int, at: int, ttl_ms: int | None = None
-) -> TaskChange:
-    """Build a ``TaskCompletedChange`` (or ``TaskFailedChange`` / size-capped failure)."""
-    try:
-        tool_result = task_tool_result(result)
-        serialized = json.dumps(tool_result)
-    except Exception:
-        return TaskFailedChange(error=_internal_error_object(), at=at, ttl_ms=ttl_ms)
-    size = len(serialized.encode("utf-8"))
-    if size <= max_result_bytes:
-        return TaskCompletedChange(result=tool_result, at=at, ttl_ms=ttl_ms)
-    too_large = CommandError(
-        code=ErrorCodes.INTERNAL_ERROR,
-        message="The command ran, but its result is larger than this server keeps for a task",
-        suggestion=(
-            "The command ran: check its effect before running it again. For a read, ask for "
-            "less (narrow the request or set an output budget)."
-        ),
-        details={"limitBytes": max_result_bytes, "actualBytes": size},
-        retryable=False,
-    )
-    return TaskCompletedChange(
-        result=task_tool_result(failure(too_large), is_error=True), at=at, ttl_ms=ttl_ms
-    )
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# WIRE MODELS (LAZY IMPORT OF OPTIONAL `mcp_types`)
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-_WIRE_MODELS: tuple[Any, ...] | None = None
-
-
-def _get_wire_models() -> tuple[Any, Any, Any, Any]:
-    global _WIRE_MODELS
-    if _WIRE_MODELS is None:
-        from mcp_types import RequestParams, Result
-        from pydantic import ConfigDict, Field
-
-        class TaskIdParams(RequestParams):
-            model_config = ConfigDict(populate_by_name=True, extra="ignore")
-            task_id: str = Field(alias="taskId")
-
-        class UpdateTaskParams(RequestParams):
-            model_config = ConfigDict(populate_by_name=True, extra="ignore")
-            task_id: str = Field(alias="taskId")
-            input_responses: dict[str, Any] | None = Field(default=None, alias="inputResponses")
-
-        class WireCreateTaskResult(Result):
-            model_config = ConfigDict(populate_by_name=True, extra="allow")
-            result_type: Literal["task"] = Field(default="task", alias="resultType")
-            task_id: str = Field(alias="taskId")
-            status: Literal["working"] = "working"
-            status_message: str | None = Field(default=None, alias="statusMessage")
-            created_at: str = Field(alias="createdAt")
-            last_updated_at: str = Field(alias="lastUpdatedAt")
-            ttl_ms: int = Field(alias="ttlMs")
-            poll_interval_ms: int = Field(alias="pollIntervalMs")
-
-        class WireDetailedTask(Result):
-            model_config = ConfigDict(populate_by_name=True, extra="allow")
-            task_id: str = Field(alias="taskId")
-            status: TaskStatus
-            status_message: str | None = Field(default=None, alias="statusMessage")
-            created_at: str = Field(alias="createdAt")
-            last_updated_at: str = Field(alias="lastUpdatedAt")
-            ttl_ms: int = Field(alias="ttlMs")
-            poll_interval_ms: int = Field(alias="pollIntervalMs")
-            result: dict[str, Any] | None = None
-            error: dict[str, Any] | None = None
-
-        _WIRE_MODELS = (TaskIdParams, UpdateTaskParams, WireCreateTaskResult, WireDetailedTask)
-    return _WIRE_MODELS
-
-
-def _wire_create_task(record: TaskRecord) -> Any:
-    _, _, wire_create_task_result, _ = _get_wire_models()
-    return wire_create_task_result(
-        taskId=record.id,
-        status="working",
-        statusMessage=record.status_message,
-        createdAt=iso_timestamp(record.created_at),
-        lastUpdatedAt=iso_timestamp(record.last_updated_at),
-        ttlMs=record.ttl_ms,
-        pollIntervalMs=record.poll_interval_ms,
-    )
-
-
-def _wire_detailed_task(record: TaskRecord) -> Any:
-    _, _, _, wire_detailed_task = _get_wire_models()
-    result_payload: dict[str, Any] | None = None
-    error_payload: dict[str, Any] | None = None
-    if record.status == "completed":
-        result_payload = (
-            copy.deepcopy(record.result)
-            if record.result is not None
-            else {"content": [], "isError": False}
-        )
-    elif record.status == "failed":
-        error_payload = (
-            record.error.to_wire()
-            if record.error is not None
-            else _internal_error_object().to_wire()
-        )
-    return wire_detailed_task(
-        taskId=record.id,
-        status=record.status,
-        statusMessage=record.status_message,
-        createdAt=iso_timestamp(record.created_at),
-        lastUpdatedAt=iso_timestamp(record.last_updated_at),
-        ttlMs=record.ttl_ms,
-        pollIntervalMs=record.poll_interval_ms,
-        result=result_payload,
-        error=error_payload,
-    )
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# RUNNING TASK STATE & RUNTIME
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-@dataclass
-class _RunningTask:
-    cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
-    stop_event: asyncio.Event = field(default_factory=asyncio.Event)
-    reason: StopReason | None = None
-    exec_task: asyncio.Task[Any] | None = None
-    driver_task: asyncio.Task[None] | None = None
-
-    def stop(self, reason: StopReason) -> None:
-        if self.reason is None:
-            self.reason = reason
-        self.cancel_event.set()
-        self.stop_event.set()
-        if self.exec_task is not None and not self.exec_task.done():
-            self.exec_task.cancel()
 
 
 class TaskRuntime:
@@ -475,6 +180,15 @@ class TaskRuntime:
         run_context_hook: Callable[[str, Any], Awaitable[HookOutcome]] | None = None,
         get_admitted_credentials: Callable[[], Credentials | None] | None = None,
         get_scope_view: Callable[[], ScopeView | None] | None = None,
+        confirmations: ConfirmationMode | str = "off",
+        human_relay: HumanRelay | None = None,
+        get_human_relay_gate: Callable[[], HumanRelayGate | None] | None = None,
+        approver: ApproverPredicate | None = None,
+        context_fields: Sequence[ContextField] = (),
+        get_listed_approval_commands: Callable[[], frozenset[str]] | None = None,
+        has_auth_layer: bool = False,
+        dev_mode: bool = False,
+        on_error: Callable[[Exception], Any] | None = None,
     ) -> None:
         self._get_exposed_commands = get_exposed_commands
         self._execute_command = execute_command
@@ -487,7 +201,78 @@ class TaskRuntime:
         self._run_context_hook = run_context_hook
         self._get_admitted_credentials = get_admitted_credentials
         self._get_scope_view = get_scope_view
-        self._running: dict[str, _RunningTask] = {}
+        self._confirmations = confirmations
+        self._human_relay = human_relay
+        self._get_human_relay_gate = get_human_relay_gate
+        self._approver = approver
+        self._context_fields = tuple(context_fields)
+        self._get_listed_approval_commands = get_listed_approval_commands
+        self._has_auth_layer = has_auth_layer
+        self._dev_mode = dev_mode
+        self._on_error = on_error
+        self._running: dict[str, RunningTask] = {}
+
+    def _make_input_runner(self) -> TaskInputRunner:
+        gate = self._get_human_relay_gate() if self._get_human_relay_gate is not None else None
+        return TaskInputRunner(
+            store=self.store,
+            options=self.options,
+            clock=self._clock,
+            due_task_stop=due_task_stop,
+            human_relay=self._human_relay,
+            human_relay_gate=gate,
+            context_fields=self._context_fields,
+            has_auth_layer=self._has_auth_layer,
+            dev_mode=self._dev_mode,
+            on_error=self._on_error,
+        )
+
+    @classmethod
+    def for_server(cls, server: Any, config: Any) -> TaskRuntime:
+        """Build a :class:`TaskRuntime` wired to ``server`` and its ``config``."""
+        return cls(
+            get_exposed_commands=lambda: server.list_exposed_commands(
+                interface="mcp", include_bootstrap=False, context_filtered=False
+            ),
+            execute_command=server._execute_command,
+            validate_input=server._check_input,
+            store=config.task_store,
+            options=config.task_options,
+            clock=config.clock,
+            actor=config.actor,
+            has_context_hook=config.context_hook is not None,
+            run_context_hook=(
+                server._run_context_hook if config.context_hook is not None else None
+            ),
+            get_admitted_credentials=server._current_admitted_credentials,
+            get_scope_view=server._current_scope_view,
+            confirmations=server._confirmations,
+            human_relay=config.human_relay,
+            get_human_relay_gate=lambda: server._get_human_relay_gate(
+                server.list_exposed_commands(
+                    interface="mcp", include_bootstrap=True, context_filtered=False
+                )
+            ),
+            approver=config.approver,
+            context_fields=config.context_fields,
+            get_listed_approval_commands=server._listed_approval_commands,
+            has_auth_layer=server._auth_layer is not None,
+            dev_mode=config.dev_mode,
+            on_error=config.on_error,
+        )
+
+    def _is_gated_task_command(self, command: CommandDefinition) -> bool:
+        listed = (
+            self._get_listed_approval_commands()
+            if self._get_listed_approval_commands is not None
+            else frozenset()
+        )
+        return (
+            getattr(command, "confirmation_mode", None) == "host-verified"
+            or (self._confirmations != "off" and command.confirm_prompt is not None)
+            or (command.approval is not None and command.approval != "not-required")
+            or command.name in listed
+        )
 
     @property
     def serves_tasks(self) -> bool:
@@ -532,6 +317,9 @@ class TaskRuntime:
         command: CommandDefinition,
         command_input: Any,
         context: CommandContext,
+        *,
+        acknowledged: bool | set[str] | None = None,
+        how_to_acknowledge: str | None = None,
     ) -> Any:
         """Decide whether a single-command MCP call runs inline, fails, or starts a task.
 
@@ -556,7 +344,14 @@ class TaskRuntime:
             if command.task == "required":
                 raise missing_tasks_capability()
             return None
-        return await self._start_task(command, command_input, context, slot)
+        return await self._start_task(
+            command,
+            command_input,
+            context,
+            slot,
+            acknowledged=acknowledged,
+            how_to_acknowledge=how_to_acknowledge,
+        )
 
     async def _start_task(
         self,
@@ -564,14 +359,10 @@ class TaskRuntime:
         command_input: Any,
         context: CommandContext,
         slot: _TaskCallSlot,
+        *,
+        acknowledged: bool | set[str] | None = None,
+        how_to_acknowledge: str | None = None,
     ) -> Any:
-        # Validated once, as the inline call would be, before anything is recorded: an input the
-        # command refuses is answered inline and gets no task. The store sees the validated
-        # fields, and the runner hands the command that same validated value, so a default
-        # computed at validation is the one both see (``spec/tasks.md``).
-        valid, checked = self._validate_input(command, command_input)
-        if not valid:
-            return checked
         outcome = current_hook_outcome()
         admitted = self._admitted_credentials()
         default_actor = (
@@ -585,12 +376,195 @@ class TaskRuntime:
             else context.actor or default_actor
         )
         token = None if admitted is not None else sdk_access_token()
+
+        # For a host-verified retry carrying a pending state or pending-list entry, reuse the
+        # inline relay's stored validated input first so dynamic defaults stay bound across the
+        # decision (spec/tasks.md).
+        pending_validated: tuple[Any] | None = None
+        if (
+            self.options.allow_input
+            and getattr(command, "confirmation_mode", None) == "host-verified"
+            and self._get_human_relay_gate is not None
+        ):
+            relay_gate_obj = self._get_human_relay_gate()
+            if relay_gate_obj is not None:
+                owner_for_pending: str | None = None
+                with suppress(IncompleteCredentials, TypeError):
+                    creds_for_pending = admitted if admitted is not None else sdk_credentials()
+                    owner_for_pending = principal_binding(actor, creds_for_pending)
+                if owner_for_pending is not None:
+                    pending_validated = relay_gate_obj.resolve_pending_input(
+                        command, command_input, owner_for_pending
+                    )
+
+        # Validated once, as the inline call would be, before anything is recorded: an input the
+        # command refuses is answered inline and gets no task.
+        if pending_validated is not None:
+            checked = pending_validated[0]
+        else:
+            valid, checked = self._validate_input(command, command_input)
+            if not valid:
+                return checked
+
         try:
             credentials = admitted if admitted is not None else sdk_credentials()
             owner = principal_binding(actor, credentials)
         except (IncompleteCredentials, TypeError):
             logger.warning("refusing task start for '%s': incomplete credentials", command.name)
             raise _internal_rpc_error() from None
+
+        input_runner = self._make_input_runner() if self.options.allow_input else None
+        store_input: Any = None
+        record_snapshot: Any = None
+        snapshot_canonical: str | None = None
+        needs_confirm = False
+        confirm_valid_until: int | None = None
+        pre_approved_relay: PreparedRelayApproval | None = None
+        pre_approved_relay_context: CommandContext | None = None
+        relay_gate: TaskRelayJob | None = None
+        initial_approval_answers: ApprovalAnswers | None = None
+        creating_approver = current_approver_call() if self.options.allow_input else None
+        confirm_channel = current_confirmation_channel()
+        can_elicit_form = bool(confirm_channel is not None and confirm_channel.can_elicit)
+        gated_command = self._is_gated_task_command(command)
+
+        if self.options.allow_input:
+            assert input_runner is not None
+            is_host_verified = getattr(command, "confirmation_mode", None) == "host-verified"
+            is_confirm_gated = (
+                not is_host_verified
+                and self._confirmations != "off"
+                and command.confirm_prompt is not None
+            )
+
+            # Refusals the inline gates make first: canonical JSON for confirmation before snapshot.
+            if is_confirm_gated:
+                try:
+                    confirmation_binding(
+                        [
+                            ConfirmationStep(
+                                command.name, {} if command_input is None else command_input
+                            )
+                        ]
+                    )
+                    _canonical_json(_plain_input(checked))
+                except (TypeError, ValueError, RecursionError):
+                    return failure(confirm_input_not_canonical_error(command.name))
+
+            # Snapshot the validated input (deep copy in Python) before scope checks and `create`
+            # so every check (creation, poll, update) decides on the exact same value.
+            try:
+                store_input = copy.deepcopy(checked)
+                record_snapshot = copy.deepcopy(store_input)
+                check_snapshot = copy.deepcopy(store_input)
+            except Exception:
+                return failure(
+                    CommandError(
+                        code=ErrorCodes.INTERNAL_ERROR,
+                        message="The task could not be recorded, so nothing ran",
+                        suggestion="Retry later.",
+                        retryable=True,
+                    )
+                )
+            snapshot_canonical = _canonical_or_none(check_snapshot)
+
+            # Before any gate is worked out, check the caller's input-specific scopes on the
+            # validated snapshot (a resolver's `defer` counts as a failure).
+            if gated_command:
+                view = scope_view_of(context) or self._current_scope_view()
+                if view is not None:
+                    resolver_input = (
+                        validated_input_for_resolver(check_snapshot)
+                        if view.has_resolver
+                        else check_snapshot
+                    )
+                    decision = view.decide_task_input(command.name, resolver_input)
+                    if decision != "proceed":
+                        return failure(view.insufficient_scope(decision.forbidden))
+
+            if is_host_verified:
+                pre = await input_runner.precheck_host_verified(
+                    command,
+                    command_input,
+                    checked,
+                    context,
+                    actor,
+                    owner,
+                )
+                if pre.kind == "error":
+                    assert pre.error is not None
+                    return failure(pre.error)
+                if pre.kind == "approved":
+                    pre_approved_relay = pre.approval
+                    pre_approved_relay_context = pre.relay_context
+                    # Validate any ContextField keys replaced by `approved_context` before
+                    # `store.create`, so invalid replacements fail inline without creating a task.
+                    if pre_approved_relay is not None:
+                        staging_ctx = CommandContext(
+                            trace_id=context.trace_id,
+                            extra=copy_extra(context.extra)
+                            if isinstance(context.extra, Mapping)
+                            else {},
+                            actor=copy.copy(actor) if actor is not None else None,
+                            clock=context.clock,
+                            random=context.random,
+                            credentials=context.credentials,
+                        )
+                        ctx_err = apply_validated_relay_context(
+                            staging_ctx,
+                            pre_approved_relay_context,
+                            pre_approved_relay.extra,
+                            self._context_fields,
+                            command.name,
+                            dev_mode=self._dev_mode,
+                            on_error=self._on_error,
+                        )
+                        if ctx_err is not None:
+                            return failure(ctx_err)
+                        pre_approved_relay_context = staging_ctx
+                else:
+                    relay_gate = pre.gate
+            elif is_confirm_gated:
+                binding = confirmation_binding(
+                    [ConfirmationStep(command.name, {} if command_input is None else command_input)]
+                )
+                response = (
+                    await confirm_channel.response(binding)
+                    if confirm_channel is not None
+                    else "missing"
+                )
+                if response == "decline":
+                    return failure(confirm_declined_error(command.name))
+                if response == "accept":
+                    expiry_fn = getattr(confirm_channel, "response_expiry", None)
+                    raw_expiry = await expiry_fn(binding) if callable(expiry_fn) else None
+                    confirm_valid_until = (
+                        raw_expiry
+                        if isinstance(raw_expiry, int)
+                        else int(self._clock.now()) + DEFAULT_TASK_FORM_TIMEOUT_MS
+                    )
+                else:
+                    covered = self._confirmations == "enforce" and (
+                        (confirm_channel is not None and confirm_channel.acknowledged)
+                        or acknowledged is True
+                        or (isinstance(acknowledged, set) and command.name in acknowledged)
+                    )
+                    if not covered:
+                        if confirm_channel is not None and confirm_channel.can_elicit:
+                            needs_confirm = True
+                        else:
+                            return failure(
+                                confirm_required_error(
+                                    command,
+                                    self._confirmations,
+                                    how_to_acknowledge or "repeat the call with confirm: true",
+                                )
+                            )
+
+            # Carry any inline approval answer/decline from the creating call into the task run.
+            inline_approval = current_approval_relay()
+            if inline_approval is not None:
+                initial_approval_answers = await inline_approval.answers()
 
         now = int(self._clock.now())
         with suppress(Exception):
@@ -615,12 +589,17 @@ class TaskRuntime:
             ttl_ms=ttl_ms,
             poll_interval_ms=self.options.poll_interval_ms,
             cancel_requested=False,
+            handler_started=False if self.options.allow_input else None,
+            has_input_snapshot=bool(self.options.allow_input and gated_command),
+            input_snapshot=record_snapshot
+            if (self.options.allow_input and gated_command)
+            else None,
         )
 
         if len(self._running) >= self.options.max_running:
             return failure(task_limit_error())
 
-        running = _RunningTask()
+        running = RunningTask()
         self._running[task_id] = running
         transferred = False
         task_credentials: Credentials | None = None
@@ -629,8 +608,9 @@ class TaskRuntime:
                 # The store's own copy of the very value the command runs with (a model stays a
                 # model), built here, so a value that cannot be copied fails the call as a store
                 # that cannot record it does: nothing ran.
+                call_input = store_input if self.options.allow_input else copy.deepcopy(checked)
                 await self.store.create(
-                    record, TaskCall(command=command, input=copy.deepcopy(checked), context=context)
+                    record, TaskCall(command=command, input=call_input, context=context)
                 )
             except TaskStoreError as exc:
                 if exc.kind in ("owner-limit", "total-limit"):
@@ -684,16 +664,18 @@ class TaskRuntime:
                 else call_view
             )
 
+            task_extra = copy_extra(context.extra) if isinstance(context.extra, Mapping) else {}
+
             task_context = CommandContext(
                 trace_id=context.trace_id,
                 # MCP Tasks are bounded by their own run budget (default 1 h), TTL and cancel_event
                 # rather than the inline server default_timeout_ms; keep an explicit timeout if set.
                 timeout=context.timeout if context.timeout is not None else 0,
-                extra=copy_extra(context.extra) if isinstance(context.extra, Mapping) else {},
+                extra=task_extra,
                 actor=copy.copy(actor) if actor is not None else None,
                 clock=context.clock,
                 random=context.random,
-                approval=None,
+                approval=context.approval if self.options.allow_input else None,
                 credentials=task_credentials,
                 report_progress=report_progress,
                 cancel=running.cancel_event,
@@ -704,32 +686,78 @@ class TaskRuntime:
                 # the idempotency step nor the retry middleware (spec/idempotency.md, S11).
                 **{**idempotency_fields(context), "_task_run": True},
             )
+            if creating_approver is not None:
+                bind_approver(task_context, creating_approver)
             # The input validated above, taken by the executor in place of validating it again.
             attach_task_validated_input(task_context, command.name, checked)
+
             token_deadline_ms = (
                 expires_at_seconds * 1000 if expires_at_seconds is not None else None
             )
             ttl_deadline_ms = record.created_at + record.ttl_ms
             run_deadline_ms = record.created_at + self.options.max_run_ms
 
-            driver = asyncio.create_task(
-                self._run_task(
-                    task_id=task_id,
-                    owner=owner,
-                    command_name=command.name,
-                    mutation=bool(command.mutation),
-                    created_at=record.created_at,
-                    expires_at_seconds=expires_at_seconds,
-                    command_input=command_input,
-                    task_context=task_context,
-                    running=running,
-                    take_progress=take_progress,
-                    progress_event=progress_event,
-                    token_deadline_ms=token_deadline_ms,
-                    ttl_deadline_ms=ttl_deadline_ms,
-                    run_deadline_ms=run_deadline_ms,
-                )
+            job = TaskJob(
+                id=task_id,
+                owner=owner,
+                command_name=command.name,
+                confirm_prompt=command.confirm_prompt,
+                mutation=bool(command.mutation),
+                created_at=record.created_at,
+                expires_at_seconds=expires_at_seconds,
+                command_input=command_input,
+                validated_data=checked,
+                context=task_context,
+                running=running,
+                take_progress=take_progress,
+                progress_event=progress_event,
+                token_deadline_ms=token_deadline_ms,
+                ttl_deadline_ms=ttl_deadline_ms,
+                run_deadline_ms=run_deadline_ms,
+                verified_credentials=task_credentials,
+                needs_confirm=needs_confirm,
+                can_elicit_form=can_elicit_form,
+                confirm_valid_until=confirm_valid_until,
+                relay_gate=relay_gate,
             )
+
+            if self.options.allow_input:
+                assert input_runner is not None
+                if relay_gate is not None:
+                    input_runner.rebind_relay_gate(relay_gate, task_context, task_credentials)
+                attach_before_task_handler(
+                    task_context, lambda: input_runner.mark_handler_started(job)
+                )
+                if snapshot_canonical is not None:
+                    attach_task_input_snapshot(task_context, command.name, snapshot_canonical)
+                if pre_approved_relay is not None:
+                    apply_validated_relay_context(
+                        task_context,
+                        pre_approved_relay_context,
+                        {},
+                        self._context_fields,
+                        command.name,
+                        dev_mode=self._dev_mode,
+                        on_error=self._on_error,
+                    )
+                    attach_relay_evidence(task_context, pre_approved_relay.evidence)
+                    attach_relay_validated_input(task_context, command.name, checked)
+                    attach_relay_dispatch_admission(
+                        task_context,
+                        command.name,
+                        pre_approved_relay.validated_canonical,
+                        _canonical_or_none,
+                    )
+                elif (
+                    can_elicit_form
+                    and creating_approver is None
+                    and getattr(command, "confirmation_mode", None) != "host-verified"
+                ):
+                    job.approval_relay = input_runner.create_task_approval_relay(
+                        job, snapshot_canonical, initial_approval_answers
+                    )
+
+            driver = asyncio.create_task(self._run_task(job, input_runner))
             running.driver_task = driver
             driver.add_done_callback(_consume_task_exception)
             transferred = True
@@ -738,88 +766,89 @@ class TaskRuntime:
                 self._running.pop(task_id, None)
                 if task_credentials is not None:
                     _unbrand_verified_credentials(task_credentials)
+                if "task_context" in locals():
+                    pop_before_task_handler(task_context)
+                    clear_task_input_snapshot(task_context)
+                    clear_relay_state(task_context)
 
         wire = _wire_create_task(record)
         slot.created_task = wire
         return _CreatedTaskSentinel(wire)
 
-    async def _run_task(
-        self,
-        *,
-        task_id: str,
-        owner: str,
-        command_name: str,
-        mutation: bool,
-        created_at: int,
-        expires_at_seconds: int | None,
-        command_input: Any,
-        task_context: CommandContext,
-        running: _RunningTask,
-        take_progress: Callable[[], str | None],
-        progress_event: asyncio.Event,
-        token_deadline_ms: int | None,
-        ttl_deadline_ms: int,
-        run_deadline_ms: int,
-    ) -> None:
-        outcome_kind: str
-        outcome_payload: Any = None
-        outcome_stage: StopStage = "running"
-
+    async def _run_task(self, job: TaskJob, input_runner: TaskInputRunner | None) -> None:
+        outcome: TaskOutcome
         try:
-            with bind_confirmation_channel(None), bind_approval_relay(None), bind_task_slot(None):
-                outcome_kind, outcome_payload, outcome_stage = await self._drive_task(
-                    task_id=task_id,
-                    owner=owner,
-                    command_name=command_name,
-                    command_input=command_input,
-                    task_context=task_context,
-                    running=running,
-                    take_progress=take_progress,
-                    progress_event=progress_event,
-                    token_deadline_ms=token_deadline_ms,
-                    ttl_deadline_ms=ttl_deadline_ms,
-                    run_deadline_ms=run_deadline_ms,
-                )
+            with (
+                bind_confirmation_channel(None),
+                bind_approval_relay(job.approval_relay),
+                bind_human_relay_channel(None),
+                bind_task_slot(None),
+            ):
+                outcome = await self._drive_task(job, input_runner)
         except asyncio.CancelledError:
-            outcome_kind = "stopped"
-            outcome_payload = running.reason or "lost"
+            outcome = TaskOutcome(
+                kind="stopped",
+                stop=job.running.reason or "lost",
+                stage="running" if job.handler_started else "not-started",
+            )
         except Exception:
-            outcome_kind = "internal"
+            outcome = TaskOutcome(kind="internal")
         finally:
-            self._running.pop(task_id, None)
-            if isinstance(task_context.credentials, Credentials):
-                _unbrand_verified_credentials(task_context.credentials)
+            self._running.pop(job.id, None)
+            pop_before_task_handler(job.context)
+            clear_task_input_snapshot(job.context)
+            clear_relay_state(job.context)
+            if isinstance(job.verified_credentials, Credentials):
+                _unbrand_verified_credentials(job.verified_credentials)
 
         now = int(self._clock.now())
-        final_ttl_ms = finished_task_ttl_for(self.options, created_at, now, expires_at_seconds)
+        final_ttl_ms = finished_task_ttl_for(
+            self.options, job.created_at, now, job.expires_at_seconds
+        )
         change: TaskChange
-        if outcome_kind == "finished":
+        if outcome.kind == "finished":
+            err = getattr(outcome.result, "error", None)
+            err_details = getattr(err, "details", None) if err is not None else None
+            approval_refusal = bool(
+                self.options.allow_input
+                and isinstance(outcome.result, CommandResult)
+                and not outcome.result.success
+                and err is not None
+                and (
+                    err.code == ErrorCodes.APPROVAL_REQUIRED
+                    or (isinstance(err_details, Mapping) and "approvalToken" in err_details)
+                )
+            )
             change = completion_change(
-                outcome_payload, self.options.max_result_bytes, now, final_ttl_ms
+                outcome.result,
+                self.options.max_result_bytes,
+                now,
+                final_ttl_ms,
+                approval_refusal=approval_refusal,
             )
-        elif outcome_kind == "internal":
+        elif outcome.kind == "internal":
             change = TaskFailedChange(error=_internal_error_object(), at=now, ttl_ms=final_ttl_ms)
-        elif outcome_payload == "cancelled":
+        elif outcome.stop == "cancelled":
             change = TaskCancelledChange(at=now, ttl_ms=final_ttl_ms)
-        elif outcome_payload == "token-expired":
+        elif outcome.stop == "token-expired":
             change = TaskCompletedChange(
                 result=task_tool_result(
-                    failure(token_expired_error(outcome_stage, mutation)),
+                    failure(token_expired_error(outcome.stage, job.mutation)),
                     is_error=True,
                 ),
                 at=now,
                 ttl_ms=final_ttl_ms,
             )
-        elif outcome_payload == "run-timeout":
+        elif outcome.stop == "run-timeout":
             change = TaskCompletedChange(
                 result=task_tool_result(
-                    failure(task_run_timeout_error(outcome_stage, mutation)),
+                    failure(task_run_timeout_error(outcome.stage, job.mutation)),
                     is_error=True,
                 ),
                 at=now,
                 ttl_ms=final_ttl_ms,
             )
-        elif outcome_payload == "ttl-ended":
+        elif outcome.stop == "ttl-ended":
             with suppress(Exception):
                 await self.store.expire(now)
             return
@@ -829,7 +858,7 @@ class TaskRuntime:
 
         for attempt in range(3):
             try:
-                await self.store.update(task_id, owner, change)
+                await self.store.update(job.id, job.owner, change)
                 break
             except Exception:
                 if attempt < 2:
@@ -837,113 +866,212 @@ class TaskRuntime:
 
     async def _drive_task(
         self,
-        *,
-        task_id: str,
-        owner: str,
-        command_name: str,
-        command_input: Any,
-        task_context: CommandContext,
-        running: _RunningTask,
-        take_progress: Callable[[], str | None],
-        progress_event: asyncio.Event,
-        token_deadline_ms: int | None,
-        ttl_deadline_ms: int,
-        run_deadline_ms: int,
-    ) -> tuple[str, Any, StopStage]:
+        job: TaskJob,
+        input_runner: TaskInputRunner | None,
+    ) -> TaskOutcome:
         initial_stop = (
             due_task_stop(
-                token_deadline_ms, ttl_deadline_ms, int(self._clock.now()), run_deadline_ms
+                job.token_deadline_ms,
+                job.ttl_deadline_ms,
+                int(self._clock.now()),
+                job.run_deadline_ms,
             )
-            or running.reason
+            or job.running.reason
         )
         if initial_stop is not None:
-            return ("stopped", initial_stop, "not-started")
+            return TaskOutcome(kind="stopped", stop=initial_stop, stage="not-started")
 
-        async def _run_command() -> Any:
-            return await self._execute_command(command_name, command_input, task_context)
+        async def _run_command() -> TaskOutcome:
+            if job.relay_gate is not None:
+                assert input_runner is not None
+                relayed = await input_runner.run_relay_gate(job, job.relay_gate)
+                if relayed is not None:
+                    return relayed
+            elif job.needs_confirm:
+                assert input_runner is not None
+                confirmed = await input_runner.ask_confirm_in_task(job)
+                if confirmed is not None:
+                    return confirmed
 
-        exec_task: asyncio.Task[Any] = asyncio.create_task(_run_command())
-        running.exec_task = exec_task
+            pre_exec_stop = job.running.reason or due_task_stop(
+                job.token_deadline_ms,
+                job.ttl_deadline_ms,
+                int(self._clock.now()),
+                job.run_deadline_ms,
+            )
+            if pre_exec_stop is not None:
+                job.running.stop(pre_exec_stop)
+                return TaskOutcome(kind="stopped", stop=pre_exec_stop, stage="not-started")
+
+            if not self.options.allow_input:
+                job.handler_started = True
+            result = await self._execute_command(job.command_name, job.command_input, job.context)
+            return TaskOutcome(kind="finished", result=result, stage="finished")
+
+        exec_task: asyncio.Task[TaskOutcome] = asyncio.create_task(_run_command())
+        job.running.exec_task = exec_task
         exec_task.add_done_callback(_consume_task_exception)
 
+        def _current_stage() -> StopStage:
+            return "running" if job.handler_started else "not-started"
+
         while True:
-            if running.reason == "lost":
+            if job.early_outcome is not None:
                 if not exec_task.done():
                     exec_task.cancel()
-                return ("stopped", "lost", "running")
+                return job.early_outcome
+            if job.running.reason == "lost":
+                if not exec_task.done():
+                    exec_task.cancel()
+                return TaskOutcome(kind="stopped", stop="lost", stage=_current_stage())
 
             if exec_task.done():
+                if job.early_outcome is not None:
+                    return job.early_outcome
                 if exec_task.cancelled():
-                    return ("stopped", running.reason or "cancelled", "running")
+                    return TaskOutcome(
+                        kind="stopped",
+                        stop=job.running.reason or "cancelled",
+                        stage=_current_stage(),
+                    )
                 exc = exec_task.exception()
                 if exc is not None:
-                    return ("internal", None, "finished")
-                result = exec_task.result()
+                    return TaskOutcome(kind="internal", stage=_current_stage())
+                exec_outcome = exec_task.result()
+                if exec_outcome.kind != "finished":
+                    return exec_outcome
+                # If a pre-handler stop prevented the handler from starting, report that stop.
+                if not job.handler_started and job.running.reason is not None:
+                    return TaskOutcome(kind="stopped", stop=job.running.reason, stage="not-started")
                 # A handler that already returned keeps its result unless token or TTL expired.
-                due = due_task_stop(token_deadline_ms, ttl_deadline_ms, int(self._clock.now()))
+                due = due_task_stop(
+                    job.token_deadline_ms, job.ttl_deadline_ms, int(self._clock.now())
+                )
                 if due is not None:
-                    return ("stopped", due, "finished")
-                final_msg = take_progress()
+                    return TaskOutcome(
+                        kind="stopped",
+                        stop=due,
+                        stage="finished" if job.handler_started else "not-started",
+                    )
+                final_msg = job.take_progress()
                 if final_msg is not None:
                     with suppress(Exception):
                         await self.store.update(
-                            task_id,
-                            owner,
+                            job.id,
+                            job.owner,
                             TaskProgressChange(message=final_msg, at=int(self._clock.now())),
                         )
-                return ("finished", result, "finished")
+                return exec_outcome
 
             now = int(self._clock.now())
-            due = due_task_stop(token_deadline_ms, ttl_deadline_ms, now, run_deadline_ms)
-            if due is not None:
-                running.stop(due)
-
-            if running.reason is None:
-                msg = take_progress()
-                if msg is not None:
-                    with suppress(Exception):
-                        await self.store.update(
-                            task_id, owner, TaskProgressChange(message=msg, at=now)
+            # While an active question owns `waiting_for_input`, it normally enforces its own
+            # question/token/TTL deadlines and heartbeats — but keep independent deadline
+            # supervision active here so a stalled store operation cannot hold a run slot past
+            # token expiry, TTL, question expiry, or the run budget.
+            if job.waiting_for_input:
+                hard_due = due_task_stop(job.token_deadline_ms, job.ttl_deadline_ms, now, None)
+                if hard_due is not None:
+                    job.running.stop(hard_due)
+                elif job.running.reason is None:
+                    q_deadline = (
+                        min(job.active_question_deadline_ms, job.run_deadline_ms)
+                        if job.active_question_deadline_ms is not None
+                        else job.run_deadline_ms
+                    )
+                    if now >= q_deadline:
+                        # Wake a non-stalled `_ask_question` so it can observe any answer written
+                        # before the deadline; give it up to one check interval (capped at 1 s)
+                        # before concluding a store await is stalled, then recheck current
+                        # deadlines and stop state so a newly started follow-up question or a
+                        # concurrent cancel/token/TTL stop is never overwritten.
+                        grace_s = min(max(0.01, self.options.check_interval_ms / 1000.0), 1.0)
+                        job.running.notify_input()
+                        with suppress(TimeoutError, asyncio.CancelledError, Exception):
+                            await asyncio.wait_for(asyncio.shield(exec_task), timeout=grace_s)
+                        now_after = int(self._clock.now())
+                        hard_after = due_task_stop(
+                            job.token_deadline_ms, job.ttl_deadline_ms, now_after, None
                         )
-                heartbeat = getattr(self.store, "heartbeat", None)
-                if callable(heartbeat):
-                    with suppress(Exception):
-                        await heartbeat(task_id, owner, now)
-                try:
-                    current = await self.store.get(task_id, owner)
-                    if current is None or is_task_expired(current, now):
-                        running.stop("ttl-ended")
-                    elif is_terminal_task_status(current.status):
-                        running.stop("lost")
-                    elif current.cancel_requested:
-                        running.stop("cancelled")
-                except Exception:
-                    # Transient store read failure: try again on the next check.
-                    pass
+                        if hard_after is not None:
+                            job.running.stop(hard_after)
+                        else:
+                            cur_q_deadline = (
+                                min(job.active_question_deadline_ms, job.run_deadline_ms)
+                                if job.active_question_deadline_ms is not None
+                                else job.run_deadline_ms
+                            )
+                            if (
+                                not exec_task.done()
+                                and job.waiting_for_input
+                                and job.running.reason is None
+                                and now_after >= cur_q_deadline
+                            ):
+                                unanswered_fn = job.active_question_unanswered
+                                exec_task.cancel()
+                                err = (
+                                    unanswered_fn()
+                                    if unanswered_fn is not None
+                                    else confirm_unanswered_error(job.command_name)
+                                )
+                                return TaskOutcome(kind="finished", result=failure(err))
+            else:
+                due = due_task_stop(
+                    job.token_deadline_ms, job.ttl_deadline_ms, now, job.run_deadline_ms
+                )
+                if due is not None:
+                    job.running.stop(due)
 
-            reason = running.reason
+                if job.running.reason is None:
+                    msg = job.take_progress()
+                    if msg is not None:
+                        with suppress(Exception):
+                            await self.store.update(
+                                job.id, job.owner, TaskProgressChange(message=msg, at=now)
+                            )
+                    heartbeat = getattr(self.store, "heartbeat", None)
+                    if callable(heartbeat):
+                        with suppress(Exception):
+                            await heartbeat(job.id, job.owner, now)
+                    try:
+                        current = await self.store.get(job.id, job.owner)
+                        if current is None or is_task_expired(current, now):
+                            job.running.stop("ttl-ended")
+                        elif is_terminal_task_status(current.status):
+                            job.running.stop("lost")
+                        elif current.cancel_requested:
+                            job.running.stop("cancelled")
+                    except Exception:
+                        # Transient store read failure: try again on the next check.
+                        pass
+
+            reason = job.running.reason
             if reason in ("lost", "ttl-ended"):
                 if not exec_task.done():
                     exec_task.cancel()
-                return ("stopped", reason, "running")
+                return TaskOutcome(kind="stopped", stop=reason, stage=_current_stage())
             if exec_task.done():
                 continue
             if reason is not None:
                 if not exec_task.done():
                     exec_task.cancel()
-                return ("stopped", reason, "running")
+                if reason == "run-timeout" and job.relay_pending_wait and not job.handler_started:
+                    return TaskOutcome(
+                        kind="finished",
+                        result=failure(confirm_unanswered_error(job.command_name)),
+                    )
+                return TaskOutcome(kind="stopped", stop=reason, stage=_current_stage())
 
-            hard_deadline = min(ttl_deadline_ms, run_deadline_ms)
+            hard_deadline = min(job.ttl_deadline_ms, job.run_deadline_ms)
             nearest = (
-                min(token_deadline_ms, hard_deadline)
-                if token_deadline_ms is not None
+                min(job.token_deadline_ms, hard_deadline)
+                if job.token_deadline_ms is not None
                 else hard_deadline
             )
             until_ms = max(1, nearest - now)
             wait_s = min(self.options.check_interval_ms, until_ms) / 1000.0
 
-            stop_waiter = asyncio.create_task(running.stop_event.wait())
-            progress_waiter = asyncio.create_task(progress_event.wait())
+            stop_waiter = asyncio.create_task(job.running.stop_event.wait())
+            progress_waiter = asyncio.create_task(job.progress_event.wait())
             try:
                 await asyncio.wait(
                     {exec_task, stop_waiter, progress_waiter},
@@ -954,6 +1082,7 @@ class TaskRuntime:
                 for waiter in (stop_waiter, progress_waiter):
                     if not waiter.done():
                         waiter.cancel()
+                        waiter.add_done_callback(_consume_task_exception)
                     else:
                         _consume_task_exception(waiter)
 
@@ -1006,17 +1135,7 @@ class TaskRuntime:
         if view is not None:
             req_dec = view.decide_request()
             if req_dec != "proceed":
-                err = view.insufficient_scope(req_dec.forbidden)
-                raise MCPError(
-                    code=INVALID_REQUEST,
-                    message=err.message,
-                    data={
-                        "code": err.code,
-                        "suggestion": err.suggestion,
-                        "scopes": list(req_dec.forbidden),
-                        "retryable": False,
-                    },
-                )
+                raise _insufficient_scope_rpc_error(view, req_dec.forbidden)
 
         admitted = self._admitted_credentials()
         default_actor = (
@@ -1051,11 +1170,16 @@ class TaskRuntime:
         except (IncompleteCredentials, TypeError):
             logger.warning("refusing %s: incomplete credentials", method)
             raise _internal_rpc_error() from None
-        # The context the caller's request runs with, which the store's ``get_for`` receives:
-        # the actor the binding was made from, and only the credentials the server verified itself
-        # (``afd.server.Credentials``), never the SDK path's bare identity, which binds the owner
-        # but is not one.
+        # The context the caller's request runs with, which the store's ``get_for`` and
+        # ``approver`` predicate receive: the actor the binding was made from, and only the
+        # credentials the server verified itself (``afd.server.Credentials``), never the SDK
+        # path's bare identity, which binds the owner but is not one.
         context = copy.copy(hooked) if hooked is not None else CommandContext()
+        context.extra = {
+            **(copy_extra(context.extra) if isinstance(context.extra, Mapping) else {}),
+            "interface": "mcp",
+            "remote": True,
+        }
         context.actor = actor
         context.credentials = admitted
         return owner, view, context
@@ -1094,34 +1218,96 @@ class TaskRuntime:
         if needs_command and view is not None:
             decision = view.decide_task(record.command)
             if decision != "proceed":
-                from mcp import MCPError
-                from mcp_types import INVALID_REQUEST
-
-                err = view.insufficient_scope(decision.forbidden)
-                raise MCPError(
-                    code=INVALID_REQUEST,
-                    message=err.message,
-                    data={
-                        "code": err.code,
-                        "suggestion": err.suggestion,
-                        "scopes": list(decision.forbidden),
-                        "retryable": False,
-                    },
-                )
+                raise _insufficient_scope_rpc_error(view, decision.forbidden)
         return record
+
+    def _check_input_scope(self, view: ScopeView | None, record: TaskRecord) -> None:
+        if view is None:
+            return
+        snapshot = record.input_snapshot if record.has_input_snapshot else None
+        resolver_input = validated_input_for_resolver(snapshot) if view.has_resolver else snapshot
+        decision = view.decide_task_input(record.command, resolver_input)
+        if decision != "proceed":
+            raise _insufficient_scope_rpc_error(view, decision.forbidden)
 
     async def handle_get(self, ctx: Any, params: Any) -> Any:
         owner, view, caller = await self._resolve_caller("tasks/get", ctx, params.task_id)
         record = await self._find_task(
             owner, view, params.task_id, needs_command=True, caller=caller
         )
+        if record.status == "input_required" and record.pending_input is not None:
+            self._check_input_scope(view, record)
+            raw_caps = _request_client_capabilities(ctx)
+            req = record.pending_input.request
+            if not allows_request_elicitation_mode(req, raw_caps):
+                req_params = req.get("params")
+                mode: Literal["form", "url"] = (
+                    "url"
+                    if isinstance(req_params, Mapping) and req_params.get("mode") == "url"
+                    else "form"
+                )
+                raise missing_elicitation_capability(mode)
+            return _wire_detailed_task(record)
+        if record.status == "completed" and (
+            record.approval_refusal or has_approval_token_in_result(record.result)
+        ):
+            if record.approval_refusal and record.has_input_snapshot:
+                self._check_input_scope(view, record)
+            is_approver = False
+            if self._approver is not None:
+                try:
+                    is_approver = self._approver(caller) is True
+                except Exception:
+                    raise _internal_rpc_error() from None
+            if not is_approver and record.result is not None:
+                stripped = replace(record, result=strip_approval_token_from_result(record.result))
+                return _wire_detailed_task(stripped)
         return _wire_detailed_task(record)
 
     async def handle_update(self, ctx: Any, params: Any) -> Any:
         from mcp_types import EmptyResult
 
         owner, view, caller = await self._resolve_caller("tasks/update", ctx, params.task_id)
-        await self._find_task(owner, view, params.task_id, needs_command=True, caller=caller)
+        record = await self._find_task(
+            owner, view, params.task_id, needs_command=True, caller=caller
+        )
+        if (
+            not self.options.allow_input
+            or is_terminal_task_status(record.status)
+            or record.cancel_requested
+            or record.pending_input is None
+            or record.pending_input.answered
+            or record.answered_input is not None
+        ):
+            return EmptyResult()
+        responses = params.input_responses
+        if not isinstance(responses, Mapping) or record.pending_input.key not in responses:
+            return EmptyResult()
+        self._check_input_scope(view, record)
+        validated = validate_task_input_response(
+            record.pending_input.request,
+            responses[record.pending_input.key],
+        )
+        if validated is None:
+            return EmptyResult()
+        now = int(self._clock.now())
+        try:
+            res = await self.store.update(
+                record.id,
+                owner,
+                TaskInputAnsweredChange(
+                    key=record.pending_input.key,
+                    response=validated,
+                    at=now,
+                ),
+            )
+            applied = res if isinstance(res, bool) else None
+        except Exception:
+            raise _internal_rpc_error() from None
+        if applied is not False:
+            running = self._running.get(record.id)
+            if running is not None:
+                running.notify_input()
         return EmptyResult()
 
     async def handle_cancel(self, ctx: Any, params: Any) -> Any:
@@ -1197,21 +1383,3 @@ def _consume_task_exception(task: asyncio.Task[Any]) -> None:
     if not task.cancelled():
         with suppress(Exception):
             task.exception()
-
-
-__all__ = [
-    "TaskRuntime",
-    "bind_task_slot",
-    "completion_change",
-    "composite_task_error",
-    "current_task_slot",
-    "due_task_stop",
-    "is_created_task_sentinel",
-    "iso_timestamp",
-    "missing_tasks_capability",
-    "request_declares_tasks",
-    "task_limit_error",
-    "task_run_timeout_error",
-    "token_expired_error",
-    "unidentified_callers_error",
-]

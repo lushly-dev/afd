@@ -2,7 +2,6 @@
 	"description": "Specification-authored shared cases for asking a person in an AFD task (spec/tasks.md, \"Asking a person in a task\", pending tasks profile 1.1; #2507). Every language implementing tasks (TypeScript, Python, Rust) loads this file and runs each case against its server and task store. Languages still implementing the feature stay listed in `gaps` until they pass all cases.",
 	"spec": "spec/tasks.md#asking-a-person-in-a-task",
 	"gaps": {
-		"python": "Pending #2507 phase 2 (Python server and client task input_required support)",
 		"rust": "Pending #2507 phase 3 (Rust server task input_required support)",
 		"cpp": "Not applicable: C++ does not serve MCP Tasks"
 	},

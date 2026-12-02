@@ -289,42 +289,48 @@ def test_registration_refuses_task_beside_person_gates_and_invalid_values():
         async def _bad(input: Any):
             return success({})
 
+    # Default server (allow_input=False) refuses gated task commands at registration
     # Beside confirm_prompt
     for support in ("optional", "required"):
-        with pytest.raises(ValueError, match="confirm_prompt"):
 
-            @define_command(
-                name="job-confirm",
-                description="Confirm",
-                confirm_prompt="Sure?",
-                task=support,  # type: ignore[arg-type]
-            )
-            async def _c(input: Any):
-                return success({})
+        @define_command(
+            name=f"job-confirm-{support}",
+            description="Confirm",
+            confirm_prompt="Sure?",
+            task=support,  # type: ignore[arg-type]
+        )
+        async def _c(input: Any):
+            return success({})
+
+        with pytest.raises(ValueError, match="confirm_prompt"):
+            create_server("no-input-confirm").register(_c)
 
     # Beside approval="required" or callable approval
     for support in ("optional", "required"):
+
+        @define_command(
+            name=f"job-approve-{support}",
+            description="Approve",
+            approval="required",
+            task=support,  # type: ignore[arg-type]
+        )
+        async def _a(input: Any):
+            return success({})
+
         with pytest.raises(ValueError, match="approval"):
+            create_server("no-input-approve").register(_a)
 
-            @define_command(
-                name="job-approve",
-                description="Approve",
-                approval="required",
-                task=support,  # type: ignore[arg-type]
-            )
-            async def _a(input: Any):
-                return success({})
+        @define_command(
+            name=f"job-cond-{support}",
+            description="Conditional",
+            approval=lambda _inp, _ctx: "required",
+            task=support,  # type: ignore[arg-type]
+        )
+        async def _cond(input: Any):
+            return success({})
 
         with pytest.raises(ValueError, match="approval"):
-
-            @define_command(
-                name="job-cond",
-                description="Conditional",
-                approval=lambda _inp, _ctx: "required",
-                task=support,  # type: ignore[arg-type]
-            )
-            async def _cond(input: Any):
-                return success({})
+            create_server("no-input-cond").register(_cond)
 
     # Core registry refuses confirmation_mode attribute as well
     reg = create_command_registry()

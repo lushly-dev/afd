@@ -66,6 +66,8 @@ class _RelayCarrier:
     validated_input: tuple[str, Any] | None = None
     task_input: tuple[str, Any] | None = None
     dispatch_admission: RelayDispatchAdmission | None = None
+    before_task_handler: Callable[[], Any] | None = None
+    task_input_snapshot: tuple[str, str] | None = None
     context_fields_validated: bool = False
     transferred: bool = False
 
@@ -143,7 +145,8 @@ def clear_relay_evidence(context: Any) -> None:
         carrier.evidence = None
         carrier.validated_input = None
         carrier.task_input = None
-        if carrier.dispatch_admission is None:
+        carrier.task_input_snapshot = None
+        if carrier.dispatch_admission is None and carrier.before_task_handler is None:
             _pop_locked(context)
 
 
@@ -244,6 +247,50 @@ def pop_relay_dispatch_admission(context: Any) -> RelayDispatchAdmission | None:
         admission = carrier.dispatch_admission
         carrier.dispatch_admission = None
         return admission
+
+
+def attach_before_task_handler(context: Any, barrier: Callable[[], Any]) -> None:
+    """Attach a one-shot async ``handler-started`` barrier for an MCP task run."""
+    with _LOCK:
+        _get_or_create_locked(context).before_task_handler = barrier
+
+
+def pop_before_task_handler(context: Any) -> Callable[[], Any] | None:
+    """Pop the one-shot ``handler-started`` barrier into the engine's dispatch closure."""
+    if context is None:
+        return None
+    with _LOCK:
+        carrier = _get_locked(context)
+        if carrier is None or carrier.before_task_handler is None:
+            return None
+        barrier = carrier.before_task_handler
+        carrier.before_task_handler = None
+        return barrier
+
+
+def attach_task_input_snapshot(context: Any, command: str, canonical: str) -> None:
+    """Attach the canonical JSON snapshot of a task's validated input for the approval step."""
+    with _LOCK:
+        _get_or_create_locked(context).task_input_snapshot = (command, canonical)
+
+
+def task_input_snapshot_of(context: Any) -> tuple[str, str] | None:
+    """Read the canonical JSON snapshot attached for an MCP task run, if any."""
+    if context is None:
+        return None
+    with _LOCK:
+        carrier = _get_locked(context)
+        return carrier.task_input_snapshot if carrier is not None else None
+
+
+def clear_task_input_snapshot(context: Any) -> None:
+    """Clear the task input snapshot before the handler runs."""
+    if context is None:
+        return
+    with _LOCK:
+        carrier = _get_locked(context)
+        if carrier is not None:
+            carrier.task_input_snapshot = None
 
 
 def transfer_relay_state(source: Any, target: Any) -> None:
