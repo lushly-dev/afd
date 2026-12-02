@@ -254,6 +254,7 @@ to 2026-11-18; a row there is still edited in place when its status changes, unl
 | Date | Raised by | Follow-up | Status |
 | --- | --- | --- | --- |
 | 2026-11-30 | Phase 6 step 4c ([#3308](https://github.com/lushly-dev/afd/issues/3308)) | PostgreSQL schema v1 has no B1 records-lane tables (`lane`, `standing`, `matching`, `quota`), so `PgDocumentStore`'s lane/standing/own methods return `Unsupported` in step 4c; add the PostgreSQL records-lane schema/implementation and certify the four groups ahead of step 4f certification | Done 2026-12-01 in [#3685](https://github.com/lushly-dev/afd/pull/3685) (`eb120fa`, [#3655](https://github.com/lushly-dev/afd/issues/3655)): schema v2, all 12 methods, 60/60 `lane`/`standing`/`matching`/`quota` conformance cases passing on PostgreSQL + SoftHSM |
+| 2026-12-01 | Phase 6 step 6 ([#3702](https://github.com/lushly-dev/afd/issues/3702)) | Stream PostgreSQL archive snapshot export, digests and import without buffering `Vec<ArchiveItem>` | In progress on `t3/umbel-pg-streaming-archive-3702`: pinned MVCC `NO SCROLL` cursor streaming (`archive_stream.rs`, `memory/archive_stream.rs`) and bounded-batch streaming import (`archive.rs`, `memory/archive_import.rs`), keeping payloads bounded per batch and O(N) to lightweight sorted keys/metadata; see [spec](phases/6-backends/spec.md#amendments-from-step-6) |
 
 ### Follow-ups: the plugin contract, worlds and the component journal
 

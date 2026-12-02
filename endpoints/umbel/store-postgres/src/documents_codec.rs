@@ -290,6 +290,10 @@ pub(crate) fn seal_document_row(
     })
 }
 
+/// Column list for selecting only lightweight document key/mirror columns (4 columns, no TOAST
+/// `sealed_body` or `sealed_meta`) during streaming snapshot pass 1.
+pub(crate) const DOC_KEY_SELECT: &str = "id_lookup, epoch, wrapped_key, sealed_mirror";
+
 /// Column list for selecting document rows without `sealed_body` (16 columns, indices 0..=15).
 pub(crate) const DOC_HEAD_SELECT: &str = "id_lookup, rev, epoch, collection, doc_type, status, \
      sensitivity, flags, padded_size, updated_at, trace_id, access, wrapped_key, sealed_id, \
@@ -300,6 +304,25 @@ pub(crate) const DOC_HEAD_SELECT: &str = "id_lookup, rev, epoch, collection, doc
 pub(crate) const DOC_FULL_SELECT: &str = "id_lookup, rev, epoch, collection, doc_type, status, \
      sensitivity, flags, padded_size, updated_at, trace_id, access, wrapped_key, sealed_id, \
      sealed_meta, sealed_mirror, sealed_body";
+
+/// Open only the document id and `id_lookup` from a row selected with [`DOC_KEY_SELECT`] so
+/// streaming snapshots can sort document ids in UTF-8 order without reading `sealed_body`.
+pub(crate) fn open_document_key_only(
+    row: &Row,
+    space_id: &str,
+    keys: &EpochKeyMap,
+) -> Result<(String, Vec<u8>), StoreError> {
+    let id_lookup: Vec<u8> = row.get(0);
+    let epoch = parse_epoch_i64(row.get(1))?;
+    let wrapped_key: Vec<u8> = row.get(2);
+    let sealed_mirror: Vec<u8> = row.get(3);
+
+    let (ek, _) = keys.get(&epoch).ok_or(StoreError::EpochMissing { epoch })?;
+    let dk = unwrap_data_key(ek, space_id, epoch, "documents", &id_lookup, &wrapped_key)?;
+    let (mirror, _): (DocumentMirror, _) =
+        open_mirror(&dk, space_id, "documents", AAD_VERSION_V2, &sealed_mirror)?;
+    Ok((mirror.id, id_lookup))
+}
 
 /// Open and verify a document row selected with [`DOC_HEAD_SELECT`] or [`DOC_FULL_SELECT`].
 pub(crate) fn open_document_head(
@@ -551,9 +574,81 @@ pub(crate) fn seal_record_row(
     })
 }
 
+/// Column list for selecting lightweight record key/mirror columns (7 columns, no TOAST
+/// `sealed_body` or `sealed_meta`) during streaming snapshot pass 1.
+pub(crate) const RECORD_KEY_SELECT: &str =
+    "rec_uid, ns, kind, id_lookup, epoch, wrapped_key, sealed_mirror";
+
+/// Column list for inspecting legacy v1 `records.sealed_meta.standing.decl` without reading
+/// `sealed_body` (8 columns, only queried for kinds absent from `record_kinds`).
+pub(crate) const RECORD_META_ONLY_SELECT: &str =
+    "ns, kind, id_lookup, rev, epoch, wrapped_key, sealed_meta, sealed_mirror";
+
 /// Column list for selecting full record rows (13 columns, indices 0..=12).
 pub(crate) const RECORD_FULL_SELECT: &str = "ns, kind, id_lookup, rev, epoch, updated_at, \
      trace_id, access, wrapped_key, sealed_id, sealed_body, sealed_meta, sealed_mirror";
+
+/// Open only `((ns, kind, id), rec_uid)` from a row selected with [`RECORD_KEY_SELECT`] without
+/// reading `sealed_body` or `sealed_meta`.
+pub(crate) fn open_record_key_only(
+    row: &Row,
+    space_id: &str,
+    keys: &EpochKeyMap,
+) -> Result<((String, String, String), i64), StoreError> {
+    let rec_uid: i64 = row.get(0);
+    let ns: String = row.get(1);
+    let kind: String = row.get(2);
+    let id_lookup: Vec<u8> = row.get(3);
+    let epoch = parse_epoch_i64(row.get(4))?;
+    let wrapped_key: Vec<u8> = row.get(5);
+    let sealed_mirror: Vec<u8> = row.get(6);
+
+    let (ek, _) = keys.get(&epoch).ok_or(StoreError::EpochMissing { epoch })?;
+    let row_pk = composite_row_pk(&[ns.as_bytes(), kind.as_bytes(), &id_lookup]);
+    let dk = unwrap_data_key(ek, space_id, epoch, "records", &row_pk, &wrapped_key)?;
+    let (mirror, _): (RecordMirror, _) =
+        open_mirror(&dk, space_id, "records", AAD_VERSION_V2, &sealed_mirror)?;
+    Ok(((mirror.ns, mirror.kind, mirror.id), rec_uid))
+}
+
+/// Open only the legacy v1 `standing.decl` from a row selected with [`RECORD_META_ONLY_SELECT`]
+/// without decrypting `sealed_body`.
+pub(crate) fn open_record_standing_decl_only(
+    row: &Row,
+    space_id: &str,
+    keys: &EpochKeyMap,
+) -> Result<Option<Value>, StoreError> {
+    let ns: String = row.get(0);
+    let kind: String = row.get(1);
+    let id_lookup: Vec<u8> = row.get(2);
+    let rev = parse_rev_i64(row.get(3))?;
+    let epoch = parse_epoch_i64(row.get(4))?;
+    let wrapped_key: Vec<u8> = row.get(5);
+    let sealed_meta: Vec<u8> = row.get(6);
+    let sealed_mirror: Vec<u8> = row.get(7);
+
+    let (ek, _) = keys.get(&epoch).ok_or(StoreError::EpochMissing { epoch })?;
+    let row_pk = composite_row_pk(&[ns.as_bytes(), kind.as_bytes(), &id_lookup]);
+    let dk = unwrap_data_key(ek, space_id, epoch, "records", &row_pk, &wrapped_key)?;
+    let (mirror, _): (RecordMirror, _) =
+        open_mirror(&dk, space_id, "records", AAD_VERSION_V2, &sealed_mirror)?;
+    let target = record_target(&mirror.ns, &mirror.kind, &mirror.id);
+    let meta_bytes = open_value(
+        &dk,
+        &ValueAad {
+            space_id,
+            table: "records",
+            row_id: &target,
+            rev,
+            column: "sealed_meta",
+        },
+        &sealed_meta,
+        PaddingBucket::Content,
+    )?;
+    let meta: StoredRecordMeta = serde_json::from_slice(&meta_bytes)
+        .map_err(|e| StoreError::Corrupt(format!("stored record meta json: {e}")))?;
+    Ok(meta.standing.and_then(|s| s.get("decl").cloned()))
+}
 
 /// Open and verify a record row selected with [`RECORD_FULL_SELECT`].
 pub(crate) fn open_record_full(

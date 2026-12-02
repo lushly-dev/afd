@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
-use tokio_postgres::{Client, IsolationLevel, Transaction};
+use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 use umbel_store::{Rev, StoreError};
 
 use crate::error::map_pg_error;
@@ -271,6 +271,39 @@ pub async fn lock_head(tx: &Transaction<'_>, schema: &SchemaName) -> Result<Head
     parse_head_row(&row)
 }
 
+/// Read `<schema>.head` on any [`GenericClient`] (pooled transaction or dedicated client) without
+/// locking and without rejecting retired spaces.
+pub(crate) async fn read_head_raw_client<C: GenericClient>(
+    client: &C,
+    schema: &SchemaName,
+) -> Result<HeadRow, StoreError> {
+    let sql = format!(
+        "SELECT {HEAD_SELECT_COLS} FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1",
+        s = schema.as_str()
+    );
+    let row = client
+        .query_opt(&sql, &[])
+        .await
+        .map_err(|e| map_pg_error(&e))?
+        .ok_or_else(|| StoreError::Corrupt(format!("missing {s}.head row", s = schema.as_str())))?;
+    parse_head_row(&row)
+}
+
+/// Read `<schema>.head` on any [`GenericClient`], refusing retired spaces with
+/// [`StoreError::Retired`].
+pub(crate) async fn check_readable_head_client<C: GenericClient>(
+    client: &C,
+    schema: &SchemaName,
+) -> Result<HeadRow, StoreError> {
+    let head = read_head_raw_client(client, schema).await?;
+    if head.retired_move_id.is_some() {
+        return Err(StoreError::Retired {
+            to: head.retired_target,
+        });
+    }
+    Ok(head)
+}
+
 /// Read `<schema>.head` without locking and without rejecting retired spaces (for admin
 /// `retire_resume` and rotation reconciliation).
 ///
@@ -280,16 +313,7 @@ pub(crate) async fn read_head_raw(
     tx: &Transaction<'_>,
     schema: &SchemaName,
 ) -> Result<HeadRow, StoreError> {
-    let sql = format!(
-        "SELECT {HEAD_SELECT_COLS} FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1",
-        s = schema.as_str()
-    );
-    let row = tx
-        .query_opt(&sql, &[])
-        .await
-        .map_err(|e| map_pg_error(&e))?
-        .ok_or_else(|| StoreError::Corrupt(format!("missing {s}.head row", s = schema.as_str())))?;
-    parse_head_row(&row)
+    read_head_raw_client(tx, schema).await
 }
 
 /// Read the space's `<schema>.head` row without locking, refusing retired spaces with
@@ -301,13 +325,7 @@ pub async fn check_readable_head(
     tx: &Transaction<'_>,
     schema: &SchemaName,
 ) -> Result<HeadRow, StoreError> {
-    let head = read_head_raw(tx, schema).await?;
-    if head.retired_move_id.is_some() {
-        return Err(StoreError::Retired {
-            to: head.retired_target,
-        });
-    }
-    Ok(head)
+    check_readable_head_client(tx, schema).await
 }
 
 /// Lock `<schema>.head`, reject frozen or retired spaces, and atomically allocate the next dense,
