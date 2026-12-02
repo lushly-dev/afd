@@ -21,8 +21,11 @@ use crate::list::identity;
 use crate::pack::{self, Library};
 use crate::{Settings, fail, input, scan, select};
 
-/// The fixed note every answer carries (amendment A30).
+/// The fixed note of every answer with no copied regions (amendment A30).
 pub(crate) const NOTE: &str = "Read as text: nothing was rendered or run. This compares tag and attribute names with the pack's declarations and nothing more, so a clean answer does not mean the page works. Specimen's story checks (`pnpm test:stories`) render the components and are the real check.";
+
+/// [`NOTE`] for a page with copied regions, whose revisions are compared too (amendment A31.7).
+const NOTE_COPIES: &str = "Read as text: nothing was rendered or run. This compares tag and attribute names with the pack's declarations, and each copied region's marked revision with the pack's copy, and nothing more: it does not read a region's markup against the copy, and a clean answer does not mean the page works. Specimen's story checks (`pnpm test:stories`) render the components and are the real check.";
 
 /// At most this many findings in an answer; `count` says how many there were.
 const MAX_FINDINGS: usize = 256;
@@ -748,7 +751,7 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         let mut data = json!({
             "read": "text",
             "rendered": false,
-            "note": NOTE,
+            "note": if has_copies { NOTE_COPIES } else { NOTE },
             "libraries": identities,
             "checked": {
                 "elements": report.elements,

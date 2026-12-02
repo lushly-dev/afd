@@ -691,7 +691,7 @@ async fn pattern_commands_edge_cases_format_1_facets_minimum_basis_verified_and_
 
 /// Adds `empty-collection` (with complete saved copy `collection-empty` and optional extra copies)
 /// plus `collection-list` (with zero packed copies, modeling draft exclusion) to `example`.
-fn add_saved_copy_patterns(pack: &mut Pack, extra_copies: &[serde_json::Value]) {
+pub(crate) fn add_saved_copy_patterns(pack: &mut Pack, extra_copies: &[serde_json::Value]) {
     let rev1 = format!("sha256:{}", "1".repeat(64));
     let fp1 = format!("sha256:{}", "a".repeat(64));
     let mut copy_impls = vec![json!({

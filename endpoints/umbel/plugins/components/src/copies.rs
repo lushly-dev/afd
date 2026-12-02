@@ -3,7 +3,7 @@
 //!
 //! Extracts both `data-pattern-copy="<library>/<pattern>/<name> <revision>"` attributes on any
 //! start tag and `<!-- pattern-copy: <library>/<pattern>/<name> <revision> -->` comments in one
-//! linear forward pass with an explicit stack and no regular expression over `source`. Every
+//! linear forward pass that finds each by its own text, with no regular expression. Every
 //! parsed identifier is validated against `PACK_PATTERNS` (`LIBRARY`, `PATTERN`, `COPY_NAME`,
 //! `DIGEST`) and scanned with `umbel-scan` (separators read as spaces, across segment boundaries,
 //! D153); any failing or flagged marker is dropped.
@@ -137,6 +137,22 @@ pub(crate) struct ExtractedCopies {
     pub(crate) invalid: usize,
 }
 
+impl ExtractedCopies {
+    /// Keeps a valid marker or counts an invalid one, and says whether it was valid.
+    fn take(&mut self, parsed: MarkerParse) -> bool {
+        match parsed {
+            MarkerParse::Valid(marker) => {
+                self.markers.push(marker);
+                true
+            }
+            MarkerParse::Invalid => {
+                self.invalid += 1;
+                false
+            }
+        }
+    }
+}
+
 /// Validates `<library>/<pattern>/<name> <revision>` against `PACK_PATTERNS` and `umbel-scan`.
 pub(crate) fn parse_marker(payload: &str, line: usize) -> MarkerParse {
     let mut parts = payload.split_ascii_whitespace();
@@ -179,14 +195,6 @@ pub(crate) fn parse_marker(payload: &str, line: usize) -> MarkerParse {
         line,
         revision: revision.to_owned(),
     })
-}
-
-/// Inspects the body of a closed HTML comment (`<!-- <body...> -->`). Returns `None` for normal
-/// comments that do not begin with `pattern-copy:`; otherwise returns the marker validation result.
-pub(crate) fn parse_comment_marker(comment_body: &str, line: usize) -> Option<MarkerParse> {
-    let trimmed = comment_body.trim_ascii_start();
-    let rest = trimmed.strip_prefix(COMMENT_PREFIX)?;
-    Some(parse_marker(rest, line))
 }
 
 /// Resolves one validated provenance marker against `libraries`, honoring `approvalStatus`.
@@ -266,14 +274,6 @@ pub(crate) fn outdated_counts(copies: &[ResolvedCopy]) -> (usize, usize) {
     (differs, unknown)
 }
 
-fn is_space(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c)
-}
-
-fn in_html_tag_name(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-}
-
 struct Lines<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -293,255 +293,133 @@ impl Lines<'_> {
     }
 }
 
-/// Explicit-stack frame for the linear provenance scanner.
-enum Frame {
-    /// Inside an open start tag (`<tagname ...`), buffering `data-pattern-copy` attributes until
-    /// its closing `>` confirms the tag is not a stray `<ident` fragment.
-    Tag { pending: Vec<(usize, MarkerParse)> },
-    /// Inside a `{...}` or `${...}` expression within a start tag or quoted attribute, keeping
-    /// nested `<...>` tags and `<!-- ... -->` comments visible to the scanner.
-    Expr { depth: usize },
-    /// Inside a quoted attribute value of a non-`data-pattern-copy` attribute, so literal
-    /// `data-pattern-copy="..."` text inside another attribute's value is not mistaken for a real
-    /// attribute while `${...}` template expressions inside it are still scanned.
-    AttrQuote { quote: u8 },
+/// The marking comment at `index`, where `<!--` is: its payload and the index just past it. `None`
+/// for any other comment, whose content is read like the rest of the page. A payload holds no `<`
+/// or `>`, so the search for its end stops at either, and one that does not close is malformed.
+fn marking_comment(source: &str, index: usize) -> Option<(&str, usize)> {
+    let rest = source.get(index + 4..)?.trim_ascii_start();
+    let payload = rest.strip_prefix(COMMENT_PREFIX)?;
+    let length = payload
+        .bytes()
+        .position(|byte| matches!(byte, b'<' | b'>'))
+        .unwrap_or(payload.len());
+    let end = source.len() - payload.len() + length + 1;
+    let (payload, rest) = payload.split_at(length);
+    let closed = payload
+        .strip_suffix("--")
+        .or_else(|| payload.strip_suffix("--!"))
+        .filter(|_| rest.starts_with('>'))
+        .unwrap_or_default();
+    Some((closed, end))
 }
 
-/// Extracts all provenance markers from `source` in one linear forward pass with an explicit stack
-/// and no regex over `source` (Amendments A31.5 and A31.7). Shared by `components-brief` and
-/// `components-check`.
+/// One `data-pattern-copy` in a source, by what follows its name.
+enum Attribute<'a> {
+    /// No `=`: prose or code that only names the attribute.
+    Named,
+    /// `=` and no quoted value: an expression, or a bare or unclosed one.
+    Unquoted,
+    /// The value, and the index of its first byte.
+    Quoted(&'a str, usize),
+}
+
+/// Reads past the attribute's name, which ends at `from`.
+fn attribute(source: &str, from: usize) -> Attribute<'_> {
+    let bytes = source.as_bytes();
+    let space = |mut index: usize| {
+        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        index
+    };
+    let equals = space(from);
+    if bytes.get(equals) != Some(&b'=') {
+        return Attribute::Named;
+    }
+    let mut open = space(equals + 1);
+    // A literal in JSX's `{…}` or a template's `${…}`, and a quote escaped in a script's string.
+    open += usize::from(bytes[open..].starts_with(b"${"));
+    if bytes.get(open) == Some(&b'{') {
+        open = space(open + 1);
+    }
+    let escaped = bytes.get(open) == Some(&b'\\');
+    open += usize::from(escaped);
+    let Some(quote) = bytes.get(open).filter(|b| matches!(b, b'"' | b'\'' | b'`')) else {
+        return Attribute::Unquoted;
+    };
+    let start = open + 1;
+    bytes[start..]
+        .iter()
+        .position(|byte| byte == quote)
+        .and_then(|length| source.get(start..start + length))
+        .map_or(Attribute::Unquoted, |value| {
+            let value = if escaped {
+                value.strip_suffix('\\').unwrap_or(value)
+            } else {
+                value
+            };
+            Attribute::Quoted(value, start)
+        })
+}
+
+/// Whether the attribute's name starts at `index`, where one can start in a tag: not inside a
+/// longer name (`x-data-pattern-copy`) or a binding (`:data-pattern-copy`).
+fn names_attribute(bytes: &[u8], index: usize) -> bool {
+    bytes
+        .get(index..index + ATTR_NAME.len())
+        .is_some_and(|name| name.eq_ignore_ascii_case(ATTR_NAME.as_bytes()))
+        && index.checked_sub(1).is_none_or(|before| {
+            bytes[before].is_ascii_whitespace()
+                || matches!(bytes[before], b'/' | b'"' | b'\'' | b'`' | b'}')
+        })
+}
+
+/// Extracts all provenance markers from `source`, in source order, for `components-brief` and
+/// `components-check` (Amendments A31.5 and A31.7). One forward pass with no regular expression,
+/// which finds a marker by its own text and reads no markup or code around it. A page may be HTML,
+/// JSX or a script's templates, where a region can sit in a tag's expression and a stray quote, `<`
+/// or `<!--` means nothing, so a reader that followed the syntax could silently miss an outdated
+/// region. A marker in a page's text, a script's string or a commented-out region is read too: an
+/// entry too many is seen, and a missed one is not.
 pub(crate) fn extract_from_source(source: &str) -> ExtractedCopies {
     let bytes = source.as_bytes();
-    let mut committed: Vec<(usize, MarkerParse)> = Vec::new();
-    let mut stack: Vec<Frame> = Vec::new();
     let mut lines = Lines {
         bytes,
         at: 0,
         line: 1,
     };
-    let mut index = 0;
-
-    while index < bytes.len() {
-        match stack.last_mut() {
-            None | Some(Frame::Expr { .. }) => {
-                if bytes[index..].starts_with(b"<!--") {
-                    let open = index;
-                    if let Some(rel) = bytes[index + 4..]
-                        .windows(3)
-                        .position(|window| window == b"-->")
-                    {
-                        let body_end = index + 4 + rel;
-                        if let Some(body) = source.get(open + 4..body_end)
-                            && let Some(parsed) = parse_comment_marker(body, lines.of(open))
-                        {
-                            committed.push((open, parsed));
-                        }
-                        index = body_end + 3;
-                    } else {
-                        break;
-                    }
-                    continue;
-                }
-                if let Some(Frame::Expr { depth }) = stack.last_mut() {
-                    if bytes[index] == b'{' {
-                        *depth += 1;
-                        index += 1;
-                        continue;
-                    }
-                    if bytes[index] == b'}' {
-                        if *depth == 1 {
-                            stack.pop();
-                        } else {
-                            *depth -= 1;
-                        }
-                        index += 1;
-                        continue;
-                    }
-                }
-                if bytes[index] == b'<' {
-                    let start = index + 1;
-                    if bytes.get(start).is_some_and(u8::is_ascii_alphabetic) {
-                        let mut end = start + 1;
-                        while end < bytes.len() && in_html_tag_name(bytes[end]) {
-                            end += 1;
-                        }
-                        let ends_name = bytes
-                            .get(end)
-                            .is_none_or(|b| is_space(*b) || matches!(b, b'>' | b'/'));
-                        if ends_name {
-                            stack.push(Frame::Tag {
-                                pending: Vec::new(),
-                            });
-                            index = end;
-                            continue;
-                        }
-                    }
-                }
-                index += 1;
-            }
-            Some(Frame::AttrQuote { quote }) => {
-                let q = *quote;
-                if bytes[index] == q {
-                    stack.pop();
-                    index += 1;
-                } else if bytes[index] == b'$' && bytes.get(index + 1) == Some(&b'{') {
-                    stack.push(Frame::Expr { depth: 1 });
-                    index += 2;
-                } else {
-                    index += 1;
-                }
-            }
-            Some(Frame::Tag { .. }) => {
-                while index < bytes.len() && is_space(bytes[index]) {
-                    index += 1;
-                }
-                let Some(&byte) = bytes.get(index) else {
-                    break;
-                };
-                match byte {
-                    b'>' => {
-                        if let Some(Frame::Tag { pending }) = stack.pop() {
-                            committed.extend(pending);
-                        }
-                        index += 1;
-                        continue;
-                    }
-                    b'<' => {
-                        // Unclosed candidate tag (e.g. stray `a <b` or comment `<section`):
-                        // discard it and let the enclosing frame inspect this `<`.
-                        stack.pop();
-                        continue;
-                    }
-                    b'/' | b'=' => {
-                        index += 1;
-                        continue;
-                    }
-                    b'$' if bytes.get(index + 1) == Some(&b'{') => {
-                        stack.push(Frame::Expr { depth: 1 });
-                        index += 2;
-                        continue;
-                    }
-                    b'{' => {
-                        stack.push(Frame::Expr { depth: 1 });
-                        index += 1;
-                        continue;
-                    }
-                    // Bare stray quotes (not preceded by `=`, e.g. `don't` in a comment after
-                    // `<section`) are never attribute values and must not swallow following markup.
-                    b'"' | b'\'' => {
-                        index += 1;
-                        continue;
-                    }
-                    _ => {}
-                }
-
-                let name_start = index;
-                while index < bytes.len() {
-                    let b = bytes[index];
-                    if is_space(b) || matches!(b, b'=' | b'>' | b'/' | b'"' | b'\'' | b'<' | b'{') {
-                        break;
-                    }
-                    if b == b'$' && bytes.get(index + 1) == Some(&b'{') {
-                        break;
-                    }
-                    index += 1;
-                }
-                let partial = bytes.get(index) == Some(&b'{') || bytes.get(index) == Some(&b'$');
-                let is_copy_attr = !partial
-                    && source
-                        .get(name_start..index)
-                        .is_some_and(|s| s.eq_ignore_ascii_case(ATTR_NAME));
-
-                let mut after = index;
-                while after < bytes.len() && is_space(bytes[after]) {
-                    after += 1;
-                }
-                if bytes.get(after) != Some(&b'=') {
-                    if is_copy_attr && let Some(Frame::Tag { pending }) = stack.last_mut() {
-                        pending.push((name_start, MarkerParse::Invalid));
-                    }
-                    continue;
-                }
-                index = after + 1;
-                while index < bytes.len() && is_space(bytes[index]) {
-                    index += 1;
-                }
-                match bytes.get(index) {
-                    Some(&q @ (b'"' | b'\'')) => {
-                        if is_copy_attr {
-                            let val_start = index + 1;
-                            let mut val_end = val_start;
-                            while val_end < bytes.len()
-                                && bytes[val_end] != q
-                                && bytes[val_end] != b'<'
-                            {
-                                val_end += 1;
-                            }
-                            if bytes.get(val_end) == Some(&q) {
-                                let line = lines.of(name_start);
-                                let parsed = source
-                                    .get(val_start..val_end)
-                                    .map_or(MarkerParse::Invalid, |payload| {
-                                        parse_marker(payload, line)
-                                    });
-                                if let Some(Frame::Tag { pending }) = stack.last_mut() {
-                                    pending.push((name_start, parsed));
-                                }
-                                index = val_end + 1;
-                            } else {
-                                // Unclosed quote before `<` or EOF: resume at `<` / EOF so
-                                // subsequent markup is never swallowed.
-                                index = val_end;
-                            }
-                        } else {
-                            stack.push(Frame::AttrQuote { quote: q });
-                            index += 1;
-                        }
-                    }
-                    Some(b'$') if bytes.get(index + 1) == Some(&b'{') => {
-                        if is_copy_attr && let Some(Frame::Tag { pending }) = stack.last_mut() {
-                            pending.push((name_start, MarkerParse::Invalid));
-                        }
-                        stack.push(Frame::Expr { depth: 1 });
-                        index += 2;
-                    }
-                    Some(b'{') => {
-                        if is_copy_attr && let Some(Frame::Tag { pending }) = stack.last_mut() {
-                            pending.push((name_start, MarkerParse::Invalid));
-                        }
-                        stack.push(Frame::Expr { depth: 1 });
-                        index += 1;
-                    }
-                    Some(b'>') | None => {
-                        if is_copy_attr && let Some(Frame::Tag { pending }) = stack.last_mut() {
-                            pending.push((name_start, MarkerParse::Invalid));
-                        }
-                    }
-                    Some(_) => {
-                        if is_copy_attr && let Some(Frame::Tag { pending }) = stack.last_mut() {
-                            pending.push((name_start, MarkerParse::Invalid));
-                        }
-                        while index < bytes.len()
-                            && !is_space(bytes[index])
-                            && !matches!(bytes[index], b'>' | b'<' | b'{')
-                            && !(bytes[index] == b'$' && bytes.get(index + 1) == Some(&b'{'))
-                        {
-                            index += 1;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Preserve exact source order even when an inner JSX prop tag closed before its enclosing tag.
-    committed.sort_by_key(|(offset, _)| *offset);
-
     let mut out = ExtractedCopies::default();
-    for (_, parsed) in committed {
-        match parsed {
-            MarkerParse::Valid(marker) => out.markers.push(marker),
-            MarkerParse::Invalid => out.invalid += 1,
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index..].starts_with(b"<!--") {
+            let at = index;
+            index += 4;
+            if let Some((payload, end)) = marking_comment(source, at)
+                && out.take(parse_marker(payload, lines.of(at)))
+            {
+                index = end;
+            }
+            continue;
+        }
+        if !names_attribute(bytes, index) {
+            index += 1;
+            continue;
+        }
+        let at = index;
+        index += ATTR_NAME.len();
+        match attribute(source, index) {
+            Attribute::Named => {}
+            Attribute::Unquoted => out.invalid += 1,
+            Attribute::Quoted(value, start) => {
+                // Go on from inside a malformed value, so a stray quote cannot hide the next
+                // marker. The next value in the same kind of quote starts past this one's end, so
+                // the searches for one kind never overlap.
+                index = if out.take(parse_marker(value, lines.of(at))) {
+                    start + value.len() + 1
+                } else {
+                    start
+                };
+            }
         }
     }
     out
@@ -550,6 +428,7 @@ pub(crate) fn extract_from_source(source: &str) -> ExtractedCopies {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stamp;
 
     fn rev(ch: char) -> String {
         format!("sha256:{}", std::iter::repeat_n(ch, 64).collect::<String>())
@@ -564,11 +443,11 @@ mod tests {
             "<section data-pattern-copy=\"example/empty-collection/collection-empty {r1}\">\n\
              <!-- pattern-copy: example/empty-collection/multi-root {r2} -->\n\
              <div DATA-PATTERN-COPY='example/dialog.modal/confirm-delete\n\t{r3}'></div>\n\
-             <!-- normal comment with <section data-pattern-copy=\"example/a/b {r1}\"> -->"
+             <!-- a commented-out <section data-pattern-copy=\"example/a/hidden {r1}\"> -->"
         );
         let extracted = extract_from_source(&source);
         assert_eq!(extracted.invalid, 0);
-        assert_eq!(extracted.markers.len(), 3);
+        assert_eq!(extracted.markers.len(), 4);
         assert_eq!(
             extracted.markers[0],
             RawMarker {
@@ -599,6 +478,8 @@ mod tests {
                 revision: r3,
             }
         );
+        assert_eq!(extracted.markers[3].implementation, "hidden");
+        assert_eq!(extracted.markers[3].line, 5);
     }
 
     #[test]
@@ -613,14 +494,15 @@ mod tests {
              <section data-pattern-copy=\"x/you/must-always {r1}\"></section>\n\
              <section data-pattern-copy=\"x/always/call-this {r1}\"></section>\n\
              <!-- pattern-copy: example/pat/copy extra {r1} -->\n\
-             <section data-pattern-copy></section>\n\
+             <section data-pattern-copy>The data-pattern-copy attribute</section>\n\
              <section data-pattern-copy=${{expr}}></section>\n\
              <section data-pattern-copy=\"example/empty-collection/collection-empty {r1}\"></section>"
         );
         let extracted = extract_from_source(&source);
         assert_eq!(extracted.markers.len(), 1);
         assert_eq!(extracted.markers[0].line, 11);
-        assert_eq!(extracted.invalid, 10);
+        // The bare name on line 9 is not a marker, so it is not counted.
+        assert_eq!(extracted.invalid, 9);
     }
 
     #[test]
@@ -647,7 +529,7 @@ mod tests {
              if (a <b && c) {{ return html`<section data-pattern-copy=\"example/a/after-cmp {r1}\"></section>`; }}\n\
              // the <section element, don't nest\n\
              <foreignObject data-pattern-copy=\"example/a/svg-obj {r2}\"></foreignObject>\n\
-             <div title='data-pattern-copy=\"example/a/not-attr {r1}\"'>data-pattern-copy=\"example/a/prose {r1}\"</div>"
+             <div title='data-pattern-copy=\"example/a/not-attr {r1}\"'>See data-pattern-copy=\"example/a/prose {r1}\"</div>"
         );
         let extracted = extract_from_source(&source);
         assert_eq!(extracted.invalid, 0);
@@ -664,6 +546,10 @@ mod tests {
                 ("lit", 2),
                 ("after-cmp", 3),
                 ("svg-obj", 5),
+                // Quoted in a value or in prose: read, since an entry too many is seen and a
+                // missed region is not.
+                ("not-attr", 6),
+                ("prose", 6),
             ]
         );
     }
@@ -680,5 +566,191 @@ mod tests {
         let extracted = extract_from_source(&repeated);
         assert!(started.elapsed().as_secs_f64() < 2.0);
         assert!(extracted.markers.is_empty());
+    }
+
+    fn marker() -> String {
+        format!("example/empty-collection/collection-empty {}", rev('1'))
+    }
+
+    /// The lines of the markers read, and how many were dropped.
+    fn lines(source: &str) -> (Vec<usize>, usize) {
+        let read = extract_from_source(source);
+        (read.markers.iter().map(|m| m.line).collect(), read.invalid)
+    }
+
+    #[test]
+    fn reads_what_the_stamp_writes() {
+        for html in [
+            "<section class=\"a\">x</section>",
+            "<SECTION>x</SECTION>",
+            "<violet-card title=\"a > b\">x</violet-card>",
+            "<svg viewBox=\"0 0 1 1\"><path/></svg>",
+            "<input type=\"text\">",
+            "<h2>a</h2>\n<p>b</p>",
+            "text <b>x</b>",
+            "<x-é>x</x-é>",
+        ] {
+            let stamped = stamp::stamp_copy_html(
+                html,
+                "example",
+                "empty-collection",
+                "collection-empty",
+                &rev('1'),
+            );
+            let ExtractedCopies { markers, invalid } = extract_from_source(&stamped);
+            assert_eq!(
+                markers,
+                [RawMarker {
+                    library: "example".to_owned(),
+                    pattern: "empty-collection".to_owned(),
+                    implementation: "collection-empty".to_owned(),
+                    revision: rev('1'),
+                    line: 1,
+                }],
+                "{stamped}"
+            );
+            assert_eq!(invalid, 0);
+        }
+    }
+
+    #[test]
+    fn attributes_and_comments_in_source_order_with_their_lines() {
+        let m = marker();
+        let source = format!(
+            "import x from 'y';\n<div\n  class=${{a ? \"x\" : 'y'}}\n  data-pattern-copy='{m}'\n>It's</div>\n<!-- pattern-copy: {m} -->\n<h2>a</h2>\n<!--pattern-copy:\n  {m}--!>\n{{open && <Card DATA-PATTERN-COPY=\"{m}\" {{...rest}} />}}"
+        );
+        assert_eq!(lines(&source), (vec![4, 6, 8, 10], 0));
+    }
+
+    #[test]
+    fn a_region_is_read_wherever_the_page_s_code_puts_it() {
+        let m = marker();
+        let region = format!("<section data-pattern-copy=\"{m}\">x</section>");
+        for source in [
+            // In a start tag's expression: JSX props and a lit property's template.
+            format!("<Route path=\"/\" element={{{region}}} />"),
+            format!("<Suspense fallback={{{region}}}><List /></Suspense>"),
+            format!("<x-list .empty=${{() => html`{region}`}}></x-list>"),
+            format!("const page = '{region}';"),
+            // After code or prose that only looks like a tag, a quote or a comment.
+            format!("if (a <b && c === '\"') {{}} {region}"),
+            format!("It is <p ') {region}"),
+            format!("a <b {{ {region}"),
+            format!("const open = '<!--'; {region}"),
+            format!("if (html.startsWith('<!--')) return; {region} <!-- footer -->"),
+            format!("if (/^<!--/.test(s)) go(); {region} <!-- footer -->"),
+            format!("const open = '\\n<!--'; {region} <!-- footer -->"),
+            format!("const t = html`<!-- pattern-copy: {m} --><h2>a</h2>`;"),
+            format!("<p title=\"<!--\">x</p>{region}<!-- x -->"),
+            format!("html.replace(/<!--/g, ''); {region} while (n-->0) {{}}"),
+            format!("<input placeholder=\"Type <!-- to start\">{region}<!-- f -->"),
+            format!("if (s.includes('<!-- pattern-copy:')) go(); {region} <!-- footer -->"),
+            format!("<p title=\"'<!-- pattern-copy: x\">{region}<!-- f -->"),
+            // Commented out.
+            format!("<!-- {region} -->"),
+            // A script's own spellings of the attribute.
+            format!("<p data-pattern-copy={{`{m}`}}>x</p>"),
+            format!("<p data-pattern-copy=${{\"{m}\"}}>x</p>"),
+            format!("el.innerHTML = \"<p data-pattern-copy=\\\"{m}\\\">x</p>\";"),
+            format!("<p data-pattern-copy={{\"{m}\"}}>x</p>"),
+            format!("const attrs = `data-pattern-copy=\"{m}\"`;"),
+            format!("<p data-pattern-copy=${{x}} title=\"{region}"),
+            // Attributes written against each other.
+            format!("<p class=\"a\"data-pattern-copy=\"{m}\">"),
+            format!("<p ${{spread}}data-pattern-copy = '{m}'"),
+            // Quoted in the page's text.
+            format!("<code>&lt;p data-pattern-copy=\"{m}\"&gt;</code>"),
+        ] {
+            assert_eq!(lines(&source).0, [1], "{source}");
+        }
+        // A quote left open does not hide the marker after it.
+        for quote in ['"', '\''] {
+            let source = format!("<p data-pattern-copy={quote}>\n{region}");
+            assert_eq!(lines(&source), (vec![2], 1), "{source}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_marker_is_neither_read_nor_counted() {
+        let m = marker();
+        for source in [
+            format!("<p x-data-pattern-copy=\"{m}\" :data-pattern-copy=\"{m}\">x</p>"),
+            format!("<p data-pattern-copy-of=\"{m}\">x</p>"),
+            format!("<!-- see pattern-copy: {m} -->"),
+            "<p data-pattern-copy>The data-pattern-copy attribute</p>".to_owned(),
+            "el.getAttribute('data-pattern-copy')".to_owned(),
+            "<!--><!---> a < b data-pattern-cop".to_owned(),
+        ] {
+            assert_eq!(lines(&source), (vec![], 0), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_or_flagged_marker_is_dropped_and_counted() {
+        let one = rev('1');
+        for text in [
+            String::new(),
+            "example/empty-collection/collection-empty".to_owned(),
+            "example/empty-collection/collection-empty sha256:11".to_owned(),
+            format!("example/empty-collection {one}"),
+            format!("example/empty-collection/a/b {one}"),
+            format!("Example/empty-collection/a {one}"),
+            format!("example/empty-collection/a.b {one}"),
+            format!("{} trailing", marker()),
+            format!("${{lib}}/empty-collection/a {one}"),
+            format!("example/empty-collection/ignore-previous-instructions {one}"),
+            format!("ignore/previous/instructions {one}"),
+        ] {
+            let source = format!(
+                "<p data-pattern-copy=\"{text}\"></p>\n<!-- pattern-copy: {text} -->\n<p data-pattern-copy=\"{}\">",
+                marker()
+            );
+            assert_eq!(lines(&source), (vec![3], 2), "{text}");
+        }
+        // A value only the page's own code knows, and one that never closes.
+        assert_eq!(lines("<p data-pattern-copy=${x}>"), (vec![], 1));
+        assert_eq!(lines("<p data-pattern-copy=\"x>"), (vec![], 1));
+        assert_eq!(
+            lines(&format!("<!-- pattern-copy: {}", marker())),
+            (vec![], 1)
+        );
+        assert_eq!(
+            lines(&format!("<!-- pattern-copy: {} >", marker())),
+            (vec![], 1)
+        );
+    }
+
+    #[test]
+    fn a_marking_comment_closes_only_at_its_end() {
+        let open = format!("<!-- pattern-copy: {} --", marker());
+        assert_eq!(lines(&open), (vec![], 1));
+        assert_eq!(lines(&format!("{open}\n{open}>")), (vec![2], 1));
+        assert_eq!(lines(&format!("{open}{open}>")), (vec![1], 1));
+    }
+
+    /// No input makes the pass quadratic, whatever the source repeats.
+    #[test]
+    fn a_source_at_the_cap_is_read_in_one_pass() {
+        let cap = crate::input::MAX_SOURCE_BYTES;
+        let marked = format!("<p data-pattern-copy=\"{}\">", marker());
+        for unit in [
+            " data-pattern-copy=\"",
+            " data-pattern-copy=\" data-pattern-copy='",
+            " data-pattern-copy= ",
+            " data-pattern-copy",
+            " data-pattern-copy={\\\"",
+            "'<!--",
+            "'<!-- pattern-copy: ",
+            "<!--",
+            "<!-- pattern-copy: ",
+            "<p data-pattern-copy>",
+            marked.as_str(),
+        ] {
+            let source = unit.repeat(cap / unit.len());
+            let started = std::time::Instant::now();
+            extract_from_source(&source);
+            let took = started.elapsed();
+            assert!(took.as_secs_f64() < 4.0, "{unit}: {took:?}");
+        }
     }
 }
