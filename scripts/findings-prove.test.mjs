@@ -641,6 +641,86 @@ describe("telling a finding's failures apart", () => {
 		);
 	});
 
+	// #3539: a command whose runner ran no test exits non-zero, which is not a catch.
+	it('reads a command that ran no test as failed-otherwise, not failed-as-expected', () => {
+		const reader = { reasons: [], tests: [] };
+		const ranNothing = [
+			// vitest given a filter it resolves from the package, not the repository root
+			'\n RUN  v3.2.4 /repo/packages/a\n\nNo test files found, exiting with code 1\n',
+			// vitest whose only file failed to import a package the tree had not built
+			' FAIL  src/a.spec.ts [ src/a.spec.ts ]\nError: Failed to resolve import "@lushly-dev/fast-element" from "src/a.ts". Does the file exist?\n\n Test Files  1 failed (1)\n      Tests  no tests\n',
+			'Error: Failed to load url /src/missing.ts (resolved id: /src/missing.ts). Does the file exist?\n',
+			'No tests found, exiting with code 1\n',
+			'============================ no tests ran in 0.01s =============================\n',
+			'ℹ tests 0\nℹ suites 0\nℹ pass 0\nℹ fail 0\n',
+			'TAP version 13\n# tests 0\n# pass 0\n',
+		];
+		for (const log of ranNothing) {
+			const proof = commandResult({ code: 1 }, reader, `$ pnpm vitest run a.spec.ts\n${log}`);
+			assert.equal(proof.result, 'failed-otherwise', log);
+			assert.match(proof.why, /ran no test/);
+		}
+		// A run whose cases ran and failed is still a catch, even where a count holds a 0.
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				{ reasons: [], tests: ['src/a.spec.ts > cancels'] },
+				' FAIL  src/a.spec.ts > cancels\n Test Files  1 failed (1)\n      Tests  1 failed (1)\nℹ tests 10\n# tests 0 skipped\n'
+			).result,
+			'failed-as-expected'
+		);
+		// The command's own text in the header is not output.
+		assert.equal(
+			commandResult({ code: 1 }, reader, '$ node -e "/no tests ran/"\nAssertionError\n').result,
+			'failed-as-expected'
+		);
+	});
+
+	it('reads a named failing case as a catch where a runner line is quoted or another run was empty', () => {
+		const reader = { reasons: [], tests: ['scripts/a.test.mjs:5:1: reports No tests found'] };
+		const quoted = [
+			'✖ reports No tests found (2ms)\n  AssertionError: expected "No tests found" in the output\n',
+			'+ No test files found, exiting with code 1\n- Tests  3 failed\n',
+			'TAP version 13\n# tests 0\n# pass 0\n✖ reports No tests found\nℹ tests 1\nℹ fail 1\n',
+		];
+		for (const log of quoted)
+			assert.equal(commandResult({ code: 1 }, reader, log).result, 'failed-as-expected', log);
+	});
+
+	it('reads a coloured vitest summary of no tests as a run that ran nothing', () => {
+		const log =
+			' \x1b[2m Test Files \x1b[22m \x1b[1m\x1b[31m1 failed\x1b[39m\x1b[22m\x1b[90m (1)\x1b[39m\n \x1b[2m     Tests \x1b[22m \x1b[2mno tests\x1b[22m\n';
+		assert.equal(
+			commandResult({ code: 1 }, { reasons: [], tests: [] }, log).result,
+			'failed-otherwise'
+		);
+	});
+
+	it("reads node:test's missing file and a file that did not load as runs that ran nothing", () => {
+		assert.equal(
+			commandResult({ code: 1 }, { reasons: [], tests: [] }, "Could not find 'absent.spec.mjs'\n")
+				.result,
+			'failed-otherwise'
+		);
+		const loadLog =
+			"SyntaxError: The requested module 'node:path' does not provide an export named 'nope'\n✖ a.test.mjs (41ms)\nℹ tests 1\nℹ fail 1\n";
+		for (const name of ['a.test.mjs:1:1: a.test.mjs', 'src/a.spec.ts (the file failed to run)'])
+			assert.equal(
+				commandResult({ code: 1 }, { reasons: [], tests: [name] }, loadLog).result,
+				'failed-otherwise',
+				name
+			);
+	});
+
+	it('reads a pytest collection error as a run that ran nothing', () => {
+		const log =
+			"==================================== ERRORS ====================================\n_______________________ ERROR collecting tests/test_a.py _______________________\nImportError while importing test module 'tests/test_a.py'.\nE   ImportError: cannot import name 'new' from 'mod'\n=========================== short test summary info ============================\nERROR tests/test_a.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n=============================== 1 error in 0.05s ===============================\n";
+		assert.equal(
+			commandResult({ code: 2 }, { reasons: [], tests: [] }, log).result,
+			'failed-otherwise'
+		);
+	});
+
 	it('ignores the leading $ command header when checking MISSING in commandResult', () => {
 		const reader = { reasons: [] };
 		assert.equal(
@@ -1553,6 +1633,61 @@ describe('prove', () => {
 		assert.equal(cmdRes.result.code, NOT_PROVEN, cmdRes.result.out);
 		assert.equal(cmdRes.lines[0].items[0].result, 'failed-otherwise');
 		assert.match(cmdRes.lines[0].items[0].why, /want of a module or file/);
+	});
+
+	// #3539: a command that runs no test is not a catch, and a command run from a package's folder
+	// names the --with file by its package-relative path.
+	it('records a command that ran no test as failed-otherwise, and takes a package-relative path', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				amend: [
+					'--decision',
+					'check-added',
+					'--command',
+					// The runner's line is assembled at run time, so the `$ ...` header cannot match.
+					`node -e "console.log('No test ' + 'files found, exiting with code 1'); process.exit(1)"`,
+				],
+			},
+			{ amend: ['--decision', 'check-added', '--command', 'cd pkg && node gates/new.mjs'] },
+		]);
+		mkdirSync(join(fx.root, 'pkg/gates'), { recursive: true });
+		writeFileSync(join(fx.root, 'pkg/gates/new.mjs'), 'process.exit(1);\n');
+		const { result, lines } = await proveIn(fx, ['--with', 'pkg/gates/new.mjs']);
+		assert.equal(result.code, NOT_PROVEN, result.out);
+		const items = Object.fromEntries(
+			lines.flatMap((line) => line.items).map((item) => [item.finding, item])
+		);
+		assert.equal(items['1'].result, 'failed-otherwise');
+		assert.match(items['1'].why, /ran no test/);
+		assert.equal(items['2'].result, 'failed-as-expected', items['2'].why);
+	});
+
+	it('refuses a --with file named from a folder the command does not run in', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{ amend: ['--decision', 'check-added', '--command', 'node gates/new.mjs'] },
+			{ amend: ['--decision', 'check-added', '--command', 'cd other && node gates/new.mjs'] },
+		]);
+		mkdirSync(join(fx.root, 'pkg/gates'), { recursive: true });
+		writeFileSync(join(fx.root, 'pkg/gates/new.mjs'), 'process.exit(1);\n');
+		const { lines } = await proveIn(fx, ['--with', 'pkg/gates/new.mjs']);
+		for (const item of lines.flatMap((line) => line.items)) {
+			assert.equal(item.result, 'could-not-replay', item.why);
+			assert.match(item.why, /names gates\/new\.mjs, which the reviewed state lacks/);
+		}
+	});
+
+	it('records a command that exits 0 having run no test as failed-otherwise', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				amend: ['--decision', 'check-added', '--command', `node -e "console.log('# tests ' + 0)"`],
+			},
+		]);
+		const { lines } = await proveIn(fx, []);
+		assert.equal(lines[0].items[0].result, 'failed-otherwise', lines[0].items[0].why);
+		assert.match(lines[0].items[0].why, /ran no test/);
 	});
 
 	it('installs dependencies and proves a tooling test when pnpm-lock.yaml is present', async () => {
