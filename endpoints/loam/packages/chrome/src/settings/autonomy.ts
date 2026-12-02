@@ -10,6 +10,7 @@
  */
 
 import type { LoamKernel } from '@lushly-dev/loam-kernel';
+import type { ApprovalHealthRead, RowHealthSlot } from './autonomy-health.js';
 import {
 	ADVISORY,
 	type AutonomyRow,
@@ -37,22 +38,6 @@ interface Listed {
 	cap: Mode | null;
 	writable: { workspace: Writable; project?: Writable; cap: Writable };
 	cursor: string | null;
-}
-
-/** `approval-health-get`'s answer, as the section reads it (phase 5 specification, 6.3). */
-interface HealthRead {
-	rows: Array<{
-		instance: string;
-		command: string;
-		reason: string;
-		acted: number;
-		asked: number;
-		confirmed: number;
-		declined: number;
-		expired: number;
-		suggested: number;
-	}>;
-	flags: Array<{ instance: string; command: string; message: string }>;
 }
 
 /** Why a part is not the caller's to change, in words. */
@@ -104,6 +89,7 @@ export class LoamAutonomySection extends SettingsElement {
 	/** A key the route names, `cap`: revealed and focused once the section shows it (3.2's hand-off). */
 	target: string | undefined;
 	#reads = 0;
+	#healthReads = 0;
 	#listed: Listed | undefined;
 	/** The scope `#listed` was read in. */
 	#listedFor: string | undefined;
@@ -114,6 +100,8 @@ export class LoamAutonomySection extends SettingsElement {
 	#drafts = new Map<string, AddDraft>();
 	/** Approval health for the scope shown (phase 5 specification, 6.3), read beside the rules. */
 	#health = el('div', { class: 'section', id: 'autonomy-health' });
+	/** Per-row health containers populated beside each autonomy row when `#readHealth` settles (6.3). */
+	#rowHealth: RowHealthSlot[] = [];
 
 	connectedCallback(): void {
 		const root = this.shadowRoot as ShadowRoot;
@@ -150,6 +138,7 @@ export class LoamAutonomySection extends SettingsElement {
 	/** Read the first page again and draw it; a read overtaken by a later one draws nothing. */
 	async read(): Promise<void> {
 		const generation = ++this.#reads;
+		this.#healthReads += 1;
 		const listed = await this.#call<Listed>('autonomy-list', this.#asked(), this.scope);
 		if (generation !== this.#reads) return;
 		const key = JSON.stringify([this.scope, this.project?.id ?? null]);
@@ -198,6 +187,7 @@ export class LoamAutonomySection extends SettingsElement {
 	#draw(problem?: string): void {
 		const scope = this.scope;
 		const project = this.project;
+		this.#rowHealth = [];
 		const { rows, ceiling, cap, writable, cursor } = this.#listed as Listed;
 		const general = rows.find((row) => row.id === 'workspace/-/*/*');
 		const parts: HTMLElement[] = [
@@ -230,6 +220,7 @@ export class LoamAutonomySection extends SettingsElement {
 			);
 		}
 		if (cursor) parts.push(button('Show more rules', () => this.#more(), { id: 'autonomy-more' }));
+		this.#health.replaceChildren();
 		parts.push(this.#cap(cap, writable.cap, scope), this.#explain(scope), this.#health);
 		void this.#readHealth();
 		this.#body.replaceChildren(
@@ -248,42 +239,40 @@ export class LoamAutonomySection extends SettingsElement {
 	}
 
 	/**
-	 * How often agents asked, per command, for the scope shown (6.3): each row's counts in words, and the flag where the
-	 * person approves nearly everything. Its own read, so a failure leaves the rules as they are.
+	 * How often agents asked, beside each autonomy row and in summary for the scope shown (6.3): counters, rates, and the
+	 * flag where the person approves nearly everything over policy asks. Its own read, so a failure leaves the rules intact.
 	 */
 	async #readHealth(): Promise<void> {
-		const generation = this.#reads;
-		const read = await this.#call<HealthRead>(
-			'approval-health-get',
-			this.project ? { project: this.project.id } : {},
-			this.scope
-		);
-		if (generation !== this.#reads) return;
-		const heading = el('h3', {}, 'How often agents asked');
-		if (!read.success || !read.data) {
-			this.#health.replaceChildren(heading, el('p', { class: 'note' }, 'It could not be read.'));
-			return;
+		const generation = ++this.#healthReads;
+		try {
+			const [workspaceRead, projectRead, mod] = await Promise.all([
+				this.#call<ApprovalHealthRead>('approval-health-get', {}, this.scope),
+				this.project
+					? this.#call<ApprovalHealthRead>(
+							'approval-health-get',
+							{ project: this.project.id },
+							this.scope
+						)
+					: undefined,
+				import('./autonomy-health.js'),
+			]);
+			if (generation !== this.#healthReads) return;
+			mod.renderApprovalHealth({
+				root: this.shadowRoot,
+				rowSlots: this.#rowHealth,
+				summary: this.#health,
+				workspaceRead,
+				projectRead,
+				titleOf: this.#title,
+				el,
+			});
+		} catch {
+			if (generation !== this.#healthReads) return;
+			this.#health.replaceChildren(
+				el('h3', {}, 'How often agents asked'),
+				el('p', { class: 'note' }, 'It could not be read.')
+			);
 		}
-		const { rows, flags } = read.data;
-		const lines = rows.map((row) => {
-			const flag = flags.find(
-				(each) => each.instance === row.instance && each.command === row.command
-			);
-			return el(
-				'li',
-				{},
-				`${rowWords({ instance: row.instance, command: row.command }, this.#title)}${
-					row.reason === 'policy' ? '' : ` (asked for ${row.reason})`
-				}: ran without asking ${row.acted}, asked ${row.asked}, approved ${row.confirmed}, declined ${row.declined}, expired ${row.expired}, suggested ${row.suggested}`,
-				...(flag ? [el('p', { class: 'note', role: 'note' }, flag.message)] : [])
-			);
-		});
-		this.#health.replaceChildren(
-			heading,
-			lines.length === 0
-				? el('p', { class: 'note' }, 'No agent has called a command in the last 90 days.')
-				: el('ul', { class: 'health' }, ...lines)
-		);
 	}
 
 	/** Write, say how it went in words, and read again either way. */
@@ -370,10 +359,17 @@ export class LoamAutonomySection extends SettingsElement {
 						what
 					)
 				);
+				const healthSlot = el('div', {
+					class: 'row-health',
+					'data-row-health': row.id,
+					hidden: '',
+				});
+				this.#rowHealth.push({ level, row, slot: healthSlot });
 				return el(
 					'li',
 					{ class: 'row', 'data-row': row.id },
 					select.box,
+					healthSlot,
 					...(row.orphan
 						? [
 								el(
@@ -386,11 +382,18 @@ export class LoamAutonomySection extends SettingsElement {
 				);
 			})
 		);
+		const generalHealthId = `${level}/${project ?? '-'}/*/*`;
+		const generalHealth = el('div', {
+			class: 'row-health',
+			'data-row-health': generalHealthId,
+			hidden: '',
+		});
+		this.#rowHealth.push({ level, row: {}, slot: generalHealth });
 		return el(
 			'section',
 			{ class: 'section', 'aria-label': title },
 			el('h3', {}, title),
-			el('div', { class: 'row' }, ...fields),
+			el('div', { class: 'row' }, ...fields, generalHealth),
 			list,
 			this.#add(at, off, scope),
 			...this.#note(writable)

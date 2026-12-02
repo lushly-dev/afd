@@ -46,6 +46,13 @@ describe('the chrome package', () => {
 			expect(text, file).not.toMatch(/setAttribute\(['"]style['"]/);
 		}
 	});
+
+	it('creates no inline style elements through the el() helper (#3578)', () => {
+		for (const file of sources(join(ROOT, 'src'))) {
+			const text = readFileSync(file, 'utf8');
+			expect(text, file).not.toMatch(/\bel\(\s*['"]style['"]/);
+		}
+	});
 });
 
 describe('resize steps', () => {

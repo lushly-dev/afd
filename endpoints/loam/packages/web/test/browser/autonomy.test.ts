@@ -58,8 +58,8 @@ const autonomy = (page: Page) =>
 	page.locator('loam-main loam-settings-section loam-autonomy-section');
 
 /** A shell with Atlas made and active, the autonomy section open. */
-async function inAtlas(): Promise<{ page: Page; atlas: string }> {
-	const { page } = await openShell(browser, site.origin, { agents: 'ask' });
+async function inAtlas(): Promise<{ page: Page; atlas: string; violations: string[] }> {
+	const { page, violations } = await openShell(browser, site.origin, { agents: 'ask' });
 	const made = (await kernelCall(page, 'project-create', { name: 'Atlas', slug: 'atlas' })) as {
 		data: { id: string };
 	};
@@ -67,7 +67,7 @@ async function inAtlas(): Promise<{ page: Page; atlas: string }> {
 	await kernelCall(page, 'section-open', { section: 'settings', target: 'loam.autonomy' });
 	await settle(page);
 	await expect.poll(() => autonomy(page).count(), POLL).toBe(1);
-	return { page, atlas: made.data.id };
+	return { page, atlas: made.data.id, violations };
 }
 
 describe('P4-E4: the autonomy section', () => {
@@ -420,6 +420,300 @@ describe('P4-E4: the autonomy section', () => {
 			await expect.poll(() => autonomy(page).count(), { message: theme }).toBe(1);
 			expect(await axe(page), theme).toEqual([]);
 		}
+		await page.close();
+	});
+
+	it('displays approval health metrics and flag beside autonomy rows and passes axe in three themes (6.3, #3578)', async () => {
+		const { page, atlas, violations } = await inAtlas();
+		expect(
+			await kernelCall(page, 'autonomy-set', {
+				level: 'workspace',
+				instance: 'tally',
+				command: 'tally-add',
+				mode: 'ask',
+			})
+		).toMatchObject({ success: true });
+		expect(
+			await kernelCall(page, 'autonomy-set', {
+				level: 'project',
+				project: atlas,
+				instance: 'tally',
+				command: 'tally-add',
+				mode: 'ask',
+			})
+		).toMatchObject({ success: true });
+		expect(
+			await kernelCall(page, 'autonomy-set', {
+				level: 'workspace',
+				instance: 'tally',
+				mode: 'ask',
+			})
+		).toMatchObject({ success: true });
+
+		await autonomy(page).evaluate(async (element) => {
+			const section = element as HTMLElement & {
+				kernel: { call(name: string, input: unknown, options: unknown): Promise<unknown> };
+				read(): Promise<void>;
+			};
+			const kernel = section.kernel;
+			section.kernel = {
+				...kernel,
+				async call(name, input, options) {
+					if (name === 'approval-health-get') {
+						const askedProject = (input as { project?: string } | undefined)?.project;
+						if (askedProject) {
+							return {
+								success: true,
+								data: {
+									totals: {
+										acted: 0,
+										asked: 56,
+										confirmed: 55,
+										declined: 1,
+										expired: 0,
+										withdrawn: 0,
+										suggested: 0,
+										ranSuggestion: 0,
+									},
+									askRate: 1,
+									confirmRate: 55 / 56,
+									declineRate: 1 / 56,
+									rows: [
+										{
+											instance: 'tally',
+											command: 'tally-add',
+											reason: 'policy',
+											acted: 0,
+											asked: 52,
+											confirmed: 51,
+											declined: 1,
+											expired: 0,
+											withdrawn: 0,
+											suggested: 0,
+											ranSuggestion: 0,
+										},
+										{
+											instance: 'tally',
+											command: 'tally-add',
+											reason: 'taint',
+											acted: 0,
+											asked: 4,
+											confirmed: 4,
+											declined: 0,
+											expired: 0,
+											withdrawn: 0,
+											suggested: 0,
+											ranSuggestion: 0,
+										},
+									],
+									flags: [
+										{
+											code: 'APPROVES_NEARLY_ALL',
+											instance: 'tally',
+											command: 'tally-add',
+											message: 'You approve nearly everything here. Consider letting it act',
+										},
+									],
+								},
+							};
+						}
+						return {
+							success: true,
+							data: {
+								totals: {
+									acted: 2,
+									asked: 60,
+									confirmed: 59,
+									declined: 1,
+									expired: 0,
+									withdrawn: 0,
+									suggested: 1,
+									ranSuggestion: 1,
+								},
+								askRate: 60 / 62,
+								confirmRate: 59 / 60,
+								declineRate: 1 / 60,
+								rows: [
+									{
+										instance: 'tally',
+										command: 'tally-add',
+										reason: 'policy',
+										acted: 2,
+										asked: 60,
+										confirmed: 59,
+										declined: 1,
+										expired: 0,
+										withdrawn: 0,
+										suggested: 1,
+										ranSuggestion: 1,
+									},
+								],
+								flags: [
+									{
+										code: 'APPROVES_NEARLY_ALL',
+										instance: 'tally',
+										command: 'tally-add',
+										message: 'You approve nearly everything here. Consider letting it act',
+									},
+									{
+										code: 'APPROVES_NEARLY_ALL',
+										instance: 'tally',
+										command: 'tally-reset',
+										message: 'You approve nearly everything here. Consider letting it act',
+									},
+								],
+							},
+						};
+					}
+					return kernel.call(name, input, options);
+				},
+			};
+			await section.read();
+		});
+
+		const panel = autonomy(page);
+		const projectRow = panel.locator(`[data-row="project/${atlas}/tally/tally-add"]`);
+		await expect
+			.poll(() => projectRow.locator('.row-health .note').textContent(), POLL)
+			.toContain('asked 56 (100% of calls)');
+		expect(await projectRow.locator('.row-health .flag').textContent()).toBe(
+			'You approve nearly everything here. Consider letting it act'
+		);
+
+		// General workspace and project rows carry scope-wide health slots too.
+		const projectGeneral = panel.locator(`[data-row-health="project/${atlas}/*/*"]`);
+		await expect
+			.poll(() => projectGeneral.locator('.note').textContent(), POLL)
+			.toContain('asked 56 (100% of calls)');
+		const workspaceGeneral = panel.locator('[data-row-health="workspace/-/*/*"]');
+		await expect
+			.poll(() => workspaceGeneral.locator('.note').textContent(), POLL)
+			.toContain('All projects: ran without asking 2, asked 60 (97% of calls)');
+
+		const workspaceRow = panel.locator('[data-row="workspace/-/tally/tally-add"]');
+		await expect
+			.poll(() => workspaceRow.locator('.row-health .note').textContent(), POLL)
+			.toContain('All projects: ran without asking 2, asked 60 (97% of calls)');
+		expect(await workspaceRow.locator('.row-health .flag').textContent()).toBe(
+			'You approve nearly everything here. Consider letting it act'
+		);
+
+		// App row shows only flags of commands without their own row at the same level.
+		const appRow = panel.locator('[data-row="workspace/-/tally/*"]');
+		await expect
+			.poll(() => appRow.locator('.row-health .flag').allTextContents(), POLL)
+			.toEqual(['tally-reset: You approve nearly everything here. Consider letting it act']);
+
+		// Summary section renders Overall totals and flags only policy rows, never taint rows (6.3).
+		expect(await panel.locator('#autonomy-health .flag').count()).toBe(1);
+		const summaryText = await panel.locator('#autonomy-health').innerText();
+		expect(summaryText).toContain('Overall: ran without asking 0, asked 56 (100% of calls)');
+		expect(summaryText).toContain('asked for taint');
+
+		// Warning flag styling is genuinely applied via adoptedStyleSheets with zero CSP violations.
+		expect(violations).toEqual([]);
+		const flagStyle = await projectRow.locator('.row-health .flag').evaluate((el) => {
+			const cs = getComputedStyle(el);
+			return { borderTopStyle: cs.borderTopStyle, backgroundColor: cs.backgroundColor };
+		});
+		expect(flagStyle.borderTopStyle).toBe('solid');
+		expect(flagStyle.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+
+		for (const theme of ['light', 'dark', 'high-contrast'] as const) {
+			await setTheme(page, theme);
+			await expect.poll(() => projectRow.locator('.row-health .flag').count(), POLL).toBe(1);
+			expect(await axe(page), theme).toEqual([]);
+		}
+		expect(violations).toEqual([]);
+		await page.close();
+	});
+
+	it('clears stale approval health on redraw and keeps in-flight health reads when Show more fails (#3578)', async () => {
+		const { page, violations } = await inAtlas();
+		const outcome = await autonomy(page).evaluate(async (element) => {
+			const section = element as HTMLElement & {
+				kernel: { call(name: string, input: unknown, options: unknown): Promise<unknown> };
+				read(): Promise<void>;
+				shadowRoot: ShadowRoot;
+			};
+			const kernel = section.kernel;
+			const releases: Array<() => void> = [];
+			let holdHealth = false;
+			let failMore = false;
+			section.kernel = {
+				...kernel,
+				async call(name, input, options) {
+					if (name === 'autonomy-list') {
+						const cursor = (input as { cursor?: string } | undefined)?.cursor;
+						if (cursor && failMore) return { success: false, error: { message: 'Page failed' } };
+						const base = (await kernel.call(name, input, options)) as {
+							success: boolean;
+							data?: Record<string, unknown>;
+						};
+						return base.success && base.data
+							? { success: true, data: { ...base.data, cursor: 'next-page' } }
+							: base;
+					}
+					if (name === 'approval-health-get') {
+						if (holdHealth) {
+							await new Promise<void>((resolve) => {
+								releases.push(resolve);
+							});
+						}
+						return {
+							success: true,
+							data: {
+								totals: {
+									acted: 1,
+									asked: 1,
+									confirmed: 1,
+									declined: 0,
+									expired: 0,
+									suggested: 0,
+								},
+								askRate: 0.5,
+								confirmRate: 1,
+								declineRate: 0,
+								rows: [
+									{
+										instance: 'tally',
+										command: 'tally-add',
+										reason: 'policy',
+										acted: 1,
+										asked: 1,
+										confirmed: 1,
+										declined: 0,
+										expired: 0,
+										suggested: 0,
+									},
+								],
+								flags: [],
+							},
+						};
+					}
+					return kernel.call(name, input, options);
+				},
+			};
+			await section.read();
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			const beforeRedraw = section.shadowRoot.querySelector('#autonomy-health')?.textContent ?? '';
+			holdHealth = true;
+			failMore = true;
+			await section.read();
+			const whilePending = section.shadowRoot.querySelector('#autonomy-health')?.textContent ?? '';
+			// Trigger a failing "Show more rules" while #readHealth is in flight.
+			(section.shadowRoot.querySelector('#autonomy-more') as HTMLButtonElement | null)?.click();
+			await new Promise((resolve) => setTimeout(resolve, 40));
+			for (const release of releases) release();
+			await new Promise((resolve) => setTimeout(resolve, 60));
+			const afterMoreFailed =
+				section.shadowRoot.querySelector('#autonomy-health')?.textContent ?? '';
+			return { beforeRedraw, whilePending, afterMoreFailed };
+		});
+		expect(outcome.beforeRedraw).toContain('How often agents asked');
+		expect(outcome.whilePending).toBe('');
+		expect(outcome.afterMoreFailed).toContain('How often agents asked');
+		expect(violations).toEqual([]);
 		await page.close();
 	});
 });
