@@ -2573,8 +2573,11 @@ walk(dir);
 					stateDir,
 					proofRoot,
 					err: () => {},
-					sleep: async () => {
+					// A real wait: without it both builds can end in one second, and Apple's make 3.81,
+					// which compares whole seconds, then recompiles the test and never relinks it.
+					sleep: async (ms) => {
 						slept += 1;
+						await new Promise((done) => setTimeout(done, ms));
 					},
 				});
 				assert.equal(res.code, 0, res.out);
