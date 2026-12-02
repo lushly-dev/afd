@@ -45,6 +45,8 @@ const DATA_EXEMPT: ReadonlySet<string> = new Set([
 	'appearance-get',
 	'palette-search',
 	'account-get',
+	// D184 (#2771): exports the person's personas and own journal entries (including `persona-set`); ok/error.code stay compared.
+	'account-export',
 	'member-list',
 ]);
 

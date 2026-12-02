@@ -45,6 +45,8 @@ import { SqliteAdapter } from '@lushly-dev/local-db/sqlite';
 import { originAllowed } from './gate.js';
 import { INERT_POLICY } from './headers.js';
 import {
+	createAccountDeletedHook,
+	createAccountExportHook,
 	createKernelCall,
 	createRemovalHook,
 	runAsCopilot,
@@ -497,11 +499,8 @@ export async function openHostedMcp(options: {
 			runCopilot: runAsCopilot(held),
 			copilotCommands: new Set<string>(COPILOT_SERVER_COMMANDS),
 		});
-		// The removal hook's work is tracked as a request is, so `close()` waits for it before the store closes (A4).
-		const removal = createRemovalHook(held, store);
-		provider.hearRemovals((event) => {
-			if (closing) return Promise.reject(new Error('The hosted server is stopping'));
-			const work = removal(event);
+		// The removal and account-lifecycle hooks are tracked as requests are, so `close()` waits for them before the store closes (A4, D184).
+		const trackHook = <T>(work: Promise<T>): Promise<T> => {
 			const tracked = work.then(
 				() => undefined,
 				() => undefined
@@ -509,7 +508,31 @@ export async function openHostedMcp(options: {
 			inFlight.add(tracked);
 			void tracked.finally(() => inFlight.delete(tracked));
 			return work;
+		};
+		const removal = createRemovalHook(held, store);
+		provider.hearRemovals((event) => {
+			if (closing) return Promise.reject(new Error('The hosted server is stopping'));
+			return trackHook(removal(event));
 		});
+		const accountDeleted = createAccountDeletedHook(held, store, provider.workspace);
+		provider.hearAccountDeleted((event) => {
+			if (closing) return Promise.reject(new Error('The hosted server is stopping'));
+			return trackHook(accountDeleted(event));
+		});
+		const accountExport = createAccountExportHook(
+			store,
+			journal,
+			provider.workspace,
+			async (userId) => {
+				const adapter = (await provider.auth.$context).adapter as never;
+				return (await membershipOf(adapter, provider.workspace, userId)) !== null;
+			}
+		);
+		provider.hearAccountExport((userId) => {
+			if (closing) return Promise.reject(new Error('The hosted server is stopping'));
+			return trackHook(accountExport(userId));
+		});
+		await provider.drainAccountCleanups();
 		// The hosted relay (section 8) over the server's records and journal, reaching each mounted `http` instance.
 		const relay = openRelay({
 			origin,
@@ -603,6 +626,8 @@ export async function openHostedMcp(options: {
 					deadlineMs === undefined ? undefined : Math.max(0, deadlineMs - Date.now());
 				await commandsRunning.drain([...inFlight], commandBudget);
 				provider.hearRemovals(undefined);
+				provider.hearAccountDeleted(undefined);
+				provider.hearAccountExport(undefined);
 				try {
 					await held.parts.kernel.dispose();
 				} finally {

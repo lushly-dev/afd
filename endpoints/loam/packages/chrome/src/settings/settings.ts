@@ -143,9 +143,15 @@ const REASON_WORDS: Record<string, string> = {
 	APP_DISABLED: 'This app is not enabled for this project.',
 };
 
-/** Who set a value: an agent says so, and `local` is the one person of a local workspace. */
-const whoSet = (by: string): string =>
-	by.startsWith('agent:') ? `an agent (${by.slice('agent:'.length)})` : by === 'local' ? 'you' : by;
+/** Who set a value: an agent says so, `local` is the one person of a local workspace, and a deleted member renders as "Deleted user" (D184). */
+const whoSet = (by: string, members: ReadonlyMap<string, string> | null): string =>
+	by.startsWith('agent:')
+		? `an agent (${by.slice(6)})`
+		: by === 'local'
+			? 'you'
+			: members
+				? (members.get(by) ?? 'Deleted user')
+				: by;
 
 /** A failure in words: its message and what to do, never a code alone. */
 const failed = (answer: Answer): string => {
@@ -186,6 +192,8 @@ export class LoamSettingsSection extends SettingsElement {
 	#current = new Map<string, { row: ValueRow; level: Level; scope: PanelScope }>();
 	/** The path last shown, read again when an experiment's change adds or takes away a section (5.3). */
 	#shown: string | undefined;
+	/** Active workspace members by id when completely loaded, so deleted ids render as "Deleted user" (D184). */
+	#members: Map<string, string> | null = null;
 	/** Whether the route's key is still to be given to the autonomy section, once per navigation (`#cap`). */
 	#targetPending = false;
 	/** A link within the section, `#<key>`, by Back or a person's link with no route change (3.5, #2098). */
@@ -250,13 +258,12 @@ export class LoamSettingsSection extends SettingsElement {
 		// A change from elsewhere, another tab's or an agent's, reads the shown section again.
 		this.#unsubscribe ??=
 			this.kernel?.subscribe((event) => {
-				const { settings: changed, experiments } = event as {
-					settings?: string[];
-					experiments?: true;
-				};
-				// An experiment's change adds or takes away a gated section (5.3): the tree is read again, at the same place.
-				if (experiments && this.#shown !== undefined) void this.show(this.#shown);
-				else if (this.#selected && changed?.includes(this.#selected.section))
+				const e = event as { settings?: string[]; experiments?: true; actorChanged?: true };
+				if (e.actorChanged) this.#members = null;
+				// An experiment's or actor's change re-reads the tree and member directory, aborting any in-flight show().
+				if ((e.experiments || e.actorChanged) && this.#shown !== undefined)
+					void this.show(this.#shown);
+				else if (this.#selected && e.settings?.includes(this.#selected.section))
 					void this.#readPanel();
 			}) ?? null;
 	}
@@ -264,7 +271,7 @@ export class LoamSettingsSection extends SettingsElement {
 	disconnectedCallback(): void {
 		globalThis.removeEventListener?.('hashchange', this.#hashHeard);
 		this.#unsubscribe?.();
-		this.#unsubscribe = null;
+		this.#unsubscribe = this.#members = null;
 	}
 
 	focusHeading(): void {
@@ -288,11 +295,25 @@ export class LoamSettingsSection extends SettingsElement {
 			outline: true,
 		});
 		if (shown !== this.#shows) return;
+		if (!this.#members) {
+			const map = new Map<string, string>();
+			for (let offset = 0; ; offset += 200) {
+				const r = await this.#call<{ people: { id: string; name: string }[]; total: number }>(
+					'member-list',
+					{ limit: 200, offset }
+				);
+				if (shown !== this.#shows) return;
+				if (!r.success || !r.data) break;
+				for (const p of r.data.people) map.set(p.id, p.name);
+				if (offset + 200 >= r.data.total) {
+					this.#members = map;
+					break;
+				}
+			}
+		}
 		const failedRead = (answer: Answer) => {
-			this.#showing = false;
-			this.#needsChrome = false;
-			this.#panelReads++;
-			this.#current.clear();
+			this.#showing = this.#needsChrome = false;
+			this.forgetScope();
 			this.#sections = [];
 			this.#selected = undefined;
 			this.#tree?.replaceChildren();
@@ -619,37 +640,27 @@ export class LoamSettingsSection extends SettingsElement {
 			this.#renderTree();
 			this.#renderHeader();
 		};
-		if (section?.section === EXPERIMENTS.section) {
+		if (section?.section === EXPERIMENTS.section || section?.section === AUTONOMY.section) {
 			paintChrome();
-			defineExperimentsSection();
-			const held = panel.querySelector<LoamExperimentsSection>(EXPERIMENTS_SECTION_ELEMENT);
-			const shown =
-				held ?? (document.createElement(EXPERIMENTS_SECTION_ELEMENT) as LoamExperimentsSection);
-			shown.kernel = kernel;
-			shown.scope = this.scope;
-			shown.apps = this.apps.map(({ instance, title }) => ({ instance, title }));
-			if (!held) panel.replaceChildren(shown);
-			this.#current.clear();
-			await shown.read();
-			return;
-		}
-		if (section?.section === AUTONOMY.section) {
-			paintChrome();
-			defineAutonomySection();
-			const held = panel.querySelector<LoamAutonomySection>(AUTONOMY_SECTION_ELEMENT);
-			const shown =
-				held ?? (document.createElement(AUTONOMY_SECTION_ELEMENT) as LoamAutonomySection);
-			shown.kernel = kernel;
-			shown.scope = this.scope;
-			shown.project = this.project;
-			shown.apps = this.apps.map(({ instance, title }) => ({ instance, title }));
-			if (this.#targetPending) {
-				this.#targetPending = false;
-				shown.target = this.#target;
+			const isAuto = section.section === AUTONOMY.section;
+			isAuto ? defineAutonomySection() : defineExperimentsSection();
+			const tag = isAuto ? AUTONOMY_SECTION_ELEMENT : EXPERIMENTS_SECTION_ELEMENT;
+			const held = panel.querySelector<LoamAutonomySection | LoamExperimentsSection>(tag);
+			const view =
+				held ?? (document.createElement(tag) as LoamAutonomySection | LoamExperimentsSection);
+			view.kernel = kernel;
+			view.scope = this.scope;
+			view.apps = this.apps.map(({ instance, title }) => ({ instance, title }));
+			if (isAuto) {
+				(view as LoamAutonomySection).project = this.project;
+				if (this.#targetPending) {
+					this.#targetPending = false;
+					(view as LoamAutonomySection).target = this.#target;
+				}
 			}
-			if (!held) panel.replaceChildren(shown);
+			if (!held) panel.replaceChildren(view);
 			this.#current.clear();
-			await shown.read();
+			await view.read();
 			return;
 		}
 		if (!section || !level) {
@@ -802,6 +813,7 @@ export class LoamSettingsSection extends SettingsElement {
 		});
 		const editor = CUSTOM_EDITORS[`${section.section}.${row.key}`];
 		let control: HTMLElement;
+		const usage = extra.usage?.[row.key];
 		if (editor) {
 			defineEditors();
 			const made = document.createElement(editor) as (
@@ -832,7 +844,7 @@ export class LoamSettingsSection extends SettingsElement {
 			const field = settingField(row.key, schema, row.value);
 			field.disabled = !row.writable;
 			// The usage beside a limit is part of its description (3.7).
-			if (extra.usage?.[row.key]) {
+			if (usage) {
 				const described = field.control.getAttribute('aria-describedby') ?? '';
 				field.control.setAttribute('aria-describedby', `${described} usage-${row.key}`.trim());
 			}
@@ -849,7 +861,7 @@ export class LoamSettingsSection extends SettingsElement {
 		}
 		const from = [
 			FROM_WORDS[row.from],
-			row.updatedBy ? `by ${whoSet(row.updatedBy)}` : '',
+			row.updatedBy ? `by ${whoSet(row.updatedBy, this.#members)}` : '',
 			row.updatedAt !== undefined ? `on ${dateText(row.updatedAt)}` : '',
 		]
 			.filter(Boolean)
@@ -861,7 +873,6 @@ export class LoamSettingsSection extends SettingsElement {
 			// Only a value set at this level can be reset here.
 			...(row.from !== level || !row.writable ? { 'aria-disabled': 'true' } : {}),
 		});
-		const usage = extra.usage?.[row.key];
 		box.append(
 			control,
 			// What each app uses of a limit, beside its key (3.7).
@@ -894,17 +905,8 @@ const SECTION = 'loam-settings-section';
  * constructable sheet, since FAST's `css` imported here would part FAST's core from first paint (the account chunk's
  * note).
  */
-const MAIN_WITH_SETTINGS = `
-	:host([data-section]) .landing {
-		display: none;
-	}
-	:host([data-section][route='not-found']) .landing {
-		display: grid;
-	}
-	:host([route='not-found']) ::slotted(loam-settings-section) {
-		display: none;
-	}
-`;
+const MAIN_WITH_SETTINGS =
+	":host([data-section]) .landing{display:none}:host([data-section][route='not-found']) .landing{display:grid}:host([route='not-found']) ::slotted(loam-settings-section){display:none}";
 
 /** Follow the state: show, update or remove the settings section in main (3.5). */
 export async function syncSettings(shell: LoamShell): Promise<void> {
@@ -914,9 +916,10 @@ export async function syncSettings(shell: LoamShell): Promise<void> {
 	const state = await shell.readState();
 	const held = main.querySelector<LoamSettingsSection>(SECTION);
 	if (state.section !== 'settings' || state.active !== null) {
-		if (!held) return;
-		held.remove();
-		if (main.dataset.section === 'settings') delete main.dataset.section;
+		if (held) {
+			held.remove();
+			if (main.dataset.section === 'settings') delete main.dataset.section;
+		}
 		return;
 	}
 	if (!customElements.get(SECTION)) customElements.define(SECTION, LoamSettingsSection);

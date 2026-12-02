@@ -14,6 +14,13 @@ import {
 	sessionMiddleware,
 } from 'better-auth/api';
 import {
+	type AccountDeletedV1,
+	accountLifecycleEndpoints,
+	CLEANUP_FIELDS,
+	CLEANUP_MODEL,
+	type ServerAccountExportSliceV1,
+} from './account-lifecycle.js';
+import {
 	BINDING_MODEL,
 	type BindingAdapter,
 	membershipOf,
@@ -87,6 +94,10 @@ export interface LoamProviderState {
 	announcer?: ReturnType<typeof createRecoveryAnnouncer>;
 	/** The host's removal callback (phase 3's A4): run once per removal, by Better Auth's hook or Loam's `leave`. */
 	onMemberRemoved?: (event: MemberRemovedV1) => Promise<void> | void;
+	/** The host's account-deletion callback (D184, #2771): purges personal server records, strips restricted project access, and suspends sponsored installed agents. */
+	onAccountDeleted?: (event: AccountDeletedV1) => Promise<void> | void;
+	/** The host's account-export callback (D184, #2771): returns personal server records and own redacted server journal entries. */
+	onAccountExport?: (userId: string) => Promise<ServerAccountExportSliceV1>;
 	/**
 	 * Who is removing whom (A8), from the role paths' `before` hook, which reads the request's session: by organization and
 	 * the member's id or email, read and forgotten by `afterRemoveMember`, which Better Auth 1.7.18 gives no session.
@@ -245,6 +256,7 @@ export function loamServerPlugin(state: LoamProviderState) {
 			[RECOVERY_MODEL]: { modelName: 'loam_recovery', fields: { ...RECOVERY_FIELDS } },
 			[NONCE_MODEL]: { modelName: 'loam_recovery_nonce', fields: { ...NONCE_FIELDS } },
 			[MARK_MODEL]: { modelName: 'loam_recovery_mark', fields: { ...MARK_FIELDS } },
+			[CLEANUP_MODEL]: { modelName: 'loam_account_cleanup', fields: { ...CLEANUP_FIELDS } },
 			// When the person last recovered their access (5.7): `account-get` reports it.
 			user: {
 				fields: {
@@ -315,6 +327,7 @@ export function loamServerPlugin(state: LoamProviderState) {
 			...recoveryEndpoints(recovery),
 			...memberEndpoints({ workspace: state.workspace, oidc: state.oidc }),
 			...connectedAgentEndpoints({ workspace: state.workspace }),
+			...accountLifecycleEndpoints(state, () => state.context),
 			/**
 			 * `GET <path>/loam/whoami` (4.2): the session, read from the database since there is no cookie cache,
 			 * and the person's membership of the bound organization by its id, or `null` signed out. A session

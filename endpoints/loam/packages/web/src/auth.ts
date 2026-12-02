@@ -122,31 +122,30 @@ function loamSessions(authBase: string): NonNullable<AuthAdapter['sessions']> {
 /** Loam's account capability (5.1, 5.3, 5.4, 7.2): `loamServerPlugin`'s reads and Better Auth's `update-user`. */
 function loamAccount(authBase: string): LoamAccountAccessV1 {
 	const request = requester(authBase);
+	const post = (p: string, b: unknown) => request(p, b).then(() => undefined);
+	const bound = (expectedPerson?: string) => (expectedPerson ? { expectedPerson } : {});
 	return {
-		get: async () => (await request('/loam/account')) as never,
-		async update(changes) {
-			await request('/update-user', changes);
-		},
-		async members({ limit, offset }) {
+		get: () => request('/loam/account') as never,
+		update: (changes) => post('/update-user', changes),
+		members({ limit, offset }) {
 			const query = new URLSearchParams();
 			if (limit !== undefined) query.set('limit', String(limit));
 			if (offset !== undefined) query.set('offset', String(offset));
-			return (await request(`/loam/members?${query}`)) as never;
+			return request(`/loam/members?${query}`) as never;
 		},
 		invitations: async () =>
 			((await request('/loam/invitations')) as { invitations: never[] }).invitations,
 		// The workspace's connected agents, and the person's disconnect and narrowing and an owner's removal (5.3, 9.2;
 		// step 7, #2784).
 		agents: async () => ((await request('/loam/connected-agents')) as { agents: never[] }).agents,
-		async disconnectAgent(agent) {
-			await request('/loam/connected-agents/disconnect', { agent });
-		},
-		async updateAgent(agent, access, previous) {
-			await request('/loam/connected-agents/update', { agent, access, previous });
-		},
-		async removeAgent(agent, forget) {
-			await request('/loam/connected-agents/remove', { agent, forget });
-		},
+		disconnectAgent: (agent) => post('/loam/connected-agents/disconnect', { agent }),
+		updateAgent: (agent, access, previous) =>
+			post('/loam/connected-agents/update', { agent, access, previous }),
+		removeAgent: (agent, forget) => post('/loam/connected-agents/remove', { agent, forget }),
+		deleteAccount: (expectedPerson) =>
+			request('/loam/account/delete', bound(expectedPerson)) as never,
+		exportAccount: (expectedPerson) =>
+			request('/loam/account/export', bound(expectedPerson)) as never,
 	};
 }
 
@@ -156,6 +155,7 @@ function loamAccount(authBase: string): LoamAccountAccessV1 {
  */
 function loamOrganization(authBase: string): OrganizationAccess {
 	const request = requester(authBase);
+	const post = (p: string, b: unknown) => request(p, b).then(() => undefined);
 	const invitation = (row: Record<string, unknown>): OrganizationInvitation => ({
 		id: row.id as string,
 		organizationId: row.organizationId as string,
@@ -171,9 +171,7 @@ function loamOrganization(authBase: string): OrganizationAccess {
 		membership: unsupported,
 		listMembers: unsupported,
 		// Loam's own leave (phase 6's S4): Better Auth's `/organization/leave` is not served.
-		async leave(organizationId) {
-			await request('/loam/leave', { organizationId });
-		},
+		leave: (organizationId) => post('/loam/leave', { organizationId }),
 		invite: async (organizationId, { email, role }) =>
 			invitation(await request('/organization/invite-member', { organizationId, email, role })),
 		listInvitations: async (organizationId) =>
@@ -182,22 +180,15 @@ function loamOrganization(authBase: string): OrganizationAccess {
 					`/organization/list-invitations?organizationId=${encodeURIComponent(organizationId)}`
 				)) as unknown as Record<string, unknown>[]
 			).map(invitation),
-		async cancelInvitation(_organizationId, invitationId) {
-			await request('/organization/cancel-invitation', { invitationId });
-		},
-		async removeMember(organizationId, memberId) {
-			await request('/organization/remove-member', { organizationId, memberIdOrEmail: memberId });
-		},
-		async setRole(organizationId, memberId, role) {
-			await request('/organization/update-member-role', { organizationId, memberId, role });
-		},
+		cancelInvitation: (_organizationId, invitationId) =>
+			post('/organization/cancel-invitation', { invitationId }),
+		removeMember: (organizationId, memberId) =>
+			post('/organization/remove-member', { organizationId, memberIdOrEmail: memberId }),
+		setRole: (organizationId, memberId, role) =>
+			post('/organization/update-member-role', { organizationId, memberId, role }),
 		listOwnInvitations: unsupported,
-		async acceptInvitation(invitationId) {
-			await request('/organization/accept-invitation', { invitationId });
-		},
-		async rejectInvitation(invitationId) {
-			await request('/organization/reject-invitation', { invitationId });
-		},
+		acceptInvitation: (invitationId) => post('/organization/accept-invitation', { invitationId }),
+		rejectInvitation: (invitationId) => post('/organization/reject-invitation', { invitationId }),
 	};
 }
 
@@ -238,6 +229,13 @@ function loamPasskeys(client: BetterAuthClient): NonNullable<AuthAdapter['passke
 	};
 }
 
+const makeClient = (authBase: string, org = false) =>
+	createAuthClient({
+		baseURL: authBase,
+		fetchOptions: { credentials: 'same-origin' },
+		plugins: org ? [passkeyClient(), organizationClient()] : [passkeyClient()],
+	}) as unknown as BetterAuthClient;
+
 /**
  * The real adapter for a `provider` deployment: `authBase` is `<origin><base_path><path>`. `initial` is the probe's
  * state, reported until the client's session store answers.
@@ -248,11 +246,7 @@ export function createProviderAdapter(
 	identity: Pick<ProviderIdentity, 'membershipMayHaveChanged'>,
 	view: Window = window
 ): AuthAdapter {
-	const client = createAuthClient({
-		baseURL: authBase,
-		fetchOptions: { credentials: 'same-origin' },
-		plugins: [passkeyClient(), organizationClient()],
-	}) as unknown as BetterAuthClient;
+	const client = makeClient(authBase, true);
 	const adapter = new BetterAuthAdapter({ client, initial });
 	const real = Object.assign(adapter, {
 		sessions: loamSessions(authBase),
@@ -314,11 +308,7 @@ async function answer(run: () => Promise<Record<string, unknown>>): Promise<Link
  */
 export function createLinkProvider(authBase: string) {
 	const request = requester(authBase);
-	const client = createAuthClient({
-		baseURL: authBase,
-		fetchOptions: { credentials: 'same-origin' },
-		plugins: [passkeyClient()],
-	}) as unknown as BetterAuthClient;
+	const client = makeClient(authBase);
 	const passkey = client.passkey as NonNullable<BetterAuthClient['passkey']>;
 	const query = (fields: Record<string, string>) => new URLSearchParams(fields).toString();
 	return {
@@ -362,11 +352,7 @@ export function createLinkProvider(authBase: string) {
  */
 export function createOAuthProvider(authBase: string) {
 	const request = requester(authBase);
-	const client = createAuthClient({
-		baseURL: authBase,
-		fetchOptions: { credentials: 'same-origin' },
-		plugins: [passkeyClient()],
-	}) as unknown as BetterAuthClient;
+	const client = makeClient(authBase);
 	return {
 		authorizeUrl: `${authBase}/oauth2/authorize`,
 		client: (clientId: string) =>

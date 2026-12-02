@@ -41,6 +41,10 @@
 		"./owner-title": {
 			"types": "./dist/owner-title.d.ts",
 			"import": "./dist/owner-title.js"
+		},
+		"./account-data": {
+			"types": "./dist/identity/person-lifecycle.d.ts",
+			"import": "./dist/identity/person-lifecycle.js"
 		}
 	},
 	"scripts": {

@@ -8,9 +8,10 @@
  */
 
 import type { AuthAdapter, OrganizationInvitation } from '@lushly-dev/afd-auth';
-import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandResult, JournalSink } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
+import type { DataAdapter } from '@lushly-dev/local-db';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { AccessActorV1, MemberRoleV1, MembershipV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
@@ -19,7 +20,22 @@ import {
 	AGENT_PROJECTS_MAX as AGENT_ACCESS_PROJECTS_MAX,
 	type AgentMemberRowV1,
 } from './agent-members.js';
+import type {
+	AccountDeleteResultV1,
+	AccountExportProviderResponseV1,
+	AccountExportProviderV1,
+	AccountExportSliceV1,
+	AccountExportV1,
+} from './person-lifecycle.js';
 import type { PersonaPresentationV1 } from './persona.js';
+
+export type {
+	AccountDeleteResultV1,
+	AccountExportProviderResponseV1,
+	AccountExportProviderV1,
+	AccountExportSliceV1,
+	AccountExportV1,
+};
 
 /** How a person could restore their own access (5.7; D97). */
 export type AccountRecoveryV1 = 'oidc' | 'email' | 'none';
@@ -125,6 +141,10 @@ export interface LoamAccountAccessV1 {
 	): Promise<void>;
 	/** An owner's removal of a connected agent (9.2): kept `suspended: 'owner'`, or deleted with `forget`. */
 	removeAgent?(agent: string, forget: boolean): Promise<void>;
+	/** Self-delete the signed-in person's account at the provider (D184, #2771); needs a fresh passkey session. */
+	deleteAccount?(expectedPerson?: string): Promise<{ deleted: true; userId?: string } | undefined>;
+	/** Export the signed-in person's provider metadata and optional hosted server slice (D184, #2771); needs a fresh passkey session. */
+	exportAccount?(expectedPerson?: string): Promise<AccountExportProviderResponseV1>;
 }
 
 /**
@@ -187,6 +207,7 @@ export const MEMBER_PROVIDER_COMMANDS: readonly string[] = Object.freeze([
  */
 export const MEMBERSHIP_CHANGING_COMMANDS: readonly string[] = Object.freeze([
 	'account-invitation-accept',
+	'account-delete',
 	'member-remove',
 	'member-role-set',
 	'member-leave',
@@ -194,6 +215,7 @@ export const MEMBERSHIP_CHANGING_COMMANDS: readonly string[] = Object.freeze([
 
 /** The provider's codes the kernel keeps or maps (15). */
 const MAPPED: Readonly<Record<string, LoamKernelErrorCode>> = {
+	REAUTH_REQUIRED: 'REAUTH_REQUIRED',
 	OWNER_REQUIRED: 'OWNER_REQUIRED',
 	MEMBER_LAST_OWNER: 'MEMBER_LAST_OWNER',
 	YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER: 'MEMBER_LAST_OWNER',
@@ -210,9 +232,17 @@ const MAPPED: Readonly<Record<string, LoamKernelErrorCode>> = {
 	EMAIL_VERIFICATION_REQUIRED_BEFORE_ACCEPTING_OR_REJECTING_INVITATION:
 		'EMAIL_VERIFICATION_REQUIRED',
 	WORKSPACE_NOT_MEMBER: 'WORKSPACE_NOT_MEMBER',
+	SESSION_CHANGED: 'SESSION_CHANGED',
 };
 
+export const REAUTH_SUGGESTION =
+	'Sign in with a passkey again, then retry within five minutes: this needs a fresh session made by a passkey';
+export const PROVIDER_RETRY = 'Try again in a moment; the sign-in provider did not answer';
+const ONLY_OWNER_CODE = 'YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER';
+const LAST_OWNER_MSG = 'The workspace keeps at least one owner';
+
 const SUGGESTIONS: Readonly<Partial<Record<LoamKernelErrorCode, string>>> = {
+	REAUTH_REQUIRED: REAUTH_SUGGESTION,
 	OWNER_REQUIRED: 'Ask an owner of the workspace to do this',
 	MEMBER_LAST_OWNER: 'Make another member an owner first',
 	INVITATION_NOT_FOUND:
@@ -223,6 +253,7 @@ const SUGGESTIONS: Readonly<Partial<Record<LoamKernelErrorCode, string>>> = {
 	EMAIL_VERIFICATION_REQUIRED: 'Verify your email address, then accept the invitation again',
 	WORKSPACE_NOT_MEMBER:
 		'Ask an owner of the workspace to invite you, and list your invitations with account-invitation-list',
+	SESSION_CHANGED: 'Run it again as the person now signed in',
 };
 
 export interface MemberCommandsDeps {
@@ -257,10 +288,74 @@ export interface MemberCommandsDeps {
 		presentationOf(person: string): Promise<PersonaPresentationV1>;
 		activeOf(person: string): Promise<string>;
 	};
+	/** Store, journal and workspace context for `account-export` and `account-delete` (D184, #2771). */
+	lifecycle?: {
+		readonly deps: {
+			readonly store: DataAdapter;
+			readonly journal?: JournalSink | undefined;
+			readonly scope: {
+				readonly workspace: { readonly id: string };
+				readonly projects: { load(store: DataAdapter): Promise<void> };
+			};
+			readonly identityPorts?: { readonly serverCall?: unknown } | undefined;
+			readonly internals?:
+				| {
+						readonly hostedReplay?: boolean;
+						readonly replaying?: boolean;
+						readonly recordedResult?: (traceId: string | undefined) => CommandResult | undefined;
+				  }
+				| undefined;
+		};
+		readonly clearStagedSaves?: ((person: string) => Promise<void>) | undefined;
+	};
+}
+
+/**
+ * A provider's answer the kernel does not map (the review of step 4's N1): a definite refusal, a 4xx, is not
+ * retryable; an outage (a 5xx, or no answer at all), a timeout (408) or a rate limit (429) is.
+ */
+export function providerFailure(
+	kernelFailure: DocumentKit['kernelFailure'],
+	cause: unknown,
+	text: string
+): CommandResult<never> {
+	const { status, retryAfter } = (cause ?? {}) as { status?: unknown; retryAfter?: unknown };
+	if (status === 408 || status === 429) {
+		return kernelFailure(
+			'IDENTITY_PROVIDER_UNAVAILABLE',
+			text,
+			typeof retryAfter === 'number' && Number.isFinite(retryAfter)
+				? `The sign-in provider asked for a pause; try again in ${retryAfter} seconds`
+				: 'The sign-in provider asked for a pause; try again in a moment',
+			{
+				retryable: true,
+				...(typeof retryAfter === 'number' && Number.isFinite(retryAfter)
+					? { details: { retryAfter } }
+					: {}),
+			}
+		);
+	}
+	const refused = typeof status === 'number' && status >= 400 && status < 500;
+	return kernelFailure(
+		'IDENTITY_PROVIDER_UNAVAILABLE',
+		text,
+		refused
+			? 'The sign-in provider refused this request; read its message, then change the request'
+			: PROVIDER_RETRY,
+		{ retryable: !refused }
+	);
 }
 
 const iso = (value: string | Date | null | undefined): string | null =>
 	value === null || value === undefined ? null : new Date(value).toISOString();
+
+const objSchema = (properties: Record<string, unknown>, required?: string[]): JsonSchema =>
+	({
+		type: 'object',
+		properties,
+		...(required ? { required } : {}),
+		additionalProperties: false,
+	}) as unknown as JsonSchema;
 
 export function createMemberCommands(deps: MemberCommandsDeps) {
 	const { kit, auth } = deps;
@@ -271,50 +366,31 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		message: string,
 		retryable = false
 	): CommandResult<never> =>
-		kit.kernelFailure(
-			code,
-			message,
-			SUGGESTIONS[code] ?? 'Try again in a moment; the sign-in provider did not answer',
-			{ retryable }
-		);
-	/** The provider's failure as the kernel answers it: a code of its own where it has one (15). */
-	/**
-	 * A provider's answer the kernel does not map (the review of step 4's N1): a definite refusal, a 4xx, is not
-	 * retryable; an outage (a 5xx, or no answer at all), a timeout (408) or a rate limit (429) is.
-	 */
-	const providerFailure = (cause: unknown, text: string): CommandResult<never> => {
-		const { status, retryAfter } = (cause ?? {}) as { status?: unknown; retryAfter?: unknown };
-		// A timeout (408) or a rate limit (429) is worth trying again, after `X-Retry-After` where it says (IMPROVEMENT 2).
-		if (status === 408 || status === 429) {
-			return kit.kernelFailure(
-				'IDENTITY_PROVIDER_UNAVAILABLE',
-				text,
-				typeof retryAfter === 'number' && Number.isFinite(retryAfter)
-					? `The sign-in provider asked for a pause; try again in ${retryAfter} seconds`
-					: 'The sign-in provider asked for a pause; try again in a moment',
-				{
-					retryable: true,
-					...(typeof retryAfter === 'number' && Number.isFinite(retryAfter)
-						? { details: { retryAfter } }
-						: {}),
-				}
-			);
-		}
-		const refused = typeof status === 'number' && status >= 400 && status < 500;
-		return refused
-			? kit.kernelFailure(
-					'IDENTITY_PROVIDER_UNAVAILABLE',
-					text,
-					'The sign-in provider refused this request; read its message, then change the request',
-					{ retryable: false }
-				)
-			: fail('IDENTITY_PROVIDER_UNAVAILABLE', text, true);
-	};
+		kit.kernelFailure(code, message, SUGGESTIONS[code] ?? PROVIDER_RETRY, { retryable });
 	const refusal = (cause: unknown): CommandResult<never> => {
 		const { code, message } = (cause ?? {}) as { code?: unknown; message?: unknown };
 		const text = typeof message === 'string' ? message : 'The sign-in provider refused the request';
 		const mapped = typeof code === 'string' ? MAPPED[code] : undefined;
-		return mapped ? fail(mapped, text) : providerFailure(cause, text);
+		return mapped
+			? fail(mapped, text, mapped === 'SESSION_CHANGED')
+			: providerFailure(kit.kernelFailure, cause, text);
+	};
+	const run = async <T>(
+		work: () => Promise<CommandResult<T>> | CommandResult<T>
+	): Promise<CommandResult<T>> => {
+		try {
+			return await work();
+		} catch (cause) {
+			return refusal(cause);
+		}
+	};
+	const onlyOwner = (what: string) =>
+		fail('OWNER_REQUIRED', `Only a member with the owner role can ${what} an owner`);
+	const lastOwnerRefusal = (cause: unknown, ownerOnly?: string): CommandResult<never> => {
+		if ((cause as { code?: unknown } | null)?.code === ONLY_OWNER_CODE) {
+			return ownerOnly ? onlyOwner(ownerOnly) : fail('MEMBER_LAST_OWNER', LAST_OWNER_MSG);
+		}
+		return refusal(cause);
 	};
 	const noProvider = (): CommandResult<never> =>
 		kit.kernelFailure(
@@ -362,7 +438,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 	};
 
 	const empty = z.strictObject({});
-	const EMPTY_JSON: JsonSchema = { type: 'object', properties: {}, additionalProperties: false };
+	const EMPTY_JSON = objSchema({});
 	const id = z.string().check(z.minLength(1), z.maxLength(256));
 	const ID_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 256 };
 	const role = z.enum(['owner', 'admin', 'member']);
@@ -421,13 +497,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		executionTime: 'fast',
 		input: empty,
 		jsonSchema: EMPTY_JSON,
-		async handler(_input, context) {
-			try {
-				return kit.success(await readAccount(context));
-			} catch (cause) {
-				return refusal(cause);
-			}
-		},
+		handler: (_input, context) => run(async () => kit.success(await readAccount(context))),
 	});
 
 	const updateInput = z.strictObject({
@@ -443,18 +513,14 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		undoable: true,
 		executionTime: 'fast',
 		input: updateInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				name: { type: 'string', minLength: 1, maxLength: 80 },
-				image: { anyOf: [{ type: 'string', maxLength: 2048 }, { type: 'null' }] } as JsonSchema,
-			},
-			additionalProperties: false,
-		},
-		async handler(input, context) {
-			const held = account(context);
-			if (!held) return noProvider();
-			try {
+		jsonSchema: objSchema({
+			name: { type: 'string', minLength: 1, maxLength: 80 },
+			image: { anyOf: [{ type: 'string', maxLength: 2048 }, { type: 'null' }] },
+		}),
+		handler: (input, context) =>
+			run(async () => {
+				const held = account(context);
+				if (!held) return noProvider();
 				const before = await readAccount(context);
 				await held.update(input);
 				const after = await readAccount(context);
@@ -462,10 +528,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 				if (input.name !== undefined) undoArgs.name = before.name;
 				if (input.image !== undefined) undoArgs.image = before.image;
 				return kit.success(after, { undoCommand: 'account-update', undoArgs });
-			} catch (cause) {
-				return refusal(cause);
-			}
-		},
+			}),
 	});
 
 	const invitationList = kit.define<typeof empty, { invitations: OwnInvitationV1[] }>({
@@ -476,24 +539,15 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		executionTime: 'fast',
 		input: empty,
 		jsonSchema: EMPTY_JSON,
-		async handler(_input, context) {
-			const held = account(context);
-			if (!held) return kit.success({ invitations: [] });
-			try {
-				return kit.success({ invitations: await held.invitations() });
-			} catch (cause) {
-				return refusal(cause);
-			}
-		},
+		handler: (_input, context) =>
+			run(async () => {
+				const held = account(context);
+				return kit.success({ invitations: held ? await held.invitations() : [] });
+			}),
 	});
 
 	const invitationInput = z.strictObject({ invitation: id });
-	const INVITATION_JSON: JsonSchema = {
-		type: 'object',
-		properties: { invitation: ID_JSON },
-		required: ['invitation'],
-		additionalProperties: false,
-	};
+	const INVITATION_JSON = objSchema({ invitation: ID_JSON }, ['invitation']);
 	/** One of the person's own pending invitations, or `INVITATION_NOT_FOUND`, the same for any other id. */
 	const ownInvitation = async (invitation: string, context: CommandContext) => {
 		const found = (await (account(context) as LoamAccountAccessV1).invitations()).find(
@@ -515,18 +569,15 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		executionTime: 'fast',
 		input: invitationInput,
 		jsonSchema: INVITATION_JSON,
-		async handler(input, context) {
-			const organizations = organization();
-			if (!account(context) || !organizations) return noProvider();
-			try {
+		handler: (input, context) =>
+			run(async () => {
+				const organizations = organization();
+				if (!account(context) || !organizations) return noProvider();
 				const found = await ownInvitation(input.invitation, context);
 				if ('success' in found) return found;
 				await organizations.acceptInvitation(input.invitation);
 				return kit.success({ organization: found.organization, role: found.role });
-			} catch (cause) {
-				return refusal(cause);
-			}
-		},
+			}),
 	});
 
 	const invitationReject = kit.define<typeof invitationInput, { rejected: true }>({
@@ -539,18 +590,15 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		executionTime: 'fast',
 		input: invitationInput,
 		jsonSchema: INVITATION_JSON,
-		async handler(input, context) {
-			const organizations = organization();
-			if (!account(context) || !organizations) return noProvider();
-			try {
+		handler: (input, context) =>
+			run(async () => {
+				const organizations = organization();
+				if (!account(context) || !organizations) return noProvider();
 				const found = await ownInvitation(input.invitation, context);
 				if ('success' in found) return found;
 				await organizations.rejectInvitation(input.invitation);
 				return kit.success({ rejected: true as const });
-			} catch (cause) {
-				return refusal(cause);
-			}
-		},
+			}),
 	});
 
 	const listInput = z.strictObject({
@@ -568,14 +616,10 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		mutation: false,
 		executionTime: 'fast',
 		input: listInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				limit: { type: 'integer', minimum: 1, maximum: 200 },
-				offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
-			},
-			additionalProperties: false,
-		},
+		jsonSchema: objSchema({
+			limit: { type: 'integer', minimum: 1, maximum: 200 },
+			offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+		}),
 		async handler(input, context) {
 			const held = account(context);
 			if (!held) {
@@ -597,7 +641,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 					total: 1,
 				});
 			}
-			try {
+			return run(async () => {
 				const read = await held.members(input);
 				// The provider shows emails to an owner only; the kernel holds to it on the membership it decided with.
 				const owner = kit.isOwner(deps.membership(context), personOf(context));
@@ -612,9 +656,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 					agents: (await deps.agents?.rowsFor(context)) ?? [],
 					total: read.total,
 				});
-			} catch (cause) {
-				return refusal(cause);
-			}
+			});
 		},
 	});
 
@@ -643,19 +685,15 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		mutation: true,
 		executionTime: 'fast',
 		input: inviteInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { email: { type: 'string', minLength: 3, maxLength: 320 }, role: ROLE_JSON },
-			required: ['email', 'role'],
-			additionalProperties: false,
-		},
-		async handler(input, context) {
-			const ready = ownerPreamble(context);
-			if ('success' in ready) return ready;
-			if (input.role === 'owner' && !holdsOwnerRole(context)) {
-				return fail('OWNER_REQUIRED', 'Only a member with the owner role can invite an owner');
-			}
-			try {
+		jsonSchema: objSchema(
+			{ email: { type: 'string', minLength: 3, maxLength: 320 }, role: ROLE_JSON },
+			['email', 'role']
+		),
+		handler: (input, context) =>
+			run(async () => {
+				const ready = ownerPreamble(context);
+				if ('success' in ready) return ready;
+				if (input.role === 'owner' && !holdsOwnerRole(context)) return onlyOwner('invite');
 				const made: OrganizationInvitation = await ready.organizations.invite(
 					await boundId(context),
 					{
@@ -667,10 +705,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 					{ invitation: made.id, expiresAt: new Date(made.expiresAt).toISOString() },
 					{ undoCommand: 'member-invitation-cancel', undoArgs: { invitation: made.id } }
 				);
-			} catch (cause) {
-				return refusal(cause);
-			}
-		},
+			}),
 	});
 
 	const pendingList = kit.define<typeof empty, { invitations: MemberInvitationV1[] }>({
@@ -681,10 +716,10 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		executionTime: 'fast',
 		input: empty,
 		jsonSchema: EMPTY_JSON,
-		async handler(_input, context) {
-			const ready = ownerPreamble(context);
-			if ('success' in ready) return ready;
-			try {
+		handler: (_input, context) =>
+			run(async () => {
+				const ready = ownerPreamble(context);
+				if ('success' in ready) return ready;
 				const rows = await ready.organizations.listInvitations(await boundId(context));
 				return kit.success({
 					invitations: rows
@@ -696,10 +731,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 							expiresAt: new Date(row.expiresAt).toISOString(),
 						})),
 				});
-			} catch (cause) {
-				return refusal(cause);
-			}
-		},
+			}),
 	});
 
 	const invitationCancel = kit.define<typeof invitationInput, { cancelled: true }>({
@@ -712,10 +744,10 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		executionTime: 'fast',
 		input: invitationInput,
 		jsonSchema: INVITATION_JSON,
-		async handler(input, context) {
-			const ready = ownerPreamble(context);
-			if ('success' in ready) return ready;
-			try {
+		handler: (input, context) =>
+			run(async () => {
+				const ready = ownerPreamble(context);
+				if ('success' in ready) return ready;
 				const organizationId = await boundId(context);
 				const rows = await ready.organizations.listInvitations(organizationId);
 				if (!rows.some((row) => row.id === input.invitation && row.status === 'pending')) {
@@ -726,10 +758,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 				}
 				await ready.organizations.cancelInvitation(organizationId, input.invitation);
 				return kit.success({ cancelled: true as const });
-			} catch (cause) {
-				return refusal(cause);
-			}
-		},
+			}),
 	});
 
 	const memberInput = z.strictObject({ member: id });
@@ -759,12 +788,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		destructive: true,
 		executionTime: 'fast',
 		input: memberInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { member: ID_JSON },
-			required: ['member'],
-			additionalProperties: false,
-		},
+		jsonSchema: objSchema({ member: ID_JSON }, ['member']),
 		async handler(input, context) {
 			const ready = ownerPreamble(context);
 			if ('success' in ready) return ready;
@@ -772,9 +796,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 				const target = await memberNamed(ready.held, input.member);
 				if ('success' in target) return target;
 				// Only an owner-role member removes an owner (7.1): an admin's is OWNER_REQUIRED, before the provider.
-				if (target.role === 'owner' && !holdsOwnerRole(context)) {
-					return fail('OWNER_REQUIRED', 'Only a member with the owner role can remove an owner');
-				}
+				if (target.role === 'owner' && !holdsOwnerRole(context)) return onlyOwner('remove');
 				await ready.organizations.removeMember(await boundId(context), target.memberId);
 				// The agent members the person sponsors, suspended by the top-level `agent-member-settle` after this call (8.3).
 				return kit.success({
@@ -782,14 +804,8 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 					suspended: deps.agents?.removed(target.id) ?? [],
 				});
 			} catch (cause) {
-				const code = (cause as { code?: unknown } | null)?.code;
 				// Better Auth's "only owner" refusal: an admin removing an owner is OWNER_REQUIRED, else the last owner (7.1).
-				if (code === 'YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER') {
-					return holdsOwnerRole(context)
-						? fail('MEMBER_LAST_OWNER', 'The workspace keeps at least one owner')
-						: fail('OWNER_REQUIRED', 'Only a member with the owner role can remove an owner');
-				}
-				return refusal(cause);
+				return lastOwnerRefusal(cause, holdsOwnerRole(context) ? undefined : 'remove');
 			}
 		},
 	});
@@ -817,10 +833,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 				await organizations.leave(await boundId(context));
 				return kit.success({ left: true as const });
 			} catch (cause) {
-				const code = (cause as { code?: unknown } | null)?.code;
-				if (code === 'YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER')
-					return fail('MEMBER_LAST_OWNER', 'The workspace keeps at least one owner');
-				return refusal(cause);
+				return lastOwnerRefusal(cause);
 			}
 		},
 	});
@@ -839,12 +852,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		undoable: true,
 		executionTime: 'fast',
 		input: roleInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { member: ID_JSON, role: ROLE_JSON },
-			required: ['member', 'role'],
-			additionalProperties: false,
-		},
+		jsonSchema: objSchema({ member: ID_JSON, role: ROLE_JSON }, ['member', 'role']),
 		async handler(input, context) {
 			const ready = ownerPreamble(context);
 			if ('success' in ready) return ready;
@@ -852,10 +860,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 				const target = await memberNamed(ready.held, input.member);
 				if ('success' in target) return target;
 				if ((input.role === 'owner' || target.role === 'owner') && !holdsOwnerRole(context)) {
-					return fail(
-						'OWNER_REQUIRED',
-						'Only a member with the owner role can grant or remove owner'
-					);
+					return onlyOwner('grant or remove');
 				}
 				await ready.organizations.setRole(await boundId(context), target.memberId, input.role);
 				return kit.success(
@@ -863,11 +868,7 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 					{ undoCommand: 'member-role-set', undoArgs: { member: input.member, role: target.role } }
 				);
 			} catch (cause) {
-				const code = (cause as { code?: unknown } | null)?.code;
-				if (code === 'YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER') {
-					return fail('MEMBER_LAST_OWNER', 'The workspace keeps at least one owner');
-				}
-				return refusal(cause);
+				return lastOwnerRefusal(cause);
 			}
 		},
 	});
@@ -914,14 +915,12 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		executionTime: 'fast',
 		input: empty,
 		jsonSchema: EMPTY_JSON,
-		async handler(_input, context) {
-			if (!account(context)) return kit.success({ agents: [] });
-			try {
-				return kit.success({ agents: (await ownAgents(context)).map(agentRow) });
-			} catch (cause) {
-				return refusal(cause);
-			}
-		},
+		handler: (_input, context) =>
+			run(async () =>
+				kit.success({
+					agents: account(context) ? (await ownAgents(context)).map(agentRow) : [],
+				})
+			),
 	});
 
 	const agentDisconnectInput = z.strictObject({ agent: id });
@@ -935,16 +934,11 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		destructive: true,
 		executionTime: 'fast',
 		input: agentDisconnectInput,
-		jsonSchema: {
-			type: 'object',
-			properties: { agent: ID_JSON },
-			required: ['agent'],
-			additionalProperties: false,
-		},
-		async handler(input, context) {
-			const held = account(context);
-			if (!held?.disconnectAgent) return noProvider();
-			try {
+		jsonSchema: objSchema({ agent: ID_JSON }, ['agent']),
+		handler: (input, context) =>
+			run(async () => {
+				const held = account(context);
+				if (!held?.disconnectAgent) return noProvider();
 				// Only the person's own: any other id answers as a missing one, naming nothing of anyone else's (5.3).
 				const own = (await ownAgents(context)).find((agent) => agent.id === input.agent);
 				if (!own) return noOwnAgent();
@@ -952,37 +946,29 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 				if (own.status === 'suspended' && own.suspended === 'owner') return removedByOwner();
 				await held.disconnectAgent(input.agent);
 				return kit.success({ disconnected: true as const });
-			} catch (cause) {
-				return refusal(cause);
-			}
-		},
+			}),
 	});
 
-	const PROJECT_REF_JSON: JsonSchema = { type: 'string', minLength: 1, maxLength: 256 };
 	const accessInput = () =>
 		z.strictObject({
 			workspace: z.boolean(),
 			projects: z.union([
-				z
-					.array(z.string().check(z.minLength(1), z.maxLength(256)))
-					.check(z.maxLength(AGENT_ACCESS_PROJECTS_MAX)),
+				z.array(id).check(z.maxLength(AGENT_ACCESS_PROJECTS_MAX)),
 				z.enum(['sponsor']),
 			]),
 		});
-	const ACCESS_JSON = {
-		type: 'object',
-		properties: {
+	const ACCESS_JSON = objSchema(
+		{
 			workspace: { type: 'boolean' },
 			projects: {
 				anyOf: [
-					{ type: 'array', items: PROJECT_REF_JSON, maxItems: AGENT_ACCESS_PROJECTS_MAX },
+					{ type: 'array', items: ID_JSON, maxItems: AGENT_ACCESS_PROJECTS_MAX },
 					{ type: 'string', enum: ['sponsor'] },
 				],
 			},
 		},
-		required: ['workspace', 'projects'],
-		additionalProperties: false,
-	};
+		['workspace', 'projects']
+	);
 	const agentUpdateInput = z.strictObject({
 		agent: id,
 		access: accessInput(),
@@ -1013,16 +999,10 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		undoable: true,
 		executionTime: 'fast',
 		input: agentUpdateInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				agent: ID_JSON,
-				access: ACCESS_JSON,
-				expected: ACCESS_JSON,
-			},
-			required: ['agent', 'access'],
-			additionalProperties: false,
-		} as unknown as JsonSchema,
+		jsonSchema: objSchema({ agent: ID_JSON, access: ACCESS_JSON, expected: ACCESS_JSON }, [
+			'agent',
+			'access',
+		]),
 		async handler(input, context) {
 			const held = account(context);
 			if (!held?.updateAgent) return noProvider();
@@ -1067,10 +1047,75 @@ export function createMemberCommands(deps: MemberCommandsDeps) {
 		},
 	});
 
+	const loadLifecycle = () => import('./person-lifecycle.js');
+	const accountExport = kit.define<typeof empty, AccountExportV1>({
+		name: 'account-export',
+		title: 'Export account data',
+		description:
+			'Export your account metadata, personal records and redacted journal entries as JSON',
+		category: 'account',
+		mutation: false,
+		executionTime: 'fast',
+		input: empty,
+		jsonSchema: EMPTY_JSON,
+		handler: (_input, context) =>
+			run(async () => {
+				const life = deps.lifecycle;
+				if (!life) return noProvider();
+				return kit.success(
+					await (await loadLifecycle()).executeAccountExport({
+						held: account(context),
+						providerMode: provider,
+						person: personOf(context) ?? 'local',
+						workspace: life.deps.scope.workspace.id,
+						now: context.clock?.now() ?? Date.now(),
+						store: life.deps.store,
+						journal: life.deps.journal,
+						localAccount: () => localAccount(context),
+						canEnterProject: (projectId) => deps.enterable?.(projectId, context) !== undefined,
+					})
+				);
+			}),
+	});
+
+	const accountDelete = kit.define<typeof empty, AccountDeleteResultV1>({
+		name: 'account-delete',
+		title: 'Delete your account',
+		description:
+			'Permanently delete your account and personal records; refused for the sole owner. No undo',
+		category: 'account',
+		mutation: true,
+		destructive: true,
+		executionTime: 'fast',
+		input: empty,
+		jsonSchema: EMPTY_JSON,
+		handler: (_input, context) =>
+			run(async () => {
+				const life = deps.lifecycle;
+				if (!life) return noProvider();
+				return (await loadLifecycle()).handleAccountDelete({
+					held: account(context),
+					auth,
+					person: personOf(context),
+					traceId: context.traceId,
+					life,
+					success: kit.success,
+					fail,
+					kernelFailure: kit.kernelFailure,
+					noProvider,
+					settleSponsored: async (who) => {
+						deps.agents?.removed(who);
+					},
+				});
+			}),
+	});
+
 	return {
 		commands: [
 			accountGet,
 			accountUpdate,
+			accountExport,
+			accountDelete,
 			invitationList,
 			invitationAccept,
 			invitationReject,

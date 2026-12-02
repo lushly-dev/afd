@@ -104,6 +104,8 @@ describe('P3-E5: an agent member has no account at the provider (8.1)', () => {
 	 */
 	const LOAM_ROUTES = [
 		'/loam/account',
+		'/loam/account/delete',
+		'/loam/account/export',
 		'/loam/binding',
 		// Step 7's connected agents (9.2): a list, a person's disconnect and an owner's removal, and the person's change of
 		// its access (#2784). None registers a credential or a session, and none makes an agent a user; the consent

@@ -312,7 +312,8 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 				deps.reportError(cause);
 				continue;
 			}
-			if (deps.disposed?.() || (deps.provider && deps.person() !== currentPerson)) return;
+			const switched = () => deps.provider && deps.person() !== currentPerson;
+			if (deps.disposed?.() || switched()) return;
 			// Drop stale drafts so an older pagehide snapshot never overwrites a newer save or trashed doc.
 			if (!current || current.status === 'trashed' || current.updatedAt > row.stagedAt) {
 				await removeOne(row.id, storedInAdapter);
@@ -325,19 +326,19 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 				});
 				if (result.success) {
 					await removeOne(row.id, storedInAdapter);
-					if (deps.disposed?.() || (deps.provider && deps.person() !== currentPerson)) return;
+					if (deps.disposed?.() || switched()) return;
 					continue;
 				}
 				const code = result.error?.code;
 				if (deps.disposed?.() || code === 'KERNEL_DISPOSED') return;
 				if (
-					(deps.provider && deps.person() !== currentPerson) ||
+					switched() ||
 					code === 'APP_NOT_READY' ||
 					code === 'SESSION_CHANGED' ||
 					code === 'UNAUTHORIZED' ||
 					result.error?.retryable === true
 				) {
-					if (deps.provider && deps.person() !== currentPerson) return;
+					if (switched()) return;
 					continue;
 				}
 				deps.reportError(
@@ -358,7 +359,11 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 		return drainChain;
 	};
 
-	return { stage, clear, drain };
+	const purge = async (person: string): Promise<void> => {
+		for (const row of syncList()) if (row.person === person) syncRemove(row.id);
+	};
+
+	return { stage, clear, drain, purge };
 }
 
 function browserSyncStorage(): PagehideSyncStorageV1 | undefined {
@@ -395,26 +400,25 @@ export function wirePagehideSaves(
 	const storeName = typeof rawName === 'string' && rawName !== '' ? rawName : 'default';
 	const store = createPagehideSaves({
 		store: deps.store,
-		...(syncStorage
-			? { syncStorage, syncPrefix: `loam.${PAGEHIDE_SAVE_TABLE}:${encodeURIComponent(storeName)}:` }
-			: {}),
+		syncStorage,
+		syncPrefix: syncStorage
+			? `loam.${PAGEHIDE_SAVE_TABLE}:${encodeURIComponent(storeName)}:`
+			: undefined,
 		workspace: () => deps.scope.workspace.id,
 		provider: deps.identity?.mode === 'provider',
 		person,
 		disabled,
-		...(deps.disposed ? { disposed: deps.disposed } : {}),
+		disposed: deps.disposed,
 		documents,
 		apps: deps.apps,
-		runNow: (iface, name, input, fields) =>
-			(deps.runNow as NonNullable<PagehideSaveDeps['runNow']>)(iface, name, input, fields),
+		runNow: deps.runNow as NonNullable<PagehideSaveDeps['runNow']>,
 		now: () => deps.clock?.now() ?? Date.now(),
 		reportError,
 	});
-	const scheduleDrain = (): Promise<void> => {
+	const scheduleDrain = async (): Promise<void> => {
 		queueMicrotask(() => {
 			if (!deps.disposed?.()) void store.drain();
 		});
-		return Promise.resolve();
 	};
 	return { store, scheduleDrain };
 }

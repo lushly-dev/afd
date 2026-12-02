@@ -14,13 +14,21 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { CommandResult } from '@lushly-dev/afd-core';
-import { membershipOf, type ServerKernel } from '@lushly-dev/loam-identity';
+import type { CommandResult, JournalSink } from '@lushly-dev/afd-core';
+import {
+	type AccountDeletedV1,
+	membershipOf,
+	type ServerAccountExportSliceV1,
+	type ServerKernel,
+} from '@lushly-dev/loam-identity';
 import {
 	isServerCommandCall,
+	type ProjectV1,
 	SERVER_NOTIFICATION_ID,
 	type ServerCallAnswerV1,
 } from '@lushly-dev/loam-kernel';
+import { collectPersonExport, purgePersonStore } from '@lushly-dev/loam-kernel/account-data';
+import type { DataAdapter } from '@lushly-dev/local-db';
 import { readBody, single, tooLarge } from './body.js';
 import { INERT_POLICY } from './headers.js';
 import { recordRequestActor } from './log.js';
@@ -433,5 +441,81 @@ export function createRemovalHook(
 			if (!settled.success)
 				throw new Error(`agent-member-settle refused: ${settled.error?.code ?? 'unknown'}`);
 		}
+	};
+}
+
+/**
+ * The provider's account-deletion hook on the server kernel (D184, #2771):
+ * 1. Purges all personal records belonging to `event.userId` from `<data>/loam.sqlite` (personas, `~<userId>`
+ *    settings/view-state, personal notifications including `sntf_*`, copilot records, unshared runs) and strips
+ *    `event.userId` from restricted `project.access.members` while retaining opaque `createdBy`/`updatedBy` IDs.
+ * 2. Reloads the server kernel's cached projects so `project-list`/`project-get`/`trust-record-snapshot` reflect
+ *    the stripped membership immediately.
+ * 3. Suspends any installed `agent-member` rows sponsored by `event.userId` as `sponsor-left` via
+ *    `agent-member-settle` (reusing `createRemovalHook`'s path). Never rewrites `<data>/journal.jsonl`.
+ */
+export function createAccountDeletedHook(
+	kernel: ServerKernel,
+	store: DataAdapter,
+	workspace: string
+) {
+	return async (event: AccountDeletedV1): Promise<void> => {
+		await purgePersonStore(store, event.userId, {
+			workspace,
+			stripProjectAccess: true,
+			afterStrip: async () => {
+				await kernel.parts.reloadProjects?.();
+			},
+		});
+		const rows = (await store.list<{ id: string; sponsor: string; status: string }>('agent-member'))
+			.data;
+		const agents = rows
+			.filter((row) => row.sponsor === event.userId && row.status !== 'suspended')
+			.map((row) => ({ agent: row.id, suspended: 'sponsor-left' as const }));
+		if (agents.length === 0) return;
+		const run = kernel.parts.runProviderHook;
+		if (!run) throw new Error('The server kernel has no provider hook');
+		for (let at = 0; at < agents.length; at += SETTLE_MAX) {
+			const settled = await run(
+				{ agents: agents.slice(at, at + SETTLE_MAX) },
+				{ kind: 'human', id: event.userId }
+			);
+			if (!settled.success)
+				throw new Error(`agent-member-settle refused: ${settled.error?.code ?? 'unknown'}`);
+		}
+	};
+}
+
+/**
+ * The provider's account-export hook on the server kernel (D184, #2771): collects the caller's personal server
+ * records from `<data>/loam.sqlite` (filtered to projects the caller may currently enter) and their own
+ * secret-redacted entries from `<data>/journal.jsonl`.
+ */
+export function createAccountExportHook(
+	store: DataAdapter,
+	journal: JournalSink,
+	workspace: string,
+	isMember?: (userId: string) => Promise<boolean>
+) {
+	return async (userId: string): Promise<ServerAccountExportSliceV1> => {
+		const member = isMember ? await isMember(userId) : true;
+		const projects = member
+			? new Map(
+					(await store.list<ProjectV1>('project')).data
+						.filter((project) => project.workspace === workspace)
+						.map((project) => [project.id, project])
+				)
+			: undefined;
+		const canEnterProject = (projectId: string): boolean => {
+			if (!projects) return false;
+			const project = projects.get(projectId);
+			if (!project) return false;
+			return project.access.mode !== 'restricted' || project.access.members.includes(userId);
+		};
+		return collectPersonExport(store, journal, userId, {
+			workspace,
+			localMode: false,
+			canEnterProject,
+		});
 	};
 }

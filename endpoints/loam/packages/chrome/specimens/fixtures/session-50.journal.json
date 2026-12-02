@@ -215,8 +215,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:3708c7d2181f1698c4a30b4cc8de9ca9aa4ef0ac66f374a595c8f465dc32d9f4",
@@ -279,8 +278,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:88ed231215b940c81c89e73092ad3574577f7544b7fd5db55113db65df9ee904",
@@ -343,8 +341,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:ee127823165742d7ca29ad52b5d3b55b7168ea3066204f60ec53cf6c19156d35",
@@ -407,8 +404,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:6ba618a090fb06ac4b060e1ab923dda5a244e09170945dd17a400acc600a1658",
@@ -471,8 +467,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:21ba214087221a800cc54505e3622d86e6a2624de888ae44797dee655b94f271",
@@ -535,8 +530,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:0ea2c65b95a3fc92f7883f8a6507a8a2d2b3d59522d545fa598ffd939d604640",
@@ -599,8 +593,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:a32a0c5415983ab973ee103c77b22bc8d5bfd22c576f03f3f75f671ef81e7588",
@@ -663,8 +656,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:9970d8925cda9e1b62fd45acb7f6b29f02f7e534bfd69237787ad64fed8528e9",
@@ -713,8 +705,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:9598a9693d56c54cddd4b4966238ec6647a226198dd84421481e9ddd4f8f1464",
@@ -763,8 +754,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:56c398c459624fe1f133851bed1858ad079b9bd0d408793ebd48abac6a78e91a",
@@ -808,8 +798,7 @@
 		"input": {},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:cceb38e5f75ccbe63b1ff009416b5944d3872beb404aa31161ea6696b8e81bb5",
@@ -845,8 +834,7 @@
 		"input": {},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:ab8b58db047ee56c69c6cdddbcfdff30096f1d8994f947372d6e9b515d019c2b",
@@ -884,8 +872,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:27c3bb322fec93476b0a990a12f460337249627094d1e840595f5f9e2f3edecd",
@@ -921,8 +908,7 @@
 		"input": {},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:1066f44e52804bc5499408009fee7db7f352b2bb31368edc3f18de110f6c2c68",
@@ -960,8 +946,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:ac62ab8ed61519ccb1a294c97662ea82cc58245519036c941a2cffe7caf50e40",
@@ -1005,8 +990,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:9d9b274da88cc0384e1a84e23c15aede5558aba5059d2e364c425f9c7b8cfd62",
@@ -1048,8 +1032,7 @@
 		"input": {},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:47aeb023ba017834d828f6a022cf088f46155515b77e236fc3c0eb2ba89c4ae7",
@@ -1887,8 +1870,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:73bffed7da6c54f9f9c2e6de3c2f8db735e7377b8accc7e8660e1f21be617359",
@@ -1935,8 +1917,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:9c4c0fac06944370945cf924c786624dde2130df6e62bb6d7fbbcf89d0f62522",
@@ -1983,8 +1964,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:06d0910ebe0b8a2db44b824e077fada5bb838319862b65ead502159e0af05bb6",
@@ -2096,8 +2076,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:91602d5c461d17e88656aa9182b0192c4d31b3f95bfed41c5123f5144f8604df",
@@ -2161,8 +2140,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:84debac91e33f631c43f2566ed36118e50799efd4e2b9de221775b8fde551588",
@@ -2225,8 +2203,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:4f81a873ee303da69a3d917ec1713d3dd3abfafa43449e5424a1138fb8a15ba6",
@@ -2285,8 +2262,7 @@
 		"input": {},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:6fecd4d5c3656bc8e48faa12c80e412db237adb2d57ecbf1f7b56a3e7e8f00ae",
@@ -2359,8 +2335,7 @@
 		"input": {},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:9d6dd4b8c0def89fc44b0ba703b319d6adefece28eec4600bd811b0e3eb21167",
@@ -2418,8 +2393,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:ee83173d6d335cb4ed531da95736e536d0eb63b72ede8e25bd2089225ea1f788",
@@ -2483,8 +2457,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:49e4d88b95749956aaa4512b29829f40bbeea63af5beb98b00e4b423a11213dd",
@@ -2532,8 +2505,7 @@
 		},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:1acfca78da546102007f8760884df5e976341b55dbb90e859a4bfa9e059b9f06",
@@ -2576,8 +2548,7 @@
 		"input": {},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:0e9718e1302bb082a30e40bf2e5ccc6359c20a651dd88936b972c4c5fe3c61a4",
@@ -2623,8 +2594,7 @@
 		"input": {},
 		"actor": {
 			"kind": "human",
-			"id": "mock-user-person@example.com",
-			"label": "person"
+			"id": "mock-user-person@example.com"
 		},
 		"contextDigest": {
 			"hash": "sha256:3a2f5cbbd1ced73239f899d09a8d7c568e3b346f0aef6ef10c143a1a2d3df0f9",

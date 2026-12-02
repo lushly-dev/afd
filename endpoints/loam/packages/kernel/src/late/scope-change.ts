@@ -90,6 +90,7 @@ export interface LateScopeDeps {
 	internals?: {
 		actorOf?(traceId: string | undefined): { actor?: Actor } | undefined;
 		replaying?: boolean;
+		hostedReplay?: boolean;
 		/** A replay's: its Mock set to the person a `session-settle` entry records (phase 3 specification, 4.4). */
 		drive?(person: string | null): void;
 		/** A replay's, at a reload: its Mock set to the person the page's first settle names (4.4). */

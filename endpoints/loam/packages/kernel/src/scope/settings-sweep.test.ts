@@ -73,6 +73,8 @@ const DATA_EXEMPT: ReadonlySet<string> = new Set([
 	'app-get',
 	// Phase 5's 9.2: the bus lists the writes that made the twins differ (each one's settings, autonomy and experiments).
 	'event-list',
+	// D184 (#2771): exports the person's settings and own journal entries; ok/error.code stay compared.
+	'account-export',
 ]);
 
 /** An app that declares a section at workspace and project level, and one command that reads nothing of it. */

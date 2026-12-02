@@ -34,7 +34,7 @@ const WHY: Record<string, string> = {
 	owner: 'by an owner',
 };
 
-const sponsorOf = (agent: AgentMemberRowV1) => agent.sponsorName ?? 'a former member';
+const sponsorOf = (agent: AgentMemberRowV1) => agent.sponsorName ?? 'Deleted user';
 
 /** The status in words (14): never a color alone. */
 export function statusText(agent: AgentMemberRowV1): string {

@@ -100,6 +100,12 @@ export function serverAccountAccess(
 		async removeAgent() {
 			throw humanOnly();
 		},
+		async deleteAccount() {
+			throw humanOnly();
+		},
+		async exportAccount() {
+			throw humanOnly();
+		},
 	};
 }
 

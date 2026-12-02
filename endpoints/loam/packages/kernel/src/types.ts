@@ -103,6 +103,8 @@ export interface PagehideSaveStoreV1 {
 	clear(documents: readonly string[], person?: string): Promise<void>;
 	/** Replay any staged saves for the current workspace and signed-in person through the command pipeline. */
 	drain(): Promise<void>;
+	/** Remove all synchronously mirrored staged saves for `person` on account deletion (D184, #2771). */
+	purge?(person: string): Promise<void>;
 }
 
 /** Current kernel interface version reported by `kernel.version` and `shell-info-get`. */

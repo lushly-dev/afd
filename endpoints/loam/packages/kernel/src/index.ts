@@ -36,6 +36,12 @@ export {
 	type LoamKernelErrorInit,
 } from './errors.js';
 export type {
+	AccountDeleteResultV1,
+	AccountExportProviderResponseV1,
+	AccountExportProviderV1,
+	AccountExportSliceV1,
+	AccountExportV1,
+	AccountRecoveryV1,
 	AccountV1,
 	AgentMemberRowV1,
 	LoamAccountAccessV1,
