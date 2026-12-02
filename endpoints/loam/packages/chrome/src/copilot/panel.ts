@@ -24,6 +24,7 @@ import '@lushly-dev/violet-elements/message-text/define';
 import '@lushly-dev/violet-elements/chat-composer/define';
 import '@lushly-dev/violet-elements/approval-card/define';
 import '@lushly-dev/violet-elements/button/define';
+import { ownerTitle } from '@lushly-dev/loam-kernel/owner-title';
 import type { UIMessage } from '@tanstack/ai-client';
 import { renderCards, type SessionRecordsV1 } from './cards.js';
 import {
@@ -233,6 +234,10 @@ export class LoamCopilotPanel extends FASTElement {
 	#polled = 0;
 	/** The one pending read: a new one replaces it, so reads never pile up. */
 	#timer: ReturnType<typeof setTimeout> | undefined;
+	/** Cached app summaries for human-readable taint source titles (#3579). */
+	#apps: ReadonlyArray<{ instance: string; title: string; app?: string }> | undefined;
+	#triedApps = false;
+	#appsPromise: Promise<void> | undefined;
 
 	/**
 	 * Read the session's records and draw its cards (6.2): the kernel's, never the runtime's word. While a turn waits on
@@ -255,10 +260,50 @@ export class LoamCopilotPanel extends FASTElement {
 		});
 		if (mine !== this.#reads || session !== this.session) return;
 		const records = read.success && read.data ? read.data : null;
-		renderCards(region, records, this.kernel, () => {
-			this.#polls = 0;
-			void this.refresh();
-		});
+		const hasSources =
+			records !== null &&
+			(records.session.taint.length > 0 ||
+				records.confirmations.length > 0 ||
+				records.suggestions.length > 0);
+		if (hasSources && !this.#triedApps) {
+			const kernel = this.kernel;
+			if (!this.#appsPromise) {
+				let pending!: Promise<void>;
+				pending = (async () => {
+					try {
+						const listed = await kernel.call<{
+							apps?: ReadonlyArray<{ instance: string; title: string; app?: string }>;
+						}>('app-list');
+						if (
+							this.#appsPromise === pending &&
+							listed.success &&
+							Array.isArray(listed.data?.apps)
+						) {
+							this.#apps = listed.data.apps;
+						}
+					} finally {
+						if (this.#appsPromise === pending) {
+							this.#triedApps = true;
+							this.#appsPromise = undefined;
+						}
+					}
+				})();
+				this.#appsPromise = pending;
+			}
+			await this.#appsPromise;
+			if (mine !== this.#reads || session !== this.session) return;
+		}
+		const apps = this.#apps ?? [];
+		renderCards(
+			region,
+			records,
+			this.kernel,
+			() => {
+				this.#polls = 0;
+				void this.refresh();
+			},
+			(id) => ownerTitle(apps, id)
+		);
 		const last = records?.turns.at(-1);
 		// A fresh allowance for each turn (the re-check's improvement): a later turn's wait is read as long as its own.
 		if (last && last.seq !== this.#polled) {
@@ -281,6 +326,9 @@ export class LoamCopilotPanel extends FASTElement {
 		this.#reads += 1;
 		this.#polls = 0;
 		this.#polled = 0;
+		this.#apps = undefined;
+		this.#triedApps = false;
+		this.#appsPromise = undefined;
 		clearTimeout(this.#timer);
 		const region = this.shadowRoot?.querySelector<HTMLElement>('.cards');
 		if (region && this.kernel) renderCards(region, null, this.kernel, () => {});

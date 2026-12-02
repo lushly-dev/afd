@@ -142,9 +142,9 @@ describe('P5-A8: the panel on the desktop', () => {
 		notification = notices[0]?.id as string;
 		const now = (await shown()) as Shown;
 		expect(now.approvals).toBe(1);
-		expect(now.why.join(' ')).toContain('mailfix');
+		expect(now.why.join(' ')).toContain('Mailfix');
 		expect(now.suggestion).toBe('Suggested: tally-reset');
-		expect(now.taint).toBe('This answer may repeat text from mailfix');
+		expect(now.taint).toBe('This answer may repeat text from Mailfix');
 		expect(now.buttons).toEqual(expect.arrayContaining(['Decline', 'Run it']));
 	});
 

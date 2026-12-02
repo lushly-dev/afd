@@ -433,13 +433,13 @@ describe("P5-A8: the panel over the slice's kernel, in Chromium", () => {
 			const id = listed.data.notifications[0]?.id as string;
 			expect(
 				(await region.locator('violet-approval-card .card-why').allTextContents()).join(' ')
-			).toContain('mailfix');
+			).toContain('Mailfix');
 			expect(await region.locator('.suggestion .card-title').textContent()).toBe(
 				'Suggested: tally-reset'
 			);
-			// The tainted session's reply is marked.
+			// The tainted session's reply is marked by human-readable instance title (#3579).
 			expect(await region.locator('.taint').textContent()).toBe(
-				'This answer may repeat text from mailfix'
+				'This answer may repeat text from Mailfix'
 			);
 			// A script's click answers nothing.
 			await page.evaluate(() => {

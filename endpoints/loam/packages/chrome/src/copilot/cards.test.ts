@@ -61,6 +61,26 @@ describe('the panel’s card words (6.2)', () => {
 		expect(endedWords('pending')).toBe('Waiting for you');
 		expect(taintWords([])).toBe('');
 		expect(taintWords(['mail', 'counter'])).toBe('This answer may repeat text from mail, counter');
+		const titles = (id: string) => ({ mail: 'Mail', counter: 'Counter' })[id] ?? id;
+		expect(taintWords(['mail', 'confirmation'], titles)).toBe(
+			'This answer may repeat text from Mail, confirmation'
+		);
+		expect(
+			askedWords(
+				{
+					asked: {
+						mode: 'ask',
+						reason: 'taint',
+						sources: ['mail'],
+						chain: [
+							{ id: 'default', mode: 'act', as: 'mode' },
+							{ id: 'taint', mode: 'ask', as: 'ceiling' },
+						],
+					},
+				},
+				titles
+			)
+		).toContain('Asked because the conversation includes content from Mail');
 	});
 
 	it('allows batch confirm only for <= 20 untainted, non-destructive, non-approval policy asks (9.5, T40, D180)', () => {
