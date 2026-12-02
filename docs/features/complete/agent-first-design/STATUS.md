@@ -20,7 +20,8 @@ shape of the [Patterns status](../../complete/patterns/STATUS.md).
 
 - **State:** complete (2026-11-26; moved to `docs/features/complete/agent-first-design/`, closes
   Epic [#2544](https://github.com/lushly-dev/afd/issues/2544)). Written 2026-11-14 against `545316f2`;
-  amended 2026-11-16 with section 5.10 (Epic [#1385](https://github.com/lushly-dev/afd/issues/1385)).
+  amended 2026-11-16 with section 5.10 (closes Epic [#1385](https://github.com/lushly-dev/afd/issues/1385),
+  2026-12-02).
   Phase 0 closed 2026-11-24 (**go with changes**, [#2530](https://github.com/lushly-dev/afd/pull/2530));
   Phase A specification and 12 scenarios merged in [#2537](https://github.com/lushly-dev/afd/pull/2537)
   and [#2550](https://github.com/lushly-dev/afd/pull/2550); all eight implementation sub-issues
@@ -38,8 +39,16 @@ shape of the [Patterns status](../../complete/patterns/STATUS.md).
   all eight sub-issues [#2545](https://github.com/lushly-dev/afd/issues/2545) and
   [#2558](https://github.com/lushly-dev/afd/issues/2558)–[#2564](https://github.com/lushly-dev/afd/issues/2564)
   merged and closed).
-  [#1385](https://github.com/lushly-dev/afd/issues/1385) carries the code of the proposal's
-  section 5.10.
+  [#1385](https://github.com/lushly-dev/afd/issues/1385) carried the code of the proposal's
+  section 5.10 (closed 2026-12-02 via the closeout pull request with all 14 remaining sub-issues
+  closed: 13 completed, [#2275](https://github.com/lushly-dev/afd/issues/2275) closed as replaced);
+  Controls phases B–D ([#2488](https://github.com/lushly-dev/afd/issues/2488)–[#2490](https://github.com/lushly-dev/afd/issues/2490))
+  continue under epic [#3741](https://github.com/lushly-dev/afd/issues/3741), and the remaining
+  `violet-elements` plan/task state presentation ([#3710](https://github.com/lushly-dev/afd/issues/3710),
+  after `violet-undo-notice` merged in [#3727](https://github.com/lushly-dev/afd/pull/3727)) plus
+  deferred follow-ups ([#2277](https://github.com/lushly-dev/afd/issues/2277),
+  [#3271](https://github.com/lushly-dev/afd/issues/3271),
+  [#3273](https://github.com/lushly-dev/afd/issues/3273)) are standalone unparented issues.
 - **Done:** the problem, what exists today, the model, thirteen draft jobs as sentences with the
   rank the owner confirmed, a design direction, the amendments it implies for other documents,
   phases, all thirteen owner questions answered or explicitly deferred, an independent review in
@@ -123,7 +132,11 @@ shape of the [Patterns status](../../complete/patterns/STATUS.md).
   drafted, as the [Scales scaffold](../../complete/scales/STATUS.md) does. The
   [jobs-first guide](../../../../.claude/skills/afd/references/jobs-first.md) puts the owner's
   ranking after the scenarios and the reader walks, and they still follow.
-- **Last verified:** 2026-11-26 for Phases B1–D1 and Epic #2544 closeout (each PR two-model
+- **Last verified:** 2026-12-02 for Epic #1385 closeout (`gh api graphql` readback confirming
+  #3710 detached with `parent: null` and all 14 remaining sub-issues of #1385 closed, 13 completed
+  and #2275 closed as replaced; `issue-labels.mjs check` 0 violations and `dispatch` listing #3710;
+  `pnpm verify` green on the closeout docs PR closing #1385).
+  2026-11-26 for Phases B1–D1 and Epic #2544 closeout (each PR two-model
   reviewed, fix-verified, `pnpm check` green and merged through GitHub's merge queue with full
   Specimen Chromium/packed-consumer, Umbel Rust/WASI, Loam, Violet, TypeScript and CodeQL CI;
   all local relative links and anchors re-checked after moving to `complete/`).
@@ -199,6 +212,7 @@ blank-line-separated bullet so parallel pull requests never edit adjacent lines.
 | Q4 confidence-band cleanup | Done 2026-11-25, merged in [#2591](https://github.com/lushly-dev/afd/pull/2591): removed hardcoded confidence auto-apply band opinions across TS, Python, Rust, C++, `command-schema.md` and the whitepaper | [#2545](https://github.com/lushly-dev/afd/issues/2545), [Delivery phases](#delivery-phases) |
 | Phases B to D | Done 2026-11-26: all seven Phase B–D sub-issues ([#2558](https://github.com/lushly-dev/afd/issues/2558)–[#2564](https://github.com/lushly-dev/afd/issues/2564)) merged in [#2593](https://github.com/lushly-dev/afd/pull/2593), [#2594](https://github.com/lushly-dev/afd/pull/2594), [#2600](https://github.com/lushly-dev/afd/pull/2600), [#2602](https://github.com/lushly-dev/afd/pull/2602), [#2605](https://github.com/lushly-dev/afd/pull/2605), [#2622](https://github.com/lushly-dev/afd/pull/2622), and [#2630](https://github.com/lushly-dev/afd/pull/2630) | [Delivery phases](#delivery-phases) |
 | Move to `complete/` and close Epic #2544 | Done 2026-11-26: folder moved to `docs/features/complete/agent-first-design/`, repo references and relative links updated, `docs/features/README.md` updated | Epic [#2544](https://github.com/lushly-dev/afd/issues/2544) |
+| Close Epic #1385 (section 5.10, FAST-AF's place in AFD) | Done 2026-12-02 (closes on merge): all 14 remaining sub-issues closed (13 completed, [#2275](https://github.com/lushly-dev/afd/issues/2275) closed as replaced), Controls phases B–D ([#2488](https://github.com/lushly-dev/afd/issues/2488)–[#2490](https://github.com/lushly-dev/afd/issues/2490)) moved to epic [#3741](https://github.com/lushly-dev/afd/issues/3741), and [#3710](https://github.com/lushly-dev/afd/issues/3710) (remaining plan/task state presentation after `violet-undo-notice` merged in [#3727](https://github.com/lushly-dev/afd/pull/3727)) detached as a standalone `violet-elements` follow-up alongside [#2277](https://github.com/lushly-dev/afd/issues/2277), [#3271](https://github.com/lushly-dev/afd/issues/3271) and [#3273](https://github.com/lushly-dev/afd/issues/3273) | Epic [#1385](https://github.com/lushly-dev/afd/issues/1385) |
 
 ## What is not done
 
@@ -1113,3 +1127,4 @@ Read on 2026-11-24, for the amendment of that day:
 | 2026-11-25 | Phase B–D sub-issues | Filed seven triaged sub-issues under Epic [#2544](https://github.com/lushly-dev/afd/issues/2544): unblocked `status:planned` Phase B1 ([#2558](https://github.com/lushly-dev/afd/issues/2558)) and Phase C1 ([#2561](https://github.com/lushly-dev/afd/issues/2561)) alongside Q4 ([#2545](https://github.com/lushly-dev/afd/issues/2545)), plus `status:deferred` / `blocked` Phases B2 ([#2559](https://github.com/lushly-dev/afd/issues/2559)), B3 ([#2560](https://github.com/lushly-dev/afd/issues/2560)), C2 ([#2562](https://github.com/lushly-dev/afd/issues/2562)), C3 ([#2563](https://github.com/lushly-dev/afd/issues/2563)), and D1 ([#2564](https://github.com/lushly-dev/afd/issues/2564)); verified 0 label violations and added blank-separated [Delivery phases](#delivery-phases) rows |
 | 2026-11-25 | Q4 confidence-band contract cleanup | Removed hardcoded confidence auto-apply opinions (`>= 0.9` auto-apply safe) from the four-language wire contract docs (`packages/core/src/result.ts`, `packages/rust/src/result.rs`, `python/src/afd/core/result.py`, `packages/cpp/include/afd/result.hpp`), `.claude/skills/afd/references/command-schema.md` and `docs/whitepaper/AFD-Whitepaper.md` while keeping the wire `confidence` field unchanged (closes [#2545](https://github.com/lushly-dev/afd/issues/2545), merged in [#2591](https://github.com/lushly-dev/afd/pull/2591)) |
 | 2026-11-26 | Phases B–D delivery & closeout | Landed all remaining seven Phase B–D sub-issues under Epic [#2544](https://github.com/lushly-dev/afd/issues/2544) through two-model review and the merge queue: Phase B1 ([#2558](https://github.com/lushly-dev/afd/issues/2558), [#2593](https://github.com/lushly-dev/afd/pull/2593)), Phase C1 ([#2561](https://github.com/lushly-dev/afd/issues/2561), [#2594](https://github.com/lushly-dev/afd/pull/2594)), Phase B3 ([#2560](https://github.com/lushly-dev/afd/issues/2560), [#2602](https://github.com/lushly-dev/afd/pull/2602)), Phase C2 ([#2562](https://github.com/lushly-dev/afd/issues/2562), [#2600](https://github.com/lushly-dev/afd/pull/2600)), Phase B2 ([#2559](https://github.com/lushly-dev/afd/issues/2559), [#2605](https://github.com/lushly-dev/afd/pull/2605)), Phase C3 ([#2563](https://github.com/lushly-dev/afd/issues/2563), [#2622](https://github.com/lushly-dev/afd/pull/2622)), and Phase D1 ([#2564](https://github.com/lushly-dev/afd/issues/2564), [#2630](https://github.com/lushly-dev/afd/pull/2630)). Moved `docs/features/active/agent-first-design/` to `docs/features/complete/agent-first-design/`, updated `docs/features/README.md`, `biome.json`, `scripts/affected/`, `packages/examples/seed-library/`, `endpoints/specimen-server/src/server.ts`, and all relative links across `docs/features/` to close Epic [#2544](https://github.com/lushly-dev/afd/issues/2544) |
+| 2026-12-02 | Close Epic #1385 (section 5.10) | By owner decision, detached [#3710](https://github.com/lushly-dev/afd/issues/3710) (plan/task state presentation remaining after `violet-undo-notice` merged in [#3727](https://github.com/lushly-dev/afd/pull/3727)) from Epic [#1385](https://github.com/lushly-dev/afd/issues/1385) as a standalone `violet-elements` library follow-up (`parent: null`, keeping `status:planned` / `execution:integrative`) and updated archive docs to close Epic [#1385](https://github.com/lushly-dev/afd/issues/1385) on merge (Controls phases B–D continue under [#3741](https://github.com/lushly-dev/afd/issues/3741); deferred follow-ups [#2277](https://github.com/lushly-dev/afd/issues/2277), [#3271](https://github.com/lushly-dev/afd/issues/3271) and [#3273](https://github.com/lushly-dev/afd/issues/3273) stay standalone). `gh api graphql` readback confirmed `#3710` detached (`parent: null`) and all 14 remaining sub-issues of `#1385` closed (13 completed, `#2275` closed as replaced), `issue-labels.mjs check` reported 0 violations (`dispatch` lists `#3710`), and `pnpm verify` passed |
