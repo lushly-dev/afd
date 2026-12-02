@@ -7,7 +7,7 @@
 
 use std::io::Write;
 
-use umbel::cli::{Environment, is_serve, run};
+use umbel::cli::{Environment, is_serve, run_as};
 
 #[tokio::main]
 async fn main() {
@@ -30,7 +30,14 @@ async fn main() {
     // thread (the same reasoning as the stock binary's `main`).
     let mut stdout = std::io::stdout();
     let code = {
-        let mut work = Box::pin(run(std::env::args_os(), &environment, &mut stdout, catalog));
+        let mut work = Box::pin(run_as(
+            "umbel-first-party",
+            env!("CARGO_PKG_VERSION"),
+            std::env::args_os(),
+            &environment,
+            &mut stdout,
+            catalog,
+        ));
         if is_serve(std::env::args_os()) {
             work.await
         } else {

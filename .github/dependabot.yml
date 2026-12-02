@@ -231,3 +231,17 @@ updates:
       - dependency-name: node
         update-types:
           - version-update:semver-major
+
+  # First hosted preview (step R2, #3625): keep endpoints/umbel/first-party/Containerfile's pinned debian base digest current.
+  - package-ecosystem: docker
+    directory: /endpoints/umbel/first-party
+    commit-message:
+      prefix: chore(deps)
+    schedule:
+      interval: weekly
+    labels:
+      - dependencies
+    ignore:
+      - dependency-name: debian
+        update-types:
+          - version-update:semver-major

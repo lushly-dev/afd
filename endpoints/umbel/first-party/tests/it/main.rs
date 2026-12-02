@@ -23,3 +23,4 @@ mod knowledge_process;
 mod leak_probes;
 mod memory_process;
 mod poisoning;
+mod version;

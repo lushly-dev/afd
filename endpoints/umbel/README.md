@@ -35,10 +35,11 @@ real content. Phase 3, memory and context, is done (its
 adapter. Phase 4, the curator, is done (its [specification](docs/phases/4-curator/spec.md) is met,
 with the exit criterion in `first-party/tests/exit_curator.rs`): settled memory drafted as knowledge
 proposals that a person approves at a terminal ([below](#run-the-curator)). Both run in the
-`umbel-first-party` binary. Access filtering is exact only for embedders until phase 5
-(see [below](#access-is-not-a-security-boundary-yet)). Nothing is released or published; the
-crate is `publish = false` and its release unit is quarantined with no route under the
-[platform migration](../../docs/features/complete/platform-monorepo/) rules.
+`umbel-first-party` binary. Phase 5, hosted auth and exact access filtering, exited on 2026-11-30
+(see [below](#access-is-not-a-security-boundary-yet)). The `umbel-first-party` binary and OCI
+image preview route (`github-release-oci`, `0.1.0-preview.0`) is admitted under the
+[platform migration](../../docs/features/complete/platform-monorepo/) rules while `umbel` and all
+other Umbel crates stay `publish = false` and quarantined with no route.
 [STATUS.md](docs/STATUS.md) says exactly what is done.
 
 ## Build and run

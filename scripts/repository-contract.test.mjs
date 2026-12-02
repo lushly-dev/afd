@@ -858,6 +858,12 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 	for (const workflow of readdirSync(join(repoRoot, '.github/workflows'))) {
 		if (workflow === 'umbel.yml') continue;
 		let text = read(`.github/workflows/${workflow}`);
+		// Step R2 (#3625) admitted `umbel-first-party` alone on `github-release-oci`; its two
+		// workflows may target only `umbel-first-party`, never the quarantined `umbel` library crate.
+		if (workflow === 'umbel-release-build.yml' || workflow === 'publish-umbel.yml') {
+			assert.doesNotMatch(text, /--unit umbel(?!-first-party)\b/, workflow);
+			continue;
+		}
 		if (workflow === 'loam.yml') {
 			for (const allowed of loamMounted) {
 				assert.ok(text.includes(allowed), `loam.yml has lost ${allowed}`);
@@ -865,6 +871,13 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 			}
 		}
 		assert.doesNotMatch(text, /endpoints\/umbel|unit umbel/, workflow);
+	}
+	// Every other Umbel unit besides `umbel-first-party` stays quarantined with no route.
+	for (const other of inventory.units.filter(
+		(entry) => entry.family === 'umbel' && entry.id !== 'umbel-first-party'
+	)) {
+		assert.equal(other.state, 'quarantined', other.id);
+		assert.deepEqual(other.routes, [], other.id);
 	}
 	const umbel = read('.github/workflows/umbel.yml');
 	assert.match(umbel, /permissions:\n {2}contents: read/);

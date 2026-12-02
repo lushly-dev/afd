@@ -259,7 +259,7 @@ fn check(words: &[String], known: &Known) -> Option<String> {
                         "names the command `{first}` as one word: spell it `umbel {domain} {action}` or `umbel call {first}`"
                     )
                 });
-            match (parse::project(&words), one_word) {
+            match (parse::project("umbel", &words), one_word) {
                 (Ok((command, _)), Some(spelling)) if !known.contains_key(&command) => {
                     return Some(spelling);
                 }

@@ -34,7 +34,7 @@ use crate::workspace::{
 };
 use crate::{doctor, logging, surfaces};
 use afd::{BatchRequest, CommandInterface, CommandResult, error_codes};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 use output::Format;
 use parse::{Cli, FormatArg, Verb};
 use serde_json::{Value, json};
@@ -200,7 +200,32 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    Box::pin(run_with(args, environment, out, configure, None)).await
+    Box::pin(run_with(None, args, environment, out, configure, None)).await
+}
+
+/// [`run`], reporting `name` and `version` for `--version` / `-V` and usage text so an embedder
+/// binary (such as `umbel-first-party`) displays its own crate version rather than `umbel`'s.
+pub async fn run_as<I, T>(
+    name: &'static str,
+    version: &'static str,
+    args: I,
+    environment: &Environment,
+    out: &mut dyn Write,
+    configure: impl FnOnce(HostBuilder) -> HostBuilder,
+) -> i32
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    Box::pin(run_with(
+        Some((name, version)),
+        args,
+        environment,
+        out,
+        configure,
+        None,
+    ))
+    .await
 }
 
 /// [`run`], sending each command `forward` takes to its server instead of opening the workspace
@@ -220,10 +245,19 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    Box::pin(run_with(args, environment, out, configure, Some(forward))).await
+    Box::pin(run_with(
+        None,
+        args,
+        environment,
+        out,
+        configure,
+        Some(forward),
+    ))
+    .await
 }
 
 async fn run_with<I, T>(
+    binary: Option<(&'static str, &'static str)>,
     args: I,
     environment: &Environment,
     out: &mut dyn Write,
@@ -244,7 +278,15 @@ where
             None => builder,
         }
     };
-    let cli = match Cli::try_parse_from(&args) {
+    let bin_name = binary.map_or("umbel", |(name, _)| name);
+    let mut command = Cli::command();
+    if let Some((name, version)) = binary {
+        command = command.name(name).bin_name(name).version(version);
+    }
+    let cli = match command
+        .try_get_matches_from(&args)
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+    {
         Ok(cli) => cli,
         Err(error) => {
             use clap::error::ErrorKind;
@@ -259,7 +301,7 @@ where
                 return fail_on_stderr(&output::pre_run_failure(
                     error_codes::INVALID_INPUT,
                     error.to_string().trim_end(),
-                    "Run umbel serve --help for the usage.",
+                    &format!("Run {bin_name} serve --help for the usage."),
                 ));
             }
             let mut writers = Writers {
@@ -269,7 +311,7 @@ where
             return writers.failure(
                 error_codes::INVALID_INPUT,
                 error.to_string().trim_end(),
-                "Run umbel --help for the usage.",
+                &format!("Run {bin_name} --help for the usage."),
             );
         }
     };
@@ -317,7 +359,9 @@ where
                     return fail_on_stderr(&output::pre_run_failure(
                         error_codes::INVALID_INPUT,
                         "Choose exactly one transport: --stdio, or --http with the optional --bind, --person-bind and --print-token",
-                        "Run umbel serve --stdio, or umbel serve --http [--bind <addr>] [--person-bind <addr>] [--print-token].",
+                        &format!(
+                            "Run {bin_name} serve --stdio, or {bin_name} serve --http [--bind <addr>] [--person-bind <addr>] [--print-token]."
+                        ),
                     ));
                 }
             };
@@ -366,7 +410,9 @@ where
                 return writers.failure(
                     error_codes::INVALID_INPUT,
                     "Missing command",
-                    "Run umbel call <command> [input], or umbel help to list the commands.",
+                    &format!(
+                        "Run {bin_name} call <command> [input], or {bin_name} help to list the commands."
+                    ),
                 );
             };
             (command.clone(), Target::Words(rest.to_vec()), flags)
@@ -380,13 +426,13 @@ where
                 return Box::pin(run_certify_child_cli(cli.workspace.as_deref())).await;
             }
             let (words, flags) = parse::split_flags(&words);
-            match parse::project(&words) {
+            match parse::project(bin_name, &words) {
                 Ok((command, rest)) => (command, Target::Words(rest), flags),
                 Err(message) => {
                     return writers.failure(
                         error_codes::INVALID_INPUT,
                         &message,
-                        "Run umbel help to list the commands.",
+                        &format!("Run {bin_name} help to list the commands."),
                     );
                 }
             }
@@ -1024,6 +1070,7 @@ mod tests {
         let run_size = std::mem::size_of_val(&run_future);
         let mut sink = Vec::<u8>::new();
         let run_with_future = run_with(
+            None,
             std::iter::empty::<OsString>(),
             &environment,
             &mut sink,
@@ -1084,5 +1131,59 @@ mod tests {
                 "{name} future is {size} bytes; box heavy subcommand futures so Windows debug builds do not overflow the 1 MiB main thread stack"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn run_as_reports_embedder_name_version_and_usage_hints() {
+        let environment = Environment::from_process();
+        let mut out = Vec::<u8>::new();
+        let code = run_as(
+            "umbel-first-party",
+            "0.1.0-preview.0",
+            ["umbel-first-party", "--version"],
+            &environment,
+            &mut out,
+            |builder| builder,
+        )
+        .await;
+        assert_eq!(code, 0);
+        assert_eq!(
+            String::from_utf8(out).unwrap().trim(),
+            "umbel-first-party 0.1.0-preview.0"
+        );
+
+        let mut err_out = Vec::<u8>::new();
+        let err_code = run_as(
+            "umbel-first-party",
+            "0.1.0-preview.0",
+            ["umbel-first-party", "call", "--yes"],
+            &environment,
+            &mut err_out,
+            |builder| builder,
+        )
+        .await;
+        assert_eq!(err_code, 1);
+        let body = String::from_utf8(err_out).unwrap();
+        assert!(
+            body.contains("Run umbel-first-party call <command>"),
+            "expected embedder name in usage suggestion, got: {body}"
+        );
+
+        let mut ext_out = Vec::<u8>::new();
+        let ext_code = run_as(
+            "umbel-first-party",
+            "0.1.0-preview.0",
+            ["umbel-first-party", "workspace"],
+            &environment,
+            &mut ext_out,
+            |builder| builder,
+        )
+        .await;
+        assert_eq!(ext_code, 1);
+        let ext_body = String::from_utf8(ext_out).unwrap();
+        assert!(
+            ext_body.contains("umbel-first-party workspace <action>"),
+            "expected embedder name in external projection error, got: {ext_body}"
+        );
     }
 }

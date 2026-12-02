@@ -8,6 +8,7 @@ not registry publication or proof of the bytes uploaded by Cargo's repackaging.
 import argparse
 from email.parser import BytesParser
 import hashlib
+import io
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -45,6 +46,15 @@ TRACKS = {
         "format": "python",
         "manifest": "endpoints/botcore/pyproject.toml",
         "section": "project",
+    },
+    "umbel-first-party": {
+        "name": "umbel-first-party",
+        "route": "github-release-oci",
+        "prefix": "umbel-v",
+        "registry": "github-release-oci",
+        "format": "rust",
+        "manifest": "endpoints/umbel/first-party/Cargo.toml",
+        "section": "package",
     },
 }
 AUTHORITY = "github: lushly-dev/afd"
@@ -220,7 +230,317 @@ def inspect_rust(files, name, version, root, manifest, manifest_bytes, source):
     require(payload > 0, "Crate contains no candidate source payload")
 
 
+EXPECTED_OCI_REPO = "ghcr.io/lushly-dev/umbel-first-party"
+EXPECTED_OCI_ENTRYPOINT = ["/usr/local/bin/umbel-first-party"]
+EXPECTED_OCI_USER = "10001:10001"
+EXPECTED_OCI_ENV = "UMBEL_WORKSPACE=/data"
+
+
+def require_sha256_digest(value, label):
+    require(
+        isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None,
+        f"Invalid {label} digest: {value!r}",
+    )
+    return value.split(":", 1)[1]
+
+
+def read_verified_blob(outer, by_name, digest_ref, label):
+    hex_digest = require_sha256_digest(digest_ref, label)
+    blob_path = f"blobs/sha256/{hex_digest}"
+    member = by_name.get(blob_path)
+    require(member is not None, f"OCI {label} blob is missing: {blob_path}")
+    data = outer.extractfile(member).read()
+    require(digest(data) == hex_digest, f"OCI {label} blob digest mismatch: {blob_path}")
+    return data
+
+
+def verify_oci_config(config_bytes):
+    cfg = json.loads(config_bytes.decode("utf-8"))
+    require(cfg.get("os") == "linux", f"OCI image os must be linux, got {cfg.get('os')!r}")
+    require(
+        cfg.get("architecture") == "amd64",
+        f"OCI image architecture must be amd64, got {cfg.get('architecture')!r}",
+    )
+    inner = cfg.get("config") or {}
+    require(
+        inner.get("Entrypoint") == EXPECTED_OCI_ENTRYPOINT,
+        f"OCI image Entrypoint must be {EXPECTED_OCI_ENTRYPOINT}, got {inner.get('Entrypoint')!r}",
+    )
+    require(
+        inner.get("User") == EXPECTED_OCI_USER,
+        f"OCI image User must be {EXPECTED_OCI_USER}, got {inner.get('User')!r}",
+    )
+    env = inner.get("Env") or []
+    require(
+        EXPECTED_OCI_ENV in env,
+        f"OCI image Env must include {EXPECTED_OCI_ENV}, got {env!r}",
+    )
+
+
+def resolve_amd64_manifest_descriptor(descriptors):
+    candidates = []
+    for desc in descriptors:
+        platform = desc.get("platform") or {}
+        if platform.get("os") == "unknown":
+            continue
+        if (
+            not platform
+            or (platform.get("os") == "linux" and platform.get("architecture") == "amd64")
+        ):
+            candidates.append(desc)
+    require(
+        len(candidates) == 1,
+        f"OCI index must resolve to exactly one linux/amd64 manifest, found {len(candidates)}",
+    )
+    return candidates[0]
+
+
+def verify_manifest_json_metadata(manifest_list, version, expected_config_digest=None):
+    require(
+        isinstance(manifest_list, list) and len(manifest_list) == 1,
+        "OCI archive manifest.json must contain exactly one image entry",
+    )
+    entry = manifest_list[0]
+    repo_tags = entry.get("RepoTags") or []
+    if repo_tags:
+        expected_tag = f"{EXPECTED_OCI_REPO}:{version}"
+        require(
+            expected_tag in repo_tags,
+            f"OCI archive RepoTags {repo_tags!r} does not contain {expected_tag!r}",
+        )
+    if expected_config_digest is not None:
+        cfg_path = str(PurePosixPath(entry.get("Config", "")))
+        expected_hex = expected_config_digest.split(":", 1)[1]
+        require(
+            cfg_path in (f"blobs/sha256/{expected_hex}", f"{expected_hex}.json"),
+            f"OCI manifest.json Config {cfg_path!r} disagrees with index.json config {expected_config_digest}",
+        )
+    return entry
+
+
+def apply_oci_layer(layer_bytes, target_member, current_found):
+    parts = PurePosixPath(target_member).parts
+    ancestors = {str(PurePosixPath(*parts[:i])) for i in range(1, len(parts))}
+    whiteout_paths = {".wh..wh..opq", f".wh.{parts[0]}"}
+    for i in range(1, len(parts)):
+        parent = str(PurePosixPath(*parts[:i]))
+        whiteout_paths.add(f"{parent}/.wh..wh..opq")
+        whiteout_paths.add(f"{parent}/.wh.{parts[i]}")
+
+    with tarfile.open(fileobj=io.BytesIO(layer_bytes), mode="r:*") as layer:
+        members = layer.getmembers()
+        safe_members([member.name for member in members])
+        # First pass: apply OCI whiteouts (which remove entries from earlier layers).
+        for entry in members:
+            norm = str(PurePosixPath(entry.name))
+            if norm in whiteout_paths:
+                current_found = None
+        # Second pass: apply this layer's entries (fail closed on non-directory ancestors or
+        # non-regular binary replacements).
+        for entry in members:
+            norm = str(PurePosixPath(entry.name))
+            if norm in ancestors:
+                require(
+                    entry.isdir(),
+                    f"OCI layer replaces ancestor directory {norm} with non-directory entry",
+                )
+            elif norm == target_member:
+                require(
+                    entry.isfile(),
+                    f"OCI layer replaces {target_member} with non-regular entry",
+                )
+                require(
+                    entry.mode & 0o111 != 0,
+                    f"OCI layer binary {target_member} must be executable",
+                )
+                current_found = layer.extractfile(entry).read()
+    return current_found
+
+
+def extract_oci_binary(oci_tar_path, target_member, version):
+    """Verify OCI archive structure/config/digests and return (binary_bytes, config_digest)."""
+    with tarfile.open(oci_tar_path, "r:*") as outer:
+        members = outer.getmembers()
+        safe_members([member.name for member in members])
+        require(
+            all(member.isfile() or member.isdir() for member in members),
+            "OCI archive contains a link or special file",
+        )
+        by_name = {
+            str(PurePosixPath(member.name)): member
+            for member in members
+            if member.isfile()
+        }
+        layer_blobs = []
+        if "index.json" in by_name:
+            index = json.loads(outer.extractfile(by_name["index.json"]).read().decode("utf-8"))
+            top_desc = resolve_amd64_manifest_descriptor(index.get("manifests", []))
+            blob = read_verified_blob(outer, by_name, top_desc.get("digest"), "manifest")
+            parsed = json.loads(blob.decode("utf-8"))
+            # Handle nested OCI image index / Docker manifest list (`docker save` on Docker 29).
+            if "manifests" in parsed and "layers" not in parsed:
+                inner_desc = resolve_amd64_manifest_descriptor(parsed.get("manifests", []))
+                blob = read_verified_blob(outer, by_name, inner_desc.get("digest"), "image manifest")
+                parsed = json.loads(blob.decode("utf-8"))
+            config_digest = parsed.get("config", {}).get("digest")
+            config_bytes = read_verified_blob(outer, by_name, config_digest, "config")
+            verify_oci_config(config_bytes)
+            if "manifest.json" in by_name:
+                manifest_list = json.loads(
+                    outer.extractfile(by_name["manifest.json"]).read().decode("utf-8")
+                )
+                verify_manifest_json_metadata(manifest_list, version, config_digest)
+            layers = parsed.get("layers", [])
+            require(len(layers) > 0, "OCI image manifest contains no image layers")
+            for layer_desc in layers:
+                layer_blobs.append(
+                    read_verified_blob(outer, by_name, layer_desc.get("digest"), "layer")
+                )
+        elif "manifest.json" in by_name:
+            manifest_list = json.loads(
+                outer.extractfile(by_name["manifest.json"]).read().decode("utf-8")
+            )
+            entry = verify_manifest_json_metadata(manifest_list, version)
+            cfg_path = str(PurePosixPath(entry.get("Config", "")))
+            cfg_member = by_name.get(cfg_path)
+            require(cfg_member is not None, f"OCI config blob is missing: {cfg_path}")
+            config_bytes = outer.extractfile(cfg_member).read()
+            verify_oci_config(config_bytes)
+            config_digest = f"sha256:{digest(config_bytes)}"
+            layer_paths = [str(PurePosixPath(p)) for p in entry.get("Layers", [])]
+            require(len(layer_paths) > 0, "OCI archive contains no image layers")
+            for layer_path in layer_paths:
+                layer_member = by_name.get(layer_path)
+                require(layer_member is not None, f"OCI layer blob is missing: {layer_path}")
+                layer_blobs.append(outer.extractfile(layer_member).read())
+        else:
+            raise ValueError("OCI archive is missing manifest.json and index.json")
+
+        found = None
+        for layer_bytes in layer_blobs:
+            found = apply_oci_layer(layer_bytes, target_member, found)
+        return found, config_digest
+
+
+def inspect_umbel_binary(files, name, version, root):
+    stem = f"{name}-{version}-x86_64-unknown-linux-gnu"
+    tarball_name = f"{stem}.tar.gz"
+    tarball_sha_name = f"{tarball_name}.sha256"
+    oci_name = f"{name}-{version}-linux-amd64.oci.tar"
+    oci_sha_name = f"{oci_name}.sha256"
+    expected_files = {tarball_name, tarball_sha_name, "SHA256SUMS", oci_name, oci_sha_name}
+    by_name = {file.name: file for file in files}
+    require(
+        set(by_name.keys()) == expected_files,
+        f"Expected exact Umbel release artifacts ({sorted(expected_files)}), got {sorted(by_name.keys())}",
+    )
+
+    tarball_path = by_name[tarball_name]
+    with tarfile.open(tarball_path, "r:gz") as archive:
+        members = archive.getmembers()
+        safe_members([member.name for member in members])
+        require(
+            all(member.isfile() or member.isdir() for member in members),
+            "Archive contains a link or special file",
+        )
+        prefix = f"{stem}/"
+        file_members = {}
+        for member in members:
+            canonical = str(PurePosixPath(member.name))
+            require(
+                canonical == stem or canonical.startswith(prefix),
+                f"Tarball root mismatch: {member.name}",
+            )
+            if member.isfile():
+                file_members[canonical] = (member, archive.extractfile(member).read())
+
+    expected_members = {f"{prefix}{name}", f"{prefix}LICENSE", f"{prefix}README.md"}
+    require(
+        set(file_members.keys()) == expected_members,
+        f"Tarball must contain the exact expected members ({sorted(expected_members)}), got {sorted(file_members.keys())}",
+    )
+    bin_member, bin_bytes = file_members[f"{prefix}{name}"]
+    require(bin_member.mode & 0o111 != 0, "Tarball binary must be executable")
+    require(len(bin_bytes) >= 20 and bin_bytes[:4] == b"\x7fELF", "Tarball binary is not an ELF executable")
+    require(
+        bin_bytes[4] == 2 and bin_bytes[5] == 1 and bin_bytes[18:20] == b"\x3e\x00",
+        "Tarball binary is not a 64-bit little-endian x86_64 ELF executable",
+    )
+    _, license_bytes = file_members[f"{prefix}LICENSE"]
+    expected_license = (root / "LICENSE").read_bytes() if not (root / ".git").exists() else tracked_bytes(root, "LICENSE")
+    require(license_bytes == expected_license, "Tarball LICENSE differs from candidate source")
+    _, readme_bytes = file_members[f"{prefix}README.md"]
+    require(readme_bytes.decode("utf-8").strip(), "Tarball README.md must be non-empty UTF-8")
+
+    tarball_digest = digest(tarball_path.read_bytes())
+    expected_tar_line = f"{tarball_digest}  {tarball_name}\n"
+    require(
+        by_name[tarball_sha_name].read_text(encoding="utf-8") == expected_tar_line,
+        "Tarball .sha256 mismatch",
+    )
+    require(
+        by_name["SHA256SUMS"].read_text(encoding="utf-8") == expected_tar_line,
+        "SHA256SUMS mismatch",
+    )
+
+    oci_path = by_name[oci_name]
+    oci_digest = digest(oci_path.read_bytes())
+    expected_oci_line = f"{oci_digest}  {oci_name}\n"
+    require(
+        by_name[oci_sha_name].read_text(encoding="utf-8") == expected_oci_line,
+        "OCI tarball .sha256 mismatch",
+    )
+
+    oci_bin, config_digest = extract_oci_binary(oci_path, f"usr/local/bin/{name}", version)
+    require(oci_bin is not None, f"OCI image is missing /usr/local/bin/{name}")
+    require(oci_bin == bin_bytes, "OCI image binary differs from tarball binary")
+    return config_digest
+
+
+def require_preview_semver(version, unit_id):
+    _, prerelease = semver_parts(version)
+    require(
+        len(prerelease) == 2 and prerelease[0] == "preview" and prerelease[1].isdigit(),
+        f"Preview unit {unit_id} requires an X.Y.Z-preview.N version, got {version}",
+    )
+
+
+def inspect_artifacts_only(args):
+    root = Path(args.root).resolve()
+    require(args.unit in TRACKS, f"Unknown native release unit: {args.unit}")
+    track = TRACKS[args.unit]
+    require(args.route == track["route"], "Unsupported native publication route")
+    require(track["route"] == "github-release-oci", "--artifacts-only is only supported for github-release-oci")
+    require(args.artifacts, "--artifacts-only requires --artifacts")
+    require(not args.receipt and not args.verify_receipt, "--artifacts-only cannot write or verify receipts")
+    manifest_bytes = (root / track["manifest"]).read_bytes()
+    metadata = tomllib.loads(manifest_bytes.decode())[track["section"]]
+    require(metadata.get("name") == track["name"], "Source manifest name mismatch")
+    require(metadata.get("publish") is False, "github-release-oci Rust manifest must keep publish = false")
+    version = metadata.get("version")
+    require(isinstance(version, str) and version, "Source manifest version is missing")
+    directory = Path(args.artifacts)
+    require(directory.is_dir() and not directory.is_symlink(), "Artifact directory is missing or a link")
+    files = sorted(directory.iterdir())
+    require(all(file.is_file() and not file.is_symlink() for file in files),
+            "Artifact set contains a directory, link, or special file")
+    oci_config_digest = inspect_umbel_binary(files, track["name"], version, root)
+    return {
+        "schemaVersion": 1,
+        "unit": args.unit,
+        "route": args.route,
+        "name": track["name"],
+        "version": version,
+        "ociConfigDigest": oci_config_digest,
+        "artifacts": [{"file": file.name, "sha256": digest(file.read_bytes())} for file in files],
+        "evidence": "local-native-artifact-inspection-only",
+    }
+
+
 def inspect(args):
+    if args.artifacts_only:
+        return inspect_artifacts_only(args)
+    require(args.tag, "--tag is required unless --artifacts-only is set")
     root = Path(args.root).resolve()
     require(args.unit in TRACKS, f"Unknown native release unit: {args.unit}")
     track = TRACKS[args.unit]
@@ -274,17 +594,25 @@ def inspect(args):
     if distribution.get("initialVersion"):
         require(not version_less_than(version, distribution["initialVersion"]),
                 f"Version progression reset: {track['manifest']}")
-    if track["format"] == "rust":
+    if track["route"] == "github-release-oci":
+        require(metadata.get("publish") is False,
+                "github-release-oci Rust manifest must keep publish = false")
+        if unit.get("maturity") == "preview":
+            require_preview_semver(version, args.unit)
+    elif track["format"] == "rust":
         require(metadata.get("publish") in (None, ["crates-io"]),
                 "Source manifest does not admit crates.io publication")
     artifacts = []
+    oci_config_digest = None
     if args.artifacts:
         directory = Path(args.artifacts)
         require(directory.is_dir() and not directory.is_symlink(), "Artifact directory is missing or a link")
         files = sorted(directory.iterdir())
         require(all(file.is_file() and not file.is_symlink() for file in files),
                 "Artifact set contains a directory, link, or special file")
-        if track["format"] == "python":
+        if track["route"] == "github-release-oci":
+            oci_config_digest = inspect_umbel_binary(files, track["name"], version, root)
+        elif track["format"] == "python":
             inspect_python(files, track["name"], version, manifest_bytes)
         else:
             inspect_rust(files, track["name"], version, root, track["manifest"], manifest_bytes, source)
@@ -295,6 +623,8 @@ def inspect(args):
         "manifestSha256": digest(manifest_bytes), "inventorySha256": digest(inventory_bytes),
         "artifacts": artifacts, "evidence": "local-native-artifact-inspection",
     }
+    if oci_config_digest is not None:
+        receipt["ociConfigDigest"] = oci_config_digest
     if args.verify_receipt:
         require(args.artifacts, "Receipt verification requires artifacts")
         require(json.loads(Path(args.verify_receipt).read_text()) == receipt,
@@ -313,7 +643,8 @@ def main():
     parser.add_argument("--root", default=".")
     parser.add_argument("--unit", required=True)
     parser.add_argument("--route", required=True)
-    parser.add_argument("--tag", required=True)
+    parser.add_argument("--tag")
+    parser.add_argument("--artifacts-only", action="store_true")
     parser.add_argument("--artifacts")
     parser.add_argument("--receipt")
     parser.add_argument("--verify-receipt")

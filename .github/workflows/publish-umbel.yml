@@ -1,0 +1,337 @@
+# Publish the umbel-first-party Linux x86_64 binary archive (GitHub Release) and OCI container
+# image (GHCR) from one tag push matching `umbel-v*` (first-hosted-release.spec.md, step R2; #3625).
+#
+# Triggers only on pushed tags matching `umbel-v*` (e.g., `umbel-v0.1.0-preview.0`). The tag must
+# match `[package].version` in `endpoints/umbel/first-party/Cargo.toml` (with `publish = false`),
+# and `origin/main` must contain its commit.
+#
+# Calls `umbel-release-build.yml` (build + clean-container smoke) and `umbel.yml` (full Umbel CI),
+# then waits for maintainer approval in GitHub environment `umbel-release` before publishing.
+name: Publish Umbel Preview
+
+on:
+  push:
+    tags:
+      - 'umbel-v*'
+
+permissions:
+  contents: read
+
+# Serialize release publications so rolling :preview updates never race across concurrent approvals.
+concurrency:
+  group: publish-umbel-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.ref_name }}
+
+jobs:
+  version:
+    name: Validate Umbel release tag and admission
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+          # The release guard reads main's history to refuse a tag that main does not contain.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Validate admission, main ancestry and version
+        id: version
+        run: |
+          python3 scripts/release-native.py --root . \
+            --unit umbel-first-party --route github-release-oci --tag "$RELEASE_TAG"
+          echo "version=${RELEASE_TAG#umbel-v}" >> "$GITHUB_OUTPUT"
+
+  build-and-smoke:
+    name: Build and smoke-test release artifacts
+    needs: version
+    uses: ./.github/workflows/umbel-release-build.yml
+    with:
+      tag: ${{ github.ref_name }}
+
+  check:
+    name: Umbel quality gate
+    needs: version
+    uses: ./.github/workflows/umbel.yml
+
+  publish:
+    name: Publish GitHub Release and GHCR image
+    needs: [version, build-and-smoke, check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: umbel-release
+      url: https://github.com/lushly-dev/afd/releases/tag/${{ github.ref_name }}
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+          # The release guard reads main's history to refuse a tag that main does not contain.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: umbel-first-party-release-artifacts
+          path: ${{ runner.temp }}/umbel-dist
+
+      - name: Download inspection receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: umbel-first-party-release-receipt
+          path: ${{ runner.temp }}/umbel-receipt
+
+      - name: Verify admission and artifact receipt before publishing
+        run: >-
+          python3 scripts/release-native.py --root .
+          --unit umbel-first-party --route github-release-oci --tag "$RELEASE_TAG"
+          --artifacts "$RUNNER_TEMP/umbel-dist"
+          --verify-receipt "$RUNNER_TEMP/umbel-receipt/native-umbel-receipt.json"
+
+      - name: Push immutable OCI version tag to GHCR (fail-closed retry)
+        id: ghcr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          VERSION: ${{ needs.version.outputs.version }}
+          OCI_TAR_NAME: ${{ needs.build-and-smoke.outputs.oci_tar_name }}
+        run: |
+          set -euo pipefail
+          IMAGE_PATH="lushly-dev/umbel-first-party"
+          IMAGE_REPO="ghcr.io/${IMAGE_PATH}"
+          VERSION_REF="${IMAGE_REPO}:${VERSION}"
+
+          # Read the verified OCI config digest directly from the receipt bound to the exact .oci.tar.
+          LOCAL_CONFIG_DIGEST=$(python3 -c 'import json, os, pathlib; print(json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "umbel-receipt/native-umbel-receipt.json").read_text(encoding="utf-8"))["ociConfigDigest"])')
+
+          # Fail-closed GHCR v2 inspection: only explicit HTTP 404 proceeds to push; HTTP 200 must
+          # match LOCAL_CONFIG_DIGEST; all other HTTP/network errors abort without pushing.
+          INSPECT_JSON=$(python3 scripts/pack-umbel-release.py ghcr-inspect \
+            --repo "$IMAGE_PATH" --tag "$VERSION" --user "$GITHUB_ACTOR" --token-env GH_TOKEN)
+          STATUS=$(printf '%s' "$INSPECT_JSON" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
+
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker load -i "$RUNNER_TEMP/umbel-dist/$OCI_TAR_NAME"
+
+          if [ "$STATUS" = "present" ]; then
+            REMOTE_CONFIG=$(printf '%s' "$INSPECT_JSON" | python3 -c 'import json, sys; print(json.load(sys.stdin)["configDigest"])')
+            IMAGE_DIGEST=$(printf '%s' "$INSPECT_JSON" | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')
+            if [ "$REMOTE_CONFIG" != "$LOCAL_CONFIG_DIGEST" ]; then
+              echo "::error::${VERSION_REF} already exists on GHCR with config digest ${REMOTE_CONFIG} (local ${LOCAL_CONFIG_DIGEST}); refusing to overwrite."
+              exit 1
+            fi
+            echo "::notice::${VERSION_REF} already exists on GHCR with matching config digest (${IMAGE_DIGEST}); treating as idempotent retry."
+          elif [ "$STATUS" = "absent" ]; then
+            docker push "$VERSION_REF"
+            # Read back the pushed manifest from GHCR to verify config digest and capture exact digest.
+            PUSHED_JSON=$(python3 scripts/pack-umbel-release.py ghcr-inspect \
+              --repo "$IMAGE_PATH" --tag "$VERSION" --user "$GITHUB_ACTOR" --token-env GH_TOKEN)
+            PUSHED_STATUS=$(printf '%s' "$PUSHED_JSON" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
+            PUSHED_CONFIG=$(printf '%s' "$PUSHED_JSON" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("configDigest", ""))')
+            IMAGE_DIGEST=$(printf '%s' "$PUSHED_JSON" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("digest", ""))')
+            if [ "$PUSHED_STATUS" != "present" ] || [ "$PUSHED_CONFIG" != "$LOCAL_CONFIG_DIGEST" ]; then
+              echo "::error::GHCR readback after push failed (status=${PUSHED_STATUS}, config=${PUSHED_CONFIG}, expected=${LOCAL_CONFIG_DIGEST})."
+              exit 1
+            fi
+          else
+            echo "::error::Unexpected GHCR inspect status: ${STATUS}"
+            exit 1
+          fi
+
+          if ! printf '%s' "$IMAGE_DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::Failed to resolve valid OCI manifest digest: ${IMAGE_DIGEST}"
+            exit 1
+          fi
+
+          echo "digest=${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest binary tarball provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/umbel-dist/${{ needs.build-and-smoke.outputs.tarball_name }}
+
+      - name: Attest OCI image provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/lushly-dev/umbel-first-party
+          subject-digest: ${{ steps.ghcr.outputs.digest }}
+          push-to-registry: true
+
+      - name: Create or verify GitHub Release (prerelease, never latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ needs.build-and-smoke.outputs.commit }}
+          TARBALL_NAME: ${{ needs.build-and-smoke.outputs.tarball_name }}
+          TARBALL_SHA256: ${{ needs.build-and-smoke.outputs.tarball_sha256 }}
+          IMAGE_DIGEST: ${{ steps.ghcr.outputs.digest }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$RUNNER_TEMP/umbel-release-notes.md"
+          python3 scripts/pack-umbel-release.py release-notes \
+            --root . \
+            --version "$VERSION" \
+            --commit "$COMMIT" \
+            --tarball-sha256 "$TARBALL_SHA256" \
+            --image-digest "$IMAGE_DIGEST" \
+            --output "$NOTES_FILE"
+
+          TARBALL="$RUNNER_TEMP/umbel-dist/$TARBALL_NAME"
+          TARBALL_SHA="$RUNNER_TEMP/umbel-dist/${TARBALL_NAME}.sha256"
+          SUMS="$RUNNER_TEMP/umbel-dist/SHA256SUMS"
+
+          # Explicit HTTP status check: only HTTP 404 (and no matching draft) creates a new release.
+          resp_file="$RUNNER_TEMP/release-lookup.json"
+          http_code=$(curl -sS -o "$resp_file" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}")
+
+          if [ "$http_code" = "200" ]; then
+            verify_dir=$(mktemp -d "$RUNNER_TEMP/release-verify.XXXXXX")
+            python3 - "$resp_file" "$TARBALL" "$TARBALL_SHA" "$SUMS" "$verify_dir" "$GH_TOKEN" "$COMMIT" "$TARBALL_SHA256" "$IMAGE_DIGEST" <<'PY'
+          import hashlib, json, pathlib, sys, urllib.parse, urllib.request
+
+          class _StripAuthRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+                  if redirected is not None and (
+                      urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc
+                  ):
+                      redirected.remove_header("Authorization")
+                  return redirected
+
+          opener = urllib.request.build_opener(_StripAuthRedirect)
+
+          rel = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          if rel.get("draft") is not False:
+              raise SystemExit("Existing release is a draft; refusing to treat as published.")
+          if rel.get("prerelease") is not True:
+              raise SystemExit("Existing release is not marked prerelease; refusing to continue.")
+          body = rel.get("body") or ""
+          for label, needle in (
+              ("commit", sys.argv[7]),
+              ("tarball SHA-256", sys.argv[8]),
+              ("image digest", sys.argv[9]),
+          ):
+              if needle not in body:
+                  raise SystemExit(
+                      f"Existing release body does not record expected {label} ({needle}); refusing to treat as matching."
+                  )
+
+          expected = {pathlib.Path(p).name: pathlib.Path(p) for p in sys.argv[2:5]}
+          verify_dir = pathlib.Path(sys.argv[5])
+          token = sys.argv[6]
+          assets = {a["name"]: a for a in rel.get("assets", [])}
+          extra = sorted(set(assets) - set(expected))
+          if extra:
+              raise SystemExit(f"Existing release has unexpected extra assets: {extra}")
+
+          missing = []
+          for name, local_path in expected.items():
+              if name not in assets:
+                  missing.append(str(local_path))
+                  continue
+              req = urllib.request.Request(
+                  assets[name]["url"],
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/octet-stream",
+                      "User-Agent": "lushly-dev/afd publish-umbel.yml",
+                  },
+              )
+              with opener.open(req, timeout=60) as resp:
+                  remote_bytes = resp.read()
+              local_sum = hashlib.sha256(local_path.read_bytes()).hexdigest()
+              remote_sum = hashlib.sha256(remote_bytes).hexdigest()
+              if local_sum != remote_sum:
+                  raise SystemExit(
+                      f"Release asset {name} already exists with different SHA-256 ({remote_sum} != {local_sum}); refusing to overwrite."
+                  )
+              print(f"::notice::Asset {name} already present with matching SHA-256.")
+
+          (verify_dir / "missing.txt").write_text("".join(f"{item}\n" for item in missing), encoding="utf-8")
+          PY
+            while IFS= read -r missing_file || [ -n "$missing_file" ]; do
+              [ -n "$missing_file" ] || continue
+              gh release upload "$RELEASE_TAG" "$missing_file" --repo "$GITHUB_REPOSITORY"
+            done < "$verify_dir/missing.txt"
+          elif [ "$http_code" = "404" ]; then
+            # Refuse if a draft release already exists for this tag across all pages.
+            drafts_file="$RUNNER_TEMP/release-drafts.json"
+            gh api --paginate --slurp \
+              "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$drafts_file"
+            python3 - "$drafts_file" "$RELEASE_TAG" <<'PY'
+          import json, pathlib, sys
+          pages = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          tag = sys.argv[2]
+          if any(r.get("tag_name") == tag for page in pages for r in page):
+              raise SystemExit(f"A draft or hidden release already exists for tag {tag}; resolve it before retrying.")
+          PY
+            gh release create "$RELEASE_TAG" "$TARBALL" "$TARBALL_SHA" "$SUMS" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "umbel-first-party v${VERSION}" \
+              --notes-file "$NOTES_FILE" \
+              --prerelease \
+              --latest=false
+          else
+            echo "::error::GitHub Release lookup for ${RELEASE_TAG} returned HTTP ${http_code}; failing closed."
+            exit 1
+          fi
+
+      - name: Advance rolling GHCR preview tag (strictly monotonic, after attestations and release)
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          COMMIT: ${{ needs.build-and-smoke.outputs.commit }}
+          TARBALL_NAME: ${{ needs.build-and-smoke.outputs.tarball_name }}
+          TARBALL_SHA256: ${{ needs.build-and-smoke.outputs.tarball_sha256 }}
+          IMAGE_DIGEST: ${{ steps.ghcr.outputs.digest }}
+        run: |
+          set -euo pipefail
+          IMAGE_REPO="ghcr.io/lushly-dev/umbel-first-party"
+          VERSION_REF="${IMAGE_REPO}:${VERSION}"
+
+          # Query live remote tags rather than only the checkout snapshot so concurrent or newer
+          # releases cannot be regressed by a stale tag list.
+          REMOTE_TAGS=$(git ls-remote --tags origin 'refs/tags/umbel-v*' \
+            | awk '{print $2}' \
+            | sed -e 's/\^{}$//' -e 's|^refs/tags/umbel-v||' \
+            | sort -u)
+          ADVANCE=$(printf '%s\n' "$REMOTE_TAGS" | python3 scripts/pack-umbel-release.py should-advance-preview --version "$VERSION")
+          if [ "$ADVANCE" = "true" ]; then
+            docker tag "$VERSION_REF" "${IMAGE_REPO}:preview"
+            docker push "${IMAGE_REPO}:preview"
+          else
+            echo "::notice::Keeping ${IMAGE_REPO}:preview at a newer version."
+          fi
+
+          {
+            echo "### Umbel preview release ${VERSION}"
+            echo ""
+            echo "- Tag: \`${RELEASE_TAG}\` (\`${COMMIT}\`)"
+            echo "- Tarball: \`${TARBALL_NAME}\` (\`sha256:${TARBALL_SHA256}\`)"
+            echo "- Image: \`${IMAGE_REPO}@${IMAGE_DIGEST}\`"
+            echo "- Rolling \`:preview\` advanced: \`${ADVANCE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

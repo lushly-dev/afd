@@ -10,7 +10,7 @@ This file is the index: the phases, the steps not merged yet, the open follow-up
 
 ## Overview
 
-Where Umbel stands, on one screen, as of 2026-11-30. It sums up the sections below; the [Phases](#phases) table, the step lines and the [decision log](decisions.md) win where they differ.
+Where Umbel stands, on one screen, as of 2026-12-02. It sums up the sections below; the [Phases](#phases) table, the step lines and the [decision log](decisions.md) win where they differ.
 
 | Phase | State | Waits for |
 | --- | --- | --- |

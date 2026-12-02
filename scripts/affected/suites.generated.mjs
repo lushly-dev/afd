@@ -1325,6 +1325,27 @@ export const SUITES = [
 		]
 	},
 	{
+		"workflow": "umbel-release-build.yml",
+		"tools": [
+			"cargo"
+		],
+		"remote": "the Ubuntu 24.04 release binary, tarball, OCI image build, and clean-container smoke job",
+		"steps": [
+			{
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo build --locked --release -p umbel-first-party --bin umbel-first-party",
+				"origin": {
+					"job": "Build binary archive and OCI image",
+					"leg": "Build binary archive and OCI image",
+					"step": "Build umbel-first-party release binary"
+				}
+			}
+		]
+	},
+	{
 		"workflow": "umbel.yml",
 		"tools": [
 			"cargo",

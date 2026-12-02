@@ -184,9 +184,18 @@ export function checkInventory(root, inventory) {
 				continue;
 			}
 			const { manifest, version } = read;
-			if (distribution.format === 'npm' && admitted) {
+			if (
+				(distribution.format === 'npm' || distribution.registry === 'github-release-oci') &&
+				admitted
+			) {
 				const prerelease = semver.prerelease(version) ?? [];
-				if (word.id === 'preview' && prerelease[0] !== 'preview')
+				const badPreview =
+					distribution.registry === 'github-release-oci'
+						? prerelease.length !== 2 ||
+							prerelease[0] !== 'preview' ||
+							!Number.isInteger(prerelease[1])
+						: prerelease[0] !== 'preview';
+				if (word.id === 'preview' && badPreview)
 					errors.push(
 						`${distribution.manifest}: a Preview version is x.y.z-preview.N, not ${version}`
 					);
@@ -221,7 +230,13 @@ export function checkInventory(root, inventory) {
 
 const mermaidId = (id) => id.replace(/[^a-z0-9]/gi, '');
 
-const REGISTRY_NAMES = { npm: 'npm', pypi: 'PyPI', crates: 'crates.io', source: 'a git tag' };
+const REGISTRY_NAMES = {
+	npm: 'npm',
+	pypi: 'PyPI',
+	crates: 'crates.io',
+	source: 'a git tag',
+	'github-release-oci': 'GitHub Releases and GHCR',
+};
 
 /** The status label's text: the word, then where a published part can be installed from. */
 export function statusText(part) {
@@ -683,7 +698,9 @@ export async function checkRegistries(inventory, { releaseLag = RELEASE_LAG } = 
 							`${name}: ${word.label}, but crates.io's newest release is ${newest ?? 'missing'}`
 						);
 				}
-			} else unchecked.push(`${name}: ${registry} has no registry to read (a git tag)`);
+			} else if (registry === 'github-release-oci')
+				unchecked.push(`${name}: GitHub Releases and GHCR (checked at release time)`);
+			else unchecked.push(`${name}: ${registry} has no registry to read (a git tag)`);
 		}
 	}
 	for (const key of Object.keys(releaseLag))

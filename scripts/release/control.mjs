@@ -94,7 +94,13 @@ export function readDistribution(root, entry) {
 		const manifest = parseToml(text);
 		name = manifest[section]?.name;
 		version = manifest[section]?.version;
-		privatePackage = entry.format === 'rust' && manifest.package?.publish === false;
+		if (entry.format === 'rust' && entry.registry === 'github-release-oci') {
+			if (manifest.package?.publish !== false)
+				fail(`github-release-oci Rust manifest must set publish = false: ${entry.manifest}`);
+			privatePackage = false;
+		} else {
+			privatePackage = entry.format === 'rust' && manifest.package?.publish === false;
+		}
 		dependencyRequirements =
 			entry.format === 'python'
 				? pythonRequirements(manifest.project ?? {})
@@ -106,7 +112,7 @@ export function readDistribution(root, entry) {
 	} else fail(`Unknown manifest format: ${entry.format}`);
 	if (typeof name !== 'string' || !name || typeof version !== 'string' || !version)
 		fail(`Cannot identify release manifest: ${entry.manifest}`);
-	if (entry.initialVersion && semver.lt(version, entry.initialVersion))
+	if (entry.initialVersion && (!semver.valid(version) || semver.lt(version, entry.initialVersion)))
 		fail(`Version progression reset: ${entry.manifest}`);
 	return {
 		...entry,
@@ -150,8 +156,13 @@ export function loadInventory(root) {
 			(prerelease && !PRERELEASE_TAG.test(unit.distTag))
 		)
 			fail(`A prerelease route requires its own npm tag, and no other route takes one: ${unit.id}`);
+		const ociRoute = unit.routes.includes('github-release-oci');
 		for (const distribution of unit.distributions) {
 			safePath(root, distribution.manifest);
+			if (ociRoute !== (distribution.registry === 'github-release-oci'))
+				fail(`github-release-oci route and distribution registry must match: ${unit.id}`);
+			if (ociRoute && (distribution.format !== 'rust' || distribution.private === true))
+				fail(`github-release-oci distribution must be a non-private rust binary: ${unit.id}`);
 			const identity = `${distribution.registry}:${registryName(distribution.registry, distribution.name)}`;
 			if (
 				!distribution.name ||
@@ -193,11 +204,15 @@ export function discoverDistributions(root, inventory = loadInventory(root), { f
 					continue;
 				if (format === 'python' && !parseToml(read(root, file)).project) continue;
 				if (format === 'rust' && !parseToml(read(root, file)).package) continue;
-				const distribution = readDistribution(root, { manifest: file, format });
 				const owner = inventory.units.find((unit) =>
 					unit.distributions.some((entry) => entry.manifest === file)
 				);
 				const declared = owner?.distributions.find((entry) => entry.manifest === file);
+				const distribution = readDistribution(root, {
+					manifest: file,
+					format,
+					registry: declared?.registry,
+				});
 				if (declared && (declared.name !== distribution.name || declared.format !== format))
 					fail(`Manifest identity changed: ${file}`);
 				// A private manifest can never publish; a declared one only records ownership.
