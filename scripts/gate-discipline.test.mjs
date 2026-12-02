@@ -1486,16 +1486,18 @@ test('test discovery: enforces explicit --config, portable Lefthook hooks, Jest,
  * config it is given (paths relative to that folder) and logs each call there.
  */
 const FAKE_VITEST = `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 const args = process.argv.slice(2);
-const here = dirname(resolve(args[args.indexOf('--config') + 1]));
+const configPath = resolve(args[args.indexOf('--config') + 1]);
+const here = dirname(configPath);
 appendFileSync(resolve(here, 'vitest-calls.log'), JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
 const listing = JSON.parse(readFileSync(resolve(here, 'vitest-listing.json'), 'utf8'));
 if (listing.exit) {
 	console.error(listing.stderr);
 	process.exit(listing.exit);
 }
-const out = listing.raw ?? JSON.stringify(listing.files.map((file) => ({ file: resolve(here, file) })));
+const files = listing.byConfig?.[basename(configPath)] ?? listing.files;
+const out = listing.raw ?? JSON.stringify(files.map((file) => ({ file: resolve(here, file) })));
 const json = args.find((arg) => arg.startsWith('--json='));
 if (json) writeFileSync(json.slice('--json='.length), out);
 else console.log(out);
@@ -1859,6 +1861,537 @@ test('test discovery: without CI, a list-mode config read lexically as no runner
 	const result = run('check-test-discovery.mjs', root);
 	assert.equal(result.status, 0, result.stderr);
 	assert.match(result.stdout, /1 test files \(1 claimed by 1 active/);
+});
+
+test('test discovery: Vitest driver scripts activate list-mode configs and reconcile both ways (#2928)', () => {
+	const makeRepo = ({
+		byConfig = {
+			'vitest.config.ts': ['src/a.test.ts', 'src/b.test.ts'],
+			'vitest.evals.config.ts': ['evals/e.test.ts'],
+		},
+		extra = {},
+	} = {}) =>
+		fixture({
+			'.gitignore': 'node_modules/\nvitest-calls.log\n',
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				exclusive: true,
+				vitest: [
+					{ config: 'vitest.config.ts', mode: 'list' },
+					{ config: 'vitest.evals.config.ts', mode: 'list' },
+				],
+				runners: [
+					{ script: 'scripts/run-test-shard.mjs', vitest: 'vitest.config.ts' },
+					{ script: 'scripts/run-evals.mjs', vitest: 'vitest.evals.config.ts' },
+				],
+			}),
+			'package.json': '{"name":"root","scripts":{"test:evals":"node scripts/run-evals.mjs"}}\n',
+			'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+			'.github/workflows/ci.yml': [
+				'on: pull_request',
+				'jobs:',
+				'  test:',
+				'    steps:',
+				'      - run: node scripts/run-test-shard.mjs --shard=1/4',
+				'      - run: pnpm test:evals',
+			].join('\n'),
+			// Mentions `--test` in a comment and `--test-timeout=5000` in code: must not double-count as a node --test launcher.
+			'scripts/run-test-shard.mjs':
+				"// Driver script; never uses node --test on 'src/a.test.ts'\nconst flags = ['--test-timeout=5000', 'src/a.test.ts'];\nprocess.exit(flags.length ? 0 : 1);\n",
+			'scripts/run-evals.mjs': 'process.exit(0);\n',
+			'vitest.config.ts': 'export default {};\n',
+			'vitest.evals.config.ts': 'export default {};\n',
+			'src/a.test.ts': "it('a', () => {});\n",
+			'src/b.test.ts': "it('b', () => {});\n",
+			'evals/e.test.ts': "it('e', () => {});\n",
+			'vitest-listing.json': JSON.stringify({ byConfig }),
+			'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
+			'node_modules/vitest/vitest.mjs': FAKE_VITEST,
+			...extra,
+		});
+
+	const passedRoot = makeRepo();
+	const passed = run('check-test-discovery.mjs', passedRoot);
+	assert.equal(passed.status, 0, passed.stderr);
+	assert.match(passed.stdout, /Test discovery check passed: 3 test files \(3 claimed by 2 active/);
+	const calls = readFileSync(join(passedRoot, 'vitest-calls.log'), 'utf8')
+		.trim()
+		.split('\n')
+		.map(JSON.parse);
+	assert.equal(calls.length, 2);
+
+	// Planted unclaimed file fails.
+	const unclaimed = run(
+		'check-test-discovery.mjs',
+		makeRepo({ extra: { 'src/orphan.test.ts': "it('o', () => {});\n" } })
+	);
+	assert.equal(unclaimed.status, 1, unclaimed.stdout);
+	assert.match(unclaimed.stderr, /src\/orphan\.test\.ts \(JavaScript\): not claimed by any active/);
+
+	// Dead runner (evals config lists no tracked test file) fails.
+	const dead = run(
+		'check-test-discovery.mjs',
+		makeRepo({
+			byConfig: {
+				'vitest.config.ts': ['src/a.test.ts', 'src/b.test.ts'],
+				'vitest.evals.config.ts': [],
+			},
+		})
+	);
+	assert.equal(dead.status, 1, dead.stdout);
+	assert.match(
+		dead.stderr,
+		/vitest\.evals\.config\.ts: active test runner matched no tracked test file/
+	);
+});
+
+test('test discovery: Vitest driver entries self-invalidate, forward cwd/projects, support lexical configs and reject malformed entries (#2928)', () => {
+	// Unwired script fails both as uninvoked driver and unused list-mode config.
+	const unwired = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			vitest: [
+				{ config: 'vitest.config.ts', mode: 'list' },
+				{ config: 'vitest.evals.config.ts', mode: 'list' },
+			],
+			extra: {
+				'scripts/policy/test-discovery.json': discoveryPolicy({
+					vitest: [
+						{ config: 'vitest.config.ts', mode: 'list' },
+						{ config: 'vitest.evals.config.ts', mode: 'list' },
+					],
+					runners: [{ script: 'scripts/run-evals.mjs', vitest: 'vitest.evals.config.ts' }],
+				}),
+				'scripts/run-evals.mjs': 'process.exit(0);\n',
+				'vitest.evals.config.ts': 'export default {};\n',
+			},
+		})
+	);
+	assert.equal(unwired.status, 1, unwired.stdout);
+	assert.match(
+		unwired.stderr,
+		/runner script scripts\/run-evals\.mjs is not invoked by any workflow or hook/
+	);
+	assert.match(
+		unwired.stderr,
+		/vitest entry vitest\.evals\.config\.ts: no active Vitest runner uses this config/
+	);
+
+	// Missing script, missing config, bad cwd, projects without list mode, and malformed/duplicate entries.
+	const bad = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			extra: {
+				'scripts/policy/test-discovery.json': JSON.stringify({
+					vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+					runners: [
+						{ script: 'scripts/missing.mjs', vitest: 'vitest.config.ts' },
+						{ script: 'scripts/driver.mjs', vitest: 'vitest.missing.config.ts' },
+						{ script: 'scripts/driver.mjs', vitest: 'vitest.config.ts', cwd: 'apps/gone' },
+						{
+							script: 'scripts/driver.mjs',
+							vitest: 'vitest.lexical.config.ts',
+							projects: ['unit'],
+						},
+						{ script: 'scripts/driver.mjs', vitest: 'vitest.config.ts', include: ['src/**'] },
+						{ script: 'scripts/driver.mjs', vitest: 'vitest.config.ts', projects: [] },
+						{ script: 'scripts/driver.mjs', vitest: 'vitest.config.ts', cwd: '../escape' },
+						{ script: 'scripts/driver.mjs', vitest: 'vitest.config.ts' },
+						{ script: './scripts/driver.mjs', vitest: 'vitest.config.ts', cwd: '.' },
+					],
+					unrun: [],
+				}),
+				'.github/workflows/ci.yml': [
+					'on: pull_request',
+					'jobs:',
+					'  test:',
+					'    steps:',
+					'      - run: pnpm test',
+					'      - run: node scripts/driver.mjs',
+				].join('\n'),
+				'scripts/driver.mjs': 'process.exit(0);\n',
+				'vitest.lexical.config.ts': "export default { test: { include: ['src/*.test.ts'] } };\n",
+			},
+		})
+	);
+	assert.equal(bad.status, 1, bad.stdout);
+	assert.match(bad.stderr, /runner script scripts\/missing\.mjs is not listed by git/);
+	assert.match(
+		bad.stderr,
+		/runner script scripts\/driver\.mjs references Vitest config vitest\.missing\.config\.ts, which is not listed by git/
+	);
+	assert.match(
+		bad.stderr,
+		/runner script scripts\/driver\.mjs has cwd "apps\/gone", where git lists no file/
+	);
+	assert.match(
+		bad.stderr,
+		/runner script scripts\/driver\.mjs specifies "projects" for vitest\.lexical\.config\.ts, which requires/
+	);
+	assert.match(bad.stderr, /malformed runner entry [^\n]*"include":\["src\/\*\*"\]/);
+	assert.match(bad.stderr, /malformed runner entry [^\n]*"projects":\[\]/);
+	assert.match(bad.stderr, /malformed runner entry [^\n]*"cwd":"\.\.\/escape"/);
+	assert.match(
+		bad.stderr,
+		/runner entry for \.\/scripts\/driver\.mjs -> vitest\.config\.ts is listed twice/
+	);
+
+	// Explicit cwd and projects are forwarded to `vitest list`.
+	const withOptsRoot = fixture({
+		'.gitignore': 'node_modules/\nvitest-calls.log\n',
+		'scripts/policy/test-discovery.json': discoveryPolicy({
+			vitest: [{ config: 'apps/web/vitest.config.ts', mode: 'list' }],
+			runners: [
+				{
+					script: 'scripts/run-web.mjs',
+					vitest: 'apps/web/vitest.config.ts',
+					cwd: '.',
+					projects: ['unit'],
+				},
+			],
+		}),
+		'.github/workflows/ci.yml': [
+			'on: pull_request',
+			'jobs:',
+			'  test:',
+			'    steps:',
+			'      - run: node scripts/run-web.mjs',
+		].join('\n'),
+		'scripts/run-web.mjs': 'process.exit(0);\n',
+		'apps/web/vitest.config.ts': 'export default {};\n',
+		'apps/web/src/w.test.ts': "it('w', () => {});\n",
+		'apps/web/vitest-listing.json': JSON.stringify({ files: ['src/w.test.ts'] }),
+		'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
+		'node_modules/vitest/vitest.mjs': FAKE_VITEST,
+	});
+	const withOpts = run('check-test-discovery.mjs', withOptsRoot);
+	assert.equal(withOpts.status, 0, withOpts.stderr);
+	const optCalls = readFileSync(join(withOptsRoot, 'apps/web/vitest-calls.log'), 'utf8')
+		.trim()
+		.split('\n')
+		.map(JSON.parse);
+	assert.equal(optCalls.length, 1);
+	assert.equal(realpathSync(optCalls[0].cwd), realpathSync(withOptsRoot));
+	assert.ok(optCalls[0].args.includes('--project=unit'), JSON.stringify(optCalls[0].args));
+
+	// Lexical Vitest config driven by a script works without node_modules.
+	const lexicalDriver = run(
+		'check-test-discovery.mjs',
+		fixture({
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				runners: [{ script: 'scripts/run-unit.mjs', vitest: 'vitest.config.ts' }],
+			}),
+			'.github/workflows/ci.yml': [
+				'on: pull_request',
+				'jobs:',
+				'  test:',
+				'    steps:',
+				'      - run: node scripts/run-unit.mjs',
+			].join('\n'),
+			'scripts/run-unit.mjs': 'process.exit(0);\n',
+			'vitest.config.ts': "export default { test: { include: ['src/*.test.ts'] } };\n",
+			'src/a.test.ts': "it('a', () => {});\n",
+		})
+	);
+	assert.equal(lexicalDriver.status, 0, lexicalDriver.stderr);
+	assert.match(lexicalDriver.stdout, /1 test files \(1 claimed by 1 active/);
+});
+
+test('test discovery: exclusive mode enforces one logical runner per file while allowing repeated invocations (#2928)', () => {
+	const makeExclusiveRepo = ({
+		exclusive = true,
+		byConfig = {
+			'vitest.config.ts': ['src/a.test.ts'],
+			'vitest.evals.config.ts': ['evals/e.test.ts'],
+		},
+		extra = {},
+	} = {}) =>
+		fixture({
+			'.gitignore': 'node_modules/\nvitest-calls.log\n',
+			'scripts/policy/test-discovery.json': JSON.stringify({
+				...(exclusive === undefined ? {} : { exclusive }),
+				vitest: [
+					{ config: 'vitest.config.ts', mode: 'list' },
+					{ config: 'vitest.evals.config.ts', mode: 'list' },
+				],
+				runners: [
+					{ script: 'scripts/run-test-shard.mjs', vitest: 'vitest.config.ts' },
+					{ script: 'scripts/run-coverage-shards.mjs', vitest: 'vitest.config.ts' },
+					{ script: 'scripts/run-evals.mjs', vitest: 'vitest.evals.config.ts' },
+				],
+				unrun: [],
+			}),
+			'.github/workflows/ci.yml': [
+				'on: pull_request',
+				'jobs:',
+				'  test:',
+				'    steps:',
+				'      - run: node scripts/run-test-shard.mjs',
+				'      - run: node scripts/run-coverage-shards.mjs',
+				'      - run: node scripts/run-evals.mjs',
+				'      - run: node --test scripts/s.test.mjs',
+			].join('\n'),
+			'lefthook.yml': [
+				'pre-push:',
+				'  commands:',
+				'    scripts:',
+				'      run: node --test scripts/*.test.mjs',
+			].join('\n'),
+			'scripts/run-test-shard.mjs': 'process.exit(0);\n',
+			'scripts/run-coverage-shards.mjs': 'process.exit(0);\n',
+			'scripts/run-evals.mjs': 'process.exit(0);\n',
+			'vitest.config.ts': 'export default {};\n',
+			'vitest.evals.config.ts': 'export default {};\n',
+			'src/a.test.ts': "it('a', () => {});\n",
+			'evals/e.test.ts': "it('e', () => {});\n",
+			'scripts/s.test.mjs': "test('s', () => {});\n",
+			'vitest-listing.json': JSON.stringify({ byConfig }),
+			'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
+			'node_modules/vitest/vitest.mjs': FAKE_VITEST,
+			...extra,
+		});
+
+	// Repeated invocations of vitest.config.ts (two drivers) and node --test (CI + lefthook) pass.
+	const clean = run('check-test-discovery.mjs', makeExclusiveRepo());
+	assert.equal(clean.status, 0, clean.stderr);
+
+	// Overlap between vitest.config.ts and node --test fails under exclusive: true.
+	const overlapNode = run(
+		'check-test-discovery.mjs',
+		makeExclusiveRepo({
+			byConfig: {
+				'vitest.config.ts': ['src/a.test.ts', 'scripts/s.test.mjs'],
+				'vitest.evals.config.ts': ['evals/e.test.ts'],
+			},
+		})
+	);
+	assert.equal(overlapNode.status, 1, overlapNode.stdout);
+	assert.match(
+		overlapNode.stderr,
+		/scripts\/s\.test\.mjs \(JavaScript\): claimed by multiple active test runners \(node --test, vitest\.config\.ts\)/
+	);
+
+	// Control: without exclusive (or exclusive: false), the exact same overlap passes.
+	const nonExclusive = run(
+		'check-test-discovery.mjs',
+		makeExclusiveRepo({
+			exclusive: false,
+			byConfig: {
+				'vitest.config.ts': ['src/a.test.ts', 'scripts/s.test.mjs'],
+				'vitest.evals.config.ts': ['evals/e.test.ts'],
+			},
+		})
+	);
+	assert.equal(nonExclusive.status, 0, nonExclusive.stderr);
+
+	// Overlap between two Vitest configs fails under exclusive: true.
+	const overlapVitest = run(
+		'check-test-discovery.mjs',
+		makeExclusiveRepo({
+			byConfig: {
+				'vitest.config.ts': ['src/a.test.ts', 'evals/e.test.ts'],
+				'vitest.evals.config.ts': ['evals/e.test.ts'],
+			},
+		})
+	);
+	assert.equal(overlapVitest.status, 1, overlapVitest.stdout);
+	assert.match(
+		overlapVitest.stderr,
+		/evals\/e\.test\.ts \(JavaScript\): claimed by multiple active test runners \(vitest\.config\.ts, vitest\.evals\.config\.ts\)/
+	);
+
+	// Untracked test file claimed by two runners fails before `git add`.
+	const untrackedRoot = makeExclusiveRepo({
+		byConfig: {
+			'vitest.config.ts': ['src/a.test.ts', 'scripts/new.test.mjs'],
+			'vitest.evals.config.ts': ['evals/e.test.ts'],
+		},
+	});
+	writeFileSync(join(untrackedRoot, 'scripts/new.test.mjs'), "test('new', () => {});\n");
+	const untrackedOverlap = run('check-test-discovery.mjs', untrackedRoot);
+	assert.equal(untrackedOverlap.status, 1, untrackedOverlap.stdout);
+	assert.match(
+		untrackedOverlap.stderr,
+		/scripts\/new\.test\.mjs \(JavaScript\): claimed by multiple active test runners \(node --test, vitest\.config\.ts\)/
+	);
+
+	// Non-boolean `exclusive` fails as malformed.
+	const badFlag = run('check-test-discovery.mjs', makeExclusiveRepo({ exclusive: 'yes' }));
+	assert.equal(badFlag.status, 1, badFlag.stdout);
+	assert.match(badFlag.stderr, /"exclusive" must be a boolean/);
+	assert.match(
+		overlapNode.stderr,
+		/change one runner \(its include\/exclude, targets or paths\) so each test file has one runner/
+	);
+});
+
+test('test discovery: declared custom runner scripts still claim real node --test launches while ignoring comments (#2928)', () => {
+	// Glob-declared `.mjs` driver that also launches `node --test scripts/x.test.mjs` keeps both claims.
+	const dualGlob = run(
+		'check-test-discovery.mjs',
+		fixture({
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				exclusive: true,
+				runners: [{ script: 'scripts/run-all.mjs', include: ['src/*.test.ts'] }],
+			}),
+			'.github/workflows/ci.yml': [
+				'on: pull_request',
+				'jobs:',
+				'  test:',
+				'    steps:',
+				'      - run: node scripts/run-all.mjs',
+			].join('\n'),
+			'scripts/run-all.mjs':
+				"import { spawnSync } from 'node:child_process';\nspawnSync('node', ['--test', 'scripts/x.test.mjs']);\n",
+			'src/a.test.ts': "it('a', () => {});\n",
+			'scripts/x.test.mjs': "test('x', () => {});\n",
+		})
+	);
+	assert.equal(dualGlob.status, 0, dualGlob.stderr);
+	assert.match(dualGlob.stdout, /2 test files \(2 claimed by 2 active/);
+});
+
+test('test discovery: register validation rejects absolute and escaping paths and non-object/non-array roots (#2928)', () => {
+	// Absolute paths (`/`, `/tmp`, `C:\foo`) and `a/../../x` fail in loadRegister for both vitest and runners.
+	const badPaths = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			extra: {
+				'scripts/policy/test-discovery.json': JSON.stringify({
+					vitest: [
+						{ config: 'vitest.config.ts', mode: 'list' },
+						{ config: 'a/../../outside.config.ts', mode: 'list' },
+						{ config: '/etc/vitest.config.ts', mode: 'list' },
+					],
+					runners: [
+						{ script: 'scripts/driver.mjs', vitest: 'vitest.config.ts', cwd: '/' },
+						{ script: 'scripts/driver.mjs', vitest: 'vitest.config.ts', cwd: '/tmp' },
+						// portability-ok: fixture verifying rejection of Windows drive paths in discovery policy
+						{ script: 'scripts/driver.mjs', vitest: 'vitest.config.ts', cwd: 'C:\\outside' },
+					],
+					unrun: [],
+				}),
+				'.github/workflows/ci.yml': [
+					'on: pull_request',
+					'jobs:',
+					'  test:',
+					'    steps:',
+					'      - run: pnpm test',
+					'      - run: node scripts/driver.mjs',
+				].join('\n'),
+				'scripts/driver.mjs': 'process.exit(0);\n',
+			},
+		})
+	);
+	assert.equal(badPaths.status, 1, badPaths.stdout);
+	assert.match(badPaths.stderr, /malformed vitest entry [^\n]*a\/\.\.\/\.\.\/outside\.config\.ts/);
+	assert.match(badPaths.stderr, /malformed vitest entry [^\n]*\/etc\/vitest\.config\.ts/);
+	assert.match(badPaths.stderr, /malformed runner entry [^\n]*"cwd":"\/"/);
+	assert.match(badPaths.stderr, /malformed runner entry [^\n]*"cwd":"\/tmp"/);
+	// portability-ok: fixture assertion matching rejected Windows drive path in error output
+	assert.match(badPaths.stderr, /malformed runner entry [^\n]*"cwd":"C:\\\\outside"/);
+
+	// Non-object root and non-array runners/unrun fail cleanly instead of throwing.
+	const arrayRoot = run(
+		'check-test-discovery.mjs',
+		fixture({
+			'scripts/policy/test-discovery.json': '[]\n',
+			'src/a.test.ts': "it('a', () => {});\n",
+		})
+	);
+	assert.equal(arrayRoot.status, 1, arrayRoot.stdout);
+	assert.match(arrayRoot.stderr, /must be a JSON object/);
+
+	const badArrays = run(
+		'check-test-discovery.mjs',
+		fixture({
+			'scripts/policy/test-discovery.json': JSON.stringify({ runners: {}, unrun: 'none' }),
+			'vitest.config.ts': "export default { test: { include: ['src/*.test.ts'] } };\n",
+			'src/a.test.ts': "it('a', () => {});\n",
+		})
+	);
+	assert.equal(badArrays.status, 1, badArrays.stdout);
+	assert.match(badArrays.stderr, /"runners" must be an array of runner entries/);
+	assert.match(badArrays.stderr, /"unrun" must be an array of exemption entries/);
+});
+
+test('test discovery: Vitest driver rejects a tracked file path as cwd and supports lexical cwd and no-CI repos (#2928)', () => {
+	const fileCwd = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			extra: {
+				'scripts/policy/test-discovery.json': JSON.stringify({
+					vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+					runners: [
+						{ script: 'scripts/driver.mjs', vitest: 'vitest.config.ts', cwd: 'package.json' },
+					],
+					unrun: [],
+				}),
+				'.github/workflows/ci.yml': [
+					'on: pull_request',
+					'jobs:',
+					'  test:',
+					'    steps:',
+					'      - run: pnpm test',
+					'      - run: node scripts/driver.mjs',
+				].join('\n'),
+				'scripts/driver.mjs': 'process.exit(0);\n',
+			},
+		})
+	);
+	assert.equal(fileCwd.status, 1, fileCwd.stdout);
+	assert.match(
+		fileCwd.stderr,
+		/runner script scripts\/driver\.mjs has cwd "package\.json", where git lists no file/
+	);
+
+	// Lexical Vitest driver with explicit cwd outside config dir (exercises relative configRel).
+	const lexicalWithCwd = run(
+		'check-test-discovery.mjs',
+		fixture({
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				runners: [
+					{
+						script: 'scripts/run-web.mjs',
+						vitest: 'apps/web/vitest.config.ts',
+						cwd: 'apps/other',
+					},
+				],
+			}),
+			'.github/workflows/ci.yml': [
+				'on: pull_request',
+				'jobs:',
+				'  test:',
+				'    steps:',
+				'      - run: node scripts/run-web.mjs',
+			].join('\n'),
+			'scripts/run-web.mjs': 'process.exit(0);\n',
+			'apps/web/vitest.config.ts': "export default { test: { include: ['*.test.ts'] } };\n",
+			'apps/other/o.test.ts': "it('o', () => {});\n",
+		})
+	);
+	assert.equal(lexicalWithCwd.status, 0, lexicalWithCwd.stderr);
+	assert.match(lexicalWithCwd.stdout, /1 test files \(1 claimed by 1 active/);
+
+	// Driver in a repository with no workflows or hooks (hasCI === false) activates a non-standard config path.
+	const noCiDriver = run(
+		'check-test-discovery.mjs',
+		fixture({
+			'scripts/policy/test-discovery.json': discoveryPolicy({
+				runners: [
+					{
+						script: 'scripts/run-custom.mjs',
+						vitest: 'configs/custom.vitest.ts',
+						cwd: '.',
+					},
+				],
+			}),
+			'scripts/run-custom.mjs': 'process.exit(0);\n',
+			'configs/custom.vitest.ts': "export default { test: { include: ['src/*.test.ts'] } };\n",
+			'src/a.test.ts': "it('a', () => {});\n",
+		})
+	);
+	assert.equal(noCiDriver.status, 0, noCiDriver.stderr);
+	assert.match(noCiDriver.stdout, /1 test files \(1 claimed by 1 active/);
 });
 
 test('test changes proof: extracts and diffs added test cases across JS, Python, Rust, C++ and scenarios', () => {

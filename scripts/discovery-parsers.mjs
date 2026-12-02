@@ -9,6 +9,89 @@ import { maskSource } from './check-test-quarantine.mjs';
 
 export const CPP_TEST_FILE = /\.(?:cpp|cc|cxx)$/;
 
+export const INSTALL_COMMANDS = [
+	['pnpm-lock.yaml', 'pnpm install'],
+	['package-lock.json', 'npm ci'],
+	['yarn.lock', 'yarn install'],
+	['bun.lock', 'bun install'],
+	['bun.lockb', 'bun install'],
+];
+
+export const UV_VALUE_FLAGS = new Set([
+	'--directory',
+	'--extra',
+	'--group',
+	'--index',
+	'--package',
+	'--project',
+	'--python',
+	'--resolution',
+	'--with',
+	'--with-editable',
+	'--with-requirements',
+]);
+
+export const PYTEST_VALUE_FLAGS = new Set([
+	'-c',
+	'-k',
+	'-m',
+	'-n',
+	'-o',
+	'-p',
+	'-W',
+	'--asyncio-mode',
+	'--basetemp',
+	'--confcutdir',
+	'--cov',
+	'--cov-config',
+	'--cov-fail-under',
+	'--cov-report',
+	'--deselect',
+	'--durations',
+	'--durations-min',
+	'--import-mode',
+	'--junitxml',
+	'--log-cli-level',
+	'--log-level',
+	'--maxfail',
+	'--numprocesses',
+	'--override-ini',
+	'--rootdir',
+	'--tb',
+]);
+
+export const CONFIG_NAMES = {
+	vitest: [
+		'vitest.config.ts',
+		'vitest.config.mts',
+		'vitest.config.cts',
+		'vitest.config.js',
+		'vitest.config.mjs',
+		'vitest.config.cjs',
+		'vite.config.ts',
+		'vite.config.mts',
+		'vite.config.cts',
+		'vite.config.js',
+		'vite.config.mjs',
+		'vite.config.cjs',
+	],
+	playwright: [
+		'playwright.config.ts',
+		'playwright.config.mts',
+		'playwright.config.js',
+		'playwright.config.mjs',
+		'playwright.config.cjs',
+	],
+	jest: [
+		'jest.config.ts',
+		'jest.config.mts',
+		'jest.config.js',
+		'jest.config.mjs',
+		'jest.config.cjs',
+		'jest.config.json',
+	],
+};
+
 /** Non-hook top-level keys in `lefthook.yml`. */
 const LEFTHOOK_META_KEYS = new Set([
 	'assert_lefthook_installed',
@@ -981,6 +1064,7 @@ export function loadRegister(root, registerPath) {
 			runners: [],
 			unrun: new Map(),
 			vitestList: new Map(),
+			exclusive: false,
 			issues: [
 				`${registerPath} is missing. Create it with {"unrun": []} (and optional "runners": []).`,
 			],
@@ -994,14 +1078,35 @@ export function loadRegister(root, registerPath) {
 			runners: [],
 			unrun: new Map(),
 			vitestList: new Map(),
+			exclusive: false,
 			issues: [`${registerPath} is not valid JSON: ${cause.message}`],
+		};
+	}
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		return {
+			runners: [],
+			unrun: new Map(),
+			vitestList: new Map(),
+			exclusive: false,
+			issues: [`${registerPath} must be a JSON object.`],
 		};
 	}
 	const issues = [];
 	const runners = [];
 	const unrun = new Map();
 	const vitestList = new Map();
+	let exclusive = false;
 	const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
+	const isOutsideRepo = (raw, normalized) =>
+		/^(?:\/|\\|[A-Za-z]:)/.test(raw.trim()) || normalized === '..' || normalized.startsWith('../');
+
+	if (parsed.exclusive !== undefined) {
+		if (typeof parsed.exclusive !== 'boolean') {
+			issues.push(`${registerPath}: "exclusive" must be a boolean.`);
+		} else {
+			exclusive = parsed.exclusive;
+		}
+	}
 
 	if (parsed.vitest !== undefined && !Array.isArray(parsed.vitest)) {
 		issues.push(
@@ -1010,8 +1115,8 @@ export function loadRegister(root, registerPath) {
 	}
 	for (const entry of Array.isArray(parsed.vitest) ? parsed.vitest : []) {
 		const { config, mode } = entry ?? {};
-		const key = nonEmpty(config) ? gitPath(config) : '';
-		if (!key || key === '.' || mode !== 'list') {
+		const key = nonEmpty(config) ? joinPosix('', config) : '';
+		if (!key || isOutsideRepo(config, key) || mode !== 'list') {
 			issues.push(
 				`${registerPath}: malformed vitest entry ${JSON.stringify(entry)}; it needs config (a Vitest or Vite config path) and "mode": "list".`
 			);
@@ -1022,28 +1127,79 @@ export function loadRegister(root, registerPath) {
 		vitestList.set(key, entry);
 	}
 
-	for (const entry of parsed.runners ?? []) {
-		const { script, include, exclude } = entry ?? {};
+	if (parsed.runners !== undefined && !Array.isArray(parsed.runners)) {
+		issues.push(`${registerPath}: "runners" must be an array of runner entries.`);
+	}
+	const seenVitestDrivers = new Set();
+	for (const entry of Array.isArray(parsed.runners) ? parsed.runners : []) {
+		const { script, include, exclude, vitest, cwd, projects } = entry ?? {};
+		if (vitest !== undefined) {
+			const scriptKey = nonEmpty(script) ? joinPosix('', script) : '';
+			const configKey = nonEmpty(vitest) ? joinPosix('', vitest) : '';
+			const hasBadCwd =
+				cwd !== undefined && (!nonEmpty(cwd) || isOutsideRepo(cwd, joinPosix('', cwd)));
+			const hasBadProjects =
+				projects !== undefined &&
+				(!Array.isArray(projects) || projects.length === 0 || !projects.every(nonEmpty));
+			if (
+				!scriptKey ||
+				isOutsideRepo(script, scriptKey) ||
+				!configKey ||
+				isOutsideRepo(vitest, configKey) ||
+				include !== undefined ||
+				exclude !== undefined ||
+				hasBadCwd ||
+				hasBadProjects
+			) {
+				issues.push(
+					`${registerPath}: malformed runner entry ${JSON.stringify(entry)}; a Vitest driver needs script and vitest config path (optional cwd and non-empty projects, and no include/exclude).`
+				);
+				continue;
+			}
+			const normCwd = cwd !== undefined ? joinPosix('', cwd) : null;
+			const normProjects = projects ? projects.map((p) => p.trim()) : [];
+			const effectiveCwd = normCwd ?? dirOf(configKey);
+			const dedupeKey = `${scriptKey}|${configKey}|${effectiveCwd}|${[...normProjects].sort().join(',')}`;
+			if (seenVitestDrivers.has(dedupeKey)) {
+				issues.push(`${registerPath}: runner entry for ${script} -> ${vitest} is listed twice.`);
+				continue;
+			}
+			seenVitestDrivers.add(dedupeKey);
+			runners.push({
+				kind: 'vitest',
+				script: scriptKey,
+				vitest: configKey,
+				cwd: normCwd,
+				projects: normProjects,
+			});
+			continue;
+		}
 		if (
 			!nonEmpty(script) ||
 			!Array.isArray(include) ||
 			include.length === 0 ||
 			!include.every(nonEmpty) ||
-			(exclude !== undefined && (!Array.isArray(exclude) || !exclude.every(nonEmpty)))
+			(exclude !== undefined && (!Array.isArray(exclude) || !exclude.every(nonEmpty))) ||
+			cwd !== undefined ||
+			projects !== undefined
 		) {
 			issues.push(
-				`${registerPath}: malformed runner entry ${JSON.stringify(entry)}; it needs script and a non-empty include array of globs.`
+				`${registerPath}: malformed runner entry ${JSON.stringify(entry)}; it needs script and a non-empty include array of globs (or script and vitest config path).`
 			);
 			continue;
 		}
 		runners.push({
+			kind: 'glob',
 			script: gitPath(script),
 			include: include.map(gitPath),
 			exclude: (exclude ?? []).map(gitPath),
 		});
 	}
 
-	for (const entry of parsed.unrun ?? []) {
+	if (parsed.unrun !== undefined && !Array.isArray(parsed.unrun)) {
+		issues.push(`${registerPath}: "unrun" must be an array of exemption entries.`);
+	}
+	for (const entry of Array.isArray(parsed.unrun) ? parsed.unrun : []) {
 		const { path, owner, reason, issue } = entry ?? {};
 		if (
 			!nonEmpty(path) ||
@@ -1067,5 +1223,5 @@ export function loadRegister(root, registerPath) {
 		if (unrun.has(key)) issues.push(`${registerPath}: ${path} is listed twice.`);
 		unrun.set(key, entry);
 	}
-	return { runners, unrun, vitestList, issues };
+	return { runners, unrun, vitestList, exclusive, issues };
 }
