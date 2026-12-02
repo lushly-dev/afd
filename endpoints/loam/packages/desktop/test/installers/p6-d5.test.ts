@@ -26,9 +26,11 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
+import { APPIMAGE_SYSTEM_NOTICES_FILE, appImageBundledFiles } from '../../scripts/notices.mjs';
+import { restrict } from '../fixtures/owner-only';
 
 const PACKAGE = fileURLToPath(new URL('../..', import.meta.url));
 const SRC_TAURI = join(PACKAGE, 'src-tauri');
@@ -346,6 +348,49 @@ function carriesNotices(name: string, expected: { file: string; bytes: Buffer }[
 				true
 			);
 			process.stderr.write(`#2808 ${name}: ${path.slice(dir.length + 1)}\n`);
+		}
+		// #3838: on Linux, the AppImage (which bundles GTK/WebKitGTK/GLib shared libraries) carries
+		// `APPIMAGE_SYSTEM_NOTICES.txt` beside `THIRD_PARTY_NOTICES.txt`, covering every bundled `.so` and ELF helper.
+		if (name.endsWith('.AppImage')) {
+			const expectedSystemPath = join(NOTICES, APPIMAGE_SYSTEM_NOTICES_FILE);
+			expect(existsSync(expectedSystemPath), `${expectedSystemPath} missing`).toBe(true);
+			const expectedSystemBytes = readFileSync(expectedSystemPath);
+			const foundSystem = filesNamed(dir, APPIMAGE_SYSTEM_NOTICES_FILE);
+			expect(foundSystem, `${name} must carry ${APPIMAGE_SYSTEM_NOTICES_FILE} once`).toHaveLength(
+				1
+			);
+			const [systemPath = ''] = foundSystem;
+			const [thirdPartyPath = ''] = filesNamed(dir, 'THIRD_PARTY_NOTICES.txt');
+			expect(dirname(systemPath)).toBe(dirname(thirdPartyPath));
+			expect(
+				readFileSync(systemPath).equals(expectedSystemBytes),
+				`${name}: ${APPIMAGE_SYSTEM_NOTICES_FILE} differs from ${NOTICES}`
+			).toBe(true);
+			const text = expectedSystemBytes.toString('utf8');
+			expect(text).toContain('LGPL / GPL Corresponding Source and Library Replacement Notice');
+			expect(text).toContain('--appimage-extract');
+			expect(text).toMatch(/libwebkit2gtk|webkit2gtk/i);
+			expect(text).toMatch(/libgtk-3|gtk\+3/i);
+			expect(text).toMatch(/libglib/i);
+			expect(text).toContain('/usr/share/common-licenses/');
+			expect(text).toContain('AppRun');
+			const squashfsRoot = join(dir, 'squashfs-root');
+			const resourceRel = relative(squashfsRoot, dirname(thirdPartyPath));
+			const bundled = appImageBundledFiles(squashfsRoot, {
+				ownBinaries: ['loam-desktop'],
+				excludeDirs: [resourceRel],
+			});
+			expect(bundled.length).toBeGreaterThan(0);
+			for (const rel of bundled) {
+				expect(text, `${APPIMAGE_SYSTEM_NOTICES_FILE} must cover bundled file ${rel}`).toContain(
+					rel
+				);
+			}
+			process.stderr.write(
+				`#3838 ${name}: ${systemPath.slice(dir.length + 1)} (${bundled.length} bundled files covered)\n`
+			);
+		} else {
+			expect(filesNamed(dir, APPIMAGE_SYSTEM_NOTICES_FILE)).toEqual([]);
 		}
 	} finally {
 		done();
@@ -841,6 +886,212 @@ describe('P6-D5: installers and updates', () => {
 				new Promise<void>((resolve) => server.close(() => resolve())),
 				new Promise<void>((resolve) => plainHttpServer.close(() => resolve())),
 			]);
+		}
+	});
+
+	it('#3842: release bridge prints connection info and errors to a real terminal (Windows ConPTY + GUI subsystem)', () => {
+		const installers = readdirSync(OUT).filter((name) => name !== 'SHA256SUMS.txt');
+		const targetSuffix =
+			process.platform === 'win32'
+				? '.msi'
+				: process.platform === 'darwin'
+					? '.app.tar.gz'
+					: '.deb';
+		const installer = installers.find((name) => name.endsWith(targetSuffix));
+		expect(installer, `expected a ${targetSuffix} installer in ${OUT}`).toBeDefined();
+
+		const { dir, done } = unpackInstaller(installer as string);
+		try {
+			const binaryNames =
+				process.platform === 'win32' ? ['loam-desktop.exe', 'Loam.exe'] : ['loam-desktop'];
+			const binaries = binaryNames.flatMap((name) => filesNamed(dir, name));
+			expect(
+				binaries.length,
+				`expected packaged release binary (${binaryNames.join(' or ')}) inside ${installer}`
+			).toBeGreaterThanOrEqual(1);
+			const releaseBin = binaries[0] as string;
+
+			const goodData = makeTempDir('loam-p6-d5-bridge-good-');
+			const emptyData = makeTempDir('loam-p6-d5-bridge-empty-');
+			const token = 'ConPtyBridgeToken_0123456789abcdef012345678';
+			const expectedUrl = 'http://127.0.0.1:43210/mcp';
+			const inboundPath = join(goodData, 'inbound.json');
+			writeFileSync(
+				inboundPath,
+				JSON.stringify({ url: expectedUrl, port: 43210, token, pid: process.pid }),
+				{ mode: 0o600 }
+			);
+
+			if (process.platform === 'win32') {
+				// Confirm the packaged binary is genuinely the GUI-subsystem release build
+				// (`#![windows_subsystem = "windows"]`), so stdout/stderr only reach a terminal via `AttachConsole`.
+				const pe = readFileSync(releaseBin);
+				expect(pe.subarray(0, 2).toString('ascii')).toBe('MZ');
+				const peOffset = pe.readUInt32LE(0x3c);
+				expect(pe.subarray(peOffset, peOffset + 4).toString('ascii')).toBe('PE\0\0');
+				const optOffset = peOffset + 24;
+				const magic = pe.readUInt16LE(optOffset);
+				expect([0x010b, 0x020b]).toContain(magic);
+				// IMAGE_SUBSYSTEM_WINDOWS_GUI == 2
+				expect(pe.readUInt16LE(optOffset + 68)).toBe(2);
+
+				// Give `inbound.json` a protected owner-only DACL and explicit current-user owner matching `connection::write`
+				// (elevated Windows CI runners default file ownership to BUILTIN\Administrators without `/setowner`).
+				restrict(inboundPath);
+
+				const esc = String.fromCharCode(0x1b);
+				const bel = String.fromCharCode(0x07);
+				const oscPattern = new RegExp(`${esc}\\][^${bel}${esc}]*(?:${bel}|${esc}\\\\)`, 'g');
+				const csiPattern = new RegExp(`${esc}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
+
+				const runInConPty = (dataDir: string): { exitCode: number; output: string } => {
+					const cs = [
+						'using System;',
+						'using System.IO;',
+						'using System.Runtime.InteropServices;',
+						'using System.Text;',
+						'using System.Threading;',
+						'public static class LoamConPty {',
+						'  [StructLayout(LayoutKind.Sequential)]',
+						'  struct COORD { public short X; public short Y; }',
+						'  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]',
+						'  struct STARTUPINFO {',
+						'    public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;',
+						'    public int dwX; public int dwY; public int dwXSize; public int dwYSize;',
+						'    public int dwXCountChars; public int dwYCountChars; public int dwFillAttribute;',
+						'    public int dwFlags; public short wShowWindow; public short cbReserved2;',
+						'    public IntPtr lpReserved2; public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError;',
+						'  }',
+						'  [StructLayout(LayoutKind.Sequential)]',
+						'  struct STARTUPINFOEX { public STARTUPINFO StartupInfo; public IntPtr lpAttributeList; }',
+						'  [StructLayout(LayoutKind.Sequential)]',
+						'  struct PROCESS_INFORMATION { public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId; }',
+						'  [DllImport("kernel32.dll", SetLastError = true)] static extern bool CreatePipe(out IntPtr r, out IntPtr w, IntPtr sa, int sz);',
+						'  [DllImport("kernel32.dll", SetLastError = true)] static extern int CreatePseudoConsole(COORD sz, IntPtr hIn, IntPtr hOut, uint flags, out IntPtr hPC);',
+						'  [DllImport("kernel32.dll", SetLastError = true)] static extern void ClosePseudoConsole(IntPtr hPC);',
+						'  [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);',
+						'  [DllImport("kernel32.dll", SetLastError = true)] static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);',
+						'  [DllImport("kernel32.dll", SetLastError = true)] static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attr, IntPtr val, IntPtr cb, IntPtr prev, IntPtr ret);',
+						'  [DllImport("kernel32.dll", SetLastError = true)] static extern void DeleteProcThreadAttributeList(IntPtr list);',
+						'  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]',
+						'  static extern bool CreateProcessW(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inh, uint flags, IntPtr env, string cwd, ref STARTUPINFOEX si, out PROCESS_INFORMATION pi);',
+						'  [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr h, uint ms);',
+						'  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr h, out uint code);',
+						'  [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(IntPtr h, byte[] buf, int count, out int read, IntPtr ov);',
+						'  public static string Run(string cmdLine) {',
+						'    IntPtr inR, inW, outR, outW, hPC = IntPtr.Zero;',
+						'    if (!CreatePipe(out inR, out inW, IntPtr.Zero, 0)) throw new Exception("CreatePipe in failed");',
+						'    if (!CreatePipe(out outR, out outW, IntPtr.Zero, 0)) throw new Exception("CreatePipe out failed");',
+						'    COORD sz = new COORD { X = 120, Y = 30 };',
+						'    int hr = CreatePseudoConsole(sz, inR, outW, 0, out hPC);',
+						'    if (hr != 0) throw new Exception("CreatePseudoConsole failed: " + hr);',
+						'    CloseHandle(inR); CloseHandle(outW);',
+						'    IntPtr attrSize = IntPtr.Zero;',
+						'    InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);',
+						'    IntPtr attrList = Marshal.AllocHGlobal(attrSize);',
+						'    try {',
+						'      if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize)) throw new Exception("InitAttr failed");',
+						'      if (!UpdateProcThreadAttribute(attrList, 0, (IntPtr)0x00020016, hPC, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) throw new Exception("UpdateAttr failed");',
+						'      STARTUPINFOEX si = new STARTUPINFOEX();',
+						'      si.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));',
+						'      si.lpAttributeList = attrList;',
+						'      PROCESS_INFORMATION pi;',
+						'      StringBuilder sb = new StringBuilder(cmdLine);',
+						'      if (!CreateProcessW(null, sb, IntPtr.Zero, IntPtr.Zero, false, 0x00080000, IntPtr.Zero, null, ref si, out pi))',
+						'        throw new Exception("CreateProcessW failed: " + Marshal.GetLastWin32Error());',
+						'      MemoryStream ms = new MemoryStream();',
+						'      Thread reader = new Thread(delegate() {',
+						'        byte[] buf = new byte[4096];',
+						'        int n;',
+						'        while (ReadFile(outR, buf, buf.Length, out n, IntPtr.Zero) && n > 0) { ms.Write(buf, 0, n); }',
+						'      });',
+						'      reader.Start();',
+						'      WaitForSingleObject(pi.hProcess, 30000);',
+						'      uint code = 0;',
+						'      GetExitCodeProcess(pi.hProcess, out code);',
+						'      CloseHandle(pi.hThread); CloseHandle(pi.hProcess);',
+						'      ClosePseudoConsole(hPC); hPC = IntPtr.Zero;',
+						'      CloseHandle(inW);',
+						'      reader.Join(5000);',
+						'      CloseHandle(outR);',
+						'      return code.ToString() + "\\n" + Encoding.UTF8.GetString(ms.ToArray());',
+						'    } finally {',
+						'      if (hPC != IntPtr.Zero) ClosePseudoConsole(hPC);',
+						'      DeleteProcThreadAttributeList(attrList);',
+						'      Marshal.FreeHGlobal(attrList);',
+						'    }',
+						'  }',
+						'}',
+					].join('\n');
+					const psScript = [
+						"$ErrorActionPreference = 'Stop'",
+						"Add-Type -TypeDefinition @'",
+						cs,
+						"'@",
+						'$res = [LoamConPty]::Run($env:LOAM_CONPTY_CMD)',
+						'[Console]::Out.Write($res)',
+					].join('\n');
+					const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+					const innerScript = [
+						"$ErrorActionPreference = 'Stop'",
+						'$psi = New-Object System.Diagnostics.ProcessStartInfo',
+						'$psi.FileName = $env:LOAM_CONPTY_EXE',
+						"$psi.Arguments = 'mcp --print-connection'",
+						'$psi.UseShellExecute = $false',
+						'$p = [System.Diagnostics.Process]::Start($psi)',
+						'$null = $p.Handle',
+						'$p.WaitForExit()',
+						'$code = $p.ExitCode',
+						"if ($null -eq $code) { throw 'Child process ExitCode was null' }",
+						'exit $code',
+					].join('\n');
+					const innerEncoded = Buffer.from(innerScript, 'utf16le').toString('base64');
+					const out = runChecked(
+						'powershell.exe',
+						['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+						{
+							env: {
+								...process.env,
+								LOAM_CONPTY_EXE: releaseBin,
+								LOAM_CONPTY_CMD: `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${innerEncoded}`,
+								LOAM_DESKTOP_DATA_DIR: dataDir,
+							},
+						}
+					);
+					const nl = out.indexOf('\n');
+					const code = Number(nl === -1 ? out : out.slice(0, nl));
+					const rawOutput = nl === -1 ? '' : out.slice(nl + 1);
+					// Strip VT/ANSI sequences emitted by ConPTY before checking visible terminal text.
+					const clean = rawOutput.replace(oscPattern, '').replace(csiPattern, '');
+					return { exitCode: code, output: clean };
+				};
+
+				const ok = runInConPty(goodData);
+				expect(ok.exitCode, ok.output).toBe(0);
+				expect(ok.output).toContain(expectedUrl);
+				expect(ok.output).toContain(`Authorization: Bearer ${token}`);
+
+				const missing = runInConPty(emptyData);
+				expect(missing.exitCode, missing.output).not.toBe(0);
+				expect(missing.output).toContain('DESKTOP_INBOUND_UNAVAILABLE');
+			} else {
+				const ok = spawnSync(releaseBin, ['mcp', '--print-connection'], {
+					encoding: 'utf8',
+					env: { ...process.env, LOAM_DESKTOP_DATA_DIR: goodData },
+				});
+				expect(ok.status, ok.stderr).toBe(0);
+				expect(ok.stdout).toContain(expectedUrl);
+				expect(ok.stdout).toContain(`Authorization: Bearer ${token}`);
+
+				const missing = spawnSync(releaseBin, ['mcp', '--print-connection'], {
+					encoding: 'utf8',
+					env: { ...process.env, LOAM_DESKTOP_DATA_DIR: emptyData },
+				});
+				expect(missing.status, missing.stdout).not.toBe(0);
+				expect(missing.stderr).toContain('DESKTOP_INBOUND_UNAVAILABLE');
+			}
+		} finally {
+			done();
 		}
 	});
 });

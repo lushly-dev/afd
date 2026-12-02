@@ -16,9 +16,18 @@
  * standard text of each licence its manifest declares; one with no declared licence, or a licence with no standard
  * text here, stops the build, so nothing ships without its notice.
  */
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import {
+	closeSync,
+	existsSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	realpathSync,
+} from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -473,6 +482,497 @@ export function renderNotices({ product, version, preamble = [], sections }) {
 				lines.push(`  [${textNumber(notice.text)}] ${notice.label}`);
 			lines.push('');
 		}
+	}
+	lines.push(rule, `Notice texts (${texts.size})`, rule, '');
+	for (const [text, number] of texts) {
+		lines.push(`-------- [${number}] ${'-'.repeat(60)}`, '', text, '');
+	}
+	return `${lines.join('\n').replace(/\n+$/, '')}\n`;
+}
+
+/** Notice file placed beside `THIRD_PARTY_NOTICES.txt` inside the Linux AppImage (#3838). */
+export const APPIMAGE_SYSTEM_NOTICES_FILE = 'APPIMAGE_SYSTEM_NOTICES.txt';
+
+/**
+ * Third-party AppImage bundler helpers placed into the AppDir by Tauri's pinned `linuxdeploy` /
+ * `linuxdeploy-plugin-gtk` pipeline rather than a host Debian package (#3838). Any other helper or
+ * binary in the AppImage must map unambiguously to an installed Debian/Ubuntu package.
+ */
+const APPIMAGEKIT_APPRUN_HELPER = {
+	name: 'appimagekit-apprun',
+	version: 'bundled',
+	sourceName: 'AppImageKit / linuxdeploy',
+	sourceVersion: 'tauri-bundler pinned',
+	homepage: 'https://github.com/AppImage/AppImageKit',
+	licenseFile: 'MIT.txt',
+	copyrightPath: 'The standard text of MIT (AppImageKit / linuxdeploy AppRun)',
+};
+
+export const APPIMAGE_BUNDLER_HELPERS = {
+	AppRun: APPIMAGEKIT_APPRUN_HELPER,
+	'AppRun.wrapped': APPIMAGEKIT_APPRUN_HELPER,
+	'apprun-hooks/linuxdeploy-plugin-gtk.sh': {
+		name: 'linuxdeploy-plugin-gtk',
+		version: 'bundled',
+		sourceName: 'linuxdeploy-plugin-gtk / tauri-bundler',
+		sourceVersion: 'tauri-bundler pinned',
+		homepage: 'https://github.com/linuxdeploy/linuxdeploy-plugin-gtk',
+		licenseFile: 'MIT.txt',
+		copyrightPath: 'The standard text of MIT (linuxdeploy-plugin-gtk)',
+	},
+	'apprun-hooks/linuxdeploy-plugin-gstreamer.sh': {
+		name: 'linuxdeploy-plugin-gstreamer',
+		version: 'bundled',
+		sourceName: 'linuxdeploy-plugin-gstreamer / tauri-bundler',
+		sourceVersion: 'tauri-bundler pinned',
+		homepage: 'https://github.com/linuxdeploy/linuxdeploy-plugin-gstreamer',
+		licenseFile: 'MIT.txt',
+		copyrightPath: 'The standard text of MIT (linuxdeploy-plugin-gstreamer)',
+	},
+};
+
+function readMagicHeader(filePath) {
+	const fd = openSync(filePath, 'r');
+	try {
+		const header = Buffer.alloc(4);
+		const read = readSync(fd, header, 0, 4, 0);
+		return header.subarray(0, read);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function isElfHeader(header) {
+	return (
+		header.length >= 4 &&
+		header[0] === 0x7f &&
+		header[1] === 0x45 &&
+		header[2] === 0x4c &&
+		header[3] === 0x46
+	);
+}
+
+function isShebangHeader(header) {
+	return header.length >= 2 && header[0] === 0x23 && header[1] === 0x21;
+}
+
+/**
+ * Bundled system shared libraries (`*.so`, `*.so.*`), ELF executables/helpers, executable scripts under
+ * `usr/bin`/`usr/lib*`/`usr/libexec`, and AppImage runtime/hook helpers (`AppRun`, `apprun-hooks/*`)
+ * inside an extracted Linux AppImage directory (`squashfs-root`), excluding Loam's own binaries,
+ * resource folder, and symlinks (#3838). Propagates inspection errors rather than skipping unreadable paths.
+ */
+export function appImageBundledFiles(
+	appDir,
+	{ ownBinaries = ['loam-desktop'], excludeDirs = [] } = {}
+) {
+	const excluded = new Set(
+		excludeDirs.map((dir) => posix(dir).replace(/^\/+|\/+$/g, '')).filter(Boolean)
+	);
+	const own = new Set(ownBinaries.map((name) => `usr/bin/${name}`));
+	const found = [];
+	const visit = (current) => {
+		const entries = readdirSync(current, { withFileTypes: true });
+		for (const entry of entries) {
+			if (entry.isSymbolicLink()) continue;
+			const full = join(current, entry.name);
+			const rel = posix(relative(appDir, full));
+			if (entry.isDirectory()) {
+				if (excluded.has(rel)) continue;
+				visit(full);
+				continue;
+			}
+			if (!entry.isFile()) continue;
+			if (own.has(rel)) continue;
+			if (rel === 'AppRun' || rel === 'AppRun.wrapped' || rel.startsWith('apprun-hooks/')) {
+				found.push(rel);
+				continue;
+			}
+			if (/\.so(?:\.|$)/.test(entry.name)) {
+				found.push(rel);
+				continue;
+			}
+			const header = readMagicHeader(full);
+			if (isElfHeader(header)) {
+				found.push(rel);
+				continue;
+			}
+			if (/^usr\/(bin|lib|lib64|libexec)\//.test(rel) && isShebangHeader(header)) {
+				found.push(rel);
+			}
+		}
+	};
+	visit(appDir);
+	return found.sort();
+}
+
+/**
+ * Builds an ownership index from installed Debian/Ubuntu packages (`dpkg-query` + `/var/lib/dpkg/info/*.list`),
+ * mapping exact host paths (preserving all owners so ambiguity is detectable) and basenames to their owning packages.
+ */
+export function buildDpkgOwnershipIndex({ dpkgInfoDir = '/var/lib/dpkg/info' } = {}) {
+	const installed = spawnSync('dpkg-query', ['-W', '-f=${Package}\t${Architecture}\t${Status}\n'], {
+		encoding: 'utf8',
+		maxBuffer: 64 * 1024 * 1024,
+	});
+	if (installed.error || installed.status !== 0) {
+		throw new Error(
+			`dpkg-query failed: ${installed.error?.message ?? installed.stderr ?? `exit ${installed.status}`}`
+		);
+	}
+	const byPath = new Map();
+	const byBasename = new Map();
+	for (const line of installed.stdout.split('\n')) {
+		if (!line.trim()) continue;
+		const [pkg, arch, status] = line.split('\t');
+		if (!pkg || status !== 'install ok installed') continue;
+		const key = arch && arch !== 'all' ? `${pkg}:${arch}` : pkg;
+		const listCandidates = [join(dpkgInfoDir, `${key}.list`), join(dpkgInfoDir, `${pkg}.list`)];
+		const listFile = listCandidates.find((candidate) => existsSync(candidate));
+		if (!listFile) continue;
+		for (const entry of readFileSync(listFile, 'utf8').split('\n')) {
+			const trimmed = entry.trim();
+			if (!trimmed.startsWith('/')) continue;
+			let owners = byPath.get(trimmed);
+			if (!owners) {
+				owners = new Set();
+				byPath.set(trimmed, owners);
+			}
+			owners.add(key);
+			const base = basename(trimmed);
+			let bucket = byBasename.get(base);
+			if (!bucket) {
+				bucket = [];
+				byBasename.set(base, bucket);
+			}
+			bucket.push({ path: trimmed, pkg: key });
+		}
+	}
+	return { byPath, byBasename };
+}
+
+/**
+ * Resolves a bundled AppImage relative path (e.g. `usr/lib/libgtk-3.so.0` or
+ * `usr/libexec/webkit2gtk-4.1/WebKitWebProcess`) to its owning Debian package using `index`, handling Ubuntu
+ * usrmerge (`/lib` <-> `/usr/lib`), multiarch flattening (`usr/lib/<multiarch>/...`), and host symlinks.
+ * Throws when multiple packages tie as competing owners so the build never guesses a copyright or source version.
+ */
+export function resolveOwnerFromIndex(
+	relPath,
+	index,
+	{
+		multiarch = process.arch === 'arm64' ? 'aarch64-linux-gnu' : 'x86_64-linux-gnu',
+		exists = existsSync,
+		realpath = realpathSync,
+	} = {}
+) {
+	const rel = posix(relPath).replace(/^\/+/, '');
+	const candidates = [`/${rel}`];
+	if (rel.startsWith('usr/')) candidates.push(`/${rel.slice(4)}`);
+	if (rel.startsWith('usr/lib/') && !rel.startsWith(`usr/lib/${multiarch}/`)) {
+		const rest = rel.slice('usr/lib/'.length);
+		candidates.push(`/usr/lib/${multiarch}/${rest}`, `/lib/${multiarch}/${rest}`);
+	}
+	if (rel.startsWith('usr/libexec/')) {
+		const rest = rel.slice('usr/libexec/'.length);
+		candidates.push(`/usr/lib/${multiarch}/${rest}`, `/usr/lib/${rest}`);
+	}
+	const expanded = [];
+	const seen = new Set();
+	const pushCandidate = (path) => {
+		if (!seen.has(path)) {
+			seen.add(path);
+			expanded.push(path);
+		}
+	};
+	for (const candidate of candidates) {
+		pushCandidate(candidate);
+		if (exists(candidate)) {
+			const resolved = posix(realpath(candidate));
+			pushCandidate(resolved);
+			if (resolved.startsWith('/usr/')) pushCandidate(resolved.slice(4));
+			else if (resolved.startsWith('/lib/')) pushCandidate(`/usr${resolved}`);
+		}
+	}
+	for (const candidate of expanded) {
+		const raw = index.byPath.get(candidate);
+		if (!raw) continue;
+		const owners = typeof raw === 'string' ? [raw] : [...new Set(raw)].sort();
+		if (owners.length === 1) return owners[0];
+		if (owners.length > 1) {
+			throw new Error(
+				`ambiguous Debian package ownership for ${relPath} at ${candidate}: ${owners.join(', ')}`
+			);
+		}
+	}
+	const base = basename(rel);
+	const matches = index.byBasename.get(base);
+	if (!matches || matches.length === 0) return null;
+	// Prefer entries with the longest matching trailing path segments (or multiarch library path),
+	// but fail closed whenever multiple distinct packages tie for the best match.
+	const relParts = rel.split('/');
+	const score = (entryPath) => {
+		const parts = entryPath.replace(/^\/+/, '').split('/');
+		let common = 0;
+		while (
+			common < relParts.length &&
+			common < parts.length &&
+			relParts[relParts.length - 1 - common] === parts[parts.length - 1 - common]
+		) {
+			common += 1;
+		}
+		const multiarchBonus = entryPath.includes(`/${multiarch}/`) ? 1 : 0;
+		return common * 10 + multiarchBonus;
+	};
+	let bestScore = -1;
+	const bestPackages = new Set();
+	for (const match of matches) {
+		const s = score(match.path);
+		if (s > bestScore) {
+			bestScore = s;
+			bestPackages.clear();
+			bestPackages.add(match.pkg);
+		} else if (s === bestScore) {
+			bestPackages.add(match.pkg);
+		}
+	}
+	if (bestPackages.size === 1) return [...bestPackages][0];
+	throw new Error(
+		`ambiguous Debian package ownership for ${relPath}: competing candidates ${[...bestPackages].sort().join(', ')}`
+	);
+}
+
+/** Unique `/usr/share/common-licenses/<name>` entries referenced by a Debian copyright file. */
+export function referencedCommonLicenses(copyrightText) {
+	const found = new Set();
+	const pattern = /\/usr\/share\/common-licenses\/([A-Za-z0-9+-]+(?:\.[A-Za-z0-9+-]+)*)/g;
+	for (const match of copyrightText.matchAll(pattern)) {
+		if (match[1]) found.add(match[1]);
+	}
+	return [...found].sort();
+}
+
+function defaultQueryDpkgMeta(pkgId) {
+	const result = spawnSync(
+		'dpkg-query',
+		[
+			'-W',
+			'-f=${Package}\t${Architecture}\t${Version}\t${source:Package}\t${source:Version}\t${Homepage}\n',
+			pkgId,
+		],
+		{ encoding: 'utf8' }
+	);
+	if (result.error || result.status !== 0) return null;
+	const line = result.stdout.split('\n').find((each) => each.trim().length > 0);
+	if (!line) return null;
+	const [name, arch, version, sourceName, sourceVersion, homepage] = line.split('\t');
+	return {
+		name: name || pkgId.split(':')[0],
+		arch: arch || '',
+		version: version || '',
+		sourceName: sourceName || name || pkgId.split(':')[0],
+		sourceVersion: sourceVersion || version || '',
+		homepage: homepage || null,
+	};
+}
+
+function defaultReadDpkgCopyright(name, arch) {
+	const candidates = [
+		`/usr/share/doc/${name}/copyright`,
+		...(arch ? [`/usr/share/doc/${name}:${arch}/copyright`] : []),
+	];
+	for (const path of candidates) {
+		if (existsSync(path)) {
+			return { path, text: readFileSync(path, 'utf8') };
+		}
+	}
+	return null;
+}
+
+function defaultReadCommonLicense(name) {
+	const path = `/usr/share/common-licenses/${name}`;
+	if (!existsSync(path)) return null;
+	return { path, text: readFileSync(path, 'utf8') };
+}
+
+/**
+ * Maps every bundled AppImage file to its Debian/Ubuntu package (or pinned AppImage bundler helper),
+ * metadata, `/usr/share/doc/<pkg>/copyright`, and every `/usr/share/common-licenses/*` text referenced
+ * by that copyright. Fails closed, naming every unattributed, ambiguous, or incomplete entry (#3838).
+ */
+export function resolveDebianAppImagePackages(
+	files,
+	{
+		queryOwner,
+		queryMeta = defaultQueryDpkgMeta,
+		readCopyright = defaultReadDpkgCopyright,
+		readCommonLicense = defaultReadCommonLicense,
+		bundlerHelpers = APPIMAGE_BUNDLER_HELPERS,
+		licenseTexts = LICENSE_TEXTS,
+	} = {}
+) {
+	let ownerLookup = queryOwner;
+	if (!ownerLookup) {
+		const index = buildDpkgOwnershipIndex();
+		ownerLookup = (relPath) => resolveOwnerFromIndex(relPath, index);
+	}
+	const unattributed = [];
+	const ambiguous = [];
+	const missingMeta = [];
+	const missingCopyright = [];
+	const missingCommonLicenses = [];
+	const byPkg = new Map();
+	const byHelper = new Map();
+	const resolved = [];
+
+	for (const file of files) {
+		const helper = Object.hasOwn(bundlerHelpers, file) ? bundlerHelpers[file] : undefined;
+		if (helper) {
+			const existing = byHelper.get(helper.name);
+			if (existing) {
+				existing.files.push(file);
+				continue;
+			}
+			const licensePath = join(licenseTexts, helper.licenseFile);
+			if (!existsSync(licensePath)) {
+				missingCopyright.push(`${helper.name} (${file}): missing ${licensePath}`);
+				continue;
+			}
+			const entry = {
+				name: helper.name,
+				arch: 'appimage-helper',
+				version: helper.version,
+				sourceName: helper.sourceName,
+				sourceVersion: helper.sourceVersion,
+				homepage: helper.homepage ?? null,
+				files: [file],
+				copyrightPath: helper.copyrightPath,
+				copyrightText: normalizeText(readFileSync(licensePath, 'utf8')),
+				commonLicenses: [],
+			};
+			byHelper.set(helper.name, entry);
+			resolved.push(entry);
+			continue;
+		}
+		let pkgId;
+		try {
+			pkgId = ownerLookup(file);
+		} catch (error) {
+			ambiguous.push(error instanceof Error ? error.message : String(error));
+			continue;
+		}
+		if (!pkgId) {
+			unattributed.push(file);
+			continue;
+		}
+		let list = byPkg.get(pkgId);
+		if (!list) {
+			list = [];
+			byPkg.set(pkgId, list);
+		}
+		list.push(file);
+	}
+	for (const entry of byHelper.values()) {
+		entry.files = [...new Set(entry.files)].sort();
+	}
+
+	const commonLicenseCache = new Map();
+	for (const [pkgId, pkgFiles] of byPkg) {
+		const meta = queryMeta(pkgId);
+		if (!meta) {
+			missingMeta.push(pkgId);
+			continue;
+		}
+		const copyright = readCopyright(meta.name, meta.arch);
+		const normalizedCopyright = copyright ? normalizeText(copyright.text) : '';
+		if (!copyright || !normalizedCopyright) {
+			missingCopyright.push(`${meta.name} (${pkgFiles.join(', ')})`);
+			continue;
+		}
+		const commonLicenses = [];
+		for (const licenseName of referencedCommonLicenses(normalizedCopyright)) {
+			if (!commonLicenseCache.has(licenseName)) {
+				commonLicenseCache.set(licenseName, readCommonLicense(licenseName));
+			}
+			const loaded = commonLicenseCache.get(licenseName);
+			const normalizedLicense = loaded ? normalizeText(loaded.text) : '';
+			if (!loaded || !normalizedLicense) {
+				missingCommonLicenses.push(
+					`${meta.name} references missing /usr/share/common-licenses/${licenseName}`
+				);
+				continue;
+			}
+			commonLicenses.push({ path: loaded.path, text: normalizedLicense });
+		}
+		resolved.push({
+			...meta,
+			files: [...new Set(pkgFiles)].sort(),
+			copyrightPath: copyright.path,
+			copyrightText: normalizedCopyright,
+			commonLicenses,
+		});
+	}
+	const problems = [
+		...unattributed.map((file) => `unattributed bundled file: ${file}`),
+		...ambiguous,
+		...missingMeta.map((pkg) => `missing dpkg metadata for package: ${pkg}`),
+		...missingCopyright.map((pkg) => `missing Debian copyright file for package: ${pkg}`),
+		...missingCommonLicenses,
+	];
+	if (problems.length > 0) {
+		throw new Error(
+			`AppImage bundled system library notices are incomplete (#3838):\n- ${problems.join('\n- ')}`
+		);
+	}
+	return resolved.sort(byNameAndVersion);
+}
+
+/**
+ * Renders `APPIMAGE_SYSTEM_NOTICES.txt`: preamble with LGPL/GPL corresponding-source and library-replacement
+ * instructions, every bundled Debian/Ubuntu package and AppImage helper with exact source version and bundled
+ * files, and each distinct Debian copyright and referenced `/usr/share/common-licenses/*` text once (#3838).
+ * Byte-identical for the same inputs.
+ */
+export function renderAppImageSystemNotices({
+	product,
+	version,
+	osRelease = 'Ubuntu Linux',
+	arch = process.arch,
+	packages,
+}) {
+	const texts = new Map();
+	const textNumber = (text) => {
+		if (!texts.has(text)) texts.set(text, texts.size + 1);
+		return texts.get(text);
+	};
+	const rule = '='.repeat(78);
+	const entries = [...packages].sort(byNameAndVersion);
+	const lines = [
+		`Bundled system library notices for ${product} ${version} (Linux AppImage, ${arch})`,
+		'',
+		`The Linux AppImage for ${product} ${version} bundles the ${osRelease} shared libraries, helper executables, and AppImage runtime hooks listed below so the application runs across Linux distributions. The application's own Rust crates, bundled npm packages, and Rust standard library notices are in THIRD_PARTY_NOTICES.txt and RUST_STANDARD_LIBRARY_NOTICES.html beside this file.`,
+		'',
+		'LGPL / GPL Corresponding Source and Library Replacement Notice:',
+		'Several bundled system libraries (including WebKitGTK, GTK, GLib, Pango, Cairo, and GDK-Pixbuf) are licensed under the GNU Lesser General Public License (LGPL) or GNU General Public License (GPL).',
+		'- Corresponding source: each entry below lists the exact Debian/Ubuntu source package name and version used to build this AppImage. You can retrieve the corresponding source packages from the Ubuntu/Debian package archive (for example, via `apt-get source <source-package>=<source-version>` on the matching distribution release), or obtain a copy of the corresponding source from Lushly upon written request for at least three years following distribution.',
+		'- Relinking / replacing LGPL libraries: you may extract this AppImage with `--appimage-extract`, replace any LGPL-licensed shared library inside `squashfs-root/usr/lib/` with a compatible version, and run `squashfs-root/AppRun` (or repack with `appimagetool`).',
+		'',
+		rule,
+		`Bundled system packages and AppImage helpers (${entries.length})`,
+		rule,
+		'',
+	];
+	for (const pkg of entries) {
+		const archSuffix = pkg.arch ? ` (${pkg.arch})` : '';
+		lines.push(`${pkg.name} ${pkg.version}${archSuffix}`);
+		lines.push(`  Source package: ${pkg.sourceName} (${pkg.sourceVersion})`);
+		if (pkg.homepage) lines.push(`  Homepage: ${pkg.homepage}`);
+		lines.push(`  Bundled files: ${pkg.files.join(', ')}`);
+		lines.push(`  [${textNumber(pkg.copyrightText)}] ${pkg.copyrightPath}`);
+		for (const license of pkg.commonLicenses ?? []) {
+			lines.push(`  [${textNumber(license.text)}] ${license.path}`);
+		}
+		lines.push('');
 	}
 	lines.push(rule, `Notice texts (${texts.size})`, rule, '');
 	for (const [text, number] of texts) {

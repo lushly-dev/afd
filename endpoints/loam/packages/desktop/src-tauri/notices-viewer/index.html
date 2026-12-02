@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>About &amp; Third-Party Notices — Loam</title>
+  <link rel="stylesheet" href="/notices.css">
+</head>
+<body>
+  <header class="notices-header">
+    <div class="notices-brand">
+      <h1 id="product-heading">Loam</h1>
+      <p class="notices-subtitle" id="product-subtitle">About &amp; Third-Party Notices</p>
+    </div>
+    <div class="notices-controls">
+      <div class="tablist" role="tablist" aria-label="Notice documents">
+        <button id="tab-third-party" class="tab-btn" role="tab" type="button" aria-selected="true" aria-controls="panel-third-party" tabindex="0">Third-Party Notices</button>
+        <button id="tab-rust-std" class="tab-btn" role="tab" type="button" aria-selected="false" aria-controls="panel-rust-std" tabindex="-1">Rust Standard Library</button>
+        <button id="tab-appimage" class="tab-btn" role="tab" type="button" aria-selected="false" aria-controls="panel-appimage" tabindex="-1" hidden>Bundled System Libraries</button>
+      </div>
+      <div class="theme-control">
+        <label class="sr-only" for="theme-select">Appearance</label>
+        <select id="theme-select" class="select-compact" aria-label="Appearance">
+          <option value="system">Theme: System</option>
+          <option value="light">Theme: Light</option>
+          <option value="dark">Theme: Dark</option>
+          <option value="high-contrast">Theme: High Contrast</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <main class="notices-main">
+    <div id="search-bar" class="search-bar">
+      <label class="sr-only" for="search-input">Filter notices</label>
+      <input id="search-input" class="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Filter notice lines (package name, licence, copyright)…">
+      <span id="search-status" class="search-status" role="status" aria-live="polite"></span>
+    </div>
+
+    <section id="panel-third-party" class="tab-panel" role="tabpanel" aria-labelledby="tab-third-party">
+      <div id="empty-third-party" class="empty-state" hidden></div>
+      <pre id="content-third-party" class="notice-text"></pre>
+    </section>
+
+    <section id="panel-rust-std" class="tab-panel" role="tabpanel" aria-labelledby="tab-rust-std" hidden>
+      <div id="empty-rust-std" class="empty-state" hidden></div>
+      <iframe id="frame-rust-std" class="notice-frame" sandbox="" title="Rust Standard Library Notices" hidden></iframe>
+    </section>
+
+    <section id="panel-appimage" class="tab-panel" role="tabpanel" aria-labelledby="tab-appimage" hidden>
+      <div id="empty-appimage" class="empty-state" hidden></div>
+      <pre id="content-appimage" class="notice-text"></pre>
+    </section>
+  </main>
+
+  <script src="/notices.js" defer></script>
+</body>
+</html>

@@ -33,6 +33,9 @@ describe('P6-D6: the switch fails closed', () => {
 			try {
 				// The shell is ready, so the host's setup, which starts the endpoint before the window, is long past.
 				expect(existsSync(connectionFile(off.data))).toBe(false);
+				expect(off.stderr.lines).toContain(
+					'loam-desktop: inbound endpoint disabled; nothing is served inbound'
+				);
 			} finally {
 				await off.close();
 			}

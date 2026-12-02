@@ -197,19 +197,13 @@ pub enum Unread {
     TooLarge,
 }
 
-/// A file only its owner can read, read from the handle its check was made on, so no other file can be put in its
-/// place between the check and the read (phase 5's step 2, from its trust review). On POSIX the open refuses a
-/// symbolic link and the check is the handle's own metadata; on Windows the handle refuses to share writing and
-/// deleting while it is held, and the security descriptor is read directly from that open handle via
-/// `GetSecurityInfo` (never spawning PowerShell on launch).
-pub fn read_owner_only(path: &Path, max: usize) -> Result<Vec<u8>, Unread> {
-    use std::io::Read;
-    #[cfg(windows)]
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Unread::Missing),
-        _ => return Err(Unread::Denied),
-    }
+/// Opens `path` read-only and checks that it is a regular file only its owner can read, returning the verified
+/// open handle so callers read from the exact handle that passed the check (phase 5's step 2, #3842). On POSIX
+/// the open refuses symlinks (`O_NOFOLLOW | O_NONBLOCK`) and checks uid/mode on the handle; on Windows it opens
+/// with `FILE_FLAG_OPEN_REPARSE_POINT` and `FILE_SHARE_READ | FILE_SHARE_DELETE` (never write, so atomic rename
+/// over a stale file succeeds while a reader holds it), refuses reparse points on the handle, and checks the
+/// security descriptor directly via `GetSecurityInfo`.
+pub(crate) fn open_owner_only_read(path: &Path) -> Result<std::fs::File, Unread> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -221,8 +215,12 @@ pub fn read_owner_only(path: &Path, max: usize) -> Result<Vec<u8>, Unread> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         const FILE_SHARE_READ: u32 = 0x1;
-        options.share_mode(FILE_SHARE_READ);
+        const FILE_SHARE_DELETE: u32 = 0x4;
+        options
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = match options.open(path) {
         Ok(file) => file,
@@ -244,14 +242,24 @@ pub fn read_owner_only(path: &Path, max: usize) -> Result<Vec<u8>, Unread> {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::fs::MetadataExt;
         use std::os::windows::io::AsRawHandle;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
         let metadata = file.metadata().map_err(|_| Unread::Denied)?;
-        // Re-check `symlink_metadata` while the handle holds no write/delete share, then check the handle's own ACL.
-        let still_file = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
-        if !metadata.is_file() || !still_file || !handle_owner_only(file.as_raw_handle()) {
+        if !metadata.is_file()
+            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || !handle_owner_only(file.as_raw_handle())
+        {
             return Err(Unread::Denied);
         }
     }
+    Ok(file)
+}
+
+/// A file only its owner can read, read from the handle its check was made on ([`open_owner_only_read`]).
+pub fn read_owner_only(path: &Path, max: usize) -> Result<Vec<u8>, Unread> {
+    use std::io::Read;
+    let file = open_owner_only_read(path)?;
     let mut bytes = Vec::new();
     file.take(max as u64 + 1)
         .read_to_end(&mut bytes)
@@ -290,8 +298,11 @@ pub fn file_owner_only(file: &std::fs::File) -> bool {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::fs::MetadataExt;
         use std::os::windows::io::AsRawHandle;
-        handle_owner_only(file.as_raw_handle())
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+            && handle_owner_only(file.as_raw_handle())
     }
 }
 
@@ -313,22 +324,23 @@ pub fn owner_only(path: &Path) -> bool {
 /// non-standard ACE type that could grant access to another principal.
 #[cfg(windows)]
 pub fn owner_only(path: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_SHARE_READ: u32 = 0x1;
-    if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
-        return false;
-    }
+    const FILE_SHARE_DELETE: u32 = 0x4;
     let Ok(file) = std::fs::OpenOptions::new()
         .read(true)
-        .share_mode(FILE_SHARE_READ)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
     else {
         return false;
     };
-    file.metadata().is_ok_and(|metadata| metadata.is_file())
-        && std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
-        && handle_owner_only(file.as_raw_handle())
+    file.metadata().is_ok_and(|metadata| {
+        metadata.is_file() && (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+    }) && handle_owner_only(file.as_raw_handle())
 }
 
 #[cfg(windows)]

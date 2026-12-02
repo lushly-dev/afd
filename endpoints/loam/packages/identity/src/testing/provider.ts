@@ -43,6 +43,8 @@ export interface TestProviderConfig {
 	onAccountDeleted?: LoamAuthConfig['onAccountDeleted'];
 	/** The host's account-export callback (D184, #2771). */
 	onAccountExport?: LoamAuthConfig['onAccountExport'];
+	/** The host's connected-agent project visibility callback (#3845). */
+	onConnectedAgentProjects?: LoamAuthConfig['onConnectedAgentProjects'];
 	/** The authorization server's options: a test's other resources and shorter token lifetime among them (P3-H1, P3-H4). */
 	oauth?: LoamAuthConfig['oauth'];
 }
@@ -67,6 +69,9 @@ export async function createTestProvider(config: TestProviderConfig) {
 			...(config.onMemberRemoved ? { onMemberRemoved: config.onMemberRemoved } : {}),
 			...(config.onAccountDeleted ? { onAccountDeleted: config.onAccountDeleted } : {}),
 			...(config.onAccountExport ? { onAccountExport: config.onAccountExport } : {}),
+			...(config.onConnectedAgentProjects
+				? { onConnectedAgentProjects: config.onConnectedAgentProjects }
+				: {}),
 			...(config.oauth ? { oauth: config.oauth } : {}),
 		}),
 		logger: { disabled: true },

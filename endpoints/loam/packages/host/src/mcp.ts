@@ -47,6 +47,7 @@ import { INERT_POLICY } from './headers.js';
 import {
 	createAccountDeletedHook,
 	createAccountExportHook,
+	createConnectedAgentProjectsHook,
 	createKernelCall,
 	createRemovalHook,
 	runAsCopilot,
@@ -532,6 +533,11 @@ export async function openHostedMcp(options: {
 			if (closing) return Promise.reject(new Error('The hosted server is stopping'));
 			return trackHook(accountExport(userId));
 		});
+		const connectedAgentProjects = createConnectedAgentProjectsHook(store, provider.workspace);
+		provider.hearConnectedAgentProjects((query) => {
+			if (closing) return Promise.resolve(undefined);
+			return trackHook(Promise.resolve(connectedAgentProjects(query)));
+		});
 		await provider.drainAccountCleanups();
 		// The hosted relay (section 8) over the server's records and journal, reaching each mounted `http` instance.
 		const relay = openRelay({
@@ -628,6 +634,7 @@ export async function openHostedMcp(options: {
 				provider.hearRemovals(undefined);
 				provider.hearAccountDeleted(undefined);
 				provider.hearAccountExport(undefined);
+				provider.hearConnectedAgentProjects(undefined);
 				try {
 					await held.parts.kernel.dispose();
 				} finally {
@@ -640,6 +647,10 @@ export async function openHostedMcp(options: {
 			},
 		};
 	} catch (cause) {
+		provider.hearRemovals(undefined);
+		provider.hearAccountDeleted(undefined);
+		provider.hearAccountExport(undefined);
+		provider.hearConnectedAgentProjects(undefined);
 		await kernel?.parts.kernel.dispose().catch(() => {});
 		await handler?.dispose?.();
 		store.close();

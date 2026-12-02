@@ -88,11 +88,49 @@ export interface ConnectedAgentV1 {
 	updatedAt: number;
 	updatedBy: string;
 	/**
-	 * How many projects `access` names that this answer leaves out: the list endpoint names another person's agent's
-	 * projects to no one but its sponsor, since the provider cannot tell which projects a caller may see (#2784).
+	 * How many projects `access` names that this answer leaves out: for a non-owner (or when no kernel hook is wired),
+	 * another person's narrowed connected agent names none of its projects; for a workspace owner with a host visibility
+	 * hook (#3845), only projects the owner may not enter or that no longer exist are withheld.
 	 */
 	withheldProjects?: number;
+	/**
+	 * Set to `true` for a workspace owner when the provider's host visibility hook determined that the agent's sponsor
+	 * (still a workspace member) can no longer enter at least one project named in `access.projects` (#3845).
+	 */
+	sponsorProjectLost?: boolean;
 }
+
+/** Input to the optional host-provided project visibility check on `GET /loam/connected-agents` (#3845). */
+export interface ConnectedAgentProjectsQueryV1 {
+	caller: string;
+	callerRole: 'owner' | 'admin';
+	agents: readonly {
+		id: string;
+		sponsor: string;
+		sponsorRole: 'owner' | 'admin' | 'member' | null;
+		projects: readonly string[];
+	}[];
+}
+
+/** Per-agent visibility decision returned by {@link ConnectedAgentProjectsHookV1} (#3845). */
+export interface ConnectedAgentProjectsResultV1 {
+	/** Subset of the queried `projects` that `caller` may enter. */
+	visible: readonly string[];
+	/** True when `sponsorRole !== null` and the sponsor can no longer enter at least one queried project. */
+	sponsorProjectLost: boolean;
+}
+
+/**
+ * Optional read-only hook wired by a host (such as `@lushly-dev/loam-host`) so `GET /loam/connected-agents` can
+ * reveal enterable narrowed projects and `SPONSOR_PROJECT_LOST` to workspace owners without giving the provider direct
+ * access to the kernel's project store (#3845). Returning `undefined` fails closed and withholds all projects.
+ */
+export type ConnectedAgentProjectsHookV1 = (
+	query: ConnectedAgentProjectsQueryV1
+) =>
+	| Promise<Record<string, ConnectedAgentProjectsResultV1> | undefined>
+	| Record<string, ConnectedAgentProjectsResultV1>
+	| undefined;
 
 /** A connected agent's access unless its person narrowed it (9.2): whatever its person may enter. */
 export const CONNECTED_ACCESS = Object.freeze({ workspace: true, projects: 'sponsor' as const });
@@ -538,7 +576,10 @@ async function ownerOf(adapter: ConnectionAdapter, workspace: string, person: st
  *   `suspended: 'owner'`, or deleted with `forget`, and its person's consent and refresh tokens for the client ended.
  *   A non-owner's is `OWNER_REQUIRED`, and nothing changes.
  */
-export function connectedAgentEndpoints(deps: { workspace: string }) {
+export function connectedAgentEndpoints(deps: {
+	workspace: string;
+	onConnectedAgentProjects?: ConnectedAgentProjectsHookV1;
+}) {
 	const notMember = () =>
 		refusal('FORBIDDEN', 'WORKSPACE_NOT_MEMBER', 'You are not a member of this workspace');
 	const named = (body: unknown): string => {
@@ -566,24 +607,86 @@ export function connectedAgentEndpoints(deps: { workspace: string }) {
 			async (ctx) => {
 				const adapter = ctx.context.adapter as unknown as ConnectionAdapter;
 				const person = ctx.context.session.user.id;
-				if (!(await membershipOf(adapter, deps.workspace, person))) throw notMember();
+				const callerMembership = await membershipOf(adapter, deps.workspace, person);
+				if (!callerMembership) throw notMember();
 				const rows = await connectedAgentRows(adapter, deps.workspace);
-				// The scopes a person approved, and the projects they named (#2784), are theirs alone to see: the provider
-				// cannot tell which projects another member may see, so it names none and counts them (8.2).
+				const agents = rows.map(connectedAgentOf);
+				const callerIsOwner = isOwnerRole(callerMembership.role);
+				// For a workspace owner with a host visibility hook (#3845), resolve enterable projects and
+				// SPONSOR_PROJECT_LOST against the host's project store in one batched call. Non-owners and
+				// standalone providers without a hook still withhold another person's narrowed project ids (8.2).
+				let decisions: Record<string, ConnectedAgentProjectsResultV1> | undefined;
+				if (callerIsOwner && deps.onConnectedAgentProjects) {
+					const narrowed = agents.filter(
+						(
+							agent
+						): agent is ConnectedAgentV1 & { access: { workspace: boolean; projects: string[] } } =>
+							agent.sponsor !== person &&
+							agent.access.projects !== 'sponsor' &&
+							agent.access.projects.length > 0
+					);
+					if (narrowed.length > 0) {
+						const sponsorRoles = new Map<string, 'owner' | 'admin' | 'member' | null>();
+						for (const agent of narrowed) {
+							if (!sponsorRoles.has(agent.sponsor)) {
+								const m = await membershipOf(adapter, deps.workspace, agent.sponsor);
+								sponsorRoles.set(
+									agent.sponsor,
+									m ? (m.role as 'owner' | 'admin' | 'member') : null
+								);
+							}
+						}
+						try {
+							decisions = await deps.onConnectedAgentProjects({
+								caller: person,
+								callerRole: callerMembership.role as 'owner' | 'admin',
+								agents: narrowed.map((agent) => ({
+									id: agent.id,
+									sponsor: agent.sponsor,
+									sponsorRole: sponsorRoles.get(agent.sponsor) ?? null,
+									projects: agent.access.projects,
+								})),
+							});
+						} catch {
+							// Fail closed: withhold narrowed project ids when the host visibility hook throws.
+							decisions = undefined;
+						}
+					}
+				}
+				// The scopes a person approved are theirs alone to see; narrowed projects are revealed only to
+				// their sponsor, or (filtered to enterable ones) to a workspace owner via the host hook (#3845).
 				return ctx.json({
-					agents: rows.map((row) => {
-						const agent = connectedAgentOf(row);
-						if (row.sponsor === person) return agent;
+					agents: agents.map((agent) => {
+						if (agent.sponsor === person) return agent;
 						const { projects } = agent.access;
+						if (projects === 'sponsor') {
+							return { ...agent, scopes: [] };
+						}
+						if (callerIsOwner && projects.length === 0) {
+							return {
+								...agent,
+								scopes: [],
+								access: { workspace: agent.access.workspace, projects: [] },
+							};
+						}
+						if (decisions && Object.hasOwn(decisions, agent.id)) {
+							const decision = decisions[agent.id] as ConnectedAgentProjectsResultV1;
+							const allowed = new Set(decision.visible);
+							const visible = projects.filter((id) => allowed.has(id));
+							const withheld = projects.length - visible.length;
+							return {
+								...agent,
+								scopes: [],
+								access: { workspace: agent.access.workspace, projects: visible },
+								...(withheld > 0 ? { withheldProjects: withheld } : {}),
+								...(decision.sponsorProjectLost === true ? { sponsorProjectLost: true } : {}),
+							};
+						}
 						return {
 							...agent,
 							scopes: [],
-							...(projects === 'sponsor'
-								? {}
-								: {
-										access: { workspace: agent.access.workspace, projects: [] },
-										withheldProjects: projects.length,
-									}),
+							access: { workspace: agent.access.workspace, projects: [] },
+							withheldProjects: projects.length,
 						};
 					}),
 				});

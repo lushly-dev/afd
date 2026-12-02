@@ -620,11 +620,12 @@ pub fn checked_body(kind: Kind, model: &str, body: Value) -> Result<Vec<u8>, &'s
 /// Where the answer goes: one statement per event in the main webview (`event_script`).
 pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
 
-/// The statement that delivers one `loam:model` event, its detail one JSON literal (`notify::literal`).
+/// The statement that delivers one `loam:model` event, its detail parsed via `JSON.parse` of a
+/// string literal (`notify::json_parse_expression`), never an object literal (#3840).
 pub fn event_script(detail: &Value) -> String {
     format!(
         "window.dispatchEvent(new CustomEvent('{EVENT}',{{detail:{}}}))",
-        crate::notify::literal(detail)
+        crate::notify::json_parse_expression(detail)
     )
 }
 

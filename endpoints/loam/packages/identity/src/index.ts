@@ -31,6 +31,9 @@ export {
 export {
 	CONNECTED_ACCESS,
 	type ConnectAgentInput,
+	type ConnectedAgentProjectsHookV1,
+	type ConnectedAgentProjectsQueryV1,
+	type ConnectedAgentProjectsResultV1,
 	type ConnectedAgentV1,
 	connectAgent,
 	endConnections,

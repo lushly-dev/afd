@@ -155,6 +155,7 @@ export type ConnectedAgentV1 = AgentMemberV1 & {
 	kind: 'connected';
 	scopes: string[];
 	withheldProjects?: number;
+	sponsorProjectLost?: boolean;
 };
 
 /**

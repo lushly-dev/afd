@@ -27,10 +27,14 @@ import {
 	untilReady,
 } from '../inbound';
 
+const INBOUND_DISABLED_SIGNAL =
+	'loam-desktop: inbound endpoint disabled; nothing is served inbound';
+
 interface App {
 	child: ChildProcess;
 	data: string;
 	stderr: string[];
+	waitForStderr(match: string, timeoutMs?: number): Promise<void>;
 }
 
 function launch(data: string): App {
@@ -40,8 +44,55 @@ function launch(data: string): App {
 	});
 	// Whole lines across chunks, the invoke key redacted, as the harness reads the app's stderr (#1448).
 	const stderr = { lines: [] as string[], keyRefusals: 0 };
-	pipeRedactedStderr(child.stderr, stderr);
-	return { child, data, stderr: stderr.lines };
+	const waiters = new Set<(line: string) => void>();
+	pipeRedactedStderr(child.stderr, stderr, (text) => {
+		process.stderr.write(text);
+		const trimmed = text.trimEnd();
+		for (const notify of waiters) notify(trimmed);
+	});
+	function waitForStderr(match: string, timeoutMs = 30_000): Promise<void> {
+		if (stderr.lines.some((line) => line.includes(match))) return Promise.resolve();
+		return new Promise<void>((resolve, reject) => {
+			if (child.exitCode !== null || child.signalCode !== null) {
+				reject(
+					new Error(
+						`loam-desktop exited (${child.exitCode ?? child.signalCode}) before emitting ${JSON.stringify(match)}`
+					)
+				);
+				return;
+			}
+			const cleanup = () => {
+				clearTimeout(timer);
+				waiters.delete(onLine);
+				child.off('exit', onExit);
+			};
+			const onLine = (line: string) => {
+				if (line.includes(match)) {
+					cleanup();
+					resolve();
+				}
+			};
+			const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+				cleanup();
+				reject(
+					new Error(
+						`loam-desktop exited (${code ?? signal}) before emitting ${JSON.stringify(match)}`
+					)
+				);
+			};
+			const timer = setTimeout(() => {
+				cleanup();
+				reject(
+					new Error(
+						`timed out after ${timeoutMs} ms waiting for ${JSON.stringify(match)}; stderr:\n${stderr.lines.join('\n')}`
+					)
+				);
+			}, timeoutMs);
+			waiters.add(onLine);
+			child.once('exit', onExit);
+		});
+	}
+	return { child, data, stderr: stderr.lines, waitForStderr };
 }
 
 /** `SIGTERM`, which the host answers as "Quit", then the process's end. */
@@ -207,8 +258,8 @@ describe('P6-D6 and P6-D7 on WKWebView', () => {
 			)
 		);
 		try {
-			// The host decides at setup, before the window: past a moment of running, it has.
-			await new Promise((resolve) => setTimeout(resolve, 5_000));
+			// Wait on the host's explicit setup-done signal rather than a fixed delay (#3841).
+			await off.waitForStderr(INBOUND_DISABLED_SIGNAL);
 			expect(off.child.exitCode).toBeNull();
 			expect(existsSync(connectionFile(off.data))).toBe(false);
 		} finally {

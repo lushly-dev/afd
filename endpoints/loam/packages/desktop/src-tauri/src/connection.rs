@@ -720,6 +720,180 @@ mod tests {
         assert_eq!(read(dir.path()).err(), Some(PERMISSIONS));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_inbound_json_dacl_is_protected_and_owner_only() {
+        use std::ffi::c_void;
+        use std::mem::size_of;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use std::ptr::{addr_of, addr_of_mut, null_mut};
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LocalFree};
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+        use windows_sys::Win32::Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+            DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
+            GetSecurityDescriptorControl, GetTokenInformation, INHERITED_ACE, IsValidAcl,
+            IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+            SECURITY_DESCRIPTOR_CONTROL, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        };
+        use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), &Connection::new(4321, "tok".into())).unwrap();
+        let path = dir.path().join(FILE);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+            .unwrap();
+
+        let mut token: HANDLE = null_mut();
+        assert_ne!(
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) },
+            0
+        );
+        let mut needed = 0u32;
+        unsafe { GetTokenInformation(token, TokenUser, null_mut(), 0, &mut needed) };
+        let mut user_buf = vec![0u64; (needed as usize).div_ceil(size_of::<u64>()).max(1)];
+        let user_buf_bytes = (user_buf.len() * size_of::<u64>()) as u32;
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                user_buf.as_mut_ptr().cast::<c_void>(),
+                user_buf_bytes,
+                &mut needed,
+            )
+        };
+        unsafe { CloseHandle(token) };
+        assert_ne!(ok, 0);
+        let user_sid: PSID = unsafe { (*(user_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
+        assert!(!user_sid.is_null() && unsafe { IsValidSid(user_sid) } != 0);
+
+        let mut owner_sid: PSID = null_mut();
+        let mut dacl: *mut ACL = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle() as HANDLE,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner_sid,
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut sd,
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS);
+        assert!(!sd.is_null());
+
+        let mut control: SECURITY_DESCRIPTOR_CONTROL = 0;
+        let mut revision: u32 = 0;
+        let got_control = unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision) };
+        let valid_owner = !owner_sid.is_null()
+            && unsafe { IsValidSid(owner_sid) != 0 && EqualSid(owner_sid, user_sid) != 0 };
+        let valid_dacl = !dacl.is_null() && unsafe { IsValidAcl(dacl.cast_const()) != 0 };
+        let mut acl_info = ACL_SIZE_INFORMATION {
+            AceCount: 0,
+            AclBytesInUse: 0,
+            AclBytesFree: 0,
+        };
+        let got_acl = valid_dacl
+            && unsafe {
+                GetAclInformation(
+                    dacl.cast_const(),
+                    addr_of_mut!(acl_info).cast::<c_void>(),
+                    size_of::<ACL_SIZE_INFORMATION>() as u32,
+                    AclSizeInformation,
+                )
+            } != 0;
+        let mut single_explicit_owner_ace = false;
+        if got_acl && acl_info.AceCount == 1 {
+            let mut ace_ptr: *mut c_void = null_mut();
+            if unsafe { GetAce(dacl.cast_const(), 0, &mut ace_ptr) } != 0 && !ace_ptr.is_null() {
+                let header = unsafe { &*(ace_ptr.cast::<ACE_HEADER>()) };
+                let ace = ace_ptr.cast::<ACCESS_ALLOWED_ACE>();
+                let ace_sid = unsafe { addr_of!((*ace).SidStart) }
+                    .cast_mut()
+                    .cast::<c_void>();
+                single_explicit_owner_ace = u32::from(header.AceType) == ACCESS_ALLOWED_ACE_TYPE
+                    && (u32::from(header.AceFlags) & INHERITED_ACE) == 0
+                    && unsafe { IsValidSid(ace_sid) != 0 && EqualSid(ace_sid, user_sid) != 0 };
+            }
+        }
+        unsafe { LocalFree(sd) };
+        drop(file);
+
+        assert_ne!(got_control, 0);
+        assert_ne!(
+            control & SE_DACL_PROTECTED,
+            0,
+            "inbound.json DACL must be protected against inheritance"
+        );
+        assert!(valid_owner, "inbound.json owner must be the current user");
+        assert!(
+            got_acl && acl_info.AceCount == 1 && single_explicit_owner_ace,
+            "inbound.json DACL must have exactly one explicit allow ACE for the current user"
+        );
+
+        // Loosening the DACL so Everyone can read must cause `connection::read` to refuse it.
+        let root = std::env::var_os("SystemRoot")
+            .or_else(|| std::env::var_os("WINDIR"))
+            .expect("SystemRoot must be set on Windows");
+        let icacls = PathBuf::from(root).join("System32").join("icacls.exe");
+        let grant = std::process::Command::new(icacls)
+            .arg(&path)
+            .arg("/grant")
+            .arg("*S-1-1-0:(R)")
+            .output()
+            .unwrap();
+        assert!(
+            grant.status.success(),
+            "icacls failed: {}",
+            String::from_utf8_lossy(&grant.stderr)
+        );
+        assert_eq!(read(dir.path()).err(), Some(PERMISSIONS));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rename_replaces_stale_inbound_json_held_open_by_a_bridge() {
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().unwrap();
+        let stale = Connection::new(4321, "stale-token".into());
+        let fresh = Connection::new(4322, "fresh-token".into());
+        write(dir.path(), &stale).unwrap();
+
+        let path = dir.path().join(FILE);
+        // Hold the stale `inbound.json` open through the production `open_owner_only_read` helper itself,
+        // so dropping `FILE_SHARE_DELETE` from production immediately fails this test (#3842 review).
+        let mut held = crate::mounts::open_owner_only_read(&path).unwrap();
+
+        write(dir.path(), &fresh).unwrap();
+
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(FILE)]);
+        assert_eq!(read(dir.path()).unwrap(), fresh);
+
+        let mut held_bytes = Vec::new();
+        held.read_to_end(&mut held_bytes).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Connection>(&held_bytes).unwrap(),
+            stale
+        );
+    }
+
     #[test]
     fn this_process_is_running_and_a_finished_one_is_not() {
         assert!(running(std::process::id()));
