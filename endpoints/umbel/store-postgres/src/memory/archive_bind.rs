@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
-use umbel_store::archive::{ArchiveHeads, archive_digest, base64url_decode, content_digest};
+use umbel_store::archive::{ArchiveHeads, base64url_decode};
 use umbel_store::memory::MemoryChangeKind;
 use umbel_store::{ContentHash, StoreError};
 
@@ -690,29 +690,28 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                     memory: head_after.memory_rev,
                 };
                 let (actual_arch, actual_cont) = if bound > 0 || erased > 0 {
-                    let (_, _, snap_items, mem_hashes) =
-                        crate::archive::capture_in_tx(&tx, &schema_c, &space_c, &keys_c, &head_after)
-                            .await?;
-                    let arch = archive_digest(&snap_items)?;
-                    let cont = if still_pending == 0 {
-                        let actual = content_digest(&snap_items, |id, ver| {
-                            Ok(mem_hashes.get(&(id.to_owned(), ver)).cloned())
-                        })?;
-                        if erased == 0
-                            && let Some(exp) = &expected_cont_c
-                            && &actual != exp
-                        {
-                            return Err(StoreError::invalid(format!(
-                                "restored content digest mismatch before commit (expected {}, got {})",
-                                exp.as_str(),
-                                actual.as_str()
-                            )));
-                        }
-                        Some(actual)
-                    } else {
-                        None
-                    };
-                    (Some(arch), cont)
+                    let want_cont = still_pending == 0;
+                    let (arch, cont) = crate::archive::stream_digests_on_client(
+                        &tx,
+                        &schema_c,
+                        &space_c,
+                        &keys_c,
+                        &head_after,
+                        true,
+                        want_cont,
+                    )
+                    .await?;
+                    if erased == 0
+                        && let (Some(exp), Some(actual)) = (&expected_cont_c, &cont)
+                        && actual != exp
+                    {
+                        return Err(StoreError::invalid(format!(
+                            "restored content digest mismatch before commit (expected {}, got {})",
+                            exp.as_str(),
+                            actual.as_str()
+                        )));
+                    }
+                    (arch, cont)
                 } else {
                     (None, None)
                 };

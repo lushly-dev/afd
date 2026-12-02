@@ -886,6 +886,16 @@ impl PgDedicatedConnection {
         let client = Arc::clone(&self.client);
         self.runtime.block_on(async move { f(client).await })
     }
+
+    /// Best-effort asynchronous `ROLLBACK` before releasing the dedicated connection, safe from
+    /// `Drop` (never blocks or panics inside an async runtime).
+    pub(crate) fn rollback_and_drop_async(self) {
+        let client = self.client;
+        let _ = self.runtime.spawn(async move {
+            let guard = client.lock().await;
+            let _ = guard.batch_execute("ROLLBACK").await;
+        });
+    }
 }
 
 /// Dedicated **admin**-role connection used only by schema-changing CLI commands (`store-init`,

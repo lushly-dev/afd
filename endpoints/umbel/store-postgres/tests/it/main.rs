@@ -35,6 +35,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 mod archive_keys;
+mod archive_stream;
 mod cache;
 mod cache_hardening;
 mod canary;

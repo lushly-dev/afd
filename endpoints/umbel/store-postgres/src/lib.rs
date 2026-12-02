@@ -34,7 +34,9 @@
 
 pub mod admin;
 mod archive;
+mod archive_import;
 pub mod archive_keys;
+mod archive_stream;
 pub mod connect;
 pub mod documents;
 mod documents_codec;

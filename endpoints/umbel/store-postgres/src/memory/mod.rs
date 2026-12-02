@@ -5,6 +5,8 @@
 pub(crate) mod archive;
 pub(crate) mod archive_bind;
 pub(crate) mod archive_import;
+pub(crate) mod archive_import_stream;
+pub(crate) mod archive_stream;
 pub(crate) mod blind;
 pub(crate) mod check;
 pub(crate) mod codec;

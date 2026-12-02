@@ -100,4 +100,22 @@ impl PgRuntime {
         rx.recv()
             .map_err(|_| StoreError::Unavailable { retryable: true })?
     }
+
+    /// Spawn a background future onto this dedicated runtime without blocking the caller.
+    ///
+    /// Safe to invoke from plain OS threads, `in_blocking`, or `Drop` implementations.
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] if the internal runtime has already been shut down.
+    pub(crate) fn spawn<F>(&self, future: F) -> Result<(), StoreError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let rt = self
+            .runtime
+            .as_ref()
+            .ok_or(StoreError::Unavailable { retryable: true })?;
+        rt.spawn(future);
+        Ok(())
+    }
 }
