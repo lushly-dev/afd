@@ -617,7 +617,8 @@ export class EditorController implements FrameListener {
 			frame.dataset.tab = tab.id;
 			frame.document = tab.document;
 			frame.listener = this;
-			frame.dirty = tab.dirty;
+			// A newly created frame has no unsaved edits of its own (`dirty` starts false); any in-flight leave
+			// or close prompt still holds `tab.dirty` through `#wants` without poisoning the new frame (#3541).
 			this.#lives.set(frame, {
 				visit: this.#visit,
 				place: 'leaving',

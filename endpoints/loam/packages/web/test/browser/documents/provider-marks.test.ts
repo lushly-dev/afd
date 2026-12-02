@@ -255,6 +255,7 @@ describe('P3-E4: in `provider` mode, a closed tab’s mark waits for its person 
 			expect(olu?.id).toBe(bea?.id);
 			// Bea's leave saves now, while Olu's tab of the same id, another document, shows: its clear is owed to Bea.
 			await releaseSaves(page);
+			await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 			await editorIdle(page);
 			expect((await tabsOf(page)).map((tab) => [tab.id, tab.document, tab.dirty])).toEqual([
 				[olu?.id, beta, false],
@@ -317,8 +318,105 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 			.toBe('');
 		await signOut(page);
 		await signIn(page, 'bea@example.com');
+		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
 		expect(await saves()).toEqual([['Bea', true, 'Draft']]);
+		expect((await tabsOf(page)).map((tab) => [tab.id, tab.document, tab.dirty])).toEqual([
+			[bea?.id, alpha, false],
+		]);
+		const trash = (await agentCall(page, 'document-trash', { document: alpha })) as {
+			success: boolean;
+			error?: { code: string };
+		};
+		expect(trash.error).toBeUndefined();
+		await opened.context.close();
+	}, 120_000);
+
+	it("P3-E4: a fresh frame created after Bea's returning leave disposes its parked frame does not stay stuck dirty (#3541)", async () => {
+		const opened = await openSignedIn('bea@example.com');
+		const { page } = opened;
+		const alpha = await createNote(page, 'Alpha');
+		await open(page, alpha);
+		const [bea] = await tabsOf(page);
+		const from = (await journal(page)).length;
+		await typeInto(page, bea?.id as string, 'Draft');
+		await signOut(page);
+		await expect.poll(() => lifecycleSize(page, 11)).toBe(1);
+		await signIn(page, 'olu@example.com');
+		await open(page, alpha);
+		await editorIdle(page);
+		await signOut(page);
+		// Hold `#render`'s `document-type-list` (`{ all: true }`) on Bea's return so her returning `#leave`
+		// finishes saving and disposes the parked frame before `#showFrame` runs with the stale `tab.dirty: true` snapshot.
+		await page.evaluate(() => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				kernel: {
+					call(name: string, input?: unknown, ...rest: unknown[]): Promise<unknown>;
+				};
+			};
+			const call = shell.kernel.call.bind(shell.kernel);
+			const gate = window as unknown as {
+				typesHeld?: boolean;
+				releaseTypes?: () => void;
+			};
+			let open = false;
+			const waiters: Array<() => void> = [];
+			gate.releaseTypes = () => {
+				open = true;
+				for (const resolve of waiters.splice(0)) resolve();
+			};
+			shell.kernel.call = async (name: string, input?: unknown, ...rest: unknown[]) => {
+				if (
+					!open &&
+					name === 'document-type-list' &&
+					(input as { all?: boolean } | undefined)?.all === true
+				) {
+					gate.typesHeld = true;
+					await new Promise<void>((resolve) => {
+						waiters.push(resolve);
+					});
+				}
+				return call(name, input, ...rest);
+			};
+		});
+		const answer = (await kernelCall(page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'bea@example.com',
+			password: PASSWORD,
+		})) as { success: boolean; error?: unknown };
+		expect(answer.success, JSON.stringify(answer.error)).toBe(true);
+		// Wait until `#render` is paused at `document-type-list` AND `#leave` has saved and disposed the parked frame.
+		await page.waitForFunction(() => {
+			const gate = window as unknown as { typesHeld?: boolean };
+			const shell = document.querySelector('loam-shell') as unknown as {
+				editor?: { lifecycle: readonly unknown[] };
+			};
+			const frames = shell.editor?.lifecycle[1] as Map<string, unknown> | undefined;
+			const parking = shell.editor?.lifecycle[2] as Map<string, unknown> | undefined;
+			const away = shell.editor?.lifecycle[11] as Set<unknown> | undefined;
+			return (
+				gate.typesHeld === true &&
+				(frames?.size ?? 0) === 0 &&
+				(away?.size ?? 0) === 0 &&
+				(parking?.size ?? 0) === 0
+			);
+		});
+		const saves = async () =>
+			(await journal(page))
+				.slice(from)
+				.filter((entry) => entry.command === 'notes-content-set')
+				.map((entry) => [
+					entry.actor?.label,
+					entry.success,
+					(entry.input as { text?: string }).text,
+				]);
+		await expect.poll(saves).toEqual([['Bea', true, 'Draft']]);
+		// Release `#render`: `#showFrame` misses `#parking` and creates a fresh frame while `tab.dirty` is still true.
+		await page.evaluate(() =>
+			(window as unknown as { releaseTypes?: () => void }).releaseTypes?.()
+		);
+		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
+		await editorIdle(page);
 		expect((await tabsOf(page)).map((tab) => [tab.id, tab.document, tab.dirty])).toEqual([
 			[bea?.id, alpha, false],
 		]);
@@ -386,6 +484,7 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		expect(await notSavedToasts(page, from)).toBe(0);
 		await signOut(page);
 		await signIn(page, 'bea@example.com');
+		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
 		expect(await saves()).toEqual([['Bea', true, 'Draft']]);
 		expect(await notSavedToasts(page, from)).toBe(0);
@@ -535,6 +634,7 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		await signOut(page);
 		await signIn(page, 'bea@example.com');
 		await expect.poll(() => lifecycleSize(page, 11)).toBe(0);
+		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
 		expect(await saves()).toEqual([['Bea', 'Draft']]);
 		await mustCall(page, 'scope-set', { project: null });
@@ -602,6 +702,7 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		expect(await notSavedToasts(page, from)).toBe(0);
 		await signOut(page);
 		await signIn(page, 'bea@example.com');
+		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
 		await expect.poll(writes).toEqual([['Bea', true, 'Bea draft']]);
 		expect(await notSavedToasts(page, from)).toBe(0);
@@ -698,6 +799,7 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		});
 		expect(active).toMatchObject({ active: 'hello' });
 		await expect.poll(() => lifecycleSize(page, 10)).toBe(0);
+		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
 		expect(await saves()).toEqual([['Bea', 'Draft']]);
 		await mustCall(page, 'scope-set', { project: null });
