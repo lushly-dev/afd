@@ -108,6 +108,21 @@ describe('parseFrontmatter', () => {
 		expect(() => frontmatter(`a: ${'['.repeat(63)}${']'.repeat(63)}\n`)).not.toThrow();
 	});
 
+	it('names the repeated key and its SKILL.md line', () => {
+		expect(() => parseFrontmatter('---\nx:\n  a: 1\n  a: 2\n---')).toThrow(
+			'the frontmatter repeats the key "a" (line 4)'
+		);
+		expect(() => parseFrontmatter('---\na: {k: 1,\n  k: 2}\n---')).toThrow(
+			'the frontmatter repeats the key "k" (line 3)'
+		);
+		expect(() => parseFrontmatter('---\na: 1\na: |\n  text\n---\n')).toThrow(
+			'the frontmatter repeats the key "a" (line 3)'
+		);
+		expect(() => parseFrontmatter('---\r\nx:\r\n  b: 1\r\n  b: 2\r\n---')).toThrow(
+			'the frontmatter repeats the key "b" (line 4)'
+		);
+	});
+
 	it('needs both fences', () => {
 		expect(() => parseFrontmatter('name: a\n')).toThrow('begin');
 		expect(() => parseFrontmatter('# title\n---\nname: a\n---\n')).toThrow('begin');

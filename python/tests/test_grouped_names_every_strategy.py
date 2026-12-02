@@ -48,6 +48,94 @@ async def test_a_group_name_and_action_run_the_command(strategy):
         assert body["data"] == {"created": {"title": "x"}}
         missing = _body(await client.call_tool("todo", {}))
         assert missing["error"]["code"] == "INVALID_GROUPED_CALL"
+        empty = _body(await client.call_tool("todo", {"action": ""}))
+        assert empty["error"]["code"] == "INVALID_GROUPED_CALL"
+
+
+async def test_ambiguity_is_checked_before_context_filtering():
+    from afd.server.types import ContextConfig
+
+    server = create_server(
+        "ops-app",
+        tool_strategy="grouped",
+        contexts=[ContextConfig(name="alpha"), ContextConfig(name="beta")],
+    )
+
+    @server.command(
+        name="ops-run",
+        description="Run in alpha",
+        category="ops",
+        contexts=["alpha"],
+        expose=MCP,
+    )
+    async def ops_run(input: Any):
+        return success({"which": "ops-run"})
+
+    @server.command(
+        name="extra-run",
+        description="Run in beta",
+        category="ops",
+        contexts=["beta"],
+        expose=MCP,
+    )
+    async def extra_run(input: Any):
+        return success({"which": "extra-run"})
+
+    @server.command(
+        name="ops-only",
+        description="Only in alpha",
+        category="ops",
+        contexts=["alpha"],
+        expose=MCP,
+    )
+    async def ops_only(input: Any):
+        return success({"which": "ops-only"})
+
+    await server.call_tool("afd-context-enter", {"context": "alpha"})
+    ambiguous = await server.call_tool("ops", {"action": "run", "params": {}})
+    assert ambiguous.success is False
+    assert ambiguous.error is not None
+    assert ambiguous.error.code == "AMBIGUOUS_ACTION"
+
+    empty = await server.call_tool("ops", {"action": ""})
+    assert empty.success is False
+    assert empty.error is not None
+    assert empty.error.code == "INVALID_GROUPED_CALL"
+
+    await server.call_tool("afd-context-enter", {"context": "beta"})
+    wrong_context = await server.call_tool("ops", {"action": "only", "params": {}})
+    assert wrong_context.success is False
+    assert wrong_context.error is not None
+    assert wrong_context.error.code == "COMMAND_NOT_IN_CONTEXT"
+
+
+async def test_empty_action_when_all_shown_members_are_out_of_context():
+    from afd.server.types import ContextConfig
+
+    # Empty action when all shown members of a group belong to another context still returns
+    # INVALID_GROUPED_CALL naming the shown actions, matching TypeScript and Rust (#3302).
+    doc_server = create_server(
+        "doc-app",
+        tool_strategy="grouped",
+        contexts=[ContextConfig(name="edit"), ContextConfig(name="review")],
+    )
+
+    @doc_server.command(
+        name="doc-read",
+        description="Read in edit",
+        category="doc",
+        contexts=["edit"],
+        expose=MCP,
+    )
+    async def doc_read(input: Any):
+        return success({"ok": True})
+
+    await doc_server.call_tool("afd-context-enter", {"context": "review"})
+    empty_other_ctx = await doc_server.call_tool("doc", {"action": ""})
+    assert empty_other_ctx.success is False
+    assert empty_other_ctx.error is not None
+    assert empty_other_ctx.error.code == "INVALID_GROUPED_CALL"
+    assert "read" in (empty_other_ctx.error.suggestion or "")
 
 
 async def test_the_individual_list_has_no_group_tool_but_the_command_runs_by_name():

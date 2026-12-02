@@ -438,3 +438,39 @@ async def test_field_notes_come_before_tape_notes():
         "context field 'scope' was too large to journal; replayed without it",
         "the recorded tape was truncated; values past it are not restored",
     ]
+
+
+def test_failing_model_serializer_omits_only_that_field_and_keeps_siblings():
+    from pydantic import computed_field
+
+    class FailingModel(BaseModel):
+        name: str
+
+        @computed_field  # type: ignore[prop-decorator]
+        @property
+        def broken(self) -> str:
+            raise RuntimeError("computed field failed")
+
+    context = CommandContext(extra={"broken": FailingModel(name="x"), "kept": {"project": "p-1"}})
+    assert journal_context_fields(context, ["broken", "kept"]) == JournalContextFields(
+        context={"kept": {"project": "p-1"}},
+        context_omitted=["broken"],
+    )
+
+
+def test_locally_scoped_nested_dataclass_is_kept():
+    import dataclasses
+
+    @dataclasses.dataclass
+    class Inner:
+        x: int
+
+    @dataclasses.dataclass
+    class Outer:
+        inner: Inner
+        label: str
+
+    context = CommandContext(extra={"scope": Outer(inner=Inner(x=1), label="ok")})
+    assert journal_context_fields(context, ["scope"]) == JournalContextFields(
+        context={"scope": {"inner": {"x": 1}, "label": "ok"}},
+    )
