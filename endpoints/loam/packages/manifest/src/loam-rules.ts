@@ -105,10 +105,13 @@ export const VERSION_TWO_KEYS: readonly VersionKey[] = [
 export const VERSION_THREE_KEYS: readonly VersionKey[] = [{ pointer: '/commands/*/expose/apps' }];
 
 /**
- * The keys only a version 4 manifest may hold (phase 5 specification, 9.5): top-level `agents`.
- * `manifest-version-keys` refuses it under `manifest_version` 1, 2 or 3.
+ * The keys only a version 4 manifest may hold (phase 5 specification, 9.5; #3586): top-level `agents` and
+ * `ui.route_reader`. `manifest-version-keys` refuses each under `manifest_version` 1, 2 or 3.
  */
-export const VERSION_FOUR_KEYS: readonly VersionKey[] = [{ pointer: '/agents' }];
+export const VERSION_FOUR_KEYS: readonly VersionKey[] = [
+	{ pointer: '/agents' },
+	{ pointer: '/ui/route_reader' },
+];
 
 /** The concrete pointers of `key` a document holds: one at most, or one per item where the key has a `*`. */
 const heldAt = (document: unknown, key: VersionKey): string[] => {
@@ -765,6 +768,58 @@ function summaryRules(manifest: ManifestV4, found: Findings): void {
 }
 
 /**
+ * `ui.route_reader` (#3586): a declared command of a native or view app with `effects = ["inspect"]`,
+ * no `confirm_prompt`, no view resource, not hidden from `palette`, whose packed input schema requires a
+ * string `route` and no other required property. A mounted app's commands are unknown until discovery.
+ */
+function routeReaderRules(manifest: ManifestV4, found: Findings): void {
+	const command = manifest.ui?.route_reader?.command;
+	if (command === undefined) return;
+	const declared = manifest.commands?.find((candidate) => candidate.name === command);
+	const schema =
+		typeof declared?.input_schema === 'object' && declared.input_schema !== null
+			? (declared.input_schema as {
+					properties?: Record<string, { type?: unknown }>;
+					required?: unknown[];
+					minProperties?: unknown;
+				})
+			: undefined;
+	const required = Array.isArray(schema?.required) ? schema.required : [];
+	// Un-inlined schema path strings are refused by `packedRules` (and inlined first by `checkApp`).
+	const acceptsRoute =
+		schema === undefined ||
+		(schema.properties?.route?.type === 'string' &&
+			required.includes('route') &&
+			required.every((name) => name === 'route') &&
+			!(typeof schema.minProperties === 'number' && schema.minProperties > 1));
+	const why =
+		manifest.plugin.kind === 'mounted'
+			? 'A mounted app has no route reader'
+			: !declared
+				? `\`${command}\` is not a command this manifest declares`
+				: (declared.effects as readonly string[]).join() !== 'inspect'
+					? `\`${command}\` must have \`effects = ["inspect"]\``
+					: (declared as { confirm_prompt?: unknown }).confirm_prompt !== undefined
+						? `\`${command}\` declares \`confirm_prompt\`, and a route reader runs without confirmation`
+						: declared.expose?.palette === false
+							? `\`${command}\` has \`expose.palette = false\`, and the kernel runs a route reader on the palette interface`
+							: (declared.tool_meta?.ui as { resourceUri?: unknown } | undefined)?.resourceUri !==
+									undefined
+								? `\`${command}\` is linked to a view's resource, and a route reader runs outside any view`
+								: !acceptsRoute
+									? `\`${command}\` must require a string \`route\` and no other required input`
+									: '';
+	if (why) {
+		found.refuse(
+			'MANIFEST_ROUTE_READER_INVALID',
+			'/ui/route_reader',
+			`${why}.`,
+			'Name a command of this app with `effects = ["inspect"]`, no `confirm_prompt`, no view resource and `expose.palette` enabled, whose input schema requires a string `route` and no other required property.'
+		);
+	}
+}
+
+/**
  * What an account section's `surface` shows (phase 3 specification, 5.5): a native app's `main`, `inspector` or custom
  * `sidebar` element, or a view app's `main` resource. Anything else, and every mounted app's, is undefined.
  */
@@ -1090,6 +1145,7 @@ export function loamRules(manifest: ManifestV4): { refusals: Finding[]; warnings
 	compositionRules(manifest, found);
 	resourceKeyRules(manifest, found);
 	summaryRules(manifest, found);
+	routeReaderRules(manifest, found);
 	accountRules(manifest, found);
 	newRules(manifest, found);
 	settingRules(manifest, found.refuse.bind(found), found.warnings);

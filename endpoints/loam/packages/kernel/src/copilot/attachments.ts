@@ -27,7 +27,8 @@ export const ATTACHMENT_READ_DEADLINE_MS = 10_000;
 
 export type AttachmentReader = (
 	link: ResourceLinkV1,
-	context?: CommandContext
+	context?: CommandContext,
+	signal?: AbortSignal
 ) => Promise<AttachedContentV1 | CommandResult<never>>;
 
 type Fail = (
@@ -226,23 +227,23 @@ async function readBounded(
 	fail: Fail,
 	deadlineMs = ATTACHMENT_READ_DEADLINE_MS
 ): Promise<AttachedContentV1 | CommandResult<never>> {
+	const controller = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const raw = await Promise.race([
-			reader(link, context),
+			reader(link, context, controller.signal),
 			new Promise<CommandResult<never>>((done) => {
-				timer = setTimeout(
-					() =>
-						done(
-							fail(
-								'HANDLER_TIMEOUT',
-								'Reading the attached resource timed out',
-								'Retry the message, or send it without this attachment',
-								true
-							)
-						),
-					deadlineMs
-				);
+				timer = setTimeout(() => {
+					controller.abort();
+					done(
+						fail(
+							'HANDLER_TIMEOUT',
+							'Reading the attached resource timed out',
+							'Retry the message, or send it without this attachment',
+							true
+						)
+					);
+				}, deadlineMs);
 			}),
 		]);
 		return snapshotAttachment(raw, fail);

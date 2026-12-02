@@ -62,7 +62,7 @@ describe('P5-B5: manifest profile version 4 (agents[])', () => {
 		};
 		expect(four.$ref).toBe(`${readCore(2).$id}#/$defs/manifest`);
 		expect(four.properties.manifest_version).toEqual({ enum: [1, 2, 3, 4] });
-		expect(VERSION_FOUR_KEYS).toEqual([{ pointer: '/agents' }]);
+		expect(VERSION_FOUR_KEYS).toEqual([{ pointer: '/agents' }, { pointer: '/ui/route_reader' }]);
 
 		const ok = readManifest(
 			nativeManifest(4, {
@@ -439,5 +439,276 @@ describe('P5-B5: manifest profile version 4 (agents[])', () => {
 			})
 		);
 		expect(overLimit.ok).toBe(false);
+	});
+});
+
+describe('manifest profile version 4: ui.route_reader (#3586)', () => {
+	const routeCommand = (overrides: Record<string, unknown> = {}) => ({
+		name: 'tally-route-read',
+		description: 'Resolve a routed tally view for copilot attachments',
+		input_schema: {
+			type: 'object',
+			properties: { route: { type: 'string' } },
+			required: ['route'],
+			additionalProperties: false,
+		},
+		effects: ['inspect'],
+		expose: { agent: false },
+		...overrides,
+	});
+
+	it('accepts a valid ui.route_reader on native and view v4 manifests', () => {
+		const nativeOk = readManifest(
+			nativeManifest(4, {
+				commands: [...(nativeManifest(4).commands as unknown[]), routeCommand()],
+				ui: { route_reader: { command: 'tally-route-read' } },
+			})
+		);
+		expect(nativeOk.ok ? [] : nativeOk.refusals).toEqual([]);
+		if (nativeOk.ok) {
+			expect(nativeOk.manifest.ui?.route_reader).toEqual({ command: 'tally-route-read' });
+		}
+
+		const viewOk = readManifest({
+			manifest_version: 4,
+			protocol: 1,
+			afd_contract: '1.0',
+			plugin: {
+				id: 'notes',
+				title: 'Notes',
+				version: '0.1.0',
+				description: 'A view app with a route reader.',
+				kind: 'view',
+				domains: ['notes'],
+				license: 'MIT',
+			},
+			view: { handlers: 'dist/handlers.html' },
+			app: { scope_levels: ['workspace'] },
+			commands: [routeCommand({ name: 'notes-route-read' })],
+			ui: { route_reader: { command: 'notes-route-read' } },
+		});
+		expect(viewOk.ok ? [] : viewOk.refusals).toEqual([]);
+	});
+
+	it('refuses ui.route_reader under manifest_version 1, 2, and 3 with MANIFEST_SURFACE_UNAVAILABLE', () => {
+		for (const version of [1, 2, 3]) {
+			const read = readManifest(
+				nativeManifest(version, {
+					commands: [...(nativeManifest(version).commands as unknown[]), routeCommand()],
+					ui: { route_reader: { command: 'tally-route-read' } },
+				})
+			);
+			expect(read.ok, `v${version}`).toBe(false);
+			if (read.ok) continue;
+			expect(read.refusals).toContainEqual(
+				expect.objectContaining({
+					code: 'MANIFEST_SURFACE_UNAVAILABLE',
+					key: 'ui.route_reader',
+					suggestion: 'Set manifest_version = 4.',
+				})
+			);
+		}
+	});
+
+	it('refuses ui.route_reader on mounted apps and unknown properties in ui.route_reader', () => {
+		const mounted = readManifest({
+			manifest_version: 4,
+			protocol: 1,
+			afd_contract: '1.0',
+			plugin: {
+				id: 'mailfix',
+				title: 'Mailfix',
+				version: '0.1.0',
+				description: 'A mounted mail server.',
+				kind: 'mounted',
+				domains: ['mailfix'],
+				license: 'MIT',
+			},
+			mount: { prefix: 'mailfix', transport: 'http' },
+			ui: { route_reader: { command: 'mailfix-route-read' } },
+		});
+		expect(mounted.ok).toBe(false);
+		if (!mounted.ok) {
+			expect(mounted.refusals).toContainEqual(
+				expect.objectContaining({
+					code: 'MANIFEST_ROUTE_READER_INVALID',
+					key: 'ui.route_reader',
+				})
+			);
+		}
+
+		const extraProp = readManifest(
+			nativeManifest(4, {
+				commands: [...(nativeManifest(4).commands as unknown[]), routeCommand()],
+				ui: { route_reader: { command: 'tally-route-read', extra: true } },
+			})
+		);
+		expect(extraProp.ok).toBe(false);
+		if (!extraProp.ok) {
+			expect(extraProp.refusals[0]?.code).toBe('MANIFEST_UNKNOWN_KEY');
+		}
+	});
+
+	it('enforces read-only, no-prompt, palette-exposed, non-view, route-only input rules', () => {
+		const cases: Array<[string, Record<string, unknown>]> = [
+			['undeclared command', { ui: { route_reader: { command: 'tally-missing' } } }],
+			[
+				'non-inspect effects',
+				{
+					grants: [{ name: 'store', reason: 'test' }],
+					commands: [routeCommand({ effects: ['store-write'] })],
+					ui: { route_reader: { command: 'tally-route-read' } },
+				},
+			],
+			[
+				'confirm_prompt',
+				{
+					commands: [routeCommand({ confirm_prompt: 'Confirm read?' })],
+					ui: { route_reader: { command: 'tally-route-read' } },
+				},
+			],
+			[
+				'expose.palette = false',
+				{
+					commands: [routeCommand({ expose: { palette: false, agent: false } })],
+					ui: { route_reader: { command: 'tally-route-read' } },
+				},
+			],
+			[
+				'missing route property',
+				{
+					commands: [
+						routeCommand({
+							input_schema: { type: 'object', properties: {}, additionalProperties: false },
+						}),
+					],
+					ui: { route_reader: { command: 'tally-route-read' } },
+				},
+			],
+			[
+				'non-string route property',
+				{
+					commands: [
+						routeCommand({
+							input_schema: {
+								type: 'object',
+								properties: { route: { type: 'number' } },
+								required: ['route'],
+								additionalProperties: false,
+							},
+						}),
+					],
+					ui: { route_reader: { command: 'tally-route-read' } },
+				},
+			],
+			[
+				'optional route (not required)',
+				{
+					commands: [
+						routeCommand({
+							input_schema: {
+								type: 'object',
+								properties: { route: { type: 'string' } },
+								additionalProperties: false,
+							},
+						}),
+					],
+					ui: { route_reader: { command: 'tally-route-read' } },
+				},
+			],
+			[
+				'extra required property',
+				{
+					commands: [
+						routeCommand({
+							input_schema: {
+								type: 'object',
+								properties: { route: { type: 'string' }, id: { type: 'string' } },
+								required: ['route', 'id'],
+								additionalProperties: false,
+							},
+						}),
+					],
+					ui: { route_reader: { command: 'tally-route-read' } },
+				},
+			],
+		];
+
+		for (const [label, extra] of cases) {
+			const read = readManifest(nativeManifest(4, extra));
+			expect(read.ok, label).toBe(false);
+			if (read.ok) continue;
+			expect(read.refusals, label).toContainEqual(
+				expect.objectContaining({
+					code: 'MANIFEST_ROUTE_READER_INVALID',
+					key: 'ui.route_reader',
+				})
+			);
+		}
+
+		// View resource linked to route reader command is refused.
+		const viewLinked = readManifest({
+			manifest_version: 4,
+			protocol: 1,
+			afd_contract: '1.0',
+			plugin: {
+				id: 'notes',
+				title: 'Notes',
+				version: '0.1.0',
+				description: 'A view app.',
+				kind: 'view',
+				domains: ['notes'],
+				license: 'MIT',
+			},
+			view: { handlers: 'dist/handlers.html' },
+			app: { scope_levels: ['workspace'] },
+			commands: [
+				routeCommand({
+					name: 'notes-route-read',
+					tool_meta: { ui: { resourceUri: 'ui://notes/main' } },
+				}),
+			],
+			ui: {
+				resources: [{ uri: 'ui://notes/main', path: 'dist/main.html' }],
+				route_reader: { command: 'notes-route-read' },
+			},
+		});
+		expect(viewLinked.ok).toBe(false);
+		if (!viewLinked.ok) {
+			expect(viewLinked.refusals).toContainEqual(
+				expect.objectContaining({
+					code: 'MANIFEST_ROUTE_READER_INVALID',
+					key: 'ui.route_reader',
+				})
+			);
+		}
+	});
+
+	it('refuses ui.route_reader when input_schema declares minProperties > 1 (#3586)', () => {
+		const read = readManifest(
+			nativeManifest(4, {
+				commands: [
+					routeCommand({
+						input_schema: {
+							type: 'object',
+							properties: { route: { type: 'string' }, id: { type: 'string' } },
+							required: ['route'],
+							minProperties: 2,
+							additionalProperties: false,
+						},
+					}),
+				],
+				ui: { route_reader: { command: 'tally-route-read' } },
+			})
+		);
+		expect(read.ok).toBe(false);
+		if (!read.ok) {
+			expect(read.refusals).toContainEqual(
+				expect.objectContaining({
+					code: 'MANIFEST_ROUTE_READER_INVALID',
+					key: 'ui.route_reader',
+				})
+			);
+		}
 	});
 });

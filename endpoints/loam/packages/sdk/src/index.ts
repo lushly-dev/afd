@@ -579,6 +579,14 @@ export interface ProjectSummaryV1 {
 }
 
 /**
+ * What an app's `ui.route_reader` command returns when resolving a routed `kind: 'app'` attachment
+ * payload for the copilot (#3586). Must be plain JSON; the kernel enforces the attachment size cap.
+ */
+export interface RouteReaderResultV1 {
+	content: unknown;
+}
+
+/**
  * One of an app's `ui.account` sections (phase 3 specification, 5.5 and 12): a tab of the account section, at workspace
  * level, showing the declared surface `surface` (a native app's `main`, `inspector` or custom `sidebar` element, or a
  * view app's `main` resource) through a surface port fixed to the workspace. Its handlers see the caller as

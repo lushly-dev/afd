@@ -1599,6 +1599,9 @@ export interface ManifestV4 {
 		project_summary?: {
 			command: string;
 		};
+		route_reader?: {
+			command: string;
+		};
 		documents?: {
 			id: string;
 			title: string;
