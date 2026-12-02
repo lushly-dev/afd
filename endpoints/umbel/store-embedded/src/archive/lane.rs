@@ -288,7 +288,10 @@ pub(super) fn check_standing(kind: &str, standing: &Value) -> Result<RecordDecl,
         for name in ["wordingHash", "by", "at"] {
             member_str(decision, name)?;
         }
-        member(decision, "assurance")?;
+        umbel_store::archive::archived_assurance(
+            member(decision, "assurance")?,
+            "archived decision `assurance`",
+        )?;
     }
     if let Some(wording_val) = standing.get("laneWordingHash")
         && !wording_val.is_null()
@@ -502,7 +505,10 @@ pub(super) fn check_own(own: &Value) -> Result<(), StoreError> {
         member_str(own, name)?;
     }
     member_i64(own, "rev")?;
-    member(own, "assurance")?;
+    umbel_store::archive::archived_assurance(
+        member(own, "assurance")?,
+        "archived own `assurance`",
+    )?;
     Ok(())
 }
 
@@ -523,4 +529,77 @@ pub(super) fn import_own(tx: &Transaction<'_>, doc: &str, own: &Value) -> Result
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use umbel_store::{Assurance, Evidence};
+
+    use super::{check_own, check_standing};
+
+    fn declared(evidence: bool) -> Value {
+        let assurance = Assurance::declared(
+            "work",
+            "2026-12-02T08:00:00Z",
+            "c1",
+            Evidence {
+                rule: "entra-passkey".to_owned(),
+                acr_claim: "acrs".to_owned(),
+                amr: vec!["fido".to_owned()],
+            },
+        );
+        let mut value = serde_json::to_value(assurance).unwrap();
+        if !evidence {
+            value.as_object_mut().unwrap().remove("evidence");
+        }
+        value
+    }
+
+    fn standing(assurance: Value) -> Value {
+        json!({
+            "decl": { "keys": [], "kind": "note", "match": null, "standing": true, "text": ["/body"] },
+            "createdRev": 1,
+            "createdAt": "2026-12-02T08:00:00Z",
+            "flags": [],
+            "vectors": [],
+            "decisions": [{
+                "seq": 1,
+                "decision": "affirm",
+                "wordingHash": "w",
+                "by": "ada",
+                "at": "2026-12-02T08:00:00Z",
+                "assurance": assurance,
+            }],
+        })
+    }
+
+    fn own(assurance: Value) -> Value {
+        json!({ "docHash": "h", "by": "ada", "at": "2026-12-02T08:00:00Z", "rev": 1, "assurance": assurance })
+    }
+
+    // Issue #3818: the import only checked the member was there.
+    #[test]
+    fn an_import_refuses_a_declared_assurance_without_its_evidence() {
+        check_standing("note", &standing(declared(true))).unwrap();
+        check_own(&own(declared(true))).unwrap();
+        let err = check_standing("note", &standing(declared(false))).unwrap_err();
+        assert!(
+            matches!(err, umbel_store::StoreError::Invalid(_)),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string().contains("archived decision `assurance`"),
+            "{err}"
+        );
+        let err = check_own(&own(declared(false))).unwrap_err();
+        assert!(
+            matches!(err, umbel_store::StoreError::Invalid(_)),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string().contains("archived own `assurance`"),
+            "{err}"
+        );
+    }
 }

@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::backend::BackendKind;
 use crate::canonical::{ContentHash, canonical_json};
 use crate::document::Rev;
+use crate::envelope::Assurance;
 use crate::error::{Result, StoreError};
 
 /// The space archive format version (`schemas/space-archive.v1.json`).
@@ -656,10 +657,56 @@ pub fn base64url_decode(text: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// An archived decision's or `own` mark's assurance, checked as the lane checks one written
+/// live, so an import restores no assurance the lane would refuse: a `declared` one without its
+/// evidence, say (the auth profiles specification, 6.3). `what` names the member in the error.
+pub fn archived_assurance(value: &Value, what: &str) -> Result<Assurance> {
+    let assurance: Assurance = serde_json::from_value(value.clone())
+        .map_err(|e| StoreError::invalid(format!("{what}: {e}")))?;
+    if !assurance.is_valid(crate::lane::DECISION_ASSURANCE_VERSION) {
+        return Err(StoreError::invalid(format!(
+            "{what} is not one the lane records: the terminal's, the person page's (verified, or declared with its evidence), the local page's or the embedder's"
+        )));
+    }
+    Ok(assurance)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn declared() -> crate::Assurance {
+        crate::Assurance::declared(
+            "work",
+            "2026-12-02T08:00:00Z",
+            "c1",
+            crate::Evidence {
+                rule: "entra-passkey".to_owned(),
+                acr_claim: "acrs".to_owned(),
+                amr: vec!["fido".to_owned()],
+            },
+        )
+    }
+
+    #[test]
+    fn an_archived_assurance_is_checked_as_the_lane_checks_one() {
+        let what = "archived decision `assurance`";
+        for good in [
+            crate::Assurance::terminal(),
+            crate::Assurance::local(),
+            declared(),
+        ] {
+            let value = serde_json::to_value(&good).unwrap();
+            assert_eq!(archived_assurance(&value, what).unwrap(), good);
+        }
+        let mut bare = serde_json::to_value(declared()).unwrap();
+        bare.as_object_mut().unwrap().remove("evidence");
+        let err = archived_assurance(&bare, what).unwrap_err();
+        assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
+        assert!(err.to_string().contains(what), "{err}");
+        assert!(archived_assurance(&json!({ "level": "declared" }), what).is_err());
+    }
 
     #[test]
     fn base64url_round_trips() {
