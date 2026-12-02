@@ -30,6 +30,8 @@ import {
 	P5_C_ROWS,
 	P5_MINIMUMS_FILE,
 	P6_BUDGET_ROWS,
+	P6_EXIT_BUDGET_ROWS,
+	P6_EXIT_ROWS,
 	P6_M1_ROWS,
 	P6_MINIMUMS_FILE,
 	PHASES,
@@ -753,7 +755,7 @@ test('P3-E16: a budget row whose figure is not a number fails, as a row missing'
 });
 
 test('P3-E16: a phase the check has no rows for is refused, not read as phase 2', () => {
-	for (const phase of [1, 6])
+	for (const phase of [1, 7])
 		assert.throws(() => checkExit({ ...p3(), phase }), /no rows for phase/, String(phase));
 });
 
@@ -1148,11 +1150,8 @@ test('P6-E8: M1 passes all green, with each of its rows where it ran and no othe
 	assert.ok(!report.some((entry) => /desktop|P2-/.test(entry)));
 });
 
-test('P6-E8: phase 6 is read only by a milestone the table has, and M1 lists the rows of 5.3', () => {
-	assert.throws(
-		() => checkExit({ ...p6(), phase: 6 }),
-		/no rows for phase 6; phase 6 takes --milestone m1/
-	);
+test('P6-E8: phase 6 rejects unknown milestones, and M1 lists the rows of 5.3', () => {
+	assert.throws(() => checkExit({ ...p6(), phase: 7 }), /no rows for phase 7/);
 	assert.throws(() => checkExit({ ...p6(), phase: '6-m2' }), /no rows for phase 6-m2/);
 	assert.deepEqual(
 		P6_M1_ROWS.map(({ row }) => row),
@@ -1328,8 +1327,10 @@ test("P6-E8: the M1 runs are held to condition 1 as phase 2's are", () => {
 });
 
 test('P6-E8: the committed M1 minimums name every row and place M1 reads, each at least 1', () => {
-	const { m1, ...others } = readMinimums(P6_MINIMUMS_FILE);
+	const { m1, exit, ...others } = readMinimums(P6_MINIMUMS_FILE);
 	assert.deepEqual(Object.keys(others), []);
+	assert.ok(exit && typeof exit === 'object');
+	assert.equal(minimumsArePlaceholders(P6_MINIMUMS_FILE, 'm1'), false);
 	for (const { row, in: places } of P6_M1_ROWS)
 		for (const key of places)
 			if (LOCATIONS[key].evidence !== 'budget')
@@ -1345,15 +1346,22 @@ test('P6-E8: the committed M1 minimums name every row and place M1 reads, each a
 	assert.deepEqual(minimumsShape(4, { E1: { units: 3 } }), { E1: { units: 3 } });
 });
 
-test('P6-E8: the arguments: `--phase 6` only with `--milestone m1`, each at most once', () => {
+test('P6-E8: the arguments: `--phase 6 --milestone m1` takes 2 ids and `--phase 6` takes 3 ids, each flag at most once', () => {
 	assert.deepEqual(parseArgs(['--phase', '6', '--milestone', 'm1', '1', '2', '--print-minimums']), {
 		ids: ['1', '2'],
 		phase: '6-m1',
 		allowRerun: false,
 		printMinimums: true,
 	});
+	assert.deepEqual(parseArgs(['--phase', '6', '1', '2', '3', '--allow-rerun']), {
+		ids: ['1', '2', '3'],
+		phase: 6,
+		allowRerun: true,
+		printMinimums: false,
+	});
 	for (const argv of [
 		['1', '2', '--phase', '6'],
+		['1', '2', '3', '4', '--phase', '6'],
 		['1', '2', '--milestone', 'm1'],
 		['1', '2', '--phase', '3', '--milestone', 'm1'],
 		['1', '2', '--phase', '6', '--milestone', 'm2'],
@@ -1539,10 +1547,7 @@ test('Milestone A: the arguments are three run ids with `--phase 5 --milestone a
 	// Phase 2's, 3's, 4's and 6-m1's arguments are as they were: two ids.
 	assert.equal(parseArgs(['1', '2']).phase, 2);
 	assert.equal(parseArgs(['1', '2', '3']), null);
-	assert.throws(
-		() => checkExit({ ...p5(), phase: 6 }),
-		/no rows for phase 6; phase 6 takes --milestone m1/
-	);
+	assert.throws(() => checkExit({ ...p5(), phase: 7 }), /no rows for phase 7/);
 });
 
 test('Milestone A: a missing third run fails, and so does a desktop run of another commit', () => {
@@ -2587,5 +2592,459 @@ test('Milestone C: committed minimums hold manual run counts, placeholder state 
 			!LOCATIONS[key].within.test(`endpoints/loam/packages/${pkg}-x test: ✓ src/a.test.ts > x`),
 			key
 		);
+	}
+});
+
+// Phase 6 full exit (`--phase 6`, step 13): 3 runs (loam, ci, desktop) on one commit, covering M1 + post-M1
+// rows (E6, H9-H11, M1, I1, D1-D8, X1), all 8 section 14 browser budget rows, and P6-E8 reusing phase 3
+// (local and hosted) and phase 2 (including phases 0-1).
+const p6ExitMinimums = () =>
+	Object.fromEntries(
+		P6_EXIT_ROWS.map(({ row, in: places }) => [
+			row,
+			Object.fromEntries(places.map((place) => [place, 1])),
+		])
+	);
+
+const p6ExitLoamRun = () => {
+	const run = JSON.parse(fixture('p6-loam-run.json'));
+	const hostedJob = job(run, 'Hosted development profile');
+	hostedJob.steps.splice(
+		hostedJob.steps.length - 2,
+		0,
+		{
+			name: LOCATIONS.production.step,
+			number: 12,
+			status: 'completed',
+			conclusion: 'success',
+		},
+		{
+			name: LOCATIONS.hostedMounted.step,
+			number: 13,
+			status: 'completed',
+			conclusion: 'success',
+		}
+	);
+	return run;
+};
+
+const p6ExitDesktopRun = () => {
+	const run = JSON.parse(fixture('p5-desktop-run.json'));
+	for (const jobName of ['Desktop on Linux', 'Desktop on Windows', 'Desktop on macOS']) {
+		const target = job(run, jobName);
+		const buildIndex = target.steps.findIndex((entry) => entry.name === 'Build the app');
+		const buildStep = target.steps[buildIndex];
+		const startMs = Date.parse(buildStep.startedAt);
+		const storeEndIso = new Date(startMs + 5_000).toISOString().replace('.000Z', 'Z');
+		const buildStartIso = new Date(startMs + 6_000).toISOString().replace('.000Z', 'Z');
+		buildStep.startedAt = buildStartIso;
+		target.steps.splice(buildIndex, 0, {
+			name: LOCATIONS.desktopStoreLinux.step,
+			number: buildIndex + 1,
+			status: 'completed',
+			conclusion: 'success',
+			startedAt: new Date(startMs).toISOString().replace('.000Z', 'Z'),
+			completedAt: storeEndIso,
+		});
+		target.steps.forEach((step, index) => {
+			step.number = index + 1;
+		});
+	}
+	return run;
+};
+
+const p6ExitLoamLog = () => {
+	// Combine P3/P2 fixture log lines (for P6-E8 reuse), P6 M1 fixture lines (without duplicating the
+	// budget block), the 3 M3 desktop budget rows, and the post-M1 loam.yml rows (E6, H9, H10, H11, M1, I1, X1).
+	const m1WithoutBudget = fixture('p6-loam-run-log.txt')
+		.split('\n')
+		.filter((entry) => !entry.includes(`\t${LOCATIONS.budget.step}\t`))
+		.join('\n');
+	return [
+		fixture('p3-loam-run-log.txt'),
+		line(
+			LOCATIONS.budget,
+			"The kernel's `late-hosted` chunk and its imports, minified 15,759     of 16,300     97%"
+		),
+		line(
+			LOCATIONS.budget,
+			"The desktop's `inbound` chunk and its imports, minified 44,181     of 44,700     99%"
+		),
+		line(
+			LOCATIONS.budget,
+			"The desktop's `desktop-store` chunk and its imports, minified 11,418     of 11,500     99%"
+		),
+		line(
+			LOCATIONS.budget,
+			"The desktop's `desktop-move` chunk and its imports, minified 6,755      of 7,000      97%"
+		),
+		m1WithoutBudget,
+		line(
+			LOCATIONS.hostUnits,
+			' ✓ src/discovery.test.ts > P6-E6: validates server.json and card 4ms'
+		),
+		line(
+			LOCATIONS.production,
+			' ✓ test/hosted/production/tls-profile.test.ts > P6-H9: TLS files, SIGHUP, SMTP, doctor, health 50ms'
+		),
+		line(
+			LOCATIONS.production,
+			' ✓ test/hosted/production/behind-proxy.test.ts > P6-H10: behind a TLS proxy 40ms'
+		),
+		line(
+			LOCATIONS.hosted,
+			' ✓ test/hosted/discovery.test.ts > P6-H11: server card and discovery 20ms'
+		),
+		line(
+			LOCATIONS.hostedMounted,
+			' ✓ test/hosted/mounted/hosted-relay-umbel.test.ts > P6-M1: mounted suite on hosted relay 90ms'
+		),
+		line(
+			LOCATIONS.image,
+			' ✓ test/hosted/image/image.test.ts > P6-I1: OCI image builds and runs 120ms'
+		),
+		line(
+			LOCATIONS.hosted,
+			' ✓ test/hosted/copilot.test.ts > P6-X1: hosted copilot end-to-end 90ms'
+		),
+	].join('\n');
+};
+
+const p6ExitDesktopLog = () =>
+	[
+		line(LOCATIONS.desktopLinux, ' ✓ test/boot.test.ts > P6-D1: desktop shell boots on Linux 50ms'),
+		line(
+			LOCATIONS.desktopWindows,
+			' ✓ test/boot.test.ts > P6-D1: desktop shell boots on Windows 50ms'
+		),
+		line(
+			LOCATIONS.desktopLinux,
+			' ✓ test/mounts.test.ts > P6-D2: mounts over Rust host on Linux 40ms'
+		),
+		line(
+			LOCATIONS.desktopWindows,
+			' ✓ test/mounts.test.ts > P6-D2: mounts over Rust host on Windows 40ms'
+		),
+		line(LOCATIONS.desktopLinux, ' ✓ test/view.test.ts > P6-D3: sandboxed view on Linux 40ms'),
+		line(LOCATIONS.desktopWindows, ' ✓ test/view.test.ts > P6-D3: sandboxed view on Windows 40ms'),
+		line(
+			LOCATIONS.desktopLinux,
+			' ✓ test/capabilities.test.ts > P6-D4: capabilities on Linux 40ms'
+		),
+		line(
+			LOCATIONS.desktopWindows,
+			' ✓ test/capabilities.test.ts > P6-D4: capabilities on Windows 40ms'
+		),
+		line(
+			LOCATIONS.desktopMacos,
+			' ✓ test/macos/barrier.test.ts > P6-D4: WKWebView barrier on macOS 40ms'
+		),
+		line(
+			LOCATIONS.desktopBuildLinux,
+			' ✓ test/installers/p6-d5.test.ts > P6-D5: Linux installers 60ms'
+		),
+		line(
+			LOCATIONS.desktopBuildWindows,
+			' ✓ test/installers/p6-d5.test.ts > P6-D5: Windows installers 60ms'
+		),
+		line(
+			LOCATIONS.desktopBuildMacos,
+			' ✓ test/installers/p6-d5.test.ts > P6-D5: macOS installers 60ms'
+		),
+		line(LOCATIONS.desktopLinux, ' ✓ test/inbound.test.ts > P6-D6: inbound MCP on Linux 40ms'),
+		line(LOCATIONS.desktopWindows, ' ✓ test/inbound.test.ts > P6-D6: inbound MCP on Windows 40ms'),
+		line(
+			LOCATIONS.desktopMacos,
+			' ✓ test/macos/inbound.test.ts > P6-D6: inbound MCP on macOS 40ms'
+		),
+		line(LOCATIONS.desktopLinux, ' ✓ test/bridge.test.ts > P6-D7: stdio bridge on Linux 40ms'),
+		line(LOCATIONS.desktopWindows, ' ✓ test/bridge.test.ts > P6-D7: stdio bridge on Windows 40ms'),
+		line(LOCATIONS.desktopMacos, ' ✓ test/macos/inbound.test.ts > P6-D7: bridge on macOS 40ms'),
+		line(LOCATIONS.desktopLinux, ' ✓ test/store-file.test.ts > P6-D8: store file on Linux 40ms'),
+		line(
+			LOCATIONS.desktopWindows,
+			' ✓ test/store-file.test.ts > P6-D8: store file on Windows 40ms'
+		),
+		line(
+			LOCATIONS.desktopStoreLinux,
+			' ✓ test/store/store.test.ts > P6-D8: store contract on Linux 30ms'
+		),
+		line(
+			LOCATIONS.desktopStoreWindows,
+			' ✓ test/store/store.test.ts > P6-D8: store contract on Windows 30ms'
+		),
+		line(
+			LOCATIONS.desktopStoreMacos,
+			' ✓ test/store/store.test.ts > P6-D8: store contract on macOS 30ms'
+		),
+	].join('\n');
+
+const p6All = () => ({
+	loam: p6ExitLoamRun(),
+	ci: JSON.parse(fixture('ci-run.json')),
+	desktop: p6ExitDesktopRun(),
+	log: p6ExitLoamLog(),
+	desktopLog: p6ExitDesktopLog(),
+	phase: 6,
+	minimums: { ...p6().minimums, ...p6ExitMinimums() },
+	minimumsByPhase: { 3: JSON.parse(fixture('p3-minimums.json')).minimums },
+	phase2Minimums: JSON.parse(fixture('minimums.json')),
+});
+
+test('P6-E8: full --phase 6 exit passes all green across 3 runs, checking M1, post-M1, full budget, and phase 3+2 reuse', () => {
+	const { problems, report, observed } = checkExit(p6All());
+	assert.deepEqual(problems, []);
+	assert.ok(report[3].startsWith('loam-desktop.yml run 42700000003'));
+	assert.ok(report.includes('P6-E6: Units, `loam-host` 1'));
+	assert.ok(report.includes('P6-H9: Production 1'));
+	assert.ok(report.includes('P6-H10: Production 1'));
+	assert.ok(report.includes('P6-H11: Hosted 1'));
+	assert.ok(report.includes('P6-M1: Mounted (hosted relay) 1'));
+	assert.ok(report.includes('P6-I1: Image 1'));
+	assert.ok(report.includes('P6-D4: Desktop on Linux 1; Desktop on Windows 1; Desktop on macOS 1'));
+	assert.ok(
+		report.includes(
+			'P6-D5: Desktop build on Linux 1; Desktop build on Windows 1; Desktop build on macOS 1'
+		)
+	);
+	assert.ok(
+		report.includes(
+			'P6-D8: Desktop on Linux 1; Desktop on Windows 1; Desktop store on Linux 1; Desktop store on Windows 1; Desktop store on macOS 1'
+		)
+	);
+	assert.ok(report.includes('P6-X1: Hosted 1'));
+	assert.match(
+		report.find((entry) => entry.startsWith('P6-E9:')),
+		/The desktop's `inbound` chunk 44181 of 44700, The desktop's `desktop-store` chunk 11418 of 11500, The desktop's `desktop-move` chunk 6755 of 7000/
+	);
+	// P6-E8 reuses phase 3 (local and hosted) and through P3-E12 phase 2 (phases 0-1).
+	assert.ok(
+		report.includes(
+			`P6-E8: phase 3's rows (local and hosted), in their places, at ${P3_MINIMUMS_FILE}'s counts:`
+		)
+	);
+	assert.ok(report.includes('  P3-H1: Hosted 1'));
+	assert.ok(report.includes('  P3-E16: this check, both parts'));
+	assert.ok(report.includes('    P2-E13: Chromium 3; Mounted 1; Units 1'));
+	assert.deepEqual(observed, p6All().minimums);
+	assert.deepEqual(minimumsShape(6, observed), {
+		m1: p6().minimums,
+		exit: p6ExitMinimums(),
+	});
+});
+
+test('P6-E8: full --phase 6 fails closed on missing desktop run, missing/off-place rows, silent steps, reused phase 3/2 failures, desktop budget, and placeholders', () => {
+	// Missing desktop run fails closed.
+	const { desktop: _, ...noDesktop } = p6All();
+	assert.equal(
+		problemsOf(noDesktop)[0],
+		'phase 6 reads three runs: no loam-desktop.yml run and log were given, the third id'
+	);
+
+	// Mismatched desktop commit fails.
+	const badSha = p6All();
+	badSha.desktop.headSha = 'f'.repeat(40);
+	assert.deepEqual(problemsOf(badSha), [
+		`the runs are of different commits: loam.yml ${'0123456789abcdef'.repeat(2)}01234567, loam-desktop.yml ${'f'.repeat(40)}`,
+	]);
+
+	// Missing P6-I1 or moving P6-M1 to the wrong step fails closed.
+	const wrongStep = p6All();
+	wrongStep.log = without(wrongStep.log, 'P6-I1:').replace(
+		`${LOCATIONS.hostedMounted.job}\t${LOCATIONS.hostedMounted.step}\t`,
+		`${LOCATIONS.mounted.job}\t${LOCATIONS.mounted.step}\t`
+	);
+	assert.deepEqual(problemsOf(wrongStep), [
+		'P6-M1: no passing title in Mounted (hosted relay) ("Hosted development profile", step "Mounted suite through the hosted relay")',
+		'P6-I1: no passing title in Image ("OCI image", step "Build and run the image")',
+	]);
+
+	// Silent macOS installer step fails closed, naming the step and reason.
+	const silentInstaller = p6All();
+	silentInstaller.desktopLog = without(silentInstaller.desktopLog, 'P6-D5: macOS installers');
+	const silentProblems = problemsOf(silentInstaller);
+	assert.ok(
+		silentProblems.includes(
+			'Desktop build on macOS: step "Build the installers" of loam-desktop.yml\'s "Desktop on macOS" printed no Vitest result line; the macOS installer suite printed no result the check can read'
+		),
+		silentProblems.join('\n')
+	);
+	assert.ok(
+		silentProblems.includes(
+			'P6-D5: no passing title in Desktop build on macOS ("Desktop on macOS", step "Build the installers")'
+		)
+	);
+
+	// Condition 3 in desktopLog: a skipped P6-D6 title in Desktop on macOS fails closed, and moving P6-D5 to another desktop step does not count.
+	const desktopCondition3 = p6All();
+	desktopCondition3.desktopLog += `\n${line(LOCATIONS.desktopMacos, ' ↓ test/macos/inbound.test.ts > P6-D6: skipped macOS check')}`;
+	assert.deepEqual(problemsOf(desktopCondition3), [
+		'P6-D6 is marked skip in "Desktop on macOS", step "WKWebView frame-to-IPC barrier (D153 and P6-D4)": ↓ test/macos/inbound.test.ts > P6-D6: skipped macOS check',
+	]);
+
+	const misplacedD5 = p6All();
+	misplacedD5.desktopLog = misplacedD5.desktopLog.replace(
+		line(
+			LOCATIONS.desktopBuildLinux,
+			' ✓ test/installers/p6-d5.test.ts > P6-D5: Linux installers 60ms'
+		),
+		line(LOCATIONS.desktopLinux, ' ✓ test/installers/p6-d5.test.ts > P6-D5: Linux installers 60ms')
+	);
+	assert.ok(
+		problemsOf(misplacedD5).includes(
+			'P6-D5: no passing title in Desktop build on Linux ("Desktop on Linux", step "Build the installers")'
+		)
+	);
+
+	// Reused phase 3 hosted failure (P3-H1) and phase 2 failure (P2-E5) both fail --phase 6 under P6-E8.
+	const reusedFail = p6All();
+	reusedFail.log = without(without(reusedFail.log, 'P3-H1:'), 'P2-E5:');
+	assert.deepEqual(problemsOf(reusedFail), [
+		'P6-E8: P3-H1: no passing title in Hosted ("Hosted development profile", step "Hosted criterion against the development profile")',
+		'P6-E8: P3-E12: P2-E5: no passing title in Units ("Build, unit and Chromium", step "Unit suites with coverage")',
+	]);
+
+	// Dropping a section 14 desktop budget row fails --phase 6 without breaking 6-m1.
+	assert.deepEqual(readBudgetWithin(p6All().log, P6_EXIT_BUDGET_ROWS).problems, []);
+	const missingDesktopBudget = p6All();
+	missingDesktopBudget.log = without(
+		missingDesktopBudget.log,
+		"The desktop's `desktop-move` chunk"
+	);
+	assert.deepEqual(problemsOf(missingDesktopBudget), [
+		'P6-E9: Bundle budget: no "The desktop\'s `desktop-move` chunk" row in the step\'s log',
+	]);
+
+	// Placeholder gating: placeholder: ['exit'] fails --phase 6 while leaving 6-m1 green;
+	// placeholder: ['m1'] fails both; putting an exit row under m1 fails as missing in exit.
+	const dir = mkdtempSync(join(tmpdir(), 'loam-exit-p6-'));
+	const written = join(dir, 'minimums.json');
+	try {
+		const { minimums: _, ...m1Input } = p6();
+		const { minimums: allMins, ...allInput } = p6All();
+		const shapeAll = minimumsShape(6, allMins);
+		const problem = `${written} holds placeholder counts, not a manual run's: set them from the runs' --print-minimums`;
+
+		writeFileSync(written, JSON.stringify({ placeholder: ['exit'], minimums: shapeAll }));
+		assert.deepEqual(checkExit({ ...m1Input, minimumsFiles: { '6-m1': written } }).problems, []);
+		assert.deepEqual(checkExit({ ...allInput, minimumsFiles: { 6: written } }).problems, [problem]);
+
+		writeFileSync(written, JSON.stringify({ placeholder: ['m1'], minimums: shapeAll }));
+		assert.deepEqual(checkExit({ ...m1Input, minimumsFiles: { '6-m1': written } }).problems, [
+			problem,
+		]);
+		assert.deepEqual(checkExit({ ...allInput, minimumsFiles: { 6: written } }).problems, [problem]);
+
+		writeFileSync(written, JSON.stringify({ minimums: shapeAll }));
+		assert.deepEqual(checkExit({ ...allInput, minimumsFiles: { 6: written } }).problems, []);
+
+		const misplaced = {
+			m1: { ...shapeAll.m1, I1: shapeAll.exit.I1 },
+			exit: Object.fromEntries(Object.entries(shapeAll.exit).filter(([row]) => row !== 'I1')),
+		};
+		writeFileSync(written, JSON.stringify({ minimums: misplaced }));
+		assert.deepEqual(checkExit({ ...allInput, minimumsFiles: { 6: written } }).problems, [
+			`P6-I1: ${written} records no minimum for Image`,
+		]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('P6-E8: full phase 6 row table matches spec Section 19 Place column, and committed exit minimums match P6_EXIT_ROWS', () => {
+	const { exit } = readMinimums(P6_MINIMUMS_FILE);
+	assert.equal(minimumsArePlaceholders(P6_MINIMUMS_FILE, 'm1'), false);
+	assert.equal(minimumsArePlaceholders(P6_MINIMUMS_FILE, 'exit'), true);
+	assert.equal(minimumsArePlaceholders(P6_MINIMUMS_FILE, ['m1', 'exit']), true);
+	assert.deepEqual(
+		Object.keys(exit),
+		P6_EXIT_ROWS.map(({ row }) => row)
+	);
+	assert.deepEqual(
+		Object.fromEntries(Object.entries(exit).map(([row, places]) => [row, Object.keys(places)])),
+		Object.fromEntries(P6_EXIT_ROWS.map(({ row, in: places }) => [row, places]))
+	);
+	for (const { row, in: places } of P6_EXIT_ROWS)
+		for (const key of places)
+			assert.ok(exit[row]?.[key] >= 1, `P6-${row} ${key}: ${exit[row]?.[key]}`);
+
+	const spec = readFileSync(join(root, 'endpoints/loam/docs/phases/6-hosts/spec.md'), 'utf8');
+	const section19 = spec.slice(
+		spec.indexOf('## 19. Exit criterion and tests'),
+		spec.indexOf('## 20. Implementation plan')
+	);
+	const rows = section19
+		.split('\n')
+		.filter((entry) => /^\| P6-[EHMIDX]\d+ \|/.test(entry))
+		.map((entry) => entry.split(' | '))
+		.map(([id, , place]) => {
+			if (/The exit step/.test(place)) return [id.slice(5), []];
+			const keys = [];
+			for (const [pattern, expanded] of [
+				[/\bBudget\b/, ['budget']],
+				[/\bUnits\b/, ['units']],
+				[/\bChromium\b/, ['chromium']],
+				[/\bHost path\b/, ['host']],
+				[/\bHosted\b/, ['hosted']],
+				[/\bProduction\b/, ['production']],
+				[/\bMounted\b/, ['hostedMounted']],
+				[/\bImage\b/, ['image']],
+				[/\bDesktop\b(?! macOS| store| build)/, ['desktopLinux', 'desktopWindows']],
+				[/\bDesktop macOS\b/, ['desktopMacos']],
+				[/\bDesktop store\b/, ['desktopStoreLinux', 'desktopStoreWindows', 'desktopStoreMacos']],
+				[/\bDesktop build\b/, ['desktopBuildLinux', 'desktopBuildWindows', 'desktopBuildMacos']],
+			])
+				if (pattern.test(place)) keys.push(...expanded);
+			return [id.slice(5), keys.sort()];
+		});
+	const allRows = [...P6_M1_ROWS, ...P6_EXIT_ROWS];
+	assert.equal(rows.length, allRows.length);
+	// Expand each multi-OS spec place to every OS key so dropping one OS job from P6_EXIT_ROWS fails;
+	// only `hostUnits` collapses into `units` (D162 split).
+	const normalizeUnits = (keys) =>
+		[...new Set(keys.map((key) => (key === 'hostUnits' ? 'units' : key)))].sort();
+	const actual = new Map(allRows.map(({ row, in: places }) => [row, normalizeUnits(places)]));
+	for (const [row, expected] of rows) assert.deepEqual(actual.get(row), expected, `P6-${row}`);
+
+	// Parse Section 19's `| Place | Workflow and job | Step |` table and check each location in its own row.
+	const placeTable = new Map(
+		section19
+			.slice(
+				section19.indexOf('| Place | Workflow and job | Step |'),
+				section19.indexOf('| # | Criterion |')
+			)
+			.split('\n')
+			.filter(
+				(entry) =>
+					entry.startsWith('| ') && !entry.startsWith('| Place ') && !entry.startsWith('| --- ')
+			)
+			.map((entry) => {
+				const [, name, jobCol, stepCol] = entry.split('|').map((cell) => cell.trim());
+				return [name, { jobCol, stepCol }];
+			})
+	);
+	for (const [placeName, keys] of [
+		['Units', ['units', 'hostUnits']],
+		['Chromium', ['chromium']],
+		['Host path', ['host']],
+		['Budget', ['budget']],
+		['Hosted', ['hosted']],
+		['Production', ['production']],
+		['Mounted', ['hostedMounted']],
+		['Image', ['image']],
+		['Desktop', ['desktopLinux', 'desktopWindows']],
+		['Desktop macOS', ['desktopMacos']],
+		['Desktop store', ['desktopStoreLinux', 'desktopStoreWindows', 'desktopStoreMacos']],
+		['Desktop build', ['desktopBuildLinux', 'desktopBuildWindows', 'desktopBuildMacos']],
+	]) {
+		const entry = placeTable.get(placeName);
+		assert.ok(entry, `Section 19 Place table missing row "${placeName}"`);
+		for (const key of keys) {
+			assert.ok(entry.jobCol.includes(`\`${LOCATIONS[key].job}\``), `${placeName} job for ${key}`);
+			assert.ok(
+				entry.stepCol.includes(`\`${LOCATIONS[key].step}\``),
+				`${placeName} step for ${key}`
+			);
+		}
 	}
 });

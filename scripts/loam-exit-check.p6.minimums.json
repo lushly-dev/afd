@@ -1,9 +1,10 @@
 {
 	"about": [
-		"The fewest passing titles scripts/loam-exit-check.mjs --phase 6 --milestone m1 accepts for each of M1's rows (phase 6 specification, 5.3 and section 19), by the place its row names, so an exclude, a skipped suite or a deleted file cannot pass unnoticed. P6-E8 is the check itself and E9's budget has no count.",
-		"Each is the count a full run observed. When exit tests are added or removed on purpose, run the check on a run that has them with --phase 6 --milestone m1 --print-minimums, and copy the counts it prints here in the same pull request, saying why each changed."
+		"The fewest passing titles scripts/loam-exit-check.mjs accepts for each phase 6 row (phase 6 specification, 5.3 and section 19), by the place its row names, so an exclude, a skipped suite or a deleted file cannot pass unnoticed. `m1` holds milestone M1's rows (`--phase 6 --milestone m1`); `exit` holds the post-M1 rows (M2, M3, M4 and P6-X1) read together with `m1` under `--phase 6`. P6-E8 is the check itself (reusing phase 3 and phase 2 under `--phase 6`) and E9's budget has no count.",
+		"Each is the count a full run observed. When exit tests are added or removed on purpose, run the check on a run that has them with --phase 6 --print-minimums (or --milestone m1), and copy the counts it prints here in the same pull request, saying why each changed."
 	],
-	"observed": "loam.yml run 45289167638 and ci.yml run 45289171400, both workflow_dispatch on main at 4197b2ad, attempt 1, 2026-11-23, after step 7's prep 4 (#2359)",
+	"placeholder": ["exit"],
+	"observed": "m1: loam.yml run 45289167638 and ci.yml run 45289171400, both workflow_dispatch on main at 4197b2ad, attempt 1, 2026-11-23, after step 7's prep 4 (#2359); exit: placeholder until step 13's manual runs on main",
 	"minimums": {
 		"m1": {
 			"E1": {
@@ -53,6 +54,68 @@
 				"hosted": 2
 			},
 			"H8": {
+				"hosted": 1
+			}
+		},
+		"exit": {
+			"E6": {
+				"hostUnits": 1
+			},
+			"H9": {
+				"production": 1
+			},
+			"H10": {
+				"production": 1
+			},
+			"H11": {
+				"hosted": 1
+			},
+			"M1": {
+				"hostedMounted": 1
+			},
+			"I1": {
+				"image": 1
+			},
+			"D1": {
+				"desktopLinux": 1,
+				"desktopWindows": 1
+			},
+			"D2": {
+				"desktopLinux": 1,
+				"desktopWindows": 1
+			},
+			"D3": {
+				"desktopLinux": 1,
+				"desktopWindows": 1
+			},
+			"D4": {
+				"desktopLinux": 1,
+				"desktopWindows": 1,
+				"desktopMacos": 1
+			},
+			"D5": {
+				"desktopBuildLinux": 1,
+				"desktopBuildWindows": 1,
+				"desktopBuildMacos": 1
+			},
+			"D6": {
+				"desktopLinux": 1,
+				"desktopWindows": 1,
+				"desktopMacos": 1
+			},
+			"D7": {
+				"desktopLinux": 1,
+				"desktopWindows": 1,
+				"desktopMacos": 1
+			},
+			"D8": {
+				"desktopLinux": 1,
+				"desktopWindows": 1,
+				"desktopStoreLinux": 1,
+				"desktopStoreWindows": 1,
+				"desktopStoreMacos": 1
+			},
+			"X1": {
 				"hosted": 1
 			}
 		}
