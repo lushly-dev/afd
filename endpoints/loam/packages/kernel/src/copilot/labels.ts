@@ -33,6 +33,8 @@ export interface ResultLabelsV1 {
 	sources: string[];
 	/** A unit's result (7.3), which the parent is never given, so its content taints nothing. */
 	unit?: true;
+	/** Set when a unit result came from a confirmed run or a stored outcome, which is never composed (#3584). */
+	confirmed?: true;
 }
 
 /** What labelling needs to know of the command that answered. */
@@ -126,7 +128,7 @@ export const KERNEL_ANSWERS: ReadonlySet<KernelAnswerCode> = new Set<KernelAnswe
 ]);
 
 /** Set by phase 4's confirmations on a stored outcome answered again (`confirmation-parts.ts`'s `STORED`). */
-const STORED = Symbol.for('dev.loam/stored');
+export const STORED = Symbol.for('dev.loam/stored');
 
 /** The instance a mounted result names as its server, as only `parseMountedResult` sets it, or undefined. */
 const serverOf = (result: CommandResult): string | undefined => {

@@ -18,7 +18,7 @@ import {
 	type ScopeV1,
 	settingsOver,
 } from './index.js';
-import { createPeer, RpcAborted, RpcFailure, type RpcPeer } from './rpc.js';
+import { createPeer, createPortPeer, RpcAborted, RpcFailure, type RpcPeer } from './rpc.js';
 
 /** The MCP Apps version a view and the shell speak. */
 const PROTOCOL_VERSION = '2026-01-26';
@@ -377,10 +377,13 @@ function callContext(peer: RpcPeer, { callId, context }: HandlerCallParams): App
 export function serveHandlers(definition: AppDefinitionV1): void {
 	const peer = createPeer();
 	peer.handle('ping', () => ({}));
-	peer.handle('dev.loam/handler-call', async (params) => {
+	peer.handle('dev.loam/handler-call', async (params, ports) => {
 		const call = params as HandlerCallParams;
+		const callPort = ports[0];
+		const callPeer = callPort ? createPortPeer(callPort) : undefined;
 		const handler = definition.handlers[call.command];
 		if (!handler) {
+			callPeer?.close();
 			return failure({
 				code: 'APP_HANDLER_MISSING',
 				message: `The module has no handler for \`${call.command}\`.`,
@@ -388,7 +391,8 @@ export function serveHandlers(definition: AppDefinitionV1): void {
 			});
 		}
 		try {
-			return await handler(call.input as never, callContext(peer, call));
+			// When the host transferred a per-call MessagePort, all store and tools/call requests use it (#860).
+			return await handler(call.input as never, callContext(callPeer ?? peer, call));
 		} catch (cause) {
 			// The shell's own refusal of a request the handler made, as its store's `QUOTA_EXCEEDED`: the refusal itself,
 			// with its code and details, as a native handler's is (phase 4 specification, section 11).
@@ -406,6 +410,8 @@ export function serveHandlers(definition: AppDefinitionV1): void {
 				suggestion:
 					"A handler returns `failure(...)`; read the handler frame's console, and fix the code that threw.",
 			});
+		} finally {
+			callPeer?.close();
 		}
 	});
 	peer.notify('dev.loam/handlers-ready', {

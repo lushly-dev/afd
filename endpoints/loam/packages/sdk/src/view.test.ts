@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineApp, failure, success } from './index.js';
+import { createPortPeer, RpcAborted } from './rpc.js';
 import { connectView, mulberry32, serveHandlers } from './view.js';
 
 interface Message {
@@ -20,7 +21,9 @@ type Responder = (message: Message) => unknown;
 
 function installWindow(respond: Record<string, Responder> = {}) {
 	const posted: Message[] = [];
-	const listeners = new Set<(event: { source: unknown; data: unknown }) => void>();
+	const listeners = new Set<
+		(event: { source: unknown; data: unknown; ports?: readonly MessagePort[] }) => void
+	>();
 	const parent = {
 		postMessage(message: Message) {
 			posted.push(message);
@@ -37,8 +40,12 @@ function installWindow(respond: Record<string, Responder> = {}) {
 			});
 		},
 	};
-	const deliver = (data: unknown, source: unknown = parent): void => {
-		for (const listener of listeners) listener({ source, data });
+	const deliver = (
+		data: unknown,
+		source: unknown = parent,
+		ports?: readonly MessagePort[]
+	): void => {
+		for (const listener of listeners) listener({ source, data, ...(ports ? { ports } : {}) });
 	};
 	const properties = new Map<string, string>();
 	const styles: Array<{ dataset: Record<string, string>; textContent: string }> = [];
@@ -586,6 +593,127 @@ describe('serveHandlers', () => {
 		deliver(call('hello-refuse', {}));
 		await tick();
 		expect(posted.at(-1)).toMatchObject({ result: { error: { code: 'NOPE' } } });
+	});
+
+	it('routes each concurrent handler call over its own transferred MessagePort (#860)', async () => {
+		const { posted, deliver } = installWindow();
+		const portCalls: Record<string, unknown[]> = { a: [], b: [] };
+		let releaseA!: () => void;
+		const gateA = new Promise<void>((resolve) => {
+			releaseA = resolve;
+		});
+		const attachHostPort = (label: 'a' | 'b', hostPort: MessagePort) => {
+			hostPort.addEventListener('message', (event) => {
+				const msg = event.data as { id?: number; method?: string; params?: unknown };
+				portCalls[label]?.push({ method: msg.method, params: msg.params });
+				hostPort.postMessage({
+					jsonrpc: '2.0',
+					id: msg.id,
+					result:
+						msg.method === 'tools/call'
+							? { structuredContent: success(`nested-${label}`) }
+							: `val-${label}`,
+				});
+			});
+			hostPort.start();
+		};
+		let doneA!: () => void;
+		let doneB!: () => void;
+		const finishedA = new Promise<void>((resolve) => {
+			doneA = resolve;
+		});
+		const finishedB = new Promise<void>((resolve) => {
+			doneB = resolve;
+		});
+		serveHandlers({
+			sdk: 1,
+			handlers: {
+				'hello-a': async (_input, context) => {
+					await gateA;
+					const got = await context.store?.get('k');
+					const nested = await context.client.call('hello-list');
+					doneA();
+					return success({ got, nested: nested.data });
+				},
+				'hello-b': async (_input, context) => {
+					const got = await context.store?.get('k');
+					releaseA();
+					doneB();
+					return success({ got });
+				},
+			},
+		});
+		const chA = new MessageChannel();
+		const chB = new MessageChannel();
+		try {
+			attachHostPort('a', chA.port1);
+			attachHostPort('b', chB.port1);
+			const sendWithPort = (id: string, callId: string, command: string, port: MessagePort) => {
+				deliver(
+					{
+						jsonrpc: '2.0',
+						id,
+						method: 'dev.loam/handler-call',
+						params: {
+							callId,
+							command,
+							input: {},
+							context: { traceId: callId, config: {}, grants: ['store'] },
+						},
+					},
+					undefined,
+					[port]
+				);
+			};
+			const beforeWindowPosts = posted.length;
+			sendWithPort('rpc-a', 'c-a', 'hello-a', chA.port2);
+			sendWithPort('rpc-b', 'c-b', 'hello-b', chB.port2);
+			await Promise.all([finishedA, finishedB]);
+			await tick();
+			const sharedRequests = posted
+				.slice(beforeWindowPosts)
+				.filter((m) => m.method === 'dev.loam/store' || m.method === 'tools/call');
+			expect(sharedRequests).toEqual([]);
+			expect(portCalls.a).toEqual([
+				{ method: 'dev.loam/store', params: { callId: 'c-a', op: 'get', key: 'k' } },
+				{
+					method: 'tools/call',
+					params: { name: 'hello-list', arguments: {}, _meta: { 'dev.loam/call': 'c-a' } },
+				},
+			]);
+			expect(portCalls.b).toEqual([
+				{ method: 'dev.loam/store', params: { callId: 'c-b', op: 'get', key: 'k' } },
+			]);
+			expect(posted).toContainEqual({
+				jsonrpc: '2.0',
+				id: 'rpc-a',
+				result: { success: true, data: { got: 'val-a', nested: 'nested-a' } },
+			});
+			expect(posted).toContainEqual({
+				jsonrpc: '2.0',
+				id: 'rpc-b',
+				result: { success: true, data: { got: 'val-b' } },
+			});
+		} finally {
+			chA.port1.close();
+			chA.port2.close();
+			chB.port1.close();
+			chB.port2.close();
+		}
+	});
+
+	it('rejects requests made on a closed port peer immediately with RpcAborted (#860)', async () => {
+		const ch = new MessageChannel();
+		try {
+			const peer = createPortPeer(ch.port2);
+			peer.close();
+			await expect(peer.request('dev.loam/store', { op: 'get', key: 'k' })).rejects.toBeInstanceOf(
+				RpcAborted
+			);
+		} finally {
+			ch.port1.close();
+			ch.port2.close();
+		}
 	});
 });
 

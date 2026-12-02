@@ -308,12 +308,19 @@ export type FrameAdmit = (message: unknown) => FrameRefusal | undefined;
 export interface HandlerFrame {
 	/** Resolves with the frame's command names, from `dev.loam/handlers-ready`. */
 	readonly ready: Promise<string[]>;
+	/**
+	 * Invoke one handler in the frame. `onRequest`, when given, answers that call's own `tools/call`
+	 * and `dev.loam/store` requests over a per-call channel (e.g. a transferred `MessagePort`, #860),
+	 * ignoring any caller-supplied `callId`, refusing requests on the shared frame channel, and
+	 * closing the per-call binding as soon as the call settles.
+	 */
 	call(
 		request: { callId: string; command: string; input: unknown; context: unknown },
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		onRequest?: (method: string, params: unknown) => Promise<unknown>
 	): Promise<CommandResult>;
 	/**
-	 * The frame's `tools/call` and `dev.loam/store`, answered by the kernel. A refusal rejects with a
+	 * Requests sent on the shared frame channel outside any per-call port. A refusal rejects with a
 	 * `LoamKernelError`; its `details.rpcCode` is the JSON-RPC code to answer with, and its `code`
 	 * and `suggestion` go in the error's `data`.
 	 */

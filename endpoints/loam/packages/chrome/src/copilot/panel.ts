@@ -130,6 +130,9 @@ const styles = css`
 		white-space: pre-wrap;
 		font-family: var(--violet-font-family-mono);
 	}
+	.card-preview {
+		white-space: pre-wrap;
+	}
 	.card-why,
 	.card-ended,
 	.group-reason {
@@ -150,7 +153,8 @@ const styles = css`
 		flex-wrap: wrap;
 		gap: var(--violet-space-inline-group);
 	}
-	.suggestion {
+	.suggestion,
+	.unit-failure {
 		display: flex;
 		flex-direction: column;
 		align-items: flex-start;

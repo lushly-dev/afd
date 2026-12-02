@@ -19,8 +19,19 @@
 import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
-import { type LabelledCommandV1, labelResult, mergeLabels, type ResultLabelsV1 } from './labels.js';
-import type { CopilotDelegationV1, CopilotSessionV1, CopilotTraceV1 } from './types.js';
+import {
+	type LabelledCommandV1,
+	labelResult,
+	mergeLabels,
+	type ResultLabelsV1,
+	STORED,
+} from './labels.js';
+import type {
+	CopilotCallV1,
+	CopilotDelegationV1,
+	CopilotSessionV1,
+	CopilotTraceV1,
+} from './types.js';
 import { marksUnit } from './units.js';
 
 /** A confirmed run's labels, by its confirmation's id (5.1, 6.2). */
@@ -91,6 +102,13 @@ export interface Taint {
 		delegation: CopilotDelegationV1,
 		runWrite?: { table: string; id: string; row: Record<string, unknown> }
 	): Promise<CopilotDelegationV1>;
+	/** Replace a withdrawn confirmation id on persisted turn and delegation call entries inside the session queue (#3584). */
+	replaceNotification(
+		session: string,
+		turnTable: string,
+		oldId: string,
+		nextId: string
+	): Promise<void>;
 	/** The labels of a top-level traced call, once, for the agent port's half (3.4). */
 	take(trace: CopilotTraceV1): ResultLabelsV1 | undefined;
 }
@@ -109,8 +127,17 @@ const UNLABELLED: ResultLabelsV1 = Object.freeze({
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const mergeSources = (a: readonly string[], b: readonly string[]) => [...new Set([...a, ...b])];
+
+const putOp = (table: string, id: string, body: unknown) => ({
+	method: 'PUT' as const,
+	path: `/${table}/${encodeURIComponent(id)}`,
+	body,
+});
+
 export function createTaint(deps: TaintDeps): Taint {
 	const { store } = deps;
+	const dlgTable = deps.delegationTable ?? COPILOT_DELEGATION_TABLE;
 	/** The sources nested calls added while a top-level call runs, by its trace (5.3). */
 	const nested = new Map<string, Set<string>>();
 	/** A top-level call's labels until the port's half reads them; bounded, as a refused path may never read. */
@@ -123,16 +150,24 @@ export function createTaint(deps: TaintDeps): Taint {
 		return (row?.taint ?? []).map((each) => each.source);
 	}
 
+	function serialize<T>(session: string, run: () => Promise<T>): Promise<T> {
+		const mine = (writing.get(session) ?? Promise.resolve()).then(run);
+		const settled = mine.catch(() => {});
+		writing.set(session, settled);
+		void settled.then(() => {
+			if (writing.get(session) === settled) writing.delete(session);
+		});
+		return mine;
+	}
+
 	function taint(
 		session: string,
 		sources: readonly string[],
 		at: number,
 		delegationId?: string
 	): Promise<unknown> {
-		const before = writing.get(session) ?? Promise.resolve();
-		const mine = before.then(async () => {
+		return serialize(session, async () => {
 			const row = await store.get<CopilotSessionV1>(deps.sessionTable, session);
-			const dlgTable = deps.delegationTable ?? COPILOT_DELEGATION_TABLE;
 			const dlg =
 				delegationId !== undefined
 					? await store.get<CopilotDelegationV1>(dlgTable, delegationId)
@@ -185,12 +220,6 @@ export function createTaint(deps: TaintDeps): Taint {
 				deps.onDelegationTainted?.(delegationId, addedDlg);
 			}
 		});
-		const settled = mine.catch(() => {});
-		writing.set(session, settled);
-		void settled.then(() => {
-			if (writing.get(session) === settled) writing.delete(session);
-		});
-		return mine;
 	}
 
 	function writeDelegation(
@@ -198,15 +227,13 @@ export function createTaint(deps: TaintDeps): Taint {
 		delegation: CopilotDelegationV1,
 		runWrite?: { table: string; id: string; row: Record<string, unknown> }
 	): Promise<CopilotDelegationV1> {
-		const before = writing.get(session) ?? Promise.resolve();
-		const dlgTable = deps.delegationTable ?? COPILOT_DELEGATION_TABLE;
-		const mine = before.then(async () => {
+		return serialize(session, async () => {
 			const existing = await store.get<CopilotDelegationV1>(dlgTable, delegation.id);
 			// Never let a stale in-flight `'waiting'`/`'running'` write overwrite a terminal `'stopped'` delegation.
 			if (existing?.state === 'stopped' && delegation.state !== 'stopped') {
 				return existing;
 			}
-			const mergedTaint = [...new Set([...(existing?.taint ?? []), ...delegation.taint])];
+			const mergedTaint = mergeSources(existing?.taint ?? [], delegation.taint);
 			const next: CopilotDelegationV1 = {
 				...delegation,
 				taint: mergedTaint,
@@ -214,16 +241,8 @@ export function createTaint(deps: TaintDeps): Taint {
 			};
 			if (runWrite && !existing) {
 				const { summary } = await store.batch([
-					{
-						method: 'PUT' as const,
-						path: `/${dlgTable}/${encodeURIComponent(delegation.id)}`,
-						body: next,
-					},
-					{
-						method: 'PUT' as const,
-						path: `/${runWrite.table}/${encodeURIComponent(runWrite.id)}`,
-						body: runWrite.row,
-					},
+					putOp(dlgTable, delegation.id, next),
+					putOp(runWrite.table, runWrite.id, runWrite.row),
 				]);
 				if (summary.failed > 0)
 					throw new Error(`The store could not write delegation '${delegation.id}'`);
@@ -233,12 +252,6 @@ export function createTaint(deps: TaintDeps): Taint {
 			else await store.create(dlgTable, next as never);
 			return next;
 		});
-		const settled = mine.catch(() => {});
-		writing.set(session, settled);
-		void settled.then(() => {
-			if (writing.get(session) === settled) writing.delete(session);
-		});
-		return mine;
 	}
 
 	/** A stored outcome read back (`confirmation-get`): the labels of the run it was, kept with its id. */
@@ -320,13 +333,18 @@ export function createTaint(deps: TaintDeps): Taint {
 			throw cause;
 		}
 		let labels = labelResult(result, command);
+		// A stored outcome answered again (phase 4's confirmations mark it with its confirmation): read before the unit
+		// branch so a confirmed run's stored outcome never opens as a fresh unit (#3584).
+		const stored = (result as unknown as Record<symbol, unknown>)[STORED];
+		const fromStored = typeof stored === 'string';
 		// A unit (7.3): the port's own call whose vouched result marks one is given to the composer, never the parent, so
 		// its content taints nothing; nor does a unit's submit, whose result the parent never gets. A call an app makes,
-		// or a confirmed run, whose result its caller or the inbox holds, is an ordinary result.
+		// a confirmed run, or a stored outcome answered again is never composed.
 		const unit = top && marksUnit(result, labels, command.instance);
-		// A confirmed run's unit is given to no composer: it taints as its content does, and its kept labels say it was a
-		// unit, so its outcome read back is never given to the parent either (7.3).
-		if (unit && call.confirmation !== undefined) labels = { ...labels, unit: true };
+		// A confirmed run's or stored outcome's unit is given to no composer: it taints as its content does, and its kept
+		// labels say it was a unit, so its outcome read back is never given to the parent either (7.3, #3584).
+		if (unit && (call.confirmation !== undefined || fromStored))
+			labels = { ...labels, unit: true, confirmed: true };
 		else if (top && call.caller === undefined && (deps.submitting?.(trace) === true || unit)) {
 			labels = { ...labels, sources: [], unit: true };
 			taken.set(key, labels);
@@ -357,16 +375,20 @@ export function createTaint(deps: TaintDeps): Taint {
 		}
 		if (name === 'notification-list') {
 			const kept = await inboxLabels(result, trace.session);
-			if (kept) labels = { ...kept, sources: [...new Set([...labels.sources, ...kept.sources])] };
+			if (kept) labels = { ...kept, sources: mergeSources(labels.sources, kept.sources) };
 		}
 		// A stored outcome answered again (phase 4's confirmations mark it with its confirmation): the labels its run kept,
-		// as `confirmation-get` reads them, whatever command answered (the second re-check).
-		const stored = (result as unknown as Record<symbol, unknown>)[Symbol.for('dev.loam/stored')];
-		if (typeof stored === 'string') {
+		// as `confirmation-get` reads them, whatever command answered (the second re-check, #3584).
+		if (fromStored) {
 			const kept = await store.get<OutcomeLabelsV1>(OUTCOME_LABELS_TABLE, stored);
 			const again = kept && kept.session === trace.session ? kept.labels : UNLABELLED;
-			if (again.mode !== 'trusted' || again.sources.length > 0)
-				labels = { ...again, sources: [...new Set([...labels.sources, ...again.sources])] };
+			const wasUnit = labels.unit === true || again.unit === true;
+			if (again.mode !== 'trusted' || again.sources.length > 0 || wasUnit)
+				labels = {
+					...again,
+					sources: mergeSources(labels.sources, again.sources),
+					...(wasUnit ? { unit: true as const, confirmed: true as const } : {}),
+				};
 		}
 		if (name === 'confirmation-get') {
 			const stored = await storedLabels(input, result, trace.session);
@@ -374,7 +396,7 @@ export function createTaint(deps: TaintDeps): Taint {
 				labels =
 					stored.mode === 'trusted' && stored.sources.length === 0
 						? labels
-						: { ...stored, sources: [...new Set([...labels.sources, ...stored.sources])] };
+						: { ...stored, sources: mergeSources(labels.sources, stored.sources) };
 			}
 		}
 		if (!top) {
@@ -390,7 +412,7 @@ export function createTaint(deps: TaintDeps): Taint {
 					mode: 'whole',
 					source: added[0] as string,
 					counts: { content: Math.max(1, labels.counts.content), server: 0, trusted: 0 },
-					sources: [...new Set([...labels.sources, ...added])],
+					sources: mergeSources(labels.sources, added),
 				};
 			} else labels = mergeLabels(labels, added);
 			taken.set(key, labels);
@@ -437,8 +459,7 @@ export function createTaint(deps: TaintDeps): Taint {
 		turnRow: Record<string, unknown>,
 		runWrite?: { table: string; id: string; row: Record<string, unknown> }
 	): Promise<CopilotSessionV1 | undefined> {
-		const before = writing.get(session) ?? Promise.resolve();
-		const mine = before.then(async () => {
+		return serialize(session, async () => {
 			const row = await store.get<CopilotSessionV1>(deps.sessionTable, session);
 			if (!row) return undefined;
 			const known = new Set(row.taint.map((each) => each.source));
@@ -455,35 +476,39 @@ export function createTaint(deps: TaintDeps): Taint {
 				return row;
 			}
 			const ops: Array<{ method: 'PUT'; path: string; body: unknown }> = [];
-			if (added.length > 0) {
-				ops.push({
-					method: 'PUT',
-					path: `/${deps.sessionTable}/${encodeURIComponent(session)}`,
-					body: updated,
-				});
-			}
-			ops.push({
-				method: 'PUT',
-				path: `/${turnTable}/${encodeURIComponent(turnId)}`,
-				body: turnRow,
-			});
-			if (runWrite) {
-				ops.push({
-					method: 'PUT',
-					path: `/${runWrite.table}/${encodeURIComponent(runWrite.id)}`,
-					body: runWrite.row,
-				});
-			}
+			if (added.length > 0) ops.push(putOp(deps.sessionTable, session, updated));
+			ops.push(putOp(turnTable, turnId, turnRow));
+			if (runWrite) ops.push(putOp(runWrite.table, runWrite.id, runWrite.row));
 			const { summary } = await store.batch(ops);
 			if (summary.failed > 0) throw new Error(`The store could not write turn '${turnId}'`);
 			return updated;
 		});
-		const settled = mine.catch(() => {});
-		writing.set(session, settled);
-		void settled.then(() => {
-			if (writing.get(session) === settled) writing.delete(session);
+	}
+
+	function replaceNotification(
+		session: string,
+		turnTable: string,
+		oldId: string,
+		nextId: string
+	): Promise<void> {
+		return serialize(session, async () => {
+			for (const table of [turnTable, dlgTable]) {
+				const rows = (
+					await store.list<{ id: string; session: string; calls: CopilotCallV1[] }>(table, {
+						session,
+					} as never)
+				).data;
+				for (const item of rows) {
+					if (item.session !== session || !item.calls.some((c) => c.notification === oldId))
+						continue;
+					await store.update(table, item.id, {
+						calls: item.calls.map((c) =>
+							c.notification === oldId ? { ...c, notification: nextId } : c
+						),
+					} as never);
+				}
+			}
 		});
-		return mine;
 	}
 
 	return {
@@ -491,6 +516,7 @@ export function createTaint(deps: TaintDeps): Taint {
 		sourcesOf,
 		commitTurn,
 		writeDelegation,
+		replaceNotification,
 		take(trace) {
 			const key = keyOf(trace);
 			const labels = taken.get(key);

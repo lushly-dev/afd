@@ -104,4 +104,50 @@ describe('the channel gate (section 11)', () => {
 			},
 		});
 	});
+
+	it('serves a per-call MessagePort with admit enforcement and closes it on stop or channel close (#860)', async () => {
+		const admit = vi.fn<FrameAdmit>((message) =>
+			JSON.stringify(message).length > 120 ? REFUSED : undefined
+		);
+		const { channel } = open(admit);
+		const onRequest = vi.fn(async (method: string, params: unknown) => ({ method, params }));
+		const { port1, port2 } = new MessageChannel();
+		const replies: unknown[] = [];
+		port2.addEventListener('message', (event) => replies.push(event.data));
+		port2.start();
+		const stop = channel.servePort(port1, onRequest);
+
+		// Oversized message on the per-call port is refused by `admit` before `onRequest` runs.
+		port2.postMessage({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'dev.loam/store',
+			params: { pad: 'x'.repeat(200) },
+		});
+		// Admitted message reaches this call's handler.
+		port2.postMessage({ jsonrpc: '2.0', id: 2, method: 'dev.loam/store', params: { op: 'list' } });
+		await vi.waitFor(() => expect(replies).toHaveLength(2));
+		expect(replies[0]).toEqual({
+			jsonrpc: '2.0',
+			id: 1,
+			error: {
+				code: -32600,
+				message: REFUSED.message,
+				data: { code: 'INPUT_TOO_LARGE', suggestion: 'Send less', details: { limit: 65_536 } },
+			},
+		});
+		expect(replies[1]).toEqual({
+			jsonrpc: '2.0',
+			id: 2,
+			result: { method: 'dev.loam/store', params: { op: 'list' } },
+		});
+		expect(onRequest).toHaveBeenCalledTimes(1);
+
+		// Once stopped, further messages on the port are ignored.
+		stop();
+		port2.postMessage({ jsonrpc: '2.0', id: 3, method: 'dev.loam/store', params: { op: 'list' } });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(onRequest).toHaveBeenCalledTimes(1);
+		port2.close();
+	});
 });

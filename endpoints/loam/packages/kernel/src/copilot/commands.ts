@@ -1459,6 +1459,8 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			}
 			// A waiting turn hears its confirmation end, and continues once all have (3.5).
 			if (event === 'withdrawn' && replacedBy !== undefined && session !== undefined) {
+				await waiting.get(session)?.settling;
+				await taint.replaceNotification(session, COPILOT_TURN_TABLE, row.id, replacedBy.id);
 				if (waiting.get(session)?.pending.has(replacedBy.id)) void check(session);
 				return;
 			}

@@ -262,14 +262,12 @@ describe('the handler frame (6.3, D61)', () => {
 		) as typeof manifest.commands;
 		let answer: unknown;
 		const frame = fakeFrame({
-			async call({ callId }) {
-				answer = await frame
-					.ask?.('tools/call', {
-						name: 'probev-list',
-						arguments: {},
-						_meta: { 'dev.loam/call': callId },
-					})
-					.catch((refusal: unknown) => refusal);
+			async call({ callId }, _signal, onRequest) {
+				answer = await onRequest?.('tools/call', {
+					name: 'probev-list',
+					arguments: {},
+					_meta: { 'dev.loam/call': callId },
+				}).catch((refusal: unknown) => refusal);
 				return { success: true, data: {} };
 			},
 		});
@@ -349,9 +347,9 @@ describe('the handler frame (6.3, D61)', () => {
 	it('refuses malformed frame requests with -32602, and names no value', async () => {
 		let answers: unknown[] = [];
 		const frame = fakeFrame({
-			async call({ callId }) {
+			async call({ callId }, _signal, onRequest) {
 				const ask = (method: string, params: Record<string, unknown>) =>
-					(frame.ask as NonNullable<typeof frame.ask>)(method, { callId, ...params }).catch(
+					(onRequest as NonNullable<typeof onRequest>)(method, { callId, ...params }).catch(
 						(refusal: unknown) => refusal
 					);
 				answers = await Promise.all([
@@ -424,8 +422,8 @@ describe('the handler frame (6.3, D61)', () => {
 	it('refuses arguments and stored values that are not JSON', async () => {
 		const frame = fakeFrame();
 		let asked: Array<Promise<unknown>> = [];
-		frame.call = async ({ callId }) => {
-			const ask = frame.ask as NonNullable<typeof frame.ask>;
+		frame.call = async ({ callId }, _signal, onRequest) => {
+			const ask = onRequest as NonNullable<typeof onRequest>;
 			asked = [
 				ask('tools/call', {
 					name: 'probev-list',
@@ -554,5 +552,138 @@ describe('the handler frame (6.3, D61)', () => {
 		await kernel.call('probev-list');
 		await kernel.dispose();
 		expect(frame.closed).toBe(1);
+	});
+
+	it('prevents a concurrent query call from borrowing a mutation call’s store write permission (#860)', async () => {
+		let mutCallId = '';
+		let mutOnRequest: ((method: string, params: unknown) => Promise<unknown>) | undefined;
+		let queryPutError: unknown;
+		let releaseMutation!: () => void;
+		const mutationHeld = new Promise<void>((resolve) => {
+			releaseMutation = resolve;
+		});
+		let mutationStarted!: () => void;
+		const onMutationStarted = new Promise<void>((resolve) => {
+			mutationStarted = resolve;
+		});
+		const frame = fakeFrame({
+			async call({ callId, command }, _signal, onRequest) {
+				if (command === 'probev-note') {
+					mutCallId = callId;
+					mutOnRequest = onRequest;
+					mutationStarted();
+					await mutationHeld;
+					// The mutation's own per-call channel still writes even if params.callId is forged.
+					await onRequest?.('dev.loam/store', {
+						callId: 'wrong-id',
+						op: 'put',
+						key: 'legit',
+						value: 'ok',
+					});
+					return { success: true, data: { wrote: true } };
+				}
+				await onMutationStarted;
+				// Supplying the in-flight mutation's callId on the query's own port must be refused.
+				queryPutError = await onRequest?.('dev.loam/store', {
+					callId: mutCallId,
+					op: 'put',
+					key: 'hijack',
+					value: 'bad',
+				}).catch((cause: unknown) => cause);
+				releaseMutation();
+				return { success: true, data: {} };
+			},
+		});
+		const { kernel } = await boot(ports({ openHandlerFrame: () => Promise.resolve(frame) }));
+		const [mutRes, qryRes] = await Promise.all([
+			kernel.call('probev-note', { text: 'one' }),
+			kernel.call('probev-list'),
+		]);
+		expect(mutRes.success).toBe(true);
+		expect(qryRes.success).toBe(true);
+		expect(queryPutError).toMatchObject({
+			code: 'STORE_WRITE_IN_QUERY',
+			details: { rpcCode: -32601 },
+		});
+		// After settlement, the mutation's per-call channel is closed and refuses further requests.
+		await expect(
+			mutOnRequest?.('dev.loam/store', { callId: mutCallId, op: 'get', key: 'legit' })
+		).rejects.toMatchObject({ code: 'HANDLER_NO_CALL', details: { rpcCode: -32600 } });
+	});
+
+	it('prevents a concurrent call from borrowing another call’s parent trace via tools/call (#860)', async () => {
+		let callBId = '';
+		let bStarted!: () => void;
+		const onBStarted = new Promise<void>((resolve) => {
+			bStarted = resolve;
+		});
+		let releaseB!: () => void;
+		const holdB = new Promise<void>((resolve) => {
+			releaseB = resolve;
+		});
+		const frame = fakeFrame({
+			async call({ callId, command, input }, _signal, onRequest) {
+				if (command === 'probev-note') {
+					callBId = callId;
+					bStarted();
+					await holdB;
+					return { success: true, data: { callId } };
+				}
+				if (command === 'probev-count') {
+					await onBStarted;
+					// Forges call B's id in _meta['dev.loam/call']; must still inherit call A's parent trace.
+					await onRequest?.('tools/call', {
+						name: 'probev-list',
+						arguments: {},
+						_meta: { 'dev.loam/call': callBId },
+					});
+					releaseB();
+					return { success: true, data: { count: 1 } };
+				}
+				return { success: true, data: input ?? {} };
+			},
+		});
+		const { kernel, journal } = await boot(
+			ports({ openHandlerFrame: () => Promise.resolve(frame) })
+		);
+		await Promise.all([kernel.call('probev-note', { text: 'b' }), kernel.call('probev-count')]);
+		const entries = await journal.read();
+		const countEntry = entries.find((e) => e.command === 'probev-count');
+		const addEntry = entries.find((e) => e.command === 'probev-note');
+		const nestedList = entries.find((e) => e.command === 'probev-list');
+		expect(countEntry?.traceId).toBeDefined();
+		expect(addEntry?.traceId).toBeDefined();
+		expect(nestedList?.context?.parent).toBe(countEntry?.traceId);
+		expect(nestedList?.context?.parent).not.toBe(addEntry?.traceId);
+	});
+
+	it('refuses dev.loam/store and tools/call on the shared frame channel even while a call is in flight (#860)', async () => {
+		let sharedStoreError: unknown;
+		let sharedToolError: unknown;
+		const frame = fakeFrame({
+			async call({ callId }) {
+				sharedStoreError = await frame
+					.ask?.('dev.loam/store', { callId, op: 'put', key: 'x', value: 1 })
+					.catch((cause: unknown) => cause);
+				sharedToolError = await frame
+					.ask?.('tools/call', {
+						name: 'probev-list',
+						arguments: {},
+						_meta: { 'dev.loam/call': callId },
+					})
+					.catch((cause: unknown) => cause);
+				return { success: true, data: {} };
+			},
+		});
+		const { kernel } = await boot(ports({ openHandlerFrame: () => Promise.resolve(frame) }));
+		await kernel.call('probev-note', { text: 'shared-channel-test' });
+		expect(sharedStoreError).toMatchObject({
+			code: 'HANDLER_NO_CALL',
+			details: { rpcCode: -32600 },
+		});
+		expect(sharedToolError).toMatchObject({
+			code: 'HANDLER_NO_CALL',
+			details: { rpcCode: -32600 },
+		});
 	});
 });

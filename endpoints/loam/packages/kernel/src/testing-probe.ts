@@ -349,10 +349,11 @@ export function inProcessFrame(definition: AppDefinitionV1): HandlerFrame {
 			answer = handler;
 		},
 		close() {},
-		async call({ callId, command, input, context }) {
+		async call({ callId, command, input, context }, _signal, onRequest) {
+			const ask = onRequest ?? answer;
 			const { traceId, now, randomSeed, config, grants, scope } = context as FrameCallContext;
 			const request = (op: string, rest: Record<string, unknown>) =>
-				answer('dev.loam/store', { callId, op, ...rest });
+				ask('dev.loam/store', { callId, op, ...rest });
 			const store: AppStoreV1 = {
 				get: async <T>(key: string) => (await request('get', { key })) as T | undefined,
 				put: async (key, value) => {
@@ -385,7 +386,7 @@ export function inProcessFrame(definition: AppDefinitionV1): HandlerFrame {
 					client: {
 						async call<T>(name: string, args?: unknown, options?: { level?: 'workspace' }) {
 							try {
-								const reply = (await answer('tools/call', {
+								const reply = (await ask('tools/call', {
 									name,
 									arguments: args ?? {},
 									_meta: {

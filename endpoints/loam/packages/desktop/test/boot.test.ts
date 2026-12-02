@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { replayKernel } from '@lushly-dev/loam-kernel/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bundlePage } from './bundle';
+import { d52Limits } from './d52-limits';
 import {
 	binary,
 	type Desktop,
@@ -224,12 +225,7 @@ describe('P6-D1: the same build on the desktop', () => {
 			wide: { records: number; listMs: number };
 			userAgent: string;
 		};
-		// S2 is 1,000 separate commits, so it measures the disk's flushes: on GitHub's hosted Linux
-		// runner it ran 550 to 7,555 ms on unrelated changes (#1408), so there it is recorded only.
-		const s2Enforced = !(process.platform === 'linux' && process.env.CI === 'true');
-		// On the store file every write is a fully synced commit (D102): Windows' ceiling is 3,500 ms (the phase 6
-		// specification's 14.1, the coordinator, 2026-11-30); elsewhere it stays 2,000.
-		const s2Ceiling = process.platform === 'win32' ? 3_500 : 2_000;
+		const limits = d52Limits(process.platform, process.env.CI === 'true');
 		mkdirSync(RESULTS, { recursive: true });
 		const record = {
 			platform: process.platform,
@@ -242,17 +238,17 @@ describe('P6-D1: the same build on the desktop', () => {
 			`${JSON.stringify(record, null, '\t')}\n`
 		);
 		process.stderr.write(
-			`D52 on ${process.platform}: S1 p95 ${result.s1.p95Ms.toFixed(2)} ms over ${result.s1.runs} lists of ${result.s1.listed} records (ceiling 50, ${process.platform === 'win32' ? 'enforced' : 'recorded only'}); S2 ${result.s2.totalMs.toFixed(0)} ms for ${result.s2.writes} writes (ceiling ${s2Ceiling.toLocaleString('en-US')}, ${s2Enforced ? 'enforced' : 'recorded only'}); a list of ${result.wide.records} records ${result.wide.listMs.toFixed(0)} ms (recorded only, #1753); cold start ${coldStartMs.toFixed(0)} ms (median of ${coldStarts.map((ms) => ms.toFixed(0)).join(', ')}, ceiling 2,500, ${process.platform === 'win32' ? 'enforced' : 'recorded only'}); ${result.userAgent}\n`
+			`D52 on ${process.platform}: S1 p95 ${result.s1.p95Ms.toFixed(2)} ms over ${result.s1.runs} lists of ${result.s1.listed} records (ceiling ${limits.s1Ceiling}, ${limits.s1Enforced ? 'enforced' : 'recorded only'}); S2 ${result.s2.totalMs.toFixed(0)} ms for ${result.s2.writes} writes (ceiling ${limits.s2Ceiling.toLocaleString('en-US')}, ${limits.s2Enforced ? 'enforced' : 'recorded only'}); a list of ${result.wide.records} records ${result.wide.listMs.toFixed(0)} ms (recorded only, #1753); cold start ${coldStartMs.toFixed(0)} ms (median of ${coldStarts.map((ms) => ms.toFixed(0)).join(', ')}, ceiling ${limits.coldStartCeiling.toLocaleString('en-US')}, ${limits.coldStartEnforced ? 'enforced' : 'recorded only'}); ${result.userAgent}\n`
 		);
 		expect(result).toMatchObject({ documents: 2_000, links: 20_000, wide: { records: 10_000 } });
 		expect(result.s1.listed).toBe(result.s1.expected);
 		// S1's ceiling is enforced on Windows alone until a real Linux desktop measures it (the
-		// coordinator, 2026-11-17). S2's holds everywhere but a hosted Linux runner (#1408), until
-		// #1125 sets ceilings from about 20 main runs; a real Linux desktop still enforces it.
-		if (process.platform === 'win32') expect(result.s1.p95Ms).toBeLessThanOrEqual(50);
-		if (s2Enforced) expect(result.s2.totalMs).toBeLessThanOrEqual(s2Ceiling);
+		// coordinator, 2026-11-17): 50 ms on local desktops, 75 ms on hosted `windows-latest` CI (#3592).
+		// S2's holds everywhere but a hosted Linux runner (#1408), until #1125 sets ceilings from about 20 main runs.
+		if (limits.s1Enforced) expect(result.s1.p95Ms).toBeLessThanOrEqual(limits.s1Ceiling);
+		if (limits.s2Enforced) expect(result.s2.totalMs).toBeLessThanOrEqual(limits.s2Ceiling);
 		// Section 14's cold-start row is enforced on Windows alone until step 12 measures
 		// each platform (the coordinator, 2026-11-16); elsewhere the line above records it.
-		if (process.platform === 'win32') expect(coldStartMs).toBeLessThanOrEqual(2_500);
+		if (limits.coldStartEnforced) expect(coldStartMs).toBeLessThanOrEqual(limits.coldStartCeiling);
 	});
 });

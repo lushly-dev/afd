@@ -1374,19 +1374,14 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		oldId: string,
 		next: { id: string; expiresAt: number }
 	): void {
-		const active = activeBySession.get(sessionId);
-		if (active?.pending.delete(oldId)) {
-			active.pending.set(next.id, next.expiresAt);
-			for (const call of active.record.calls) {
+		for (const item of [
+			activeBySession.get(sessionId),
+			...(waitingBySession.get(sessionId) ?? []),
+		]) {
+			if (!item) continue;
+			if (item.pending.delete(oldId)) item.pending.set(next.id, next.expiresAt);
+			for (const call of item.record.calls) {
 				if (call.notification === oldId) call.notification = next.id;
-			}
-		}
-		for (const held of waitingBySession.get(sessionId) ?? []) {
-			if (held.pending.delete(oldId)) {
-				held.pending.set(next.id, next.expiresAt);
-				for (const call of held.record.calls) {
-					if (call.notification === oldId) call.notification = next.id;
-				}
 			}
 		}
 	}

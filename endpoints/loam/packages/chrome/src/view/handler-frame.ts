@@ -41,13 +41,20 @@ export function openHandlerFrame(options: HandlerFrameOptions): HandlerFrame {
 	options.document.body.append(frame);
 	return {
 		ready,
-		async call(request, signal) {
+		async call(request, signal, onRequest) {
+			const { port1, port2 } = new MessageChannel();
+			const stopPort = channel.servePort(port1, onRequest);
 			try {
-				return (await channel.request('dev.loam/handler-call', request, signal)) as HandlerResult;
+				return (await channel.request('dev.loam/handler-call', request, signal, [
+					port2,
+				])) as HandlerResult;
 			} catch (cause) {
 				// A frame's answer that is no result, whatever it says: the kernel reports it, without its text.
 				if (cause instanceof ChannelError) return undefined as unknown as HandlerResult;
 				throw cause;
+			} finally {
+				stopPort();
+				port2.close();
 			}
 		},
 		onRequest(handler) {

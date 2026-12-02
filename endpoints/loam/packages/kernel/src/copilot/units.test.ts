@@ -631,6 +631,131 @@ describe('P5-A7: a turn’s units (4.4)', () => {
 		expect(units.composing(trace.session, 1, 'u2')).toBeUndefined();
 	});
 
+	it('records a safe failure reason on failed unit calls and clears it on composed (#3584)', async () => {
+		const trace = { session: 'cps_0000000000000001', turn: 1, call: 'cpc_1' };
+		const makeWithSubmit = (submitResult: CommandResult) =>
+			createUnits({
+				instanceOf: (name) => (name.startsWith('mailfix-') ? 'mailfix' : undefined),
+				commandOfTool: (of, tool) => (of === 'mailfix' ? tool : undefined),
+				mountOf: () => ({ named: true }),
+				heldBy: () => undefined,
+				declares: () => false,
+				callAsCopilot: async () => submitResult,
+				forget() {},
+			});
+		// Invalid marker records UNIT_INVALID.
+		const invalid = makeWithSubmit({ success: true }).open(
+			'mailfix-replyset-next',
+			{ success: true, data: { 'dev.loam/unit': { id: '' } } } as CommandResult,
+			trace
+		);
+		expect(invalid.unit).toMatchObject({ state: 'failed', reason: 'UNIT_INVALID' });
+		// Known safe kernel refusal code is preserved on submit failure.
+		const refusedUnits = makeWithSubmit({
+			success: false,
+			error: { code: 'AUTONOMY_SUGGEST_ONLY', message: 'suggest', suggestion: 'none' },
+		});
+		const openedRefused = refusedUnits.open('mailfix-replyset-next', result('u-ref'), trace);
+		await refusedUnits.submit(trace.session, 1, 'u-ref', 'Hello', 'workspace');
+		expect(openedRefused.unit).toEqual({
+			id: 'u-ref',
+			state: 'failed',
+			reason: 'AUTONOMY_SUGGEST_ONLY',
+		});
+		// Untrusted server error code maps to fixed UNIT_SUBMIT_FAILED.
+		const serverFailUnits = makeWithSubmit({
+			success: false,
+			error: { code: 'SERVER_SECRET_42', message: 'secret', suggestion: 'none' },
+		});
+		const openedServer = serverFailUnits.open('mailfix-replyset-next', result('u-srv'), trace);
+		await serverFailUnits.submit(trace.session, 1, 'u-srv', 'Hello', 'workspace');
+		expect(openedServer.unit).toEqual({
+			id: 'u-srv',
+			state: 'failed',
+			reason: 'UNIT_SUBMIT_FAILED',
+		});
+		// Composed unit clears reason.
+		const okUnits = makeWithSubmit({ success: true, data: {} });
+		const openedOk = okUnits.open('mailfix-replyset-next', result('u-ok'), trace);
+		await okUnits.submit(trace.session, 1, 'u-ok', 'Hello', 'workspace');
+		expect(openedOk.unit).toEqual({ id: 'u-ok', state: 'composed' });
+		expect(openedOk.unit.reason).toBeUndefined();
+	});
+
+	it('skips taint’s unit branch on STORED outcomes even with no content parts and never composes them (#3584)', async () => {
+		const STORED = Symbol.for('dev.loam/stored');
+		for (const hasContent of [true, false]) {
+			const store = new MemoryAdapter();
+			await store.create('copilot-session', {
+				id: 'cps_0000000000000001',
+				person: 'p',
+				taint: [],
+			} as never);
+			await store.create(OUTCOME_LABELS_TABLE, {
+				id: 'ntf_0000000000000001',
+				person: 'p',
+				session: 'cps_0000000000000001',
+				at: 1,
+				labels: {
+					mode: 'per-part',
+					source: 'mailfix',
+					counts: { content: hasContent ? 1 : 0, server: 1, trusted: 0 },
+					sources: hasContent ? ['mailfix'] : [],
+					unit: true,
+					confirmed: true,
+				},
+			} as never);
+			const taint = createTaint({
+				store,
+				sessionTable: 'copilot-session',
+				commandOf: () => ({ instance: 'mailfix', mounted: true, labels: 'per-part' }),
+				mountWordsOf: () => ({ whole: [], vouched: [] }),
+				personOf: () => 'p',
+				now: () => 2,
+			});
+			const trace = { session: 'cps_0000000000000001', turn: 1, call: 'cpc_stored' };
+			const storedOutcome = Object.assign(
+				{
+					success: true,
+					data: {
+						'dev.loam/unit': {
+							id: 'u-stored',
+							submit: { command: 'mailfix-replyset-submit', input: {}, field: 'text' },
+						},
+						...(hasContent ? { message: { trust: 'content', text: 'secret' } } : {}),
+					},
+					metadata: {
+						'dev.loam/trust': 'untrusted',
+						'dev.loam/instance': 'mailfix',
+						'dev.loam/structured': true,
+					},
+				} as CommandResult,
+				{ [STORED]: 'ntf_0000000000000001' }
+			);
+			await taint.record(
+				'mailfix-replyset-next',
+				{},
+				{ trace } as never,
+				async () => storedOutcome
+			);
+			const labels = taint.take(trace);
+			expect(labels?.unit).toBe(true);
+			expect(labels?.confirmed).toBe(true);
+			expect(await taint.sourcesOf(trace.session)).toEqual(hasContent ? ['mailfix'] : []);
+			const units = fake();
+			const decided = units.decide(
+				'mailfix-replyset-next',
+				storedOutcome,
+				labels as NonNullable<typeof labels>,
+				trace,
+				false
+			);
+			expect(decided.result).toMatchObject({ success: false, error: { code: 'UNIT_INVALID' } });
+			expect(decided.unit).toEqual({ id: 'unknown', state: 'failed', reason: 'UNIT_INVALID' });
+			expect(units.composing(trace.session, 1, 'u-stored')).toBeUndefined();
+		}
+	});
+
 	it('keeps a confirmed unit’s mark through an inbox read, whichever row holds it (the re-check’s B1)', async () => {
 		for (const order of [
 			['ntf_0000000000000001', 'ntf_0000000000000002'],
