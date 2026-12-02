@@ -12,6 +12,8 @@ interface FakeRow {
 	token_hash: string;
 	name: string;
 	scopes: string[];
+	node_id: string | null;
+	origins: string[];
 	rate_limit: number | null;
 	created_at: string;
 	last_used_at: string | null;
@@ -33,14 +35,19 @@ const fakeDb = vi.hoisted(() => ({
 /** The api_keys upsert, with its NOT NULL and unique token_hash constraints. */
 function fakeInsert(params: unknown[]): never[] {
 	fakeDb.inserts++;
-	const [keyId, tokenHash, name, scopes, rateLimit, createdAt] = params as [
-		string | null,
-		string,
-		string | null,
-		string,
-		number | null,
-		string | null,
-	];
+	const [keyId, tokenHash, name, scopes, rateLimit, createdAt, , , nodeId = null, origins = '[]'] =
+		params as [
+			string | null,
+			string,
+			string | null,
+			string,
+			number | null,
+			string | null,
+			string | null,
+			string | null,
+			string | null,
+			string,
+		];
 	if (keyId == null || name == null || createdAt == null) throw pgError('23502');
 	const owner = [...fakeDb.rows.values()].find((row) => row.token_hash === tokenHash);
 	if (owner && owner.key_id !== keyId) throw pgError('23505', 'api_keys_token_hash_key');
@@ -51,6 +58,8 @@ function fakeInsert(params: unknown[]): never[] {
 		token_hash: tokenHash,
 		name,
 		scopes: JSON.parse(scopes),
+		node_id: nodeId,
+		origins: JSON.parse(origins),
 		rate_limit: rateLimit,
 		created_at: existing?.created_at ?? createdAt,
 		last_used_at: existing?.last_used_at ?? null,
@@ -330,6 +339,21 @@ describe('Neon key seeding', () => {
 		);
 		expect(res.status).toBe(401);
 		expect([...fakeDb.rows.keys()]).toEqual(['key-a']);
+	});
+
+	it('persists node and origins from key seeds into api_keys', async () => {
+		const store = await createNeonApiKeyStore(NEON_URL, [
+			seed(TOKEN_A, { node: 'client-a', origins: ['https://client-a.example'] }),
+		]);
+		expect(await store.getByToken(TOKEN_A)).toMatchObject({
+			id: 'key-a',
+			node: 'client-a',
+			origins: ['https://client-a.example'],
+		});
+		expect(fakeDb.rows.get('key-a')).toMatchObject({
+			node_id: 'client-a',
+			origins: ['https://client-a.example'],
+		});
 	});
 });
 

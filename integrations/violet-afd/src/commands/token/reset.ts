@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { resolvePreviousValue } from './previous-value.js';
 
@@ -36,6 +37,10 @@ export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = 
 	description: "Reset a token to an ancestor's value",
 	category: 'token',
 	mutation: true,
+	nodeScope: {
+		mode: 'subtree',
+		refs: (input) => collectRefs(input.nodeId as string, input.toAncestor as string | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -44,6 +49,7 @@ export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = 
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		// Verify node exists
 		const node = await db.getNode(input.nodeId);
@@ -76,10 +82,16 @@ export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = 
 		if (targetAncestor) {
 			const ancestryChain = await db.getAncestryChain(input.nodeId);
 			if (!ancestryChain.includes(targetAncestor)) {
+				const visibleAncestors = bound
+					? ancestryChain.filter((id) => bound.liveIds.has(id))
+					: ancestryChain;
 				return failure({
 					code: ErrorCodes.INVALID_PARENT,
 					message: `'${targetAncestor}' is not an ancestor of '${input.nodeId}'`,
-					suggestion: `Valid ancestors: ${ancestryChain.join(', ')}`,
+					suggestion:
+						visibleAncestors.length > 0
+							? `Valid ancestors: ${visibleAncestors.join(', ')}`
+							: 'Omit toAncestor to reset to the inherited value',
 				});
 			}
 		} else {

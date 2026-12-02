@@ -260,4 +260,115 @@ describe('tokens.resolve command', () => {
 			expect(result.data?.tokens.map((t) => t.id)).toEqual(['color.shared']);
 		});
 	});
+
+	it('strips sibling metadata.owner and metadata.deprecatedBy in bound tokens.resolve even with includeLineage=false', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute(
+			'token.add',
+			{
+				nodeId: 'client-b',
+				tokenId: 'color.b.secret',
+				value: '#dead00',
+				metadata: { owner: 'owner-canary-b', deprecatedBy: 'color.b.deprecated-canary' },
+			},
+			rootCtx,
+		);
+		await registry.execute(
+			'token.copy',
+			{
+				nodeId: 'client-a',
+				tokenId: 'color.b.secret',
+				fromNode: 'client-b',
+				asTokenId: 'color.a.borrowed',
+			},
+			rootCtx,
+		);
+
+		const boundCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read'] },
+		};
+		for (const includeLineage of [false, true]) {
+			const res = await registry.execute(
+				'tokens.resolve',
+				{ nodeId: 'client-a', includeLineage },
+				boundCtx,
+			);
+			expect(res.success).toBe(true);
+			const serialized = JSON.stringify(res);
+			expect(serialized).not.toContain('owner-canary-b');
+			expect(serialized).not.toContain('color.b.deprecated-canary');
+			expect(serialized).not.toContain('client-b');
+		}
+	});
+
+	it('still strips sibling metadata.owner and metadata.deprecatedBy after token.override on a copied token', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute(
+			'token.add',
+			{
+				nodeId: 'client-b',
+				tokenId: 'color.b.secret',
+				value: '#dead00',
+				metadata: { owner: 'owner-canary-b', deprecatedBy: 'color.b.deprecated-canary' },
+			},
+			rootCtx,
+		);
+		await registry.execute(
+			'token.copy',
+			{
+				nodeId: 'client-a',
+				tokenId: 'color.b.secret',
+				fromNode: 'client-b',
+				asTokenId: 'color.a.borrowed',
+			},
+			rootCtx,
+		);
+
+		const boundCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
+		};
+		const overridden = await registry.execute(
+			'token.override',
+			{ nodeId: 'client-a', tokenId: 'color.a.borrowed', value: '#112233' },
+			boundCtx,
+		);
+		expect(overridden.success).toBe(true);
+
+		for (const includeLineage of [false, true]) {
+			const res = await registry.execute(
+				'tokens.resolve',
+				{ nodeId: 'client-a', includeLineage },
+				boundCtx,
+			);
+			expect(res.success).toBe(true);
+			const serialized = JSON.stringify(res);
+			expect(serialized).not.toContain('owner-canary-b');
+			expect(serialized).not.toContain('color.b.deprecated-canary');
+			expect(serialized).not.toContain('client-b');
+		}
+	});
 });

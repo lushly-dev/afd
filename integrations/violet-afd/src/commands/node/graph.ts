@@ -2,6 +2,13 @@ import { withResolutionCache } from '@lushly-dev/violet-core/engine';
 import type { Node, OperationRecord, OperationType } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import {
+	boundRootOrInput,
+	collectRefs,
+	isVisibleSource,
+	nodeNotFoundForScope,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import {
 	type TokenDefinitionSite,
@@ -131,6 +138,10 @@ export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = 
 		'Get the node hierarchy as a graph with parent, include and copy edges, change counts, and an optional token trace',
 	category: 'node',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(input.rootId as string | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -139,16 +150,21 @@ export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = 
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
+		const effectiveRootId = boundRootOrInput(bound, input.rootId);
 
-		const scope = await selectSubtree(db, input.rootId);
+		const scope = await selectSubtree(db, effectiveRootId);
 		// One cache for the graph's reads and the trace's resolution, which reads
 		// the same operations, nodes and chains again (#116)
 		const scoped = withResolutionCache(context);
 		const cache = scoped.resolutionCache;
 		if (!scope) {
+			if (bound && effectiveRootId) {
+				return nodeNotFoundForScope(effectiveRootId, context.scope);
+			}
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Node '${input.rootId}' not found`,
+				message: `Node '${effectiveRootId}' not found`,
 				suggestion: `Use 'node.list' to see available nodes`,
 			});
 		}
@@ -161,11 +177,13 @@ export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return ops;
 		};
 
-		// Edges into in-scope nodes; sources outside the scope become external nodes
+		// Edges into in-scope nodes; sources outside the scope become external nodes (never when bound)
 		const edges: GraphEdge[] = [];
 		const externalIds: string[] = [];
 		const addSource = async (sourceId: string): Promise<boolean> => {
-			if (scopeIds.has(sourceId) || externalIds.includes(sourceId)) return true;
+			if (scopeIds.has(sourceId)) return true;
+			if (bound) return false;
+			if (externalIds.includes(sourceId)) return true;
 			const source = await cache.getNode(sourceId);
 			if (!source || source.deletedAt) return false;
 			externalIds.push(sourceId);
@@ -213,7 +231,7 @@ export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = 
 		}
 
 		// Token categories come from definitions in the graph and the subtree's ancestors
-		const ancestors = input.rootId ? await cache.getAncestryChain(input.rootId) : [];
+		const ancestors = effectiveRootId ? await cache.getAncestryChain(effectiveRootId) : [];
 		const definingIds = definitionOrder(
 			ancestors,
 			scope,
@@ -235,7 +253,7 @@ export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = 
 				parentId: node.parentId,
 				depth: (await cache.getAncestryChain(node.id)).length,
 				external: !scopeIds.has(node.id),
-				includes: node.includes ?? [],
+				includes: (node.includes ?? []).filter((id) => isVisibleSource(bound, id)),
 				includePolicy: node.includePolicy ?? 'merge',
 				tags: node.tags ?? [],
 				childCount: childCounts.get(node.id) ?? 0,
@@ -243,11 +261,13 @@ export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = 
 			};
 			if (node.owner) entry.owner = node.owner;
 			if (node.sunsetAt) entry.sunsetAt = node.sunsetAt;
-			if (node.replacedBy) entry.replacedBy = node.replacedBy;
+			if (node.replacedBy && isVisibleSource(bound, node.replacedBy)) {
+				entry.replacedBy = node.replacedBy;
+			}
 			const subtracted = ops.filter((op) => op.type === 'subtract').map((op) => op.tokenId);
 			if (subtracted.length > 0) entry.subtractedTokens = subtracted;
 			if (input.includeOperations) {
-				entry.operations = toGraphOperations(ops);
+				entry.operations = toGraphOperations(ops, bound);
 			}
 			nodes.push(entry);
 		}

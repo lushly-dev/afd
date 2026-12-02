@@ -187,53 +187,53 @@ export class WebhookDispatcher {
 	private async findMatchingWebhooks(event: WebhookEvent): Promise<Webhook[]> {
 		// Get all active webhooks
 		const webhooks = await this.db.listWebhooks({ active: true });
+		const eventNodeId = this.extractNodeId(event);
+		let eventAncestry: Set<string> | undefined;
 
-		return webhooks.filter((webhook) => {
+		const matches: Webhook[] = [];
+		for (const webhook of webhooks) {
 			// Check if webhook subscribes to this event type
 			if (!webhook.events.includes(event.type)) {
-				return false;
+				continue;
 			}
 
-			// Check node filter if present
+			// Check node filter if present (strict tree descent, fail closed without attributable node)
 			if (webhook.nodeFilter) {
-				const eventNodeId = this.extractNodeId(event);
-				if (eventNodeId && !this.matchesNodeFilter(eventNodeId, webhook.nodeFilter)) {
-					return false;
+				if (!eventNodeId) {
+					continue;
+				}
+				if (eventNodeId !== webhook.nodeFilter) {
+					if (!eventAncestry) {
+						eventAncestry = new Set(await this.db.getAncestryChain(eventNodeId));
+					}
+					if (!eventAncestry.has(webhook.nodeFilter)) {
+						continue;
+					}
 				}
 			}
 
-			return true;
-		});
+			matches.push(webhook);
+		}
+		return matches;
 	}
 
 	/**
 	 * Extracts the node ID from an event (if applicable)
 	 */
 	private extractNodeId(event: WebhookEvent): string | undefined {
-		const data = event.data as unknown as Record<string, unknown>;
+		const data = event?.data as unknown as Record<string, unknown> | undefined;
+		if (!data || typeof data !== 'object') return undefined;
 
 		// Try common patterns
-		if ('nodeId' in data) return data.nodeId as string;
+		if ('nodeId' in data && typeof data.nodeId === 'string' && data.nodeId.length > 0) {
+			return data.nodeId;
+		}
 		if ('node' in data && typeof data.node === 'object' && data.node !== null) {
-			return (data.node as Record<string, unknown>).id as string;
+			const id = (data.node as Record<string, unknown>).id;
+			if (typeof id === 'string' && id.length > 0) return id;
 		}
 
 		return undefined;
-	}
-
-	/**
-	 * Checks if an event node matches the webhook's node filter
-	 * Filter matches if event node is the filter node or a descendant
-	 */
-	private matchesNodeFilter(eventNodeId: string, filterNodeId: string): boolean {
-		// Exact match
-		if (eventNodeId === filterNodeId) return true;
-
-		// Descendant match (node IDs typically use hierarchical naming)
-		// e.g., filter="xbox" matches "xbox", "xbox-ios", "xbox-web"
-		if (eventNodeId.startsWith(`${filterNodeId}-`)) return true;
-
-		return false;
 	}
 
 	/**

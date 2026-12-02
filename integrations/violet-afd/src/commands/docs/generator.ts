@@ -311,6 +311,7 @@ export const docsGenerateCommand: CommandDefinition<typeof DocsGenerateInputSche
 	name: 'docs.generate',
 	category: 'system',
 	mutation: false,
+	nodeScope: { mode: 'subtree' },
 	description:
 		'Generate documentation from command registry. Produces command reference with schemas and examples.',
 	inputSchema: DocsGenerateInputSchema,

@@ -118,4 +118,57 @@ describe('node.delete command', () => {
 		expect(result.success).toBe(true);
 		expect(result.reasoning).toBeDefined();
 	});
+
+	it('compensates soft-delete on transient revocation error and guards concurrent violet-key-create', async () => {
+		const { createMemoryKeyStore, initializeCore, registerKeyCommands, registry } = await import(
+			'../../index.js'
+		);
+		initializeCore();
+		registerKeyCommands();
+
+		const localDb = createMemoryDatabase();
+		const keys = createMemoryKeyStore();
+		const rootScope = { key: 'root', node: null, scopes: ['*'] };
+		const rootCtx: CommandContext = { db: localDb, keys, actor: 'root', scope: rootScope };
+		await registry.execute('node.create', { id: 'client-a', name: 'A' }, rootCtx);
+		await registry.execute(
+			'node.create',
+			{ id: 'client-a-web', name: 'A Web', parentId: 'client-a' },
+			rootCtx,
+		);
+		await registry.execute('node.create', { id: 'client-b', name: 'B' }, rootCtx);
+
+		const failingKeys = {
+			...keys,
+			async revokeByNodes() {
+				throw new Error('transient key store outage');
+			},
+		};
+		const failedDel = await registry.execute(
+			'node.delete',
+			{ id: 'client-a', force: true },
+			{ db: localDb, keys: failingKeys, actor: 'root', scope: rootScope },
+		);
+		expect(failedDel.success).toBe(false);
+		expect((await localDb.getNode('client-a'))?.deletedAt).toBeNull();
+		expect((await localDb.getNode('client-a-web'))?.deletedAt).toBeNull();
+
+		const racingKeys = {
+			...keys,
+			async insert(key: Parameters<typeof keys.insert>[0], tokenHash: string) {
+				const outcome = await keys.insert(key, tokenHash);
+				await localDb.updateNode('client-b', { deletedAt: new Date().toISOString() });
+				return outcome;
+			},
+		};
+		const raced = await registry.execute(
+			'violet-key-create',
+			{ id: 'raced-key', name: 'Raced', node: 'client-b', scopes: ['read'] },
+			{ db: localDb, keys: racingKeys, actor: 'root', scope: rootScope },
+		);
+		expect(raced.success).toBe(false);
+		expect(raced.error?.code).toBe('NODE_NOT_FOUND');
+		const listed = await keys.list({ limit: 50, offset: 0 });
+		expect(listed.keys.find((k) => k.id === 'raced-key')?.revokedAt).toBeDefined();
+	});
 });

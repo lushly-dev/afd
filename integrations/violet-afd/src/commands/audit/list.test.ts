@@ -170,4 +170,43 @@ describe('audit.list command', () => {
 		// Without subtree, an unknown node is just one with no history
 		expect((await list(context, { nodeId: 'nope' })).summary.total).toBe(0);
 	});
+
+	it('redacts metadata.oldValueFrom when overriding a sibling-supplied included token', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute(
+			'token.add',
+			{ nodeId: 'client-b', tokenId: 'color.b.only', value: '#ff00ff' },
+			rootCtx,
+		);
+		await registry.execute(
+			'node.create',
+			{ id: 'client-a-web', name: 'A Web', parentId: 'client-a', includes: ['client-b'] },
+			rootCtx,
+		);
+
+		const boundCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
+		};
+		await registry.execute(
+			'token.override',
+			{ nodeId: 'client-a-web', tokenId: 'color.b.only', value: '#998877' },
+			boundCtx,
+		);
+
+		const audit = await registry.execute('audit.list', {}, boundCtx);
+		expect(audit.success).toBe(true);
+		expect(JSON.stringify(audit)).not.toContain('client-b');
+	});
 });

@@ -2,6 +2,7 @@ import { findDependencyPath, validateTokenId } from '@lushly-dev/violet-core/eng
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs, formatPathForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { tokenIdSuggestion } from '../value-checks.js';
 import { resolvePreviousValue } from './previous-value.js';
@@ -40,6 +41,10 @@ export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
 	description: "Copy a token's value from another node",
 	category: 'token',
 	mutation: true,
+	nodeScope: {
+		mode: 'subtree',
+		refs: (input) => collectRefs(input.nodeId as string, input.fromNode as string),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -112,10 +117,11 @@ export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
 		// through parent, include, or existing copy relationships.
 		const cyclePath = await findDependencyPath(db, input.fromNode, input.nodeId);
 		if (cyclePath) {
+			const bound = await resolveBoundScope(context);
 			return failure({
 				code: ErrorCodes.CIRCULAR_REFERENCE,
 				message: `Copying from '${input.fromNode}' to '${input.nodeId}' would create a circular reference`,
-				suggestion: `'${input.fromNode}' already depends on '${input.nodeId}' (${cyclePath.join(' -> ')})`,
+				suggestion: `'${input.fromNode}' already depends on '${input.nodeId}' (${formatPathForScope(cyclePath, bound)})`,
 			});
 		}
 

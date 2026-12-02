@@ -4,6 +4,7 @@ import {
 } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
+import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 // =============================================================================
@@ -108,6 +109,7 @@ export const listCommand: CommandDefinition<typeof InputSchema, Output> = {
 	description: 'List constraints for a node (including inherited)',
 	category: 'constraint',
 	mutation: false,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

@@ -4,6 +4,7 @@ import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { generateSecret } from '../../webhooks/signer.js';
 import { validateWebhookUrl } from '../../webhooks/url-policy.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { redactWebhook } from './redact.js';
 
@@ -35,8 +36,8 @@ export const RegisterWebhookInputSchema = z.object({
 	/** Event types to subscribe to */
 	events: z.array(WebhookEventTypeSchema).min(1, 'At least one event type is required'),
 
-	/** Optional node filter pattern (glob-style, e.g., "xbox.*") */
-	nodeFilter: z.string().optional(),
+	/** Optional node filter (node id covering that node and its descendants) */
+	nodeFilter: z.string().min(1).optional(),
 
 	/** Human-readable description */
 	description: z.string().max(500).optional(),
@@ -86,6 +87,10 @@ export const webhooksRegisterCommand: CommandDefinition<typeof InputSchema, Outp
 	description: 'Register a new webhook endpoint to receive design system events',
 	category: 'webhook',
 	mutation: true,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(input.nodeFilter as string | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -94,6 +99,12 @@ export const webhooksRegisterCommand: CommandDefinition<typeof InputSchema, Outp
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
+		if (bound && !bound.live) {
+			return nodeNotFoundForScope(bound.rootId, context.scope);
+		}
+		// A webhook registered by a bound key filters to its branch when nodeFilter is omitted
+		const nodeFilter = bound ? (input.nodeFilter ?? bound.rootId) : input.nodeFilter;
 
 		// Generate webhook ID
 		const webhookId = generateWebhookId(context);
@@ -119,7 +130,7 @@ export const webhooksRegisterCommand: CommandDefinition<typeof InputSchema, Outp
 			url: input.url,
 			secret,
 			events: input.events,
-			nodeFilter: input.nodeFilter,
+			nodeFilter,
 			description: input.description,
 			active: input.active,
 			createdAt: now,
@@ -143,7 +154,7 @@ export const webhooksRegisterCommand: CommandDefinition<typeof InputSchema, Outp
 				webhookId,
 				url: input.url,
 				events: input.events,
-				nodeFilter: input.nodeFilter ?? null,
+				nodeFilter: nodeFilter ?? null,
 			}),
 		});
 
@@ -153,7 +164,7 @@ export const webhooksRegisterCommand: CommandDefinition<typeof InputSchema, Outp
 					id: webhookId,
 					url: input.url,
 					events: input.events,
-					nodeFilter: input.nodeFilter ?? null,
+					nodeFilter: nodeFilter ?? null,
 					description: input.description ?? null,
 					active: input.active,
 					createdAt: now,

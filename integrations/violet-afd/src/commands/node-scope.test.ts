@@ -1,0 +1,1218 @@
+/**
+ * @fileoverview Registry-wide leak & enforcement test for node-bound keys (Hosted Violet B2, #3631).
+ *
+ * Walks EVERY command registered in `@lushly-dev/violet-afd` (both Node and worker registries)
+ * against a two-branch fixture (`base` -> `client-a` / `client-b`) containing cross-branch copies,
+ * cross-branch includes, webhooks and deliveries in both branches, snapshots, constraints, a root
+ * specimen map, and deleted nodes.
+ *
+ * Guarantees:
+ * 1. Every registered command either declares `access: 'root'` or declares `nodeScope`.
+ * 2. Adding a new command without covering it here fails this suite.
+ * 3. No bound-key response contains any sibling-branch canary (node id, owner, token id, webhook
+ *    id/URL) or cross-branch count.
+ * 4. Every out-of-scope refusal (`client-b`, `base`, deleted `client-b-del`, sibling/global
+ *    webhooks) is word-for-word identical to the truly missing target refusal once the echoed
+ *    input id is normalized.
+ */
+
+import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
+import type { Database } from '@lushly-dev/violet-core/types';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import {
+	type CallScope,
+	CommandRegistry,
+	type KeyStore,
+	createMemoryKeyStore,
+	initializeCore,
+	registerKeyCommands,
+	registry,
+} from '../index.js';
+import type { CommandResult } from '../types/command-result.js';
+import { success } from '../types/command-result.js';
+
+const ROOT_SCOPE: CallScope = { key: 'root', node: null, scopes: ['*'] };
+const KEY_A: CallScope = { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] };
+const KEY_A_TOKENS_ONLY: CallScope = {
+	key: 'key-a-web',
+	node: 'client-a-web',
+	scopes: ['tokens:read'],
+};
+const KEY_B: CallScope = { key: 'key-b', node: 'client-b', scopes: ['read', 'write'] };
+const KEY_BASE: CallScope = { key: 'key-base', node: 'base', scopes: ['read', 'write'] };
+
+interface SeededFixture {
+	db: Database;
+	keys: KeyStore;
+	whAId: string;
+	whBId: string;
+	whGlobalId: string;
+	canaries: string[];
+}
+
+async function exec(
+	fixture: Pick<SeededFixture, 'db' | 'keys'>,
+	command: string,
+	input: Record<string, unknown>,
+	scope: CallScope = ROOT_SCOPE,
+): Promise<CommandResult<unknown>> {
+	return registry.execute(command, input, {
+		db: fixture.db,
+		keys: fixture.keys,
+		scope,
+		actor: scope.key,
+	});
+}
+
+async function mustSucceed<T = Record<string, unknown>>(
+	fixture: Pick<SeededFixture, 'db' | 'keys'>,
+	command: string,
+	input: Record<string, unknown>,
+	scope: CallScope = ROOT_SCOPE,
+): Promise<T> {
+	const result = await exec(fixture, command, input, scope);
+	if (!result.success) {
+		throw new Error(`${command} failed in fixture setup: ${JSON.stringify(result.error)}`);
+	}
+	return result.data as T;
+}
+
+async function seedTwoBranchFixture(): Promise<SeededFixture> {
+	const db = createMemoryDatabase();
+	const keys = createMemoryKeyStore();
+	const f = { db, keys };
+
+	// Tree structure:
+	//   base
+	//   ├── client-a (+ client-a-web, client-a-del [deleted])
+	//   └── client-b (+ client-b-web, client-b-del [deleted])
+	await mustSucceed(f, 'node.create', {
+		id: 'base',
+		name: 'Base',
+		parentId: null,
+		type: 'shared',
+		owner: 'platform',
+	});
+	await mustSucceed(f, 'node.create', {
+		id: 'client-a',
+		name: 'Client A',
+		parentId: 'base',
+		type: 'custom',
+		owner: 'team-a',
+	});
+	await mustSucceed(f, 'node.create', {
+		id: 'client-b',
+		name: 'Client B Canary',
+		parentId: 'base',
+		type: 'custom',
+		owner: 'team-canary-b',
+	});
+	await mustSucceed(f, 'node.create', {
+		id: 'client-b-web',
+		name: 'Client B Web Canary',
+		parentId: 'client-b',
+		type: 'product',
+		owner: 'team-canary-b-web',
+	});
+	await mustSucceed(f, 'node.create', {
+		id: 'client-b-del',
+		name: 'Client B Deleted Canary',
+		parentId: 'client-b',
+		type: 'product',
+	});
+	await mustSucceed(f, 'node.delete', { id: 'client-b-del' });
+
+	// client-a-web includes client-b (cross-branch include set up by root)
+	await mustSucceed(f, 'node.create', {
+		id: 'client-a-web',
+		name: 'Client A Web',
+		parentId: 'client-a',
+		type: 'product',
+		owner: 'team-a-web',
+		includes: ['client-b'],
+	});
+	await mustSucceed(f, 'node.create', {
+		id: 'client-a-del',
+		name: 'Client A Deleted',
+		parentId: 'client-a',
+		type: 'product',
+	});
+	await mustSucceed(f, 'node.delete', { id: 'client-a-del' });
+
+	// Mark client-b deprecated with replacement client-b-web
+	await mustSucceed(f, 'node.update', {
+		id: 'client-b',
+		updates: {
+			status: 'deprecated',
+			replacedBy: 'client-b-web',
+		},
+	});
+
+	// Shared tokens on base
+	await mustSucceed(f, 'token.add', {
+		nodeId: 'base',
+		tokenId: 'color.brand.primary',
+		value: '#3355ff',
+		metadata: { category: 'color' },
+	});
+	await mustSucceed(f, 'token.add', {
+		nodeId: 'base',
+		tokenId: 'color.focus.ring',
+		value: '#ffaa00',
+		metadata: { category: 'color' },
+	});
+	await mustSucceed(f, 'token.add', {
+		nodeId: 'base',
+		tokenId: 'spacing.base',
+		value: '8px',
+		metadata: { category: 'spacing' },
+	});
+
+	// Branch A tokens
+	await mustSucceed(f, 'token.override', {
+		nodeId: 'client-a',
+		tokenId: 'color.brand.primary',
+		value: '#1144ee',
+	});
+	await mustSucceed(f, 'token.add', {
+		nodeId: 'client-a',
+		tokenId: 'color.a.only',
+		value: '#112233',
+		metadata: { category: 'color' },
+	});
+
+	// Branch B tokens (canary tokens, including canary owner & deprecatedBy metadata)
+	await mustSucceed(f, 'token.add', {
+		nodeId: 'client-b',
+		tokenId: 'color.canary.source',
+		value: '#dead00',
+		metadata: {
+			category: 'color',
+			owner: 'owner-canary-b',
+			deprecatedBy: 'color.b.deprecated-canary',
+		},
+	});
+	await mustSucceed(f, 'token.add', {
+		nodeId: 'client-b',
+		tokenId: 'color.b.only',
+		value: '#445566',
+		metadata: { category: 'color', owner: 'owner-canary-b' },
+	});
+	await mustSucceed(f, 'token.add', {
+		nodeId: 'client-b-web',
+		tokenId: 'color.b.web',
+		value: '#778899',
+		metadata: { category: 'color' },
+	});
+
+	// Cross-branch copies (created by root):
+	// 1. client-a borrows color.canary.source from client-b under a local alias
+	await mustSucceed(f, 'token.copy', {
+		nodeId: 'client-a',
+		tokenId: 'color.canary.source',
+		fromNode: 'client-b',
+		asTokenId: 'color.a.borrowed',
+	});
+	// 2. client-b-web borrows color.a.only from client-a (cross-branch dependent on A's token, acyclic)
+	await mustSucceed(f, 'token.copy', {
+		nodeId: 'client-b-web',
+		tokenId: 'color.a.only',
+		fromNode: 'client-a',
+	});
+
+	// Constraints on base and client-b
+	await mustSucceed(f, 'constraints.set', {
+		nodeId: 'base',
+		constraints: [
+			{
+				id: 'base-hex',
+				name: 'Base colors use hex',
+				config: { type: 'pattern', pattern: '^#' },
+				applyTo: 'color.*',
+				severity: 'warning',
+			},
+		],
+	});
+	await mustSucceed(f, 'constraints.set', {
+		nodeId: 'client-b',
+		constraints: [
+			{
+				id: 'canary-b-hex',
+				name: 'Client B Canary Rule',
+				config: { type: 'pattern', pattern: '^#' },
+				applyTo: 'color.b.*',
+				severity: 'error',
+			},
+		],
+	});
+
+	// Root specimen map mentions both a shared token and a client-b-only token
+	await mustSucceed(f, 'specimen.set', {
+		nodeId: 'base',
+		map: {
+			button: {
+				background: 'color.brand.primary',
+				foreground: 'color.b.web',
+			},
+		},
+	});
+
+	// Snapshots in both branches
+	await mustSucceed(f, 'analyze.snapshot', { rootId: 'client-a' });
+	await mustSucceed(f, 'analyze.snapshot', { rootId: 'client-b' });
+
+	// Webhooks in branch A, branch B, and whole-tree (unfiltered)
+	const whA = (
+		await mustSucceed<{ webhook: { id: string } }>(f, 'webhooks.register', {
+			name: 'Client A Hook',
+			url: 'https://client-a.example/hook',
+			events: ['token.updated'],
+			nodeFilter: 'client-a',
+			active: false,
+		})
+	).webhook;
+	const whB = (
+		await mustSucceed<{ webhook: { id: string } }>(f, 'webhooks.register', {
+			name: 'Client B Canary Hook',
+			url: 'https://canary-b.example/hook',
+			events: ['token.updated'],
+			nodeFilter: 'client-b',
+		})
+	).webhook;
+	const whGlobal = (
+		await mustSucceed<{ webhook: { id: string } }>(f, 'webhooks.register', {
+			name: 'Global Canary Hook',
+			url: 'https://global-canary.example/hook',
+			events: ['token.updated'],
+		})
+	).webhook;
+
+	// Seed webhook delivery rows for A, B, and global
+	const now = new Date().toISOString();
+	for (const [id, webhookId, nodeId] of [
+		['del-a', whA.id, 'client-a'],
+		['del-b', whB.id, 'client-b'],
+		['del-g', whGlobal.id, 'base'],
+	] as const) {
+		await db.createDelivery({
+			id,
+			webhookId,
+			eventType: 'token.updated',
+			payload: JSON.stringify({ nodeId }),
+			status: 200,
+			attempts: 1,
+			createdAt: now,
+			deliveredAt: now,
+		});
+	}
+
+	// Keys on client-a, client-a-web, client-b, and base
+	await mustSucceed(f, 'violet-key-create', {
+		id: 'key-a',
+		name: 'Key A',
+		node: 'client-a',
+		scopes: ['read', 'write'],
+	});
+	await mustSucceed(f, 'violet-key-create', {
+		id: 'key-a-web',
+		name: 'Key A Web',
+		node: 'client-a-web',
+		scopes: ['tokens:read'],
+	});
+	await mustSucceed(f, 'violet-key-create', {
+		id: 'key-b',
+		name: 'Key B',
+		node: 'client-b',
+		scopes: ['read', 'write'],
+	});
+	await mustSucceed(f, 'violet-key-create', {
+		id: 'key-base',
+		name: 'Key Base',
+		node: 'base',
+		scopes: ['read'],
+	});
+
+	// NOTE: client-a-web includes client-b, so client-b's tokens (color.canary.source, color.b.only)
+	// legitimately resolve INTO client-a-web as inherited values, while client-b's OWN identity
+	// (node id, owner, webhook, and client-b-web's un-included token) must NEVER appear!
+	// For client-a itself (which only copies color.canary.source as color.a.borrowed), even
+	// color.canary.source must never appear in client-a's direct results.
+	const canaries = [
+		'client-b',
+		'client-b-web',
+		'client-b-del',
+		'team-canary-b',
+		'team-canary-b-web',
+		'owner-canary-b',
+		'color.b.deprecated-canary',
+		'color.b.web',
+		'Client B Canary',
+		'Global Canary Hook',
+		whB.id,
+		whGlobal.id,
+		'https://canary-b.example/hook',
+		'https://global-canary.example/hook',
+	];
+
+	return { db, keys, whAId: whA.id, whBId: whB.id, whGlobalId: whGlobal.id, canaries };
+}
+
+function assertNoCanaries(label: string, payload: unknown, canaries: readonly string[]): void {
+	const text = JSON.stringify(payload);
+	const leaked = canaries.filter((canary) => text.includes(canary));
+	expect({ label, leaked }).toEqual({ label, leaked: [] });
+}
+
+/**
+ * Normalize the FULL CommandResult refusal envelope (error, sources, warnings, reasoning,
+ * alternatives, etc.), stripping only wall-clock executionTimeMs and traceId, and replacing the
+ * echoed target id with `<TARGET>`.
+ */
+function normalizeEnvelope(
+	result: CommandResult<unknown>,
+	target: string,
+): Record<string, unknown> {
+	const clone = JSON.parse(JSON.stringify(result)) as Record<string, unknown>;
+	if (clone.metadata && typeof clone.metadata === 'object') {
+		const meta = { ...(clone.metadata as Record<string, unknown>) };
+		delete meta.executionTimeMs;
+		delete meta.traceId;
+		if (Object.keys(meta).length === 0) delete clone.metadata;
+		else clone.metadata = meta;
+	}
+	return JSON.parse(JSON.stringify(clone).split(target).join('<TARGET>')) as Record<
+		string,
+		unknown
+	>;
+}
+
+function normalizeError(
+	result: CommandResult<unknown>,
+	target: string,
+): Record<string, unknown> | undefined {
+	if (result.success) return undefined;
+	return normalizeEnvelope(result, target).error as Record<string, unknown>;
+}
+
+interface CommandCase {
+	/** In-branch (or omitted-node) invocation that must never leak any sibling canary. */
+	inBranch?: (f: SeededFixture) => Record<string, unknown>;
+	/**
+	 * When `inBranch` intentionally returns a business refusal (e.g. cross-branch dependent on
+	 * `token.remove`, `specimen.set` below root, inactive hook on `webhooks.test`), record the
+	 * expected error code so validation mistakes never slip through untested.
+	 */
+	expectFailureCode?: string;
+	/**
+	 * Out-of-scope vs missing-target parity check.
+	 * Given a target id, returns the input pointing at that target.
+	 */
+	targetInput?: (targetId: string) => Record<string, unknown>;
+	/** Which kind of targets `targetInput` takes (defaults to nodes). */
+	targetKind?: 'node' | 'webhook';
+	/** True for root-only or deny-bound commands that must fail `INSUFFICIENT_SCOPE`. */
+	denied?: boolean;
+	/** True when `inBranch` mutates the store (test runs it on a fresh fixture). */
+	mutates?: boolean;
+}
+
+const COMMAND_CASES: Record<string, CommandCase> = {
+	// --- Node commands ---
+	'node.create': {
+		mutates: true,
+		inBranch: () => ({ id: 'client-a-mobile', name: 'Client A Mobile', type: 'product' }),
+		targetInput: (target) => ({ id: 'client-a-new', name: 'New', parentId: target }),
+	},
+	'node.get': {
+		inBranch: () => ({ id: 'client-a', includeOperations: true }),
+		targetInput: (target) => ({ id: target }),
+	},
+	'node.list': {
+		inBranch: () => ({ includeDeleted: true, view: 'tree' }),
+		targetInput: (target) => ({ parentId: target }),
+	},
+	'node.update': {
+		mutates: true,
+		inBranch: () => ({ id: 'client-a', updates: { name: 'Client A Updated' } }),
+		targetInput: (target) => ({ id: target, updates: { name: 'Renamed' } }),
+	},
+	'node.delete': {
+		mutates: true,
+		inBranch: () => ({ id: 'client-a-web' }),
+		targetInput: (target) => ({ id: target }),
+	},
+	'nodes.graph': {
+		inBranch: () => ({ includeOperations: true, token: 'color.a.borrowed' }),
+		targetInput: (target) => ({ rootId: target }),
+	},
+
+	// --- Token commands ---
+	'token.add': {
+		mutates: true,
+		inBranch: () => ({ nodeId: 'client-a', tokenId: 'color.a.extra', value: '#abcdef' }),
+		targetInput: (target) => ({ nodeId: target, tokenId: 'color.x.new', value: '#abcdef' }),
+	},
+	'token.override': {
+		mutates: true,
+		inBranch: () => ({ nodeId: 'client-a', tokenId: 'color.focus.ring', value: '#ffbb00' }),
+		targetInput: (target) => ({
+			nodeId: target,
+			tokenId: 'color.brand.primary',
+			value: '#000000',
+		}),
+	},
+	'token.subtract': {
+		mutates: true,
+		inBranch: () => ({ nodeId: 'client-a', tokenId: 'spacing.base' }),
+		targetInput: (target) => ({ nodeId: target, tokenId: 'spacing.base' }),
+	},
+	'token.reset': {
+		mutates: true,
+		inBranch: () => ({ nodeId: 'client-a', tokenId: 'color.brand.primary' }),
+		targetInput: (target) => ({ nodeId: target, tokenId: 'color.brand.primary' }),
+	},
+	'token.copy': {
+		mutates: true,
+		inBranch: () => ({
+			nodeId: 'client-a-web',
+			tokenId: 'color.a.only',
+			fromNode: 'client-a',
+			asTokenId: 'color.a.web.copy',
+		}),
+		targetInput: (target) => ({
+			nodeId: 'client-a',
+			tokenId: 'color.brand.primary',
+			fromNode: target,
+		}),
+	},
+	'token.remove': {
+		mutates: true,
+		expectFailureCode: 'OPERATION_NOT_ALLOWED',
+		inBranch: () => ({ nodeId: 'client-a', tokenId: 'color.a.only' }),
+		targetInput: (target) => ({ nodeId: target, tokenId: 'color.brand.primary' }),
+	},
+	'tokens.resolve': {
+		inBranch: () => ({ nodeId: 'client-a', includeLineage: true }),
+		targetInput: (target) => ({ nodeId: target }),
+	},
+	'token.lineage': {
+		inBranch: () => ({ nodeId: 'client-a', tokenId: 'color.a.borrowed' }),
+		targetInput: (target) => ({ nodeId: target, tokenId: 'color.brand.primary' }),
+	},
+	'tokens.matrix': {
+		inBranch: () => ({}),
+		targetInput: (target) => ({ rootId: target }),
+	},
+	'tokens.compare': {
+		inBranch: () => ({ nodeIds: ['client-a', 'client-a-web'] }),
+		targetInput: (target) => ({ nodeIds: ['client-a', target] }),
+	},
+	'tokens.catalog': {
+		inBranch: () => ({}),
+		targetInput: (target) => ({ rootId: target }),
+	},
+
+	// --- Export & import commands ---
+	export: {
+		inBranch: () => ({ nodeId: 'client-a', format: 'json' }),
+		targetInput: (target) => ({ nodeId: target, format: 'json' }),
+	},
+	'export.tree': {
+		// client-a holds a cross-branch copy op, which export.tree refuses — and must NOT name the source token id
+		expectFailureCode: 'OPERATION_NOT_ALLOWED',
+		inBranch: () => ({}),
+		targetInput: (target) => ({ rootId: target }),
+	},
+	'import.json': {
+		mutates: true,
+		inBranch: () => ({
+			targetNode: 'client-a',
+			content: JSON.stringify({ color: { imported: { $value: '#123456', $type: 'color' } } }),
+		}),
+		targetInput: (target) => ({
+			targetNode: target,
+			content: JSON.stringify({ color: { imported: { $value: '#123456', $type: 'color' } } }),
+		}),
+	},
+	'import.validate': {
+		inBranch: () => ({
+			targetNode: 'client-a',
+			content: JSON.stringify({ color: { imported: { $value: '#123456', $type: 'color' } } }),
+		}),
+		targetInput: (target) => ({
+			targetNode: target,
+			content: JSON.stringify({ color: { imported: { $value: '#123456', $type: 'color' } } }),
+		}),
+	},
+	'import.tree': {
+		mutates: true,
+		inBranch: () => ({
+			files: [
+				{
+					name: 'client-a-ios.json',
+					content: JSON.stringify({
+						$extensions: {
+							'dev.lushly.violet': {
+								node: 'client-a-ios',
+								type: 'product',
+								parent: 'client-a',
+							},
+						},
+						color: { ios: { $value: '#654321', $type: 'color' } },
+					}),
+				},
+			],
+		}),
+		targetInput: (target) => ({
+			files: [
+				{
+					name: 'child.json',
+					content: JSON.stringify({
+						$extensions: {
+							'dev.lushly.violet': {
+								node: 'client-a-sub',
+								type: 'product',
+								parent: target,
+							},
+						},
+					}),
+				},
+			],
+		}),
+	},
+
+	// --- Constraints ---
+	'constraints.set': {
+		mutates: true,
+		inBranch: () => ({
+			nodeId: 'client-a',
+			constraints: [
+				{
+					id: 'a-hex',
+					name: 'Client A hex',
+					config: { type: 'pattern', pattern: '^#' },
+					applyTo: 'color.*',
+					severity: 'warning',
+				},
+			],
+		}),
+		targetInput: (target) => ({ nodeId: target, constraints: [] }),
+	},
+	'constraints.list': {
+		inBranch: () => ({ nodeId: 'client-a' }),
+		targetInput: (target) => ({ nodeId: target }),
+	},
+	'constraints.validate': {
+		inBranch: () => ({ nodeId: 'client-a' }),
+		targetInput: (target) => ({ nodeId: target }),
+	},
+
+	// --- Analyze, changes, audit, specimen ---
+	'analyze.deviations': {
+		inBranch: () => ({ nodeId: 'client-a-web' }),
+		targetInput: (target) => ({ nodeId: target }),
+	},
+	'analyze.compliance': {
+		inBranch: () => ({ nodeId: 'client-a' }),
+		targetInput: (target) => ({ nodeId: target }),
+	},
+	'compare.nodes': {
+		inBranch: () => ({ nodeA: 'client-a', nodeB: 'client-a-web' }),
+		targetInput: (target) => ({ nodeA: 'client-a', nodeB: target }),
+	},
+	'analyze.violations': {
+		inBranch: () => ({}),
+		targetInput: (target) => ({ rootId: target }),
+	},
+	'analyze.health': {
+		inBranch: () => ({}),
+		targetInput: (target) => ({ rootId: target }),
+	},
+	'analyze.trends': {
+		inBranch: () => ({}),
+		targetInput: (target) => ({ rootId: target }),
+	},
+	'analyze.snapshot': {
+		mutates: true,
+		inBranch: () => ({}),
+		targetInput: (target) => ({ rootId: target }),
+	},
+	'interface.check': {
+		inBranch: () => ({
+			interface: {
+				contractVersion: 5,
+				tokens: { 'color.brand.primary': { type: 'color' } },
+			},
+		}),
+		targetInput: (target) => ({
+			nodes: [target],
+			interface: {
+				contractVersion: 5,
+				tokens: { 'color.brand.primary': { type: 'color' } },
+			},
+		}),
+	},
+	'changes.impact': {
+		inBranch: () => ({
+			nodeId: 'client-a',
+			changes: [{ type: 'override', tokenId: 'color.a.only', value: '#223344' }],
+		}),
+		targetInput: (target) => ({
+			nodeId: target,
+			changes: [{ type: 'override', tokenId: 'color.brand.primary', value: '#223344' }],
+		}),
+	},
+	'audit.list': {
+		inBranch: () => ({}),
+		targetInput: (target) => ({ nodeId: target }),
+	},
+	'specimen.get': {
+		inBranch: () => ({ nodeId: 'client-a' }),
+		targetInput: (target) => ({ nodeId: target }),
+	},
+	'specimen.set': {
+		mutates: true,
+		expectFailureCode: 'OPERATION_NOT_ALLOWED',
+		inBranch: () => ({
+			nodeId: 'client-a',
+			map: { button: { background: 'color.brand.primary' } },
+		}),
+		targetInput: (target) => ({
+			nodeId: target,
+			map: { button: { background: 'color.brand.primary' } },
+		}),
+	},
+
+	// --- Webhooks ---
+	'webhooks.register': {
+		mutates: true,
+		inBranch: () => ({
+			name: 'New Hook A',
+			url: 'https://client-a.example/new',
+			events: ['token.updated'],
+		}),
+		targetInput: (target) => ({
+			name: 'Probe',
+			url: 'https://client-a.example/probe',
+			events: ['token.updated'],
+			nodeFilter: target,
+		}),
+	},
+	'webhooks.list': {
+		inBranch: () => ({}),
+	},
+	'webhooks.get': {
+		inBranch: (f) => ({ id: f.whAId }),
+		targetKind: 'webhook',
+		targetInput: (target) => ({ id: target }),
+	},
+	'webhooks.update': {
+		mutates: true,
+		inBranch: (f) => ({ id: f.whAId, name: 'Client A Hook Updated' }),
+		targetKind: 'webhook',
+		targetInput: (target) => ({ id: target, name: 'Probe' }),
+	},
+	'webhooks.delete': {
+		mutates: true,
+		inBranch: (f) => ({ id: f.whAId, confirm: true }),
+		targetKind: 'webhook',
+		targetInput: (target) => ({ id: target, confirm: true }),
+	},
+	'webhooks.test': {
+		mutates: true,
+		expectFailureCode: 'WEBHOOK_INACTIVE',
+		inBranch: (f) => ({ id: f.whAId }),
+		targetKind: 'webhook',
+		targetInput: (target) => ({ id: target }),
+	},
+	'webhooks.logs': {
+		inBranch: (f) => ({ id: f.whAId }),
+		targetKind: 'webhook',
+		targetInput: (target) => ({ id: target }),
+	},
+
+	// --- Docs (stateless, no DB) ---
+	'docs.generate': {
+		inBranch: () => ({ format: 'json' }),
+	},
+
+	// --- Denied to bound keys (system + root-only key commands) ---
+	doctor: { denied: true },
+	validate: { denied: true },
+	'apikeys.create': { denied: true },
+	'apikeys.check': { denied: true },
+	'violet-key-create': { denied: true },
+	'violet-key-list': { denied: true },
+	'violet-key-revoke': { denied: true },
+};
+
+describe('node-bound scope enforcement (registry-wide)', () => {
+	beforeAll(() => {
+		initializeCore();
+		registerKeyCommands();
+	});
+
+	it('every registered command declares access=root or nodeScope and is covered by this test', () => {
+		const registered = registry.list().map((c) => c.name);
+		const missingPolicy: string[] = [];
+		const missingTestCase: string[] = [];
+
+		for (const name of registered) {
+			const def = registry.get(name);
+			if (!def) continue;
+			if (def.access !== 'root' && !def.nodeScope) {
+				missingPolicy.push(name);
+			}
+			if (!COMMAND_CASES[name]) {
+				missingTestCase.push(name);
+			}
+		}
+
+		expect(missingPolicy).toEqual([]);
+		expect(missingTestCase).toEqual([]);
+		// No stale cases for removed commands
+		const extraCases = Object.keys(COMMAND_CASES).filter((name) => !registry.get(name));
+		expect(extraCases).toEqual([]);
+	});
+
+	it('fails closed on any command without nodeScope and on malformed scopes', async () => {
+		const isolated = new CommandRegistry();
+		isolated.register({
+			name: 'unscoped.probe',
+			description: 'Command missing nodeScope',
+			category: 'system',
+			inputSchema: z.object({}),
+			outputSchema: z.object({ ok: z.boolean() }),
+			async handler() {
+				return success({ ok: true });
+			},
+		});
+
+		const db = createMemoryDatabase();
+		const boundRes = await isolated.execute('unscoped.probe', {}, { db, scope: KEY_A });
+		expect(boundRes.success).toBe(false);
+		expect(boundRes.error?.code).toBe('OPERATION_NOT_ALLOWED');
+
+		const malformedScope = { key: 'k', node: '', scopes: 'read' } as unknown as CallScope;
+		const malformedRes = await isolated.execute(
+			'unscoped.probe',
+			{},
+			{ db, scope: malformedScope },
+		);
+		expect(malformedRes.success).toBe(false);
+		expect(malformedRes.error?.code).toBe('INSUFFICIENT_SCOPE');
+	});
+
+	it('leaks zero sibling canaries across every registered command', async () => {
+		const shared = await seedTwoBranchFixture();
+
+		for (const { name } of registry.list()) {
+			const spec = COMMAND_CASES[name];
+			if (spec.denied) {
+				const res = await exec(shared, name, {}, KEY_A);
+				expect({ name, success: res.success, code: res.error?.code }).toEqual({
+					name,
+					success: false,
+					code: 'INSUFFICIENT_SCOPE',
+				});
+				assertNoCanaries(`${name} (denied)`, res, shared.canaries);
+				continue;
+			}
+
+			const fixture = spec.mutates ? await seedTwoBranchFixture() : shared;
+			const input = spec.inBranch ? spec.inBranch(fixture) : {};
+			const res = await exec(fixture, name, input, KEY_A);
+			if (spec.expectFailureCode) {
+				expect({ name, success: res.success, code: res.error?.code }).toEqual({
+					name,
+					success: false,
+					code: spec.expectFailureCode,
+				});
+			} else {
+				expect({ name, success: res.success, error: res.error }).toEqual({
+					name,
+					success: true,
+					error: undefined,
+				});
+			}
+			assertNoCanaries(`${name} (in-branch)`, res, fixture.canaries);
+		}
+	});
+
+	it('returns word-for-word identical full refusal envelopes for out-of-scope and missing targets in both sibling directions', async () => {
+		const shared = await seedTwoBranchFixture();
+		const canariesA = [
+			'client-a',
+			'client-a-web',
+			'client-a-del',
+			'team-a',
+			'team-a-web',
+			'color.a.borrowed',
+			'Client A Hook',
+			shared.whAId,
+			shared.whGlobalId,
+			'https://client-a.example/hook',
+			'https://global-canary.example/hook',
+		];
+
+		for (const { name } of registry.list()) {
+			const spec = COMMAND_CASES[name];
+			if (spec.denied || !spec.targetInput) continue;
+
+			const fixture = spec.mutates ? await seedTwoBranchFixture() : shared;
+			const kind = spec.targetKind ?? 'node';
+
+			if (kind === 'node') {
+				// Direction 1: KEY_A probing branch B / base / deleted B vs missing client-z
+				const missingResA = await exec(fixture, name, spec.targetInput('client-z'), KEY_A);
+				expect({ name, success: missingResA.success, code: missingResA.error?.code }).toEqual({
+					name,
+					success: false,
+					code: 'NODE_NOT_FOUND',
+				});
+				const expectedEnvA = normalizeEnvelope(missingResA, 'client-z');
+
+				for (const outside of ['client-b', 'base', 'client-b-del']) {
+					const outsideRes = await exec(fixture, name, spec.targetInput(outside), KEY_A);
+					const normalizedOutside = normalizeEnvelope(outsideRes, outside);
+					expect({ name, caller: 'KEY_A', outside, env: normalizedOutside }).toEqual({
+						name,
+						caller: 'KEY_A',
+						outside,
+						env: expectedEnvA,
+					});
+					assertNoCanaries(
+						`${name} (KEY_A outside ${outside})`,
+						normalizedOutside,
+						fixture.canaries,
+					);
+				}
+
+				// Direction 2: KEY_B probing branch A / base / deleted A vs missing client-z
+				// Commands whose input hardcodes client-a as a second argument (e.g. token.copy) are
+				// adapted to anchor on client-b for KEY_B's direction.
+				const inputForB = (target: string): Record<string, unknown> => {
+					const placeholder = '__TARGET_NODE__';
+					const base = spec.targetInput?.(placeholder) ?? {};
+					return JSON.parse(
+						JSON.stringify(base)
+							.replaceAll('"client-a"', '"client-b"')
+							.replaceAll('"client-a-web"', '"client-b-web"')
+							.replaceAll(placeholder, target),
+					) as Record<string, unknown>;
+				};
+				const missingResB = await exec(fixture, name, inputForB('client-z'), KEY_B);
+				expect({
+					name,
+					caller: 'KEY_B',
+					success: missingResB.success,
+					code: missingResB.error?.code,
+				}).toEqual({
+					name,
+					caller: 'KEY_B',
+					success: false,
+					code: 'NODE_NOT_FOUND',
+				});
+				const expectedEnvB = normalizeEnvelope(missingResB, 'client-z');
+
+				for (const outside of ['client-a', 'base', 'client-a-del']) {
+					const outsideRes = await exec(fixture, name, inputForB(outside), KEY_B);
+					const normalizedOutside = normalizeEnvelope(outsideRes, outside);
+					expect({ name, caller: 'KEY_B', outside, env: normalizedOutside }).toEqual({
+						name,
+						caller: 'KEY_B',
+						outside,
+						env: expectedEnvB,
+					});
+					assertNoCanaries(`${name} (KEY_B outside ${outside})`, normalizedOutside, canariesA);
+				}
+			} else {
+				const missingRes = await exec(fixture, name, spec.targetInput('wh_missing'), KEY_A);
+				expect({ name, success: missingRes.success, code: missingRes.error?.code }).toEqual({
+					name,
+					success: false,
+					code: 'WEBHOOK_NOT_FOUND',
+				});
+				const expectedEnv = normalizeEnvelope(missingRes, 'wh_missing');
+
+				for (const outside of [fixture.whBId, fixture.whGlobalId]) {
+					const outsideRes = await exec(fixture, name, spec.targetInput(outside), KEY_A);
+					expect({ name, outside, env: normalizeEnvelope(outsideRes, outside) }).toEqual({
+						name,
+						outside,
+						env: expectedEnv,
+					});
+				}
+			}
+		}
+
+		// Also verify KEY_B's own in-branch read commands leak zero branch-A canaries
+		for (const [cmd, input] of [
+			['node.list', { includeDeleted: true, view: 'tree' }],
+			['nodes.graph', { includeOperations: true }],
+			['tokens.resolve', { nodeId: 'client-b-web', includeLineage: true }],
+			['tokens.matrix', {}],
+			['tokens.catalog', {}],
+			['audit.list', {}],
+			['analyze.health', {}],
+			['analyze.violations', {}],
+			['webhooks.list', {}],
+		] as const) {
+			const res = await exec(shared, cmd, input as Record<string, unknown>, KEY_B);
+			expect({ cmd, success: res.success }).toEqual({ cmd, success: true });
+			assertNoCanaries(`${cmd} (KEY_B in-branch)`, res, canariesA);
+		}
+	});
+
+	describe('specific bound-key invariants', () => {
+		it('omits node.list from NODE_NOT_FOUND suggestion when caller lacks nodes:read', async () => {
+			const fixture = await seedTwoBranchFixture();
+			const res = await exec(fixture, 'tokens.resolve', { nodeId: 'client-b' }, KEY_A_TOKENS_ONLY);
+			expect(res.success).toBe(false);
+			expect(res.error?.code).toBe('NODE_NOT_FOUND');
+			expect(res.error?.suggestion).not.toContain('node.list');
+		});
+
+		it('defaults omitted parentId in node.create and refuses explicit null', async () => {
+			const fixture = await seedTwoBranchFixture();
+			const created = await exec(
+				fixture,
+				'node.create',
+				{ id: 'client-a-app', name: 'App' },
+				KEY_A,
+			);
+			expect(created.success).toBe(true);
+			expect((created.data as { node: { parentId: string } }).node.parentId).toBe('client-a');
+
+			const rootAttempt = await exec(
+				fixture,
+				'node.create',
+				{ id: 'rogue-root', name: 'Rogue', parentId: null },
+				KEY_A,
+			);
+			expect(rootAttempt.success).toBe(false);
+			expect(rootAttempt.error?.code).toBe('OPERATION_NOT_ALLOWED');
+
+			const collision = await exec(
+				fixture,
+				'node.create',
+				{ id: 'client-b', name: 'Collision' },
+				KEY_A,
+			);
+			expect(collision.success).toBe(false);
+			expect(collision.error?.code).toBe('NODE_ALREADY_EXISTS');
+			expect(collision.error?.suggestion).not.toContain('node.update');
+		});
+
+		it('enforces import.tree boundaries before writing any node', async () => {
+			const fixture = await seedTwoBranchFixture();
+
+			const rootFile = await exec(
+				fixture,
+				'import.tree',
+				{
+					files: [
+						{
+							name: 'rogue.json',
+							content: JSON.stringify({
+								$extensions: { 'dev.lushly.violet': { node: 'rogue', parent: null } },
+							}),
+						},
+					],
+				},
+				KEY_A,
+			);
+			expect(rootFile.success).toBe(false);
+			expect(rootFile.error?.code).toBe('OPERATION_NOT_ALLOWED');
+
+			const extInclude = await exec(
+				fixture,
+				'import.tree',
+				{
+					files: [
+						{
+							name: 'sub.json',
+							content: JSON.stringify({
+								$extensions: {
+									'dev.lushly.violet': {
+										node: 'client-a-sub',
+										parent: 'client-a',
+										includes: ['client-b'],
+									},
+								},
+							}),
+						},
+					],
+				},
+				KEY_A,
+			);
+			const missingInclude = await exec(
+				fixture,
+				'import.tree',
+				{
+					files: [
+						{
+							name: 'sub.json',
+							content: JSON.stringify({
+								$extensions: {
+									'dev.lushly.violet': {
+										node: 'client-a-sub',
+										parent: 'client-a',
+										includes: ['client-z'],
+									},
+								},
+							}),
+						},
+					],
+				},
+				KEY_A,
+			);
+			expect(extInclude.error?.code).toBe('NODE_NOT_FOUND');
+			expect(normalizeError(extInclude, 'client-b')).toEqual(
+				normalizeError(missingInclude, 'client-z'),
+			);
+			expect(await fixture.db.getNode('client-a-sub')).toBeNull();
+		});
+
+		it('cuts root specimen map to in-branch tokens and refuses specimen.set below tree root', async () => {
+			const fixture = await seedTwoBranchFixture();
+
+			const got = await exec(fixture, 'specimen.get', { nodeId: 'client-a' }, KEY_A);
+			expect(got.success).toBe(true);
+			const map = (got.data as { map: Record<string, Record<string, string>> }).map;
+			expect(map).toEqual({ button: { background: 'color.brand.primary' } });
+			expect(map.button).not.toHaveProperty('foreground');
+
+			const deniedSet = await exec(
+				fixture,
+				'specimen.set',
+				{ nodeId: 'client-a', map: { button: { background: 'color.brand.primary' } } },
+				KEY_A,
+			);
+			expect(deniedSet.success).toBe(false);
+			expect(deniedSet.error?.code).toBe('OPERATION_NOT_ALLOWED');
+
+			// A key bound to the tree root (`base`) IS allowed to update the root's specimen map
+			const allowedSet = await exec(
+				fixture,
+				'specimen.set',
+				{ nodeId: 'base', map: { button: { background: 'color.brand.primary' } } },
+				KEY_BASE,
+			);
+			expect(allowedSet.success).toBe(true);
+		});
+
+		it('hides cross-branch copy dependents in token.remove errors', async () => {
+			const fixture = await seedTwoBranchFixture();
+			const res = await exec(
+				fixture,
+				'token.remove',
+				{ nodeId: 'client-a', tokenId: 'color.a.only' },
+				KEY_A,
+			);
+			expect(res.success).toBe(false);
+			expect(res.error?.code).toBe('OPERATION_NOT_ALLOWED');
+			assertNoCanaries('token.remove dependent refusal', res, fixture.canaries);
+		});
+
+		it('defaults webhooks.register nodeFilter to bound root and refuses webhooks.update nodeFilter=null', async () => {
+			const fixture = await seedTwoBranchFixture();
+			const created = await exec(
+				fixture,
+				'webhooks.register',
+				{
+					name: 'Defaulted Hook',
+					url: 'https://client-a.example/default',
+					events: ['token.updated'],
+				},
+				KEY_A,
+			);
+			expect(created.success).toBe(true);
+			expect((created.data as { webhook: { nodeFilter?: string } }).webhook.nodeFilter).toBe(
+				'client-a',
+			);
+
+			const cleared = await exec(
+				fixture,
+				'webhooks.update',
+				{ id: fixture.whAId, nodeFilter: null },
+				KEY_A,
+			);
+			expect(cleared.success).toBe(false);
+			expect(cleared.error?.code).toBe('OPERATION_NOT_ALLOWED');
+
+			const listed = await exec(fixture, 'webhooks.list', {}, KEY_A);
+			expect(listed.success).toBe(true);
+			expect((listed.data as { total: number }).total).toBe(2);
+		});
+
+		it('withholds cross-branch copy source token id and node id in client-a audit and lineage', async () => {
+			const fixture = await seedTwoBranchFixture();
+
+			const lineage = await exec(
+				fixture,
+				'token.lineage',
+				{ nodeId: 'client-a', tokenId: 'color.a.borrowed' },
+				KEY_A,
+			);
+			expect(lineage.success).toBe(true);
+			expect(lineage.data as { currentValue: unknown; outsideScope?: boolean }).toMatchObject({
+				currentValue: '#dead00',
+				outsideScope: true,
+			});
+			assertNoCanaries('token.lineage borrowed', lineage, [
+				...fixture.canaries,
+				'color.canary.source',
+			]);
+
+			const audit = await exec(fixture, 'audit.list', {}, KEY_A);
+			expect(audit.success).toBe(true);
+			assertNoCanaries('audit.list borrowed', audit, [...fixture.canaries, 'color.canary.source']);
+
+			const exportTree = await exec(fixture, 'export.tree', {}, KEY_A);
+			expect(exportTree.success).toBe(false);
+			assertNoCanaries('export.tree borrowed', exportTree, [
+				...fixture.canaries,
+				'color.canary.source',
+			]);
+
+			const exportSub = await exec(fixture, 'export.tree', { rootId: 'client-a-web' }, KEY_A);
+			expect(exportSub.success).toBe(true);
+			assertNoCanaries('export.tree clean child', exportSub, fixture.canaries);
+		});
+
+		it('revokes bound keys across deleted subtree and leaves ancestor/sibling keys active', async () => {
+			const fixture = await seedTwoBranchFixture();
+
+			const del = await exec(fixture, 'node.delete', { id: 'client-a', force: true }, ROOT_SCOPE);
+			expect(del.success).toBe(true);
+			expect((del.data as { revokedKeys?: string[] }).revokedKeys).toEqual(['key-a', 'key-a-web']);
+
+			const keyList = await mustSucceed<{ keys: Array<{ id: string; revokedAt?: string }> }>(
+				fixture,
+				'violet-key-list',
+				{},
+				ROOT_SCOPE,
+			);
+			const byId = Object.fromEntries(keyList.keys.map((k) => [k.id, k.revokedAt]));
+			expect(byId['key-a']).toBeDefined();
+			expect(byId['key-a-web']).toBeDefined();
+			expect(byId['key-b']).toBeUndefined();
+			expect(byId['key-base']).toBeUndefined();
+
+			// A stale bound scope for the now-deleted node sees nothing and gets NODE_NOT_FOUND
+			const staleList = await exec(fixture, 'node.list', {}, KEY_A);
+			expect(staleList.success).toBe(true);
+			expect((staleList.data as { total: number }).total).toBe(0);
+
+			const staleAudit = await exec(fixture, 'audit.list', {}, KEY_A);
+			expect(staleAudit.success).toBe(true);
+			expect((staleAudit.data as { summary: { total: number } }).summary.total).toBe(0);
+
+			const staleGet = await exec(fixture, 'node.get', { id: 'client-a' }, KEY_A);
+			expect(staleGet.success).toBe(false);
+			expect(staleGet.error?.code).toBe('NODE_NOT_FOUND');
+		});
+	});
+});

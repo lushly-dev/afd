@@ -1,6 +1,7 @@
 import { NodeSchema } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import { collectRefs, redactNodeForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { GraphOperationSchema, toGraphOperations } from './operations.js';
 
@@ -36,6 +37,11 @@ export const nodeGetCommand: CommandDefinition<typeof InputSchema, Output> = {
 	description: 'Get a node by ID',
 	category: 'node',
 	mutation: false,
+	nodeScope: {
+		mode: 'subtree',
+		refs: (input) => collectRefs(input.id as string),
+		allowDeletedRefs: () => true,
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -44,12 +50,13 @@ export const nodeGetCommand: CommandDefinition<typeof InputSchema, Output> = {
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		const node = await db.getNode(input.id);
 
 		if (!node) {
-			// Try to find similar nodes
-			const allNodes = await db.listNodes();
+			// Try to find similar nodes (within the bound branch, if bound)
+			const allNodes = (await db.listNodes()).filter((n) => !bound || bound.liveIds.has(n.id));
 			const similar = allNodes
 				.filter(
 					(n) => n.id.includes(input.id) || n.name.toLowerCase().includes(input.id.toLowerCase()),
@@ -67,7 +74,7 @@ export const nodeGetCommand: CommandDefinition<typeof InputSchema, Output> = {
 				},
 				{
 					alternatives: similar.map((n) => ({
-						data: { node: n },
+						data: { node: redactNodeForScope(n, bound) },
 						reason: 'Similar node name',
 						confidence: 0.7,
 					})),
@@ -84,7 +91,7 @@ export const nodeGetCommand: CommandDefinition<typeof InputSchema, Output> = {
 			});
 		}
 
-		const result: Output = { node };
+		const result: Output = { node: redactNodeForScope(node, bound) };
 
 		// Include ancestry if requested
 		if (input.includeAncestry) {
@@ -95,7 +102,7 @@ export const nodeGetCommand: CommandDefinition<typeof InputSchema, Output> = {
 
 		if (input.includeOperations) {
 			const ops = [...(await db.getOperations(input.id))].sort((a, b) => a.sequence - b.sequence);
-			result.operations = toGraphOperations(ops);
+			result.operations = toGraphOperations(ops, bound);
 		}
 
 		return success(result, {

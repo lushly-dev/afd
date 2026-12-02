@@ -102,6 +102,17 @@ class PostgresKeyStore implements KeyStore {
 		return existing[0] ? { key: fromRow(existing[0]), revokedNow: false } : null;
 	}
 
+	async revokeByNodes(nodes: readonly string[], at: string): Promise<string[]> {
+		if (nodes.length === 0) return [];
+		const rows = await this.client.query<{ key_id: string }>(
+			`UPDATE api_keys SET revoked_at = $2::timestamptz, updated_at = NOW()
+       WHERE node_id = ANY($1::text[]) AND revoked_at IS NULL
+       RETURNING key_id`,
+			[[...nodes], at],
+		);
+		return rows.map((row) => row.key_id).sort();
+	}
+
 	async findByTokenHash(tokenHash: string): Promise<StoredApiKey | null> {
 		const rows = await this.client.query<KeyRow>(
 			`SELECT ${COLUMNS} FROM api_keys WHERE token_hash = $1`,

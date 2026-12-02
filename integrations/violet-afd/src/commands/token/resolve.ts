@@ -7,6 +7,12 @@ import {
 import type { ResolvedToken } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import {
+	collectRefs,
+	isVisibleSource,
+	resolveBoundScope,
+	sanitizeResolutionError,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -61,6 +67,7 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 	description: 'Get all resolved tokens for a node with inheritance',
 	category: 'token',
 	mutation: false,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -69,6 +76,7 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		// Verify node exists
 		const node = await db.getNode(input.nodeId);
@@ -94,20 +102,22 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 		// Resolve tokens through inheritance. Cyclic or runaway graphs (self-copies,
 		// mutual copies, a parent including its own descendant) are reported as a
 		// structured failure instead of recursing until the process runs out of memory.
+		// For bound callers we always load lineage internally so cross-branch copy/include
+		// metadata (such as sibling owner/deprecatedBy) is redacted even when includeLineage=false.
 		let resolvedTokens: ResolvedToken[];
 		try {
 			resolvedTokens = await resolveInheritance(
 				db,
 				input.nodeId,
 				ancestryChain,
-				input.includeLineage,
+				input.includeLineage || bound !== null,
 				{ cache: resolutionCacheFor(context) },
 			);
 		} catch (error) {
 			if (error instanceof InheritanceResolutionError) {
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
-					message: error.message,
+					message: sanitizeResolutionError(error, bound),
 					suggestion:
 						'Remove the copy or include that creates the loop (see token.lineage / node.get) and resolve again',
 				});
@@ -124,6 +134,47 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 		if (input.excludePrefixes && input.excludePrefixes.length > 0) {
 			const excluded = input.excludePrefixes;
 			filteredTokens = filteredTokens.filter((t) => !excluded.some((p) => t.id.startsWith(p)));
+		}
+
+		// Withhold outside-branch node ids and identifying source metadata for bound callers
+		if (bound) {
+			filteredTokens = filteredTokens.map((t) => {
+				const history = t.operationHistory;
+				const hiddenResolvedAt = !isVisibleSource(bound, t.resolvedAt);
+				// `override` / `reset` preserve the underlying token's metadata while updating
+				// `resolvedAt` to the local node; inspect the full surviving history so sibling
+				// `owner` / `deprecatedBy` cannot leak after a local override.
+				const hiddenMetadataSource =
+					hiddenResolvedAt ||
+					Boolean(
+						history?.some((entry) => entry.fromNode && !isVisibleSource(bound, entry.fromNode)),
+					);
+				const resolvedAt = hiddenResolvedAt ? input.nodeId : t.resolvedAt;
+
+				let metadata = t.metadata;
+				if (hiddenMetadataSource && metadata) {
+					const { owner: _owner, deprecatedBy: _dep, ...safeMetadata } = metadata;
+					metadata = safeMetadata;
+				}
+
+				const operationHistory = input.includeLineage
+					? history?.map((entry) => {
+							if (entry.fromNode && !isVisibleSource(bound, entry.fromNode)) {
+								const { fromNode: _fn, fromToken: _ft, ...rest } = entry;
+								return { ...rest, outsideScope: true };
+							}
+							return entry;
+						})
+					: undefined;
+
+				const { operationHistory: _dropHistory, ...tokenRest } = t;
+				return {
+					...tokenRest,
+					resolvedAt,
+					...(metadata !== undefined ? { metadata } : {}),
+					...(operationHistory !== undefined ? { operationHistory } : {}),
+				};
+			});
 		}
 
 		// Broken references don't fail resolve (it is how you find them); they are

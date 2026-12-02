@@ -538,5 +538,93 @@ describe('export command', () => {
 			expect(result.success).toBe(false);
 			expect(result.error?.code).toBe('NODE_NOT_FOUND');
 		});
+
+		it('sanitizes InheritanceResolutionError cross-branch cycle chains in export, token.add, token.override, and registry fallback', async () => {
+			const { initializeCore, registry } = await import('../../index.js');
+			initializeCore();
+			const localDb = createMemoryDatabase();
+			const now = new Date().toISOString();
+			await localDb.createNode({
+				id: 'base',
+				name: 'Base',
+				type: 'shared',
+				parentId: null,
+				createdAt: now,
+				updatedAt: now,
+			});
+			// Stored cross-branch include cycle: client-a -> client-b -> client-a
+			await localDb.createNode({
+				id: 'client-a',
+				name: 'Client A',
+				type: 'custom',
+				parentId: 'base',
+				includes: ['client-b'],
+				createdAt: now,
+				updatedAt: now,
+			});
+			await localDb.createNode({
+				id: 'client-b',
+				name: 'Client B',
+				type: 'custom',
+				parentId: 'base',
+				includes: ['client-a'],
+				createdAt: now,
+				updatedAt: now,
+			});
+			await localDb.createNode({
+				id: 'client-a-web',
+				name: 'Client A Web',
+				type: 'product',
+				parentId: 'client-a',
+				createdAt: now,
+				updatedAt: now,
+			});
+
+			const boundCtx: CommandContext = {
+				db: localDb,
+				actor: 'key-a',
+				scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
+			};
+
+			const expRes = await registry.execute(
+				'export',
+				{ nodeId: 'client-a', format: 'json' },
+				boundCtx,
+			);
+			expect(expRes.success).toBe(false);
+			expect(expRes.error?.code).toBe('CIRCULAR_REFERENCE');
+			expect(JSON.stringify(expRes)).not.toContain('client-b');
+
+			const addRes = await registry.execute(
+				'token.add',
+				{ nodeId: 'client-a-web', tokenId: 'color.new', value: '#111111' },
+				boundCtx,
+			);
+			expect(addRes.success).toBe(false);
+			expect(addRes.error?.code).toBe('CIRCULAR_REFERENCE');
+			expect(JSON.stringify(addRes)).not.toContain('client-b');
+
+			const overrideRes = await registry.execute(
+				'token.override',
+				{ nodeId: 'client-a', tokenId: 'color.any', value: '#222222' },
+				boundCtx,
+			);
+			expect(overrideRes.success).toBe(false);
+			expect(overrideRes.error?.code).toBe('CIRCULAR_REFERENCE');
+			expect(JSON.stringify(overrideRes)).not.toContain('client-b');
+
+			// import.json leaves InheritanceResolutionError uncaught, exercising registry.ts fallback
+			const importJsonRes = await registry.execute(
+				'import.json',
+				{
+					targetNode: 'client-a',
+					content: JSON.stringify({ color: { brand: { $value: '#333333', $type: 'color' } } }),
+				},
+				boundCtx,
+			);
+			expect(importJsonRes.success).toBe(false);
+			expect(importJsonRes.error?.code).toBe('CIRCULAR_REFERENCE');
+			expect(JSON.stringify(importJsonRes)).not.toContain('client-b');
+		});
 	});
 });

@@ -71,11 +71,11 @@ function isOrigin(value: string): boolean {
 /** What a new key's holder should know: what is recorded but not enforced, and how far it reaches. */
 function creationWarnings(key: StoredApiKey): { code: string; message: string }[] {
 	const warnings: { code: string; message: string }[] = [];
-	if (key.node !== null || key.origins.length > 0) {
+	if (key.origins.length > 0) {
 		warnings.push({
 			code: 'BINDING_NOT_ENFORCED',
 			message:
-				'The node and origins are recorded but not yet enforced: until node binding ships, the key reaches what its scopes allow across the whole tree',
+				'The origins are recorded but not yet enforced: until page-key origin checks ship, the key may be called from any origin',
 		});
 	}
 	if (key.node === null) {
@@ -165,6 +165,21 @@ export const keyCreateCommand: CommandDefinition<typeof InputSchema, Output> = {
 				suggestion: 'Choose another id; violet-key-list shows the ids in use',
 				retryable: false,
 			});
+		}
+
+		// Guard against a concurrent node.delete that committed deletedAt before revoking keys:
+		// if the bound node is no longer live after insert, revoke this key immediately and refuse.
+		if (node !== null) {
+			const recheck = await context.db.getNode(node);
+			if (!recheck || recheck.deletedAt) {
+				await store.keys.revoke(key.id, contextNow(context));
+				return failure({
+					code: ErrorCodes.NODE_NOT_FOUND,
+					message: `Node '${node}' not found`,
+					suggestion: 'Use node.list to see the node ids a key can be bound to',
+					retryable: false,
+				});
+			}
 		}
 
 		return success(

@@ -425,4 +425,83 @@ describe('WebhookDispatcher', () => {
 			expect(vi.getTimerCount()).toBe(0);
 		});
 	});
+
+	it('matches nodeFilter by actual parent descent and fails closed without nodeId', async () => {
+		const localDb = createMemoryDatabase();
+		const now = new Date().toISOString();
+		await localDb.createNode({
+			id: 'base',
+			name: 'Base',
+			type: 'shared',
+			parentId: null,
+			createdAt: now,
+			updatedAt: now,
+		});
+		await localDb.createNode({
+			id: 'client-a',
+			name: 'Client A',
+			type: 'custom',
+			parentId: 'base',
+			createdAt: now,
+			updatedAt: now,
+		});
+		await localDb.createNode({
+			id: 'client-a-sibling',
+			name: 'Prefix Sibling',
+			type: 'custom',
+			parentId: 'base',
+			createdAt: now,
+			updatedAt: now,
+		});
+		await localDb.createNode({
+			id: 'aurora-child',
+			name: 'Unrelated Child ID',
+			type: 'product',
+			parentId: 'client-a',
+			createdAt: now,
+			updatedAt: now,
+		});
+		await localDb.createWebhook(
+			makeWebhook('wh_scoped', {
+				url: 'https://client-a.example/active',
+				events: ['token.added', 'test.ping'],
+				nodeFilter: 'client-a',
+			}),
+		);
+
+		const delivered: string[] = [];
+		const dispatcher = new WebhookDispatcher({
+			db: localDb,
+			lookup: publicLookup,
+			fetch: async (_url, init) => {
+				delivered.push(String(init?.body ?? ''));
+				return new Response('ok', { status: 200 });
+			},
+		});
+
+		await dispatcher.dispatch({
+			id: 'evt-prefix-trap',
+			type: 'token.added',
+			timestamp: now,
+			data: { nodeId: 'client-a-sibling', tokenId: 'color.primary', value: '#111111' },
+		});
+		expect(delivered).toHaveLength(0);
+
+		await dispatcher.dispatch({
+			id: 'evt-no-node',
+			type: 'test.ping',
+			timestamp: now,
+			data: { webhookId: 'wh_scoped', message: 'ping' },
+		});
+		expect(delivered).toHaveLength(0);
+
+		await dispatcher.dispatch({
+			id: 'evt-real-descendant',
+			type: 'token.added',
+			timestamp: now,
+			data: { nodeId: 'aurora-child', tokenId: 'color.primary', value: '#222222' },
+		});
+		expect(delivered).toHaveLength(1);
+		expect(delivered[0]).toContain('aurora-child');
+	});
 });

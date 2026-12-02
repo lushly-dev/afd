@@ -6,6 +6,7 @@ import {
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { tokenIdSuggestion, unsafeImportValues, unsafeValueSuggestion } from '../value-checks.js';
 import { type FlatToken, findDuplicateTokenIds, flattenTokenFile } from './flatten.js';
@@ -63,6 +64,7 @@ export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = 
 	description: 'Import tokens from Style Dictionary or DTCG JSON',
 	category: 'import',
 	mutation: true,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.targetNode as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

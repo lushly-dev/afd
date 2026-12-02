@@ -1,8 +1,9 @@
 import type { WebhookEventType, WebhookUpdate } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
-import { failure, success } from '../../types/command-result.js';
+import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { validateWebhookUrl } from '../../webhooks/url-policy.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs, isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { redactWebhook } from './redact.js';
 
@@ -34,8 +35,8 @@ export const UpdateWebhookInputSchema = z.object({
 	/** Update event subscriptions */
 	events: z.array(WebhookEventTypeSchema).min(1).optional(),
 
-	/** Update node filter pattern (glob); null clears it */
-	nodeFilter: z.string().nullable().optional(),
+	/** Update node filter (node id covering that node and its descendants); null clears it */
+	nodeFilter: z.string().min(1).nullable().optional(),
 
 	/** Update description; null clears it */
 	description: z.string().nullable().optional(),
@@ -78,6 +79,11 @@ export const webhooksUpdateCommand: CommandDefinition<typeof InputSchema, Output
 	description: "Update a webhook's settings",
 	category: 'webhook',
 	mutation: true,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) =>
+			collectRefs(typeof input.nodeFilter === 'string' ? input.nodeFilter : undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -86,16 +92,26 @@ export const webhooksUpdateCommand: CommandDefinition<typeof InputSchema, Output
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		// Get existing webhook
 		const existing = await db.getWebhook(input.id);
 
-		if (!existing) {
+		if (!existing || !isWebhookInScope(existing, bound)) {
 			return failure({
 				code: 'WEBHOOK_NOT_FOUND',
 				message: `Webhook '${input.id}' not found`,
 				suggestion:
 					'Check the webhook ID and try again. Use webhooks.list to see available webhooks.',
+			});
+		}
+
+		if (bound && input.nodeFilter === null) {
+			return failure({
+				code: ErrorCodes.OPERATION_NOT_ALLOWED,
+				message: `A key bound to node '${bound.rootId}' cannot clear a webhook's nodeFilter`,
+				suggestion: `Set nodeFilter to '${bound.rootId}' or one of its descendants, or leave it unchanged`,
+				retryable: false,
 			});
 		}
 
@@ -171,6 +187,8 @@ export const webhooksUpdateCommand: CommandDefinition<typeof InputSchema, Output
 			newValue: JSON.stringify(redactWebhook(updated)),
 			metadata: JSON.stringify({
 				webhookId: input.id,
+				nodeFilter: updated.nodeFilter ?? null,
+				previousNodeFilter: existing.nodeFilter ?? null,
 				changes: Object.keys(updates),
 				secretRegenerated: input.regenerateSecret,
 			}),

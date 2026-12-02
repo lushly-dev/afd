@@ -243,4 +243,58 @@ describe('token.copy command', () => {
 		expect(result.success).toBe(true);
 		expect(result.reasoning).toBeDefined();
 	});
+
+	it('redacts out-of-scope intermediate nodes in CIRCULAR_REFERENCE cycle paths for bound keys', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute(
+			'node.create',
+			{ id: 'client-a-mid', name: 'A Mid', parentId: 'client-a' },
+			rootCtx,
+		);
+		await registry.execute(
+			'node.create',
+			{ id: 'client-a-leaf', name: 'A Leaf', parentId: 'client-a' },
+			rootCtx,
+		);
+		await registry.execute(
+			'token.add',
+			{ nodeId: 'client-a-leaf', tokenId: 'color.cycle', value: '#123123' },
+			rootCtx,
+		);
+		await registry.execute(
+			'token.copy',
+			{ nodeId: 'client-b', tokenId: 'color.cycle', fromNode: 'client-a-leaf' },
+			rootCtx,
+		);
+		await registry.execute(
+			'token.copy',
+			{ nodeId: 'client-a-mid', tokenId: 'color.cycle', fromNode: 'client-b' },
+			rootCtx,
+		);
+
+		const boundCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
+		};
+		const res = await registry.execute(
+			'token.copy',
+			{ nodeId: 'client-a-leaf', tokenId: 'color.cycle', fromNode: 'client-a-mid' },
+			boundCtx,
+		);
+		expect(res.success).toBe(false);
+		expect(res.error?.code).toBe('CIRCULAR_REFERENCE');
+		expect(res.error?.suggestion).toContain('[outside scope]');
+		expect(JSON.stringify(res)).not.toContain('client-b');
+	});
 });

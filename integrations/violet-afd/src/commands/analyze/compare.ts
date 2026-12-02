@@ -1,6 +1,7 @@
 import { matchesGlob } from '@lushly-dev/violet-core/engine';
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
+import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition, CommandDeprecation } from '../registry.js';
 import { tokensResolveCommand } from '../token/resolve.js';
 
@@ -223,6 +224,10 @@ export const compareNodesCommand: CommandDefinition<typeof InputSchema, Output> 
 	deprecated: compareNodesDeprecation,
 	category: 'analyze',
 	mutation: false,
+	nodeScope: {
+		mode: 'subtree',
+		refs: (input) => collectRefs(input.nodeA as string, input.nodeB as string),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

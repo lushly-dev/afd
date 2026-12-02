@@ -290,4 +290,56 @@ describe('token.lineage command', () => {
 		expect(result.success).toBe(true);
 		expect(result.reasoning).toBeDefined();
 	});
+
+	it('preserves outsideScope on a descendant inheriting a parent cross-branch copy', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
+		await registry.execute(
+			'node.create',
+			{ id: 'client-a-web', name: 'A Web', parentId: 'client-a' },
+			rootCtx,
+		);
+		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute(
+			'token.add',
+			{ nodeId: 'client-b', tokenId: 'color.b.secret', value: '#dead00' },
+			rootCtx,
+		);
+		await registry.execute(
+			'token.copy',
+			{
+				nodeId: 'client-a',
+				tokenId: 'color.b.secret',
+				fromNode: 'client-b',
+				asTokenId: 'color.a.borrowed',
+			},
+			rootCtx,
+		);
+
+		const boundCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read'] },
+		};
+		const lineage = await registry.execute(
+			'token.lineage',
+			{ nodeId: 'client-a-web', tokenId: 'color.a.borrowed' },
+			boundCtx,
+		);
+		expect(lineage.success).toBe(true);
+		expect(lineage.data as { currentValue: unknown; outsideScope?: boolean }).toMatchObject({
+			currentValue: '#dead00',
+			outsideScope: true,
+		});
+		expect(JSON.stringify(lineage)).not.toContain('client-b');
+		expect(JSON.stringify(lineage)).not.toContain('color.b.secret');
+	});
 });

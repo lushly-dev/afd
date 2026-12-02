@@ -8,6 +8,7 @@ import {
 import type { ResolvedToken } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -72,6 +73,7 @@ export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
 		'Export tokens to various formats (json, css, scss, typescript, swift, kotlin, dart, tailwind, lua)',
 	category: 'export',
 	mutation: false,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -111,9 +113,10 @@ export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
 			);
 		} catch (error) {
 			if (error instanceof InheritanceResolutionError) {
+				const bound = await resolveBoundScope(context);
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
-					message: error.message,
+					message: sanitizeResolutionError(error, bound),
 					suggestion:
 						'Remove the copy or include that creates the loop (see token.lineage / node.get) and export again',
 				});

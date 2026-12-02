@@ -336,4 +336,42 @@ describe('nodes.graph command', () => {
 		expect(result.success).toBe(false);
 		expect(result.error?.code).toBe('NODE_NOT_FOUND');
 	});
+
+	it('omits node.list from deleted-root suggestions on all 7 omitted-rootId commands when caller lacks nodes:read', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'client-a', name: 'A' }, rootCtx);
+		await registry.execute('node.delete', { id: 'client-a', force: true }, rootCtx);
+
+		const tokensOnly = { key: 'k-tok', node: 'client-a', scopes: ['tokens:read'] };
+		const analyzeOnly = {
+			key: 'k-an',
+			node: 'client-a',
+			scopes: ['analyze:read', 'analyze:write'],
+		};
+
+		for (const [cmd, scope] of [
+			['nodes.graph', tokensOnly],
+			['tokens.matrix', tokensOnly],
+			['tokens.catalog', tokensOnly],
+			['analyze.health', analyzeOnly],
+			['analyze.violations', analyzeOnly],
+			['analyze.trends', analyzeOnly],
+			['analyze.snapshot', analyzeOnly],
+		] as const) {
+			const res = await registry.execute(cmd, {}, { db: localDb, actor: scope.key, scope });
+			expect({ cmd, success: res.success, code: res.error?.code }).toEqual({
+				cmd,
+				success: false,
+				code: 'NODE_NOT_FOUND',
+			});
+			expect(res.error?.suggestion).not.toContain('node.list');
+		}
+	});
 });

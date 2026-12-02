@@ -50,6 +50,7 @@ export interface SeedKeySummary {
 	id?: string;
 	name?: string;
 	scopes: string[];
+	node?: string | null;
 	rateLimit?: number;
 	revokedAt?: string;
 }
@@ -234,6 +235,7 @@ function checkSeed(seed: RawSeed, issues: SeedIssue[]): SeedKeySummary | null {
 	checkToken(seed.token, add);
 	checkRequiredFields(data, id, add);
 	const scopes = checkScopes(data.scopes, add);
+	const node = checkNode(data.node, add);
 	const rateLimit = checkRateLimit(data.rateLimit, add);
 
 	let revokedAt: string | undefined;
@@ -251,9 +253,22 @@ function checkSeed(seed: RawSeed, issues: SeedIssue[]): SeedKeySummary | null {
 		id,
 		name: typeof data.name === 'string' ? data.name : undefined,
 		scopes,
+		...(node !== undefined ? { node } : {}),
 		rateLimit,
 		revokedAt,
 	};
+}
+
+function checkNode(value: unknown, add: AddIssue): string | null | undefined {
+	if (value === undefined) return undefined;
+	if (value === null) return null;
+	if (typeof value === 'string' && value.trim().length > 0) return value;
+	add(
+		'error',
+		'INVALID_NODE',
+		'"data.node" must be a non-empty node id string or null; the API skips this entry.',
+	);
+	return undefined;
 }
 
 function checkToken(token: unknown, add: AddIssue): void {

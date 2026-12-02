@@ -46,10 +46,44 @@ export interface KeyStore {
 	 * this call revoked it, or null when no key has the id.
 	 */
 	revoke(id: string, at: string): Promise<{ key: StoredApiKey; revokedNow: boolean } | null>;
+	/**
+	 * Mark every live key bound to any node in `nodes` revoked at `at`. Returns the sorted ids of
+	 * keys revoked by this call (already-revoked keys are left unchanged and omitted).
+	 */
+	revokeByNodes?(nodes: readonly string[], at: string): Promise<string[]>;
 	/** The key whose token hashes to `tokenHash`, revoked or not; null when there is none. */
 	findByTokenHash(tokenHash: string): Promise<StoredApiKey | null>;
 	/** Record that the key authenticated a request at `at`, for a store that keeps it itself. */
 	touch?(id: string, at: string): Promise<void> | void;
+}
+
+/**
+ * Revoke every live key bound to any node in `nodes` at `at`, returning the sorted ids of keys
+ * revoked by this call. Uses `store.revokeByNodes` when present, else pages `list` and calls `revoke`.
+ */
+export async function revokeKeysForNodes(
+	store: KeyStore,
+	nodes: readonly string[],
+	at: string,
+): Promise<string[]> {
+	if (nodes.length === 0) return [];
+	if (store.revokeByNodes) {
+		return [...(await store.revokeByNodes(nodes, at))].sort();
+	}
+	const revoked: string[] = [];
+	const pageSize = 200;
+	let offset = 0;
+	for (;;) {
+		const page = await store.list({ nodes, limit: pageSize, offset });
+		for (const key of page.keys) {
+			if (key.revokedAt !== undefined) continue;
+			const result = await store.revoke(key.id, at);
+			if (result?.revokedNow) revoked.push(key.id);
+		}
+		offset += page.keys.length;
+		if (page.keys.length < pageSize || offset >= page.total) break;
+	}
+	return revoked.sort();
 }
 
 /** A new random token: 32 bytes as 64 hex characters (what `apikeys.create` makes offline). */
@@ -107,6 +141,22 @@ export function createMemoryKeyStore(): KeyStore {
 			const revokedNow = entry.key.revokedAt === undefined;
 			entry.key.revokedAt ??= at;
 			return { key: copy(entry.key), revokedNow };
+		},
+
+		async revokeByNodes(nodes, at) {
+			const wanted = new Set(nodes);
+			const revoked: string[] = [];
+			for (const entry of byId.values()) {
+				if (
+					entry.key.node !== null &&
+					wanted.has(entry.key.node) &&
+					entry.key.revokedAt === undefined
+				) {
+					entry.key.revokedAt = at;
+					revoked.push(entry.key.id);
+				}
+			}
+			return revoked.sort();
 		},
 
 		async findByTokenHash(tokenHash) {

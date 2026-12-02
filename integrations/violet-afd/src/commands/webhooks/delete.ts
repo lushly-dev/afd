@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { redactWebhook } from './redact.js';
 
@@ -39,6 +40,7 @@ export const webhooksDeleteCommand: CommandDefinition<typeof InputSchema, Output
 	description: 'Delete a webhook and its delivery history',
 	category: 'webhook',
 	mutation: true,
+	nodeScope: { mode: 'custom' },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -47,6 +49,7 @@ export const webhooksDeleteCommand: CommandDefinition<typeof InputSchema, Output
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		// Require explicit confirmation
 		if (!input.confirm) {
@@ -60,7 +63,7 @@ export const webhooksDeleteCommand: CommandDefinition<typeof InputSchema, Output
 		// Get existing webhook
 		const existing = await db.getWebhook(input.id);
 
-		if (!existing) {
+		if (!existing || !isWebhookInScope(existing, bound)) {
 			return failure({
 				code: 'WEBHOOK_NOT_FOUND',
 				message: `Webhook '${input.id}' not found`,
@@ -92,6 +95,7 @@ export const webhooksDeleteCommand: CommandDefinition<typeof InputSchema, Output
 			metadata: JSON.stringify({
 				webhookId: input.id,
 				url: existing.url,
+				nodeFilter: existing.nodeFilter ?? null,
 				deliveriesDeleted: deliveriesCount,
 			}),
 		});

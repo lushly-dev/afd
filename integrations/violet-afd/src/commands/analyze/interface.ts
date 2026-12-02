@@ -6,6 +6,7 @@ import {
 } from '@lushly-dev/violet-core/engine';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -83,6 +84,10 @@ export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output
 		"Check that every token id of a component interface (such as violet-elements' tokens/interface.json) resolves in each theme node",
 	category: 'analyze',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(input.nodes as string[] | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -90,6 +95,7 @@ export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output
 		const input = InputSchema.parse(rawInput);
 		const scoped = withResolutionCache(context);
 		const { db } = scoped;
+		const bound = await resolveBoundScope(scoped);
 
 		let nodeIds: string[];
 		if (input.nodes) {
@@ -105,7 +111,9 @@ export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output
 				}
 			}
 		} else {
-			const live = (await db.listNodes()).filter((node) => !node.deletedAt);
+			const live = (await db.listNodes()).filter(
+				(node) => !node.deletedAt && (!bound || bound.liveIds.has(node.id)),
+			);
 			const themes = live.filter((node) => node.type === 'theme');
 			nodeIds = (themes.length > 0 ? themes : live).map((node) => node.id).sort();
 		}
@@ -129,7 +137,7 @@ export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output
 				if (error instanceof InheritanceResolutionError) {
 					return failure({
 						code: ErrorCodes.CIRCULAR_REFERENCE,
-						message: error.message,
+						message: sanitizeResolutionError(error, bound),
 						suggestion: `Remove the copy or include that creates the loop (see node.get for '${nodeId}')`,
 					});
 				}

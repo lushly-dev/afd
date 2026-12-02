@@ -3,6 +3,7 @@ import { type Constraint, ConstraintSchema } from '@lushly-dev/violet-core/types
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /** Duplicate constraint IDs in a list, deduplicated in encounter order */
@@ -211,6 +212,7 @@ export const setCommand: CommandDefinition<typeof InputSchema, Output> = {
 	description: 'Define constraints for a node',
 	category: 'constraint',
 	mutation: true,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

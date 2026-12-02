@@ -11,6 +11,14 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { validateCommand } from '../constraints/validate.js';
 import { selectSubtree } from '../node/scope.js';
+import {
+	boundRootOrInput,
+	collectRefs,
+	isVisibleSource,
+	nodeNotFoundForScope,
+	resolveBoundScope,
+	sanitizeResolutionError,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -95,6 +103,7 @@ export const MatrixCellSchema = z.object({
 	referenceError: ReferenceErrorSchema.optional(), // Why the reference could not be followed
 	source: z.string().nullable(), // Node the value (or removal) came from
 	fromNode: z.string().optional(), // Copy source, included node, or reset target of a local value
+	outsideScope: z.boolean().optional(), // True when source/fromNode lies outside a bound key's scope
 	violations: z.array(ViolationSchema).optional(),
 });
 
@@ -377,6 +386,7 @@ interface CellLocation {
 	state: MatrixCellState;
 	source: string | null;
 	fromNode?: string;
+	outsideScope?: boolean;
 }
 
 /** One column of a matrix: a node, its chain and its walked tokens */
@@ -435,6 +445,7 @@ export async function countTokenMatrix(
 	// across them, and with the constraints.validate calls for violations
 	const scoped = withResolutionCache(context);
 	const { db, resolutionCache: cache } = scoped;
+	const bound = await resolveBoundScope(scoped);
 
 	// Walk each column's chain; its history tells local changes from inheritance
 	const matrixColumns: MatrixColumn[] = [];
@@ -464,7 +475,7 @@ export async function countTokenMatrix(
 			if (!(error instanceof InheritanceResolutionError)) {
 				throw error;
 			}
-			entry.error = error.message;
+			entry.error = sanitizeResolutionError(error, bound);
 		}
 		matrixColumns.push({ node: entry, chain, tokens });
 	}
@@ -518,10 +529,14 @@ export async function countTokenMatrix(
 			}
 			const state = (last?.operation ?? 'inherited') as MatrixCellState;
 			const local = LOCAL_STATES.has(state);
+			const hiddenSource = !isVisibleSource(bound, entry.resolvedAt);
+			const rawFromNode = local && last?.fromNode ? last.fromNode : undefined;
+			const hiddenFromNode = Boolean(rawFromNode && !isVisibleSource(bound, rawFromNode));
 			return {
 				state: local ? state : 'inherited',
-				source: entry.resolvedAt,
-				...(local && last?.fromNode ? { fromNode: last.fromNode } : {}),
+				source: hiddenSource ? null : entry.resolvedAt,
+				...(rawFromNode && !hiddenFromNode ? { fromNode: rawFromNode } : {}),
+				...(hiddenSource || hiddenFromNode ? { outsideScope: true } : {}),
 			};
 		}
 		// Missing: find the nearest node on the chain that subtracted it
@@ -595,6 +610,9 @@ export async function countTokenMatrix(
 		if (located.fromNode) {
 			cell.fromNode = located.fromNode;
 		}
+		if (located.outsideScope) {
+			cell.outsideScope = true;
+		}
 		const violations = violationsByNode.get(column.node.id)?.get(tokenId);
 		if (violations) {
 			cell.violations = violations;
@@ -652,6 +670,11 @@ export const tokensMatrixCommand: CommandDefinition<typeof InputSchema, Output> 
 	description: 'Resolve tokens across many nodes and show how each value got there',
 	category: 'token',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) =>
+			collectRefs(input.rootId as string | undefined, input.nodeIds as string[] | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -660,6 +683,7 @@ export const tokensMatrixCommand: CommandDefinition<typeof InputSchema, Output> 
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 		if (input.rootId && input.nodeIds) {
 			return failure({
 				code: ErrorCodes.VALIDATION_ERROR,
@@ -685,11 +709,15 @@ export const tokensMatrixCommand: CommandDefinition<typeof InputSchema, Output> 
 				columns.push(node);
 			}
 		} else {
-			const scope = await selectSubtree(db, input.rootId);
+			const effectiveRootId = boundRootOrInput(bound, input.rootId);
+			const scope = await selectSubtree(db, effectiveRootId);
 			if (!scope) {
+				if (bound && effectiveRootId) {
+					return nodeNotFoundForScope(effectiveRootId, context.scope);
+				}
 				return failure({
 					code: ErrorCodes.NODE_NOT_FOUND,
-					message: `Node '${input.rootId}' not found`,
+					message: `Node '${effectiveRootId}' not found`,
 					suggestion: `Use 'node.list' to see available nodes`,
 				});
 			}

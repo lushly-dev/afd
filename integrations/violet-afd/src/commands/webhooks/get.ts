@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
+import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -69,6 +70,7 @@ export const webhooksGetCommand: CommandDefinition<typeof InputSchema, Output> =
 	description: 'Get details of a specific webhook by ID',
 	category: 'webhook',
 	mutation: false,
+	nodeScope: { mode: 'custom' },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -77,11 +79,12 @@ export const webhooksGetCommand: CommandDefinition<typeof InputSchema, Output> =
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		// Get webhook from database
 		const webhook = await db.getWebhook(input.id);
 
-		if (!webhook) {
+		if (!webhook || !isWebhookInScope(webhook, bound)) {
 			return failure({
 				code: 'WEBHOOK_NOT_FOUND',
 				message: `Webhook '${input.id}' not found`,

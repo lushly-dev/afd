@@ -8,13 +8,20 @@ import {
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { checkDeprecationPlan } from './deprecation.js';
 
 /**
  * Input schema for node.create command
+ *
+ * Overrides `parentId` to omit `.default(null)` so the handler can tell an omitted `parentId`
+ * (which defaults to the bound node for bound keys, or `null` for unbound callers) apart from
+ * an explicit `parentId: null` (which bound keys cannot use to create a root node).
  */
-const InputSchema = CreateNodeInputSchema;
+const InputSchema = CreateNodeInputSchema.extend({
+	parentId: z.string().min(1).nullable().optional(),
+});
 
 /**
  * Output schema for node.create command
@@ -48,6 +55,15 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 	description: 'Create a new node in the design system tree',
 	category: 'node',
 	mutation: true,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) =>
+			collectRefs(
+				typeof input.parentId === 'string' ? input.parentId : undefined,
+				input.includes as string[] | undefined,
+				typeof input.replacedBy === 'string' ? input.replacedBy : undefined,
+			),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -56,6 +72,23 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
+
+		let parentId: string | null = input.parentId ?? null;
+		if (bound) {
+			if (!bound.live) {
+				return nodeNotFoundForScope(bound.rootId, context.scope);
+			}
+			if (input.parentId === null) {
+				return failure({
+					code: ErrorCodes.OPERATION_NOT_ALLOWED,
+					message: `A key bound to node '${bound.rootId}' cannot create a root node outside its branch`,
+					suggestion: `Set parentId to '${bound.rootId}' or one of its descendants`,
+					retryable: false,
+				});
+			}
+			parentId = input.parentId ?? bound.rootId;
+		}
 
 		// Generate ID if not provided
 		const nodeId = input.id || generateNodeId(input.name);
@@ -63,26 +96,29 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 		// Check if node already exists
 		const existing = await db.getNode(nodeId);
 		if (existing) {
+			const canUpdate = !bound || bound.allIds.has(nodeId);
 			return failure({
 				code: ErrorCodes.NODE_ALREADY_EXISTS,
 				message: `Node '${nodeId}' already exists`,
-				suggestion: `Use 'node.update' to modify an existing node, or choose a different ID`,
+				suggestion: canUpdate
+					? `Use 'node.update' to modify an existing node, or choose a different ID`
+					: 'Choose a different node ID',
 			});
 		}
 
 		// Validate parent exists (if provided)
-		if (input.parentId) {
-			const parent = await db.getNode(input.parentId);
+		if (parentId) {
+			const parent = await db.getNode(parentId);
 			if (!parent) {
 				return failure({
 					code: ErrorCodes.INVALID_PARENT,
-					message: `Parent node '${input.parentId}' not found`,
+					message: `Parent node '${parentId}' not found`,
 					suggestion: 'Create the parent node first, or use null for a root node',
 				});
 			}
 
 			// Check for circular reference (shouldn't happen on create, but be safe)
-			const ancestry = await db.getAncestryChain(input.parentId);
+			const ancestry = await db.getAncestryChain(parentId);
 			if (ancestry.includes(nodeId)) {
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
@@ -112,7 +148,7 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 		const node: Node = {
 			id: nodeId,
 			name: input.name,
-			parentId: input.parentId ?? null,
+			parentId,
 			type: input.type ?? 'custom',
 			owner: input.owner,
 			status: input.status ?? 'active',
@@ -145,7 +181,7 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 			{ node },
 			{
 				reasoning: `Created node '${nodeId}' ${
-					input.parentId ? `as child of '${input.parentId}'` : 'as root node'
+					parentId ? `as child of '${parentId}'` : 'as root node'
 				}`,
 				sources: [{ type: 'node', id: nodeId, title: node.name }],
 				...(plan.warnings.length > 0 ? { warnings: plan.warnings } : {}),

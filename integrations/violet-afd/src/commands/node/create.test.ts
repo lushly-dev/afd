@@ -136,4 +136,58 @@ describe('node.create command', () => {
 		expect(result.success).toBe(false);
 		expect(result.error?.code).toBe('NODE_NOT_FOUND');
 	});
+
+	it('rejects empty string node references in bound node.create and webhooks.register/update', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const rootCtx: CommandContext = {
+			db,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'client-a', name: 'Client A' }, rootCtx);
+		const wh = await registry.execute(
+			'webhooks.register',
+			{
+				name: 'Hook A',
+				url: 'https://client-a.example/hook',
+				events: ['token.updated'],
+				nodeFilter: 'client-a',
+			},
+			rootCtx,
+		);
+		const whId = (wh.data as { webhook: { id: string } }).webhook.id;
+		const boundCtx: CommandContext = {
+			db,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
+		};
+
+		const emptyParent = await registry.execute(
+			'node.create',
+			{ id: 'escaped-node', name: 'Escaped', parentId: '' },
+			boundCtx,
+		);
+		expect(emptyParent.success).toBe(false);
+		expect(await db.getNode('escaped-node')).toBeNull();
+
+		const emptyWh = await registry.execute(
+			'webhooks.register',
+			{
+				name: 'Escaped Hook',
+				url: 'https://client-a.example/escaped',
+				events: ['token.updated'],
+				nodeFilter: '',
+			},
+			boundCtx,
+		);
+		expect(emptyWh.success).toBe(false);
+
+		const emptyUpdate = await registry.execute(
+			'webhooks.update',
+			{ id: whId, nodeFilter: '' },
+			boundCtx,
+		);
+		expect(emptyUpdate.success).toBe(false);
+	});
 });

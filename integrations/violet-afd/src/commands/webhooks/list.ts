@@ -1,6 +1,7 @@
 import type { WebhookEventType } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { success } from '../../types/command-result.js';
+import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -71,6 +72,7 @@ export const webhooksListCommand: CommandDefinition<typeof InputSchema, Output> 
 	description: 'List registered webhooks with optional filtering',
 	category: 'webhook',
 	mutation: false,
+	nodeScope: { mode: 'custom' },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -79,6 +81,7 @@ export const webhooksListCommand: CommandDefinition<typeof InputSchema, Output> 
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		// Build filter
 		const filter: { active?: boolean; events?: WebhookEventType[] } = {};
@@ -89,8 +92,11 @@ export const webhooksListCommand: CommandDefinition<typeof InputSchema, Output> 
 			filter.events = [input.event];
 		}
 
-		// Get webhooks from database
-		const allWebhooks = await db.listWebhooks(filter);
+		// Get webhooks from database, cut to the bound branch before counting or paging
+		const rawWebhooks = await db.listWebhooks(filter);
+		const allWebhooks = bound
+			? rawWebhooks.filter((wh) => isWebhookInScope(wh, bound))
+			: rawWebhooks;
 
 		// Apply pagination
 		const total = allWebhooks.length;

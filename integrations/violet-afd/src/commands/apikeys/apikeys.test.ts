@@ -110,6 +110,39 @@ describe('apikeys.create', () => {
 		expect(result.success).toBe(true);
 		expect(result.warnings?.[0]?.code).toBe('BROAD_SCOPE');
 	});
+
+	it('includes an optional bound node in the seed and insert SQL', async () => {
+		const result = await apiKeysCreateCommand.handler(
+			{
+				id: 'client-a-ci',
+				name: 'Client A CI',
+				scopes: ['tokens:read'],
+				node: 'client-a',
+				token: TOKEN_A,
+			},
+			context,
+		);
+
+		expect(result.success).toBe(true);
+		expect(result.data?.seed.data.node).toBe('client-a');
+		expect(result.data?.sql.insert).toBe(
+			`INSERT INTO api_keys (key_id, token_hash, name, scopes, node_id, rate_limit) VALUES ('client-a-ci', '${hashApiKeyToken(TOKEN_A)}', 'Client A CI', '["tokens:read"]'::jsonb, 'client-a', NULL);`,
+		);
+		const check = checkApiKeySeeds(JSON.stringify([result.data?.seed]));
+		expect(check.issues).toEqual([]);
+		expect(check.keys[0]?.node).toBe('client-a');
+	});
+
+	it('rejects whitespace-only bound node ids so create never emits a seed check refuses', () => {
+		expect(
+			apiKeysCreateCommand.inputSchema.safeParse({
+				id: 'ws-key',
+				name: 'WS',
+				scopes: ['tokens:read'],
+				node: '   ',
+			}).success,
+		).toBe(false);
+	});
 });
 
 describe('apikeys.check', () => {
@@ -134,6 +167,10 @@ describe('apikeys.check', () => {
 		expect(codes([seed(TOKEN_A, { scopes: 'read' })])).toEqual(['INVALID_SCOPES']);
 		expect(codes([seed(TOKEN_A, { rateLimit: 2.5 })])).toEqual(['INVALID_RATE_LIMIT']);
 		expect(codes([seed(TOKEN_A, { rateLimit: 0 })])).toEqual(['INVALID_RATE_LIMIT']);
+		expect(codes([seed(TOKEN_A, { node: '' })])).toEqual(['INVALID_NODE']);
+		expect(codes([seed(TOKEN_A, { node: 42 })])).toEqual(['INVALID_NODE']);
+		expect(codes([seed(TOKEN_A, { node: 'client-a' })])).toEqual([]);
+		expect(codes([seed(TOKEN_A, { node: null })])).toEqual([]);
 	});
 
 	it('reports token problems', () => {

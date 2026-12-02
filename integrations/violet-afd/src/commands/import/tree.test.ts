@@ -620,4 +620,47 @@ describe('import.tree command', () => {
 			}
 		});
 	});
+
+	it('defaults omitted parent to bound root while refusing explicit null for bound keys', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'client-a', name: 'Client A' }, rootCtx);
+
+		const boundCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
+		};
+		const imported = await registry.execute(
+			'import.tree',
+			{
+				files: [
+					file(
+						'client-a-default-parent.json',
+						{ color: { dp: { $value: '#102030', $type: 'color' } } },
+						{ node: 'client-a-default-parent' },
+					),
+				],
+			},
+			boundCtx,
+		);
+		expect(imported.success).toBe(true);
+		expect((await localDb.getNode('client-a-default-parent'))?.parentId).toBe('client-a');
+
+		const explicitRoot = await registry.execute(
+			'import.tree',
+			{
+				files: [file('rogue.json', {}, { node: 'rogue-root', parent: null })],
+			},
+			boundCtx,
+		);
+		expect(explicitRoot.success).toBe(false);
+		expect(explicitRoot.error?.code).toBe('OPERATION_NOT_ALLOWED');
+	});
 });

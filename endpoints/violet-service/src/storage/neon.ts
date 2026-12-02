@@ -187,15 +187,19 @@ async function upsertApiKeySeed(
        created_at,
        updated_at,
        last_used_at,
-       revoked_at
+       revoked_at,
+       node_id,
+       origins
      )
-     VALUES ($1, $2, $3, $4::jsonb, $5, $6, NOW(), $7, $8)
+     VALUES ($1, $2, $3, $4::jsonb, $5, $6, NOW(), $7, $8, $9, $10::jsonb)
      ON CONFLICT (key_id)
      DO UPDATE SET
        token_hash = EXCLUDED.token_hash,
        name = EXCLUDED.name,
        scopes = EXCLUDED.scopes,
        rate_limit = EXCLUDED.rate_limit,
+       node_id = EXCLUDED.node_id,
+       origins = EXCLUDED.origins,
        updated_at = NOW()`,
 		[
 			normalized.id,
@@ -206,6 +210,8 @@ async function upsertApiKeySeed(
 			normalized.createdAt,
 			normalized.lastUsedAt ?? null,
 			normalized.revokedAt ?? null,
+			normalized.node ?? null,
+			JSON.stringify(normalized.origins ?? []),
 		],
 	);
 }

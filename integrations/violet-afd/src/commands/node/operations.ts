@@ -1,5 +1,6 @@
 import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
+import { type ResolvedBoundScope, isVisibleSource } from '../node-scope.js';
 import { operationTarget } from '../token/definitions.js';
 
 /**
@@ -15,6 +16,8 @@ export const GraphOperationSchema = z.object({
 	fromNode: z.string().optional(),
 	asTokenId: z.string().optional(),
 	toAncestor: z.string().optional(),
+	/** True when `fromNode` is outside the caller's bound scope and withheld */
+	outsideScope: z.boolean().optional(),
 	reason: z.string().optional(),
 	author: z.string().optional(),
 	createdAt: z.string(),
@@ -35,15 +38,17 @@ function parseValue(raw: string | null): unknown {
 
 export type GraphOperation = z.infer<typeof GraphOperationSchema>;
 
-function toGraphOperation(op: OperationRecord): GraphOperation {
+function toGraphOperation(op: OperationRecord, bound: ResolvedBoundScope | null): GraphOperation {
+	const hiddenSource = Boolean(op.fromNode && !isVisibleSource(bound, op.fromNode));
 	return {
 		sequence: op.sequence,
 		type: op.type,
-		tokenId: op.tokenId,
+		tokenId: hiddenSource && op.asTokenId ? op.asTokenId : op.tokenId,
 		value: parseValue(op.value),
-		fromNode: op.fromNode ?? undefined,
-		asTokenId: op.asTokenId ?? undefined,
+		fromNode: hiddenSource ? undefined : (op.fromNode ?? undefined),
+		asTokenId: hiddenSource ? undefined : (op.asTokenId ?? undefined),
 		toAncestor: op.toAncestor ?? undefined,
+		outsideScope: hiddenSource ? true : undefined,
 		reason: op.reason ?? undefined,
 		author: op.author ?? undefined,
 		createdAt: op.createdAt,
@@ -56,8 +61,11 @@ function toGraphOperation(op: OperationRecord): GraphOperation {
  * that replaced it for the same token, so only the last change per token reads
  * as effective.
  */
-export function toGraphOperations(ops: OperationRecord[]): GraphOperation[] {
-	const result = ops.map(toGraphOperation);
+export function toGraphOperations(
+	ops: OperationRecord[],
+	bound: ResolvedBoundScope | null = null,
+): GraphOperation[] {
+	const result = ops.map((op) => toGraphOperation(op, bound));
 	const latest = new Map<string, GraphOperation>();
 	for (let i = ops.length - 1; i >= 0; i--) {
 		const target = operationTarget(ops[i]);

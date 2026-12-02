@@ -6,6 +6,7 @@ import {
 } from '@lushly-dev/violet-core/engine';
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
+import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 // =============================================================================
@@ -47,6 +48,7 @@ type Output = z.infer<typeof OutputSchema>;
 async function handler(rawInput: Input, context: CommandContext): Promise<CommandResult<Output>> {
 	const input = InputSchema.parse(rawInput);
 	const { db } = context;
+	const bound = await resolveBoundScope(context);
 
 	// Validate node exists
 	const node = await db.getNode(input.nodeId);
@@ -63,8 +65,8 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 
 	// Get ancestry chain
 	const ancestryChain = await db.getAncestryChain(input.nodeId);
-	if (ancestryChain.length === 0 && !node.parentId) {
-		// This is a root node with no ancestors to compare against
+	if ((ancestryChain.length === 0 && !node.parentId) || (bound && input.nodeId === bound.rootId)) {
+		// Root node (or bound branch root) has no in-branch ancestors to compare against
 		return {
 			success: true,
 			data: {
@@ -78,8 +80,10 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 		};
 	}
 
-	// Determine which ancestor to compare against
-	const comparedTo = input.fromAncestor || ancestryChain[0] || node.parentId || input.nodeId;
+	// Determine which ancestor to compare against (bound keys default to their bound root)
+	const comparedTo =
+		input.fromAncestor ||
+		(bound ? bound.rootId : ancestryChain[0] || node.parentId || input.nodeId);
 
 	// Validate the ancestor if specified
 	if (input.fromAncestor) {
@@ -95,7 +99,9 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 			};
 		}
 		// Verify it's actually an ancestor
-		const fullAncestry = [...ancestryChain, node.parentId].filter(Boolean);
+		const fullAncestry = [...ancestryChain, node.parentId].filter(
+			(id): id is string => typeof id === 'string' && (!bound || bound.liveIds.has(id)),
+		);
 		if (!fullAncestry.includes(input.fromAncestor)) {
 			return {
 				success: false,
@@ -145,7 +151,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 				success: false,
 				error: {
 					code: 'CIRCULAR_REFERENCE',
-					message: error.message,
+					message: sanitizeResolutionError(error, bound),
 					suggestion: 'Remove the copy or include that creates the loop and analyze again',
 				},
 			};
@@ -224,6 +230,10 @@ export const analyzeDeviationsCommand: CommandDefinition<typeof InputSchema, Out
 	description: 'List tokens that deviate from ancestor values',
 	category: 'analyze',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(input.nodeId as string, input.fromAncestor as string | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

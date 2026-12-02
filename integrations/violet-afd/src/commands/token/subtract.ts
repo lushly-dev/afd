@@ -3,6 +3,12 @@ import type { ResolvedToken } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import {
+	collectRefs,
+	resolveBoundScope,
+	sanitizeResolutionError,
+	scopedSuggestion,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { previousValue } from './previous-value.js';
 
@@ -36,6 +42,7 @@ export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output>
 	description: 'Remove a token from a node',
 	category: 'token',
 	mutation: true,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -65,6 +72,7 @@ export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output>
 
 		// Subtracting a token that does not resolve at this node is a no-op that would
 		// still be recorded (and audited as a deletion), so reject it.
+		const bound = await resolveBoundScope(context);
 		let previous: ResolvedToken | undefined;
 		try {
 			previous = (await resolveNodeTokenMap(db, input.nodeId)).get(input.tokenId);
@@ -72,14 +80,19 @@ export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output>
 				return failure({
 					code: ErrorCodes.TOKEN_NOT_FOUND,
 					message: `Token '${input.tokenId}' not found in node '${input.nodeId}' or its ancestors`,
-					suggestion: `Use 'tokens.resolve ${input.nodeId}' to see available tokens`,
+					suggestion: scopedSuggestion(
+						context.scope,
+						'tokens:read',
+						`Use 'tokens.resolve ${input.nodeId}' to see available tokens`,
+						'Check the token id and try again',
+					),
 				});
 			}
 		} catch (error) {
 			if (error instanceof InheritanceResolutionError) {
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
-					message: error.message,
+					message: sanitizeResolutionError(error, bound),
 					suggestion: 'Remove the copy or include that creates the loop, then try again',
 				});
 			}

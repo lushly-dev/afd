@@ -16,6 +16,7 @@ export {
 	hashKeyToken,
 } from './commands/apikeys/store.js';
 export * from './commands/call-scope.js';
+export * from './commands/node-scope.js';
 export type { CommandContext, Database } from './commands/registry.js';
 export { registry } from './commands/registry.js';
 

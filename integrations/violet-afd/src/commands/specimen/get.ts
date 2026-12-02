@@ -1,8 +1,13 @@
 import { specimenRoleDeclaration } from '@lushly-dev/violet-core/css';
-import { InheritanceResolutionError, resolveNodeTokenMap } from '@lushly-dev/violet-core/engine';
-import { SpecimenMapSchema } from '@lushly-dev/violet-core/types';
+import {
+	InheritanceResolutionError,
+	resolveNodeTokenMap,
+	withResolutionCache,
+} from '@lushly-dev/violet-core/engine';
+import { type SpecimenMap, SpecimenMapSchema } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { SPECIMEN_INTERFACE, SPECIMEN_INTERFACE_MAP } from './model.js';
 import { treeRootOf } from './shared.js';
@@ -108,12 +113,14 @@ export const specimenGetCommand: CommandDefinition<typeof InputSchema, Output> =
 		"The specimen role map of a node's tree, and which component roles resolve and draw on the node",
 	category: 'specimen',
 	mutation: false,
+	nodeScope: { mode: 'custom', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
 	async handler(rawInput, context: CommandContext) {
 		const { db } = context;
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		const tree = await treeRootOf(db, input.nodeId);
 		if (!tree) {
@@ -124,20 +131,43 @@ export const specimenGetCommand: CommandDefinition<typeof InputSchema, Output> =
 			});
 		}
 
+		const cached = withResolutionCache(context);
 		let tokens: Awaited<ReturnType<typeof resolveNodeTokenMap>>;
 		try {
-			tokens = await resolveNodeTokenMap(db, input.nodeId);
+			tokens = await resolveNodeTokenMap(db, input.nodeId, cached.resolutionCache);
 		} catch (error) {
 			if (!(error instanceof InheritanceResolutionError)) throw error;
 			return failure({
 				code: ErrorCodes.CIRCULAR_REFERENCE,
-				message: `Node '${input.nodeId}' could not be resolved: ${error.message}`,
+				message: `Node '${input.nodeId}' could not be resolved: ${sanitizeResolutionError(error, bound)}`,
 				suggestion: 'Fix the copy/include cycle, then try again',
 			});
 		}
 
 		const record = await db.getSpecimenMap(tree.rootId);
-		const map = record?.map ?? {};
+		let map: SpecimenMap = record?.map ?? {};
+		if (bound && Object.keys(map).length > 0) {
+			// Cut the root's specimen map to tokens resolved by the caller's bound branch
+			const branchTokens = new Set<string>(tokens.keys());
+			for (const branchNodeId of bound.liveIds) {
+				if (branchNodeId === input.nodeId) continue;
+				try {
+					const resolved = await resolveNodeTokenMap(db, branchNodeId, cached.resolutionCache);
+					for (const tokenId of resolved.keys()) branchTokens.add(tokenId);
+				} catch (error) {
+					if (!(error instanceof InheritanceResolutionError)) throw error;
+				}
+			}
+			const filtered: SpecimenMap = {};
+			for (const [component, roles] of Object.entries(map)) {
+				const kept: Record<string, string> = {};
+				for (const [role, tokenId] of Object.entries(roles)) {
+					if (branchTokens.has(tokenId)) kept[role] = tokenId;
+				}
+				if (Object.keys(kept).length > 0) filtered[component] = kept;
+			}
+			map = filtered;
+		}
 		const components = Object.entries(SPECIMEN_INTERFACE_MAP).map(([component, specimen]) => {
 			const { label, element, required } = specimen;
 			const stored = Object.hasOwn(map, component) ? map[component] : {};

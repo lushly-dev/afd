@@ -6,10 +6,16 @@
  * - Database instance
  */
 
-import type { CallScope, CommandContext, KeyStore } from '@lushly-dev/violet-afd/worker';
+import {
+	type CallScope,
+	type CommandContext,
+	type KeyStore,
+	createMemoryKeyStore,
+} from '@lushly-dev/violet-afd/worker';
 import { type Database, createMemoryDatabase } from '@lushly-dev/violet-core/worker';
 import type { Context, Next } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { hashApiKey } from '../api-keys.js';
 import { getNeonConnectionString, resolveStorageKind } from '../config.js';
 import { createNeonKeyStore } from '../storage/key-store.js';
 import { createNeonDatabase, resetNeonDatabases } from '../storage/neon.js';
@@ -17,6 +23,14 @@ import type { ApiKeyData, Bindings, Variables } from '../types.js';
 
 /** In-memory database singleton for local development and tests */
 let memoryDb: Database | null = null;
+
+/**
+ * Revocable in-memory key stores created from `API_KEY_BOOTSTRAP` for memory-backed environments,
+ * keyed by the `Bindings` object so seeded keys participate in `node.delete` / `violet-key-revoke`
+ * just as Postgres-backed seeds do.
+ */
+let memorySeededKeyStores = new WeakMap<Bindings, KeyStore>();
+let memoryBootstrapSeeding = new WeakMap<Bindings, Promise<void>>();
 
 const STORAGE_UNAVAILABLE_MESSAGE =
 	'Persistent storage is not configured for this environment. Set VIOLET_NEON_DATABASE_URL.';
@@ -51,6 +65,8 @@ async function getDatabase(env?: Bindings): Promise<Database | null> {
  */
 export async function resetDatabase(): Promise<void> {
 	memoryDb = null;
+	memorySeededKeyStores = new WeakMap<Bindings, KeyStore>();
+	memoryBootstrapSeeding = new WeakMap<Bindings, Promise<void>>();
 	await resetNeonDatabases();
 }
 
@@ -69,6 +85,12 @@ export async function createContext(
 	// Attach database to context (for use in routes)
 	// Note: We use a custom property since Hono doesn't have built-in db support
 	(c as unknown as { db: Database | null }).db = await getDatabase(c.env);
+
+	// Seed any API_KEY_BOOTSTRAP keys in memory mode before route/dev-key paths execute, so
+	// `node.delete` through a dev key still revokes seeded bound keys.
+	if (c.env && resolveStorageKind(c.env) === 'memory') {
+		await ensureMemoryKeyStore(c.env);
+	}
 
 	await next();
 }
@@ -103,13 +125,67 @@ export function callScopeOf(apiKey: ApiKeyData): CallScope {
 	return { key: apiKey.id, node: apiKey.node ?? null, scopes: [...apiKey.scopes] };
 }
 
-/** The key store the key commands use: the api_keys table, or KEY_STORE without a database. */
+/**
+ * Ensure any `API_KEY_BOOTSTRAP` seeds in a non-Neon environment are loaded into a revocable
+ * `KeyStore` (either `env.KEY_STORE` or a per-`env` memory key store), so seeded bound keys
+ * can be revoked by `node.delete` and `violet-key-revoke` with parity to Postgres.
+ */
+export async function ensureMemoryKeyStore(env?: Bindings): Promise<KeyStore | undefined> {
+	if (!env) return undefined;
+	const connectionString = getNeonConnectionString(env);
+	if (resolveStorageKind(env) === 'neon' && connectionString) {
+		return createNeonKeyStore(connectionString);
+	}
+	const seeds = env.API_KEY_BOOTSTRAP;
+	const store =
+		env.KEY_STORE ??
+		(seeds && seeds.length > 0
+			? (memorySeededKeyStores.get(env) ??
+				(() => {
+					const created = createMemoryKeyStore();
+					memorySeededKeyStores.set(env, created);
+					return created;
+				})())
+			: undefined);
+	if (!store) return undefined;
+	if (seeds && seeds.length > 0) {
+		let pending = memoryBootstrapSeeding.get(env);
+		if (!pending) {
+			pending = (async () => {
+				for (const seed of seeds) {
+					await store.insert(
+						{
+							id: seed.data.id,
+							name: seed.data.name,
+							scopes: [...seed.data.scopes],
+							node: seed.data.node ?? null,
+							origins: [...(seed.data.origins ?? [])],
+							createdAt: seed.data.createdAt,
+							...(seed.data.rateLimit !== undefined ? { rateLimit: seed.data.rateLimit } : {}),
+							...(seed.data.revokedAt !== undefined ? { revokedAt: seed.data.revokedAt } : {}),
+						},
+						hashApiKey(seed.token),
+					);
+				}
+			})().catch((err) => {
+				memoryBootstrapSeeding.delete(env);
+				throw err;
+			});
+			memoryBootstrapSeeding.set(env, pending);
+		}
+		await pending;
+	}
+	return store;
+}
+
+/** The key store the key commands use: the api_keys table, KEY_STORE, or the memory-seeded store. */
 function getKeyStore(env?: Bindings): KeyStore | undefined {
 	const connectionString = getNeonConnectionString(env);
 	if (resolveStorageKind(env) === 'neon' && connectionString) {
 		return createNeonKeyStore(connectionString);
 	}
-	return env?.KEY_STORE;
+	if (env?.KEY_STORE) return env.KEY_STORE;
+	return env ? memorySeededKeyStores.get(env) : undefined;
 }
 
 /**

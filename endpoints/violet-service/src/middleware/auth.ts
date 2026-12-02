@@ -11,6 +11,7 @@ import { DEV_API_KEY, hashApiKey, isTruthyEnvValue } from '../api-keys.js';
 import { isDevelopmentEnvironment, isPreviewEnvironment } from '../env.js';
 import { createNeonApiKeyStore } from '../storage/neon.js';
 import type { ApiKeyData, ApiKeyStore, Bindings, Variables } from '../types.js';
+import { ensureMemoryKeyStore } from './context.js';
 
 /**
  * The built-in dev key. Its token is public (`DEV_API_KEY`), so it is never the root key: it holds
@@ -93,8 +94,9 @@ async function getApiKeyStore(env?: Bindings): Promise<ApiKeyStore | undefined> 
 		return createNeonApiKeyStore(connectionString, env?.API_KEY_BOOTSTRAP);
 	}
 
-	// Without a database: the keys the key commands made (KEY_STORE), then the seeded ones
-	const commandKeys = env?.KEY_STORE;
+	// Without a database: keys in KEY_STORE (or seeded from API_KEY_BOOTSTRAP into a revocable
+	// memory store), then any custom read-only API_KEYS override.
+	const commandKeys = await ensureMemoryKeyStore(env);
 	const seeded = env?.API_KEYS;
 	if (!commandKeys) return seeded;
 	return {
