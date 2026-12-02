@@ -407,8 +407,7 @@ void idempotency_settle_reporting(const IdempotencyRun& run, const std::string& 
 
 } // namespace
 
-CommandResult run_idempotency_step(const std::optional<PreparedIdempotencyCall>& call,
-                                   const IdempotencyRun& run) {
+CommandResult run_idempotency_step(const PreparedIdempotencyCall* call, const IdempotencyRun& run) {
     if (!call) {
         return without_replay_marker(run.handler());
     }

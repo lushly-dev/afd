@@ -129,8 +129,7 @@ struct IdempotencyRun {
 /// the handler. Either way a handler's own `idempotentReplay` is removed (S9). In builds with
 /// exceptions, a handler that throws marks the reservation as never settled and the exception
 /// goes on.
-CommandResult run_idempotency_step(const std::optional<PreparedIdempotencyCall>& call,
-                                   const IdempotencyRun& run);
+CommandResult run_idempotency_step(const PreparedIdempotencyCall* call, const IdempotencyRun& run);
 
 /// `result` without a handler-supplied `metadata.idempotentReplay`, which is the engine's (S9).
 CommandResult without_replay_marker(CommandResult result);
