@@ -1413,7 +1413,7 @@ test('loam.yml gates test:webkit to darwin and reports it as remote only on win3
 		runsOn('darwin').some((run) => run.includes('test:webkit')),
 		'darwin runs test:webkit'
 	);
-	assert.equal(suiteRemoteOnly(suite, 'darwin'), '');
+	assert.equal(suiteRemoteOnly(suite, 'darwin', { hasTool: () => true }), '');
 
 	for (const platform of ['win32', 'linux']) {
 		assert.equal(
@@ -1425,8 +1425,101 @@ test('loam.yml gates test:webkit to darwin and reports it as remote only on win3
 			runsOn(platform).some((run) => run.includes('test:firefox')),
 			`${platform} still runs test:firefox`
 		);
-		assert.match(suiteRemoteOnly(suite, platform), /test:webkit \(darwin only\)/);
+		assert.match(
+			suiteRemoteOnly(suite, platform, { hasTool: () => true }),
+			/test:webkit \(darwin only\)/
+		);
 	}
+});
+
+test('loam.yml runs test:image locally when docker and openssl are available and reports it remote-only otherwise (P6-I1)', () => {
+	const repoRoot = join(import.meta.dirname, '..');
+	const suite = SUITES.find((entry) => entry.workflow === 'loam.yml');
+	assert.ok(suite, 'loam.yml suite exists');
+	const imageStep = suite.steps.find((step) => step.run.includes('test:image'));
+	assert.ok(imageStep, 'loam.yml has a test:image step');
+	assert.equal(imageStep.gate, 'hosted');
+	assert.deepEqual(imageStep.optionalTools, ['docker', 'openssl']);
+
+	const scope = resolveScope({
+		root: repoRoot,
+		files: ['endpoints/loam/packages/host/Containerfile'],
+		git: () => '',
+	});
+	const withBoth = planSuites(scope, {
+		root: repoRoot,
+		suites: [suite],
+		platform: 'linux',
+		hasTool: (tool) => tool === 'docker' || tool === 'openssl',
+	}).map((entry) => entry.step.run);
+	assert.ok(
+		withBoth.some((run) => run.includes('test:image')),
+		'runs test:image when docker and openssl are present'
+	);
+
+	const withoutDocker = planSuites(scope, {
+		root: repoRoot,
+		suites: [suite],
+		platform: 'linux',
+		hasTool: (tool) => tool === 'openssl',
+	}).map((entry) => entry.step.run);
+	assert.equal(
+		withoutDocker.some((run) => run.includes('test:image')),
+		false,
+		'skips test:image when docker is absent'
+	);
+	assert.match(
+		suiteRemoteOnly(suite, 'linux', { hasTool: (tool) => tool === 'openssl' }),
+		/test:image \(needs docker\)/
+	);
+	assert.match(
+		suiteRemoteOnly(suite, 'linux', { hasTool: (tool) => tool === 'docker' }),
+		/test:image \(needs openssl\)/
+	);
+	assert.match(
+		suiteRemoteOnly(suite, 'linux', { hasTool: () => false }),
+		/test:image \(needs docker, openssl\)/
+	);
+	assert.doesNotMatch(
+		suiteRemoteOnly(suite, 'linux', { hasTool: (tool) => tool === 'docker' || tool === 'openssl' }),
+		/test:image/
+	);
+});
+
+test('hasOptionalTool probes the docker daemon with docker info rather than PATH alone', async () => {
+	const { hasOptionalTool } = await import('./affected.mjs');
+	assert.equal(typeof hasOptionalTool, 'function', 'affected.mjs exports hasOptionalTool');
+	const calls = [];
+	const ok = hasOptionalTool('docker', {
+		isWindows: false,
+		exec: (file, args, opts) => {
+			calls.push({ file, args, opts });
+		},
+	});
+	assert.equal(ok, true);
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].file, 'docker');
+	assert.deepEqual(calls[0].args, ['info']);
+
+	const stopped = hasOptionalTool('docker', {
+		isWindows: false,
+		exec: () => {
+			throw new Error('Cannot connect to the Docker daemon');
+		},
+	});
+	assert.equal(stopped, false);
+
+	const opensslCalls = [];
+	assert.equal(
+		hasOptionalTool('openssl', {
+			isWindows: true,
+			exec: (file, args) => {
+				opensslCalls.push({ file, args });
+			},
+		}),
+		true
+	);
+	assert.deepEqual(opensslCalls, [{ file: 'where', args: ['openssl'] }]);
 });
 
 test('stepExecution expands cargo fmt --all --check per crate on Windows (#1636)', () => {

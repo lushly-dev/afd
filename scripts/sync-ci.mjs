@@ -259,6 +259,12 @@ const SUITE_CONFIG = [
 					{ gate: 'hosted' }
 				)
 			);
+			steps.push(
+				local(
+					find('image', (s) => s.run.includes('test:image')),
+					{ gate: 'hosted', optionalTools: ['docker', 'openssl'] }
+				)
+			);
 			return steps;
 		},
 	},

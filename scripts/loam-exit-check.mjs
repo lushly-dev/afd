@@ -114,6 +114,8 @@ export const WORKFLOWS = {
 			'Mounted against Umbel',
 			// Phase 6's step 2: the hosted criterion against the development profile.
 			'Hosted development profile',
+			// Phase 6's step 9: the hosted server OCI image (P6-I1).
+			'OCI image',
 		],
 		// The exact four jobs `loam.yml` had at phase 2's exit on 2026-11-09, before "Merge queue paths",
 		// "Firefox suites", "WebKit suites", and "Hosted development profile" were added (#2181). Accepted for
@@ -209,6 +211,11 @@ export const LOCATIONS = {
 		label: 'Hosted',
 		job: 'Hosted development profile',
 		step: 'Hosted criterion against the development profile',
+	},
+	image: {
+		label: 'Image',
+		job: 'OCI image',
+		step: 'Build and run the image',
 	},
 	// Phase 5's section 18: per-package unit places in the unit step, so one package's titles cannot stand in for another's.
 	kernelUnits: {

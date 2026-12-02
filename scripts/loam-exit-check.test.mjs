@@ -972,6 +972,7 @@ test("#2181: standalone phase 2 accepts the 2026-11-09 four-job loam.yml shape, 
 		'Firefox suites',
 		'WebKit suites',
 		'Hosted development profile',
+		'OCI image',
 	]) {
 		assert.ok(p3Issues.includes(`loam.yml run 42700000001: job "${job}" is missing`), job);
 	}
@@ -985,6 +986,7 @@ test("#2181: standalone phase 2 accepts the 2026-11-09 four-job loam.yml shape, 
 		'Firefox suites',
 		'WebKit suites',
 		'Hosted development profile',
+		'OCI image',
 	]) {
 		assert.ok(p4Issues.includes(`loam.yml run 42700000001: job "${job}" is missing`), job);
 	}

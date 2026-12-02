@@ -1,0 +1,64 @@
+# Build context exclusions for endpoints/loam/packages/host/Containerfile.
+# Keep all workspace package.json files so `pnpm install --frozen-lockfile` matches pnpm-lock.yaml,
+# while excluding VCS metadata, build artifacts, caches, secrets, and unrelated native trees.
+
+.git
+.github
+.claude
+.agents
+.factory
+.changeset
+.release
+**/node_modules
+**/dist
+**/dist-*
+**/coverage
+**/target
+**/.venv
+**/test-results
+**/playwright-report
+**/build-record
+**/.loam-dev
+**/.pnpm-store
+**/.vitest
+**/.umbel
+**/.specimen
+**/*.tsbuildinfo
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/*.pem
+**/*.key
+**/*.p12
+**/*.secret
+**/.env
+**/.env.*
+**/.dev.vars
+**/.npmrc
+**/mounts.json
+**/inbound.json
+**/dev.json
+**/mail.jsonl
+**/loam.server.toml
+**/loam.deployment.toml
+
+# Unrelated large directories not needed to build loam-web or loam-host
+# (keep workspace stub package.json files so `pnpm install --frozen-lockfile` matches pnpm-lock.yaml)
+docs
+site
+alfred
+python/**
+!python/package.json
+packages/cpp
+packages/rust/**
+!packages/rust/package.json
+endpoints/botcore/**
+!endpoints/botcore/package.json
+endpoints/health
+endpoints/health-dashboard/**
+!endpoints/health-dashboard/package.json
+endpoints/loam-os
+endpoints/umbel
+endpoints/loam/docs
+endpoints/loam/packages/desktop/src-tauri
+endpoints/loam/plugins/*/engine

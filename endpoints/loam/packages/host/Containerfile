@@ -1,0 +1,64 @@
+# Loam hosted server OCI image (phase 6 specification, section 11.2).
+#
+# Base image: node:26-trixie-slim pinned by its multi-arch OCI index digest (recorded 2026-12-01;
+# updated by Dependabot's Docker ecosystem in .github/dependabot.yml).
+# Build from the repository root:
+#   docker build -f endpoints/loam/packages/host/Containerfile -t loam-host:local .
+
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS builder
+
+# Match root package.json `packageManager` (`pnpm@12.22.0`). Node 26 bundles no corepack.
+ARG PNPM_VERSION=12.22.0
+RUN npm install -g "pnpm@${PNPM_VERSION}" && npm cache clean --force
+
+WORKDIR /src
+COPY . .
+
+# Install frozen workspace dependencies for the web shell and hosted server closures (skipping root
+# `prepare` / lefthook, which requires .git), build both closures, and deploy loam-host prod-only.
+# Preserve third-party LICENSE/NOTICE/COPYING files while pruning docs, maps, and declarations.
+RUN pnpm install --frozen-lockfile --ignore-scripts --filter "@lushly-dev/loam-web..." --filter "@lushly-dev/loam-host..." \
+ && pnpm -F "@lushly-dev/loam-web..." -F "@lushly-dev/loam-host..." build \
+ && pnpm -F @lushly-dev/loam-host deploy --prod /out \
+ && rm -rf /out/src /out/dist/testing /out/Containerfile* /out/tsconfig*.json /out/vitest.config.ts /out/pnpm-lock.yaml /out/pnpm-workspace.yaml \
+ && find /out/node_modules/.pnpm -maxdepth 5 -type d \( -name 'src' -o -name 'test' -o -name 'tests' -o -name 'coverage' -o -name 'scripts' \) -path '*/@lushly-dev+*' -exec rm -rf {} + \
+ && find /out -type f \( -name '*.tsbuildinfo' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' -o -name 'tsconfig*.json' -o -name 'vitest*.ts' -o \( -name '*.md' ! -iname 'licen[cs]e*' ! -iname 'notice*' ! -iname 'copying*' \) \) -delete
+
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
+
+ARG LOAM_REVISION=unknown
+ARG LOAM_VERSION=0.1.0
+
+# Drop package managers from the runtime stage (11.2: no compiler, pnpm or source).
+# Create the non-root runtime user (UID/GID 10001) and mount directories.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+ && groupadd --gid 10001 loam \
+ && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin loam \
+ && mkdir -p /app/bin /app/dist /config /data /opt/loam-host \
+ && chown 10001:10001 /data \
+ && chmod 0700 /data
+
+# Keep server code (/opt/loam-host) separate from static browser assets (/app/dist) so
+# `--dist /app/dist` never exposes server modules under `<data>/public/site`.
+COPY --from=builder /out /opt/loam-host
+COPY --from=builder /src/endpoints/loam/packages/web/dist /app/dist
+RUN ln -s /opt/loam-host/bin/loam-host.mjs /app/bin/loam-host.mjs
+
+LABEL org.opencontainers.image.source="https://github.com/lushly-dev/afd" \
+      org.opencontainers.image.revision="${LOAM_REVISION}" \
+      org.opencontainers.image.version="${LOAM_VERSION}" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV NODE_ENV=production
+
+WORKDIR /app
+USER 10001:10001
+
+VOLUME ["/data"]
+EXPOSE 8443
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=3 \
+  CMD ["node", "/app/bin/loam-host.mjs", "health", "--server", "/config/loam.server.toml"]
+
+ENTRYPOINT ["node", "/app/bin/loam-host.mjs"]
+CMD ["start", "--server", "/config/loam.server.toml", "--deployment", "/config/loam.deployment.toml", "--dist", "/app/dist"]
