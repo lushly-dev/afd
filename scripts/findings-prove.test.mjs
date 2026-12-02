@@ -75,6 +75,7 @@ import {
 	proveAddedTests,
 	reportTestChanges,
 } from './report-test-changes.mjs';
+import { PROOF_VERDICTS } from './report-test-changes-proof.mjs';
 
 const repository = join(dirname(fileURLToPath(import.meta.url)), '..');
 const hasUv = spawnSync('uv', ['--version'], { stdio: 'ignore' }).status === 0;
@@ -1212,6 +1213,20 @@ async function proveIn(fx, argv, options = {}) {
 	};
 }
 
+/** Whether a process lives; a Linux zombie, which still answers kill(pid, 0), has ended. */
+function processLives(pid) {
+	try {
+		process.kill(pid, 0);
+	} catch (error) {
+		return error.code !== 'ESRCH';
+	}
+	try {
+		if (process.platform === 'linux' && /\)\s+Z\b/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')))
+			return false;
+	} catch {}
+	return true;
+}
+
 describe('prove', () => {
 	it('proves two findings of one check in one run, outside the working tree', async () => {
 		const fx = fixture();
@@ -1254,6 +1269,65 @@ describe('prove', () => {
 		assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
 		// A finding with its proof is not proven again unless named.
 		assert.match((await proveIn(fx, [])).result.out, /no finding waits for a proof/);
+	});
+
+	// #3665: a check that hangs on the reviewed tree is stopped, with every process it started, and
+	// recorded as timed-out: neither a pass nor a catch. Its worktree is removed.
+	it('stops a check that hangs, with its whole process tree, and records it timed-out', async () => {
+		const fx = fixture();
+		const pidFile = join(realpathSync(mkdtempSync(join(tmpdir(), 'afd-prove-hang-'))), 'pid');
+		temporary.push(dirname(pidFile));
+		// A step whose child never ends and ignores SIGTERM, as a test worker with a SIGTERM handler
+		// and a starved event loop does: on POSIX only the group's SIGKILL ends it.
+		const script = join(dirname(pidFile), 'hang.cjs');
+		writeFileSync(
+			script,
+			[
+				'const worker = "process.on(\'SIGTERM\', () => {}); setInterval(() => {}, 1000);";',
+				"const c = require('child_process').spawn(process.execPath, ['-e', worker], { stdio: 'inherit' });",
+				`require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));`,
+				'setInterval(() => {}, 1000);',
+			].join('\n')
+		);
+		const command = `node "${script.replaceAll('\\', '/')}"`;
+		reviewed(fx, [{ amend: ['--decision', 'check-added', '--command', command] }]);
+		// A proof that does not stop the step fails here at 90 s; its tree may still hold the run open.
+		let deadline;
+		const { result, lines, calls, findings } = await Promise.race([
+			proveIn(fx, ['--timeout', '2']),
+			new Promise((_, reject) => {
+				deadline = setTimeout(() => reject(new Error('prove did not stop the hung step')), 90_000);
+			}),
+		]).finally(() => clearTimeout(deadline));
+		assert.equal(result.code, NOT_PROVEN, result.out);
+		const [item] = lines[0].items;
+		assert.equal(item.result, 'timed-out');
+		assert.match(item.why, /did not finish within 2s and was stopped/);
+		assert.deepEqual(findings.get('1').proof, { result: 'timed-out', run: lines[0].run });
+		const grandchild = Number(readFileSync(pidFile, 'utf8'));
+		assert.ok(!processLives(grandchild), 'the step’s child, which ignores SIGTERM, was stopped');
+		assert.ok(
+			calls.some((args) => args[0] === 'disk-remove-proof' && args[1] !== '--repo'),
+			'the worktree is removed through Botcore'
+		);
+		assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
+	});
+
+	it('refuses a --timeout that is not a whole number of seconds', async () => {
+		const fx = fixture();
+		// 2147484 s is past what a timer holds, which would fire at once.
+		for (const value of ['0', '-1', '1.5', 'soon', '1e3', '0x10', '2147484'])
+			assert.equal((await proveIn(fx, ['--timeout', value])).result.code, 2, value);
+	});
+
+	it('keeps a timed-out proof timed-out in the added-test report', () => {
+		const [entry] = classifyAddedCasesForFile(
+			'a.test.mjs',
+			[{ file: 'a.test.mjs', language: 'JavaScript', name: 'hangs', line: 1, skipped: false }],
+			{ result: 'timed-out', why: 'stopped', cases: [], failedCases: [], addedCases: [] }
+		);
+		assert.equal(entry.result, 'timed-out');
+		assert.ok(PROOF_VERDICTS.includes('timed-out'));
 	});
 
 	it('records nothing for a tree whose wall clock was stepped back during a group', async () => {
@@ -2514,6 +2588,7 @@ describe('proveAddedFiles & report-test-changes --prove-added', () => {
 			'passed-without-the-change': 1,
 			'failed-otherwise': 1,
 			'could-not-replay': 1,
+			'timed-out': 0,
 		});
 		const byName = new Map(addedProof.cases.map((entry) => [entry.name, entry]));
 		assert.equal(byName.get('adds positive numbers').result, 'failed-as-expected');

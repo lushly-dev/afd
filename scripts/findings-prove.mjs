@@ -11,24 +11,21 @@
  * proof's own record on the machine (docs/operations/findings-proof.md), and each finding's
  * `proof` slot names that line.
  */
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
 	appendFileSync,
-	closeSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
-	openSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
 	writeFileSync,
-	writeSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, posix, resolve, sep, win32 } from 'node:path';
+import { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readWorkspace } from './affected/workspace.mjs';
 import {
@@ -51,6 +48,7 @@ import {
 	commandFolders,
 	commandPaths,
 	commandResult,
+	ended,
 	gitPath,
 	loadFailure,
 	namesFile,
@@ -61,6 +59,16 @@ import {
 	wasThere,
 } from './findings-prove-classify.mjs';
 import {
+	DEFAULT_STEP_TIMEOUT,
+	MAX_STEP_TIMEOUT,
+	runStep,
+	state,
+	stepSpawnSpec,
+	stopChild,
+	stopProcessTree,
+	taskkillCommand,
+} from './findings-prove-step.mjs';
+import {
 	declaresTestFile,
 	fileCases,
 	moduleCases,
@@ -68,7 +76,6 @@ import {
 	spliceTests,
 	testModule,
 } from './findings-rust.mjs';
-import { toolCommand, windowsCommandLine } from './release/exec-tool.mjs';
 
 export {
 	belongsTo,
@@ -77,11 +84,17 @@ export {
 	classifyFailure,
 	commandPaths,
 	commandResult,
+	DEFAULT_STEP_TIMEOUT,
 	loadFailure,
+	MAX_STEP_TIMEOUT,
 	namesFile,
 	pytestErrors,
+	runStep,
 	rustOwn,
 	slashed,
+	stepSpawnSpec,
+	stopProcessTree,
+	taskkillCommand,
 	wasThere,
 };
 
@@ -97,9 +110,10 @@ export const STATE_ENV = 'BOTCORE_PROOF_STATE';
 export const ROOT_ENV = 'AFD_PROOF_ROOT';
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-export const PROVE_USAGE = `  node scripts/findings.mjs prove [--finding <id,id>] [--with <path,path>] [--json]
+export const PROVE_USAGE = `  node scripts/findings.mjs prove [--finding <id,id>] [--with <path,path>] [--timeout <seconds>]
+      [--json]
   node scripts/findings.mjs prove (--commit <rev> | --tree <id>) (--tests <path,path> | --command <command>)
-      [--with <path,path>] [--json]`;
+      [--with <path,path>] [--timeout <seconds>] [--json]`;
 
 const list = (words) => words.join(', ');
 const short = (id) => id.slice(0, 12);
@@ -166,9 +180,6 @@ export function stepEnvironment(env = process.env) {
 		Object.entries(env).filter(([name]) => !name.startsWith('GIT_') && !SESSION_ONLY.has(name))
 	);
 }
-
-// `clock`: the clockWatch of the tree being proven.
-const state = { child: null, interrupted: null, clock: null };
 
 /**
  * A watch on the wall clock against a monotonic one for a tree's proof. Each `sample()` reads how
@@ -252,111 +263,6 @@ function stamp(worktree, paths, since, { sleep }) {
 		sleep,
 		interrupted: () => state.interrupted,
 	});
-}
-
-/**
- * How `runStep` starts a step on `platform`: `{ command, args, shell }`.
- * On Windows, `.cmd` shims (`pnpm`, `npm`, `npx`, etc., or explicit `.cmd`/`.bat` paths) must run
- * through cmd.exe (`shell: true`) with quoted arguments via `windowsCommandLine` rather than
- * `spawn(file, args)`, which fails with ENOENT/EINVAL.
- */
-export function stepSpawnSpec(step, platform = process.platform, exists = existsSync) {
-	if (step.shell) return { command: step.shell, args: null, shell: true };
-	const args = step.args ?? [];
-	if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(step.file))
-		return { command: windowsCommandLine(step.file, args), args: null, shell: true };
-	const { file, shell } = toolCommand(step.file, platform, exists);
-	if (shell) return { command: windowsCommandLine(file, args), args: null, shell: true };
-	return { command: file, args, shell: false };
-}
-
-/** The system `taskkill.exe` on Windows, matching `tarCommand` in `scripts/release/exec-tool.mjs`. */
-export function taskkillCommand(platform = process.platform, environment = process.env) {
-	if (platform !== 'win32') return null;
-	const root = environment.SystemRoot ?? environment.windir;
-	return root ? win32.join(root, 'System32', 'taskkill.exe') : 'taskkill.exe';
-}
-
-/** Runs one step with its output to `log`; resolves `{ code, error }`, never rejects. */
-export function runStep(step, { cwd, env, log }) {
-	if (state.interrupted) return Promise.resolve({ code: null, error: state.interrupted });
-	return new Promise((done) => {
-		const fd = openSync(log, 'a');
-		writeSync(fd, `$ ${step.label}\n`);
-		const options = {
-			cwd,
-			env,
-			stdio: ['ignore', fd, fd],
-			detached: process.platform !== 'win32',
-		};
-		let child;
-		try {
-			const spec = stepSpawnSpec(step);
-			child = spec.shell
-				? spawn(spec.command, { ...options, shell: true })
-				: spawn(spec.command, spec.args, options);
-		} catch (error) {
-			closeSync(fd);
-			done({ code: null, error });
-			return;
-		}
-		state.child = child;
-		let settled = false;
-		const finish = (result) => {
-			if (settled) return;
-			settled = true;
-			state.child = null;
-			state.clock?.sample();
-			closeSync(fd);
-			done(result);
-		};
-		child.on('error', (error) => finish({ code: null, error }));
-		child.on('close', (code, signal) => finish({ code: code ?? (signal ? 128 : 1), signal }));
-	});
-}
-
-/**
- * Stops a running step and every process it spawned.
- * On POSIX, steps run in their own process group (`detached: true`), so `-pid` signals the whole
- * group. On Windows, `child.kill()` only ends `cmd.exe` and leaves its children running with their
- * working directory inside the proof's worktree, so `taskkill /T /F /PID <pid>` terminates the
- * whole tree synchronously before cleanup runs.
- */
-export function stopProcessTree(
-	child,
-	signal,
-	{
-		platform = process.platform,
-		env = process.env,
-		runSync = spawnSync,
-		killGroup = (pid, sig) => process.kill(-pid, sig),
-	} = {}
-) {
-	if (!child?.pid) return;
-	if (platform === 'win32') {
-		let killed = false;
-		try {
-			const res = runSync(taskkillCommand(platform, env), ['/T', '/F', '/PID', String(child.pid)], {
-				stdio: 'ignore',
-				timeout: 15_000,
-				windowsHide: true,
-			});
-			killed = !res?.error && res?.status === 0;
-		} catch {}
-		if (!killed) {
-			try {
-				child.kill(signal);
-			} catch {}
-		}
-		return;
-	}
-	try {
-		killGroup(child.pid, signal);
-	} catch {}
-}
-
-function stopChild(signal) {
-	stopProcessTree(state.child, signal);
 }
 
 /**
@@ -862,7 +768,12 @@ async function runGroup(
 	const settle = (job, result) => items.push({ job, result });
 	if (installed.code !== 0) {
 		for (const job of group.jobs)
-			settle(job, { result: 'failed-otherwise', why: 'the dependencies did not install' });
+			settle(job, {
+				result: 'failed-otherwise',
+				why: installed.timedOut
+					? `the dependencies did not install: ${ended(installed)}`
+					: 'the dependencies did not install',
+			});
 		return { items, steps };
 	}
 	err(`findings: ${group.id}: ${group.jobs.length} finding(s) in one run`);
@@ -889,7 +800,7 @@ async function runGroup(
 			for (const job of group.jobs)
 				settle(job, {
 					result: 'could-not-replay',
-					why: `the reviewed state does not build: ${step.label} exited ${ran.code ?? 'without starting'}`,
+					why: `the reviewed state does not build: ${step.label} ${ended(ran)}`,
 				});
 			return { items, steps };
 		}
@@ -969,6 +880,12 @@ async function runGroup(
 				log: file,
 			});
 			if (state.interrupted) throw state.interrupted;
+			// A check that hangs on the reviewed state is neither a pass nor a catch.
+			if (ran.timedOut && step.kind !== 'setup') {
+				for (const job of pending) settle(job, timedOutResult(run, ran));
+				pending.clear();
+				break;
+			}
 			// Read once: decoded here for the proof's own checks, and given to Botcore's reader whole.
 			const bytes = readFileSync(file);
 			const text = bytes.toString('utf8');
@@ -1002,7 +919,7 @@ async function runGroup(
 					? commandResult(ran, await readFailures(botcore, bytes, ran), text)
 					: {
 							result: 'failed-otherwise',
-							why: `a setup step failed: ${run.label} exited ${ran.code ?? 'without starting'}`,
+							why: `a setup step failed: ${run.label} ${ended(ran)}`,
 						};
 				for (const job of pending) settle(job, result);
 				pending.clear();
@@ -1060,6 +977,12 @@ async function runGroup(
 	}
 }
 
+/** A check stopped at the step time limit (lushly-dev/afd#3665). */
+export const timedOutResult = (step, ran) => ({
+	result: 'timed-out',
+	why: `the check did not finish on the reviewed state: ${step.label} ${ended(ran)}`,
+});
+
 const passed = (job) => ({
 	result: 'passed-without-the-change',
 	why: 'the check passed on the reviewed state',
@@ -1096,7 +1019,7 @@ async function readFailures(botcore, log, ran) {
 // ---------------------------------------------------------------------------------------------
 // The command.
 
-const SINGLE = ['finding', 'commit', 'tree', 'tests', 'command', 'with'];
+const SINGLE = ['finding', 'commit', 'tree', 'tests', 'command', 'with', 'timeout'];
 const FLAGS = ['json'];
 
 function parseOptions(argv) {
@@ -1355,6 +1278,7 @@ export async function executeProofSession(byTree, context, { onTree } = {}) {
 	};
 	process.on('SIGINT', onSignal);
 	process.on('SIGTERM', onSignal);
+	state.stepTimeout = (context.stepTimeout ?? DEFAULT_STEP_TIMEOUT) * 1000;
 	// The clock is read each second for the whole run, so no gap between readings is long enough
 	// for a step back to pass as a slew (clockWatch). A test passes its own `ticker` to fire them.
 	const stopTicks = (context.ticker ?? intervalTicker)(
@@ -1378,6 +1302,7 @@ export async function executeProofSession(byTree, context, { onTree } = {}) {
 		stopTicks();
 		state.interrupted = null;
 		state.clock = null;
+		state.stepTimeout = 0;
 	}
 	return { lines: allLines, logs: run.logs, left: run.left };
 }
@@ -1391,6 +1316,19 @@ export async function prove(argv, context) {
 	if (parsed.reason) return { code: USAGE_ERROR, out: parsed.reason };
 	const { options } = parsed;
 	const { root } = context;
+	// A timer's delay above 2^31 - 1 ms fires at once, so the limit stops short of it.
+	const stepTimeout =
+		options.timeout === undefined
+			? DEFAULT_STEP_TIMEOUT
+			: /^\d{1,7}$/.test(options.timeout)
+				? Number(options.timeout)
+				: 0;
+	if (stepTimeout < 1 || stepTimeout > MAX_STEP_TIMEOUT)
+		return {
+			code: USAGE_ERROR,
+			out: `findings: --timeout takes a whole number of seconds, from 1 to ${MAX_STEP_TIMEOUT}
+${PROVE_USAGE}`,
+		};
 	// git for the session's checkout, without a hook's GIT_ variables, which could name its index.
 	const git = gitIn(root);
 	const now = context.now ?? Date.now;
@@ -1419,7 +1357,7 @@ export async function prove(argv, context) {
 	// Each tree's lines are kept as soon as its runs end, so a later tree cut off loses no earlier one.
 	const session = await executeProofSession(
 		byTree,
-		{ ...context, git, repository },
+		{ ...context, git, repository, stepTimeout },
 		{
 			onTree(lines) {
 				const kept = lines.map(({ items, ...rest }) => ({

@@ -8,6 +8,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { ended } from './findings-prove-classify.mjs';
+import { state } from './findings-prove-step.mjs';
 
 const MAX_CASES = 50;
 const MAX_NAME = 200;
@@ -1012,7 +1014,14 @@ export function parseCtestJson(raw, { discovered = false } = {}) {
  */
 export function listActiveCppCases(
 	testStep,
-	{ cwd, env, discovered = false, framework = null, timeout = LIST_TIMEOUT_MS } = {}
+	{
+		cwd,
+		env,
+		discovered = false,
+		framework = null,
+		// The proof's step limit bounds listing too (lushly-dev/afd#3665).
+		timeout = Math.min(LIST_TIMEOUT_MS, state.stepTimeout || LIST_TIMEOUT_MS),
+	} = {}
 ) {
 	const queryArgs = [...(testStep.baseArgs ?? []), '--show-only=json-v1'];
 	if (testStep.regex) queryArgs.push('-R', testStep.regex);
@@ -1186,6 +1195,12 @@ export async function rebuildCppTargets(
 			log: file,
 		});
 		if (interrupted()) throw interrupted();
+		// A rebuild stopped at the time limit is a build that did not finish, as on the reviewed state.
+		if (ran.timedOut)
+			return {
+				result: 'could-not-replay',
+				why: `the test target did not build with the added check: ${post.label} ${ended(ran)}`,
+			};
 		if (ran.code !== 0) {
 			const reader = await readFailures(botcore, readFileSync(file), ran);
 			const full = reader.reasons.some((reason) => reason.startsWith('the disk is full'));
@@ -1193,7 +1208,7 @@ export async function rebuildCppTargets(
 				result: 'failed-otherwise',
 				why: full
 					? 'the disk is full'
-					: `the test target did not build with the added check: ${post.label} exited ${ran.code ?? 'without starting'}`,
+					: `the test target did not build with the added check: ${post.label} ${ended(ran)}`,
 			};
 		}
 	}
@@ -1221,6 +1236,17 @@ export async function runCppTestStep(
 	const file = log(`step-${stepIndex}`);
 	const ran = await runStep(run, { cwd: stepCwd, env, log: file });
 	if (interrupted()) throw interrupted();
+	// A check that hangs on the reviewed state is neither a pass nor a catch (lushly-dev/afd#3665).
+	if (ran.timedOut) {
+		for (const job of cppPending) {
+			settle(job, {
+				result: 'timed-out',
+				why: `the check did not finish on the reviewed state: ${run.label} ${ended(ran)}`,
+			});
+			pending.delete(job);
+		}
+		return;
+	}
 	const bytes = readFileSync(file);
 	const text = bytes.toString('utf8');
 	const reader = ran.code === 0 ? null : await readFailures(botcore, bytes, ran);
@@ -1281,7 +1307,7 @@ export async function runCppGroup(
 				for (const job of pending)
 					settle(job, {
 						result: 'failed-otherwise',
-						why: `a setup step failed: ${step.label} exited ${ran.code ?? 'without starting'}`,
+						why: `a setup step failed: ${step.label} ${ended(ran)}`,
 					});
 				pending.clear();
 				break;

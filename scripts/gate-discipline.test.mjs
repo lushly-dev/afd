@@ -2689,6 +2689,7 @@ test('test changes proof: classifies all four verdicts per case and formats Adde
 		'passed-without-the-change': 1,
 		'failed-otherwise': 1,
 		'could-not-replay': 1,
+		'timed-out': 0,
 	});
 	const md = formatReport({ ...plain, addedProof: proof });
 	assert.match(md, /### Added test proof/);

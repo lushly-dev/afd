@@ -94,7 +94,7 @@ DISPOSITIONS = ("valid", "overlap", "noise", "declined")
 DECISIONS = ("check-added", "no-check", "deferred", "open")
 NO_CHECK_REASONS = ("covered", "judgment", "one-off")
 PROOF_RESULTS = ("failed-as-expected", "passed-without-the-change", "failed-otherwise",
-                 "could-not-replay")  # fmt: skip
+                 "could-not-replay", "timed-out")  # fmt: skip
 # How reading the age of the last edit of the lines a fix replaces ended: read, or why not
 LAST_EDIT = ("read", "no-lines", "too-many-files", "no-parent", "unreadable")
 ISSUE_STATES = ("open", "closed")

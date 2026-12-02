@@ -92,7 +92,7 @@ They live in `scripts/findings-lists.mjs`, which `findings.mjs` and the pieces a
 | Disposition | `valid`, `overlap` (the other reviewer found it too), `noise`, `declined` (an improvement skipped, with its reason; a blocker cannot be declined) |
 | Decision, for a `valid` finding of a defect | `check-added`, `no-check`, `deferred`, `open` |
 | Reason for `no-check` | `covered` (by a named check), `judgment`, `one-off` |
-| Proof result | `failed-as-expected`, `passed-without-the-change`, `failed-otherwise`, `could-not-replay` |
+| Proof result | `failed-as-expected`, `passed-without-the-change`, `failed-otherwise`, `could-not-replay`, `timed-out` |
 
 ## The block
 

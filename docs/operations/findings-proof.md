@@ -17,6 +17,7 @@ node scripts/findings.mjs prove --finding 2,3           # these findings, also p
 node scripts/findings.mjs prove --finding 4 --with scripts/check-order.mjs,biome.json
 node scripts/findings.mjs prove --commit <fix>~1 --tests packages/a/src/a.test.ts --json
 node scripts/findings.mjs prove --tree <tree id> --command "pnpm check:order"
+node scripts/findings.mjs prove --finding 5 --timeout 3600     # a step may run an hour
 ```
 
 - **A finding waits for a proof** when it is `valid` and its decision is `check-added` (with
@@ -39,6 +40,13 @@ node scripts/findings.mjs prove --tree <tree id> --command "pnpm check:order"
   removing the proof's worktree. Its Python environment is the proof's own
   (`UV_PROJECT_ENVIRONMENT`, in `botcore-env-<hash>` beside the proofs' worktrees), so the session's
   `endpoints/botcore/.venv` is never synced.
+- **A step may run 30 minutes** (`--timeout <seconds>`, a whole number, sets another limit for
+  every step: the install, the builds and the check). A step still running then is stopped with
+  every process it started (its process group on POSIX, SIGTERM then SIGKILL 5 seconds later;
+  `taskkill /T /F` on Windows), so a check that hangs on the reviewed state, such as a test of a
+  bug that starves the event loop, cannot hold the proof or its worktree. The check's own step is
+  then `timed-out`; an install or setup step `failed-otherwise` and a build `could-not-replay`,
+  each saying it did not finish.
 - Paths are refused before anything runs when they are not plain repository paths, lie inside
   `.git` (in any case, since a volume may not tell `.GIT` apart), are links in the working tree, or when a `--with` file is also a test file of the check.
 
@@ -111,7 +119,8 @@ script's own failure.
    not passed with `--file`, which reads only inside the call's target: the logs live outside both
    trees.
 8. `botcore disk-remove-proof <worktree> --json` removes the worktree, its build output included,
-   whatever the result and when the run is stopped by a signal. Stopping a run first terminates the
+   whatever the result (a step stopped at the time limit included) and when the run is stopped by
+   a signal. Stopping a run first terminates the
    running step's whole process tree (its process group on POSIX; `taskkill /T /F` on Windows) so no
    descendant keeps holding the worktree open during removal. A run killed outright leaves it for
    the next `prove` or the hourly disk job.
@@ -186,6 +195,7 @@ before printing its summary, is `failed-otherwise`.
 | `failed-as-expected` | A case of the finding's test files fails that the reviewed file did not hold (a Rust module's or C++ test file's added case; for a `covered` reason, any of its cases), or the command exits non-zero: a gate script's exit, or a runner's run in which the reader names a failing case, or names nothing and the output shows none of the runner lines `failed-otherwise` lists (a run whose reader names only files that did not load is `failed-otherwise`) |
 | `passed-without-the-change` | The check passes on the reviewed state with the finding's cases shown running, or only cases that are not the finding's fail (or that the reviewed file held, when the check left the file as it was) |
 | `failed-otherwise` | The finding's test file does not load or set up (a name it imports is missing there; pytest's `ERROR` rows), the check fails naming no test (a build error inside the test step, a missing name), the disk is full, the dependencies or a setup step fail, the command is not found (126, 127, 9009) or fails for want of a module or file (`Cannot find module`, `ENOENT`, or Windows `cmd.exe`'s missing-command/file messages), the command's runner ran no test, whatever its exit, and the reader names no failing case but files that did not load (a line that starts with vitest's `No test files found` or `Tests  no tests`, vite's `Failed to resolve import` or `Failed to load url`, jest's `No tests found`, pytest's `no tests ran`, `ERROR collecting` or `Interrupted: 1 error during collection`, node:test's `tests 0` or `Could not find '<file>'`, read without the terminal's colours), or no step shows the finding's cases running |
+| `timed-out` | The check's step (a test step, or the command) did not finish within the time limit and was stopped. It is neither a pass nor a catch: the collector counts a `check-added` decision only with `failed-as-expected`, so a hang the check sees on the reviewed state is recorded but leaves the decision `check-unproven` |
 | `could-not-replay` | The reviewed state's objects are gone, it does not build, no check runs the file, a Rust module's cases cannot be told from the fix, another finding in the run names the same test file, only cases the reviewed file held failed in a file the check changed, a write would follow a link in the reviewed state, a command names a file the reviewed state lacks (add it with `--with`; a path is also looked for in the folders the command runs in: `cd <dir>`, `--root`, `--dir` or `-C <dir>`, and the package `pnpm -F <name>` picks, so `pnpm -F <pkg> exec vitest run src/a.spec.ts` may name it by its path in the package), or `covered_by` names no test files of the reviewed tree |
 
 Outside Rust and C++, the cases are told apart by file and title: a failure in the finding's test file is its
