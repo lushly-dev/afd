@@ -30,6 +30,12 @@ import { type HitRow, Search } from './search.js';
 import { oneLine } from './text.js';
 import { Updates } from './updates.js';
 import { mainStyles, mainTemplate } from './views.js';
+import {
+	type WaitingProposal,
+	type WaitingStory,
+	type WaitingSuggestion,
+	WaitingView,
+} from './waiting.js';
 
 export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	context?: AppContextV1;
@@ -51,9 +57,11 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare viewNotice: string;
 	declare viewTone: 'info' | 'danger';
 	declare canRetry: boolean;
+	declare canOpenWaiting: boolean;
 	// V1.
 	declare summary: string[];
 	declare limits: string[];
+	declare waitingCount: number;
 	declare mailboxes: MailboxItem[];
 	declare rows: ThreadRow[];
 	declare listTitle: string;
@@ -78,8 +86,17 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare moveTargets: MailboxItem[];
 	declare opLines: string[];
 	declare opAction: Action;
+	declare opUndoWaits: boolean;
 	declare opNote: string;
 	declare opBusy: boolean;
+	// V6: Waiting for you.
+	declare proposals: WaitingProposal[];
+	declare suggestions: WaitingSuggestion[];
+	declare proposedStories: WaitingStory[];
+	declare waitingLoading: boolean;
+	declare waitingBusy: boolean;
+	declare waitingOutcome: string;
+	declare waitingStoriesNote: string;
 
 	#reply: Reply | undefined;
 	#reading: Reading | undefined;
@@ -88,6 +105,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	#updates: Updates | undefined;
 	#changes: Changes | undefined;
 	#operation: OperationView | undefined;
+	#waiting: WaitingView | undefined;
 	/** The timer that reads a running operation's progress again. */
 	#poll: ReturnType<typeof setTimeout> | undefined;
 	/** The path last shown, so a route the shell echoes back is not read twice. */
@@ -111,8 +129,10 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.viewNotice = '';
 		this.viewTone = 'info';
 		this.canRetry = false;
+		this.canOpenWaiting = false;
 		this.summary = [];
 		this.limits = [];
+		this.waitingCount = 0;
 		this.mailboxes = [];
 		this.rows = [];
 		this.listTitle = 'Inbox';
@@ -134,8 +154,20 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.moveTargets = [];
 		this.opLines = [];
 		this.opAction = 'none';
+		this.opUndoWaits = false;
 		this.opNote = '';
 		this.opBusy = false;
+		this.proposals = [];
+		this.suggestions = [];
+		this.proposedStories = [];
+		this.waitingLoading = false;
+		this.waitingBusy = false;
+		this.waitingOutcome = '';
+		this.waitingStoriesNote = '';
+	}
+
+	get waitingNavLabel(): string {
+		return this.waitingCount > 0 ? `Waiting for you (${this.waitingCount})` : 'Waiting for you';
 	}
 
 	get busy(): boolean {
@@ -172,6 +204,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			this.#search = new Search(client, () => this.#syncSearch());
 			this.#changes = new Changes(client, () => this.#syncChanges());
 			this.#operation = new OperationView(client, this.#changes, () => this.#syncOperation());
+			this.#waiting = new WaitingView(client, this.#changes, () => this.#syncWaiting());
 			this.#updates = new Updates({
 				client,
 				...(context.events ? { events: context.events } : {}),
@@ -201,6 +234,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.#poll = undefined;
 		this.#operation?.close();
 		this.#reading?.close();
+		this.#waiting?.close();
 		this.#shown = null;
 	}
 
@@ -231,6 +265,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.#say(null);
 		this.#clearChoice();
 		if (route.view !== 'thread') this.#reading?.close();
+		if (route.view !== 'waiting') this.#waiting?.close();
 		if (route.view !== 'operation') {
 			clearTimeout(this.#poll);
 			this.#poll = undefined;
@@ -242,6 +277,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (route.view === 'thread') await this.#openThread(route.thread);
 		else if (route.view === 'search') this.#syncSearch();
 		else if (route.view === 'operation') await this.#operation?.open(route.operation);
+		else if (route.view === 'waiting') await this.#waiting?.open();
 		else await this.#lists?.open(route);
 	}
 
@@ -255,11 +291,16 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	}
 
 	/** Reads what is on screen again, as M45's paths ask. The reply is not read again: it would overwrite typing. */
-	async #refresh(): Promise<void> {
-		await this.#changes?.refresh();
+	async #refresh(skipChanges = false): Promise<void> {
+		if (!skipChanges) await this.#changes?.refresh();
 		const route = this.view;
 		if (route.view === 'operation') {
 			await this.#operation?.refresh();
+			return;
+		}
+		if (route.view === 'waiting') {
+			await this.#waiting?.refresh();
+			if (await this.#lists?.readStatus()) this.#syncLists();
 			return;
 		}
 		if (route.view === 'thread') {
@@ -309,6 +350,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (!lists) return;
 		this.summary = lists.summary;
 		this.limits = lists.limits;
+		this.waitingCount = lists.waitingCount;
 		this.mailboxes = lists.mailboxes;
 		this.rows = lists.rows;
 		this.listTitle = lists.title;
@@ -327,6 +369,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 				: `Not done: ${notice.text}`;
 		this.viewTone = notice && notice.tone !== 'info' ? 'danger' : 'info';
 		this.canRetry = notice?.offer === 'retry';
+		this.canOpenWaiting = notice?.offer === 'waiting';
 	}
 
 	/** Retry, for a refusal that offers it: the view's reads again. */
@@ -334,6 +377,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.canRetry = false;
 		if (this.view.view === 'search') void this.#search?.refresh();
 		else if (this.view.view === 'operation') void this.#operation?.refresh();
+		else if (this.view.view === 'waiting') void this.#waiting?.refresh();
 		else if (this.view.view !== 'thread') void this.#lists?.open(this.view);
 	}
 
@@ -386,6 +430,10 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 
 	readMessage(message: number, more: boolean): void {
 		void this.#reading?.read(message, more);
+	}
+
+	withdrawRecord(record: number): void {
+		void this.#reading?.withdrawRecord(record);
 	}
 
 	type(field: 'to' | 'subject' | 'body', value: string): void {
@@ -508,7 +556,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	 */
 	async change(kind: ChangeKind, mailbox?: number): Promise<void> {
 		const changes = this.#changes;
-		if (!changes || changes.busy) return;
+		if (!changes || changes.busy || this.#waiting?.acting) return;
 		if (this.view.view !== 'thread' && this.chosen.length === 0 && changes.selected.length === 0)
 			return;
 		const account = accountOf(this.#accounts());
@@ -517,7 +565,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			this.#picks()
 		);
 		this.#clearChoice();
-		await this.#refresh();
+		await this.#refresh(true);
 	}
 
 	moveChosen(value: string): void {
@@ -526,13 +574,56 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	}
 
 	async undo(): Promise<void> {
+		if (this.#waiting?.acting) return;
 		await this.#changes?.undo();
-		await this.#refresh();
+		await this.#refresh(true);
 	}
 
 	async approve(operation: number): Promise<void> {
+		if (this.#waiting?.acting) return;
 		await this.#changes?.approve(operation);
-		await this.#refresh();
+		await this.#refresh(true);
+	}
+
+	async dismissWaiting(operation: number): Promise<void> {
+		if (this.#waiting?.acting) return;
+		await this.#changes?.dismiss(operation);
+		await this.#refresh(true);
+	}
+
+	// V6: Waiting for you.
+
+	async approveProposal(operation: number): Promise<void> {
+		await this.#waiting?.approveProposal(operation);
+		if (await this.#lists?.readStatus()) this.#syncLists();
+	}
+
+	async dismissProposal(operation: number): Promise<void> {
+		await this.#waiting?.dismissProposal(operation);
+		if (await this.#lists?.readStatus()) this.#syncLists();
+	}
+
+	async dismissSuggestion(suggestion: number): Promise<void> {
+		await this.#waiting?.dismissSuggestion(suggestion);
+		if (await this.#lists?.readStatus()) this.#syncLists();
+	}
+
+	async dismissStory(story: number): Promise<void> {
+		await this.#waiting?.dismissStory(story);
+		if (await this.#lists?.readStatus()) this.#syncLists();
+	}
+
+	#syncWaiting(): void {
+		const waiting = this.#waiting;
+		if (!waiting) return;
+		this.proposals = waiting.proposals;
+		this.suggestions = waiting.suggestions;
+		this.proposedStories = waiting.stories;
+		this.waitingLoading = waiting.loading;
+		this.waitingBusy = waiting.acting;
+		this.waitingOutcome = waiting.outcome;
+		this.waitingStoriesNote = waiting.storiesNote;
+		if (this.view.view === 'waiting') this.#say(waiting.notice);
 	}
 
 	#syncChanges(): void {
@@ -557,6 +648,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (!view) return;
 		this.opLines = view.lines;
 		this.opAction = view.action;
+		this.opUndoWaits = view.undoWaits;
 		this.opNote = view.note;
 		this.opBusy = view.loading || view.acting;
 		if (this.view.view === 'operation') this.#say(view.notice);
@@ -583,8 +675,10 @@ for (const name of [
 	'viewNotice',
 	'viewTone',
 	'canRetry',
+	'canOpenWaiting',
 	'summary',
 	'limits',
+	'waitingCount',
 	'mailboxes',
 	'rows',
 	'listTitle',
@@ -606,8 +700,16 @@ for (const name of [
 	'moveTargets',
 	'opLines',
 	'opAction',
+	'opUndoWaits',
 	'opNote',
 	'opBusy',
+	'proposals',
+	'suggestions',
+	'proposedStories',
+	'waitingLoading',
+	'waitingBusy',
+	'waitingOutcome',
+	'waitingStoriesNote',
 ])
 	observable(MailReply.prototype, name);
 

@@ -279,6 +279,10 @@ its change by ids and gains a last step, an account that does not exist refused 
 `ACCOUNT_NOT_FOUND`; its fifteen steps pass, and it runs in `loam-plugins.yml` with the `slice`
 files (`--tag slice --tag f7c`).
 
+**Run by F7e** on 2026-12-01, the same way: `decide-a-proposal` (16 steps) and
+`remove-agent-claim` (13 steps) pass against `loam-mail test-world` on `mail-f-base`, and run in
+`loam-plugins.yml` alongside `slice` and `f7c` (`--tag slice --tag f7c --tag f7e`).
+
 ### 3.3 Reviewed and walked
 
 Two independent readers, Gemini 4 Neon (`high`) and Claude Opus 5.5 (`high`), each given the
@@ -689,7 +693,7 @@ needs them.
 | F7b | **Engine: an account on each listed message** (E6), and the listed sender's address beside its name in `mail-thread-list` and `mail-search` (E6; 12, point 7) | F7a's scenarios |
 | F7c | **Changing the mailbox.** Section 4.1 from V1, V2 and V3: ids and selections, one call per account, Undo of the last action's operations, approval in place for a change or an undo over a limit; V7 with Undo, Resume and Cancel chosen from `mail-operation-show`; the changes' entries with `{ apps = true }` (M49); A-T4 to A-T6, A-T5 with a scripted client. Open point first: a message two accounts show (section 12, point 9), resolved by E8, the engine's `account` on a change by ids, built in this pull request, with E9 for "all of these" in a list. A-T5's run on the desktop suite moves to F7e: an undo over the limit needs a guarded account (limits of 0), which `loam-desktop`'s seed does not set and the desktop cannot set (`mail-policy-set` is the terminal's) | F7a, F7b |
 | F7d | **Engine: an approver dismisses** (E4). Built ([#3663](https://github.com/lushly-dev/afd/issues/3663)), with the engine's 7.3, 9.4 and 11 amended and its tests in `engine/tests/f7d_*.rs` | Q3 (b) |
-| F7e | **Waiting for you** (V6): proposals with their preview, approve and dismiss; sender suggestions; proposed stories and records removed (job 11); the counts in V1; A-T5 on the desktop suite, with a guarded account in `loam-desktop`'s seed so that a change and its undo are both over the limit | F7c; F7d under Q3 (b) |
+| F7e | **Waiting for you** (V6): proposals with their preview, approve and dismiss; sender suggestions; proposed stories and records removed (job 11); the counts in V1; A-T5 on the desktop suite, with a guarded account in `loam-desktop`'s seed so that a change and its undo are both over the limit. Built ([#3709](https://github.com/lushly-dev/afd/issues/3709)) | F7c; F7d under Q3 (b) |
 | F7f | **Engine: sender decisions in a batch** (E3), with phase 5's 7.2 amended (N2); trust review | Q1 (c) |
 | F7g | **Screening and stories** (V4, V5): the queue and its decisions, Q1's accept path in V6, stories with changes since the stories' cursor (`localStorage` until N5), acting on a story, unsubscribing; A-T10, A-T14 | F7c; F7f under Q1 (c) |
 | F7h | **Engine: settling a send of unknown outcome** (E7); trust review | F7a |

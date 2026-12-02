@@ -13,6 +13,7 @@ import type { MailboxItem, ThreadRow } from './lists.js';
 import type { MessageView, RecordShown } from './reading.js';
 import type { HitRow } from './search.js';
 import type { ShownLink } from './text.js';
+import type { WaitingProposal, WaitingStory, WaitingSuggestion } from './waiting.js';
 
 interface Field extends HTMLElement {
 	value: string;
@@ -27,6 +28,17 @@ export const checkedOf = (event: Event): boolean =>
 /** The value a select's change chose. */
 export const chosenOf = (event: Event): string =>
 	String((event as CustomEvent<{ value?: string }>).detail?.value ?? typedValue(event));
+
+/** Finds the enclosing `MailReply` host from any nested FAST execution context. */
+function hostOf(context: { parent?: unknown; parentContext?: unknown } | null): MailReply | null {
+	let current = context;
+	while (current) {
+		const parent = current.parent as Partial<MailReply> | undefined;
+		if (parent && typeof parent.withdrawRecord === 'function') return parent as MailReply;
+		current = (current.parentContext ?? null) as typeof current;
+	}
+	return null;
+}
 
 const textLine = html<string>`<li>${(line) => line}</li>`;
 
@@ -184,6 +196,15 @@ const outcomeTemplate = html<Outcome, MailReply>`
 				>See this change</violet-button
 			>`
 		)}
+		${when(
+			(o) => o.offer === 'waiting',
+			html<Outcome, MailReply>`<violet-button
+				class="open-waiting"
+				appearance="quiet"
+				@click="${(_, c) => c.parent.go('waiting')}"
+				>Open Waiting for you</violet-button
+			>`
+		)}
 	</li>
 `;
 
@@ -195,9 +216,18 @@ const waitingTemplate = html<Waiting, MailReply>`
 			<violet-button
 				class="approve"
 				appearance="primary"
-				?disabled="${(w, c) => w.asking || c.parent.changing}"
+				aria-label="${(w) => `Approve change ${w.operation}`}"
+				?disabled="${(w, c) => w.asking || c.parent.changing || c.parent.waitingBusy}"
 				@click="${(w, c) => c.parent.approve(w.operation)}"
 				>Approve</violet-button
+			>
+			<violet-button
+				class="dismiss"
+				appearance="secondary"
+				aria-label="${(w) => `Dismiss change ${w.operation}`}"
+				?disabled="${(w, c) => w.asking || c.parent.changing || c.parent.waitingBusy}"
+				@click="${(w, c) => c.parent.dismissWaiting(w.operation)}"
+				>Dismiss</violet-button
 			>
 			<violet-button
 				class="see-operation"
@@ -211,7 +241,7 @@ const waitingTemplate = html<Waiting, MailReply>`
 
 /** The last action's outcome, its Undo, and what it made wait for approval (4.1, section 7). */
 const changesTemplate = html<MailReply>`
-	<section class="changes" aria-labelledby="changes-title" aria-busy="${(x) => String(x.changing)}">
+	<section class="changes" aria-labelledby="changes-title" aria-busy="${(x) => String(x.changing || x.waitingBusy)}">
 		<h2 id="changes-title">Your last change</h2>
 		<ul class="lines outcomes">
 			${repeat((x) => x.outcomes, outcomeTemplate)}
@@ -221,7 +251,7 @@ const changesTemplate = html<MailReply>`
 			html<MailReply>`<violet-button
 				class="undo"
 				appearance="secondary"
-				?disabled="${(x) => x.changing}"
+				?disabled="${(x) => x.changing || x.waitingBusy}"
 				@click="${(x) => x.undo()}"
 				>Undo</violet-button
 			>`
@@ -254,13 +284,194 @@ const operationTemplate = html<MailReply>`
 				>${(x) => x.opActionText}</violet-button
 			>`
 		)}
+		${when(
+			(x) => x.opUndoWaits,
+			html<MailReply>`<violet-button
+				class="open-waiting"
+				appearance="secondary"
+				@click="${(x) => x.go('waiting')}"
+				>Open Waiting for you</violet-button
+			>`
+		)}
 		<p class="meta" role="status">${(x) => x.opNote}</p>
+	</section>
+`;
+
+const proposalTemplate = html<WaitingProposal, MailReply>`
+	<li class="proposal">
+		<p class="sender">${(p) => p.title}</p>
+		<p class="meta">${(p) => p.proposer}</p>
+		${when(
+			(p) => !!p.query,
+			html<WaitingProposal>`
+				<p class="label">From the proposer's query (content)</p>
+				<p class="snippet" dir="auto">${(p) => p.query}</p>
+			`
+		)}
+		${when(
+			(p) => p.accounts.length > 0,
+			html<WaitingProposal>`
+				<ul class="lines meta">
+					${repeat((p) => p.accounts, textLine)}
+				</ul>
+			`
+		)}
+		${when(
+			(p) => p.mailboxes.length > 0,
+			html<WaitingProposal>`
+				<p class="label">Mailboxes touched, named as your provider names them</p>
+				<ul class="lines meta">
+					${repeat((p) => p.mailboxes, textLine)}
+				</ul>
+			`
+		)}
+		${when(
+			(p) => p.destinations.length > 0,
+			html<WaitingProposal>`
+				<ul class="lines meta">
+					${repeat((p) => p.destinations, textLine)}
+				</ul>
+			`
+		)}
+		${when((p) => !!p.classes, html<WaitingProposal>`<p class="meta">By class: ${(p) => p.classes}</p>`)}
+		${when((p) => !!p.knownLine, html<WaitingProposal>`<p class="fact">${(p) => p.knownLine}</p>`)}
+		${when(
+			(p) => !!p.unreturnedLine,
+			html<WaitingProposal>`<p class="meta">${(p) => p.unreturnedLine}</p>`
+		)}
+		${when(
+			(p) => !!p.note,
+			html<WaitingProposal>`<p class="meta" role="status">${(p) => p.note}</p>`
+		)}
+		<div class="row">
+			<violet-button
+				class="proposal-approve"
+				appearance="primary"
+				aria-label="${(p) => `Approve proposed change ${p.operation}`}"
+				?disabled="${(p, c) => !p.approvable || p.acting || c.parent.waitingBusy || c.parent.changing}"
+				@click="${(p, c) => c.parent.approveProposal(p.operation)}"
+				>Approve</violet-button
+			>
+			<violet-button
+				class="proposal-dismiss"
+				appearance="secondary"
+				aria-label="${(p) => `Dismiss proposed change ${p.operation}`}"
+				?disabled="${(p, c) => p.acting || c.parent.waitingBusy || c.parent.changing}"
+				@click="${(p, c) => c.parent.dismissProposal(p.operation)}"
+				>Dismiss</violet-button
+			>
+			<violet-button
+				class="see-operation"
+				appearance="quiet"
+				@click="${(p, c) => c.parent.go(`operation/${p.operation}`)}"
+				>See this change</violet-button
+			>
+		</div>
+	</li>
+`;
+
+const suggestionTemplate = html<WaitingSuggestion, MailReply>`
+	<li class="suggestion">
+		<p class="label">Sender, from mail</p>
+		<p class="sender" dir="auto">${(s) => s.senderLine}</p>
+		<p class="fact">${(s) => s.decision}</p>
+		<p class="meta">${(s) => s.proposer}</p>
+		${when((s) => !!s.facts, html<WaitingSuggestion>`<p class="meta">${(s) => s.facts}</p>`)}
+		${when(
+			(s) => !!s.note,
+			html<WaitingSuggestion>`<p class="meta" role="status">${(s) => s.note}</p>`
+		)}
+		<div class="row">
+			<violet-button
+				class="suggestion-dismiss"
+				appearance="secondary"
+				aria-label="${(s) => `Dismiss sender suggestion ${s.suggestion}`}"
+				?disabled="${(s, c) => s.acting || c.parent.waitingBusy || c.parent.changing}"
+				@click="${(s, c) => c.parent.dismissSuggestion(s.suggestion)}"
+				>Dismiss</violet-button
+			>
+		</div>
+	</li>
+`;
+
+const storyTemplate = html<WaitingStory, MailReply>`
+	<li class="proposed-story">
+		<p class="label">Proposed story title, from mail</p>
+		<p class="sender" dir="auto">${(s) => s.title}</p>
+		<p class="fact">${(s) => s.about}</p>
+		${when((s) => !!s.note, html<WaitingStory>`<p class="meta" role="status">${(s) => s.note}</p>`)}
+		<div class="row">
+			<violet-button
+				class="story-dismiss"
+				appearance="secondary"
+				aria-label="${(s) => `Dismiss proposed story ${s.story}`}"
+				?disabled="${(s, c) => s.acting || c.parent.waitingBusy || c.parent.changing}"
+				@click="${(s, c) => c.parent.dismissStory(s.story)}"
+				>Dismiss</violet-button
+			>
+		</div>
+	</li>
+`;
+
+/** V6: Waiting for you (proposals, sender suggestions, proposed stories). */
+const queueTemplate = html<MailReply>`
+	<section class="queue" aria-labelledby="waiting-title" aria-busy="${(x) => String(x.waitingLoading)}">
+		<h2 id="waiting-title">Waiting for you</h2>
+		${when(
+			(x) => !!x.waitingOutcome,
+			html<MailReply>`<p class="meta" role="status">${(x) => x.waitingOutcome}</p>`
+		)}
+		<section class="queue-group" aria-labelledby="proposals-title">
+			<h3 id="proposals-title">Proposed changes</h3>
+			${when(
+				(x) => x.proposals.length === 0 && !x.waitingLoading,
+				html<MailReply>`<violet-empty-state heading="No proposed changes waiting"></violet-empty-state>`
+			)}
+			<ol class="items proposals">
+				${repeat((x) => x.proposals, proposalTemplate)}
+			</ol>
+		</section>
+		<section class="queue-group" aria-labelledby="suggestions-title">
+			<h3 id="suggestions-title">Sender suggestions</h3>
+			${when(
+				(x) => x.suggestions.length === 0 && !x.waitingLoading,
+				html<MailReply>`<violet-empty-state heading="No sender suggestions waiting"></violet-empty-state>`
+			)}
+			<ol class="items suggestions">
+				${repeat((x) => x.suggestions, suggestionTemplate)}
+			</ol>
+		</section>
+		<section class="queue-group" aria-labelledby="stories-title">
+			<h3 id="stories-title">Proposed stories</h3>
+			${when(
+				(x) => !!x.waitingStoriesNote,
+				html<MailReply>`<p class="meta" role="status">${(x) => x.waitingStoriesNote}</p>`
+			)}
+			${when(
+				(x) => x.proposedStories.length === 0 && !x.waitingLoading,
+				html<MailReply>`<violet-empty-state heading="No proposed stories"></violet-empty-state>`
+			)}
+			<ol class="items stories">
+				${repeat((x) => x.proposedStories, storyTemplate)}
+			</ol>
+		</section>
 	</section>
 `;
 
 const listsTemplate = html<MailReply>`
 	<section class="status" aria-labelledby="status-title">
-		<h2 id="status-title">What needs you</h2>
+		<div class="row">
+			<h2 id="status-title">What needs you</h2>
+			${when(
+				(x) => x.waitingCount > 0,
+				html<MailReply>`<violet-button
+					class="open-waiting"
+					appearance="secondary"
+					@click="${(x) => x.go('waiting')}"
+					>Open Waiting for you (${(x) => x.waitingCount})</violet-button
+				>`
+			)}
+		</div>
 		<ul class="lines">
 			${repeat((x) => x.summary, textLine)}
 		</ul>
@@ -359,7 +570,7 @@ const linkTemplate = html<ShownLink>`
 	</li>
 `;
 
-const recordTemplate = html<RecordShown>`
+const recordTemplate = html<RecordShown, MessageView>`
 	<li class="record">
 		<p class="fact">${(r) => r.about}</p>
 		<p class="label">Its fields and the passages it rests on, from mail</p>
@@ -369,6 +580,17 @@ const recordTemplate = html<RecordShown>`
 		<ul class="plain passages">
 			${repeat((r) => r.passages, html<string>`<li dir="auto">${(p) => p}</li>`)}
 		</ul>
+		<div class="row">
+			<violet-button
+				class="withdraw-record"
+				appearance="quiet"
+				aria-label="${(r) => `Remove record ${r.record}`}"
+				?disabled="${(r) => r.withdrawing}"
+				@click="${(r, c) => hostOf(c)?.withdrawRecord(r.record)}"
+				>Remove</violet-button
+			>
+		</div>
+		${when((r) => !!r.note, html<RecordShown>`<p class="danger" role="status">${(r) => r.note}</p>`)}
 	</li>
 `;
 
@@ -564,6 +786,13 @@ export const mainTemplate = html<MailReply>`
 				@click="${(x) => x.go('search')}"
 				>Search</violet-button
 			>
+			<violet-button
+				class="nav-waiting"
+				appearance="quiet"
+				aria-pressed="${(x) => String(x.view.view === 'waiting')}"
+				@click="${(x) => x.go('waiting')}"
+				>${(x) => x.waitingNavLabel}</violet-button
+			>
 		</nav>
 		<div class="row" role="group" aria-label="Open a thread">
 			<violet-text-field
@@ -591,12 +820,22 @@ export const mainTemplate = html<MailReply>`
 				>Retry</violet-button
 			>`
 		)}
+		${when(
+			(x) => x.canOpenWaiting,
+			html<MailReply>`<violet-button
+				class="open-waiting"
+				appearance="secondary"
+				@click="${(x) => x.go('waiting')}"
+				>Open Waiting for you</violet-button
+			>`
+		)}
 	</div>
 	${when((x) => x.outcomes.length > 0 || x.waiting.length > 0 || x.canUndo, changesTemplate)}
 	${when((x) => x.view.view === 'inbox' || x.view.view === 'mailbox', listsTemplate)}
 	${when((x) => x.view.view === 'search', searchTemplate)}
 	${when((x) => x.view.view === 'thread', threadTemplate)}
 	${when((x) => x.view.view === 'operation', operationTemplate)}
+	${when((x) => x.view.view === 'waiting', queueTemplate)}
 `;
 
 export const mainStyles = css`
@@ -611,6 +850,7 @@ export const mainStyles = css`
 	}
 	h1,
 	h2,
+	h3,
 	p,
 	ol,
 	ul {
@@ -622,7 +862,8 @@ export const mainStyles = css`
 		line-height: var(--violet-type-heading-section-line);
 		font-weight: var(--violet-type-heading-section-weight);
 	}
-	h2 {
+	h2,
+	h3 {
 		font-size: var(--violet-type-label-size);
 		line-height: var(--violet-type-label-line);
 		font-weight: var(--violet-type-label-weight);
@@ -637,7 +878,9 @@ export const mainStyles = css`
 	.reply,
 	.changes,
 	.operation,
-	.waiting {
+	.waiting,
+	.queue,
+	.queue-group {
 		display: grid;
 		gap: var(--violet-space-stack-group);
 	}

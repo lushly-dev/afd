@@ -14,6 +14,7 @@ import { OperationView } from '../src/operation.js';
 import { Reading } from '../src/reading.js';
 import { Reply } from '../src/reply.js';
 import { Search } from '../src/search.js';
+import { WaitingView } from '../src/waiting.js';
 import { failed, listed, ok, scripted, statusOf } from './scripted.js';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
@@ -88,7 +89,15 @@ describe('A-T3: no token in the app', () => {
 				}),
 			],
 			'mail-operation-approve': [leaked()],
-			'mail-operation-list': [leaked('FORBIDDEN')],
+			'mail-operation-list': [
+				ok({
+					operations: [{ operation: 50, command: 'mail-trash', state: 'proposed', messages: 120 }],
+					nextCursor: null,
+				}),
+			],
+			'mail-sender-list': [leaked('FORBIDDEN')],
+			'mail-story-list': [leaked('FORBIDDEN')],
+			'mail-operation-dismiss': [leaked('FORBIDDEN')],
 		});
 		const reply = new Reply(client);
 		await reply.open(7);
@@ -107,10 +116,15 @@ describe('A-T3: no token in the app', () => {
 		const operation = new OperationView(client, changes);
 		await operation.open(50);
 		await operation.act();
+		// F7e's V6 view: approve and dismiss keep no token from a held refusal.
+		const waiting = new WaitingView(client, changes);
+		await waiting.open();
+		await waiting.approveProposal(50);
+		await waiting.dismissProposal(50);
 		expect(changes.waiting.map((each) => each.note)).toEqual([
 			"Mail couldn't do that: Only the person can release it",
 		]);
-		for (const state of [reply, reading, lists, search, changes, operation])
+		for (const state of [reply, reading, lists, search, changes, operation, waiting])
 			expect(JSON.stringify(state)).not.toContain(TOKEN);
 		expect(
 			JSON.stringify([
@@ -123,6 +137,11 @@ describe('A-T3: no token in the app', () => {
 				changes.waiting,
 				operation.note,
 				operation.notice,
+				waiting.proposals,
+				waiting.suggestions,
+				waiting.stories,
+				waiting.notice,
+				waiting.outcome,
 			])
 		).not.toContain(TOKEN);
 	});

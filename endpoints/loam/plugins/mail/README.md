@@ -272,6 +272,18 @@ for the full contract.
    [apps.mail.commands."mail-operation-cancel"]
    expose = { apps = true }
 
+   [apps.mail.commands."mail-operation-dismiss"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-sender-dismiss"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-record-withdraw"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-story-dismiss"]
+   expose = { apps = true }
+
    [apps.mail.commands."mail-draft-create"]
    expose = { agent = true, palette = true, apps = true }
 

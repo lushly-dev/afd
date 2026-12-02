@@ -80,6 +80,10 @@ export interface RecordShown {
 	fields: string[];
 	/** The passages it rests on, as quoted text. */
 	passages: string[];
+	/** True while `mail-record-withdraw` is in flight for this record. */
+	withdrawing: boolean;
+	/** Why withdrawing failed, in the person's words, if it did. */
+	note: string;
 }
 
 /** What a message shows once its text is read. */
@@ -188,6 +192,8 @@ export function recordOf(record: ListedRecord): RecordShown {
 		about: `Recorded by ${by}: ${RECORD_WORDS[record.type] ?? 'a note'}`,
 		fields,
 		passages: (record.content?.passages ?? []).map((passage) => `“${bodyText(passage)}”`),
+		withdrawing: false,
+		note: '',
 	};
 }
 
@@ -222,6 +228,8 @@ export class Reading {
 	readonly #client: MailClient;
 	readonly #changed: () => void;
 	#epoch = 0;
+	/** Counts record reads and withdrawals so an older `mail-record-list` never overwrites a withdrawal. */
+	#recordsToken = 0;
 	/** Each message's class from the thread's read, since `mail-message-open` gives none. */
 	#classes = new Map<number, string | undefined>();
 
@@ -294,7 +302,51 @@ export class Reading {
 		this.recordsFailed = null;
 	}
 
+	/**
+	 * Withdraws a record an agent put on a message (`mail-record-withdraw`, job 11). On `FORBIDDEN` (proposed by
+	 * another agent, Q3 (b) leaves records with their proposer) the record stays shown with section 8's words; on
+	 * `RECORD_NOT_FOUND` or `INVALID_INPUT` (already withdrawn) the thread's records are read again.
+	 */
+	async withdrawRecord(recordId: number): Promise<void> {
+		const thread = this.thread;
+		if (thread === null) return;
+		const existing = this.messages.flatMap((m) => m.records).find((r) => r.record === recordId);
+		if (!existing || existing.withdrawing) return;
+		const epoch = this.#epoch;
+		this.#recordsToken++;
+		this.#putRecord(recordId, { withdrawing: true, note: '' });
+		const result = await this.#client.call<{ record: number; state: string }>(
+			'mail-record-withdraw',
+			{ record: recordId }
+		);
+		if (this.#epoch !== epoch) return;
+		if (result.success) {
+			this.#recordsToken++;
+			this.messages = this.messages.map((view) => ({
+				...view,
+				records: view.records.filter((record) => record.record !== recordId),
+			}));
+			this.#changed();
+			return;
+		}
+		const code = result.error?.code ?? '';
+		const said = explain(result, 'dismiss');
+		this.#putRecord(recordId, { withdrawing: false, note: said.text });
+		if (code === 'RECORD_NOT_FOUND' || code === 'INVALID_INPUT') await this.#records(epoch, thread);
+	}
+
+	#putRecord(recordId: number, patch: Partial<RecordShown>): void {
+		this.messages = this.messages.map((view) => ({
+			...view,
+			records: view.records.map((record) =>
+				record.record === recordId ? { ...record, ...patch } : record
+			),
+		}));
+		this.#changed();
+	}
+
 	async #records(epoch: number, thread: number): Promise<void> {
+		const token = ++this.#recordsToken;
 		const found: ListedRecord[] = [];
 		let cursor: string | null = null;
 		for (let page = 0; page < 10; page++) {
@@ -304,7 +356,7 @@ export class Reading {
 				records: ListedRecord[];
 				nextCursor: string | null;
 			}>('mail-record-list', input);
-			if (this.#epoch !== epoch) return;
+			if (this.#epoch !== epoch || this.#recordsToken !== token) return;
 			if (!listed.success || !listed.data) {
 				this.recordsFailed = explain(listed);
 				this.#changed();
@@ -315,6 +367,7 @@ export class Reading {
 			cursor = listed.data.nextCursor;
 			if (cursor === null) break;
 		}
+		if (this.#epoch !== epoch || this.#recordsToken !== token) return;
 		this.messages = this.messages.map((view) => ({
 			...view,
 			records: found.filter((record) => record.message === view.message).map(recordOf),

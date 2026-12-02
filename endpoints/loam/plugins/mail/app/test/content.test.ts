@@ -13,6 +13,7 @@ import { Lists } from '../src/lists.js';
 import { factsOf, Reading, recordOf } from '../src/reading.js';
 import { Search } from '../src/search.js';
 import { bodyText, escapeOf, linkOf, oneLine, who, whoListed } from '../src/text.js';
+import { proposalViewOf, storyViewOf, suggestionViewOf } from '../src/waiting.js';
 import { listed, ok, scripted, statusOf } from './scripted.js';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
@@ -287,7 +288,64 @@ describe('A-T2: each view shows hostile content as text', () => {
 			about: 'Recorded by an agent (bot[U+202E]): a request',
 			fields: [`summary: ${SHOWN}`],
 			passages: ['“Can you[U+200B] send it?”'],
+			withdrawing: false,
+			note: '',
 		});
+	});
+
+	it('V6: proposals, sender suggestions and proposed stories escape hostile content and show sender addresses', () => {
+		const proposal = proposalViewOf({
+			operation: 7,
+			command: 'mail-trash',
+			state: 'proposed',
+			messages: 120,
+			query: { trust: 'content', written: { text: HOSTILE } },
+			proposal: { proposer: { kind: 'agent', name: `bot${RLO}` } },
+			preview: {
+				approvable: true,
+				digest: 'd'.repeat(43),
+				byAccount: [{ account: 1, provider: 'icloud', places: 120 }],
+				byMailbox: [{ mailbox: 9, name: { trust: 'content', text: `Notif${RLO}` }, places: 120 }],
+				destinations: [
+					{ mailbox: 3, name: { trust: 'content', text: `Trash${ZWSP}` }, places: 120 },
+				],
+				byClass: { bulk: 120 },
+				knownSenders: { messages: 0, senders: 0 },
+			},
+		});
+		expect(proposal.proposer).toBe('Proposed by an agent (bot[U+202E])');
+		expect(proposal.query).toBe(`text: ${SHOWN}`);
+		expect(proposal.mailboxes).toEqual(['Notif[U+202E]: 120 places']);
+		expect(proposal.destinations).toEqual(['Into Trash[U+200B]: 120 places']);
+
+		const suggestion = suggestionViewOf(
+			{
+				sender: 5,
+				written: 0,
+				content: { trust: 'content', name: HOSTILE, address: `desk${RLO}@evil.example` },
+			},
+			{
+				suggestion: 11,
+				sender: 5,
+				decision: 'out',
+				state: 'open',
+				proposer: { kind: 'agent', name: `bot${ZWSP}` },
+			}
+		);
+		expect(suggestion.senderLine).toBe(`${SHOWN} <desk[U+202E]@evil.example>`);
+		expect(suggestion.proposer).toBe('Suggested by an agent (bot[U+200B])');
+
+		const story = storyViewOf({
+			story: 2,
+			kind: 'situation',
+			by: 'proposed',
+			proposed: true,
+			proposer: { kind: 'agent', name: `bot${BEL}` },
+			messages: 1,
+			content: { trust: 'content', title: HOSTILE },
+		});
+		expect(story.title).toBe(SHOWN);
+		expect(story.about).toBe('Proposed situation story by an agent (bot[U+0007]) · 1 message');
 	});
 
 	it('words only the facts the engine vouches for', () => {
