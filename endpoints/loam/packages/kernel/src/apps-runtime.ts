@@ -43,6 +43,8 @@ export interface CommandOwner {
 	replaced?: true;
 	/** A mounted command's labels, by its instance entry: `per-part` only when it says so (phase 5 specification, 5.1). */
 	labels?: 'whole' | 'per-part';
+	/** A mounted instance's manifest description, for `whole` deployer text (#3579). */
+	description?: string;
 	/** A mounted command the entry names under `commands`, the deployer's own choice (phase 5 specification, 4.5). */
 	named?: true;
 	/** A mounted command the entry lets other apps call, `expose.apps` (phase 5 specification, 7.5). */

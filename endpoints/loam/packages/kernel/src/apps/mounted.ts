@@ -1191,6 +1191,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				// Whose word decides its result's labels: plain-MCP instances stay forced `whole` (9.7, T43);
 				// AFD instances use the entry's `labels` (`whole` by default, phase 5 specification, 5.1).
 				labels: plainMcp ? 'whole' : labelsOf(entry),
+				...(manifest.plugin.description ? { description: manifest.plugin.description } : {}),
 				...(entry.commands && Object.hasOwn(entry.commands, name) ? { named: true as const } : {}),
 				...(command.expose.apps === true ? { apps: true as const } : {}),
 				...(command.approval ? { approval: command.approval } : {}),

@@ -286,7 +286,9 @@ describe('P5-A4: what the model is told of a mounted command (4.5)', () => {
 			'<loam-server-claim source="mailfix"'
 		);
 		const whole = byName.get('mailfixb-thread-open');
-		expect(whole?.description).toBe('A command of Mailfix, a mounted server.');
+		expect(whole?.description).toBe(
+			'A command of Mailfix, a mounted server. A fixture mail server, mounted for the scenarios.'
+		);
 		expect(whole?.description).not.toContain('trust');
 		expect(JSON.stringify(byName.get('mailfixb-thread-list'))).not.toContain('trust');
 	});
@@ -312,8 +314,8 @@ describe('P5-A4: taint and what it lowers (5.3)', () => {
 		expect(asked?.confirmation).toMatchObject({
 			command: 'project-create',
 			asked: { reason: 'taint', sources: ['mailfix'] },
-			// 5.3's line, in the shell's words: what the person sees is why it asked.
-			prompt: 'Asked because the conversation includes content from mailfix.',
+			// 5.3's line, in the shell's words: names the taint source by instance title (#3579).
+			prompt: 'Asked because the conversation includes content from Mailfix.',
 		});
 		// The stranger's text reached the model only inside a content block, and the server's facts as its claim.
 		onlyInContent(copilot?.provider.bodies, STRANGER_TEXT, 'mailfix');
