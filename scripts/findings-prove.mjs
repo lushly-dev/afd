@@ -38,7 +38,14 @@ import {
 	withLock,
 } from './findings.mjs';
 import { checkFor, suitesOf } from './findings-checks.mjs';
-import { ensureNewerMtimes, overlayCppJob, runCppGroup } from './findings-cpp.mjs';
+import { CLOCK_SAMPLE_MS, clockWatch, intervalTicker, LONG_GAP_MS } from './findings-clock.mjs';
+import {
+	canIsolateCppGroup,
+	ensureNewerMtimes,
+	overlayCppJob,
+	prepareCppBaseline,
+	runCppGroup,
+} from './findings-cpp.mjs';
 import {
 	belongsTo,
 	bounded,
@@ -79,12 +86,15 @@ import {
 
 export {
 	belongsTo,
+	CLOCK_SAMPLE_MS,
 	cargoCasesRun,
 	caseTitle,
 	classifyFailure,
+	clockWatch,
 	commandPaths,
 	commandResult,
 	DEFAULT_STEP_TIMEOUT,
+	LONG_GAP_MS,
 	loadFailure,
 	MAX_STEP_TIMEOUT,
 	namesFile,
@@ -179,78 +189,6 @@ export function stepEnvironment(env = process.env) {
 	return Object.fromEntries(
 		Object.entries(env).filter(([name]) => !name.startsWith('GIT_') && !SESSION_ONLY.has(name))
 	);
-}
-
-/**
- * A watch on the wall clock against a monotonic one for a tree's proof. Each `sample()` reads how
- * far the wall clock is ahead of the monotonic one; between two readings, a drop beyond what a
- * slew can do (0.6% of the interval: macOS slews by at most 5 ms a second, plus room for the two
- * clocks' rate difference) is added to a running excess, which a rise pays back but never below
- * zero. An excess over 50 ms is a step back. `behind()` samples and returns the largest excess, or
- * 0. A slew at up to 5 ms a second never trips it while readings come each second; small steps
- * back add up; a step forward then back trips it as a step back alone would.
- *
- * A step back (during a build, between steps, in a stamping wait, after a step forward) leaves
- * make comparing sources and objects across it, so a verdict could rest on a stale build
- * (#3414). It is sampled each second through the proof (when the event loop is free), at each
- * step's exit, before each stamp and after each group; a drop of more than 50 ms across a gap of
- * over 5 s (a blocked event loop) counts as a step back too, since it may be one. Not seen: a step
- * back within 50 ms plus 0.6% of the time between two samples (about 56 ms at one a second), and
- * two steps between samples that net to no step back (forward, then back by less: #3442). Each
- * reading takes the wall clock between two monotonic reads and is taken again when they are more
- * than 5 ms apart; after five wide tries it is skipped.
- */
-export function clockWatch({ now = Date.now, elapsed = () => performance.now() } = {}) {
-	// A reading whose monotonic reads stay more than 5 ms apart is inconclusive: null.
-	const read = () => {
-		for (let tries = 0; tries < 5; tries++) {
-			const before = elapsed();
-			const wall = now();
-			const after = elapsed();
-			if (after - before <= 5)
-				return { ahead: wall - (before + after) / 2, at: (before + after) / 2 };
-		}
-		return null;
-	};
-	let last = null;
-	let excess = 0;
-	let seen = 0;
-	const sample = () => {
-		const reading = read();
-		if (!reading) return;
-		if (last) {
-			const drop = last.ahead - reading.ahead;
-			const gap = reading.at - last.at;
-			excess = Math.max(0, excess + drop - gap * SLEW);
-			if (excess > 50) seen = Math.max(seen, excess);
-			// Over a gap of more than 5 s a drop could be a slew or a step back: it is not trusted.
-			if (gap > LONG_GAP_MS && drop > 50) seen = Math.max(seen, drop);
-		}
-		last = reading;
-	};
-	/** The largest step back any sample saw (one is taken now), or 0. */
-	const behind = () => {
-		sample();
-		return seen;
-	};
-	sample();
-	return { sample, behind };
-}
-
-/** The share of an interval a slew may take back: macOS's 5 ms a second, and room for drift. */
-const SLEW = 0.006;
-
-/** How often clockWatch is sampled during a proof. */
-export const CLOCK_SAMPLE_MS = 1000;
-
-/** A gap between clockWatch readings longer than this cannot tell a drop's slew from a step. */
-export const LONG_GAP_MS = 5000;
-
-/** Calls `sample` each `ms` until the returned function is called, without holding the process open. */
-function intervalTicker(sample, ms) {
-	const ticks = setInterval(sample, ms);
-	ticks.unref?.();
-	return () => clearInterval(ticks);
 }
 
 /**
@@ -528,7 +466,7 @@ async function proveTree({ tree, commit, jobs }, context) {
 			if (state.interrupted) throw state.interrupted;
 		}
 		let index = 0;
-		const worktreeBuild = { restored: [], builtAt: null };
+		const worktreeBuild = { restored: [], builtAt: null, cppBases: new Map() };
 		for (const group of groups.values()) {
 			index += 1;
 			const began = now();
@@ -541,14 +479,19 @@ async function proveTree({ tree, commit, jobs }, context) {
 				err,
 				installed,
 				worktreeBuild,
+				groupIndex: index,
 				sleep,
 				log: (name) => join(logs, `${index}-${name}.log`),
 			});
-			const lag = state.clock.behind();
-			if (lag)
-				throw new Error(
-					`the wall clock fell ${Math.round(lag)}ms behind a monotonic one during the proof, so a rebuild may have reused objects from before it: run prove again`
-				);
+			// Isolated C++ groups build into fresh empty folders, so they never rely on file times or
+			// the wall clock (#3442). Keep the clock guard for non-isolated and opaque command groups.
+			if (!result.clockIndependent) {
+				const lag = state.clock.behind();
+				if (lag)
+					throw new Error(
+						`the wall clock fell ${Math.round(lag)}ms behind a monotonic one during the proof, so a rebuild may have reused objects from before it: run prove again`
+					);
+			}
 			lines.push(
 				line(
 					group.id,
@@ -761,7 +704,7 @@ function restore(written, { worktree, wtGit, base }) {
 /** Runs one check for its jobs and answers each. */
 async function runGroup(
 	group,
-	{ worktree, wtGit, base, env, botcore, err, installed, worktreeBuild, sleep, log }
+	{ worktree, wtGit, base, env, botcore, err, installed, worktreeBuild, groupIndex = 0, sleep, log }
 ) {
 	const steps = [];
 	const items = [];
@@ -779,30 +722,44 @@ async function runGroup(
 	err(`findings: ${group.id}: ${group.jobs.length} finding(s) in one run`);
 	const builds = group.steps.filter((step) => step.kind === 'build');
 	const rest = group.steps.filter((step) => step.kind !== 'build' && step.kind !== null);
-	// A build step or a command may build from the files an overlay writes or a restore puts back,
-	// and a build tool with one-second timestamps (macOS's make 3.81) trusts a write in the second
-	// it last built, so those files are stamped past it (#3394, #3414).
-	const mayBuild = builds.length > 0 || Boolean(group.command);
+	// Isolated C++ groups build into fresh proof-keyed folders (#3442), so they never compare mtimes
+	// against earlier builds. Other build steps and opaque `--command` groups still stamp overlaid
+	// and restored files past the last build second (#3394, #3414).
+	const isolatedCpp =
+		Boolean(group.cpp) && canIsolateCppGroup(builds, rest, group.cwd, { worktree });
+	const mayBuild = (builds.length > 0 || Boolean(group.command)) && !isolatedCpp;
 	if (worktreeBuild?.restored.length && mayBuild) {
 		await stamp(worktree, worktreeBuild.restored, worktreeBuild.builtAt, { sleep });
 		worktreeBuild.restored = [];
 	}
-	// The reviewed state is built before the check is added, so "does not build" is about it.
-	for (const [n, step] of builds.entries()) {
-		steps.push(step.label);
-		const ran = await runStep(step, {
-			cwd: join(worktree, step.cwd ?? group.cwd ?? ''),
-			env,
-			log: log(`build-${n}`),
-		});
-		if (state.interrupted) throw state.interrupted;
-		if (ran.code !== 0) {
-			for (const job of group.jobs)
-				settle(job, {
-					result: 'could-not-replay',
-					why: `the reviewed state does not build: ${step.label} ${ended(ran)}`,
-				});
-			return { items, steps };
+	let cppBaseline = null;
+	if (isolatedCpp) {
+		cppBaseline = await prepareCppBaseline(
+			{ builds, worktree, groupCwd: group.cwd, env, log, steps, worktreeBuild },
+			{ runStep, interrupted: () => state.interrupted }
+		);
+		if (!cppBaseline.ok) {
+			for (const job of group.jobs) settle(job, cppBaseline.failure);
+			return { items, steps, clockIndependent: true };
+		}
+	} else {
+		// The reviewed state is built before the check is added, so "does not build" is about it.
+		for (const [n, step] of builds.entries()) {
+			steps.push(step.label);
+			const ran = await runStep(step, {
+				cwd: join(worktree, step.cwd ?? group.cwd ?? ''),
+				env,
+				log: log(`build-${n}`),
+			});
+			if (state.interrupted) throw state.interrupted;
+			if (ran.code !== 0) {
+				for (const job of group.jobs)
+					settle(job, {
+						result: 'could-not-replay',
+						why: `the reviewed state does not build: ${step.label} ${ended(ran)}`,
+					});
+				return { items, steps };
+			}
 		}
 	}
 	// Two findings naming one test file cannot be told apart by the reader's names.
@@ -832,7 +789,7 @@ async function runGroup(
 	for (const { job, why } of refused) settle(job, { result: 'could-not-replay', why });
 	const jobs = open.filter((job) => !refused.some((entry) => entry.job === job));
 	try {
-		if (jobs.length === 0) return { items, steps };
+		if (jobs.length === 0) return { items, steps, clockIndependent: isolatedCpp };
 		if (mayBuild) await stamp(worktree, written, Date.now(), { sleep });
 		for (const job of jobs) {
 			job.pairs = job.tests.map((path) => ({
@@ -843,10 +800,30 @@ async function runGroup(
 		}
 		if (jobs.some((job) => job.cpp)) {
 			await runCppGroup(
-				{ builds, rest, jobs, written, worktree, groupCwd: group.cwd, env, log, steps },
-				{ runStep, readFailures, botcore, interrupted: () => state.interrupted, settle, notRun }
+				{
+					builds,
+					rest,
+					jobs,
+					written,
+					worktree,
+					groupCwd: group.cwd,
+					env,
+					log,
+					steps,
+					baseDir: cppBaseline?.dir ?? null,
+					groupIndex,
+				},
+				{
+					runStep,
+					readFailures,
+					botcore,
+					interrupted: () => state.interrupted,
+					settle,
+					notRun,
+					err,
+				}
 			);
-			return { items, steps };
+			return { items, steps, clockIndependent: isolatedCpp };
 		}
 		const rustModules = jobs.every((job) => job.cases);
 		const filters = rustModules ? [...new Set(jobs.flatMap((job) => job.prefixes))] : [];
@@ -970,7 +947,7 @@ async function runGroup(
 		return { items, steps };
 	} finally {
 		restore(written, { worktree, wtGit, base });
-		if (worktreeBuild && written.length > 0 && mayBuild) {
+		if (worktreeBuild && written.length > 0 && (mayBuild || isolatedCpp)) {
 			worktreeBuild.restored = [...new Set([...worktreeBuild.restored, ...written])];
 			worktreeBuild.builtAt = Date.now();
 		}

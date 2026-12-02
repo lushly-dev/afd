@@ -5,11 +5,31 @@
  * output (doctest, Catch2, GoogleTest, and per-case CTest discovery).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { createHash } from 'node:crypto';
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import {
+	cmakeBuildStep,
+	cmakeConfigureStep,
+	cmakeRebuildStep,
+	cppBuildEnv,
+	ctestTargetStep,
+	fetchContentSourceArgs,
+	isCmakeConfigureStep,
+} from './findings-cmake.mjs';
 import { ended } from './findings-prove-classify.mjs';
 import { state } from './findings-prove-step.mjs';
+
+export * from './findings-cmake.mjs';
 
 const MAX_CASES = 50;
 const MAX_NAME = 200;
@@ -349,356 +369,6 @@ export function overlayCppJob(job, { path, cpp, reviewed, current, writes }) {
 		...found.cases.map((testCase) => ({ ...testCase, target: cpp.target, path })),
 	];
 	return null;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Parsing CMakeLists.txt to map a C++ test source file to its target and CTest entries.
-
-/**
- * Parses top-level CMake command invocations from a `CMakeLists.txt`: `[{ name, args }]`, handling
- * line comments, bracket comments (`#[[...]]`), bracket arguments (`[[...]]`) and quoted strings.
- */
-export function parseCmakeCommands(source) {
-	const commands = [];
-	let i = 0;
-	const n = source.length;
-	const bracketEnd = (pos) => {
-		if (source[pos] !== '[') return -1;
-		let eq = 0;
-		let j = pos + 1;
-		while (j < n && source[j] === '=') {
-			eq++;
-			j++;
-		}
-		if (source[j] !== '[') return -1;
-		const close = `]${'='.repeat(eq)}]`;
-		const end = source.indexOf(close, j + 1);
-		return end === -1 ? n : end + close.length;
-	};
-	const skipSpaceAndComments = () => {
-		while (i < n) {
-			if (/\s/.test(source[i])) {
-				i++;
-			} else if (source[i] === '#') {
-				const bracket = bracketEnd(i + 1);
-				if (bracket !== -1) i = bracket;
-				else {
-					const nl = source.indexOf('\n', i + 1);
-					i = nl === -1 ? n : nl + 1;
-				}
-			} else break;
-		}
-	};
-	while (i < n) {
-		skipSpaceAndComments();
-		if (i >= n) break;
-		const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(source.slice(i, i + 128));
-		if (!id) {
-			i++;
-			continue;
-		}
-		const name = id[0].toLowerCase();
-		i += id[0].length;
-		skipSpaceAndComments();
-		if (source[i] !== '(') continue;
-		i++;
-		const args = [];
-		let depth = 1;
-		while (i < n && depth > 0) {
-			skipSpaceAndComments();
-			if (i >= n) break;
-			if (source[i] === '(') {
-				depth++;
-				i++;
-				continue;
-			}
-			if (source[i] === ')') {
-				depth--;
-				i++;
-				continue;
-			}
-			const bracket = bracketEnd(i);
-			if (bracket !== -1) {
-				const openEnd = source.indexOf('[', i + 1);
-				const eq = openEnd - i - 1;
-				const content = source.slice(openEnd + 1, bracket - eq - 2);
-				args.push(content);
-				i = bracket;
-				continue;
-			}
-			if (source[i] === '"') {
-				let j = i + 1;
-				let value = '';
-				while (j < n && source[j] !== '"') {
-					if (source[j] === '\\' && j + 1 < n) value += source[++j];
-					else value += source[j];
-					j++;
-				}
-				args.push(value);
-				i = Math.min(n, j + 1);
-				continue;
-			}
-			let j = i;
-			while (j < n && !/[\s()#"]/.test(source[j])) {
-				if (source[j] === '\\' && j + 1 < n) j += 2;
-				else j++;
-			}
-			args.push(source.slice(i, j));
-			i = j;
-		}
-		commands.push({ name, args });
-	}
-	return commands;
-}
-
-const EXECUTABLE_FLAGS = new Set(['WIN32', 'MACOSX_BUNDLE', 'EXCLUDE_FROM_ALL']);
-const SOURCE_SCOPES = new Set(['PRIVATE', 'PUBLIC', 'INTERFACE']);
-const DISCOVER_FRAMEWORK = new Map([
-	['doctest_discover_tests', 'doctest'],
-	['catch_discover_tests', 'catch2'],
-	['gtest_discover_tests', 'gtest'],
-]);
-
-/** Resolves a CMake source or subdirectory path relative to `dir` (inside `projectDir`), or null. */
-function resolveCmakePath(raw, dir, projectDir) {
-	if (!raw || raw.startsWith('-')) return null;
-	const slash = raw.replaceAll('\\', '/');
-	const fromRoot =
-		slash.startsWith('${PROJECT_SOURCE_DIR}/') || slash.startsWith('${CMAKE_SOURCE_DIR}/');
-	const value = slash
-		.replace(/^\$\{CMAKE_CURRENT_SOURCE_DIR\}\//, '')
-		.replace(/^\$\{(?:PROJECT|CMAKE)_SOURCE_DIR\}\//, projectDir ? `${projectDir}/` : '');
-	if (value.includes('${') || value.includes('$<')) return null;
-	const joined = fromRoot ? value : posix.join(dir, value);
-	const normalized = posix.normalize(joined);
-	if (normalized === '..' || normalized.startsWith('../') || posix.isAbsolute(normalized))
-		return null;
-	return normalized;
-}
-
-/** Reads a file from `overrides` (e.g. `--with` files) first, else from `worktree`. */
-function readProjectFile(worktree, rel, overrides) {
-	if (overrides?.has(rel)) return overrides.get(rel).toString('utf8');
-	const full = join(worktree, rel);
-	return existsSync(full) ? readFileSync(full, 'utf8') : null;
-}
-
-/**
- * Walks `CMakeLists.txt` files under `projectDir` (following `add_subdirectory` within the project)
- * and collects executable targets, their sources, CTest `add_test` registrations and `*_discover_tests`
- * targets.
- */
-export function cmakeTestTargets(worktree, projectDir, { overrides = null } = {}) {
-	const targets = new Map();
-	const tests = [];
-	const discovered = new Map();
-	const visited = new Set();
-
-	const addSource = (target, src) => {
-		if (!targets.has(target)) targets.set(target, new Set());
-		targets.get(target).add(src);
-	};
-
-	const walk = (dir) => {
-		const norm = dir === '.' ? '' : dir;
-		if (visited.has(norm)) return;
-		visited.add(norm);
-		const file = norm ? `${norm}/CMakeLists.txt` : 'CMakeLists.txt';
-		const content = readProjectFile(worktree, file, overrides);
-		if (content === null) return;
-		for (const { name, args } of parseCmakeCommands(content)) {
-			if (name === 'add_executable' && args.length >= 2) {
-				const target = args[0];
-				const rest = args.slice(1);
-				if (rest.includes('IMPORTED') || rest.includes('ALIAS')) continue;
-				if (!targets.has(target)) targets.set(target, new Set());
-				for (const item of rest) {
-					if (EXECUTABLE_FLAGS.has(item)) continue;
-					const resolved = resolveCmakePath(item, norm, projectDir);
-					if (resolved) addSource(target, resolved);
-				}
-			} else if (name === 'target_sources' && args.length >= 2) {
-				const target = args[0];
-				let skippingFileSet = false;
-				for (const item of args.slice(1)) {
-					if (SOURCE_SCOPES.has(item)) {
-						skippingFileSet = false;
-						continue;
-					}
-					if (item === 'FILE_SET') {
-						skippingFileSet = true;
-						continue;
-					}
-					if (skippingFileSet) {
-						if (item === 'FILES') skippingFileSet = false;
-						continue;
-					}
-					const resolved = resolveCmakePath(item, norm, projectDir);
-					if (resolved) addSource(target, resolved);
-				}
-			} else if (name === 'add_test' && args.length >= 2) {
-				if (args[0].toUpperCase() === 'NAME') {
-					const testName = args[1];
-					const cmdIndex = args.findIndex(
-						(arg, idx) => idx >= 2 && arg.toUpperCase() === 'COMMAND'
-					);
-					if (cmdIndex !== -1 && cmdIndex + 1 < args.length) {
-						const cmdArgs = args.slice(cmdIndex + 1);
-						const targetFile = cmdArgs
-							.map((arg) => /^\$<TARGET_FILE:([^>]+)>$/.exec(arg)?.[1])
-							.find(Boolean);
-						tests.push({ name: testName, target: targetFile ?? cmdArgs[0] });
-					}
-				} else {
-					const targetFile = /^\$<TARGET_FILE:([^>]+)>$/.exec(args[1])?.[1];
-					tests.push({ name: args[0], target: targetFile ?? args[1] });
-				}
-			} else if (DISCOVER_FRAMEWORK.has(name) && args.length >= 1) {
-				discovered.set(args[0], DISCOVER_FRAMEWORK.get(name));
-			} else if (name === 'add_subdirectory' && args.length >= 1) {
-				const sub = resolveCmakePath(args[0], norm, projectDir);
-				if (sub !== null) walk(sub);
-			}
-		}
-	};
-
-	walk(projectDir);
-	return { targets, tests, discovered };
-}
-
-/**
- * Maps `sourcePath` (repository-relative POSIX path) to the CTest-registered target(s) under
- * `projectDir` that build it, or null when no CTest target builds it.
- */
-export function cmakeTestTarget(worktree, projectDir, sourcePath, { overrides = null } = {}) {
-	const { targets, tests, discovered } = cmakeTestTargets(worktree, projectDir, { overrides });
-	const matched = [];
-	for (const [target, sources] of targets) {
-		if (!sources.has(sourcePath)) continue;
-		const ctests = tests.filter((entry) => entry.target === target).map((entry) => entry.name);
-		const framework = discovered.get(target) ?? null;
-		if (ctests.length === 0 && !framework) continue;
-		matched.push({ target, ctests, discovered: framework !== null, framework });
-	}
-	if (matched.length === 0) return null;
-	const first = matched[0];
-	return {
-		project: projectDir,
-		target: first.target,
-		targets: matched.map((entry) => entry.target),
-		ctests: [...new Set(matched.flatMap((entry) => entry.ctests))],
-		discovered: matched.some((entry) => entry.discovered),
-		framework: first.framework,
-	};
-}
-
-// ---------------------------------------------------------------------------------------------
-// Command construction for CMake target rebuild and CTest target execution.
-
-/**
- * Splits a simple command line into argv tokens (handling single and double quotes), or returns
- * null when unquoted shell operators (`&&`, `||`, `;`, `|`, `>`, `<`, `` ` ``) or variable
- * expansions (`$VAR`, `$(...)`) are present.
- */
-export function splitCommandArgs(command) {
-	if (!command) return null;
-	const tokens = [];
-	let i = 0;
-	while (i < command.length) {
-		while (i < command.length && /\s/.test(command[i])) i++;
-		if (i >= command.length) break;
-		let token = '';
-		while (i < command.length && !/\s/.test(command[i])) {
-			const ch = command[i];
-			if (ch === "'" || ch === '"') {
-				const quote = ch;
-				i++;
-				while (i < command.length && command[i] !== quote) {
-					if (quote === '"' && (command[i] === '$' || command[i] === '`')) return null;
-					if (quote === '"' && command[i] === '\\' && i + 1 < command.length) token += command[++i];
-					else token += command[i];
-					i++;
-				}
-				if (i >= command.length) return null;
-				i++;
-			} else {
-				if (/[;|><`$]/.test(ch) || (ch === '&' && command[i + 1] === '&')) return null;
-				token += ch;
-				i++;
-			}
-		}
-		tokens.push(token);
-	}
-	return tokens.length ? tokens : null;
-}
-
-/** Escapes a CTest test name for CTest's POSIX/KWSys regex (`-R`). */
-export const escapeCtestRegex = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** Builds the anchored CTest `-R` regex matching only `names` (POSIX ERE, no `(?:...)`). */
-export function ctestNameRegex(names) {
-	const unique = [...new Set(names)];
-	if (unique.length === 0) return null;
-	if (unique.length === 1) return `^${escapeCtestRegex(unique[0])}$`;
-	return `^(${unique.map(escapeCtestRegex).join('|')})$`;
-}
-
-/**
- * Turns a planned `cmake --build ...` step into a direct step that rebuilds only `targets`,
- * replacing any existing `--target` / `-t` flags.
- */
-export function cmakeRebuildStep(buildStep, targets) {
-	const uniqueTargets = [...new Set(targets)];
-	const tokens = splitCommandArgs(buildStep.shell ?? buildStep.label);
-	if (tokens?.[0] !== 'cmake') return null;
-	const filtered = [];
-	for (let i = 1; i < tokens.length; i++) {
-		if (tokens[i] === '--target' || tokens[i] === '-t') {
-			i++;
-			continue;
-		}
-		if (tokens[i].startsWith('--target=')) continue;
-		filtered.push(tokens[i]);
-	}
-	const args = [...filtered, ...uniqueTargets.flatMap((target) => ['--target', target])];
-	return {
-		label: `cmake ${args.join(' ')}`,
-		kind: 'build',
-		file: 'cmake',
-		args,
-		cwd: buildStep.cwd ?? '',
-	};
-}
-
-/**
- * Turns a planned `ctest ...` step into a direct argv step (no shell, avoiding Windows cmd.exe
- * escaping of `^` and `|`) filtered to `ctestNames` with `--output-on-failure`.
- */
-export function ctestTargetStep(testStep, ctestNames, { discovered = false } = {}) {
-	const tokens = splitCommandArgs(testStep.shell ?? testStep.label);
-	if (tokens?.[0] !== 'ctest') return null;
-	const baseArgs = [];
-	for (let i = 1; i < tokens.length; i++) {
-		if (tokens[i] === '-R' || tokens[i] === '--tests-regex') {
-			i++;
-			continue;
-		}
-		if (tokens[i].startsWith('--tests-regex=')) continue;
-		baseArgs.push(tokens[i]);
-	}
-	const regex = !discovered ? ctestNameRegex(ctestNames) : null;
-	const args = [...baseArgs];
-	if (regex) args.push('-R', regex);
-	if (!args.includes('--output-on-failure')) args.push('--output-on-failure');
-	return {
-		label: `ctest ${args.join(' ')}`,
-		kind: 'test',
-		file: 'ctest',
-		args,
-		baseArgs,
-		regex,
-		cwd: testStep.cwd ?? '',
-	};
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1160,38 +830,114 @@ export function classifyCppResult(
 	};
 }
 
+/** Creates a fresh empty proof build folder and marks it gitignored (`*`) so git/Biome skip it. */
+function createIgnoredBuildDir(absDir) {
+	rmSync(absDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+	mkdirSync(absDir, { recursive: true });
+	writeFileSync(join(absDir, '.gitignore'), '*\n');
+}
+
 /**
- * Rebuilds the affected C++ test target(s) after the finding's files are overlaid onto the
- * reviewed state (re-running configure first when any CMake file was overlaid). Returns a
- * `failed-otherwise` result if a post-overlay step fails, or null when the target built cleanly.
+ * Builds the reviewed state's pristine C++ baseline into a fresh proof-keyed build folder once per
+ * `(cwd, builds)` in the worktree, and caches the outcome on `worktreeBuild.cppBases` so later
+ * groups on the same reviewed tree neither rebuild it nor contaminate it with overlaid objects
+ * (#3442).
+ */
+export async function prepareCppBaseline(
+	{ builds, worktree, groupCwd, env, log, steps, worktreeBuild },
+	{ runStep, interrupted }
+) {
+	const projectCwd = builds[0]?.cwd ?? groupCwd ?? '';
+	const projectDir = join(worktree, projectCwd);
+	const key = createHash('sha256')
+		.update(`${projectCwd}\0${builds.map((step) => step.shell ?? step.label).join('\0')}`)
+		.digest('hex')
+		.slice(0, 8);
+	const bases = worktreeBuild?.cppBases;
+	if (bases?.has(key)) return bases.get(key);
+	const baseDir = `.afd-proof-base-${key}`;
+	createIgnoredBuildDir(join(projectDir, baseDir));
+	const buildEnv = cppBuildEnv(env);
+	for (const [n, step] of builds.entries()) {
+		const rewritten = isCmakeConfigureStep(step)
+			? cmakeConfigureStep(step, baseDir)
+			: cmakeBuildStep(step, { buildDir: baseDir, presetDir: projectDir });
+		steps.push(rewritten.label);
+		const ran = await runStep(rewritten, {
+			cwd: projectDir,
+			env: buildEnv,
+			log: log(`build-${n}`),
+		});
+		if (interrupted()) throw interrupted();
+		if (ran.code !== 0) {
+			const entry = {
+				ok: false,
+				dir: baseDir,
+				projectCwd,
+				failure: {
+					result: 'could-not-replay',
+					why: `the reviewed state does not build: ${rewritten.label} ${ended(ran)}`,
+				},
+			};
+			bases?.set(key, entry);
+			return entry;
+		}
+	}
+	const entry = { ok: true, dir: baseDir, projectCwd };
+	bases?.set(key, entry);
+	return entry;
+}
+
+/**
+ * Builds the affected C++ test target(s) after the finding's files are overlaid onto the reviewed
+ * state. When `overlayDir` is given (#3442), configures and builds into that fresh empty folder
+ * (passing `FETCHCONTENT_SOURCE_DIR_*` from `baseDir/_deps/*-src` when no CMake files changed so
+ * downloaded sources are reused while every build tree stays isolated); otherwise falls back to
+ * an in-place target rebuild. Returns a `failed-otherwise` result if a post-overlay step fails,
+ * or null when the target built cleanly.
  */
 export async function rebuildCppTargets(
-	{ builds, jobs, written, worktree, groupCwd, env, log, steps },
+	{ builds, jobs, written, worktree, groupCwd, env, log, steps, baseDir = null, overlayDir = null },
 	{ runStep, readFailures, botcore, interrupted }
 ) {
 	if (written.length === 0) return null;
-	const cmakeChanged = written.some((path) =>
-		/(?:^|\/)(?:CMakeLists\.txt|CMakePresets\.json)$|\.cmake$/i.test(path)
-	);
+	const projectCwd = builds[0]?.cwd ?? groupCwd ?? '';
+	const projectDir = join(worktree, projectCwd);
 	const targets = [...new Set(jobs.flatMap((job) => job.cppTargets ?? []))];
-	const postSteps = [
-		...(cmakeChanged
-			? builds.filter(
-					(step) =>
-						/^cmake\s+(?:--preset|-S)\b/.test(step.shell ?? '') &&
-						!/^cmake\s+--build\b/.test(step.shell ?? '')
-				)
-			: []),
-		...builds
-			.filter((step) => /^cmake\s+--build\b/.test(step.shell ?? ''))
-			.map((step) => cmakeRebuildStep(step, targets) ?? step),
-	];
+	const cmakeChanged = written.some((path) =>
+		/(?:^|\/)(?:CMakeLists\.txt|CMake(?:User)?Presets\.json)$|\.cmake$/i.test(path)
+	);
+	let postSteps;
+	if (overlayDir) {
+		createIgnoredBuildDir(join(projectDir, overlayDir));
+		const sourceArgs =
+			baseDir && !cmakeChanged ? fetchContentSourceArgs(join(projectDir, baseDir)) : [];
+		postSteps = builds.map((step) =>
+			isCmakeConfigureStep(step)
+				? cmakeConfigureStep(step, overlayDir, { extraArgs: sourceArgs })
+				: cmakeBuildStep(step, { buildDir: overlayDir, targets, presetDir: projectDir })
+		);
+	} else {
+		postSteps = [
+			...(cmakeChanged
+				? builds.filter(
+						(step) =>
+							/^cmake\s+(?:--preset|-S)\b/.test(step.shell ?? '') &&
+							!/^cmake\s+--build\b/.test(step.shell ?? '')
+					)
+				: []),
+			...builds
+				.filter((step) => /^cmake\s+--build\b/.test(step.shell ?? ''))
+				.map((step) => cmakeRebuildStep(step, targets) ?? step),
+		];
+	}
+	const buildEnv = overlayDir ? cppBuildEnv(env) : env;
 	for (const [n, post] of postSteps.entries()) {
 		steps.push(post.label);
 		const file = log(`rebuild-${n}`);
 		const ran = await runStep(post, {
 			cwd: join(worktree, post.cwd ?? groupCwd ?? ''),
-			env,
+			env: buildEnv,
 			log: file,
 		});
 		if (interrupted()) throw interrupted();
@@ -1220,7 +966,7 @@ export async function rebuildCppTargets(
  * pending job (deferring an unseen-case failure when another CTest step still follows).
  */
 export async function runCppTestStep(
-	{ step, stepIndex, moreCtest, pending, worktree, groupCwd, env, log, steps },
+	{ step, stepIndex, moreCtest, pending, worktree, groupCwd, env, log, steps, buildDir = null },
 	{ runStep, readFailures, botcore, interrupted, settle }
 ) {
 	const cppPending = [...pending].filter((job) => job.cpp);
@@ -1230,9 +976,9 @@ export async function runCppTestStep(
 		cppPending.find((job) => job.cpp?.framework)?.cpp.framework ??
 		cppPending.flatMap((job) => job.cppCases).find((entry) => entry.framework)?.framework ??
 		null;
-	const run = ctestTargetStep(step, ctests, { discovered }) ?? step;
-	steps.push(run.label);
 	const stepCwd = join(worktree, step.cwd ?? groupCwd ?? '');
+	const run = ctestTargetStep(step, ctests, { discovered, buildDir, presetDir: stepCwd }) ?? step;
+	steps.push(run.label);
 	const file = log(`step-${stepIndex}`);
 	const ran = await runStep(run, { cwd: stepCwd, env, log: file });
 	if (interrupted()) throw interrupted();
@@ -1277,52 +1023,95 @@ export async function runCppTestStep(
 }
 
 /**
- * Runs a C++ check group's post-overlay target rebuild(s) and CTest step(s) to completion,
- * settling every job in the group (single entry point for `runGroup` in `findings-prove.mjs`).
+ * Runs a C++ check group's post-overlay target build(s) and CTest step(s) to completion, settling
+ * every job in the group (single entry point for `runGroup` in `findings-prove.mjs`).
  */
 export async function runCppGroup(
-	{ builds, rest, jobs, written, worktree, groupCwd, env, log, steps },
-	{ runStep, readFailures, botcore, interrupted, settle, notRun }
+	{
+		builds,
+		rest,
+		jobs,
+		written,
+		worktree,
+		groupCwd,
+		env,
+		log,
+		steps,
+		baseDir = null,
+		groupIndex = 0,
+	},
+	{ runStep, readFailures, botcore, interrupted, settle, notRun, err = null }
 ) {
-	const failed = await rebuildCppTargets(
-		{ builds, jobs, written, worktree, groupCwd, env, log, steps },
-		{ runStep, readFailures, botcore, interrupted }
-	);
-	if (failed) {
-		for (const job of jobs) settle(job, failed);
-		return;
-	}
-	const pending = new Set(jobs);
-	for (const [n, step] of rest.entries()) {
-		if (pending.size === 0) break;
-		if (step.kind === 'setup') {
-			steps.push(step.label);
-			const ran = await runStep(step, {
-				cwd: join(worktree, step.cwd ?? groupCwd ?? ''),
-				env,
-				log: log(`step-${n}`),
-			});
-			if (interrupted()) throw interrupted();
-			if (ran.code !== 0) {
-				for (const job of pending)
-					settle(job, {
-						result: 'failed-otherwise',
-						why: `a setup step failed: ${step.label} ${ended(ran)}`,
-					});
-				pending.clear();
-				break;
+	const projectCwd = builds[0]?.cwd ?? groupCwd ?? '';
+	const overlayDir = baseDir && written.length > 0 ? `.afd-proof-overlay-${groupIndex}` : null;
+	const testBuildDir = overlayDir ?? baseDir;
+	try {
+		const failed = await rebuildCppTargets(
+			{ builds, jobs, written, worktree, groupCwd, env, log, steps, baseDir, overlayDir },
+			{ runStep, readFailures, botcore, interrupted }
+		);
+		if (failed) {
+			for (const job of jobs) settle(job, failed);
+			return;
+		}
+		const pending = new Set(jobs);
+		for (const [n, step] of rest.entries()) {
+			if (pending.size === 0) break;
+			if (step.kind === 'setup') {
+				steps.push(step.label);
+				const ran = await runStep(step, {
+					cwd: join(worktree, step.cwd ?? groupCwd ?? ''),
+					env,
+					log: log(`step-${n}`),
+				});
+				if (interrupted()) throw interrupted();
+				if (ran.code !== 0) {
+					for (const job of pending)
+						settle(job, {
+							result: 'failed-otherwise',
+							why: `a setup step failed: ${step.label} ${ended(ran)}`,
+						});
+					pending.clear();
+					break;
+				}
+				continue;
 			}
-			continue;
+			if (step.kind === 'test' && /\bctest\b/.test(step.shell ?? '')) {
+				const moreCtest = rest
+					.slice(n + 1)
+					.some((later) => later.kind === 'test' && /\bctest\b/.test(later.shell ?? ''));
+				await runCppTestStep(
+					{
+						step,
+						stepIndex: n,
+						moreCtest,
+						pending,
+						worktree,
+						groupCwd,
+						env,
+						log,
+						steps,
+						buildDir: testBuildDir,
+					},
+					{ runStep, readFailures, botcore, interrupted, settle }
+				);
+			}
 		}
-		if (step.kind === 'test' && /\bctest\b/.test(step.shell ?? '')) {
-			const moreCtest = rest
-				.slice(n + 1)
-				.some((later) => later.kind === 'test' && /\bctest\b/.test(later.shell ?? ''));
-			await runCppTestStep(
-				{ step, stepIndex: n, moreCtest, pending, worktree, groupCwd, env, log, steps },
-				{ runStep, readFailures, botcore, interrupted, settle }
-			);
+		for (const job of pending) settle(job, notRun(job));
+	} finally {
+		if (overlayDir) {
+			try {
+				rmSync(join(worktree, projectCwd, overlayDir), {
+					recursive: true,
+					force: true,
+					maxRetries: 5,
+					retryDelay: 200,
+				});
+			} catch (error) {
+				err?.(
+					`findings: could not remove temporary C++ build folder ${overlayDir}: ${error.message}`
+				);
+			}
 		}
 	}
-	for (const job of pending) settle(job, notRun(job));
 }

@@ -3,9 +3,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
 	chmodSync,
+	closeSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -19,11 +21,16 @@ import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { run } from './findings.mjs';
 import { checkFor } from './findings-checks.mjs';
+import * as cppModule from './findings-cpp.mjs';
 import {
 	blankCpp,
+	canIsolateCppGroup,
 	classifyCppResult,
+	cmakeBuildStep,
+	cmakeConfigureStep,
 	cmakeRebuildStep,
 	cmakeTestTarget,
+	cppBuildEnv,
 	cppCaseMatches,
 	cppCases,
 	cppFailedCases,
@@ -33,10 +40,15 @@ import {
 	ctestNameRegex,
 	ctestTargetStep,
 	ensureNewerMtimes,
+	isCmakeBuildStep,
+	isCmakeConfigureStep,
 	parseCmakeCommands,
 	parseCtestJson,
 	parseListedCppCases,
+	prepareCppBaseline,
+	readCmakePreset,
 	rebuildCppTargets,
+	runCppGroup,
 	runCppTestStep,
 	splitCommandArgs,
 } from './findings-cpp.mjs';
@@ -359,6 +371,766 @@ add_test(NAME my_tests COMMAND $<TARGET_FILE:my_tests>)
 			discovered: true,
 		});
 		assert.deepEqual(discoveredStep.args, ['--preset', 'dev', '--output-on-failure']);
+	});
+
+	it('rewrites CMake configure, build and CTest steps onto fresh proof build directories (#3442)', () => {
+		const cppDir = join(repository, 'packages/cpp');
+		assert.deepEqual(readCmakePreset(cppDir, 'buildPresets', 'dev'), {
+			configurePreset: 'dev',
+			configuration: 'Debug',
+		});
+		assert.deepEqual(readCmakePreset(cppDir, 'testPresets', 'dev'), {
+			configurePreset: 'dev',
+			configuration: 'Debug',
+			noTestsAction: 'error',
+		});
+
+		// Preset inheritance, cycle safety and CMakeUserPresets.json override in a synthetic presets dir.
+		const presetDir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-presets-')));
+		temporary.push(presetDir);
+		writeFileSync(
+			join(presetDir, 'CMakePresets.json'),
+			JSON.stringify({
+				version: 6,
+				buildPresets: [
+					{ name: 'a', inherits: 'b', configuration: 'Release' },
+					{ name: 'b', inherits: 'a' },
+				],
+				testPresets: [
+					{ name: 'base', hidden: true, execution: { noTestsAction: 'error' } },
+					{ name: 'ci', inherits: ['base'], configuration: 'RelWithDebInfo' },
+				],
+			})
+		);
+		writeFileSync(
+			join(presetDir, 'CMakeUserPresets.json'),
+			JSON.stringify({
+				version: 6,
+				testPresets: [{ name: 'ci', inherits: ['base'], configuration: 'Debug' }],
+			})
+		);
+		assert.deepEqual(readCmakePreset(presetDir, 'buildPresets', 'a'), { configuration: 'Release' });
+		assert.deepEqual(readCmakePreset(presetDir, 'testPresets', 'ci'), {
+			configuration: 'Debug',
+			noTestsAction: 'error',
+		});
+
+		const cfgPreset = cmakeConfigureStep(
+			{ shell: 'cmake --preset dev -DAFD_BUILD_BENCHMARKS=ON', cwd: 'packages/cpp' },
+			'.afd-proof-base-1234',
+			{ extraArgs: ['-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/work/base/_deps/doctest-src'] }
+		);
+		assert.deepEqual(cfgPreset.args, [
+			'--preset',
+			'dev',
+			'-DAFD_BUILD_BENCHMARKS=ON',
+			'-B',
+			'.afd-proof-base-1234',
+			'-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/work/base/_deps/doctest-src',
+		]);
+
+		const cfgExplicit = cmakeConfigureStep(
+			{ shell: 'cmake -S . -B build -G Ninja', cwd: 'cpp' },
+			'.afd-proof-overlay-1',
+			{ extraArgs: ['-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/tmp/base/_deps/doctest-src'] }
+		);
+		assert.deepEqual(cfgExplicit.args, [
+			'-S',
+			'.',
+			'-G',
+			'Ninja',
+			'-B',
+			'.afd-proof-overlay-1',
+			'-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/tmp/base/_deps/doctest-src',
+		]);
+		// Existing FETCHCONTENT_SOURCE_DIR_<DEP> is preserved rather than duplicated.
+		const cfgCustomDeps = cmakeConfigureStep(
+			{
+				shell: 'cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_DOCTEST=/custom/src',
+				cwd: 'cpp',
+			},
+			'.afd-proof-overlay-1',
+			{ extraArgs: ['-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/tmp/base/_deps/doctest-src'] }
+		);
+		assert.ok(
+			!cfgCustomDeps.args.includes('-DFETCHCONTENT_SOURCE_DIR_DOCTEST=/tmp/base/_deps/doctest-src')
+		);
+		assert.equal(isCmakeConfigureStep({ shell: 'cmake --build build' }), false);
+		assert.equal(isCmakeBuildStep({ shell: 'cmake --build --preset dev' }), true);
+
+		const buildFromPreset = cmakeBuildStep(
+			{ shell: 'cmake --build --preset dev', cwd: 'packages/cpp' },
+			{ buildDir: '.afd-proof-overlay-1', targets: ['afd_tests'], presetDir: cppDir }
+		);
+		assert.deepEqual(buildFromPreset.args, [
+			'--build',
+			'.afd-proof-overlay-1',
+			'--config',
+			'Debug',
+			'--target',
+			'afd_tests',
+		]);
+
+		const buildFromDir = cmakeBuildStep(
+			{ shell: 'cmake --build build --config Release', cwd: 'cpp' },
+			{ buildDir: '.afd-proof-base-abcd' }
+		);
+		assert.deepEqual(buildFromDir.args, ['--build', '.afd-proof-base-abcd', '--config', 'Release']);
+
+		const testFromPreset = ctestTargetStep(
+			{ shell: 'ctest --preset dev', cwd: 'packages/cpp' },
+			['afd_tests'],
+			{ buildDir: '.afd-proof-overlay-1', presetDir: cppDir }
+		);
+		assert.deepEqual(testFromPreset.baseArgs, [
+			'--test-dir',
+			'.afd-proof-overlay-1',
+			'-C',
+			'Debug',
+			'--no-tests=error',
+		]);
+		assert.deepEqual(testFromPreset.args, [
+			'--test-dir',
+			'.afd-proof-overlay-1',
+			'-C',
+			'Debug',
+			'--no-tests=error',
+			'-R',
+			'^afd_tests$',
+			'--output-on-failure',
+		]);
+
+		assert.equal(
+			canIsolateCppGroup(
+				[
+					{ shell: 'cmake --preset dev', cwd: 'packages/cpp', kind: 'build' },
+					{ shell: 'cmake --build --preset dev', cwd: 'packages/cpp', kind: 'build' },
+				],
+				[{ shell: 'ctest --preset dev', cwd: 'packages/cpp', kind: 'test' }],
+				'packages/cpp',
+				{ worktree: repository }
+			),
+			true
+		);
+		// Shell-chained steps or mismatched working directories stay on the fallback path.
+		assert.equal(
+			canIsolateCppGroup(
+				[
+					{ shell: 'cmake -S . -B build && echo ok', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake --build build', cwd: 'cpp', kind: 'build' },
+				],
+				[{ shell: 'ctest --test-dir build', cwd: 'cpp', kind: 'test' }],
+				'cpp'
+			),
+			false
+		);
+		assert.equal(
+			canIsolateCppGroup(
+				[
+					{ shell: 'cmake -S . -B build', cwd: 'a', kind: 'build' },
+					{ shell: 'cmake --build build', cwd: 'b', kind: 'build' },
+				],
+				[{ shell: 'ctest --test-dir build', cwd: 'b', kind: 'test' }],
+				'b'
+			),
+			false
+		);
+
+		assert.equal(cppBuildEnv({ CMAKE_BUILD_PARALLEL_LEVEL: '3' }).CMAKE_BUILD_PARALLEL_LEVEL, '3');
+		const defaulted = Number(cppBuildEnv({}).CMAKE_BUILD_PARALLEL_LEVEL);
+		assert.ok(defaulted >= 1 && defaulted <= 8, String(defaulted));
+	});
+
+	it('reuses FetchContent sources without sharing FETCHCONTENT_BASE_DIR across builds', async () => {
+		const wt = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-fc-')));
+		temporary.push(wt);
+		mkdirSync(join(wt, 'cpp'), { recursive: true });
+		const builds = [
+			{ shell: 'cmake -S . -B build', cwd: 'cpp', kind: 'build' },
+			{ shell: 'cmake --build build', cwd: 'cpp', kind: 'build' },
+		];
+		const baseCalls = [];
+		const base = await prepareCppBaseline(
+			{
+				builds,
+				worktree: wt,
+				groupCwd: 'cpp',
+				env: {},
+				log: (name) => join(wt, `${name}.log`),
+				steps: [],
+				worktreeBuild: { cppBases: new Map() },
+			},
+			{
+				runStep: async (step) => {
+					baseCalls.push(step);
+					const bIdx = step.args.indexOf('-B');
+					if (bIdx !== -1) {
+						mkdirSync(join(wt, 'cpp', step.args[bIdx + 1], '_deps', 'doctest-src'), {
+							recursive: true,
+						});
+						mkdirSync(join(wt, 'cpp', step.args[bIdx + 1], '_deps', 'doctest-build'), {
+							recursive: true,
+						});
+					}
+					return { code: 0 };
+				},
+				interrupted: () => null,
+			}
+		);
+		assert.equal(base.ok, true);
+		assert.ok(
+			!baseCalls[0].args.some((arg) => arg.startsWith('-DFETCHCONTENT_BASE_DIR=')),
+			baseCalls[0].args.join(' ')
+		);
+
+		const overlayCalls = [];
+		const failOverlay = await rebuildCppTargets(
+			{
+				builds,
+				jobs: [{ cppTargets: ['afd_tests'] }],
+				written: ['cpp/tests/a.cpp'],
+				worktree: wt,
+				groupCwd: 'cpp',
+				env: {},
+				log: (name) => join(wt, `${name}.log`),
+				steps: [],
+				baseDir: base.dir,
+				overlayDir: '.afd-proof-overlay-1',
+			},
+			{
+				runStep: async (step) => {
+					overlayCalls.push(step);
+					return { code: 0 };
+				},
+				readFailures: async () => ({ tests: [], reasons: [] }),
+				botcore: null,
+				interrupted: () => null,
+			}
+		);
+		assert.equal(failOverlay, null);
+		assert.ok(
+			!overlayCalls[0].args.some((arg) => arg.startsWith('-DFETCHCONTENT_BASE_DIR=')),
+			overlayCalls[0].args.join(' ')
+		);
+		const expectedSrc = join(wt, 'cpp', base.dir, '_deps', 'doctest-src').replaceAll('\\', '/');
+		assert.ok(
+			overlayCalls[0].args.includes(`-DFETCHCONTENT_SOURCE_DIR_DOCTEST=${expectedSrc}`),
+			overlayCalls[0].args.join(' ')
+		);
+		assert.ok(
+			!overlayCalls[0].args.some((arg) => arg.includes('doctest-build')),
+			overlayCalls[0].args.join(' ')
+		);
+		assert.deepEqual(cppModule.fetchContentSourceArgs(join(wt, 'cpp', base.dir)), [
+			`-DFETCHCONTENT_SOURCE_DIR_DOCTEST=${expectedSrc}`,
+		]);
+
+		// When CMakeLists.txt is overlaid, cached FetchContent source overrides are omitted.
+		const cmakeCalls = [];
+		await rebuildCppTargets(
+			{
+				builds,
+				jobs: [{ cppTargets: ['afd_tests'] }],
+				written: ['cpp/CMakeLists.txt'],
+				worktree: wt,
+				groupCwd: 'cpp',
+				env: {},
+				log: (name) => join(wt, `${name}.log`),
+				steps: [],
+				baseDir: base.dir,
+				overlayDir: '.afd-proof-overlay-2',
+			},
+			{
+				runStep: async (step) => {
+					cmakeCalls.push(step);
+					return { code: 0 };
+				},
+				readFailures: async () => ({ tests: [], reasons: [] }),
+				botcore: null,
+				interrupted: () => null,
+			}
+		);
+		assert.ok(
+			!cmakeCalls[0].args.some((arg) => arg.startsWith('-DFETCHCONTENT_SOURCE_DIR_')),
+			cmakeCalls[0].args.join(' ')
+		);
+	});
+
+	it('rejects isolating C++ groups with multiple CMake configure steps', () => {
+		assert.equal(
+			canIsolateCppGroup(
+				[
+					{ shell: 'cmake --preset dev', cwd: 'packages/cpp', kind: 'build' },
+					{ shell: 'cmake --build --preset dev', cwd: 'packages/cpp', kind: 'build' },
+					{ shell: 'cmake --preset asan', cwd: 'packages/cpp', kind: 'build' },
+					{ shell: 'cmake --build --preset asan', cwd: 'packages/cpp', kind: 'build' },
+				],
+				[{ shell: 'ctest --preset dev', cwd: 'packages/cpp', kind: 'test' }],
+				'packages/cpp'
+			),
+			false
+		);
+		assert.equal(
+			canIsolateCppGroup(
+				[
+					{ shell: 'cmake -S a -B ba', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake -S b -B bb', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake --build ba', cwd: 'cpp', kind: 'build' },
+				],
+				[{ shell: 'ctest --test-dir ba', cwd: 'cpp', kind: 'test' }],
+				'cpp'
+			),
+			false
+		);
+	});
+
+	it('preserves omitted cwd in CMake step builders so rebuildCppTargets falls back to groupCwd', async () => {
+		assert.equal(
+			cmakeConfigureStep({ shell: 'cmake -S . -B build' }, '.afd-proof-base-1').cwd,
+			undefined
+		);
+		assert.equal(
+			cmakeBuildStep({ shell: 'cmake --build build' }, { buildDir: '.afd-proof-base-1' }).cwd,
+			undefined
+		);
+		assert.equal(
+			ctestTargetStep({ shell: 'ctest --test-dir build' }, ['t'], {
+				buildDir: '.afd-proof-base-1',
+			}).cwd,
+			undefined
+		);
+
+		const wt = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-cwd-')));
+		temporary.push(wt);
+		mkdirSync(join(wt, 'cpp'), { recursive: true });
+		const seenCwds = [];
+		const failed = await rebuildCppTargets(
+			{
+				builds: [
+					{ shell: 'cmake -S . -B build', kind: 'build' },
+					{ shell: 'cmake --build build', kind: 'build' },
+				],
+				jobs: [{ cppTargets: ['afd_tests'] }],
+				written: ['cpp/tests/a.cpp'],
+				worktree: wt,
+				groupCwd: 'cpp',
+				env: {},
+				log: (name) => join(wt, `${name}.log`),
+				steps: [],
+				overlayDir: '.afd-proof-overlay-1',
+			},
+			{
+				runStep: async (_step, opts) => {
+					seenCwds.push(opts.cwd);
+					return { code: 0 };
+				},
+				readFailures: async () => ({ tests: [], reasons: [] }),
+				botcore: null,
+				interrupted: () => null,
+			}
+		);
+		assert.equal(failed, null);
+		assert.deepEqual(seenCwds, [join(wt, 'cpp'), join(wt, 'cpp')]);
+	});
+
+	it('honors earlier-wins inherits precedence and diamond inheritance in readCmakePreset', () => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-inherits-')));
+		temporary.push(dir);
+		writeFileSync(
+			join(dir, 'CMakePresets.json'),
+			JSON.stringify({
+				version: 6,
+				buildPresets: [
+					{ name: 'first', hidden: true, configuration: 'Debug' },
+					{ name: 'second', hidden: true, configuration: 'Release' },
+					{ name: 'both', inherits: ['first', 'second'] },
+					{ name: 'common', hidden: true, configuration: 'Common' },
+					{ name: 'left', hidden: true, inherits: ['common'] },
+					{ name: 'right', hidden: true, inherits: ['common'], configuration: 'Right' },
+					{ name: 'diamond', inherits: ['left', 'right'] },
+				],
+			})
+		);
+		assert.equal(readCmakePreset(dir, 'buildPresets', 'both').configuration, 'Debug');
+		assert.equal(readCmakePreset(dir, 'buildPresets', 'diamond').configuration, 'Common');
+	});
+
+	it('inserts --config and --target before the -- native-tool separator in cmakeBuildStep', () => {
+		const cppDir = join(repository, 'packages/cpp');
+		const step = cmakeBuildStep(
+			{ shell: 'cmake --build --preset dev -- -k -t foo', cwd: 'packages/cpp' },
+			{ buildDir: '.afd-proof-overlay-1', targets: ['afd_tests'], presetDir: cppDir }
+		);
+		assert.deepEqual(step.args, [
+			'--build',
+			'.afd-proof-overlay-1',
+			'--config',
+			'Debug',
+			'--target',
+			'afd_tests',
+			'--',
+			'-k',
+			'-t',
+			'foo',
+		]);
+	});
+
+	it('keeps settled C++ group results when overlay cleanup fails in runCppGroup', async () => {
+		const wt = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-cleanup-')));
+		temporary.push(wt);
+		const projectDir = join(wt, 'cpp');
+		mkdirSync(projectDir, { recursive: true });
+		const logDir = join(wt, 'logs');
+		mkdirSync(logDir, { recursive: true });
+		let lockedFd = null;
+		let chmodLocked = false;
+		const settled = [];
+		const warnings = [];
+		const job = {
+			cpp: { target: 'fixture_tests', targets: ['fixture_tests'], ctests: ['fixture_tests'] },
+			cppTargets: ['fixture_tests'],
+			cppCtests: ['fixture_tests'],
+			cppDiscovered: false,
+			cppCases: [{ target: 'fixture_tests', path: 'cpp/tests/a.cpp', name: 'adds two' }],
+		};
+		try {
+			await runCppGroup(
+				{
+					builds: [
+						{ shell: 'cmake -S . -B build', cwd: 'cpp', kind: 'build' },
+						{ shell: 'cmake --build build', cwd: 'cpp', kind: 'build' },
+					],
+					rest: [{ shell: 'ctest --test-dir build', cwd: 'cpp', kind: 'test' }],
+					jobs: [job],
+					written: ['cpp/tests/a.cpp'],
+					worktree: wt,
+					groupCwd: 'cpp',
+					env: {},
+					log: (name) => join(logDir, `${name}.log`),
+					steps: [],
+					baseDir: '.afd-proof-base-12345678',
+					groupIndex: 1,
+				},
+				{
+					runStep: async (step, opts) => {
+						if (step.kind === 'test') {
+							writeFileSync(
+								opts.log,
+								'1: cpp/tests/a.cpp(10):\n1: TEST CASE:  adds two\n1: cpp/tests/a.cpp(11): ERROR: CHECK(false)\n1: [doctest] Status: FAILURE!\n'
+							);
+							const overlayPath = join(projectDir, '.afd-proof-overlay-1');
+							if (process.platform === 'win32') {
+								const lockFile = join(overlayPath, 'locked.tmp');
+								writeFileSync(lockFile, 'held');
+								lockedFd = openSync(lockFile, 'r');
+							} else if (process.getuid?.() !== 0) {
+								chmodSync(projectDir, 0o555);
+								chmodLocked = true;
+							}
+							return { code: 1 };
+						}
+						return { code: 0 };
+					},
+					readFailures: async () => ({ tests: [], reasons: [] }),
+					botcore: null,
+					interrupted: () => null,
+					settle: (_job, result) => settled.push(result),
+					notRun: () => ({ result: 'failed-otherwise', why: 'not run' }),
+					err: (msg) => warnings.push(msg),
+				}
+			);
+			assert.equal(settled.length, 1);
+			assert.equal(settled[0].result, 'failed-as-expected');
+			if (lockedFd !== null || chmodLocked) {
+				assert.ok(
+					warnings.some((msg) => msg.includes('.afd-proof-overlay-1')),
+					warnings.join('\n')
+				);
+			}
+		} finally {
+			if (lockedFd !== null) closeSync(lockedFd);
+			if (chmodLocked) chmodSync(projectDir, 0o755);
+		}
+	});
+
+	it('marks proof build folders gitignored so git status stays clean', async () => {
+		const repo = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-gitignore-')));
+		temporary.push(repo);
+		const git = gitIn(repo);
+		git(['init', '--quiet', '--initial-branch', 'work']);
+		git(['config', 'user.name', 'Fixture']);
+		git(['config', 'user.email', 'fixture@example.invalid']);
+		git(['config', 'commit.gpgsign', 'false']);
+		mkdirSync(join(repo, 'cpp'), { recursive: true });
+		writeFileSync(join(repo, 'cpp/CMakeLists.txt'), 'project(x)\n');
+		git(['add', '.']);
+		git(['commit', '--quiet', '-m', 'init']);
+
+		const base = await prepareCppBaseline(
+			{
+				builds: [
+					{ shell: 'cmake -S . -B build', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake --build build', cwd: 'cpp', kind: 'build' },
+				],
+				worktree: repo,
+				groupCwd: 'cpp',
+				env: {},
+				log: (name) => join(tmpdir(), `afd-cpp-gi-${name}.log`),
+				steps: [],
+				worktreeBuild: { cppBases: new Map() },
+			},
+			{
+				runStep: async (step) => {
+					const bIdx = step.args.indexOf('-B');
+					if (bIdx !== -1) {
+						const outDir = join(repo, 'cpp', step.args[bIdx + 1]);
+						mkdirSync(outDir, { recursive: true });
+						writeFileSync(join(outDir, 'compile_commands.json'), '[]');
+					}
+					return { code: 0 };
+				},
+				interrupted: () => null,
+			}
+		);
+		assert.equal(base.ok, true);
+		const ignoreFile = join(repo, 'cpp', base.dir, '.gitignore');
+		assert.equal(existsSync(ignoreFile), true, 'proof build folder must contain .gitignore');
+		assert.equal(readFileSync(ignoreFile, 'utf8'), '*\n');
+		assert.equal(git(['status', '--porcelain']), '');
+	});
+
+	it('rejects multi-line commands and mismatched build or test directories in canIsolateCppGroup', () => {
+		assert.equal(splitCommandArgs('cmake -S . -B build\ncmake --build build'), null);
+		assert.equal(
+			canIsolateCppGroup(
+				[
+					{ shell: 'cmake -S . -B build\ncmake --build build', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake --build build', cwd: 'cpp', kind: 'build' },
+				],
+				[{ shell: 'ctest --test-dir build', cwd: 'cpp', kind: 'test' }],
+				'cpp'
+			),
+			false
+		);
+		assert.equal(
+			canIsolateCppGroup(
+				[
+					{ shell: 'cmake -S . -B build', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake --build build', cwd: 'cpp', kind: 'build' },
+				],
+				[{ shell: 'ctest --test-dir build/tests', cwd: 'cpp', kind: 'test' }],
+				'cpp'
+			),
+			false
+		);
+		assert.equal(
+			canIsolateCppGroup(
+				[
+					{ shell: 'cmake -S . -B build', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake --build other', cwd: 'cpp', kind: 'build' },
+				],
+				[{ shell: 'ctest --test-dir build', cwd: 'cpp', kind: 'test' }],
+				'cpp'
+			),
+			false
+		);
+	});
+
+	it('falls back when CMakePresets.json uses include', () => {
+		const wt = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-include-')));
+		temporary.push(wt);
+		mkdirSync(join(wt, 'cpp'), { recursive: true });
+		writeFileSync(
+			join(wt, 'cpp', 'CMakePresets.json'),
+			JSON.stringify({
+				version: 6,
+				include: ['other.json'],
+				buildPresets: [{ name: 'dev', configurePreset: 'dev', configuration: 'Debug' }],
+				testPresets: [{ name: 'dev', configurePreset: 'dev', configuration: 'Debug' }],
+			})
+		);
+		assert.ok(
+			readCmakePreset(join(wt, 'cpp'), 'buildPresets', 'dev').unsupported?.includes('include')
+		);
+		assert.equal(
+			canIsolateCppGroup(
+				[
+					{ shell: 'cmake --preset dev', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake --build --preset dev', cwd: 'cpp', kind: 'build' },
+				],
+				[{ shell: 'ctest --preset dev', cwd: 'cpp', kind: 'test' }],
+				'cpp',
+				{ worktree: wt }
+			),
+			false
+		);
+	});
+
+	it('falls back when a CMake preset uses fields dropped by redirection', () => {
+		const checkPreset = (presets, expectedField) => {
+			const wt = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-unsupported-')));
+			temporary.push(wt);
+			mkdirSync(join(wt, 'cpp'), { recursive: true });
+			writeFileSync(
+				join(wt, 'cpp', 'CMakePresets.json'),
+				JSON.stringify({ version: 6, ...presets })
+			);
+			const isolated = canIsolateCppGroup(
+				[
+					{ shell: 'cmake --preset dev', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake --build --preset dev', cwd: 'cpp', kind: 'build' },
+				],
+				[{ shell: 'ctest --preset dev', cwd: 'cpp', kind: 'test' }],
+				'cpp',
+				{ worktree: wt }
+			);
+			if (expectedField) {
+				assert.equal(isolated, false, `expected fallback for ${expectedField}`);
+			} else {
+				assert.equal(isolated, true, 'expected isolation when no unsupported fields are active');
+			}
+		};
+
+		checkPreset(
+			{
+				buildPresets: [{ name: 'dev', configurePreset: 'dev', targets: ['only_one'] }],
+				testPresets: [{ name: 'dev', configurePreset: 'dev' }],
+			},
+			'targets'
+		);
+		checkPreset(
+			{
+				buildPresets: [{ name: 'dev', configurePreset: 'dev', environment: { FOO: '1' } }],
+				testPresets: [{ name: 'dev', configurePreset: 'dev' }],
+			},
+			'build.environment'
+		);
+		checkPreset(
+			{
+				buildPresets: [{ name: 'dev', configurePreset: 'dev', nativeToolOptions: ['-k'] }],
+				testPresets: [{ name: 'dev', configurePreset: 'dev' }],
+			},
+			'nativeToolOptions'
+		);
+		checkPreset(
+			{
+				buildPresets: [{ name: 'dev', configurePreset: 'dev' }],
+				testPresets: [{ name: 'dev', configurePreset: 'dev', environment: { BAR: '2' } }],
+			},
+			'test.environment'
+		);
+		checkPreset(
+			{
+				buildPresets: [{ name: 'dev', configurePreset: 'dev' }],
+				testPresets: [
+					{ name: 'dev', configurePreset: 'dev', filter: { include: { label: 'fast' } } },
+				],
+			},
+			'filter'
+		);
+		checkPreset(
+			{
+				configurePresets: [{ name: 'dev', environment: { CC: 'clang' } }],
+				buildPresets: [{ name: 'dev', configurePreset: 'dev' }],
+				testPresets: [{ name: 'dev', configurePreset: 'dev' }],
+			},
+			'configurePreset.environment'
+		);
+		// Opting out of inherited configure environment keeps isolation available.
+		checkPreset(
+			{
+				configurePresets: [{ name: 'dev', environment: { CC: 'clang' } }],
+				buildPresets: [{ name: 'dev', configurePreset: 'dev', inheritConfigureEnvironment: false }],
+				testPresets: [{ name: 'dev', configurePreset: 'dev', inheritConfigureEnvironment: false }],
+			},
+			null
+		);
+		// Build preset targeting a different configurePreset falls back.
+		checkPreset(
+			{
+				buildPresets: [{ name: 'dev', configurePreset: 'other' }],
+				testPresets: [{ name: 'dev', configurePreset: 'dev' }],
+			},
+			'configurePreset mismatch'
+		);
+	});
+
+	it('shallow-merges nested execution, environment and filter across multiple inherits parents', () => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-nested-inherits-')));
+		temporary.push(dir);
+		writeFileSync(
+			join(dir, 'CMakePresets.json'),
+			JSON.stringify({
+				version: 6,
+				testPresets: [
+					{ name: 'early', hidden: true, execution: { jobs: 2 }, environment: {} },
+					{
+						name: 'late',
+						hidden: true,
+						execution: { noTestsAction: 'error' },
+						environment: { SECRET: '1' },
+					},
+					{ name: 'combined', inherits: ['early', 'late'] },
+				],
+			})
+		);
+		const resolved = readCmakePreset(dir, 'testPresets', 'combined');
+		assert.equal(resolved.noTestsAction, 'error');
+		assert.ok(resolved.unsupported?.includes('environment'));
+	});
+
+	it('treats CMakeUserPresets.json as a CMake change and falls back on malformed CMakePresets.json', async () => {
+		const wt = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-user-presets-')));
+		temporary.push(wt);
+		mkdirSync(join(wt, 'cpp', '.afd-proof-base-1', '_deps', 'doctest-src'), { recursive: true });
+		const calls = [];
+		await rebuildCppTargets(
+			{
+				builds: [
+					{ shell: 'cmake -S . -B build', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake --build build', cwd: 'cpp', kind: 'build' },
+				],
+				jobs: [{ cppTargets: ['afd_tests'] }],
+				written: ['cpp/CMakeUserPresets.json'],
+				worktree: wt,
+				groupCwd: 'cpp',
+				env: {},
+				log: (name) => join(wt, `${name}.log`),
+				steps: [],
+				baseDir: '.afd-proof-base-1',
+				overlayDir: '.afd-proof-overlay-1',
+			},
+			{
+				runStep: async (step) => {
+					calls.push(step);
+					return { code: 0 };
+				},
+				readFailures: async () => ({ tests: [], reasons: [] }),
+				botcore: null,
+				interrupted: () => null,
+			}
+		);
+		assert.ok(
+			!calls[0].args.some((arg) => arg.startsWith('-DFETCHCONTENT_SOURCE_DIR_')),
+			calls[0].args.join(' ')
+		);
+
+		writeFileSync(join(wt, 'cpp', 'CMakePresets.json'), '{ invalid json');
+		assert.ok(
+			readCmakePreset(join(wt, 'cpp'), 'buildPresets', 'dev').unsupported?.includes('invalid-json')
+		);
+		assert.equal(
+			canIsolateCppGroup(
+				[
+					{ shell: 'cmake --preset dev', cwd: 'cpp', kind: 'build' },
+					{ shell: 'cmake --build --preset dev', cwd: 'cpp', kind: 'build' },
+				],
+				[{ shell: 'ctest --preset dev', cwd: 'cpp', kind: 'test' }],
+				'cpp',
+				{ worktree: wt }
+			),
+			false
+		);
 	});
 });
 
@@ -1319,6 +2091,24 @@ describe('prove C++ end-to-end', () => {
 		assert.equal(byFinding['1'].result, 'failed-as-expected', byFinding['1'].why);
 		assert.equal(byFinding['2'].result, 'passed-without-the-change', byFinding['2'].why);
 		assert.equal(byFinding['2'].why, 'the check passed on the reviewed state');
+		// Group 1 builds the cached baseline and its isolated overlay; Group 2 (covered) reuses the
+		// cached baseline without configuring or building again.
+		assert.ok(
+			runs[0].steps.some((step) => step.includes('-B .afd-proof-base-')),
+			runs[0].steps.join('\n')
+		);
+		assert.ok(
+			runs[0].steps.some((step) => step.includes('-B .afd-proof-overlay-1')),
+			runs[0].steps.join('\n')
+		);
+		assert.ok(
+			!runs[1].steps.some((step) => step.startsWith('cmake ')),
+			`covered group must reuse cached baseline instead of rebuilding:\n${runs[1].steps.join('\n')}`
+		);
+		assert.ok(
+			runs[1].steps.some((step) => step.includes('--test-dir .afd-proof-base-')),
+			runs[1].steps.join('\n')
+		);
 	});
 
 	// A make that compares whole seconds (macOS's 3.81, emulated here so a Linux runner fails the
@@ -1499,4 +2289,310 @@ describe('prove C++ end-to-end', () => {
 		);
 		assert.equal('failedAll' in review, false);
 	});
+
+	// Simulates a build whose outputs carry mtimes 60 s in the future (e.g. two canceling wall-clock
+	// steps inside a single build step: +30 s then -20 s). An in-place rebuild would trust the
+	// future-stamped baseline objects and skip recompiling the overlaid test; fresh proof build
+	// folders (#3442) never reuse objects, never sleep to stamp mtimes, and never fail on clock steps.
+	it(
+		'proves C++ findings from fresh build outputs even with future-stamped objects and clock steps (#3442)',
+		wholeSeconds,
+		async () => {
+			assertTools({ cmake: hasCmake, uv: hasUv });
+			const makeDir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-future-make-')));
+			temporary.push(makeDir);
+			const stamper = join(makeDir, 'stamp-future.mjs');
+			writeFileSync(
+				stamper,
+				`import { lstatSync, readdirSync, utimesSync } from 'node:fs';
+import { join } from 'node:path';
+const [dir] = process.argv.slice(2);
+const future = Date.now() / 1000 + 60;
+const walk = (d) => {
+	for (const entry of readdirSync(d, { withFileTypes: true })) {
+		const p = join(d, entry.name);
+		if (entry.isDirectory()) walk(p);
+		else if (entry.isFile() && lstatSync(p).isFile()) utimesSync(p, future, future);
+	}
+};
+walk(dir);
+`
+			);
+			const futureMake = join(makeDir, 'make');
+			writeFileSync(
+				futureMake,
+				[
+					'#!/bin/sh',
+					'make "$@"',
+					'code=$?',
+					`${JSON.stringify(process.execPath)} ${JSON.stringify(stamper)} "$(pwd)" || exit 1`,
+					'exit $code',
+					'',
+				].join('\n')
+			);
+			chmodSync(futureMake, 0o755);
+
+			const fx = cppFixture({ make: futureMake });
+			fx.cli(['snapshot']);
+			const added = fx.cli(
+				[
+					'add',
+					'--report',
+					'-',
+					'--reviewer',
+					'Claude Opus 5.5',
+					'--effort',
+					'high',
+					'--dispositions',
+					'valid',
+				],
+				'BLOCKER cpp/calc.cpp:2 — add subtracts. Evidence: read. Fix: plus. Class: logic'
+			);
+			assert.equal(added.code, 0, added.out);
+			writeFileSync(
+				join(fx.root, 'cpp/calc.cpp'),
+				'#include "calc.hpp"\nint add(int a, int b) { return a + b; }\n'
+			);
+			writeFileSync(
+				join(fx.root, 'cpp/tests/add_test.cpp'),
+				'#include "calc.hpp"\n#include "mini_doctest.h"\nTEST_CASE("adds two") { CHECK(add(1, 2) == 3); }\n'
+			);
+			fx.cli([
+				'amend',
+				'--finding',
+				'1',
+				'--decision',
+				'check-added',
+				'--tests',
+				'cpp/tests/add_test.cpp',
+			]);
+
+			const stateDir = `${fx.root}-future-state`;
+			const proofRoot = `${fx.root}-future-proofs`;
+			temporary.push(stateDir, proofRoot);
+			let slept = 0;
+			let wallOffset = 0;
+			let reads = 0;
+			const res = await prove(['--finding', '1', '--json'], {
+				root: fx.root,
+				botcore: fakeBotcoreWithReader(fx.root),
+				stateDir,
+				proofRoot,
+				err: () => {},
+				sleep: async () => {
+					slept += 1;
+				},
+				// Simulate a wall clock stepping forward 30 s then back 20 s during the proof.
+				clock: {
+					now: () => {
+						reads += 1;
+						if (reads === 2) wallOffset = 30_000;
+						else if (reads >= 3) wallOffset = 10_000;
+						return Date.now() + wallOffset;
+					},
+					elapsed: () => performance.now(),
+				},
+			});
+			assert.equal(res.code, 0, res.out);
+			assert.equal(slept, 0, 'isolated C++ proof must not sleep to stamp mtimes');
+			const [runEntry] = JSON.parse(res.out).runs;
+			assert.equal(runEntry.items[0].result, 'failed-as-expected', runEntry.items[0].why);
+			assert.deepEqual(runEntry.items[0].cases, ['fixture_tests: adds two']);
+			assert.ok(
+				runEntry.steps.some((step) => step.includes('-B .afd-proof-base-')),
+				runEntry.steps.join('\n')
+			);
+			assert.ok(
+				runEntry.steps.some((step) => step.includes('-B .afd-proof-overlay-1')),
+				runEntry.steps.join('\n')
+			);
+			assert.ok(
+				!runEntry.steps.some((step) => step.includes('-DFETCHCONTENT_BASE_DIR=')),
+				runEntry.steps.join('\n')
+			);
+		}
+	);
+
+	it('proves C++ findings using CMakePresets.json presets end-to-end (#3442)', {
+		skip: needs({ cmake: hasCmake, uv: hasUv }),
+	}, async () => {
+		assertTools({ cmake: hasCmake, uv: hasUv });
+		const fx = cppFixture();
+		writeFileSync(
+			join(fx.root, 'cpp/CMakePresets.json'),
+			JSON.stringify({
+				version: 6,
+				configurePresets: [
+					{
+						name: 'dev',
+						binaryDir: '${sourceDir}/build/dev',
+						cacheVariables: { CMAKE_BUILD_TYPE: 'Debug' },
+					},
+				],
+				buildPresets: [{ name: 'dev', configurePreset: 'dev', configuration: 'Debug' }],
+				testPresets: [
+					{
+						name: 'dev',
+						configurePreset: 'dev',
+						configuration: 'Debug',
+						execution: { noTestsAction: 'error' },
+					},
+				],
+			})
+		);
+		writeFileSync(
+			join(fx.root, 'scripts/affected/suites.generated.mjs'),
+			`export const SUITES = [{ workflow: 'cpp.yml', tools: ['cmake'], steps: [{ cwd: 'cpp', run: 'cmake --preset dev' }, { cwd: 'cpp', run: 'cmake --build --preset dev' }, { cwd: 'cpp', run: 'ctest --preset dev' }] }];\n`
+		);
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'use cmake presets']);
+		fx.cli(['snapshot']);
+		const added = fx.cli(
+			[
+				'add',
+				'--report',
+				'-',
+				'--reviewer',
+				'Claude Opus 5.5',
+				'--effort',
+				'high',
+				'--dispositions',
+				'valid',
+			],
+			'BLOCKER cpp/calc.cpp:2 — add subtracts. Evidence: read. Fix: plus. Class: logic'
+		);
+		assert.equal(added.code, 0, added.out);
+		writeFileSync(
+			join(fx.root, 'cpp/calc.cpp'),
+			'#include "calc.hpp"\nint add(int a, int b) { return a + b; }\n'
+		);
+		writeFileSync(
+			join(fx.root, 'cpp/tests/add_test.cpp'),
+			'#include "calc.hpp"\n#include "mini_doctest.h"\nTEST_CASE("preset adds") { CHECK(add(1, 2) == 3); }\n'
+		);
+		fx.cli([
+			'amend',
+			'--finding',
+			'1',
+			'--decision',
+			'check-added',
+			'--tests',
+			'cpp/tests/add_test.cpp',
+		]);
+
+		const stateDir = `${fx.root}-preset-state`;
+		const proofRoot = `${fx.root}-preset-proofs`;
+		temporary.push(stateDir, proofRoot);
+		const res = await prove(['--finding', '1', '--json'], {
+			root: fx.root,
+			botcore: fakeBotcoreWithReader(fx.root),
+			stateDir,
+			proofRoot,
+			err: () => {},
+		});
+		assert.equal(res.code, 0, res.out);
+		const [runEntry] = JSON.parse(res.out).runs;
+		assert.equal(runEntry.items[0].result, 'failed-as-expected', runEntry.items[0].why);
+		assert.deepEqual(runEntry.items[0].cases, ['fixture_tests: preset adds']);
+		assert.ok(
+			runEntry.steps.some((step) => step.includes('--preset dev -B .afd-proof-base-')),
+			runEntry.steps.join('\n')
+		);
+		assert.ok(
+			runEntry.steps.some((step) =>
+				step.includes('--build .afd-proof-overlay-1 --config Debug --target fixture_tests')
+			),
+			runEntry.steps.join('\n')
+		);
+		assert.ok(
+			runEntry.steps.some((step) =>
+				step.includes('--test-dir .afd-proof-overlay-1 -C Debug --no-tests=error')
+			),
+			runEntry.steps.join('\n')
+		);
+	});
+
+	it(
+		'exercises the in-place C++ fallback path with mtime stamping when isolation declines',
+		wholeSeconds,
+		async () => {
+			assertTools({ cmake: hasCmake, uv: hasUv });
+			const make = wholeSecondMake();
+			const fx = cppFixture({ make });
+			// Chaining `&& true` on configure causes canIsolateCppGroup to decline isolation so the
+			// in-place rebuild + mtime stamping fallback (#3394, #3414) runs end-to-end.
+			const chainedConfigure = `cmake -S . -B build -G "Unix Makefiles" -DCMAKE_MAKE_PROGRAM="${make}" && true`;
+			writeFileSync(
+				join(fx.root, 'scripts/affected/suites.generated.mjs'),
+				`export const SUITES = [{ workflow: 'cpp.yml', tools: ['cmake'], steps: [{ cwd: 'cpp', run: ${JSON.stringify(chainedConfigure)} }, { cwd: 'cpp', run: 'cmake --build build' }, { cwd: 'cpp', run: 'ctest --test-dir build -C Debug --output-on-failure' }] }];\n`
+			);
+			fx.git(['add', '.']);
+			fx.git(['commit', '--quiet', '-m', 'non-isolated configure']);
+			fx.cli(['snapshot']);
+			const added = fx.cli(
+				[
+					'add',
+					'--report',
+					'-',
+					'--reviewer',
+					'Claude Opus 5.5',
+					'--effort',
+					'high',
+					'--dispositions',
+					'valid',
+				],
+				'BLOCKER cpp/calc.cpp:2 — add subtracts. Evidence: read. Fix: plus. Class: logic'
+			);
+			assert.equal(added.code, 0, added.out);
+			writeFileSync(
+				join(fx.root, 'cpp/calc.cpp'),
+				'#include "calc.hpp"\nint add(int a, int b) { return a + b; }\n'
+			);
+			writeFileSync(
+				join(fx.root, 'cpp/tests/add_test.cpp'),
+				'#include "calc.hpp"\n#include "mini_doctest.h"\nTEST_CASE("fallback adds") { CHECK(add(1, 2) == 3); }\n'
+			);
+			fx.cli([
+				'amend',
+				'--finding',
+				'1',
+				'--decision',
+				'check-added',
+				'--tests',
+				'cpp/tests/add_test.cpp',
+			]);
+
+			const stateDir = `${fx.root}-fallback-state`;
+			const proofRoot = `${fx.root}-fallback-proofs`;
+			temporary.push(stateDir, proofRoot);
+			let slept = 0;
+			for (let attempt = 0; attempt < 3; attempt++) {
+				const res = await prove(['--finding', '1', '--json'], {
+					root: fx.root,
+					botcore: fakeBotcoreWithReader(fx.root),
+					stateDir,
+					proofRoot,
+					err: () => {},
+					sleep: async () => {
+						slept += 1;
+					},
+				});
+				assert.equal(res.code, 0, res.out);
+				const [runEntry] = JSON.parse(res.out).runs;
+				assert.equal(runEntry.items[0].result, 'failed-as-expected', runEntry.items[0].why);
+				assert.deepEqual(runEntry.items[0].cases, ['fixture_tests: fallback adds']);
+				assert.ok(
+					!runEntry.steps.some((step) => step.includes('.afd-proof-base-')),
+					runEntry.steps.join('\n')
+				);
+				assert.ok(
+					runEntry.steps.some((step) =>
+						step.includes('cmake --build build --target fixture_tests')
+					),
+					runEntry.steps.join('\n')
+				);
+			}
+			assert.ok(slept > 0, 'in-place fallback must call ensureNewerMtimes under whole-second make');
+		}
+	);
 });
