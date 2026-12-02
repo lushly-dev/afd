@@ -32,6 +32,8 @@ mod chain;
 mod context;
 
 use chain::{middleware_chain, run_handler};
+#[cfg(feature = "server")]
+pub(crate) use context::BeforeTaskHandler;
 pub(crate) use context::CallState;
 pub use context::CommandContext;
 #[cfg(feature = "server")]
@@ -54,6 +56,8 @@ mod tool_export;
 pub use definition::*;
 #[allow(unused_imports)]
 pub(crate) use execute::*;
+#[cfg(feature = "server")]
+pub(crate) use registry::validate_person_gates;
 pub use registry::*;
 pub use tool_export::*;
 

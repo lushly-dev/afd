@@ -167,8 +167,9 @@ pub use service::{HttpOptions, McpHttpService, ServerError};
 pub use skills::{Skill, SkillCatalog, SkillError, MAX_SKILL_BYTES, MAX_SKILL_FILES};
 pub use strategy::{GroupBy, ToolStrategy, MAX_FIRST_CLASS_TOOLS};
 pub use tasks::{
-    failure_result, InMemoryTaskStore, TaskCall, TaskChange, TaskOptions, TaskOwner, TaskRecord,
-    TaskState, TaskStore, TaskStoreError, TASKS_EXTENSION_ID,
+    failure_result, InMemoryTaskStore, TaskAnsweredInput, TaskCall, TaskChange, TaskInputRequest,
+    TaskInputResponse, TaskOptions, TaskOwner, TaskPendingInput, TaskRecord, TaskState, TaskStore,
+    TaskStoreError, DEFAULT_TASK_FORM_TIMEOUT_MS, TASKS_EXTENSION_ID,
 };
 
 struct Inner {
@@ -385,7 +386,34 @@ impl McpServer {
         self.validate_resources()
             .map_err(ServerError::InvalidResources)?;
         self.validate_idempotency()?;
+        self.validate_task_commands()?;
         self.validate_instances().map(|_| ())
+    }
+
+    /// Refuse gated task commands unless [`TaskOptions::with_allow_input`] is enabled
+    /// (`spec/tasks.md`, "Asking a person in a task").
+    fn validate_task_commands(&self) -> Result<(), ServerError> {
+        if self.inner.tasks.options.allow_input() {
+            return Ok(());
+        }
+        let listed = self
+            .inner
+            .registry
+            .approval_process_state()
+            .listed_gated_commands;
+        for command in self.inner.registry.list() {
+            crate::commands::validate_person_gates(&command, false)?;
+            if command.task_support().allows_task() && listed.contains(&command.name) {
+                return Err(ServerError::Registry(
+                    crate::RegistryError::InvalidDefinition(format!(
+                        "Command '{}': task \"{}\" cannot be combined with an approval policy other than not-required: a task never asks a person (spec/tasks.md)",
+                        command.name,
+                        command.task_support(),
+                    )),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// S8 of `spec/idempotency.md` against this server's default deadline: the registry's
@@ -410,7 +438,7 @@ impl McpServer {
             self.inner.confirmations.mode,
             self.inner.confirmations.has_shared_key,
             self.inner.human_relay.is_some(),
-            approvals,
+            &approvals,
         )
         .map_err(ServerError::InvalidInstances)
     }
@@ -776,7 +804,7 @@ impl McpServer {
         if self.inner.resources.is_some() || self.inner.skills.is_some() {
             add("resources-and-skills");
         }
-        if self.declares_tasks_to(context) {
+        if self.declares_tasks_to(context) && !self.inner.tasks.options.allow_input() {
             add("tasks");
         }
         crate::build_server_contract(active, crate::CONTRACT_VERSION)
@@ -1023,6 +1051,7 @@ impl McpServer {
         self.validate_resources()
             .map_err(ServerError::InvalidResources)?;
         self.validate_idempotency()?;
+        self.validate_task_commands()?;
         let warning = self.validate_instances()?;
         instance_state::warn_instances_once(warning.as_deref());
         let mut config = StreamableHttpServerConfig::default()
@@ -1155,6 +1184,7 @@ impl ServerHandler for McpServer {
         panic_guard::guard_request(async {
             let credentials = authz::check_request(self, &context)?;
             self.validate_strategy().map_err(internal)?;
+            self.validate_task_commands().map_err(internal)?;
             self.check_request_instances().map_err(internal)?;
             let active = self
                 .request_scope(&context)?
@@ -1213,6 +1243,7 @@ impl ServerHandler for McpServer {
     ) -> Result<DiscoverResult, ErrorData> {
         authz::check_request(self, &context)?;
         self.validate_strategy().map_err(internal)?;
+        self.validate_task_commands().map_err(internal)?;
         self.check_request_instances().map_err(internal)?;
         let mut info = self.get_info();
         if !self.declares_tasks_to(&context) {
@@ -1312,6 +1343,7 @@ impl ServerHandler for McpServer {
     ) -> Result<CallToolResponse, ErrorData> {
         if let Err(message) = self
             .validate_strategy()
+            .and_then(|()| self.validate_task_commands())
             .and_then(|()| self.check_request_instances())
         {
             return Err(internal(message));

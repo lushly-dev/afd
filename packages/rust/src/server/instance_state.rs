@@ -42,7 +42,7 @@ pub(crate) fn check_instance_state(
     confirmation_mode: ConfirmationMode,
     has_shared_confirmation_key: bool,
     has_human_relay: bool,
-    approvals: ApprovalProcessState,
+    approvals: &ApprovalProcessState,
 ) -> Result<Option<String>, String> {
     let elicits = confirmation_mode != ConfirmationMode::Off || approvals.relay;
     let per_process_nonces =
@@ -124,11 +124,18 @@ mod tests {
             relay: false,
             per_process_nonces: true,
             per_process_relay_nonces: true,
+            listed_gated_commands: Vec::new(),
         };
-        let warning =
-            check_instance_state("todo", None, ConfirmationMode::Enforce, false, false, state)
-                .unwrap()
-                .expect("should produce warning");
+        let warning = check_instance_state(
+            "todo",
+            None,
+            ConfirmationMode::Enforce,
+            false,
+            false,
+            &state,
+        )
+        .unwrap()
+        .expect("should produce warning");
         assert!(warning.contains("[todo] warning: one process must serve every request"));
         assert!(warning.contains("confirmation key"));
         assert!(warning.contains("the approval middleware's nonce_store"));
@@ -140,7 +147,7 @@ mod tests {
             ConfirmationMode::Enforce,
             false,
             false,
-            state,
+            &state,
         )
         .unwrap()
         .is_none());
@@ -161,6 +168,7 @@ mod tests {
             relay: false,
             per_process_nonces: false,
             per_process_relay_nonces: true,
+            listed_gated_commands: Vec::new(),
         };
         let err = check_instance_state(
             "todo",
@@ -168,7 +176,7 @@ mod tests {
             ConfirmationMode::Off,
             false,
             true,
-            state,
+            &state,
         )
         .unwrap_err();
         assert!(err.contains("spent HumanRelay decisions"));

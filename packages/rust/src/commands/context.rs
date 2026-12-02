@@ -188,6 +188,20 @@ pub struct CommandContext {
     pub(crate) idempotency: Option<Arc<crate::idempotency::step::StepCall>>,
 }
 
+/// Async barrier run immediately before a task's handler starts (`spec/tasks.md`,
+/// `handler-started`): returns `true` when the handler may start, `false` when cancelled or
+/// stopped so the handler never runs.
+#[derive(Clone)]
+pub(crate) struct BeforeTaskHandler(
+    pub(crate) Arc<dyn Fn() -> super::BoxFuture<'static, bool> + Send + Sync>,
+);
+
+impl fmt::Debug for BeforeTaskHandler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BeforeTaskHandler(..)")
+    }
+}
+
 /// Execute-time guard set by `McpServer` when `ServerInstances::Multiple` is active, checked
 /// atomically against the exact middleware snapshot `CommandRegistry::execute` is about to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +215,7 @@ impl InstanceGuard {
     /// `ServerInstances::Multiple` contract.
     pub(crate) fn violated_by(
         self,
-        state: crate::middleware::process_state::ApprovalProcessState,
+        state: &crate::middleware::process_state::ApprovalProcessState,
     ) -> bool {
         (self.require_shared_key_for_relay && state.relay)
             || state.per_process_nonces
@@ -248,6 +262,15 @@ pub(crate) struct ServerCall {
     /// runner sets it, and the registry takes it once, for the task's own command, in place of
     /// validating the input again, so the command runs on the value its store saw.
     pub(crate) task_input: Option<Arc<(String, serde_json::Value)>>,
+    /// Canonical JSON of a task's validated input snapshot (`spec/tasks.md`, "Asking"): checked
+    /// by the approval step so middleware that modifies input before approval fails closed with
+    /// `APPROVAL_UNAVAILABLE` (`reason: "input-changed"`). `None` in the tuple records that the
+    /// original validated input had no canonical JSON, so any later canonical input is also a
+    /// mutation. Removed before the handler runs.
+    pub(crate) task_input_snapshot: Option<Arc<(String, Option<String>)>>,
+    /// Atomic `handler-started` barrier (and re-confirmation check) run immediately before a
+    /// task's handler runs (`spec/tasks.md`). Removed before the handler runs.
+    pub(crate) before_task_handler: Option<BeforeTaskHandler>,
     /// Multi-instance middleware guard (`ServerInstances::Multiple`): checked atomically against
     /// the exact middleware snapshot `CommandRegistry::execute` runs.
     pub(crate) instance_guard: Option<InstanceGuard>,
@@ -272,6 +295,7 @@ impl fmt::Debug for ServerCall {
             .field("up_front_approval", &self.up_front_approval)
             .field("approver", &self.approver)
             .field("task_progress", &self.task_progress)
+            .field("before_task_handler", &self.before_task_handler)
             .field("instance_guard", &self.instance_guard)
             .field("idempotency_caller", &self.idempotency_caller)
             .finish()
@@ -290,6 +314,8 @@ static NO_SERVER_CALL: ServerCall = ServerCall {
     approver: None,
     task_progress: None,
     task_input: None,
+    task_input_snapshot: None,
+    before_task_handler: None,
     instance_guard: None,
     idempotency_caller: None,
 };

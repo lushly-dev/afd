@@ -355,7 +355,7 @@ impl CommandRegistry {
         if context
             .server()
             .instance_guard
-            .is_some_and(|guard| guard.violated_by(middleware.approval_state))
+            .is_some_and(|guard| guard.violated_by(&middleware.approval_state))
         {
             return failure(
                 CommandError::new(

@@ -661,6 +661,74 @@ pub(crate) fn task_refusal(
     Some(error_data(auth, &Refused::MissingScopes(missing)))
 }
 
+/// Input-specific scope decision for a gated task at creation, on `tasks/get` while a question or
+/// stored approval refusal is shown, and on `tasks/update` answering the outstanding key
+/// (`spec/tasks.md`, "Before the task is created" and "Who may answer").
+///
+/// Under a resolver, `ScopeDecision::Defer` counts as a failure (`INSUFFICIENT_SCOPE` with no
+/// named scope), because a poll or answer never reaches the command handler.
+fn task_input_missing(
+    server: &McpServer,
+    auth: &Authorization,
+    command: &str,
+    input: &Value,
+    credentials: &Credentials,
+) -> Option<Vec<String>> {
+    let required = scopes::static_decision(&auth.required_scopes, &[], &credentials.scopes);
+    let decision = match &auth.resolver {
+        Some(resolver) => match resolver.resolve(command, input, credentials) {
+            ScopeDecision::Allowed => ScopeDecision::Allowed,
+            ScopeDecision::Missing(missing) => ScopeDecision::Missing(missing),
+            ScopeDecision::Defer => ScopeDecision::Missing(Vec::new()),
+        },
+        None => {
+            let definition = server
+                .inner
+                .registry
+                .get(command)
+                .filter(|definition| definition.expose.mcp);
+            match definition {
+                Some(def) => scopes::static_decision(
+                    &[],
+                    def.scopes.as_deref().unwrap_or_default(),
+                    &credentials.scopes,
+                ),
+                None => ScopeDecision::Allowed,
+            }
+        }
+    };
+    match scopes::request_decision(&[required, decision]) {
+        scopes::RequestDecision::Proceed => None,
+        scopes::RequestDecision::Forbidden(missing) => Some(missing),
+    }
+}
+
+/// Inline `INSUFFICIENT_SCOPE` `CommandError` for a gated task's creating call whose validated
+/// input snapshot fails the command's scopes or resolver (`Defer` counts as failure).
+pub(crate) fn task_input_command_error(
+    server: &McpServer,
+    auth: &Authorization,
+    command: &str,
+    input: &Value,
+    credentials: &Credentials,
+) -> Option<CommandError> {
+    let missing = task_input_missing(server, auth, command, input, credentials)?;
+    Some(insufficient_scope(auth, &missing))
+}
+
+/// JSON-RPC `-32600` (`INSUFFICIENT_SCOPE`) for `tasks/get` or `tasks/update` when the caller
+/// lacks input-specific access to the task's stored input snapshot (`Defer` counts as failure).
+pub(crate) fn task_input_refusal(
+    server: &McpServer,
+    auth: &Authorization,
+    command: &str,
+    input: &Value,
+    credentials: &Credentials,
+) -> Option<rmcp::ErrorData> {
+    let missing = task_input_missing(server, auth, command, input, credentials)?;
+    Some(error_data(auth, &Refused::MissingScopes(missing)))
+}
+
 /// The names of `registry`'s commands that `admits`, as a filter: each command is decided once,
 /// when the request arrives, so a filter consulted many times (and by a task's runner after the
 /// request is answered) never asks the resolver again.

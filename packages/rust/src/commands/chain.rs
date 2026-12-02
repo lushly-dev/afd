@@ -94,17 +94,22 @@ pub(super) fn run_handler(
             taken,
         ))));
     }
-    // Relay evidence and the approval relay serve the call that reached the middleware,
-    // never a command the handler runs in process with this context.
+    // Relay evidence, the approval relay, and task handler barriers serve the call that reached
+    // this point, never a command the handler runs in process with this context.
     // An in-process call has no server state, and a server call often nothing to clear: only
     // then is the shared state copied.
+    let before_task_handler = context.server().before_task_handler.clone();
     let relayed = context.server().relay_evidence.is_some()
         || context.server().up_front_approval.is_some()
-        || context.server().approval_relay.is_some();
+        || context.server().approval_relay.is_some()
+        || context.server().task_input_snapshot.is_some()
+        || before_task_handler.is_some();
     if let (true, Some(server)) = (relayed, context.server.as_mut()) {
         let server = Arc::make_mut(server);
         server.relay_evidence = None;
         server.up_front_approval = None;
+        server.task_input_snapshot = None;
+        server.before_task_handler = None;
         if server.approval_relay.is_some() {
             server.approval_relay = Some(Arc::new(
                 crate::approval::relay::ApprovalRelayChannel::never_asks(),
@@ -112,6 +117,11 @@ pub(super) fn run_handler(
         }
     }
     Box::pin(async move {
+        if let Some(barrier) = before_task_handler {
+            if !(barrier.0)().await {
+                return failure(super::execute::command_cancelled_error(&command.name));
+            }
+        }
         // Only the kind is reported, never the actor's id or label.
         let actor_kind = context.actor.as_ref().map(|actor| actor.kind);
         let output_budget = context.output_budget;

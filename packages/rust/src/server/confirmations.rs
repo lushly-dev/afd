@@ -148,7 +148,7 @@ fn steps_binding(steps: &[Step], principal: &str) -> Result<Vec<u8>, crate::cano
 
 /// The binding of a confirmation question: the unpadded base64url SHA-256 of the gated commands
 /// and their input, canonically. The state's associated data binds the caller.
-fn confirm_question(steps: &[Step]) -> Result<String, crate::canonical::Inexact> {
+pub(crate) fn confirm_question(steps: &[Step]) -> Result<String, crate::canonical::Inexact> {
     let steps: Vec<Value> = steps
         .iter()
         .map(|step| json!([step.command, step.input]))
@@ -167,7 +167,7 @@ struct RoundState {
     a: Vec<Asked>,
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -470,7 +470,7 @@ pub(crate) fn declined(names: &[String]) -> CommandError {
     .with_details(HashMap::from([("commands".to_owned(), json!(names))]))
 }
 
-fn input_not_canonical(names: &[String]) -> CommandError {
+pub(crate) fn input_not_canonical(names: &[String]) -> CommandError {
     CommandError::new(
         error_codes::VALIDATION_ERROR,
         "Confirmation input cannot be encoded as canonical JSON",
