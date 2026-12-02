@@ -7,16 +7,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{Map, Value, json};
 use umbel_sdk::{Cx, Level, Outcome, success};
 
+use crate::brief_format::{
+    attribute_without_rules, brief_form, event_without_detail, is_declared_only, qualified,
+};
 use crate::brief_patterns::{
     ResolvedExplicit, find_pattern, note_pattern_omission, pattern_budget_omitted_entry,
-    resolve_entry_patterns, resolve_explicit_patterns, should_shed_pattern_customize,
+    resolve_copy_patterns, resolve_entry_patterns, resolve_explicit_patterns,
+    should_shed_pattern_customize,
 };
+use crate::copies::{self, ResolvedCopy};
 use crate::entry::{self, Entry, SECTIONS, Section};
 use crate::fit::{fit_count, fits};
 use crate::list::{content_library, identity};
 use crate::pack::schema_pattern::{PatternRecord, effective_approval, is_visible_approval};
 use crate::pack::{self, Library};
-use crate::{Settings, basis_rank, fail, input, render, scan, select};
+use crate::{Settings, fail, input, render, scan, select};
 
 /// At most this many tags in all, from `tags` and `source` (section 6.2).
 const MAX_TAGS: usize = 128;
@@ -48,9 +53,11 @@ enum Step {
     RuleText,
     /// Step 10b: `content.patterns` (after `ruleText`, before `a11y`); component `patterns` links stay.
     PatternKeep,
+    /// Step 10c: `content.copies` (after `patternKeep`, before `a11y`; skipped when `content.components` is empty).
+    Copies,
 }
 
-const ORDER: [Step; 15] = [
+const ORDER: [Step; 16] = [
     Step::Sections(&["detail"]),
     Step::Sections(&["examples"]),
     Step::Sections(&["cssProperties"]),
@@ -63,6 +70,7 @@ const ORDER: [Step; 15] = [
     Step::Sections(&["slots"]),
     Step::RuleText,
     Step::PatternKeep,
+    Step::Copies,
     Step::Sections(&["a11y"]),
     Step::Sections(&["attributes"]),
     Step::Sections(&["themes", "gaps", "rules", "patterns"]),
@@ -76,7 +84,7 @@ impl Step {
             Self::EventDetail => &["events"],
             Self::DeclaredAttributes => &["attributes"],
             Self::RuleText => &["rules"],
-            Self::PatternCustomize | Self::PatternKeep => &[],
+            Self::PatternCustomize | Self::PatternKeep | Self::Copies => &[],
         }
     }
 }
@@ -113,40 +121,6 @@ enum Asked {
         excluded: Vec<String>,
     },
     Unknown(Value),
-}
-
-fn event_without_detail(item: &Value) -> Value {
-    let Some(map) = item.as_object() else {
-        return item.clone();
-    };
-    if !map.contains_key("detail") {
-        return item.clone();
-    }
-    let mut map = map.clone();
-    map.remove("detail");
-    // The flags were the whole item's; the detail may have been what the scan hit.
-    map.remove("flags");
-    scan::flag_item(&mut map);
-    Value::Object(map)
-}
-
-fn is_declared_only(item: &Value) -> bool {
-    item.get("basis").and_then(Value::as_str) == Some("declared") && item.get("values").is_none()
-}
-
-/// An attribute without its rule ids, flagged again on what is left.
-fn attribute_without_rules(item: &Value) -> Value {
-    let Some(map) = item.as_object() else {
-        return item.clone();
-    };
-    if !map.contains_key("rules") {
-        return item.clone();
-    }
-    let mut map = map.clone();
-    map.remove("rules");
-    map.remove("flags");
-    scan::flag_item(&mut map);
-    Value::Object(map)
 }
 
 /// An entry's requested sections with the first `steps` of the order applied; a section left
@@ -201,104 +175,17 @@ fn shed(
         .collect()
 }
 
-/// The basis most of `items` share; a tie goes to the stronger.
-fn majority(items: &[Value]) -> Option<String> {
-    let mut counts: BTreeMap<(u8, &str), usize> = BTreeMap::new();
-    for basis in items
-        .iter()
-        .filter_map(|item| item.get("basis").and_then(Value::as_str))
-    {
-        *counts.entry((basis_rank(basis), basis)).or_default() += 1;
-    }
-    let most = counts.values().copied().max()?;
-    // In rank order, so the first with the most is the strongest of them.
-    counts
-        .into_iter()
-        .find(|(_, count)| *count == most)
-        .map(|((_, basis), _)| basis.to_owned())
-}
-
-fn remove_basis_if(item: &mut Value, basis: &str) {
-    if let Some(map) = item.as_object_mut()
-        && map.get("basis").and_then(Value::as_str) == Some(basis)
-    {
-        map.remove("basis");
-    }
-}
-
-fn qualified(library: &str, id: &Value) -> Value {
-    id.as_str()
-        .map_or_else(|| id.clone(), |id| Value::from(format!("{library}/{id}")))
-}
-
-fn qualify_ids(ids: &mut Value, library: &str) {
-    if let Some(ids) = ids.as_array_mut() {
-        for id in ids {
-            *id = qualified(library, id);
-        }
-    }
-}
-
-/// An entry in the brief's form (section 5.2): each section states its basis once and only an
-/// item that differs carries its own; an attribute's values carry one only when it differs from
-/// the attribute's. With `library`, rule ids are written `<library>/<id>` (section 5.4).
-fn brief_form(mut component: Value, library: Option<&str>) -> Value {
-    let Some(map) = component.as_object_mut() else {
-        return component;
-    };
-    for name in SECTIONS {
-        let Some(section) = map.get_mut(name) else {
-            continue;
-        };
-        let Some(items) = section.get_mut("items").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for item in items.iter_mut() {
-            if name == "attributes"
-                && let Some(map) = item.as_object_mut()
-                && map.get("property").is_some()
-                && map.get("property") == map.get("name")
-            {
-                map.remove("property");
-            }
-            let own = item.get("basis").and_then(Value::as_str).map(str::to_owned);
-            if let (Some(own), Some(values)) =
-                (own, item.get_mut("values").and_then(Value::as_array_mut))
-            {
-                values
-                    .iter_mut()
-                    .for_each(|value| remove_basis_if(value, &own));
-            }
-            if let Some(library) = library
-                && let Some(ids) = item.get_mut("rules")
-            {
-                qualify_ids(ids, library);
-            }
-        }
-        if let Some(basis) = majority(items) {
-            items
-                .iter_mut()
-                .for_each(|item| remove_basis_if(item, &basis));
-            *section = json!({ "basis": basis, "items": items });
-        }
-    }
-    if let Some(library) = library
-        && let Some(ids) = map.get_mut("rules")
-    {
-        qualify_ids(ids, library);
-    }
-    component
-}
-
 /// The parts of one answer before it is written.
 struct Assembled {
-    /// Indices of the libraries that answer an entry or own a served pattern, in library order.
+    /// Indices of the libraries that answer an entry, own a served pattern, or match a served copy, in library order.
     served: Vec<usize>,
     components: Vec<Value>,
     /// `None` when no rule text is sent: `detail: "api"`, or shed.
     rules: Option<Vec<Value>>,
     /// Deduplicated `content.patterns` (amendment A31.5), omitted when empty, `detail: "api"`, or shed.
     patterns: Option<Vec<Value>>,
+    /// Resolved `content.copies` provenance markers (amendment A31.5 Slice 2), omitted when empty or shed.
+    copies: Option<Vec<Value>>,
     unknown: Vec<Value>,
     flagged: usize,
     left_out: usize,
@@ -330,6 +217,15 @@ struct Brief<'a> {
     resolved_explicit: Vec<(usize, String)>,
     /// Unresolved or ambiguous explicit pattern ids reported in `unknown[]`.
     unknown_patterns: Vec<Value>,
+    /// Resolved provenance markers extracted from `source` (capped at `MAX_COPIES`; amendment A31.5 Slice 2).
+    copies: Vec<ResolvedCopy>,
+    /// Valid provenance markers dropped past the 128 cap.
+    dropped_copies: usize,
+    /// `(differs, unknown)` counts across all valid markers in `source` (including past the 128 cap)
+    /// so `OUTDATED_COPIES` never misses a stale marker beyond index 128.
+    outdated_copies: (usize, usize),
+    /// Pre-resolved visible `(library_index, pattern_name)` pairs contributed by matched (`current`/`differs`) copies.
+    copy_patterns: Vec<(usize, String)>,
     /// Whether `proposed` patterns, statements and pending bindings are visible.
     include_proposed: bool,
 }
@@ -440,22 +336,40 @@ impl Brief<'_> {
                 out.push((*idx, rec));
             }
         }
+        for (idx, pat) in &self.copy_patterns {
+            if let Some(rec) = self.libraries[*idx]
+                .patterns
+                .iter()
+                .find(|p| p.pattern == *pat)
+                && seen.insert((self.libraries[*idx].id.clone(), rec.pattern.clone()))
+            {
+                out.push((*idx, rec));
+            }
+        }
         out
     }
 
-    /// Indices of libraries contributing served components (and, when `include_patterns` is true,
-    /// referenced patterns), sorted and deduplicated so `assemble()` and `effects()` agree on
-    /// `qualify`.
+    /// Indices of libraries contributing served components, served patterns, or matched
+    /// (`current` / `differs`) served copies, sorted and deduplicated so `assemble()` and
+    /// `effects()` agree on `qualify`.
     fn served_libraries(
         &self,
         count: usize,
         include_patterns: bool,
+        include_copies: bool,
         referenced: &[(usize, &PatternRecord)],
     ) -> Vec<usize> {
         let mut served: Vec<usize> = self.entries(count).map(|(library, _)| library).collect();
         if include_patterns {
             for (owner_index, _) in referenced {
                 served.push(*owner_index);
+            }
+        }
+        if include_copies {
+            for copy in &self.copies {
+                if let Some(lib_index) = copy.library_index {
+                    served.push(lib_index);
+                }
             }
         }
         served.sort_unstable();
@@ -501,12 +415,16 @@ impl Brief<'_> {
     fn assemble(&self, steps: usize, count: usize) -> Assembled {
         let send_rules = self.rule_text && !ORDER[..steps].contains(&Step::RuleText);
         let send_patterns = self.rule_text
-            && (self.names.contains(&"patterns") || !self.resolved_explicit.is_empty())
+            && (self.names.contains(&"patterns")
+                || !self.resolved_explicit.is_empty()
+                || !self.copy_patterns.is_empty())
             && !ORDER[..steps].contains(&Step::PatternKeep);
+        let send_copies = !self.copies.is_empty()
+            && !(ORDER[..steps].contains(&Step::Copies) && self.entries(count).next().is_some());
         let shed_customize = ORDER[..steps].contains(&Step::PatternCustomize);
         let referenced = self.referenced_patterns(count);
 
-        let served = self.served_libraries(count, send_patterns, &referenced);
+        let served = self.served_libraries(count, send_patterns, send_copies, &referenced);
         let qualify = served.len() > 1;
         let mut components = Vec::new();
         let mut unknown = Vec::new();
@@ -648,6 +566,9 @@ impl Brief<'_> {
             None
         };
 
+        let copies =
+            send_copies.then(|| self.copies.iter().map(ResolvedCopy::brief_value).collect());
+
         unknown.extend(self.unknown_patterns.iter().cloned());
 
         Assembled {
@@ -655,6 +576,7 @@ impl Brief<'_> {
             components,
             rules,
             patterns,
+            copies,
             unknown,
             flagged,
             left_out,
@@ -665,9 +587,12 @@ impl Brief<'_> {
     fn effects(&self, count: usize) -> Vec<Effect> {
         let referenced = self.referenced_patterns(count);
         let sends_patterns = self.rule_text
-            && (self.names.contains(&"patterns") || !self.resolved_explicit.is_empty());
+            && (self.names.contains(&"patterns")
+                || !self.resolved_explicit.is_empty()
+                || !self.copy_patterns.is_empty());
+        let sends_copies = !self.copies.is_empty();
         let qualify_with_patterns = self
-            .served_libraries(count, sends_patterns, &referenced)
+            .served_libraries(count, sends_patterns, sends_copies, &referenced)
             .len()
             > 1;
 
@@ -784,6 +709,12 @@ impl Brief<'_> {
                             Vec::new()
                         },
                     },
+                    Step::Copies => Effect {
+                        sections: Vec::new(),
+                        piece: (!self.copies.is_empty() && self.entries(count).next().is_some())
+                            .then_some("copies"),
+                        patterns: Vec::new(),
+                    },
                 }
             })
             .collect()
@@ -850,6 +781,7 @@ impl Brief<'_> {
         steps: usize,
         left_out: usize,
         by_detail: Vec<Value>,
+        dropped_copies: usize,
         include_proposed: bool,
     ) -> Vec<Value> {
         let mut omitted = Vec::new();
@@ -857,9 +789,13 @@ impl Brief<'_> {
             omitted.push(json!({ "reason": "minimum-basis", "facts": left_out }));
         }
         omitted.extend(by_detail);
+        if dropped_copies > 0 {
+            omitted.push(json!({ "reason": "limit", "copies": dropped_copies }));
+        }
         let mut sections: Vec<&str> = Vec::new();
         let mut pieces: Vec<&str> = Vec::new();
         let mut open: Vec<&str> = Vec::new();
+        let mut shed_copies = false;
         // Per-pattern callable budget omissions (amendment A31.5), in shedding order (matching
         // component `open.sections` per A9).
         let mut pattern_omissions: Vec<(String, String, Vec<&'static str>, Vec<&'static str>)> =
@@ -901,6 +837,9 @@ impl Brief<'_> {
                         }
                     }
                 }
+                Step::Copies => {
+                    shed_copies = true;
+                }
                 _ => {
                     sections.extend(&effect.sections);
                     pieces.extend(effect.piece);
@@ -934,6 +873,18 @@ impl Brief<'_> {
                 include_proposed,
             ));
         }
+        if shed_copies {
+            let mut open = json!({ "command": "components-check" });
+            if include_proposed {
+                open["includeProposed"] = Value::Bool(true);
+            }
+            omitted.push(json!({
+                "reason": "budget",
+                "sections": [],
+                "pieces": ["copies"],
+                "open": open,
+            }));
+        }
         omitted
     }
 
@@ -960,6 +911,10 @@ impl Brief<'_> {
         if let Some(patterns) = assembled.patterns {
             content["patterns"] = Value::Array(patterns);
         }
+        let copy_count = assembled.copies.as_ref().map_or(0, Vec::len);
+        if let Some(copies) = assembled.copies {
+            content["copies"] = Value::Array(copies);
+        }
         if let Some(guidance) = &self.guidance.block {
             content["guidance"] = guidance.clone();
         }
@@ -968,6 +923,7 @@ impl Brief<'_> {
             steps,
             assembled.left_out + self.guidance.left_out,
             self.left_out_by_detail(count),
+            self.dropped_copies,
             self.include_proposed,
         );
         let excluded: std::collections::BTreeSet<&str> = self.asked[..count]
@@ -1016,6 +972,7 @@ impl Brief<'_> {
             .iter()
             .filter(|item| item.get("pattern").is_some())
             .count();
+        let (differs_copies, unknown_copies) = self.outdated_copies;
         let mut reasoning = format!(
             "Briefed {} component(s) from {answered} library(ies), with {unknown_tags} tag(s) unknown and {shed_count} section(s) or piece(s) left out to fit.",
             assembled.components.len(),
@@ -1023,6 +980,11 @@ impl Brief<'_> {
         if pattern_count > 0 || unknown_patterns > 0 {
             reasoning.push_str(&format!(
                 " Included {pattern_count} pattern(s) with {unknown_patterns} pattern(s) unknown."
+            ));
+        }
+        if copy_count > 0 {
+            reasoning.push_str(&format!(
+                " Reported {copy_count} saved copy marker(s) ({differs_copies} differing, {unknown_copies} unknown)."
             ));
         }
         let statements = self.guidance.statements();
@@ -1046,6 +1008,7 @@ impl Brief<'_> {
                 );
             }
         }
+        let outcome = fail::warn_outdated_copies(outcome, differs_copies, unknown_copies);
         fail::warn_flagged(outcome, flagged)
     }
 }
@@ -1332,11 +1295,44 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         Err(outcome) => return outcome,
     };
 
+    // Extract and resolve saved-copy provenance markers from `source` (amendment A31.5 Slice 2).
+    // Resolve every valid marker for `OUTDATED_COPIES`, while capping the served `content.copies`
+    // list at `MAX_COPIES` (128).
+    let (resolved_copies, dropped_copies, outdated_copies) =
+        match input.get("source").and_then(Value::as_str) {
+            Some(source) => {
+                let extracted = copies::extract_from_source(source);
+                let mut resolved: Vec<ResolvedCopy> = extracted
+                    .markers
+                    .into_iter()
+                    .map(|marker| copies::resolve_marker(marker, &libraries, include_proposed))
+                    .collect();
+                let outdated = copies::outdated_counts(&resolved);
+                let dropped = resolved.len().saturating_sub(copies::MAX_COPIES);
+                resolved.truncate(copies::MAX_COPIES);
+                (resolved, dropped, outdated)
+            }
+            None => (Vec::new(), 0, (0, 0)),
+        };
+    let copy_patterns = match resolve_copy_patterns(
+        &resolved_copies,
+        &libraries,
+        &pattern_bindings,
+        include_proposed,
+    ) {
+        Ok(res) => res,
+        Err(outcome) => return outcome,
+    };
+
     let brief = Brief {
         consumer: selected.as_ref().map(|selected| selected.name.clone()),
         guidance: Guidance::new(selected.as_ref(), &settings),
         resolved_explicit,
         unknown_patterns,
+        copies: resolved_copies,
+        dropped_copies,
+        outdated_copies,
+        copy_patterns,
         include_proposed,
         libraries: &libraries,
         asked,
@@ -1381,7 +1377,12 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
             let fitting = fit_count(total, target, |count| {
                 brief.build(ORDER.len(), count, &brief.effects(count))
             });
-            return fail::brief_budget_exceeded(fitting, brief.guidance.statements(), total);
+            return fail::brief_budget_exceeded(
+                fitting,
+                brief.guidance.statements(),
+                total,
+                brief.copies.len(),
+            );
         }
         steps += 1;
         // A step that takes nothing away leaves the answer as it was, except the rule-text step,

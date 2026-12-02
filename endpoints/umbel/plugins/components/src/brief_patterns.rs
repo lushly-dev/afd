@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{Value, json};
 use umbel_sdk::Outcome;
 
+use crate::copies::ResolvedCopy;
 use crate::entry::{Entry, Section};
 use crate::pack::Library;
 use crate::pack::schema_pattern::{ComponentPattern, PatternRecord, is_visible_approval};
@@ -355,6 +356,43 @@ pub(crate) fn resolve_explicit_patterns(
     }
 
     Ok(ResolvedExplicit { resolved, unknown })
+}
+
+/// Resolves the patterns contributed by matched (`current` / `differs`) saved-copy provenance
+/// markers through active `patternBindings` and `approvalStatus` (amendment A31.5 Slice 2).
+pub(crate) fn resolve_copy_patterns(
+    copies: &[ResolvedCopy],
+    libraries: &[Library],
+    pattern_bindings: &BTreeMap<String, String>,
+    include_proposed: bool,
+) -> Result<Vec<(usize, String)>, Outcome> {
+    let mut copy_patterns: Vec<(usize, String)> = Vec::new();
+    let mut seen: HashSet<(usize, String)> = HashSet::new();
+    for copy in copies {
+        if copy.library_index.is_none() {
+            continue;
+        }
+        match resolve_pattern(
+            libraries,
+            pattern_bindings,
+            &copy.library,
+            &copy.pattern,
+            include_proposed,
+        ) {
+            Ok(PatternResolve::Visible {
+                library: idx,
+                record,
+                ..
+            }) => {
+                if seen.insert((idx, record.pattern.clone())) {
+                    copy_patterns.push((idx, record.pattern.clone()));
+                }
+            }
+            Ok(PatternResolve::Hidden | PatternResolve::NotFound) => {}
+            Err(err) => return Err(fail::pattern_binding_invalid(err.reason())),
+        }
+    }
+    Ok(copy_patterns)
 }
 
 /// Builds one callable per-pattern `reason: "budget"` entry for `omitted[]` (amendment A31.5).

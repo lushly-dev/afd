@@ -21,9 +21,11 @@
 #![cfg_attr(not(feature = "component"), forbid(unsafe_code))]
 
 mod brief;
+mod brief_format;
 mod brief_patterns;
 mod check;
 mod consumer;
+mod copies;
 mod entry;
 mod fail;
 mod fit;

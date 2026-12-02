@@ -12,10 +12,10 @@ description: How to read a component library's facts through the components plug
 2. Write the page from the brief.
 3. Reopen omitted content only when you need it (or for examples): follow `omitted[].open` —
    `components-open` for components, or `components-pattern-open` (via `afd-call`) for patterns.
-4. Before handing the change off, pass what you wrote as `source` to `components-check`, and fix
-   each `unknown-tag` and `unknown-attribute` (a name the component ignores silently; `nearest`
-   names the likely one). It reads text and renders nothing: it skips `:x`, `.x` and `@x` bindings
-   and judges no values, so a clean answer is no proof the page works. Specimen's story checks
+4. Before handing off, pass what you wrote as `source` to `components-check`, and fix each
+   `unknown-tag` and `unknown-attribute` (`nearest` names the likely one). On `OUTDATED_COPIES`
+   (`copies` `differs` or `unknown`), call `components-pattern-open` with `sections: ["keep", "source"]`.
+   It reads text only (skips `:x`, `.x`, `@x`, judges no values); Specimen's story checks
    (`pnpm test:stories`) are the real check.
 
 `components-list` shows the libraries and tags in the pack. Pass `known` with rule or pattern
@@ -48,7 +48,7 @@ usually a typo; an `ambiguous` one is in several libraries, so pass `library`.
 
 A brief leaves out the long form, CSS properties and attribute-named rules (an `omitted` entry with
 reason `detail` says where they are), and sheds more to fit the budget — examples, then `content.patterns`
-(`patternCustomize`, `patternKeep`), naming them in `omitted`. A harness injecting `render: "text"` passes
+(`patternCustomize`, `patternKeep`) and `content.copies` (`copies`), naming them in `omitted`. A harness injecting `render: "text"` passes
 `maxBytes` to stay inside its own cap (`maxBytes` only lowers the budget).
 
 ## Refusals
