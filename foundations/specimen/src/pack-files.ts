@@ -486,6 +486,35 @@ export async function exportPack(
 				.map((problem) => `${problem.code} at ${problem.path}${problem.at ?? ''}`)
 				.join('; ')}.`
 		);
+	// A guide, guide source or pattern with an error is left out of the loaded config, so comparing
+	// committed records against it would report false staleness instead of the load failure.
+	const sourceErrors = [
+		...(config.guides?.problems ?? []).map((problem) => ({ problem, fallback: 'guides' })),
+		...(config.patterns?.problems ?? []).map((problem) => ({ problem, fallback: 'patterns' })),
+	].filter(({ problem }) => problem.severity === 'error');
+	if (sourceErrors.length)
+		throw Object.assign(
+			new Error(
+				`Cannot check committed records because guides or patterns have errors: ${sourceErrors
+					.map(
+						({ problem, fallback }) =>
+							`${problem.code} at ${problem.file ?? fallback}${problem.field ? `#${problem.field}` : ''} (${problem.message})`
+					)
+					.join('; ')}.`
+			),
+			{
+				suggestion:
+					'Run specimen validate to inspect and fix the guide or pattern errors (if a guide source imports a workspace package, build it first), then export again.',
+				details: {
+					problems: sourceErrors.map(({ problem, fallback }) => ({
+						code: problem.code,
+						file: problem.file ?? fallback,
+						...(problem.field ? { field: problem.field } : {}),
+						message: problem.message,
+					})),
+				},
+			}
+		);
 	const refused = staleness(config, pack, committed);
 	if (refused.length)
 		throw new Error(

@@ -105,7 +105,8 @@ brief from an older export would be wrong where the code changed.
 Once per checkout, or after pulling Umbel changes:
 
 ```sh
-pnpm build                                              # Specimen's CLI, among the rest
+pnpm build                                              # or pnpm -F "@lushly-dev/specimen-cli..." -F "@lushly-dev/specimen-fast-af..." build
+pnpm -F @lushly-dev/specimen build:host                 # Specimen's native host, used by pack-export
 cd endpoints/umbel && cargo build --locked --release -p umbel-first-party
 ```
 
