@@ -38,6 +38,67 @@ from afd.server.auth_rules import _ABSENT
 CASES_PATH = Path(__file__).resolve().parents[2] / "spec" / "authorization.json"
 CASES: dict[str, Any] = json.loads(CASES_PATH.read_text(encoding="utf-8"))
 
+# Claim-profile and scope-qualifier cases added by step A1 (#3623) and skipped by name until
+# step A4 implements them in Python. `test_loads_every_case_of_the_twelve_sections` asserts that
+# every listed description matches `spec/authorization.json`.
+PENDING_A4: dict[str, tuple[str, ...]] = {
+    "challenges": (
+        "401, no token, with scopeQualifier",
+        "403, two missing scopes, with scopeQualifier",
+    ),
+    "metadataDocuments": ("qualified scopes_supported",),
+    "scopeClaims": (
+        "with qualifier, qualified scopes are read as bare",
+        "with qualifier, bare scopes are read as bare",
+        "with qualifier, qualified and bare duplicate counts once at first place",
+        "with qualifier, a token equal to the qualifier alone is dropped",
+        "with qualifier and prefix todo, qualified scope outside the prefix is not counted",
+        "with qualifier and prefix todo, limit is counted after stripping the qualifier",
+    ),
+    "jwtHeaders": (
+        "typ JWT admitted by a JWT profile",
+        "typ jwt in lower case admitted by a JWT profile",
+        "typ at+jwt refused by a JWT-only profile",
+        "typ application/at+jwt admitted by a profile listing at+jwt and JWT",
+        "typ JWT admitted by a profile listing at+jwt and JWT",
+        "no typ refused under a JWT profile",
+    ),
+    "claims": (
+        "profile audience: GUID accepted byte-equal, credentials.resource stays the resource",
+        "profile audience: GUID in another case refused",
+        "profile audience: array of one matching string accepted",
+        "profile audience: array of two strings refused",
+        "profile tokenIdClaim uti and clientIdClaim azp read",
+        "profile clientIdClaim appid read",
+        "profile tokenIdClaim uti: missing jti accepted",
+        "profile tokenIdClaim uti: missing uti refused with claims even when jti is present",
+        "profile scopeClaims scp and roles joined in order with repeats counted once",
+        "profile scopeClaims roles: non-array is scope-malformed",
+        "profile scopeClaims roles: bad scope token element is scope-malformed",
+        "JWT profile: no scope claim present is refused with claims",
+        "JWT profile: roles with nonce is refused with claims",
+        "JWT profile: roles with at_hash is refused with claims",
+        "JWT profile: roles with c_hash is refused with claims",
+        "JWT profile: empty scp passes with no scopes",
+        "Entra-shaped profile with scopeQualifier strips and deduplicates across scp and roles",
+    ),
+}
+
+
+def _uses_a1_fields(section: str, case: dict[str, Any]) -> bool:
+    if section == "challenges":
+        return "scopeQualifier" in case
+    if section == "metadataDocuments":
+        return "scopeQualifier" in case.get("options", {})
+    if section == "scopeClaims":
+        return "qualifier" in case
+    if section == "jwtHeaders":
+        return "profile" in case
+    if section == "claims":
+        cfg = case.get("config") or {}
+        return "profile" in cfg or "scopeQualifier" in cfg
+    return False
+
 
 def test_loads_every_case_of_the_twelve_sections() -> None:
     counts = [
@@ -57,7 +118,12 @@ def test_loads_every_case_of_the_twelve_sections() -> None:
             "inputDigests",
         )
     ]
-    assert counts == [19, 5, 4, 3, 20, 22, 24, 17, 43, 8, 7, 5]
+    assert counts == [19, 7, 4, 4, 20, 28, 30, 17, 61, 8, 7, 5]
+    for section, pending in PENDING_A4.items():
+        derived = tuple(
+            case["description"] for case in CASES[section] if _uses_a1_fields(section, case)
+        )
+        assert derived == pending, f"pending A4 skip list in {section} drifted"
 
 
 @pytest.mark.parametrize(
@@ -102,6 +168,8 @@ def test_bearer_rejects_trailing_newline() -> None:
     "case", CASES["challenges"], ids=[case["description"] for case in CASES["challenges"]]
 )
 def test_challenge_cases(case: dict[str, Any]) -> None:
+    if case["description"] in PENDING_A4["challenges"]:
+        pytest.skip(f"pending Python step A4 (#3623): {case['description']}")
     metadata = create_protected_resource(
         case["resource"],
         ["https://auth.example.com"],
@@ -131,6 +199,8 @@ def test_metadata_url_cases(case: dict[str, Any]) -> None:
     ids=[case["description"] for case in CASES["metadataDocuments"]],
 )
 def test_metadata_document_cases(case: dict[str, Any]) -> None:
+    if case["description"] in PENDING_A4["metadataDocuments"]:
+        pytest.skip(f"pending Python step A4 (#3623): {case['description']}")
     opts = case["options"]
     metadata = create_protected_resource(
         opts["resource"],
@@ -153,6 +223,8 @@ def test_audience_cases(case: dict[str, Any]) -> None:
     "case", CASES["scopeClaims"], ids=[case["description"] for case in CASES["scopeClaims"]]
 )
 def test_scope_claim_cases(case: dict[str, Any]) -> None:
+    if case["description"] in PENDING_A4["scopeClaims"]:
+        pytest.skip(f"pending Python step A4 (#3623): {case['description']}")
     scope = case.get("scope", _ABSENT)
     result = parse_scope_claim(scope, case["prefix"], case["limit"])
     if "refused" in case:
@@ -167,6 +239,8 @@ def test_scope_claim_cases(case: dict[str, Any]) -> None:
     "case", CASES["jwtHeaders"], ids=[case["description"] for case in CASES["jwtHeaders"]]
 )
 def test_jwt_header_cases(case: dict[str, Any]) -> None:
+    if case["description"] in PENDING_A4["jwtHeaders"]:
+        pytest.skip(f"pending Python step A4 (#3623): {case['description']}")
     result = check_jws_header(case["header"], case["algorithms"])
     if case["expected"] == "accepted":
         assert result.ok is True
@@ -200,6 +274,8 @@ def _rules_from_config(config: dict[str, Any]):
     "case", CASES["claims"], ids=[case["description"] for case in CASES["claims"]]
 )
 def test_claims_cases(case: dict[str, Any]) -> None:
+    if case["description"] in PENDING_A4["claims"]:
+        pytest.skip(f"pending Python step A4 (#3623): {case['description']}")
     config = {**CASES["config"], **(case.get("config") or {})}
     result = check_claims(
         case["claims"],

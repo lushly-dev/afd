@@ -331,6 +331,10 @@
 			"label": "MCP authorization: scopes, resolver, 403 and hidden commands ([`spec/authorization.md`](../spec/authorization.md), M6)"
 		},
 		{
+			"id": "mcp.auth.claim-profiles",
+			"label": "MCP authorization: issuer claim profiles and scope qualifier ([`spec/authorization.md`](../spec/authorization.md#m33-the-claim-profile), M3.2, M3.3, M5–M7; [#3623](https://github.com/lushly-dev/afd/issues/3623))"
+		},
+		{
 			"id": "mcp.auth.combined",
 			"label": "MCP authorization ([`authorization.md`](./authorization.md), M1 to M7): no token → 401 with `resource_metadata`; each token rule → 401 and nothing runs; both RFC 9728 URLs serve one document; a missing scope on `tools/call`, `afd-call` or any `afd-batch` step → one 403 naming every missing scope before dispatch; `tools/list` filtered with `cacheScope: \"private\"`; no handler sees the token; stdio unchanged"
 		},
@@ -775,6 +779,9 @@
 				},
 				{
 					"capability": "mcp.auth.scopes"
+				},
+				{
+					"capability": "mcp.auth.claim-profiles"
 				},
 				{
 					"capability": "mcp.confirmation-principal-binding"
@@ -1227,6 +1234,11 @@
 					"capability": "mcp.auth.verification",
 					"label": "Protected-resource metadata (M7)",
 					"view": "auth-m7"
+				},
+				{
+					"capability": "mcp.auth.claim-profiles",
+					"label": "Issuer claim profiles and scope qualifier ([M3.2](#m32-the-scope-claim), [M3.3](#m33-the-claim-profile), M5 to M7)",
+					"view": "auth-profiles"
 				},
 				{
 					"capability": "mcp.confirmation-principal-binding",

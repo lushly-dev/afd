@@ -562,6 +562,14 @@
 			},
 			"evidence": ["docs/features/complete/cpp-support/proposal.md"]
 		},
+		"mcp.auth.claim-profiles": {
+			"status": "na",
+			"note": "no HTTP server in the library",
+			"views": {
+				"auth-profiles": "no HTTP server"
+			},
+			"evidence": ["docs/features/complete/cpp-support/proposal.md"]
+		},
 		"mcp.auth.combined": {
 			"status": "na",
 			"note": "(no HTTP server)",

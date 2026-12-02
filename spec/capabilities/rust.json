@@ -512,6 +512,15 @@
 				"packages/rust/tests/server_auth_pre_dispatch.rs"
 			]
 		},
+		"mcp.auth.claim-profiles": {
+			"status": "planned",
+			"note": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A2; cases skipped by name in `tests/authorization_cases.rs`)",
+			"views": {
+				"auth-profiles": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A2)"
+			},
+			"issue": "#3623",
+			"evidence": ["packages/rust/tests/authorization_cases.rs"]
+		},
 		"mcp.auth.combined": {
 			"status": "yes",
 			"note": "(Umbel phase 5 step 0b, `server-auth`: `tests/server_auth.rs`, `tests/server_auth_hardening.rs`, `tests/auth_verifier.rs`, `tests/authorization_cases.rs`, `tests/auth_canary.rs`)",
