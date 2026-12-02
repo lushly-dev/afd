@@ -56,6 +56,7 @@ pub const KEYCHAIN_MISSING: &str = "MOUNT_KEYCHAIN_MISSING";
 
 type Reply = Result<Value, &'static str>;
 type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Reply>>>>;
+pub(super) type ToolHeaders = Mutex<HashMap<String, Vec<crate::era::ParamHeaderDecl>>>;
 /// Where a server's notification goes: `notify::script` and the main webview.
 pub type Notify = Arc<dyn Fn(u64, Value) + Send + Sync>;
 type KeychainReader = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
@@ -534,6 +535,7 @@ enum Connection {
         transport: HttpTransport,
         bearer: StdRwLock<Option<String>>,
         session: Mutex<Option<String>>,
+        tool_headers: ToolHeaders,
     },
     Stdio {
         child: Mutex<Child>,
@@ -798,6 +800,7 @@ impl Mounts {
                     transport,
                     bearer: StdRwLock::new(resolved_bearer),
                     session: Mutex::new(None),
+                    tool_headers: Mutex::new(HashMap::new()),
                 }
             }
             Access::Stdio(StdioAccess { command, cwd, .. }) => {
@@ -858,6 +861,7 @@ impl Mounts {
                 transport,
                 bearer,
                 session,
+                tool_headers,
             } => {
                 let current_bearer = bearer
                     .read()
@@ -871,6 +875,7 @@ impl Mounts {
                             url,
                             current_bearer.as_deref(),
                             session,
+                            tool_headers,
                             &message,
                             encoded,
                             notify,
@@ -891,6 +896,7 @@ impl Mounts {
                             conn,
                             current_bearer.as_deref(),
                             session,
+                            tool_headers,
                             &message,
                             encoded,
                             notify,
@@ -1081,6 +1087,34 @@ async fn send_stdio(
     answer.map_err(|_| UNREACHABLE)?.map_err(|_| UNREACHABLE)?
 }
 
+/// Looks up cached `x-mcp-header` declarations for a `tools/call` request.
+pub(super) async fn param_decls_for(
+    message: &Value,
+    tool_headers: &ToolHeaders,
+) -> Option<Vec<crate::era::ParamHeaderDecl>> {
+    if message.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    let name = message
+        .get("params")
+        .and_then(|params| params.get("name"))
+        .and_then(Value::as_str)?;
+    tool_headers.lock().await.get(name).cloned()
+}
+
+/// Records `x-mcp-header` declarations (and excludes invalid SEP-2243 tools) when a modern
+/// `tools/list` response arrives on either plain or verified HTTP.
+pub(super) async fn record_if_tools_list(
+    is_modern: bool,
+    message: &Value,
+    response: &mut Value,
+    tool_headers: &ToolHeaders,
+) {
+    if is_modern && message.get("method").and_then(Value::as_str) == Some("tools/list") {
+        crate::era::record_tools_list(&mut *tool_headers.lock().await, message, response);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_http(
     handle: u64,
@@ -1088,13 +1122,17 @@ async fn send_http(
     url: &str,
     bearer: Option<&str>,
     session: &Mutex<Option<String>>,
+    tool_headers: &ToolHeaders,
     message: &Value,
     encoded: Vec<u8>,
     notify: Notify,
 ) -> Result<Value, &'static str> {
-    // MCP 2026-07-28's headers, from the message itself (`era`), for a request the page opened on that era; it is
-    // stateless, so it carries no session (phase 5 specification, 7.2; #2137).
-    let modern = crate::era::headers(message)?;
+    // MCP 2026-07-28's headers, from the message itself (`era`) and any `x-mcp-header` declarations
+    // cached from `tools/list`, for a request the page opened on that era; it is stateless, so it
+    // carries no session (phase 5 specification, 7.2; #2137, #3583).
+    let param_decls = param_decls_for(message, tool_headers).await;
+    let modern = crate::era::headers_with_params(message, param_decls.as_deref())?;
+    let is_modern = modern.is_some();
     let mut request = client
         .post(url)
         .header("Accept", "application/json, text/event-stream")
@@ -1103,7 +1141,7 @@ async fn send_http(
     if let Some(bearer) = bearer {
         request = request.bearer_auth(bearer);
     }
-    let held = if modern.is_some() {
+    let held = if is_modern {
         None
     } else {
         session.lock().await.clone()
@@ -1112,7 +1150,7 @@ async fn send_http(
         request = request.header("Mcp-Session-Id", id);
     }
     for (name, value) in modern.into_iter().flatten() {
-        request = request.header(name, value);
+        request = request.header(name.as_ref(), value);
     }
     let response = request.send().await.map_err(|_| UNREACHABLE)?;
     let status = response.status();
@@ -1160,10 +1198,11 @@ async fn send_http(
         bytes.extend_from_slice(&chunk);
         if stream {
             while let Some(event) = next_event(&mut bytes) {
-                let Some(value) = event_data(&event)? else {
+                let Some(mut value) = event_data(&event)? else {
                     continue;
                 };
                 if response_id(&value).is_some() && value.get("id") == message.get("id") {
+                    record_if_tools_list(is_modern, message, &mut value, tool_headers).await;
                     return Ok(value);
                 }
                 if is_notification(&value) {
@@ -1179,8 +1218,9 @@ async fn send_http(
             Ok(Value::Null)
         };
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| RESULT_INVALID)?;
+    let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| RESULT_INVALID)?;
     if response_id(&value).is_some() && value.get("id") == message.get("id") {
+        record_if_tools_list(is_modern, message, &mut value, tool_headers).await;
         Ok(value)
     } else {
         Err(RESULT_INVALID)
@@ -1232,6 +1272,7 @@ async fn close(connection: &Connection) -> Result<(), &'static str> {
             transport,
             bearer,
             session,
+            ..
         } => {
             if let Some(id) = session.lock().await.take() {
                 let current_bearer = bearer

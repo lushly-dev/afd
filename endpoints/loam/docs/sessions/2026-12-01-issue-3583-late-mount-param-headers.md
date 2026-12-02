@@ -1,0 +1,8 @@
+# Session 2026-12-01: Issue #3583 (late mount transport close, `Mcp-Param-*` headers, `deployment check --discover`)
+
+- **Issue:** [#3583](https://github.com/lushly-dev/afd/issues/3583) (Phase 5 exit follow-up from `phases/5-copilot/spec.md#follow-ups`, 2026-11-22 rows for #2137 & step 5).
+- **Changes:**
+  1. `endpoints/loam/packages/kernel/src/apps/mounted.ts`: closed any transport that `ports.mountTransport` resolves after the 10 s discovery deadline (`DISCOVERY_DEADLINE_MS`) has already rejected `raced(...)`, preventing handle/child leaks and unhandled rejections.
+  2. `endpoints/loam/packages/desktop/src-tauri/src/{era.rs,mounts.rs,mounts_proof.rs}`: added SEP-2243 `x-mcp-header` scanning (iterative, bounded), invalid-tool exclusion from `tools/list`, and `Mcp-Param-*` header emission on MCP 2026-07-28 `tools/call` across both plain HTTP (`send_http`) and verified loopback HTTP (`send_verified_http`), keeping `logging.rs` TRACE spans off.
+  3. `endpoints/loam/packages/deployment/src/{discover-approvals.ts,deployment-analysis.ts,deployment.ts}` and `endpoints/loam/packages/cli/src/{cli.ts,commands.ts,deployment.ts}`: added optional `--discover` / injectable `DiscoveryPort` to `analyzeDeployment` and `loam deployment check` so `approvals = "shell"` held commands lacking a `preview` (`INSTANCE_APPROVAL_UNRELEASED`) or invalid previews (`INSTANCE_PREVIEW_INVALID`) are refused before deployment without modifying `app-manifest.v4.json`.
+- **Verification:** `loam-deployment`, `loam-cli`, `loam-kernel` (`mounted.test.ts`), `era.rs` standalone `rustc --test`, `cargo fmt --check`, and `pnpm verify` (full Tauri `cargo test` skipped locally due to missing `libdbus-1-dev` / `glib-2.0` on this Linux container; verified in CI `loam-desktop.yml`).

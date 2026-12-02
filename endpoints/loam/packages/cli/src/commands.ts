@@ -109,13 +109,14 @@ export const appPackCommand = defineCommand({
 export const deploymentCheckCommand = defineCommand({
 	name: 'deployment-check',
 	title: 'Check a deployment',
-	description: 'Validate a deployment file and its packages, writing nothing.',
-	input: z.object({ file: z.string() }),
+	description:
+		'Validate a deployment file and its packages, writing nothing; with --discover, also discovers `approvals = "shell"` instances to refuse held commands lacking a preview.',
+	input: z.object({ file: z.string(), discover: z.boolean().optional() }),
 	mutation: false,
 	expose: EXPOSE,
-	async handler({ file }) {
+	async handler({ file, discover }) {
 		const { refusals, instanceRefusals, warnings, notices, instances, packs } =
-			await analyzeDeployment(file, { desktop: {} });
+			await analyzeDeployment(file, { desktop: {}, ...(discover ? { discover: true } : {}) });
 		const all = [...refusals, ...instanceRefusals];
 		if (all.length > 0) return refused(all, { warnings, notices });
 		return success(

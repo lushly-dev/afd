@@ -1234,7 +1234,17 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			const route = entry.route;
 			if (route === undefined) throw new MountFailure('MOUNT_UNREACHABLE');
 			const url = new URL(route, ports.baseUrl).href;
-			next = await raced(ports.mountTransport(entry as ProjectionMountedV1, url), signal);
+			// A transport that resolves after the discovery deadline has already rejected `raced` is closed
+			// immediately so it never leaks a handle or child process (#3583).
+			const opening = ports.mountTransport(entry as ProjectionMountedV1, url).then((made) => {
+				if (signal.aborted) {
+					void made.close().catch(() => {});
+					throw signal.reason;
+				}
+				return made;
+			});
+			void opening.catch(() => {});
+			next = await raced(opening, signal);
 			// Disposed while the transport was made: it is closed before it connects (#2137's re-review).
 			if (disposed) {
 				await next.close().catch(() => {});

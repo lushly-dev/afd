@@ -25,6 +25,11 @@ import {
 	readDeployment,
 	readManifest,
 } from '@lushly-dev/loam-manifest/validate';
+import {
+	approvalsDiscoveryFindings,
+	type DiscoveryPort,
+	discoverMountedInstance,
+} from './discover-approvals.js';
 import type { ResolvedPackEffect } from './pack-check.js';
 import { resolvePackForDeployment } from './pack-resolve.js';
 import { parseManifestToml } from './toml.js';
@@ -489,6 +494,12 @@ export interface AnalyzeDeploymentOptions {
 	 * do. The hosted server reads a file as written.
 	 */
 	desktop?: { platform?: NodeJS.Platform };
+	/**
+	 * Optional live discovery for `approvals = "shell"` mounted instances (phase 5 specification, #3583):
+	 * refuses held commands lacking a `preview` (and invalid previews) before deployment. Pass `true` for
+	 * the built-in HTTP/stdio discovery client, or a custom {@link DiscoveryPort} for tests.
+	 */
+	discover?: boolean | DiscoveryPort;
 }
 
 /** `--host` against the file's own kind (3.3): a finding, or the file with the kind set, or as it was. */
@@ -578,6 +589,7 @@ export async function analyzeDeployment(
 	const instances: InstanceEffect[] = [];
 	const mounts: MountAccess[] = [];
 	const stdioMounts: StdioMountAccess[] = [];
+	const credentialRefused = new Set<string>();
 	const desktop = read.host === 'desktop';
 	const fromBase = (path: string) => (isAbsolute(path) ? path : resolve(base, path));
 	for (const [id, entry] of Object.entries(deployment.apps)) {
@@ -657,7 +669,10 @@ export async function analyzeDeployment(
 		}
 		if (mounted && effect.transport !== 'stdio') {
 			const credential = await readCredential(id, entry, base);
-			if (credential.finding) refusals.push(credential.finding);
+			if (credential.finding) {
+				refusals.push(credential.finding);
+				credentialRefused.add(id);
+			}
 			if (entry.url !== undefined) {
 				mounts.push({
 					instance: id,
@@ -734,6 +749,35 @@ export async function analyzeDeployment(
 	}
 	warnings.push(...instances.flatMap(projectWarnings));
 	refusals.push(...(await secretsServed(config, deployment, instances, packs)));
+	if (options.discover) {
+		const discoverPort: DiscoveryPort =
+			typeof options.discover === 'function' ? options.discover : discoverMountedInstance;
+		const mountById = new Map(mounts.map((mount) => [mount.instance, mount]));
+		const stdioById = new Map(stdioMounts.map((stdio) => [stdio.instance, stdio]));
+		for (const effect of instances) {
+			if (
+				!effect.mounted ||
+				refusedInstances.has(effect.id) ||
+				credentialRefused.has(effect.id) ||
+				!('approvals' in effect.entry) ||
+				effect.entry.approvals !== 'shell'
+			) {
+				continue;
+			}
+			const mount = mountById.get(effect.id);
+			const stdio = stdioById.get(effect.id);
+			const discovered = await discoverPort({
+				instance: effect.id,
+				entry: effect.entry,
+				...(effect.manifest ? { manifest: effect.manifest } : {}),
+				...(effect.prefix !== undefined ? { prefix: effect.prefix } : {}),
+				...(effect.transport !== undefined ? { transport: effect.transport } : {}),
+				...(mount ? { mount } : {}),
+				...(stdio ? { stdio } : {}),
+			});
+			instanceRefusals.push(...approvalsDiscoveryFindings(effect, discovered));
+		}
+	}
 	return {
 		refusals,
 		instanceRefusals,
