@@ -7,7 +7,7 @@ npm install --save-dev @lushly-dev/violet-cli@preview
 npx --no -- violet --help
 ```
 
-Not on npm yet ([#42](https://github.com/lushly-dev/violet/issues/42)): until the first release, link a local build. `--no` stops npx downloading `violet`, an unrelated npm package, and `--` passes flags such as `--from` and `--json` to Violet instead of npx.
+Published to npm as a preview: install the `preview` tag as above, since `latest` is a placeholder without the CLI. `--no` stops npx downloading `violet`, an unrelated npm package, and `--` passes flags such as `--from` and `--json` to Violet instead of npx.
 
 Export a node tree kept as DTCG files in your repo, with no database (one node per file, each naming its parent under `$extensions["dev.lushly.violet"]`):
 
@@ -28,7 +28,7 @@ A node file is DTCG JSON. The node ID defaults to the file name without `.tokens
 
 Settings: `node`, `parent`, `type`, `includes`, and `tiers: true` to read top-level `global` / `semantic` / `component` groups as token tiers (left out of IDs and aliases). Every `*.json` under the directory is read, and aliases resolve in the context of the exported node.
 
-`violet cicd setup -n <node>` writes GitHub workflows that run these steps in CI: `tokens-validate.yml` on pull requests, `tokens-release.yml` on `tokens-v*` tags, and `tokens-sync.yml`, which fetches exports from a hosted Violet API instead (`--templates sync,validate,release,snapshot`, `--tokens-dir`, `--output`, `--force`; `--json` lists the next steps).
+`violet cicd setup -n <node>` writes GitHub workflows that run these steps in CI: `tokens-validate.yml` on pull requests, `tokens-release.yml` on `tokens-v*` tags, and `tokens-sync.yml`, which fetches exports from a hosted Violet API instead, daily at 04:41 UTC as well as on a manual run or a `violet_tokens_updated` repository dispatch (`--templates sync,validate,release,snapshot`, `--tokens-dir`, `--output`, `--force`; `--json` lists the next steps).
 
 `--theme-map` is a JSON object mapping FenUI semantic names to color token IDs, e.g. `{ "surfacePanel": "color.bg" }`.
 

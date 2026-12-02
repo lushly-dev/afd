@@ -1642,6 +1642,24 @@ describe('CLI behaviour', () => {
 			expect(JSON.parse(logs.join('\n')).data.templates).toEqual(['sync', 'validate']);
 		});
 
+		it('tells the snapshot runner to install the preview tag, not the placeholder on latest', async () => {
+			await run(
+				'--json',
+				'cicd',
+				'setup',
+				'-t',
+				'snapshot',
+				'-n',
+				'global',
+				'-o',
+				path.join(tmpDir, 'wf'),
+			);
+			const { data } = JSON.parse(logs.join('\n'));
+			expect(data.nextSteps.join('\n')).toContain(
+				'@lushly-dev/violet-cli@preview and better-sqlite3',
+			);
+		});
+
 		it('writes the workflows and reports next steps with --json', async () => {
 			const outDir = path.join(tmpDir, 'wf');
 
@@ -1668,9 +1686,21 @@ describe('CLI behaviour', () => {
 				'tokens-validate.yml',
 			]);
 			const steps = result.data.nextSteps.join('\n');
-			expect(steps).toContain('npm install --save-dev @lushly-dev/violet-cli');
-			expect(steps).toContain('not on npm yet');
+			expect(steps).toContain('npm install --save-dev @lushly-dev/violet-cli@preview');
+			expect(steps).toContain('published to npm as a preview');
+			expect(steps).not.toContain('not on npm yet');
 			expect(steps).toContain('VIOLET_API_URL');
+			expect(steps).toContain("syncs node 'brand' daily at 04:41 UTC");
+			// The sync workflow also runs on its own, not only on a manual or external dispatch
+			const sync = parseYaml(fs.readFileSync(path.join(outDir, 'tokens-sync.yml'), 'utf-8'));
+			expect(Object.keys(sync.on).sort()).toEqual([
+				'repository_dispatch',
+				'schedule',
+				'workflow_dispatch',
+			]);
+			expect(sync.on.schedule).toEqual([{ cron: '41 4 * * *' }]);
+			// A scheduled run has no input or payload, so it falls back to the node given to setup
+			expect(sync.env.NODE_ID).toContain("|| 'brand' }}");
 			expect(steps).not.toContain('dashboard');
 			// No Style Dictionary config or npm scripts the workflows depend on
 			expect(fs.existsSync('style-dictionary.config.js')).toBe(false);

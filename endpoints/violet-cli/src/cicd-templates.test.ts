@@ -61,8 +61,9 @@ describe('cicd setup workflow templates', () => {
 			expect(content).toContain(
 				'npx --no -- violet --from "$VIOLET_TOKENS_DIR" cicd validate --node "$VIOLET_NODE"',
 			);
-			expect(content).toContain(`npm install --save-dev ${CLI_PACKAGE}`);
-			expect(content).toContain('not on npm yet');
+			expect(content).toContain(`npm install --save-dev ${CLI_PACKAGE}@preview`);
+			expect(content).toContain('published to npm as a preview');
+			expect(content).not.toContain('not on npm yet');
 			expect(content).not.toContain('VIOLET_API_KEY');
 		},
 	);
@@ -91,6 +92,8 @@ describe('cicd setup workflow templates', () => {
 		expect(workflows.snapshot).not.toContain('uses:');
 		expect(job.steps[0].run).not.toContain('--from');
 		expect(workflows.snapshot).toContain('indefinitely');
+		// latest is a placeholder without the CLI, so the runner's install hint names the preview tag
+		expect(workflows.snapshot).toContain(`Install ${CLI_PACKAGE}@preview with better-sqlite3`);
 	});
 
 	// These cases run the step under bash as a Linux runner does; Windows has none (#1437).
@@ -164,6 +167,111 @@ describe('cicd setup workflow templates', () => {
 		expect(sync).not.toContain('npm ci');
 		expect(sync).not.toContain('npx');
 	});
+
+	linux(
+		'sync pushes its branch only for new tokens and opens a pull request whenever none is open',
+		() => {
+			const step = parseYaml(workflows.sync).jobs.sync.steps.find(
+				(s: { name: string }) => s.name === 'Open a pull request',
+			);
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'violet-sync-pr-'));
+			const git = (cwd: string, ...args: string[]) => {
+				const result = spawnSync('git', args, { cwd, encoding: 'utf-8' });
+				expect(result.status, result.stderr).toBe(0);
+				return result.stdout.trim();
+			};
+			try {
+				const origin = path.join(dir, 'origin.git');
+				const bin = path.join(dir, 'bin');
+				const ghLog = path.join(dir, 'gh.log');
+				const prOpen = path.join(dir, 'pr-open');
+				const refuseCreate = path.join(dir, 'refuse-create');
+				git(dir, 'init', '--quiet', '--bare', '--initial-branch=main', origin);
+				const seed = path.join(dir, 'seed');
+				git(dir, 'clone', '--quiet', origin, seed);
+				fs.writeFileSync(path.join(seed, 'README.md'), 'consumer\n');
+				git(seed, 'add', 'README.md');
+				git(
+					seed,
+					'-c',
+					'user.name=t',
+					'-c',
+					'user.email=t@example.com',
+					'commit',
+					'--quiet',
+					'-m',
+					'init',
+				);
+				git(seed, 'push', '--quiet', 'origin', 'HEAD:main');
+				// gh: reports whether a pull request is open, and refuses pr create while refuse-create exists
+				fs.mkdirSync(bin);
+				fs.writeFileSync(
+					path.join(bin, 'gh'),
+					[
+						'#!/bin/sh',
+						`if [ "$1 $2" = "pr list" ]; then [ -f "${prOpen}" ] && echo 1 || echo 0; exit 0; fi`,
+						`if [ -f "${refuseCreate}" ]; then echo "refused" >&2; exit 1; fi`,
+						`echo "$*" >> "${ghLog}"; touch "${prOpen}"`,
+						'',
+					].join('\n'),
+					{ mode: 0o755 },
+				);
+				// Each run starts from a fresh checkout of main, as actions/checkout gives it
+				let runs = 0;
+				const syncRun = (css: string) => {
+					const work = path.join(dir, `run-${++runs}`);
+					git(dir, 'clone', '--quiet', '--depth', '1', `file://${origin}`, work);
+					fs.mkdirSync(path.join(work, 'src/tokens'), { recursive: true });
+					fs.writeFileSync(path.join(work, 'src/tokens/tokens.css'), css);
+					return spawnSync('bash', ['-e', '-c', step.run], {
+						cwd: work,
+						env: {
+							...process.env,
+							PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+							NODE_ID: 'brand-dark',
+							VIOLET_OUTPUT_DIR: 'src/tokens',
+							GIT_CONFIG_GLOBAL: '/dev/null',
+						},
+						encoding: 'utf-8',
+					});
+				};
+				const branchHead = () => git(origin, 'rev-parse', 'refs/heads/violet/tokens-brand-dark');
+				const created = () =>
+					fs.existsSync(ghLog)
+						? (fs.readFileSync(ghLog, 'utf-8').match(/^pr create/gm) ?? []).length
+						: 0;
+
+				// The first run pushes, but Actions may not create pull requests yet
+				fs.writeFileSync(refuseCreate, '');
+				expect(syncRun(':root { --a: 1; }\n').status).toBe(1);
+				const first = branchHead();
+				expect(created()).toBe(0);
+
+				// Once allowed, the next run with the same tokens opens the pull request without pushing again
+				fs.rmSync(refuseCreate);
+				let result = syncRun(':root { --a: 1; }\n');
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.stdout).toContain('already holds these tokens');
+				expect(branchHead()).toBe(first);
+				expect(created()).toBe(1);
+
+				// While it is open, a run with the same tokens changes nothing
+				result = syncRun(':root { --a: 1; }\n');
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.stdout).toContain('already open');
+				expect(branchHead()).toBe(first);
+				expect(created()).toBe(1);
+
+				// New tokens move the branch and keep the one pull request
+				result = syncRun(':root { --a: 2; }\n');
+				expect(result.status, result.stderr).toBe(0);
+				expect(branchHead()).not.toBe(first);
+				expect(created()).toBe(1);
+			} finally {
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it('sync names native exports with their usual extensions', () => {
 		expect(workflows.sync).toContain('typescript) ext=ts ;;');
