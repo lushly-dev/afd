@@ -21,6 +21,7 @@ use super::checks::{
     clear_store, remove_keys_files, remove_memory_files,
 };
 use super::lane::{check_own, check_standing, import_own, import_standing};
+use super::unresolved::UnresolvedPgStage;
 use super::{enum_to_text, is_memory_empty, is_store_tx_empty};
 use crate::error::{Fail, to_i64};
 use crate::memory::keys::{self, KeyFile, KeyfileExport};
@@ -151,6 +152,7 @@ pub(crate) fn import_archive_verified(
         let mut seen_kind_decls: HashMap<(String, String), ContentHash> = HashMap::new();
         let mut kinds_with_missing_standing: HashSet<(String, String)> = HashSet::new();
         let mut inserted_memory_records: HashSet<String> = HashSet::new();
+        let mut unresolved_pg = UnresolvedPgStage::default();
         let mut mem_store_id: Option<String> = expected_memory_store_id.map(str::to_owned);
         let mut max_change_rev: Rev = 0;
         let mut max_graph_rev: Rev = 0;
@@ -293,7 +295,7 @@ pub(crate) fn import_archive_verified(
                         )?;
                     }
                 }
-                ArchiveItem::MemoryKey { key, .. } => match key {
+                ArchiveItem::MemoryKey { id, key } => match key {
                     ArchiveMemoryKey::Keyfile { store_id: sid } => {
                         if let Some(prev) = &mem_store_id
                             && prev != &sid
@@ -303,16 +305,11 @@ pub(crate) fn import_archive_verified(
                             )
                             .into());
                         }
+                        unresolved_pg.note_keyfile_key(&id)?;
                         mem_store_id = Some(sid);
                     }
-                    ArchiveMemoryKey::Wrapped { .. } => {
-                        if provided_keys.is_none() {
-                            return Err(StoreError::Unsupported(
-                                "the embedded backend cannot import epoch-wrapped memory keys"
-                                    .to_owned(),
-                            )
-                            .into());
-                        }
+                    ArchiveMemoryKey::Wrapped { epoch, wrapped } => {
+                        unresolved_pg.note_wrapped_key(&id, epoch, &wrapped)?;
                     }
                 },
                 ArchiveItem::Memory {
@@ -321,6 +318,7 @@ pub(crate) fn import_archive_verified(
                     state,
                     metadata,
                     sealed,
+                    aad,
                     ..
                 } => {
                     if state == MemoryArchiveState::Live {
@@ -330,6 +328,7 @@ pub(crate) fn import_archive_verified(
                             )
                             .into());
                         }
+                        unresolved_pg.note_memory_live(&id, version, aad, &sealed)?;
                         live_memory.insert(id.clone());
                     } else {
                         if live_memory.contains(&id) {
@@ -479,6 +478,14 @@ pub(crate) fn import_archive_verified(
             if provided_keys.is_none() {
                 check_key_file(&keys_path, mem_store_id.as_deref(), timeout)?;
             }
+            unresolved_pg.finish_and_stage(
+                pending.conn()?,
+                &live_memory,
+                provided_keys,
+                &keys_path,
+                mem_store_id.as_deref(),
+                timeout,
+            )?;
             write_meta_import_in_progress(
                 &tx,
                 &ImportInProgress {
@@ -492,6 +499,7 @@ pub(crate) fn import_archive_verified(
             tx.commit()?;
             Ok(Some((pending, mem_store_id)))
         } else {
+            unresolved_pg.check_empty()?;
             // Set `import_in_progress` briefly when post-import verification is requested so no
             // concurrent writer can commit between `tx.commit()` and the pinned snapshot, and so a
             // digest mismatch or crash rolls back `store.sqlite3` without touching any pre-existing

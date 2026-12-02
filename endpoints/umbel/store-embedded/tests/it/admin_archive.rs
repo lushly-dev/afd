@@ -647,3 +647,537 @@ fn generate_postgres_embedded_v1_fixture() {
     println!("TEST_EMBEDDED_V1_RECORD_KEY_B64 = {b64:?}");
     println!("TEST_EMBEDDED_V1_ARCHIVE_JSON = {json}");
 }
+
+/// #3701: embedded schema v3 stages unresolved PostgreSQL `Wrapped` descriptors and AD v2 mirrors
+/// (`recordMirror` + per-version `versionMirror`), re-emits them verbatim on export, carries them
+/// through D214 `MemoryStore::backup`, and deletes them atomically on `forget`.
+#[test]
+fn unresolved_pg_wrapped_records_and_ad_v2_mirrors_round_trip_backup_and_erase() {
+    use std::collections::HashMap;
+    use umbel_store::archive::{ArchiveMemoryKey, MemoryArchiveState, base64url_encode};
+    use umbel_store::memory::{Invalidate, InvalidationReason};
+    use umbel_store::{MemoryStore, StoreAdmin};
+
+    let src_dir = tempdir().unwrap();
+    let src_backend = EmbeddedBackend::new(src_dir.path(), opts());
+    let src = src_backend.open_space("main").unwrap();
+    let reader = ReaderFilter::tokens(["space", "principal:human:ada"]).unwrap();
+    let t0 = samples::MEMORY_AT;
+
+    // 1. Native AD v1 record (kept as keyfile), 2. Multi-version record (converted to unresolved
+    //    AD v2 + Wrapped epoch 1), 3. Single-version record (converted to unresolved AD v1 +
+    //    Wrapped epoch 3).
+    let e_native = samples::memory_entry(1, "human:ada", &["space"], "native", "native body");
+    let e_v2 = samples::memory_entry(2, "human:ada", &["space"], "pg-v2", "pg v2 body");
+    let e_v1_wrap = samples::memory_entry(3, "human:ada", &["space"], "pg-v1", "pg v1 body");
+    let id_native = e_native.id.clone();
+    let id_v2 = e_v2.id.clone();
+    let id_v1_wrap = e_v1_wrap.id.clone();
+
+    src.memory
+        .write(samples::memory_batch(t0, vec![e_native, e_v2, e_v1_wrap]))
+        .unwrap();
+    src.memory
+        .invalidate(
+            Invalidate {
+                id: id_v2.clone(),
+                by: "human:ada".into(),
+                at: t0 + 10,
+                valid_until: t0 + 5,
+                reason: InvalidationReason::Outdated,
+                note: Some("v2 note".into()),
+                trace_id: Some("tr-inv".into()),
+                expect_version: None,
+            },
+            &reader,
+        )
+        .unwrap();
+
+    let mut items = Vec::new();
+    src.admin
+        .export(&mut |item| {
+            items.push(item);
+            Ok(())
+        })
+        .unwrap();
+
+    let mut ep1_bytes = [0x11_u8; 73];
+    ep1_bytes[0] = 0x01;
+    let mut ep3_bytes = [0x33_u8; 73];
+    ep3_bytes[0] = 0x01;
+    let wrapped_ep1 = base64url_encode(&ep1_bytes);
+    let wrapped_ep3 = base64url_encode(&ep3_bytes);
+    let record_mirror_b64 = base64url_encode(b"encrypted-record-mirror-v2");
+    let ver1_mirror_b64 = base64url_encode(b"encrypted-version-mirror-1");
+    let ver2_mirror_b64 = base64url_encode(b"encrypted-version-mirror-2");
+
+    for item in &mut items {
+        match item {
+            ArchiveItem::Memory {
+                id,
+                version,
+                state: MemoryArchiveState::Live,
+                sealed,
+                aad,
+                ..
+            } if id == &id_v2 => {
+                *aad = 2;
+                sealed.insert("recordMirror".to_owned(), record_mirror_b64.clone());
+                let vm = if *version == 1 {
+                    ver1_mirror_b64.clone()
+                } else {
+                    ver2_mirror_b64.clone()
+                };
+                sealed.insert("versionMirror".to_owned(), vm);
+            }
+            ArchiveItem::MemoryKey { id, key } if id == &id_v2 => {
+                *key = ArchiveMemoryKey::Wrapped {
+                    epoch: 1,
+                    wrapped: wrapped_ep1.clone(),
+                };
+            }
+            ArchiveItem::MemoryKey { id, key } if id == &id_v1_wrap => {
+                *key = ArchiveMemoryKey::Wrapped {
+                    epoch: 3,
+                    wrapped: wrapped_ep3.clone(),
+                };
+            }
+            _ => {}
+        }
+    }
+
+    // Export only the native record's key into the target keyfile (simulating PG -> Embedded where
+    // epoch 2 was re-sealed to keyfile and epochs 1 & 3 were missing).
+    let src_keys_path = src_dir.path().join("main/store/memory.keys");
+    let mut exported_keys = umbel_store_embedded::read_keyfile_entries(
+        &src_keys_path,
+        None,
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    let mut partial_entries = HashMap::new();
+    partial_entries.insert(
+        id_native.clone(),
+        exported_keys.entries.remove(&id_native).unwrap(),
+    );
+    let partial_bundle = umbel_store_embedded::KeyfileExport {
+        store_id: exported_keys.store_id.clone(),
+        entries: partial_entries,
+    };
+
+    let dst_dir = tempdir().unwrap();
+    let dst_backend = EmbeddedBackend::new(dst_dir.path(), opts());
+    let dst = dst_backend.open_space_concrete("main").unwrap();
+    dst.admin
+        .import_with_memory_keys(
+            &mut items.clone().into_iter().map(Ok),
+            Some(&partial_bundle),
+        )
+        .expect("import mixed keyfile + unresolved PG wrapped records");
+
+    // Native record is readable; unresolved PG records remain unreadable in embedded memory.
+    let native_got = dst
+        .sqlite_memory
+        .get(&id_native, AsOf::at(t0), ReadFlags::at(t0), &reader)
+        .expect("native read")
+        .expect("native present");
+    assert_eq!(native_got.text, "native body");
+
+    // Export from embedded must preserve Wrapped descriptors, aad=2, and mirrors verbatim.
+    let snap = dst.admin.snapshot().unwrap();
+    let first_digest = snap.archive_digest().unwrap();
+    let mut reexported = Vec::new();
+    snap.export(&mut |item| {
+        reexported.push(item);
+        Ok(())
+    })
+    .unwrap();
+    drop(snap);
+
+    assert!(reexported.iter().any(|i| matches!(
+        i,
+        ArchiveItem::Memory { id, version: 1, aad: 2, sealed, .. }
+            if id == &id_v2
+                && sealed.get("recordMirror") == Some(&record_mirror_b64)
+                && sealed.get("versionMirror") == Some(&ver1_mirror_b64)
+    )));
+    assert!(reexported.iter().any(|i| matches!(
+        i,
+        ArchiveItem::Memory { id, version: 2, aad: 2, sealed, .. }
+            if id == &id_v2
+                && sealed.get("recordMirror") == Some(&record_mirror_b64)
+                && sealed.get("versionMirror") == Some(&ver2_mirror_b64)
+    )));
+    assert!(reexported.iter().any(|i| matches!(
+        i,
+        ArchiveItem::Memory { id, version: 1, aad: 1, sealed, .. }
+            if id == &id_v1_wrap
+                && !sealed.contains_key("recordMirror")
+                && !sealed.contains_key("versionMirror")
+    )));
+    assert!(reexported.iter().any(|i| matches!(
+        i,
+        ArchiveItem::MemoryKey { id, key: ArchiveMemoryKey::Wrapped { epoch: 1, wrapped } }
+            if id == &id_v2 && wrapped == &wrapped_ep1
+    )));
+    assert!(reexported.iter().any(|i| matches!(
+        i,
+        ArchiveItem::MemoryKey { id, key: ArchiveMemoryKey::Wrapped { epoch: 3, wrapped } }
+            if id == &id_v1_wrap && wrapped == &wrapped_ep3
+    )));
+    assert!(reexported.iter().any(|i| matches!(
+        i,
+        ArchiveItem::MemoryKey { id, key: ArchiveMemoryKey::Keyfile { store_id } }
+            if id == &id_native && store_id == &exported_keys.store_id
+    )));
+
+    // Re-importing the re-exported archive into a third embedded space preserves the exact
+    // `archive_digest` (even without `memory.keys`).
+    let third_dir = tempdir().unwrap();
+    let third_backend = EmbeddedBackend::new(third_dir.path(), opts());
+    let third = third_backend.open_space("main").unwrap();
+    third
+        .admin
+        .import(&mut reexported.into_iter().map(Ok))
+        .expect("re-import without keyfile");
+    let third_digest = third.admin.snapshot().unwrap().archive_digest().unwrap();
+    assert_eq!(third_digest, first_digest);
+
+    // D214 physical `MemoryStore::backup` copies `unresolved_pg_records` and
+    // `unresolved_pg_versions` alongside `records` and `versions`.
+    let phys_dir = tempdir().unwrap();
+    let receipt = dst.sqlite_memory.backup(phys_dir.path()).expect("backup");
+    let bconn = rusqlite::Connection::open(&receipt.file).expect("open backup");
+    let b_ver: u32 = bconn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(b_ver, umbel_store_embedded::MEMORY_SCHEMA_VERSION);
+    let b_rec_count: i64 = bconn
+        .query_row("SELECT COUNT(*) FROM unresolved_pg_records", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let b_ver_count: i64 = bconn
+        .query_row("SELECT COUNT(*) FROM unresolved_pg_versions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(b_rec_count, 2);
+    assert_eq!(b_ver_count, 2);
+    drop(bconn);
+
+    // Forgetting an unresolved PG record removes its staging rows atomically.
+    let fg = dst
+        .sqlite_memory
+        .forget(Forget {
+            owner: "human:ada".into(),
+            equivalents: Vec::new(),
+            selector: ForgetSelector::Ids(vec![id_v2.clone()]),
+            at: t0 + 20,
+            trace_id: Some("tr-fg-unresolved".into()),
+        })
+        .expect("forget unresolved PG record");
+    assert_eq!(fg.erased, 1);
+
+    let mem_conn = rusqlite::Connection::open(dst_dir.path().join("main/store/memory.sqlite3"))
+        .expect("open live memory.sqlite3");
+    let rem_rec: i64 = mem_conn
+        .query_row(
+            "SELECT COUNT(*) FROM unresolved_pg_records WHERE id = ?1",
+            [&id_v2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let rem_ver: i64 = mem_conn
+        .query_row(
+            "SELECT COUNT(*) FROM unresolved_pg_versions WHERE id = ?1",
+            [&id_v2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rem_rec, 0, "forget must remove unresolved_pg_records row");
+    assert_eq!(rem_ver, 0, "forget must remove unresolved_pg_versions rows");
+    let kept_rec: i64 = mem_conn
+        .query_row(
+            "SELECT COUNT(*) FROM unresolved_pg_records WHERE id = ?1",
+            [&id_v1_wrap],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept_rec, 1, "unrelated unresolved PG record must remain");
+}
+
+/// #3701: embedded archive import rejects malformed `aad`, missing/unexpected mirrors, cross-version
+/// mirror mismatches, `aad=2` paired with `Keyfile`, and orphan `Wrapped` keys, rolling back cleanly.
+#[test]
+fn unresolved_pg_import_rejects_tampered_aad_mirrors_and_orphan_wrapped_keys() {
+    use umbel_store::archive::{ArchiveMemoryKey, MemoryArchiveState, base64url_encode};
+    use umbel_store::memory::{Invalidate, InvalidationReason};
+
+    let src_dir = tempdir().unwrap();
+    let src_backend = EmbeddedBackend::new(src_dir.path(), opts());
+    let src = src_backend.open_space("main").unwrap();
+    let reader = ReaderFilter::tokens(["space", "principal:human:ada"]).unwrap();
+    let t0 = samples::MEMORY_AT;
+
+    let entry = samples::memory_entry(1, "human:ada", &["space"], "check", "body");
+    let id = entry.id.clone();
+    src.memory
+        .write(samples::memory_batch(t0, vec![entry]))
+        .unwrap();
+    src.memory
+        .invalidate(
+            Invalidate {
+                id: id.clone(),
+                by: "human:ada".into(),
+                at: t0 + 10,
+                valid_until: t0 + 5,
+                reason: InvalidationReason::Outdated,
+                note: Some("note".into()),
+                trace_id: Some("tr-inv".into()),
+                expect_version: None,
+            },
+            &reader,
+        )
+        .unwrap();
+    let mut base_items = Vec::new();
+    src.admin
+        .export(&mut |item| {
+            base_items.push(item);
+            Ok(())
+        })
+        .unwrap();
+
+    let mut wrapped_bytes = [0x55_u8; 73];
+    wrapped_bytes[0] = 0x01;
+    let wrapped = base64url_encode(&wrapped_bytes);
+    let rm = base64url_encode(b"record-mirror");
+    let vm = base64url_encode(b"version-mirror");
+
+    let assert_rejected = |label: &str, mutated: Vec<ArchiveItem>| {
+        let dir = tempdir().unwrap();
+        let backend = EmbeddedBackend::new(dir.path(), opts());
+        let space = backend.open_space("main").unwrap();
+        let err = space
+            .admin
+            .import(&mut mutated.into_iter().map(Ok))
+            .expect_err(label);
+        assert!(
+            matches!(err, StoreError::Invalid(_)),
+            "{label}: expected StoreError::Invalid, got {err:?}"
+        );
+        assert!(
+            umbel_store_embedded::is_space_empty_readonly(&dir.path().join("main"), opts())
+                .unwrap(),
+            "{label}: rejected import must leave target space empty"
+        );
+    };
+
+    // 1. aad=2 missing recordMirror
+    {
+        let mut items = base_items.clone();
+        for item in &mut items {
+            match item {
+                ArchiveItem::Memory { sealed, aad, .. } => {
+                    *aad = 2;
+                    sealed.insert("versionMirror".to_owned(), vm.clone());
+                }
+                ArchiveItem::MemoryKey { key, .. } => {
+                    *key = ArchiveMemoryKey::Wrapped {
+                        epoch: 1,
+                        wrapped: wrapped.clone(),
+                    };
+                }
+                _ => {}
+            }
+        }
+        assert_rejected("aad=2 missing recordMirror", items);
+    }
+
+    // 2. aad=2 missing versionMirror on v2
+    {
+        let mut items = base_items.clone();
+        for item in &mut items {
+            match item {
+                ArchiveItem::Memory {
+                    version,
+                    sealed,
+                    aad,
+                    ..
+                } => {
+                    *aad = 2;
+                    sealed.insert("recordMirror".to_owned(), rm.clone());
+                    if *version == 1 {
+                        sealed.insert("versionMirror".to_owned(), vm.clone());
+                    }
+                }
+                ArchiveItem::MemoryKey { key, .. } => {
+                    *key = ArchiveMemoryKey::Wrapped {
+                        epoch: 1,
+                        wrapped: wrapped.clone(),
+                    };
+                }
+                _ => {}
+            }
+        }
+        assert_rejected("aad=2 missing versionMirror", items);
+    }
+
+    // 3. aad=1 carrying recordMirror
+    {
+        let mut items = base_items.clone();
+        for item in &mut items {
+            if let ArchiveItem::Memory { sealed, .. } = item {
+                sealed.insert("recordMirror".to_owned(), rm.clone());
+            }
+        }
+        assert_rejected("aad=1 carrying recordMirror", items);
+    }
+
+    // 4. Multi-version aad=2 disagreeing on recordMirror
+    {
+        let mut items = base_items.clone();
+        for item in &mut items {
+            match item {
+                ArchiveItem::Memory {
+                    version,
+                    sealed,
+                    aad,
+                    ..
+                } => {
+                    *aad = 2;
+                    sealed.insert(
+                        "recordMirror".to_owned(),
+                        if *version == 1 {
+                            rm.clone()
+                        } else {
+                            base64url_encode(b"different-record-mirror")
+                        },
+                    );
+                    sealed.insert("versionMirror".to_owned(), vm.clone());
+                }
+                ArchiveItem::MemoryKey { key, .. } => {
+                    *key = ArchiveMemoryKey::Wrapped {
+                        epoch: 1,
+                        wrapped: wrapped.clone(),
+                    };
+                }
+                _ => {}
+            }
+        }
+        assert_rejected("disagreeing recordMirror across versions", items);
+    }
+
+    // 5. aad=2 paired with Keyfile instead of Wrapped
+    {
+        let mut items = base_items.clone();
+        for item in &mut items {
+            if let ArchiveItem::Memory { sealed, aad, .. } = item {
+                *aad = 2;
+                sealed.insert("recordMirror".to_owned(), rm.clone());
+                sealed.insert("versionMirror".to_owned(), vm.clone());
+            }
+        }
+        assert_rejected("aad=2 with Keyfile descriptor", items);
+    }
+
+    // 6. Orphan Wrapped key with other memory items present
+    {
+        let mut items = base_items.clone();
+        items.push(ArchiveItem::MemoryKey {
+            id: "mem_orphan_wrapped".to_owned(),
+            key: ArchiveMemoryKey::Wrapped {
+                epoch: 1,
+                wrapped: wrapped.clone(),
+            },
+        });
+        assert_rejected("orphan Wrapped key with memory", items);
+    }
+
+    // 7. Orphan Wrapped key with ZERO memory items (no pending_mem opened)
+    {
+        assert_rejected(
+            "orphan Wrapped key alone",
+            vec![ArchiveItem::MemoryKey {
+                id: "mem_orphan_only".to_owned(),
+                key: ArchiveMemoryKey::Wrapped {
+                    epoch: 1,
+                    wrapped: wrapped.clone(),
+                },
+            }],
+        );
+    }
+
+    // 8. Unsupported aad=3
+    {
+        let mut items = base_items.clone();
+        for item in &mut items {
+            if let ArchiveItem::Memory {
+                state: MemoryArchiveState::Live,
+                aad,
+                ..
+            } = item
+            {
+                *aad = 3;
+            }
+        }
+        assert_rejected("unsupported aad=3", items);
+    }
+
+    // 9. Bad wrapped key length (48 bytes instead of 73) and bad version byte (0x02).
+    for (label, bad_bytes) in [
+        ("short wrapped key", vec![0x01_u8; 48]),
+        ("wrong wrapped version byte", vec![0x02_u8; 73]),
+    ] {
+        let mut items = base_items.clone();
+        for item in &mut items {
+            if let ArchiveItem::MemoryKey { key, .. } = item {
+                *key = ArchiveMemoryKey::Wrapped {
+                    epoch: 1,
+                    wrapped: base64url_encode(&bad_bytes),
+                };
+            }
+        }
+        assert_rejected(label, items);
+    }
+
+    // 10. Provided `memory.keys` carrying a `Live` entry colliding with a staged `Wrapped` record.
+    {
+        let mut items = base_items.clone();
+        for item in &mut items {
+            match item {
+                ArchiveItem::Memory { sealed, aad, .. } => {
+                    *aad = 2;
+                    sealed.insert("recordMirror".to_owned(), rm.clone());
+                    sealed.insert("versionMirror".to_owned(), vm.clone());
+                }
+                ArchiveItem::MemoryKey { key, .. } => {
+                    *key = ArchiveMemoryKey::Wrapped {
+                        epoch: 1,
+                        wrapped: wrapped.clone(),
+                    };
+                }
+                _ => {}
+            }
+        }
+        let exported = umbel_store_embedded::read_keyfile_entries(
+            &src_dir.path().join("main/store/memory.keys"),
+            None,
+            std::time::Duration::from_secs(2),
+        )
+        .unwrap();
+        let dir = tempdir().unwrap();
+        let backend = EmbeddedBackend::new(dir.path(), opts());
+        let concrete = backend.open_space_concrete("main").unwrap();
+        let err = concrete
+            .admin
+            .import_with_memory_keys(&mut items.into_iter().map(Ok), Some(&exported))
+            .expect_err("live keyfile collision with wrapped descriptor must fail");
+        assert!(matches!(err, StoreError::Invalid(_)), "got {err:?}");
+        assert!(
+            umbel_store_embedded::is_space_empty_readonly(&dir.path().join("main"), opts())
+                .unwrap(),
+            "rejected collision import must leave target space empty"
+        );
+    }
+}

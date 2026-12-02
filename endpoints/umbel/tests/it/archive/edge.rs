@@ -7,11 +7,11 @@ use afd::{CommandContext, CommandError, failure, fixed_clock};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use umbel::plugins::sdk;
-use umbel_store::archive::{ArchiveDigestHasher, ArchiveItem};
+use umbel_store::archive::{ArchiveDigestHasher, ArchiveItem, base64url_encode};
 
 use super::{
     T0, cli_combined, combined_embedded_toml, copy_dir_recursive, hex_lower, human, seal_combined,
-    seed_space,
+    seed_space, validate_archive_schemas,
 };
 use crate::support::memory::MemoryProbe;
 use crate::support::store::StoreProbe;
@@ -741,4 +741,301 @@ async fn history_only_pg_archive_restores_into_embedded_target_with_existing_key
         next.success,
         "mem-remember after history-only PG restore failed: {next:?}"
     );
+}
+
+/// #3701: an embedded archive carrying both native `Keyfile` records and staged unresolved
+/// PostgreSQL `Wrapped` descriptors (AD v2 + mirrors) validates against `space-archive.v1.json`,
+/// restores into a fresh embedded space (with or without `--keys`), preserves its exact
+/// `archiveDigest` on re-backup, and emits `KEYRING_EPOCH_MISSING`.
+#[tokio::test]
+async fn embedded_archive_with_staged_unresolved_pg_records_restores_to_embedded_with_warning() {
+    let ws_src = support::workspace(&combined_embedded_toml());
+    let (id_native, id_wrapped) = {
+        let host_src = seal_combined(ws_src.path(), None);
+        let (k1, k2, _) = seed_space(&host_src, "main").await;
+        (k1, k2)
+    };
+
+    let bak = cli_combined(ws_src.path(), &["call", "store-backup", "path=backups/src"]).await;
+    assert_eq!(bak.code, 0, "{}", bak.stdout);
+
+    // Rewrite `id_wrapped` inside a copy of the embedded archive to simulate an unresolved PG
+    // epoch-7 AD v2 record staged in embedded schema v3.
+    let mixed_dir = ws_src.path().join("backups/mixed-emb");
+    copy_dir_recursive(&ws_src.path().join("backups/src"), &mixed_dir);
+    let mut wrapped_raw = [0x77_u8; 73];
+    wrapped_raw[0] = 0x01;
+    let wrapped_b64 = base64url_encode(&wrapped_raw);
+    let rm_b64 = base64url_encode(b"staged-pg-record-mirror");
+    let vm_b64 = base64url_encode(b"staged-pg-version-mirror");
+
+    let mem_path = mixed_dir.join("memory.jsonl");
+    let mem_lines: Vec<String> = std::fs::read_to_string(&mem_path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut val: Value = serde_json::from_str(line).unwrap();
+            if val["id"].as_str() == Some(id_wrapped.as_str())
+                && val["state"].as_str() == Some("live")
+            {
+                val["aad"] = json!(2);
+                val["sealed"]["recordMirror"] = json!(rm_b64);
+                val["sealed"]["versionMirror"] = json!(vm_b64);
+            }
+            serde_json::to_string(&val).unwrap()
+        })
+        .collect();
+    std::fs::write(&mem_path, format!("{}\n", mem_lines.join("\n"))).unwrap();
+
+    let mk_path = mixed_dir.join("memory-keys.jsonl");
+    let mk_lines: Vec<String> = std::fs::read_to_string(&mk_path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut val: Value = serde_json::from_str(line).unwrap();
+            if val["id"].as_str() == Some(id_wrapped.as_str()) {
+                val["key"] = json!({
+                    "kind": "wrapped",
+                    "epoch": 7,
+                    "wrapped": wrapped_b64,
+                });
+            }
+            serde_json::to_string(&val).unwrap()
+        })
+        .collect();
+    std::fs::write(&mk_path, format!("{}\n", mk_lines.join("\n"))).unwrap();
+    recompute_manifest_digests(&mixed_dir);
+    validate_archive_schemas(&mixed_dir);
+
+    let expected_digest = {
+        let man: Value = serde_json::from_str(
+            &std::fs::read_to_string(mixed_dir.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        man["digest"].as_str().unwrap().to_owned()
+    };
+
+    // 0. Passing a `memory.keys` that still carries a LIVE key for `id_wrapped` must be refused
+    //    fail-closed with `STORE_RESTORE_INVALID` (`details.file = "memory-keys.jsonl"`).
+    let src_keys_full = ws_src.path().join("state/spaces/main/store/memory.keys");
+    {
+        let ws_collide = support::workspace(&combined_embedded_toml());
+        copy_dir_recursive(&mixed_dir, &ws_collide.path().join("backups/mixed-emb"));
+        let full_arg = src_keys_full.display().to_string();
+        let col_res = cli_combined(
+            ws_collide.path(),
+            &[
+                "call",
+                "store-restore",
+                "path=backups/mixed-emb",
+                "--keys",
+                &full_arg,
+            ],
+        )
+        .await;
+        assert_ne!(
+            col_res.code, 0,
+            "live keyfile collision with wrapped record must be refused"
+        );
+        let cerr = &col_res.json()["error"];
+        assert_eq!(cerr["code"], json!("STORE_RESTORE_INVALID"), "{cerr}");
+        assert_eq!(
+            cerr["details"]["file"],
+            json!("memory-keys.jsonl"),
+            "{cerr}"
+        );
+    }
+
+    // Strip `id_wrapped` from a copy of `memory.keys` (matching what a real `PG -> Embedded`
+    // restore writes: only unwrapped records have entries in `memory.keys`).
+    let stripped_keys = ws_src.path().join("stripped-memory.keys");
+    std::fs::copy(&src_keys_full, &stripped_keys).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&stripped_keys).unwrap();
+        conn.execute("DELETE FROM record_keys WHERE id = ?1", [&id_wrapped])
+            .unwrap();
+    }
+    let stripped_keys_arg = stripped_keys.display().to_string();
+
+    // 1. Restore into Embedded WITH stripped `--keys <memory.keys>`: native record readable,
+    //    staged PG record unreadable with `KEYRING_EPOCH_MISSING`, `archiveDigest` preserved.
+    let ws_dst = support::workspace(&combined_embedded_toml());
+    copy_dir_recursive(&mixed_dir, &ws_dst.path().join("backups/mixed-emb"));
+    let res = cli_combined(
+        ws_dst.path(),
+        &[
+            "call",
+            "store-restore",
+            "path=backups/mixed-emb",
+            "--keys",
+            &stripped_keys_arg,
+        ],
+    )
+    .await;
+    assert_eq!(res.code, 0, "{}", res.stdout);
+    let rj = res.json();
+    assert_eq!(rj["data"]["memoryKeys"], json!("partial"));
+    assert_eq!(rj["data"]["unreadableMemory"], json!(1));
+    assert_eq!(rj["data"]["missingEpochs"], json!([7]));
+    assert_eq!(rj["data"]["archiveDigest"], json!(expected_digest));
+    assert!(
+        rj["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == json!("KEYRING_EPOCH_MISSING")),
+        "expected KEYRING_EPOCH_MISSING warning: {rj}"
+    );
+
+    // Native record reads cleanly; staged wrapped record is unreadable.
+    {
+        let host_dst = seal_combined(ws_dst.path(), None);
+        let got = call(
+            &host_dst,
+            human("ada"),
+            "mem-read",
+            json!({ "space": "main", "args": { "op": "show", "id": id_native } }),
+        )
+        .await;
+        assert!(got.success, "native record should read cleanly: {got:?}");
+
+        let blocked = call(
+            &host_dst,
+            human("ada"),
+            "mem-read",
+            json!({ "space": "main", "args": { "op": "show", "id": id_wrapped } }),
+        )
+        .await;
+        assert!(
+            !blocked.success || blocked.data.as_ref().is_some_and(|d| d["result"].is_null()),
+            "staged wrapped record must stay unreadable: {blocked:?}"
+        );
+    }
+
+    // Re-backup from `ws_dst` must produce the exact same archive digest and schema-valid output.
+    let rebak = cli_combined(ws_dst.path(), &["call", "store-backup", "path=backups/re"]).await;
+    assert_eq!(rebak.code, 0, "{}", rebak.stdout);
+    let re_dir = ws_dst.path().join("backups/re");
+    validate_archive_schemas(&re_dir);
+    assert_eq!(rebak.json()["data"]["digest"], json!(expected_digest));
+
+    // 2. D83 post-forget `memory.keys` on a staged `Wrapped` record: forgetting `id_wrapped` in
+    //    `ws_dst` writes a Destroyed marker into `memory.keys`; restoring the pre-forget backup
+    //    `backups/re` with that post-forget keyfile must succeed, drop `id_wrapped`, and report 0
+    //    unreadable records and empty `missingEpochs`.
+    {
+        let host_dst = seal_combined(ws_dst.path(), None);
+        let fg = call(
+            &host_dst,
+            human("ada"),
+            "mem-change",
+            json!({ "space": "main", "args": { "op": "forget", "ids": [id_wrapped] } }),
+        )
+        .await;
+        assert!(fg.success, "forget staged wrapped record failed: {fg:?}");
+    }
+    let post_forget_keys = ws_dst
+        .path()
+        .join("state/spaces/main/store/memory.keys")
+        .display()
+        .to_string();
+    let ws_d83 = support::workspace(&combined_embedded_toml());
+    copy_dir_recursive(&re_dir, &ws_d83.path().join("backups/re"));
+    let d83_res = cli_combined(
+        ws_d83.path(),
+        &[
+            "call",
+            "store-restore",
+            "path=backups/re",
+            "--keys",
+            &post_forget_keys,
+        ],
+    )
+    .await;
+    assert_eq!(
+        d83_res.code, 0,
+        "D83 post-forget restore of staged wrapped record must succeed: {}",
+        d83_res.stdout
+    );
+    let d83_j = d83_res.json();
+    assert_eq!(d83_j["data"]["memoryKeys"], json!("present"));
+    assert_eq!(d83_j["data"]["unreadableMemory"], json!(0));
+    assert_eq!(d83_j["data"]["missingEpochs"], json!([]));
+
+    // 3. Restore into Embedded WITHOUT `--keys`: preserves `archiveDigest` and emits
+    //    `KEYRING_EPOCH_MISSING`.
+    let ws_nokeys = support::workspace(&combined_embedded_toml());
+    copy_dir_recursive(&re_dir, &ws_nokeys.path().join("backups/re"));
+    let nk_res = cli_combined(
+        ws_nokeys.path(),
+        &["call", "store-restore", "path=backups/re"],
+    )
+    .await;
+    assert_eq!(nk_res.code, 0, "{}", nk_res.stdout);
+    let nkj = nk_res.json();
+    assert_eq!(nkj["data"]["memoryKeys"], json!("missing"));
+    assert_eq!(nkj["data"]["unreadableMemory"], json!(2));
+    assert_eq!(nkj["data"]["missingEpochs"], json!([7]));
+    assert_eq!(nkj["data"]["archiveDigest"], json!(expected_digest));
+
+    // 4. Wrapped-only (0 `Keyfile` records) embedded archive restores cleanly using
+    //    `manifest.memoryKeys.storeId` fallback and preserves `archiveDigest`.
+    let wrapped_only_dir = ws_src.path().join("backups/wrapped-only");
+    copy_dir_recursive(&mixed_dir, &wrapped_only_dir);
+    let mut wrapped_raw2 = [0x88_u8; 73];
+    wrapped_raw2[0] = 0x01;
+    let wrapped_b64_2 = base64url_encode(&wrapped_raw2);
+    let wo_mem_path = wrapped_only_dir.join("memory.jsonl");
+    let wo_mem_lines: Vec<String> = std::fs::read_to_string(&wo_mem_path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut val: Value = serde_json::from_str(line).unwrap();
+            if val["id"].as_str() == Some(id_native.as_str())
+                && val["state"].as_str() == Some("live")
+            {
+                val["aad"] = json!(2);
+                val["sealed"]["recordMirror"] = json!(rm_b64);
+                val["sealed"]["versionMirror"] = json!(vm_b64);
+            }
+            serde_json::to_string(&val).unwrap()
+        })
+        .collect();
+    std::fs::write(&wo_mem_path, format!("{}\n", wo_mem_lines.join("\n"))).unwrap();
+    let wo_mk_path = wrapped_only_dir.join("memory-keys.jsonl");
+    let wo_mk_lines: Vec<String> = std::fs::read_to_string(&wo_mk_path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut val: Value = serde_json::from_str(line).unwrap();
+            if val["id"].as_str() == Some(id_native.as_str()) {
+                val["key"] = json!({
+                    "kind": "wrapped",
+                    "epoch": 9,
+                    "wrapped": wrapped_b64_2,
+                });
+            }
+            serde_json::to_string(&val).unwrap()
+        })
+        .collect();
+    std::fs::write(&wo_mk_path, format!("{}\n", wo_mk_lines.join("\n"))).unwrap();
+    recompute_manifest_digests(&wrapped_only_dir);
+    validate_archive_schemas(&wrapped_only_dir);
+    let wo_digest = {
+        let man: Value = serde_json::from_str(
+            &std::fs::read_to_string(wrapped_only_dir.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        man["digest"].as_str().unwrap().to_owned()
+    };
+
+    let ws_wo = support::workspace(&combined_embedded_toml());
+    copy_dir_recursive(&wrapped_only_dir, &ws_wo.path().join("backups/wo"));
+    let wo_res = cli_combined(ws_wo.path(), &["call", "store-restore", "path=backups/wo"]).await;
+    assert_eq!(wo_res.code, 0, "{}", wo_res.stdout);
+    let woj = wo_res.json();
+    assert_eq!(woj["data"]["memoryKeys"], json!("missing"));
+    assert_eq!(woj["data"]["unreadableMemory"], json!(2));
+    assert_eq!(woj["data"]["missingEpochs"], json!([7, 9]));
+    assert_eq!(woj["data"]["archiveDigest"], json!(wo_digest));
 }

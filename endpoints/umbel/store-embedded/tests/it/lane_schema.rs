@@ -1307,3 +1307,92 @@ fn unmark_document_own_by_records_effective_principal_not_first_token() {
         "must record effective principal `human:zzz`, not lexicographically-first `agent:aaa`"
     );
 }
+
+/// #3701: migrating a v2 `memory.sqlite3` to v3 creates a D214 pre-migration copy, adds the
+/// `unresolved_pg_records` and `unresolved_pg_versions` staging tables, and allows read-only
+/// snapshot export before lazy migration runs.
+#[test]
+fn a_version_2_memory_store_migrates_to_v3_and_exports_before_migration() {
+    use umbel_store::Backend;
+    use umbel_store::archive::{ArchiveItem, ArchiveMemoryKey};
+    use umbel_store_embedded::{EmbeddedBackend, MEMORY_SCHEMA_VERSION};
+
+    let dir = tempfile::tempdir().expect("dir");
+    let backend = EmbeddedBackend::new(dir.path(), StoreOptions::default());
+    let space = backend.open_space("main").expect("open space");
+    let reader = ReaderFilter::tokens(["space", "principal:human:ada"]).unwrap();
+    let t0 = samples::MEMORY_AT;
+
+    let entry = samples::memory_entry(1, "human:ada", &["space"], "v2-mig", "memory v2");
+    let id = entry.id.clone();
+    space
+        .memory
+        .write(samples::memory_batch(t0, vec![entry]))
+        .expect("write");
+    drop(space);
+    drop(backend);
+
+    // Downgrade `memory.sqlite3` to v2 by dropping v3 staging tables and resetting `user_version`.
+    let mem_db = dir.path().join("main/store/memory.sqlite3");
+    let raw = Connection::open(&mem_db).expect("raw memory");
+    raw.execute_batch(
+        "DROP TABLE unresolved_pg_versions;
+         DROP TABLE unresolved_pg_records;
+         PRAGMA user_version = 2;",
+    )
+    .expect("downgrade memory to v2");
+    drop(raw);
+
+    let backend = EmbeddedBackend::new(dir.path(), StoreOptions::default());
+    let space = backend.open_space("main").expect("reopen");
+
+    // Read-only export BEFORE lazy migration must succeed without failing on missing v3 tables.
+    let mut pre_items = Vec::new();
+    space
+        .admin
+        .export(&mut |item| {
+            pre_items.push(item);
+            Ok(())
+        })
+        .expect("export unmigrated v2 memory store");
+    assert!(
+        pre_items.iter().any(|item| matches!(
+            item,
+            ArchiveItem::Memory { id: mid, aad: 1, sealed, .. }
+                if mid == &id && !sealed.contains_key("recordMirror") && !sealed.contains_key("versionMirror")
+        )),
+        "v2 export must emit aad=1 without mirrors: {pre_items:?}"
+    );
+    assert!(
+        pre_items.iter().any(|item| matches!(
+            item,
+            ArchiveItem::MemoryKey { id: mid, key: ArchiveMemoryKey::Keyfile { .. } } if mid == &id
+        )),
+        "v2 export must emit Keyfile descriptor: {pre_items:?}"
+    );
+
+    // First lazy memory read triggers v2 -> v3 migration with D214 pre-migration copy.
+    let changes = space
+        .memory
+        .changes(0, 100, &reader, None)
+        .expect("changes");
+    assert!(!changes.is_empty());
+
+    let raw = Connection::open(&mem_db).expect("raw after");
+    assert_eq!(user_version(&raw), MEMORY_SCHEMA_VERSION);
+    let backup_copy = umbel_store_embedded::pre_migration_path(&mem_db, 2);
+    assert!(
+        backup_copy.exists(),
+        "D214 v2 pre-migration copy must exist"
+    );
+    for table in ["unresolved_pg_records", "unresolved_pg_versions"] {
+        let exists: bool = raw
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .expect("table check");
+        assert!(exists, "migrated v3 database must contain `{table}`");
+    }
+}

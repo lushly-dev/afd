@@ -8,6 +8,7 @@ pub(crate) mod checks;
 mod export;
 mod import;
 mod lane;
+mod unresolved;
 
 pub(crate) use checks::cleanup_interrupted_import;
 use export::{
@@ -397,6 +398,23 @@ pub(crate) fn is_memory_empty(path: &Path, options: StoreOptions) -> Result<bool
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;
         if count > 0 {
             return Ok(false);
+        }
+    }
+    for table in ["unresolved_pg_records", "unresolved_pg_versions"] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        if exists {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+            if count > 0 {
+                return Ok(false);
+            }
         }
     }
     Ok(true)

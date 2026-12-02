@@ -179,11 +179,20 @@ fn index_rows(
     keys: &Keys,
     rows: &[RecordRow],
 ) -> Result<(u64, u64), Fail> {
+    let staged_pg: HashSet<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM unresolved_pg_records")?;
+        let found = stmt.query_map([], |r| r.get(0))?;
+        found.collect::<Result<_, _>>()?
+    };
     let (mut reindexed, mut unreadable) = (0, 0);
     for rec in rows {
-        let opened = match keys.entry(&rec.id) {
-            Some(KeyEntry::Live(key)) => rec.body(space, key).map(Some),
-            _ => Ok(None),
+        let opened = if staged_pg.contains(&rec.id) {
+            Ok(None)
+        } else {
+            match keys.entry(&rec.id) {
+                Some(KeyEntry::Live(key)) => rec.body(space, key).map(Some),
+                _ => Ok(None),
+            }
         };
         match opened {
             Ok(Some(body)) => {

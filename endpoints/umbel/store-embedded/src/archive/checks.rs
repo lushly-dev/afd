@@ -205,6 +205,8 @@ pub(super) fn clear_memory(
         "tombstones",
         "capture_erasures",
         "idempotency",
+        "unresolved_pg_versions",
+        "unresolved_pg_records",
         "records",
     ] {
         if table_exists(&tx, table)? {

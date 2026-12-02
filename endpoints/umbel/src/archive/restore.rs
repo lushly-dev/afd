@@ -245,7 +245,7 @@ fn verify_archive_dir(
     }
     match &manifest.memory_keys {
         ArchiveMemoryKeys::Keyfile { store_id } => {
-            if !wrapped_epochs.is_empty() {
+            if !wrapped_epochs.is_empty() && manifest.source.kind != BackendKind::Embedded {
                 return Err(restore_invalid(
                     "manifest.memoryKeys declares keyfile mode, but memory-keys.jsonl holds epoch-wrapped descriptors",
                     Some("manifest.json"),

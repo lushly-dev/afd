@@ -1,7 +1,7 @@
-//! The memory database's schema, version 1 (phase 3 section 5.3).
+//! The memory database's schema, version 3 (phase 3 section 5.3, #3406, #3701).
 
 /// `PRAGMA user_version` of the memory schema this build writes and serves.
-pub const MEMORY_SCHEMA_VERSION: u32 = 2;
+pub const MEMORY_SCHEMA_VERSION: u32 = 3;
 
 /// The tables of section 5.3 that a `store-backup` copy keeps: every one but `record_derived`
 /// ([`DERIVED_SCHEMA`]) and `records_fts` ([`CREATE_FTS`]). Tables are `STRICT`. `sealed`
@@ -121,6 +121,21 @@ CREATE TABLE idempotency (
     receipt   TEXT NOT NULL,
     PRIMARY KEY (owner, authority, key)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE unresolved_pg_records (
+    id            TEXT PRIMARY KEY,
+    epoch         INTEGER NOT NULL,
+    wrapped_key   BLOB NOT NULL,
+    aad_version   INTEGER NOT NULL,
+    record_mirror BLOB
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE unresolved_pg_versions (
+    id             TEXT NOT NULL,
+    record_version INTEGER NOT NULL,
+    version_mirror BLOB NOT NULL,
+    PRIMARY KEY (id, record_version)
+) STRICT, WITHOUT ROWID;
 ";
 
 /// `record_derived`: what the observation key and the tag filter need in clear, the content hash
@@ -181,6 +196,24 @@ WHERE c.kind = 'confirmed'
   AND json_extract(v.envelope, '$.confirmation.by') != '';
 ";
 
+/// Schema v2 -> v3 migration: create staging tables for unresolved PostgreSQL epoch-wrapped
+/// memory descriptors and AD v2 mirrors preserved across `PG -> Embedded -> PG` archives (#3701).
+pub(crate) const MEMORY_MIGRATE_V2_TO_V3: &str = "
+CREATE TABLE IF NOT EXISTS unresolved_pg_records (
+    id            TEXT PRIMARY KEY,
+    epoch         INTEGER NOT NULL,
+    wrapped_key   BLOB NOT NULL,
+    aad_version   INTEGER NOT NULL,
+    record_mirror BLOB
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS unresolved_pg_versions (
+    id             TEXT NOT NULL,
+    record_version INTEGER NOT NULL,
+    version_mirror BLOB NOT NULL,
+    PRIMARY KEY (id, record_version)
+) STRICT, WITHOUT ROWID;
+";
+
 /// The tables a `store-backup` copy holds, in [`MEMORY_SCHEMA`]'s order, and whether each has
 /// an implicit rowid to carry over.
 pub(crate) const BACKUP_TABLES: &[(&str, bool)] = &[
@@ -195,6 +228,8 @@ pub(crate) const BACKUP_TABLES: &[(&str, bool)] = &[
     ("tombstones", false),
     ("capture_erasures", false),
     ("idempotency", false),
+    ("unresolved_pg_records", false),
+    ("unresolved_pg_versions", false),
 ];
 
 /// The lexical lane: an ordinary FTS5 table holding its own plaintext copy, `rowid` equal to

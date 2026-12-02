@@ -13,8 +13,8 @@ use umbel_store::StoreError;
 use super::exclusion;
 use super::keys::{self, KeyFile};
 use super::schema::{
-    CREATE_FTS, DERIVED_SCHEMA, FTS_SECURE_DELETE, MEMORY_MIGRATE_V1_TO_V2, MEMORY_SCHEMA,
-    MEMORY_SCHEMA_VERSION,
+    CREATE_FTS, DERIVED_SCHEMA, FTS_SECURE_DELETE, MEMORY_MIGRATE_V1_TO_V2,
+    MEMORY_MIGRATE_V2_TO_V3, MEMORY_SCHEMA, MEMORY_SCHEMA_VERSION,
 };
 use super::seal::random;
 use crate::error::{Fail, map_sql};
@@ -534,6 +534,10 @@ pub(crate) fn migrate_in_tx(
     let _ = exclusion::apply(&copy, exclude);
     if version < 2 {
         conn.execute_batch(MEMORY_MIGRATE_V1_TO_V2)
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    }
+    if version < 3 {
+        conn.execute_batch(MEMORY_MIGRATE_V2_TO_V3)
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;
     }
     conn.pragma_update(None, "user_version", MEMORY_SCHEMA_VERSION)

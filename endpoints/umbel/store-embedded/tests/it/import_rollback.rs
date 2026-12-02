@@ -749,8 +749,13 @@ fn embedded_import_migrates_v1_memory_db_and_refuses_newer_schema() {
             ] {
                 let _ = conn.execute(&format!("DELETE FROM {tbl}"), []);
             }
-            conn.execute_batch("DROP TABLE change_actor; PRAGMA user_version = 1;")
-                .unwrap();
+            conn.execute_batch(
+                "DROP TABLE change_actor;
+                 DROP TABLE IF EXISTS unresolved_pg_versions;
+                 DROP TABLE IF EXISTS unresolved_pg_records;
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
         }
         std::fs::remove_file(store_dir.join("memory.keys")).unwrap();
 
@@ -775,10 +780,21 @@ fn embedded_import_migrates_v1_memory_db_and_refuses_newer_schema() {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ver, 2);
+        let has_unresolved: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'unresolved_pg_records')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ver, umbel_store_embedded::MEMORY_SCHEMA_VERSION);
         assert!(
             has_change_actor,
-            "v1 -> v2 migration must create change_actor"
+            "v1 -> v3 migration must create change_actor"
+        );
+        assert!(
+            has_unresolved,
+            "v1 -> v3 migration must create unresolved_pg_records"
         );
 
         // D214 pre-migration recovery copy must be created at v1 before upgrading in place (#81).
