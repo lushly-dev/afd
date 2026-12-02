@@ -21,6 +21,11 @@
 				"type": "string"
 			},
 			"description": "The versions the caller has installed, npm package name to version, at most 32 entries"
+		},
+		"includeProposed": {
+			"type": "boolean",
+			"default": false,
+			"description": "Include proposed saved copies and patterns when checking provenance markers"
 		}
 	}
 }

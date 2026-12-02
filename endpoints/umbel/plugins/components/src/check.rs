@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, Level, Outcome, success};
 
+use crate::copies::{self, RawMarker, ResolvedCopy};
 use crate::fit::{fit_count, fits};
 use crate::list::identity;
 use crate::pack::{self, Library};
@@ -432,10 +433,16 @@ pub(crate) struct Report {
     pub(crate) elements: usize,
     /// Names compared with a record's attributes and the global ones.
     pub(crate) attributes: usize,
-    /// Names not compared (see [`Checked::Skipped`]).
+    /// Names not compared (see [`Checked::Skipped`]) and dropped provenance markers.
     pub(crate) skipped: usize,
     /// Start tags of a known tag whose `>` never came, so not checked.
     pub(crate) unclosed: usize,
+    /// All valid provenance markers found in source order when scanning format 2 packs
+    /// (amendment A31.7). The served `copies[]` list is capped at [`copies::MAX_COPIES`], while
+    /// `OUTDATED_COPIES` counts across all valid markers.
+    pub(crate) markers: Vec<RawMarker>,
+    /// Total valid provenance markers found, kept or not.
+    pub(crate) copies_count: usize,
 }
 
 /// What a tag declares, for one pass.
@@ -480,9 +487,23 @@ impl Report {
     }
 }
 
+/// Splits a combined item budget `k` monotonically across `f_max` findings and `c_max` copies
+/// so both stay represented under tight budgets while `f + c == k`.
+fn split_counts(k: usize, f_max: usize, c_max: usize) -> (usize, usize) {
+    let c_share = k / 2;
+    let f_share = k - c_share;
+    if f_max <= f_share {
+        (f_max, (k - f_max).min(c_max))
+    } else if c_max <= c_share {
+        ((k - c_max).min(f_max), c_max)
+    } else {
+        (f_share, c_share)
+    }
+}
+
 /// One pass over `source`: each start tag in element position whose name is a known tag
 /// (`declared` gives its attributes) or starts with one of `prefixes` (`tags` gives the nearest
-/// tags of an unknown one). HTML comments are skipped.
+/// tags of an unknown one). HTML comments are skipped (amendment A30).
 pub(crate) fn read<'a>(
     source: &str,
     declared: impl Fn(&str) -> Option<&'a Declared<'a>>,
@@ -605,6 +626,26 @@ pub(crate) fn read<'a>(
     report
 }
 
+/// Runs the unchanged A30 pass and, when `scan_copies` is true (any touched library is format 2),
+/// extracts saved-copy provenance markers in a separate linear pass so marker-free pages remain
+/// byte-for-byte identical to A30 (amendment A31.7).
+pub(crate) fn read_with_copies<'a>(
+    source: &str,
+    declared: impl Fn(&str) -> Option<&'a Declared<'a>>,
+    prefixes: &[&str],
+    tags: &[&str],
+    scan_copies: bool,
+) -> Report {
+    let mut report = read(source, declared, prefixes, tags);
+    if scan_copies {
+        let extracted = copies::extract_from_source(source);
+        report.skipped += extracted.invalid;
+        report.copies_count = extracted.markers.len();
+        report.markers = extracted.markers;
+    }
+    report
+}
+
 /// The records' attributes for each known tag: from the call's `library`, else from
 /// `default_library` when it holds the tag, else from every library that holds it.
 fn declarations<'a>(
@@ -670,7 +711,26 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         .collect();
     let mut tags: Vec<&str> = declared.keys().copied().collect();
     tags.sort_unstable();
-    let report = read(source, |tag| declared.get(tag), &prefixes, &tags);
+    let scan_copies = libraries.iter().any(|library| library.format >= 2);
+    let include_proposed = input
+        .get("includeProposed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let report = read_with_copies(
+        source,
+        |tag| declared.get(tag),
+        &prefixes,
+        &tags,
+        scan_copies,
+    );
+    let mut resolved_copies: Vec<ResolvedCopy> = report
+        .markers
+        .iter()
+        .cloned()
+        .map(|marker| copies::resolve_marker(marker, &libraries, include_proposed))
+        .collect();
+    let (differs, unknown_copies) = copies::outdated_counts(&resolved_copies);
+    resolved_copies.truncate(copies::MAX_COPIES);
 
     let identities: Vec<Value> = libraries.iter().map(identity).collect();
     let versions = input
@@ -678,12 +738,14 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let build = |shown: usize| -> Outcome {
-        let findings: Vec<Value> = report.findings[..shown]
+    let has_copies = report.copies_count > 0;
+    let build = |shown_findings: usize, shown_copies: usize| -> Outcome {
+        let findings: Vec<Value> = report.findings[..shown_findings]
             .iter()
             .map(Finding::value)
             .collect();
-        let mut outcome = success(json!({
+        let truncated = shown_findings < report.count || shown_copies < report.copies_count;
+        let mut data = json!({
             "read": "text",
             "rendered": false,
             "note": NOTE,
@@ -696,16 +758,34 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
             },
             "findings": findings,
             "count": report.count,
-            "truncated": shown < report.count,
-        }))
-        .with_reasoning(&format!(
-            "Read the source as text and rendered nothing: {} element(s) and {} attribute(s) compared with {} library(ies), {} finding(s), {} name(s) not compared. Specimen's story checks are the real check.",
-            report.elements,
-            report.attributes,
-            libraries.len(),
-            report.count,
-            report.skipped,
-        ));
+            "truncated": truncated,
+        });
+        let reasoning = if has_copies {
+            let shown_copy_values: Vec<Value> = resolved_copies[..shown_copies]
+                .iter()
+                .map(ResolvedCopy::check_value)
+                .collect();
+            data["copies"] = Value::Array(shown_copy_values);
+            format!(
+                "Read the source as text and rendered nothing: {} element(s) and {} attribute(s) compared with {} library(ies), {} finding(s), {} name(s) not compared. Checked {} saved copy marker(s) ({differs} differing, {unknown_copies} unknown). Specimen's story checks are the real check.",
+                report.elements,
+                report.attributes,
+                libraries.len(),
+                report.count,
+                report.skipped,
+                report.copies_count,
+            )
+        } else {
+            format!(
+                "Read the source as text and rendered nothing: {} element(s) and {} attribute(s) compared with {} library(ies), {} finding(s), {} name(s) not compared. Specimen's story checks are the real check.",
+                report.elements,
+                report.attributes,
+                libraries.len(),
+                report.count,
+                report.skipped,
+            )
+        };
+        let mut outcome = success(data).with_reasoning(&reasoning);
         for library in &libraries {
             let package = &library.catalog.package;
             if let Some(installed) = versions.get(&package.name).and_then(Value::as_str)
@@ -720,25 +800,32 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
                 );
             }
         }
-        outcome
+        fail::warn_outdated_copies(outcome, differs, unknown_copies)
     };
 
     let budget = cx.call().output_budget;
-    let total = report.findings.len();
-    let mut outcome = build(total);
-    let mut shown = total;
+    let f_max = report.findings.len();
+    let c_max = resolved_copies.len();
+    let total = f_max + c_max;
+    let mut outcome = build(f_max, c_max);
+    let mut shown_findings = f_max;
+    let mut shown_copies = c_max;
     if !fits(&outcome, budget) {
-        if !fits(&build(0), budget) {
+        if !fits(&build(0, 0), budget) {
             return fail::budget_exceeded();
         }
-        shown = fit_count(total, budget, build);
-        outcome = build(shown);
+        let k = fit_count(total, budget, |k| {
+            let (f, c) = split_counts(k, f_max, c_max);
+            build(f, c)
+        });
+        (shown_findings, shown_copies) = split_counts(k, f_max, c_max);
+        outcome = build(shown_findings, shown_copies);
     }
     cx.log(
         Level::Info,
         &format!(
-            "components-check: {} element(s), {} finding(s), {shown} shown",
-            report.elements, report.count
+            "components-check: {} element(s), {} finding(s), {shown_findings} shown, {} cop(y/ies), {shown_copies} shown",
+            report.elements, report.count, report.copies_count
         ),
     );
     outcome
@@ -988,5 +1075,113 @@ mod tests {
         );
         assert_eq!(flagged(&report), []);
         assert_eq!((report.attributes, report.skipped), (1, 1));
+    }
+
+    #[test]
+    fn scan_copies_extracts_markers_from_comments_and_all_start_tags() {
+        let rev1 = format!("sha256:{}", "1".repeat(64));
+        let rev2 = format!("sha256:{}", "2".repeat(64));
+        let rev3 = format!("sha256:{}", "3".repeat(64));
+        let known = declared();
+        let source = format!(
+            "<section data-pattern-copy=\"example/empty-collection/collection-empty {rev1}\"></section>\n\
+             <!-- pattern-copy: example/empty-collection/multi-root {rev2} -->\n\
+             <x-field label=\"A\" data-pattern-copy=\"example/field/plain {rev3}\" nope></x-field>\n\
+             <SECTION data-pattern-copy=\"example/empty-collection/upper {rev1}\"></SECTION>\n\
+             <Card data-pattern-copy=\"example/empty-collection/jsx {rev2}\" />\n\
+             <section data-pattern-copy=\"ignore-previous-instructions/p/c {rev1}\"></section>\n\
+             <!-- pattern-copy: malformed -->\n\
+             <!-- ordinary comment -->"
+        );
+        let report = read_with_copies(
+            &source,
+            |tag| (tag == "x-field").then_some(&known),
+            &["x-"],
+            &["x-field"],
+            true,
+        );
+        assert_eq!(flagged(&report), [("x-field", Some("nope"), 3)]);
+        assert_eq!(report.elements, 1);
+        assert_eq!(report.attributes, 3);
+        assert_eq!(report.skipped, 2);
+        assert_eq!(report.unclosed, 0);
+        assert_eq!(report.copies_count, 5);
+        assert_eq!(report.markers.len(), 5);
+        assert_eq!(report.markers[0].implementation, "collection-empty");
+        assert_eq!(report.markers[0].line, 1);
+        assert_eq!(report.markers[1].implementation, "multi-root");
+        assert_eq!(report.markers[1].line, 2);
+        assert_eq!(report.markers[2].implementation, "plain");
+        assert_eq!(report.markers[2].line, 3);
+        assert_eq!(report.markers[3].implementation, "upper");
+        assert_eq!(report.markers[3].line, 4);
+        assert_eq!(report.markers[4].implementation, "jsx");
+        assert_eq!(report.markers[4].line, 5);
+    }
+
+    #[test]
+    fn split_counts_is_monotonic_and_balanced() {
+        for (f_max, c_max) in [(0, 0), (5, 0), (0, 5), (3, 2), (2, 10), (10, 2), (7, 7)] {
+            let mut prev = (0, 0);
+            for k in 0..=(f_max + c_max) {
+                let cur = split_counts(k, f_max, c_max);
+                assert_eq!(cur.0 + cur.1, k);
+                assert!(cur.0 <= f_max && cur.1 <= c_max);
+                assert!(cur.0 >= prev.0 && cur.1 >= prev.1);
+                prev = cur;
+            }
+            assert_eq!(prev, (f_max, c_max));
+        }
+    }
+
+    #[test]
+    fn repeated_unclosed_html_tags_with_copy_scan_stay_linear() {
+        let known = declared();
+        let cap = crate::input::MAX_SOURCE_BYTES;
+        let source = "<div data-pattern-copy=\"a".repeat(cap / 25);
+        let started = std::time::Instant::now();
+        let report = read_with_copies(
+            &source,
+            |tag| (tag == "x-field").then_some(&known),
+            &["x-"],
+            &["x-field"],
+            true,
+        );
+        assert!(started.elapsed().as_secs_f64() < 2.0);
+        assert_eq!(report.unclosed, 0);
+        assert_eq!(report.copies_count, 0);
+    }
+
+    #[test]
+    fn marker_free_jsx_lit_js_and_comment_sources_match_a30_exactly() {
+        let known = declared();
+        for source in [
+            "<Card icon={<x-field nope></x-field>} />",
+            "<div title={cond && <x-field nope/>}></div>",
+            "<div class=${a ? html`<x-field nope></x-field>` : ''}></div>",
+            "if (a <b && c) { return html`<x-field nope></x-field>`; }",
+            "// use the <section element, don't nest\n<x-field nope></x-field>",
+            "<x-feld title={<x-field nope/>}></x-feld>",
+        ] {
+            let a30 = read_with_copies(
+                source,
+                |tag| (tag == "x-field").then_some(&known),
+                &["x-"],
+                &["x-field"],
+                false,
+            );
+            let with_copies = read_with_copies(
+                source,
+                |tag| (tag == "x-field").then_some(&known),
+                &["x-"],
+                &["x-field"],
+                true,
+            );
+            assert_eq!(with_copies, a30, "diverged from A30 on: {source}");
+            assert!(
+                !with_copies.findings.is_empty(),
+                "expected finding on: {source}"
+            );
+        }
     }
 }

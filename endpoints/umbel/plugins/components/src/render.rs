@@ -454,6 +454,27 @@ pub(crate) fn text(data: &Value) -> String {
             pattern_customize_lines(items, &mut out);
         }
     }
+    let copies = content["copies"].as_array().map_or(&[][..], Vec::as_slice);
+    if !copies.is_empty() {
+        out.push('\n');
+        header(&["copies"], &mut out);
+        for copy in copies {
+            let line = copy["line"].as_u64().unwrap_or_default();
+            let target = format!(
+                "{}/{}/{}",
+                str_of(copy, "library"),
+                str_of(copy, "pattern"),
+                str_of(copy, "implementation"),
+            );
+            let state = str_of(copy, "state");
+            let revision = str_of(copy, "revision");
+            let text = match copy.get("currentRevision").and_then(Value::as_str) {
+                Some(current) => format!("line {line}: {target} {state} ({revision} -> {current})"),
+                None => format!("line {line}: {target} {state} ({revision})"),
+            };
+            quote(&text, &mut out);
+        }
+    }
     let unknown = data["unknown"].as_array().map_or(&[][..], Vec::as_slice);
     let omitted = data["omitted"].as_array().map_or(&[][..], Vec::as_slice);
     if !unknown.is_empty() || !omitted.is_empty() {
@@ -491,6 +512,13 @@ pub(crate) fn text(data: &Value) -> String {
                 &mut out,
             );
             continue;
+        } else if item["reason"] == "limit" {
+            let copies = item["copies"].as_u64().unwrap_or_default();
+            header(
+                &[&format!("left out over the limit: {copies} copies")],
+                &mut out,
+            );
+            continue;
         }
         let mut names = ids(item.get("sections"));
         names.extend(ids(item.get("pieces")));
@@ -503,7 +531,10 @@ pub(crate) fn text(data: &Value) -> String {
             pattern_omitted_header(why, pat, &names, &mut out);
             continue;
         }
-        let words = format!("{why}: {}; components-open returns them", names.join(" "));
+        let command = item["open"]["command"]
+            .as_str()
+            .unwrap_or("components-open");
+        let words = format!("{why}: {}; {command} returns them", names.join(" "));
         header(&[&words], &mut out);
     }
     out

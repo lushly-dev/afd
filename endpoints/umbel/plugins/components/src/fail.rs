@@ -248,34 +248,49 @@ pub(crate) fn brief_budget_exceeded(
     fits: usize,
     guidance: usize,
     requested_tags: usize,
+    copies: usize,
 ) -> Outcome {
     if requested_tags == 0 {
-        let mut message = String::from(
-            "the brief does not fit in the call's output budget even with every section left out",
-        );
+        let mut message = if copies > 0 {
+            format!(
+                "the brief does not fit in the call's output budget even with every section left out ({copies} saved copy marker(s) remain)"
+            )
+        } else {
+            String::from(
+                "the brief does not fit in the call's output budget even with every section left out",
+            )
+        };
         let mut details = json!({ "fits": 0 });
+        if copies > 0 {
+            details["copies"] = Value::from(copies);
+        }
         if guidance > 0 {
             message.push_str(&format!(
                 ", beside the deployment's {guidance} guidance statement(s), which every brief carries"
             ));
             details["guidance"] = Value::from(guidance);
         }
-        return failure(
-            "OUTPUT_BUDGET_EXCEEDED",
-            &message,
-            "Request fewer patterns at a time, raise `maxBytes` if you set it, or ask for a larger budget per call with `_meta[\"dev.afd/outputBudget\"]`, up to the command's 96 000.",
-        )
-        .with_error_details(details);
+        let suggestion = if copies > 0 {
+            "Pass a smaller `source`, raise `maxBytes` if you set it, ask for a larger budget per call with `_meta[\"dev.afd/outputBudget\"]` (up to 96 000), or call `components-check`, which truncates `copies` to fit."
+        } else {
+            "Request fewer patterns at a time, raise `maxBytes` if you set it, or ask for a larger budget per call with `_meta[\"dev.afd/outputBudget\"]`, up to the command's 96 000."
+        };
+        return failure("OUTPUT_BUDGET_EXCEEDED", &message, suggestion).with_error_details(details);
     }
     let mut message = format!(
         "the brief does not fit in the call's output budget even with every section left out; the first {fits} requested tag(s) would"
     );
     let suggestion = if guidance > 0 && fits == 0 {
         "The deployment's guidance (details.guidance statements) is part of every brief and leaves no room for one tag: raise `maxBytes` if you set it, or ask for a larger budget per call with `_meta[\"dev.afd/outputBudget\"]`, up to the command's 96 000."
+    } else if copies > 0 && fits == 0 {
+        "Saved copy markers in `source` are not shed when no components are briefed: pass a smaller `source`, raise `maxBytes` or `_meta[\"dev.afd/outputBudget\"]` (up to 96 000), or call `components-check`, which truncates `copies` to fit."
     } else {
         "Brief fewer tags at a time (details.fits says how many fit), or ask for a larger budget per call with `_meta[\"dev.afd/outputBudget\"]`, up to the command's 96 000; `maxBytes` only lowers it."
     };
     let mut details = json!({ "fits": fits });
+    if copies > 0 && fits == 0 {
+        details["copies"] = Value::from(copies);
+    }
     if guidance > 0 {
         message.push_str(&format!(
             ", beside the deployment's {guidance} guidance statement(s), which every brief carries"
@@ -312,5 +327,20 @@ pub(crate) fn warn_flagged(outcome: Outcome, count: usize) -> Outcome {
         "CONTENT_FLAGGED",
         &format!("{count} item(s) in the content part matched the instruction or hidden-text scan"),
         json!({ "count": count }),
+    )
+}
+
+/// Adds `OUTDATED_COPIES` when any provenance marker in `source` differs from the pack's revision
+/// or names an unknown copy (amendments A31.5, A31.7, A31.9).
+pub(crate) fn warn_outdated_copies(outcome: Outcome, differs: usize, unknown: usize) -> Outcome {
+    if differs == 0 && unknown == 0 {
+        return outcome;
+    }
+    outcome.with_warning_details(
+        "OUTDATED_COPIES",
+        &format!(
+            "{differs} copied region(s) differ from the pack's revision and {unknown} name an unknown copy; call `components-pattern-open` with `sections: [\"keep\", \"source\"]` to inspect the current copy revision"
+        ),
+        json!({ "differs": differs, "unknown": unknown }),
     )
 }

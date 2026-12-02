@@ -692,7 +692,7 @@ component manifests (`umbel-plugin.toml`, `manifests/component.toml`) declare bo
     keeping component `patterns` links. Any pattern whose visible `customize` was kept inline at Step 5b is now dropped
     whole and reports both `patternCustomize` and `patternKeep` (`open.sections: ["customize", "keep"]`).
   - **Step 10c** (after step 10b `patternKeep`, before step 11 `a11y`; skipped when `content.components` is empty):
-    shed `content.copies` (piece `copies`).
+    shed `content.copies` (piece `copies`), emitting `{ "reason": "budget", "sections": [], "pieces": ["copies"], "open": { "command": "components-check", "includeProposed"?: true } }` while keeping any `OUTDATED_COPIES` warning active.
   - **Step 13:** `themes`, `gaps`, `rules`, and component `patterns` links (recovered via `components-open`
     `sections: ["patterns"]`).
   - **Recovery shape in `omitted[]`:** Section 6.4's single component `reason: "budget"` entry (with
@@ -706,8 +706,9 @@ component manifests (`umbel-plugin.toml`, `manifests/component.toml`) declare bo
     and `<!-- pattern-copy: <library>/<pattern>/<name> <revision> -->` comments.
   - Every parsed identifier (`library`, `pattern`, `copyName`, `digest`) is checked against `PACK_PATTERNS` and
     `umbel-scan` (separators read as spaces); malformed or flagged markers are dropped (matching A8).
-  - Capped at **128 markers** per call (matching `MAX_TAGS = 128`); if more appear in `source`, the first 128 are
-    reported and `omitted` records `{ "reason": "limit", "copies": <droppedCount> }`.
+  - Capped at **128 markers** served per call (matching `MAX_TAGS = 128`); if more appear in `source`, the first 128 are
+    reported in `content.copies` and `omitted` records `{ "reason": "limit", "copies": <droppedCount> }`, while
+    `OUTDATED_COPIES` counts `differs` and `unknown` across all valid markers in `source`.
   - Placed inside `content.copies` (under `trust: "content"`, D153), in source order, in every `detail` (including
     `detail: "api"`):
     `{ library, pattern, implementation, line, revision, currentRevision?, state: "current" | "differs" | "unknown", status?, replacedBy? }`.
@@ -736,19 +737,21 @@ rule ("`minimum_basis = "observed"` serves no authored text at all") holds for p
 
 #### A31.7 `components-check` outdated-copy warning (Slice 2, extending A30)
 
-In Slice 2, `components-check`'s single linear forward pass over `source` also inspects `<!-- pattern-copy: ... -->`
-comments (before skipping HTML comments) and `data-pattern-copy="..."` attributes on **all** start tags (including
-standard HTML elements such as `<section>`, not only known library tags) when any touched library is format 2:
+In Slice 2, when any touched library is format 2, `components-check` runs the unchanged A30 element/attribute pass and
+a separate linear forward provenance pass over `source` inspecting `<!-- pattern-copy: ... -->` comments and
+`data-pattern-copy="..."` attributes on **all** start tags (including standard HTML, SVG, JSX, and nested expression
+tags). `components-check` also accepts optional `includeProposed` (boolean, default `false`) so Step 10c recovery
+matches `components-brief`:
 
 - **Identifier & scan gate (D153):** Every marker identifier—including `unknown`-state markers from third-party
   source—must pass `PACK_PATTERNS` (`library`, `pattern`, `copyName`, `digest`) **and** `umbel-scan` (separators read
-  as spaces), identical to A31.5 and A8; any failing or flagged marker is dropped and counted in `checked.skipped`,
-  preserving A30's "no `content` part" security boundary.
+  as spaces, across segment boundaries), identical to A31.5 and A8; any failing or flagged marker is dropped and
+  counted in `checked.skipped`, preserving A30's "no `content` part" security boundary.
 - **Shape, cap, and budget:** When one or more valid markers are found, the answer includes `copies`: array of
   `{ library, pattern, implementation, line, revision, currentRevision?, state }` (checked identifiers and integers
   only), capped at **128 entries** and truncated alongside `findings` under the 16 000 B output budget (`truncated: true`).
-- If any copy has `state: "differs"` or `"unknown"`, the answer carries warning `OUTDATED_COPIES`
-  (`details: { differs, unknown }`).
+- If any valid marker in `source` (including past the 128 served cap) has `state: "differs"` or `"unknown"`, the
+  answer carries warning `OUTDATED_COPIES` (`details: { differs, unknown }`).
 - Pages with no provenance markers produce answers byte-for-byte identical to A30.
 
 #### A31.8 `render: "text"` quoting (D153)

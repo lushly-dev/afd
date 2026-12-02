@@ -63,9 +63,15 @@ names, and says, in `read: "text"`, `rendered: false` and a fixed `note`, that i
 rendered nothing. It flags only `unknown-tag` and `unknown-attribute`. It checks a `?name` binding
 as the attribute `name`, skips property and event bindings (`:name`, `.name`, `@name`) and
 framework names, and never flags HTML's global attributes, `aria-*`, `data-*` or `on*`. It does not
-judge values, slots or deprecated components. A clean answer does not mean the page works:
-Specimen's story checks (`pnpm test:stories`) render the components and are the real check. The
-rules are amendment A30 of the [plugin specification](../../docs/plugins/components/spec.md).
+judge values, slots or deprecated components. When any touched library is format 2 and `source`
+carries saved-copy provenance markers (`data-pattern-copy="..."` or `<!-- pattern-copy: ... -->`),
+`components-check` also reports `copies[]` (`current`, `differs`, or `unknown`; pass
+`includeProposed: true` to include proposed copies) and emits `OUTDATED_COPIES` when any marker
+differs or is unknown—reopen with `components-pattern-open` and `sections: ["keep", "source"]` to
+inspect the current copy revision (`components-brief` reports the same in `content.copies`). A clean
+answer does not mean the page works: Specimen's story checks (`pnpm test:stories`) render the
+components and are the real check. The rules are amendments A30 and A31 of the
+[plugin specification](../../docs/plugins/components/spec.md).
 
 ## A deployment's pack
 

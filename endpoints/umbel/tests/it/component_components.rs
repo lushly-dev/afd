@@ -640,4 +640,39 @@ async fn the_component_serves_saved_copy_source_as_the_compiled_build() {
         )),
         "{html}"
     );
+
+    // Slice 2 C3 parity: `components-brief` (`content.copies`, `detail: "api"`, `render: "text"`)
+    // and `components-check` (`copies`, `OUTDATED_COPIES`, and no-marker A30 byte parity).
+    let rev_old = format!("sha256:{}", "9".repeat(64));
+    let rev_unknown = format!("sha256:{}", "3".repeat(64));
+    let copies_source = format!(
+        "<section data-pattern-copy=\"example/empty-collection/collection-empty {rev1}\">ok</section>\n\
+         <!-- pattern-copy: example/empty-collection/multi-root {rev_old} -->\n\
+         <section data-pattern-copy=\"example/saved-search/search-saved {rev_unknown}\"></section>"
+    );
+    for (command, input) in [
+        ("components-brief", json!({ "source": copies_source })),
+        (
+            "components-brief",
+            json!({ "source": copies_source, "detail": "api" }),
+        ),
+        (
+            "components-brief",
+            json!({ "source": copies_source, "render": "text" }),
+        ),
+        ("components-check", json!({ "source": copies_source })),
+        (
+            "components-check",
+            json!({ "source": "<section><example-field label=\"A\"></example-field></section>" }),
+        ),
+    ] {
+        let ours = wasm.call(command, input.clone()).await;
+        let theirs = native.call(command, input.clone()).await;
+        assert!(ours.success, "{command} {input}: {ours:?}");
+        assert_eq!(
+            answer(&ours),
+            answer(&theirs),
+            "{command} {input}: component and compiled builds differ on Slice 2 copy provenance"
+        );
+    }
 }

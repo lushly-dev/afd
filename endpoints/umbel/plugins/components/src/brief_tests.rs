@@ -66,6 +66,10 @@ fn make_brief<'a>(
         guidance: Guidance::default(),
         resolved_explicit: patterns.iter().map(|p| (0, (*p).to_owned())).collect(),
         unknown_patterns: Vec::new(),
+        copies: Vec::new(),
+        dropped_copies: 0,
+        outdated_copies: (0, 0),
+        copy_patterns: Vec::new(),
         include_proposed: false,
     }
 }
