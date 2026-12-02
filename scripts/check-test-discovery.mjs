@@ -17,7 +17,14 @@
  * - Every `unrun` exemption invalidates itself: if its files disappear or become claimed by an
  *   active runner, the entry fails as stale or recovered so it is deleted rather than left behind.
  * - Custom driver scripts listed under `runners` in the policy file must exist, be invoked by a
- *   workflow, hook or active package script (when CI configs exist), and claim at least one file.
+ *   workflow, hook or active package script (when CI configs exist), and claim at least one file:
+ *   either with `include` (and optional `exclude`) globs, or with `vitest` naming a Vitest config
+ *   file (optional `cwd` and `projects`) so driver scripts that build Vitest arguments in code
+ *   activate that config (in list mode when listed under `vitest`, else lexically).
+ * - With `"exclusive": true` in the policy file, every test file in scope must be claimed by at
+ *   most one logical runner (e.g. a file claimed by both `vitest.config.ts` and `node --test`, or
+ *   by two different Vitest configs, fails; repeated invocations of the same config or `node --test`
+ *   count as one runner).
  * - An empty test-file set or empty active-runner set fails: the scanner stopped seeing the suite.
  * - A Vitest config listed under `vitest` in the policy file with `"mode": "list"` is not parsed:
  *   its runners claim what the repository's installed Vitest lists for them (`vitest list
@@ -35,6 +42,7 @@ import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { maskSource, TEST_FILE } from './check-test-quarantine.mjs';
 import {
+	CONFIG_NAMES,
 	CPP_TEST_FILE,
 	dirOf,
 	expandShellBlock,
@@ -44,9 +52,11 @@ import {
 	findMatching,
 	gitPath,
 	globToRegExp,
+	INSTALL_COMMANDS,
 	joinPosix,
 	loadPackages,
 	loadRegister,
+	PYTEST_VALUE_FLAGS,
 	parseCargoToml,
 	parseCmakeTestSources,
 	parseJestConfig,
@@ -57,6 +67,7 @@ import {
 	resolveRelativeJsFile,
 	splitTopLevel,
 	tokenizeShell,
+	UV_VALUE_FLAGS,
 	under,
 } from './discovery-parsers.mjs';
 
@@ -78,86 +89,6 @@ const CPP_TEST_PATH = /(^|\/)tests?\/|_test\.(?:cpp|cc|cxx)$/;
 const RUST_TEST_ATTR = /#\[(?:[\w:]+::)?test\b/;
 const DEFAULT_VITEST_INCLUDE = ['**/*.{test,spec}.?(c|m)[jt]s?(x)'];
 const VITEST_LIST_TIMEOUT_MS = 300_000;
-const INSTALL_COMMANDS = [
-	['pnpm-lock.yaml', 'pnpm install'],
-	['package-lock.json', 'npm ci'],
-	['yarn.lock', 'yarn install'],
-	['bun.lock', 'bun install'],
-	['bun.lockb', 'bun install'],
-];
-const UV_VALUE_FLAGS = new Set([
-	'--directory',
-	'--extra',
-	'--group',
-	'--index',
-	'--package',
-	'--project',
-	'--python',
-	'--resolution',
-	'--with',
-	'--with-editable',
-	'--with-requirements',
-]);
-const PYTEST_VALUE_FLAGS = new Set([
-	'-c',
-	'-k',
-	'-m',
-	'-n',
-	'-o',
-	'-p',
-	'-W',
-	'--asyncio-mode',
-	'--basetemp',
-	'--confcutdir',
-	'--cov',
-	'--cov-config',
-	'--cov-fail-under',
-	'--cov-report',
-	'--deselect',
-	'--durations',
-	'--durations-min',
-	'--import-mode',
-	'--junitxml',
-	'--log-cli-level',
-	'--log-level',
-	'--maxfail',
-	'--numprocesses',
-	'--override-ini',
-	'--rootdir',
-	'--tb',
-]);
-
-const CONFIG_NAMES = {
-	vitest: [
-		'vitest.config.ts',
-		'vitest.config.mts',
-		'vitest.config.cts',
-		'vitest.config.js',
-		'vitest.config.mjs',
-		'vitest.config.cjs',
-		'vite.config.ts',
-		'vite.config.mts',
-		'vite.config.cts',
-		'vite.config.js',
-		'vite.config.mjs',
-		'vite.config.cjs',
-	],
-	playwright: [
-		'playwright.config.ts',
-		'playwright.config.mts',
-		'playwright.config.js',
-		'playwright.config.mjs',
-		'playwright.config.cjs',
-	],
-	jest: [
-		'jest.config.ts',
-		'jest.config.mts',
-		'jest.config.js',
-		'jest.config.mjs',
-		'jest.config.cjs',
-		'jest.config.json',
-	],
-};
 
 /**
  * The files git lists: `files` holds the index and the untracked, non-ignored files, so a new test
@@ -306,6 +237,7 @@ export function checkTestDiscovery({
 	// `git add` all the same.
 	const untrackedDead = local.dead.filter(({ id }) => !committed.runners.has(id));
 	const untrackedUnclaimed = local.unclaimed.filter(({ file }) => !tracked.has(file));
+	const untrackedDuplicates = local.duplicates.filter(({ file }) => !tracked.has(file));
 	return {
 		...local.result,
 		issues: [
@@ -313,6 +245,7 @@ export function checkTestDiscovery({
 			...committed.reconciled,
 			...untrackedDead.map(({ issue }) => issue),
 			...untrackedUnclaimed.map(({ issue }) => issue),
+			...untrackedDuplicates.map(({ issue }) => issue),
 		],
 	};
 }
@@ -880,14 +813,17 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		if (scannedLaunchers.has(scriptFile)) continue;
 		scannedLaunchers.add(scriptFile);
 		const text = readText(root, scriptFile);
-		if (!text || !/--test\b/.test(text)) continue;
+		if (!text) continue;
 		const scriptDir = dirOf(scriptFile);
 		const masked = maskSource(text);
+		let hasNodeTest = false;
 		const pathCandidates = new Set();
-		for (const match of masked.matchAll(/(['"`])[^'"`\n]*\1/g)) {
+		for (const match of masked.matchAll(/(['"`])[^'"`]*\1/g)) {
 			const rawLit = text.slice(match.index + 1, match.index + match[0].length - 1);
-			if (rawLit && !rawLit.includes('${')) pathCandidates.add(rawLit);
+			if (/(?:^|\s)--test(?=\s|$)/.test(rawLit)) hasNodeTest = true;
+			if (rawLit && !rawLit.includes('\n') && !rawLit.includes('${')) pathCandidates.add(rawLit);
 		}
+		if (!hasNodeTest) continue;
 		for (const call of masked.matchAll(/\b(?:join|resolve)\s*\(/g)) {
 			const open = call.index + call[0].length - 1;
 			const close = findMatching(masked, open, '(', ')');
@@ -939,11 +875,60 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 
 	// 4. Resolve claimed files for every active runner.
 	const claimedBy = new Map();
-	const recordClaim = (file, runnerId) => {
+	const logicalClaimedBy = new Map();
+	const recordClaim = (file, runnerId, logicalId = runnerId) => {
 		const set = claimedBy.get(file) ?? new Set();
 		set.add(runnerId);
 		claimedBy.set(file, set);
+		if (logicalId) {
+			const logical = logicalClaimedBy.get(file) ?? new Set();
+			logical.add(logicalId);
+			logicalClaimedBy.set(file, logical);
+		}
 	};
+
+	// Activate Vitest configs driven by declared scripts before resolving Vitest runners.
+	for (const runner of policy.runners) {
+		if (runner.kind !== 'vitest') continue;
+		if (!listedSet.has(runner.script)) {
+			issues.push(`${register}: runner script ${runner.script} is not listed by git.`);
+			continue;
+		}
+		if (hasCI && !invokedCustomRunners.has(runner.script)) {
+			issues.push(
+				`${register}: runner script ${runner.script} is not invoked by any workflow or hook.`
+			);
+			continue;
+		}
+		if (!listedSet.has(runner.vitest)) {
+			issues.push(
+				`${register}: runner script ${runner.script} references Vitest config ${runner.vitest}, which is not listed by git.`
+			);
+			continue;
+		}
+		if (
+			runner.cwd !== null &&
+			runner.cwd !== '' &&
+			!listed.some((f) => f.startsWith(`${runner.cwd}/`))
+		) {
+			issues.push(
+				`${register}: runner script ${runner.script} has cwd "${runner.cwd}", where git lists no file.`
+			);
+			continue;
+		}
+		if (runner.projects.length > 0 && !policy.vitestList.has(runner.vitest)) {
+			issues.push(
+				`${register}: runner script ${runner.script} specifies "projects" for ${runner.vitest}, which requires {"config": "${runner.vitest}", "mode": "list"} under "vitest" (lexical parsing cannot filter by project).`
+			);
+			continue;
+		}
+		const invokeDir = runner.cwd ?? dirOf(runner.vitest);
+		const configRel = invokeDir ? posix.relative(invokeDir, runner.vitest) : runner.vitest;
+		recordConfigRunner(activeVitest, 'vitest', invokeDir, configRel, {
+			explicitFiles: [],
+			projects: runner.projects,
+		});
+	}
 
 	const jsTestFiles = testFilesByLang.JavaScript;
 
@@ -1116,9 +1101,9 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		}
 		const runnerId = `node --test (${cwd || '.'}${targets.length ? ` ${targets.join(' ')}` : ''})`;
 		activeRunners.push({ id: runnerId, lang: 'JavaScript', claimed, dir: cwd });
-		for (const f of claimed) recordClaim(f, runnerId);
+		for (const f of claimed) recordClaim(f, runnerId, 'node --test');
 	}
-	for (const f of activeDirectJs) recordClaim(f, 'js launcher');
+	for (const f of activeDirectJs) recordClaim(f, 'js launcher', 'node --test');
 	const importQueue = [...claimedBy.keys()].filter((f) => TEST_FILE.test(f));
 	const seenImports = new Set(importQueue);
 	while (importQueue.length > 0) {
@@ -1136,7 +1121,7 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 			const target = resolveRelativeJsFile(root, file, q, listedSet);
 			if (target && allTestSet.has(target) && !seenImports.has(target)) {
 				seenImports.add(target);
-				recordClaim(target, `imported by ${file}`);
+				recordClaim(target, `imported by ${file}`, null);
 				importQueue.push(target);
 			}
 		}
@@ -1170,7 +1155,7 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		}
 		const runnerId = `pytest (${cwd || '.'}${paths.length ? ` ${paths.join(' ')}` : ''})`;
 		activeRunners.push({ id: runnerId, lang: 'Python', claimed, dir: cwd });
-		for (const f of claimed) recordClaim(f, runnerId);
+		for (const f of claimed) recordClaim(f, runnerId, `pytest (${cwd || '.'})`);
 	}
 
 	// 4f. CMake / CTest
@@ -1263,11 +1248,12 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 			? `cargo test (${run.cwd || '.'} -p ${run.packages.join(',')})`
 			: `cargo test (${run.cwd || '.'}${run.workspace ? ' --workspace' : ''})`;
 		activeRunners.push({ id: label, lang: 'Rust', claimed, dir: run.cwd });
-		for (const f of claimed) recordClaim(f, label);
+		for (const f of claimed) recordClaim(f, label, `cargo test (${run.cwd || '.'})`);
 	}
 
-	// 4h. Custom runners declared in policy register
+	// 4h. Custom glob runners declared in policy register
 	for (const runner of policy.runners) {
+		if (runner.kind === 'vitest') continue;
 		if (!listedSet.has(runner.script)) {
 			issues.push(`${register}: runner script ${runner.script} is not listed by git.`);
 			continue;
@@ -1337,6 +1323,18 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		unclaimed.push({ file, issue });
 	}
 
+	const duplicates = [];
+	if (policy.exclusive) {
+		for (const { file, lang } of scopedTests) {
+			const runners = [...(logicalClaimedBy.get(file) ?? [])].sort();
+			if (runners.length > 1) {
+				const issue = `${file} (${lang}): claimed by multiple active test runners (${runners.join(', ')}); change one runner (its include/exclude, targets or paths) so each test file has one runner.`;
+				issues.push(issue);
+				duplicates.push({ file, issue });
+			}
+		}
+	}
+
 	for (const [prefix] of unrunEntries) {
 		if (scopePaths.length > 0 && !scopePaths.some((p) => under(prefix, p) || under(p, prefix)))
 			continue;
@@ -1390,6 +1388,7 @@ function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists
 		reconciled: issues,
 		dead,
 		unclaimed,
+		duplicates,
 		runners: new Map(activeRunners.map((r) => [r.id, r.claimed])),
 		testFiles: allTestFiles.map(({ file }) => file),
 	};
