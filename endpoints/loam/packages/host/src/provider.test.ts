@@ -20,6 +20,7 @@ import {
 import { environmentFindings } from './check.js';
 import { runHostCli as rawRunHostCli } from './cli.js';
 import { type DevProfile, runDev as rawRunDev } from './dev.js';
+import { DEV_PORT_MAX, DEV_PORT_MIN } from './dev-files.js';
 import { CLIENT_ADDRESS_HEADER, setClientAddress } from './gate.js';
 import { INERT_POLICY } from './headers.js';
 import { createLoamHost } from './host.js';
@@ -570,6 +571,8 @@ describe('bootstrap (3.7): both forms, one path', () => {
 			.map((line) => JSON.parse(line));
 		const port = (JSON.parse(readFileSync(join(data, 'dev.json'), 'utf8')) as { port: number })
 			.port;
+		expect(port).toBeGreaterThanOrEqual(DEV_PORT_MIN);
+		expect(port).toBeLessThanOrEqual(DEV_PORT_MAX);
 		expect(message).toMatchObject({ to: 'first@acme.example' });
 		expect(message.text).toContain(`https://localhost:${port}/~/join?invitation=`);
 	});

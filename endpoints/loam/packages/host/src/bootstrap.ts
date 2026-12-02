@@ -13,7 +13,6 @@
  */
 
 import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { bootstrapOrganization } from '@lushly-dev/loam-identity';
 import type { ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
@@ -21,6 +20,7 @@ import { checkHost, environmentFindings } from './check.js';
 import { ensureDataDirectory } from './data.js';
 import { DEV_DATA_DIRECTORY, devServerConfig, needsSandbox } from './dev.js';
 import {
+	bindFreeDevPort,
 	claimDataDirectory,
 	createMailSink,
 	DEV_GITIGNORE,
@@ -32,7 +32,7 @@ import {
 	writePrivate,
 } from './dev-files.js';
 import { HostError } from './errors.js';
-import { bindServer, createHostServer } from './internal.js';
+import { createHostServer } from './internal.js';
 import { acquireDataLock } from './lock.js';
 import { createMail, type HostProvider, openProvider, type TestOAuthV1 } from './provider.js';
 
@@ -65,11 +65,10 @@ export interface BootstrapReport {
 	expiresAt: string;
 }
 
-/** A port the system picks, freed again: `dev` binds it next and keeps it in `dev.json`. */
-async function freePort(): Promise<number> {
+/** A port outside the OS ephemeral range, freed again: `dev` binds it next and keeps it in `dev.json`. */
+async function freePort(exclude?: ReadonlySet<number>): Promise<number> {
 	const server: Server = createHostServer();
-	await bindServer(server, '127.0.0.1', 0);
-	const { port } = server.address() as AddressInfo;
+	const port = await bindFreeDevPort(server, exclude ? { exclude } : undefined);
 	await new Promise<void>((done) => server.close(() => done()));
 	return port;
 }
@@ -90,10 +89,11 @@ async function devConfiguration(
 	let ports: DevPorts | null = readDevPorts(data);
 	const sandbox = await needsSandbox(deployment);
 	if (!ports || (sandbox && ports.sandboxPort === undefined)) {
+		const port = ports?.port ?? (await freePort());
 		ports = {
-			port: ports?.port ?? (await freePort()),
+			port,
 			...(sandbox || ports?.sandboxPort !== undefined
-				? { sandboxPort: ports?.sandboxPort ?? (await freePort()) }
+				? { sandboxPort: ports?.sandboxPort ?? (await freePort(new Set([port]))) }
 				: {}),
 		};
 		await writeDevPorts(data, ports);

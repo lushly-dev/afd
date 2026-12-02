@@ -5,13 +5,16 @@
  */
 
 import { execFile } from 'node:child_process';
-import { createHash, createPublicKey, randomBytes, X509Certificate } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, randomInt, X509Certificate } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { appendFile, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { restrictAcls } from './acl.js';
 import { HostError } from './errors.js';
+import { bindServer } from './internal.js';
 import { accessFindings } from './secrets.js';
 
 export const DEV_FILE = 'dev.json';
@@ -279,4 +282,52 @@ export function readDevPorts(data: string): DevPorts | null {
 
 export async function writeDevPorts(data: string, ports: DevPorts): Promise<void> {
 	await writePrivate(join(data, DEV_FILE), `${JSON.stringify(ports)}\n`);
+}
+
+/**
+ * Loopback ports in the IANA registered range above Loam desktop's plugin band (`17400..17999`)
+ * and below Linux's default ephemeral range (`32768..60999`) and IANA's (`49152..65535`), so a
+ * port persisted in `dev.json` is not handed out by the OS to transient outbound sockets or
+ * `listen(0)` servers between `bootstrap --dev` and `dev` or across restarts (#3823).
+ */
+export const DEV_PORT_MIN = 18_000;
+export const DEV_PORT_MAX = 32_767;
+const DEV_PORT_ATTEMPTS = 64;
+
+export interface BindFreeDevPortOptions {
+	/** Ports already claimed (for example the shell port when picking a sandbox port) to skip. */
+	exclude?: ReadonlySet<number>;
+	/** Candidate generator; tests inject deterministic sequences. */
+	pick?: () => number;
+}
+
+/**
+ * Binds `server` on `127.0.0.1` to a free port outside the OS ephemeral range, falling back to
+ * port `0` only if every candidate is taken or refused.
+ */
+export async function bindFreeDevPort(
+	server: Server,
+	options: BindFreeDevPortOptions = {}
+): Promise<number> {
+	const { exclude, pick = () => randomInt(DEV_PORT_MIN, DEV_PORT_MAX + 1) } = options;
+	const tried = new Set<number>();
+	for (
+		let attempt = 0;
+		attempt < DEV_PORT_ATTEMPTS * 2 && tried.size < DEV_PORT_ATTEMPTS;
+		attempt++
+	) {
+		const candidate = pick();
+		if (exclude?.has(candidate) || tried.has(candidate)) continue;
+		tried.add(candidate);
+		try {
+			await bindServer(server, '127.0.0.1', candidate);
+			return (server.address() as AddressInfo).port;
+		} catch (cause) {
+			const code = (cause as NodeJS.ErrnoException).code;
+			if (code === 'EADDRINUSE' || code === 'EACCES') continue;
+			throw cause;
+		}
+	}
+	await bindServer(server, '127.0.0.1', 0);
+	return (server.address() as AddressInfo).port;
 }
