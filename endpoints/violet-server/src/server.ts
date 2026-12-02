@@ -8,6 +8,7 @@
 
 import {
 	type Database,
+	LOCAL_ROOT_SCOPE,
 	MemoryDatabase,
 	SQLiteDatabase,
 	initializeCore,
@@ -40,6 +41,10 @@ export interface ServerOptions {
 
 /**
  * Create and configure the Violet MCP server
+ *
+ * Every tool call runs as the local root (`LOCAL_ROOT_SCOPE`), as the Violet CLI does, so the
+ * root-only commands (`apikeys.create`, `apikeys.check`) work. Connect it only to a transport the
+ * launching process owns, such as stdio; never to one a network caller can reach.
  *
  * @param options Server configuration
  * @returns Configured McpServer instance
@@ -144,8 +149,10 @@ Error responses include 'code', 'message', and 'suggestion' for recovery guidanc
 			};
 		}
 
-		// Execute command through registry (validates input against the zod schema)
-		const result = await registry.execute(toolName, args, { db });
+		// Execute command through registry (validates input against the zod schema). The stdio
+		// server holds its own database for the one agent that launched it, as the CLI does, so it
+		// runs as the local root and keeps the root-only commands (apikeys.create, apikeys.check)
+		const result = await registry.execute(toolName, args, { db, scope: LOCAL_ROOT_SCOPE });
 
 		// Format as MCP tool result
 		if (result.success) {

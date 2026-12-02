@@ -3,6 +3,7 @@
  */
 
 import type { SeedIssue } from '@lushly-dev/violet-afd';
+import type { KeyStore } from '@lushly-dev/violet-afd/worker';
 
 export interface ApiKeyStore {
 	getByToken(token: string): Promise<ApiKeyData | null>;
@@ -36,6 +37,12 @@ export interface Bindings {
 
 	/** Key-value store for API keys */
 	API_KEYS?: ApiKeyStore;
+	/**
+	 * The key store the key commands write, when there is no database connection string (tests
+	 * and embedded use). With a connection string the service uses the api_keys table instead.
+	 * Keys in it also authenticate requests, and a revoked one is refused.
+	 */
+	KEY_STORE?: KeyStore;
 	API_KEY_BOOTSTRAP?: ApiKeySeed[];
 	/** Errors found in VIOLET_API_KEYS_JSON; those entries are not seeded. Reported on health. */
 	API_KEY_SEED_ISSUES?: SeedIssue[];
@@ -79,6 +86,10 @@ export interface ApiKeyData {
 	name: string;
 	createdAt: string;
 	scopes: string[];
+	/** The node the key is bound to; null or absent for an unbound key (recorded from #3716). */
+	node?: string | null;
+	/** Origins a page's key may be used from (recorded from #3716, enforced from phase B3). */
+	origins?: string[];
 	rateLimit?: number;
 	lastUsedAt?: string;
 	revokedAt?: string;

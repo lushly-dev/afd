@@ -5,6 +5,7 @@ import {
 	type CommandContext,
 	type CommandResult,
 	type Database,
+	LOCAL_ROOT_SCOPE,
 	createMemoryDatabase,
 	createSQLiteDatabase,
 	failure,
@@ -968,6 +969,8 @@ function createContext(db: Database): CommandContext {
 		db,
 		actor: process.env.USER || 'cli',
 		traceId: nanoid(),
+		// The CLI holds its database itself, so it runs as the root key (call-scope.ts)
+		scope: LOCAL_ROOT_SCOPE,
 	};
 }
 

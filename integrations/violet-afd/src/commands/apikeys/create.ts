@@ -82,6 +82,7 @@ export const apiKeysCreateCommand: CommandDefinition<
 		'Generate a hosted API key: token, hash, a VIOLET_API_KEYS_JSON seed entry, and insert/revoke SQL (offline)',
 	category: 'system',
 	mutation: false,
+	access: 'root',
 	inputSchema: ApiKeysCreateInputSchema,
 	outputSchema: ApiKeysCreateOutputSchema,
 

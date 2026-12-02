@@ -146,9 +146,9 @@
       "path": "endpoints/violet-cli/src/cli.ts",
       "upstream_path": "packages/cli/src/cli.ts",
       "upstream_sha256": "09ec3df6132767797ab6af062ca0f60d0f52ae34f4ba51aa999c928d494d8e76",
-      "current_import_sha256": "623eb42c46ac2c71b2bc55d6ef8a3ab8b810e925ee41591657324787977a6cd0",
+      "current_import_sha256": "de3a0978155f6c37ac847d2fb7c7f1ebbd119def2568bbdf6fc7f11fea034a16",
       "classification": "adapted",
-      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; reports its package version (src/version.ts) instead of the hard-coded upstream 0.1.0; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); closes the SQLite databases a command opened once its action finishes (exported closeDatabases, run from a postAction hook) so Windows can delete the file; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The specimen command lists the new component specimens (#498); Generate violet-cli subcommands and flags from violet-afd command schemas (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699)",
+      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; reports its package version (src/version.ts) instead of the hard-coded upstream 0.1.0; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); closes the SQLite databases a command opened once its action finishes (exported closeDatabases, run from a postAction hook) so Windows can delete the file; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The specimen command lists the new component specimens (#498); Generate violet-cli subcommands and flags from violet-afd command schemas (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": "packages/cli/src/cli.ts",
         "sha256": "475f80decc27712ff654f3c981d96f6d2e374793846f48a4dd0ccebf85ab3c5b",
@@ -381,9 +381,9 @@
       "path": "endpoints/violet-server/src/api.test.ts",
       "upstream_path": "packages/server/src/api.test.ts",
       "upstream_sha256": "ac4df5d8e7c29b382ff960ddbb66bdf2e65d52e0a3643b93ef63ac90e73f2b21",
-      "current_import_sha256": "f27c4f5a7c6777afdf70b1a96c42e9e62aabfa6a5246946c83e80783180d6b1b",
+      "current_import_sha256": "e091a5a68bf319e4f1e48dafc0155455c2e6b8787e0e62ee01ee9afede467372",
       "classification": "adapted",
-      "reason": "Upstream bytes; #500: compare.nodes deprecated in favour of tokens.compare",
+      "reason": "Upstream bytes; #500: compare.nodes deprecated in favour of tokens.compare; Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": "packages/server/src/api.test.ts",
         "sha256": "ac4df5d8e7c29b382ff960ddbb66bdf2e65d52e0a3643b93ef63ac90e73f2b21",
@@ -459,9 +459,9 @@
       "path": "endpoints/violet-server/src/server.ts",
       "upstream_path": "packages/server/src/server.ts",
       "upstream_sha256": "4468c269a7a64ba554cfc39e69736d6da0570bb07c61b1b541678ad127fa261e",
-      "current_import_sha256": "de5f7030747bd3c1c5fbffcb5f3597f4cbfadb9f6a080aa5e34e2ba7156e4d35",
+      "current_import_sha256": "a95f05e9e591447af2cff9aa7a82e9b832e9e289a95819e3c3624ca5c860f708",
       "classification": "adapted",
-      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; reports its package version (src/version.ts) instead of the hard-coded upstream 0.1.0; The MCP instructions list the new component specimens (#498); its header says validate and doctor are not tools; Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Specimens take their component model from the components’ token interface (#1786): the specimen.get and specimen.set instructions describe the interface ids",
+      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; reports its package version (src/version.ts) instead of the hard-coded upstream 0.1.0; The MCP instructions list the new component specimens (#498); its header says validate and doctor are not tools; Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Specimens take their component model from the components’ token interface (#1786): the specimen.get and specimen.set instructions describe the interface ids; Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": "packages/server/src/server.ts",
         "sha256": "bf16ea771c8314732c6cd99128f775137aac7138bbdf626b7d6aca794e4216a9",
@@ -655,9 +655,9 @@
       "path": "endpoints/violet-service/README.md",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "e97a764810fb54c831c57c4936dd0b0688adc2ff5429cd395aa50b5418fd82d9",
+      "current_import_sha256": "8758c472a1917e0959a18a1e9976ca858259ba539e8ebb0b3529727f6196c39a",
       "classification": "afd-authored",
-      "reason": "AFD-authored package documentation for endpoints/violet-service (@lushly-dev/violet-api), local/Postgres test setup, and smoke cleanup (#3630); the live gate (#3714)",
+      "reason": "AFD-authored package documentation for endpoints/violet-service (@lushly-dev/violet-api), local/Postgres test setup, and smoke cleanup (#3630); the live gate (#3714); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -707,9 +707,9 @@
       "path": "endpoints/violet-service/src/app.ts",
       "upstream_path": "packages/api/src/app.ts",
       "upstream_sha256": "7d4c48547553ac24595c39200c1d202bfbc8feadebc5f773427afd7d9cd3267f",
-      "current_import_sha256": "3c2cc2285c21959dc2e405b3cdf6b5a2249f6a8060d336ee3d501f5008fca6e7",
+      "current_import_sha256": "82c6ee3407e234818207d8361a06710ef3d5a328987f09f6a56575f58730664a",
       "classification": "adapted",
-      "reason": "Biome 2 organizeImports formatting and call idempotent initializeApiCore() inside createApp() so @lushly-dev/violet-api/app works in a fresh process (#3630)",
+      "reason": "Biome 2 organizeImports formatting and call idempotent initializeApiCore() inside createApp() so @lushly-dev/violet-api/app works in a fresh process (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -759,9 +759,9 @@
       "path": "endpoints/violet-service/src/middleware/auth.ts",
       "upstream_path": "packages/api/src/middleware/auth.ts",
       "upstream_sha256": "a84d58103646a1fdb2074e83d38ec658057a1b6840d9b205ae1a10ec6bb65f08",
-      "current_import_sha256": "5a6beff25ee7c762ff8d8da04e807060a83471912260567892de036229ab4d25",
+      "current_import_sha256": "087466e92f7880f0224b93eabd77baaf71f160ba15da943a42fee19ee2ccee3e",
       "classification": "adapted",
-      "reason": "Restrict ALLOW_DEV_API_KEY built-in dev fallback to explicit preview environments via isPreviewEnvironment (#3630)",
+      "reason": "Restrict ALLOW_DEV_API_KEY built-in dev fallback to explicit preview environments via isPreviewEnvironment (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -772,9 +772,9 @@
       "path": "endpoints/violet-service/src/middleware/context.ts",
       "upstream_path": "packages/api/src/middleware/context.ts",
       "upstream_sha256": "841e95ecd631c8cff9934b9fff6e177a5888ef87e1165d72bd3a5e89fd2d0ddb",
-      "current_import_sha256": "841e95ecd631c8cff9934b9fff6e177a5888ef87e1165d72bd3a5e89fd2d0ddb",
-      "classification": "unchanged",
-      "reason": "Upstream bytes",
+      "current_import_sha256": "60f69311abf446a91d1701a298095191e2cdf8dc4142e1abbfb9a3ba6dde22a8",
+      "classification": "adapted",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -811,9 +811,9 @@
       "path": "endpoints/violet-service/src/respond.ts",
       "upstream_path": "packages/api/src/respond.ts",
       "upstream_sha256": "9f6e23672303d4345bb68e27799e89d8ede162257290a35ce65be27881e9d5e7",
-      "current_import_sha256": "e821295d2daae231440637558a22b8290152de68ab5278bd7130a12c3b82c573",
+      "current_import_sha256": "6e35d4b7551028a1b9909998221d2ae219ecf54c3a6fec1368df5d198d260d51",
       "classification": "adapted",
-      "reason": "Add shared validationErrorHook returning VALIDATION_ERROR envelope with suggestion and requestId (#3630)",
+      "reason": "Add shared validationErrorHook returning VALIDATION_ERROR envelope with suggestion and requestId (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -824,9 +824,9 @@
       "path": "endpoints/violet-service/src/routes/analyze.ts",
       "upstream_path": "packages/api/src/routes/analyze.ts",
       "upstream_sha256": "365e9e3fdbef47e25d3717ec98d536f6b325f1d2b78888408e54ec6f74e7b38d",
-      "current_import_sha256": "369db4edab7b8571b46d0fa69c6a97819216a0117ac26dcf98a55c28529edbe3",
+      "current_import_sha256": "95f7059f121340c060cc407f9f897c4572ec90398cce31d2d0ad349ef8ef818a",
       "classification": "adapted",
-      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630)",
+      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -837,9 +837,9 @@
       "path": "endpoints/violet-service/src/routes/audit.ts",
       "upstream_path": "packages/api/src/routes/audit.ts",
       "upstream_sha256": "b45c97060b5ec31e766898f25af6b047014ca34ec8a1649613a1a88fb8aab540",
-      "current_import_sha256": "d07c1f422d611e52830e32309bb929355f3435b57ded1088a22104bec2f32556",
+      "current_import_sha256": "6ff50ac397926c8c86787a8c910c81105573b4761a33a3e2240763cba4c2c95f",
       "classification": "adapted",
-      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630)",
+      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -850,9 +850,9 @@
       "path": "endpoints/violet-service/src/routes/export.ts",
       "upstream_path": "packages/api/src/routes/export.ts",
       "upstream_sha256": "9485c12fb40931119000d870a72d3a537a6e9d569b5fe0b1f9db125f5738f9f5",
-      "current_import_sha256": "b47db9a8a1e11a62f21cf71672ada9bc48239de2108c91af966ad3feba7cdb76",
+      "current_import_sha256": "13e0082910ccb3d089576e92b147d7fe9a7ea9099fd3ef6085d85d29d77ec8ef",
       "classification": "adapted",
-      "reason": "Import CommandContext, HOSTED_EXPORT_FORMATS, HostedExportFormat and registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630)",
+      "reason": "Import CommandContext, HOSTED_EXPORT_FORMATS, HostedExportFormat and registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -889,9 +889,9 @@
       "path": "endpoints/violet-service/src/routes/nodes.ts",
       "upstream_path": "packages/api/src/routes/nodes.ts",
       "upstream_sha256": "bb9f2e20e7b5aeea6b8913a15464df0b7277176ef11661f97219ea265a2f8939",
-      "current_import_sha256": "153bd34ec432243f94ef3d94595175dc1331fdf062482756144ccc8f570345f5",
+      "current_import_sha256": "f2afbdbfbc9964866e289c8e8b4390d16c33853a67051ea6421a36189bd0c884",
       "classification": "adapted",
-      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker; use z.record(z.string(), z.unknown()) for Zod 4 and validationErrorHook for structured 400 envelopes (#3630)",
+      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker; use z.record(z.string(), z.unknown()) for Zod 4 and validationErrorHook for structured 400 envelopes (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -915,9 +915,9 @@
       "path": "endpoints/violet-service/src/routes/tokens.ts",
       "upstream_path": "packages/api/src/routes/tokens.ts",
       "upstream_sha256": "7bb8d79fb209a687b2b7c9a8e8b55dca02fe73c54ce549d539e1e448cc6c627f",
-      "current_import_sha256": "e8342ecee48e10ad48667dd2e253ee7dcd25f61905c1cc7261d0c4fdab8ddfcb",
+      "current_import_sha256": "c1af87c66b9f67d2bd59f5bf22ae0c6b36dfcd1d9859c18e1ac5afb7678a4707",
       "classification": "adapted",
-      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker and wire validationErrorHook for structured 400 envelopes (#3630)",
+      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker and wire validationErrorHook for structured 400 envelopes (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -954,9 +954,9 @@
       "path": "endpoints/violet-service/src/storage/neon.ts",
       "upstream_path": "packages/api/src/storage/neon.ts",
       "upstream_sha256": "c8333258860b61ad3b3e187cf49d1d254fc142671e43f4d2d1c261ae39ab852a",
-      "current_import_sha256": "f20b3fe9cbf5e7a43a24c55c0b0b9b33c64ffeed7e11d2b86a0fd735e7db4b90",
+      "current_import_sha256": "25f9d468fa74f56c2954a9298d2a2b2e8dc9b61725326a863a6924a245589048",
       "classification": "adapted",
-      "reason": "Import createNeonPostgresClient from @lushly-dev/violet-core/neon after Phase 3 split and Biome 2 import formatting (#3630)",
+      "reason": "Import createNeonPostgresClient from @lushly-dev/violet-core/neon after Phase 3 split and Biome 2 import formatting (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -967,9 +967,9 @@
       "path": "endpoints/violet-service/src/types.ts",
       "upstream_path": "packages/api/src/types.ts",
       "upstream_sha256": "10a4035eddef46105da721e5072f8787387ca0a5710434dfe5b1ab580c81e07f",
-      "current_import_sha256": "488797e1d4935db322e6cf2f5b9e5fc370c1f7a088930fec72b8597fbb7d260e",
+      "current_import_sha256": "7ccc3fb2690a11fb3ddf7a713c7409f00809fa96b48e92e555b025b642dcd464",
       "classification": "adapted",
-      "reason": "Import SeedIssue from @lushly-dev/violet-afd after Phase 3 split (#3630)",
+      "reason": "Import SeedIssue from @lushly-dev/violet-afd after Phase 3 split (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2920,9 +2920,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/check.ts",
       "upstream_path": "packages/core/src/commands/apikeys/check.ts",
       "upstream_sha256": "464c76bfbe458fb38f016380028241f6ed45756fc7c3b6221caee36ee5741e76",
-      "current_import_sha256": "fc57557b88becceff9af6a6b704e5a613611f11e12dbe3121814302ac14f7424",
+      "current_import_sha256": "7bf2f3f768484265f1cd7fa3234e6487453f03c2c14ccf7ecd2b8198d2e38e09",
       "classification": "adapted",
-      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": "packages/afd/src/commands/apikeys/check.ts",
         "sha256": "464c76bfbe458fb38f016380028241f6ed45756fc7c3b6221caee36ee5741e76",
@@ -2933,9 +2933,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/create.ts",
       "upstream_path": "packages/core/src/commands/apikeys/create.ts",
       "upstream_sha256": "cd05ab65fc29730cf592afd9f42beffa029ba0cf365f263511218a424f9e67a4",
-      "current_import_sha256": "26f49362a1e3a14745c5811d1e9b0d5cd0cdf803b561f7527bce81d1e9677389",
+      "current_import_sha256": "8e726901b22e587b0e1f7b90c238c4fe0b087eafc6ebdb4d264941221fa62181",
       "classification": "adapted",
-      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": "packages/afd/src/commands/apikeys/create.ts",
         "sha256": "cd05ab65fc29730cf592afd9f42beffa029ba0cf365f263511218a424f9e67a4",
@@ -2946,9 +2946,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/index.ts",
       "upstream_path": "packages/core/src/commands/apikeys/index.ts",
       "upstream_sha256": "30ae49de2bfcd764bf5009c6107d55125490da2ded23c612ca5ef48536815203",
-      "current_import_sha256": "30ae49de2bfcd764bf5009c6107d55125490da2ded23c612ca5ef48536815203",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "f91fd29decee5548d42ad6459f027ab413e86aa06f33a2c0503b510dfba1afa9",
+      "classification": "adapted",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": "packages/afd/src/commands/apikeys/index.ts",
         "sha256": "30ae49de2bfcd764bf5009c6107d55125490da2ded23c612ca5ef48536815203",
@@ -2959,9 +2959,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/keys.ts",
       "upstream_path": "packages/core/src/commands/apikeys/keys.ts",
       "upstream_sha256": "cc24e2aff4f9559bed66070fb3f5e9b213580d4eef01e8a50ec6bd2e96bb9172",
-      "current_import_sha256": "cc24e2aff4f9559bed66070fb3f5e9b213580d4eef01e8a50ec6bd2e96bb9172",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "43b9d039e08c375fbd8de763d0c1e52f92f3dd773759ef7e255804dd8aad0ce0",
+      "classification": "adapted",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": "packages/afd/src/commands/apikeys/keys.ts",
         "sha256": "bc5a37293d16f6f9862e4ed2d5ff5206191afa5f320ab49dd7a65728e30d0e6f",
@@ -3401,9 +3401,9 @@
       "path": "integrations/violet-afd/src/commands/index.ts",
       "upstream_path": "packages/core/src/commands/index.ts",
       "upstream_sha256": "db4273b636786efa30256d524c80ad0549b41ad670348689cca738f9b9379921",
-      "current_import_sha256": "db4273b636786efa30256d524c80ad0549b41ad670348689cca738f9b9379921",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "ee0fdb3fe6c101a4f4a2e83a5ee0bbb770c791f4b8cd20722b060ad3a478682f",
+      "classification": "adapted",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": "packages/afd/src/commands/index.ts",
         "sha256": "bce2b83902be84196a42e945b3119128c69fd0fb59ceca94b8cd5a98cee0e497",
@@ -3674,9 +3674,9 @@
       "path": "integrations/violet-afd/src/commands/registry.ts",
       "upstream_path": "packages/core/src/commands/registry.ts",
       "upstream_sha256": "39d6acf9680984dc7edcaad0749bf58a064a78af034c1dcf8f541a97e7ae72aa",
-      "current_import_sha256": "d5ff1457db530a860e78d1d2ea0f8988c6d71d11566015253f9419400ddcfe26",
+      "current_import_sha256": "4c9866e478963aee597a512d680c2bceede7334159378a4e81ad25ffbbafa6dc",
       "classification": "adapted",
-      "reason": "The Database interface moved to the native core and is re-exported; the cache type comes from core; native imports through public entry points; Zod 4 (#599): the output schema type is ZodType<Output, Input>, Zod 4's generic shape; #500: compare.nodes deprecated in favour of tokens.compare; The command context carries optional now() and random() (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
+      "reason": "The Database interface moved to the native core and is re-exported; the cache type comes from core; native imports through public entry points; Zod 4 (#599): the output schema type is ZodType<Output, Input>, Zod 4's generic shape; #500: compare.nodes deprecated in favour of tokens.compare; The command context carries optional now() and random() (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": "packages/afd/src/commands/registry.ts",
         "sha256": "513f5ab4619b900019ba0e8606fe23aef49a0d1660099b5309adc804d18b23e2",
@@ -4818,9 +4818,9 @@
       "path": "integrations/violet-afd/src/worker.ts",
       "upstream_path": "packages/core/src/worker.ts",
       "upstream_sha256": "debe421926624c3aa55d796064cc97e83f7d3ad567a10d40f117bed66acc3f70",
-      "current_import_sha256": "f562544ebc98d5f134dc2643e1ee95a465a1d351ec5fdb9244edd668b54a9ceb",
+      "current_import_sha256": "8fdad2bfcb2059a3a9352f29143da0b769832e2dbed1a2dbb856f6143cd92163",
       "classification": "adapted",
-      "reason": "Keeps the pre-split worker contract over the native worker entry point; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding)",
+      "reason": "Keeps the pre-split worker contract over the native worker entry point; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": "packages/afd/src/worker.ts",
         "sha256": "94fe0f4b001eff941ae88af088dbf665ec253a4a66d0e3168bd59924729a9481",
@@ -4873,6 +4873,318 @@
       "current_import_sha256": "154af40f2f6716f5490ed583e154aa7006294ea865c7a22e2cdb689d7dbd9dc0",
       "classification": "afd-authored",
       "reason": "Packed-artifact consumers outside the workspace (Phase 3 evidence); afd-core is packed from the workspace and shared with the consumer after the move to AFD 2.x; reads the fixed-group version and the integration peer range from the workspace manifests, so a version step needs no edit; the static server answers a directory request with 404 instead of crashing on EISDIR; in Chromium, the packed runtime applies the same resolved tokens from a preloaded source with no token request, and ThemeManager follows prefers-color-scheme, prefers-contrast and forced-colors to a high-contrast theme; the declarations accept either a source or a token server, never both (Loam D50 and phase 0 spec section 3 (step 0b)); pnpm, tar and the installed bins start portably so the check runs on Windows (#1200); Reads the integration peer as the workspace range it packs as (#1192); the stdio check calls node.list and checks that validate and doctor are not listed and that node.list succeeds; The integration and the violet binary register 49 commands with export.tree, interface.check and token.remove (lushly-dev/afd#1322, #1323, #1328); under pnpm 12 the overrides go in each consumer's pnpm-workspace.yaml, the consumer pins the repository's packageManager, every install asserts its overrides reached it, and the peer checks read pnpm 12's peer-issue blocks (#1805); One runtime theming path (lushly-dev/afd#1786 phase 2): an adopted.html page whose policy forbids every style shows VioletRuntime.adopt() applying the preloaded tokens as an adopted sheet, with nothing inline and no policy violation; Review of #1786 phase 2: compares the selectors adopt() writes with those of violet-elements' createVioletThemeCss (imported from its source) for the default and a named preset, and both packages' preset-name rules on the same samples; adopted.html adds a token value that tries to end the rule (refused, one rule, the body's background unchanged) and a runtime whose adopted iframe is removed before a switch that still rewrites the document's sheet; review follow-up (#1786): removeFromDocument() restores the value the page had before the first inline write, the consumer check guards the Node version it needs for the TypeScript selector source; The violet- prefix (#1786 phase 4): core's packed dependencies are the dependency-free runtime, for the shared custom property naming rule, and zod; Review of #1786 phase 4: the adopt() selector parity compares the rules before violet-elements' deprecated alias block, and checks that block sits on the default selectors; afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); the integration's packed afd-core is checked against ^2.2.0 || ^3.0.0, not /^2\\./, so the check passes on the AFD 3 version PR (#2467, #2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628); serve installed workspace packages and the packed afd-core tarball from an offline loopback registry (with writeConsumer omitting packageManager when ambient pnpm matches) and update header and receipt wording (#3251)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/migrations/0006_api_key_node_and_origins.sql",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "4a76eef1b2534dbe5fac740e01ba3afd76a3fc1b65922637fe70b93141e89854",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/storage/key-store.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "bb559752b900d25ba3437d2103cad713be14e09476b2e34b2fdb5ba9609e785f",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/key-revocation.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "39a14bc2dda4734970c9e03edb3a5ffa8a2a7c1d383e0dd2ecfdd4397c0c35ab",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/scenarios/hosted-keys.scenarios.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "61b9ea20c806495f5da319e62239add016e4ce68f75b06bd55becb81ec85f924",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-commands.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "a2d55ecc92211f6918c055abc82b2e58cfc44fdd4673a8855f7c1c88c96283b3",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-create.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "71d6e16ff359bd9354db3c41aa7b264c5fb01859d6ba1d589e18bcf897463bba",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-list.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "d6baeb6c92f7e4017badc0e83eb8a11ccca50b04ad71218e92ad64469ea6bb79",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-revoke.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "cdcbdea4e6c677a9801d6474b4de1ca1f83d7488134ccc170f55a1b8b2bc2f60",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-shared.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "4a62e43464673f2dfc224eda1f1766315dfb3472d41ba58e702278b26a8500fc",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/register-store.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "d203d3b84c9fbf86c43e57cf3fbd012b2fe57a7614e08c2da9d75adac8f89597",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/scopes.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "06359ffbf0180d74b768d26e0b423e26eb42cb9beb933e44dd2002960a684aa7",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/store.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "edf58486da41aaaa289ad6d4a7435d51befc4e892b0c0478187cb3eb3a5b46fe",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/call-scope.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "40e31b0de33f243ccc8bb8dffac1ace7851fa8e3c1344c502ce0f12c275b3753",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/call-scope-fail-closed.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "a2ee8b57a8c6c59a6c6678b769e07574fb2334449963d0d617b3c78327419939",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-create-binding.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "c43ba8df1194a85e851c38026b9ed5745ab47dda6b32567bf8dd5bb793a3358f",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-create-deleted-node.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "34766f85817c9b48e3762723774bcd088244efe74753652c25498cce324faa9d",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-create-rate-limit.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "909e0f0babe26e766f08dcd2dd79aa3af75ce9f0b4b55d5c1fd5ae65a8cf6c77",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-refusal-suggestions.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "2f69ffaa9e637eead235bc729324137f9e92f678c6a282d23883ff245b7901e8",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-revoke-self.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "cf3d6228d290862470112c7f832edc5a7b3ef2f33725b6899b23c6966d790feb",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/key-store-failure.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "db5f08a9c361e576cd252d25e56a802e4966dc199c9a04dd34051d7cc7853c69",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/src/commands/apikeys/keys.test-support.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "90d6da7fc2bd71eb34b55ccb082043f3c0329b0a04d219a4555b8d58c70d81cb",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-server/src/mcp-local-root.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "c1261905e0b5ccbb6f62afb19bf9e22d5f62755b63bcb55e1f8a038da9d41f2e",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/conflict-status.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "82b1db12cf830a10cc3ae5dd8d68aaec74344aac6f8ec5ceb865e314b26cb9aa",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/http-error-suggestions.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "8015ca800fe24b372451e4d5b39ef2dc09994f66eaffc435f64971cbd1fe424e",
+      "classification": "afd-authored",
+      "reason": "Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
       "candidate": {
         "path": null,
         "sha256": null,

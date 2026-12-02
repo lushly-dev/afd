@@ -4,12 +4,13 @@
  * Validates API keys for protected routes.
  */
 
+import { type KeyStore, type StoredApiKey, scopesAllow } from '@lushly-dev/violet-afd/worker';
 import type { Context, Next } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { DEV_API_KEY, isTruthyEnvValue } from '../api-keys.js';
+import { DEV_API_KEY, hashApiKey, isTruthyEnvValue } from '../api-keys.js';
 import { isDevelopmentEnvironment, isPreviewEnvironment } from '../env.js';
 import { createNeonApiKeyStore } from '../storage/neon.js';
-import type { ApiKeyData, Bindings, Variables } from '../types.js';
+import type { ApiKeyData, ApiKeyStore, Bindings, Variables } from '../types.js';
 
 const DEV_API_KEY_DATA: ApiKeyData = {
 	id: 'dev-key',
@@ -72,14 +73,41 @@ export async function authMiddleware(
 	});
 }
 
-async function getApiKeyStore(env?: Bindings) {
+async function getApiKeyStore(env?: Bindings): Promise<ApiKeyStore | undefined> {
 	const connectionString = env?.VIOLET_NEON_DATABASE_URL || env?.DATABASE_URL;
 
 	if (connectionString) {
 		return createNeonApiKeyStore(connectionString, env?.API_KEY_BOOTSTRAP);
 	}
 
-	return env?.API_KEYS;
+	// Without a database: the keys the key commands made (KEY_STORE), then the seeded ones
+	const commandKeys = env?.KEY_STORE;
+	const seeded = env?.API_KEYS;
+	if (!commandKeys) return seeded;
+	return {
+		async getByToken(token) {
+			const key = await commandKeys.findByTokenHash(hashApiKey(token));
+			// A token the key store knows is decided there: a revoked key never falls through
+			if (key) return key.revokedAt ? null : await authenticated(commandKeys, key);
+			return seeded ? seeded.getByToken(token) : null;
+		},
+	};
+}
+
+/** The request's key data for a live key from the key store, recording its use. */
+async function authenticated(store: KeyStore, key: StoredApiKey): Promise<ApiKeyData> {
+	const lastUsedAt = new Date().toISOString();
+	await store.touch?.(key.id, lastUsedAt);
+	return {
+		id: key.id,
+		name: key.name,
+		createdAt: key.createdAt,
+		scopes: [...new Set(key.scopes)],
+		node: key.node,
+		origins: key.origins,
+		...(key.rateLimit !== undefined ? { rateLimit: key.rateLimit } : {}),
+		lastUsedAt,
+	};
 }
 
 /**
@@ -92,14 +120,8 @@ export function hasScope(
 	const apiKey = c.get('apiKey');
 	if (!apiKey || !Array.isArray(apiKey.scopes)) return false;
 
-	// Wildcard scope allows everything
-	if (apiKey.scopes.includes('*')) return true;
-
-	if (apiKey.scopes.includes(scope)) return true;
-
-	// Preserve broad read/write keys alongside resource-specific scopes.
-	const action = scope.split(':').at(-1);
-	return (action === 'read' || action === 'write') && apiKey.scopes.includes(action);
+	// `*` allows everything, and broad read/write keys cover every resource scope (call-scope.ts)
+	return scopesAllow(apiKey.scopes, scope);
 }
 
 export function requireScope(scope: string) {

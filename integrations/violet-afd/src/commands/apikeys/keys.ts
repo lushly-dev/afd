@@ -6,36 +6,22 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
+import {
+	API_KEY_ID_PATTERN,
+	BROAD_API_KEY_SCOPES,
+	DEV_API_KEY_TOKEN,
+	KNOWN_API_KEY_SCOPES,
+	MIN_API_KEY_TOKEN_LENGTH,
+} from './scopes.js';
 
-/** Resource scopes the hosted API checks on its routes. */
-export const API_KEY_SCOPES = {
-	nodesRead: 'nodes:read',
-	nodesWrite: 'nodes:write',
-	tokensRead: 'tokens:read',
-	tokensWrite: 'tokens:write',
-	exportRead: 'export:read',
-	analyzeRead: 'analyze:read',
-	/** Record rule check snapshots (#117) */
-	analyzeWrite: 'analyze:write',
-	auditRead: 'audit:read',
-} as const;
-
-/** Broad scopes the API also accepts: every read route, every write route, or everything. */
-export const BROAD_API_KEY_SCOPES = ['read', 'write', '*'] as const;
-
-export const KNOWN_API_KEY_SCOPES: readonly string[] = [
-	...Object.values(API_KEY_SCOPES),
-	...BROAD_API_KEY_SCOPES,
-];
-
-/** The literal key the API accepts in development; never a seed. */
-export const DEV_API_KEY_TOKEN = 'violet-dev-key';
-
-/** Tokens shorter than this are easy to guess; `apikeys.create` makes 64 hex characters. */
-export const MIN_API_KEY_TOKEN_LENGTH = 32;
-
-/** Key ids go into SQL and logs, so keep them to a safe, readable alphabet. */
-export const API_KEY_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export {
+	API_KEY_ID_PATTERN,
+	API_KEY_SCOPES,
+	BROAD_API_KEY_SCOPES,
+	DEV_API_KEY_TOKEN,
+	KNOWN_API_KEY_SCOPES,
+	MIN_API_KEY_TOKEN_LENGTH,
+} from './scopes.js';
 
 /** Hex SHA-256 of a token: the `token_hash` the API looks keys up by. */
 export function hashApiKeyToken(token: string): string {
