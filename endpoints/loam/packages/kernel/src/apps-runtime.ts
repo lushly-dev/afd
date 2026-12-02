@@ -146,6 +146,8 @@ export interface AppsRuntime {
 		isActive: (instance: string) => Promise<boolean>
 	): Promise<{ title: string; prompt: string; danger: boolean; instance: string } | undefined>;
 	summaries(): AppSummary[];
+	/** The app's manifest description (`plugin.description`), when its manifest was read. */
+	descriptionOf?(instance: string): string | undefined;
 	/** `statusItems` answer for `project`, the call's scope, as `setStatusItem` keys them (7.6). */
 	detail(instance: string, project?: string): CommandResult<AppDetail>;
 	open(instance: string): CommandResult<{ active: string | null; previous: string | null }>;

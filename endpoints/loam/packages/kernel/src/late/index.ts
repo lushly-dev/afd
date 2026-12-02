@@ -718,7 +718,12 @@ export async function createLateParts(
 			...packPromptBindings(packs, deps),
 			// Phase 5's `ask` of a command that declares none (its 6.1, 6.2), in the shell's words.
 			genericAsked: (command, enforced) =>
-				genericAskedFor(definitionOf(command), deps.apps().owners.get(command)?.instance, enforced),
+				genericAskedFor(
+					definitionOf(command),
+					deps.apps().owners.get(command)?.instance,
+					enforced,
+					(source) => ownerTitle(deps.summaries(), source)
+				),
 			heldBy: (command) => heldByOf(command, definitionOf(command), deps.apps()),
 			// Approval health and the copilot's waiting turn (phase 5's 6.3, 3.5).
 			observe: (event, row, replacedBy) => copilot.observe(event, row, replacedBy),

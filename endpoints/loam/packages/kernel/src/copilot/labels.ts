@@ -362,7 +362,18 @@ export interface MountedToolV1 {
 	description: string;
 	inputSchema: unknown;
 	/** The deployer's words for the instance: its entry's or manifest's title and description. */
-	deployerText: string;
+	deployerText?: string;
+	/** Deployer title for formatting {@link deployerText} when not already formatted (4.5, #3579). */
+	title?: string;
+	/** Manifest `plugin.description` for formatting {@link deployerText} (4.5, #3579). */
+	about?: string;
+}
+
+/** Format a whole-mount instance's deployer-authored title and manifest description (4.5, #3579). */
+export function deployerTextOf(title?: string, description?: string): string {
+	const cleanTitle = title?.trim();
+	const cleanDescription = description?.trim();
+	return `${cleanTitle ? `A command of ${cleanTitle.slice(0, 80)}, a mounted server. ` : ''}${cleanDescription?.slice(0, 500) ?? ''}`.trim();
 }
 
 /**
@@ -399,7 +410,7 @@ export function mountedTool(tool: MountedToolV1): CopilotToolV1 | undefined {
 	if (cut === undefined && !tool.named) return undefined;
 	return {
 		name: tool.name,
-		description: tool.deployerText || tool.name,
+		description: (tool.deployerText ?? deployerTextOf(tool.title, tool.about)) || tool.name,
 		inputSchema: cut ? { ...cut, type: 'object' } : { type: 'object' },
 	};
 }

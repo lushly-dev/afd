@@ -327,22 +327,28 @@ export function confirmPromptFor(
 
 /**
  * A mounted command as 4.5 and 5.1 read it: its instance, its entry's `labels`, whether the entry names it, and the
- * deployer's words for the instance (its entry's or manifest's title), never the server's.
+ * deployer's words for the instance (its entry's or manifest's title and its manifest's description), never the server's.
  */
 export function mountOf(
 	apps: AppsRuntime,
 	name: string
 ):
-	| { instance: string; labels: 'whole' | 'per-part'; named: boolean; deployerText: string }
+	| {
+			instance: string;
+			labels: 'whole' | 'per-part';
+			named: boolean;
+			title?: string;
+			about?: string;
+	  }
 	| undefined {
 	const owner = apps.owners.get(name);
 	if (!owner?.recorded) return undefined;
-	const title = apps.summaries().find((app) => app.instance === owner.instance)?.title;
 	return {
 		instance: owner.instance,
 		labels: owner.labels === 'per-part' ? 'per-part' : 'whole',
 		named: owner.named === true,
-		deployerText: title ? `A command of ${title.slice(0, 80)}, a mounted server.` : '',
+		title: apps.summaries().find((app) => app.instance === owner.instance)?.title,
+		about: apps.descriptionOf?.(owner.instance),
 	};
 }
 
@@ -840,7 +846,8 @@ export function genericAskedFor(
 	instance: string | undefined,
 	enforced: {
 		asked: { chain: ReadonlyArray<{ id: string }>; reason?: string; sources?: readonly string[] };
-	}
+	},
+	titleOf: (source: string) => string = (source) => source
 ): ReturnType<typeof genericAskedOf> | undefined {
 	if (!definition) return undefined;
 	const held = enforced.asked.chain.find(
@@ -850,6 +857,6 @@ export function genericAskedFor(
 		definition,
 		instance ?? 'shell',
 		held,
-		enforced.asked.reason === 'taint' ? enforced.asked.sources : undefined
+		enforced.asked.reason === 'taint' ? enforced.asked.sources?.map(titleOf) : undefined
 	);
 }

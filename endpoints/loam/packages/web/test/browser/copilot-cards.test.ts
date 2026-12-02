@@ -591,4 +591,163 @@ describe('P5-A8: the panel’s cards, from the kernel’s records (6.2)', () => 
 		).toBe(false);
 		await openedRefusal.context.close();
 	});
+
+	it('names taint sources by human-readable instance titles from app-list (#3579)', async () => {
+		const opened = await openShell(browser, site.origin, {
+			viewport: { width: 1600, height: 900 },
+		});
+		const { page } = opened;
+		await agentCall(page, 'layout-set', { panel: { open: true } });
+		await page.waitForFunction(() => Boolean(customElements.get('loam-copilot-panel')));
+		await agentCall(page, 'layout-set', { panel: { open: false } });
+		await page.evaluate(async () => {
+			const records = {
+				session: {
+					id: 'cps_00000000000000ff',
+					taint: [{ source: 'mail-work' }, { source: 'mail-home' }],
+				},
+				turns: [{ seq: 1, state: 'done' }],
+				confirmations: [
+					{
+						id: 'ntf_ffffffffffffffff',
+						state: 'pending',
+						title: 'Create a project',
+						header: 'Copilot, for Ada',
+						prompt: 'Asked because the conversation includes content from Mail (mail-work).',
+						command: 'project-create',
+						input: { name: 'Roadmap' },
+						scope: { workspace: 'personal' },
+						danger: false,
+						asked: {
+							mode: 'ask',
+							reason: 'taint',
+							sources: ['mail-work'],
+							chain: [
+								{ id: 'default', mode: 'act', as: 'mode' },
+								{ id: 'taint', mode: 'ask', as: 'ceiling' },
+							],
+						},
+						expiresAt: Date.now() + 600_000,
+					},
+				],
+				suggestions: [
+					{
+						id: 'sug_00000000000000ff',
+						command: 'tally-reset',
+						input: {},
+						scope: { workspace: 'personal' },
+						reasons: ['policy'],
+						sources: ['mail-work', 'notes-app'],
+						expiresAt: Date.now() + 600_000,
+						ran: false,
+					},
+				],
+			};
+			const kernel = {
+				async call(name: string) {
+					if (name === 'copilot-session-start')
+						return { success: true, data: { session: { id: records.session.id } } };
+					if (name === 'copilot-session-get') return { success: true, data: records };
+					if (name === 'copilot-provider-list')
+						return { success: true, data: { providers: [{ id: 'scripted' }] } };
+					if (name === 'copilot-message-send') return { success: true, data: { turn: { seq: 1 } } };
+					if (name === 'app-list')
+						return {
+							success: true,
+							data: {
+								apps: [
+									{ instance: 'mail-work', title: 'Mail', app: 'mail' },
+									{ instance: 'mail-home', title: 'Mail', app: 'mail' },
+									{ instance: 'notes-app', title: 'Notes', app: 'notes' },
+								],
+							},
+						};
+					return { success: true, data: {} };
+				},
+			};
+			const holder = document.createElement('div');
+			holder.id = 'cards-test';
+			holder.style.cssText =
+				'position:fixed;inset-inline-end:0;inset-block-start:0;inline-size:360px;block-size:600px';
+			const panel = document.createElement('loam-copilot-panel') as HTMLElement & {
+				kernel: unknown;
+				submit(text: string): Promise<void>;
+				refresh(): Promise<void>;
+			};
+			panel.kernel = kernel;
+			holder.append(panel);
+			document.body.append(holder);
+			void panel.submit('Hello');
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			await panel.refresh();
+		});
+		await surfacesIdle(page);
+		const region = cards(page);
+		await region.locator('violet-approval-card').waitFor();
+		expect(await region.locator('violet-approval-card .card-why').allTextContents()).toContain(
+			'Asked because the conversation includes content from Mail (mail-work)'
+		);
+		expect(await region.locator('.suggestion .card-why').textContent()).toBe(
+			'This answer may repeat text from Mail (mail-work), Notes'
+		);
+		expect(await region.locator('.taint').textContent()).toBe(
+			'This answer may repeat text from Mail (mail-work), Mail (mail-home)'
+		);
+		await opened.context.close();
+	});
+
+	it('caches app-list across refreshes for known taint sources (#3579)', async () => {
+		const opened = await openShell(browser, site.origin, {
+			viewport: { width: 1600, height: 900 },
+		});
+		const { page } = opened;
+		await agentCall(page, 'layout-set', { panel: { open: true } });
+		await page.waitForFunction(() => Boolean(customElements.get('loam-copilot-panel')));
+		await agentCall(page, 'layout-set', { panel: { open: false } });
+		const callsAfterPolls = await page.evaluate(async () => {
+			let appListCalls = 0;
+			const records = {
+				session: { id: 'cps_00000000000000fe', taint: [{ source: 'mail-work' }] },
+				turns: [{ seq: 1, state: 'done' }],
+				confirmations: [],
+				suggestions: [],
+			};
+			const kernel = {
+				async call(name: string) {
+					if (name === 'copilot-session-start')
+						return { success: true, data: { session: { id: records.session.id } } };
+					if (name === 'copilot-session-get') return { success: true, data: records };
+					if (name === 'copilot-provider-list')
+						return { success: true, data: { providers: [{ id: 'scripted' }] } };
+					if (name === 'copilot-message-send') return { success: true, data: { turn: { seq: 1 } } };
+					if (name === 'app-list') {
+						appListCalls += 1;
+						return {
+							success: true,
+							data: { apps: [{ instance: 'mail-work', title: 'Work Mail', app: 'mail' }] },
+						};
+					}
+					return { success: true, data: {} };
+				},
+			};
+			const holder = document.createElement('div');
+			holder.id = 'cards-test';
+			const panel = document.createElement('loam-copilot-panel') as HTMLElement & {
+				kernel: unknown;
+				submit(text: string): Promise<void>;
+				refresh(): Promise<void>;
+			};
+			panel.kernel = kernel;
+			holder.append(panel);
+			document.body.append(holder);
+			void panel.submit('Hello');
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			await panel.refresh();
+			await panel.refresh();
+			await panel.refresh();
+			return appListCalls;
+		});
+		expect(callsAfterPolls).toBe(1);
+		await opened.context.close();
+	});
 });

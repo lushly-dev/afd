@@ -34,7 +34,10 @@ export const inputWords = (input: unknown): string => {
 };
 
 /** Why the copilot asked, in words (6.2): the chain of rows, and taint's line when it lowered the mode. */
-export function askedWords(card: Pick<CopilotConfirmationCardV1, 'asked'>): string[] {
+export function askedWords(
+	card: Pick<CopilotConfirmationCardV1, 'asked'>,
+	titleOf: (source: string) => string = (source) => source
+): string[] {
 	const asked = card.asked;
 	if (!asked) return [];
 	// Taint's bound is said in its own line, with the sources (5.3), not as a row.
@@ -45,10 +48,12 @@ export function askedWords(card: Pick<CopilotConfirmationCardV1, 'asked'>): stri
 				? 'Asked because it cannot be undone'
 				: step.id === 'approval'
 					? 'Asked because it needs a person’s approval'
-					: chainWords(step, (instance) => instance, undefined)
+					: chainWords(step, titleOf, undefined)
 		);
 	if (asked.reason === 'taint' && asked.sources.length > 0)
-		lines.push(`Asked because the conversation includes content from ${asked.sources.join(', ')}`);
+		lines.push(
+			`Asked because the conversation includes content from ${asked.sources.map(titleOf).join(', ')}`
+		);
 	return lines;
 }
 
@@ -114,8 +119,11 @@ export function groupConfirmBlocker(cards: readonly CopilotConfirmationCardV1[])
 }
 
 /** The taint mark a reply carries (3.4). */
-export const taintWords = (sources: readonly string[]): string =>
-	sources.length === 0 ? '' : `This answer may repeat text from ${sources.join(', ')}`;
+export const taintWords = (
+	sources: readonly string[],
+	titleOf: (source: string) => string = (source) => source
+): string =>
+	sources.length === 0 ? '' : `This answer may repeat text from ${sources.map(titleOf).join(', ')}`;
 
 /**
  * A refused press's reason, by the card's id, kept across the panel's reads while that card is still offered (re-check
@@ -138,7 +146,8 @@ export function renderCards(
 	region: HTMLElement,
 	records: SessionRecordsV1 | null,
 	kernel: CopilotPanelKernelV1,
-	answered: () => void
+	answered: () => void,
+	titleOf: (source: string) => string = (source) => source
 ): void {
 	const doc = region.ownerDocument;
 	const reasons = refused.get(region) ?? new Map<string, string>();
@@ -364,7 +373,7 @@ export function renderCards(
 		detail.append(text('p', card.prompt), text('p', inputWords(card.input), 'card-input'));
 		// A released mounted command's preview, as text (phase 5 specification, 7.2).
 		for (const line of previewWords(card.preview)) detail.append(text('p', line, 'card-preview'));
-		for (const line of askedWords(card)) detail.append(text('p', line, 'card-why'));
+		for (const line of askedWords(card, titleOf)) detail.append(text('p', line, 'card-why'));
 		if (card.state !== 'pending') {
 			detail.append(text('p', endedWords(card.state), 'card-ended'));
 			const failure = failures.get(card.id);
@@ -400,7 +409,8 @@ export function renderCards(
 			text('p', 'Your setting lets the copilot only suggest this, so it ran nothing.'),
 			text('p', inputWords(card.input), 'card-input')
 		);
-		if (card.sources.length > 0) item.append(text('p', taintWords(card.sources), 'card-why'));
+		if (card.sources.length > 0)
+			item.append(text('p', taintWords(card.sources, titleOf), 'card-why'));
 		if (card.ran) item.append(text('p', 'Ran, or no longer offered', 'card-ended'));
 		else
 			item.append(
@@ -414,7 +424,7 @@ export function renderCards(
 			);
 		cards.push(item);
 	}
-	const taint = taintWords(records?.session.taint.map((entry) => entry.source) ?? []);
+	const taint = taintWords(records?.session.taint.map((entry) => entry.source) ?? [], titleOf);
 	if (taint) cards.push(text('p', taint, 'taint'));
 	region.replaceChildren(...cards);
 	region.hidden = cards.length === 0;

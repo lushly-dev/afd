@@ -19,9 +19,17 @@ import { STRANGER_TEXT } from '../../scenarios/mailfix.js';
 import { KEPT } from '../../scenarios/mailfix-mount.js';
 import { p5Base, type SeededKernel } from '../../scenarios/seeds.js';
 import { MOUNT_FAILURE_CODES, parseMountedResult } from '../apps/mounted.js';
+import { type AppsRuntime, EMPTY_APPS } from '../apps-runtime.js';
+import { mountOf } from '../late/copilot-wiring.js';
 import type { LoamKernel } from '../types.js';
 import { createCopilotParts } from './commands.js';
-import { contentParts, KERNEL_ANSWERS, labelResult, mountedTool } from './labels.js';
+import {
+	contentParts,
+	deployerTextOf,
+	KERNEL_ANSWERS,
+	labelResult,
+	mountedTool,
+} from './labels.js';
 import { createTaint, OUTCOME_LABELS_TABLE } from './taint.js';
 import type { CopilotSessionV1, CopilotTurnV1 } from './types.js';
 
@@ -286,9 +294,84 @@ describe('P5-A4: what the model is told of a mounted command (4.5)', () => {
 			'<loam-server-claim source="mailfix"'
 		);
 		const whole = byName.get('mailfixb-thread-open');
-		expect(whole?.description).toBe('A command of Mailfix, a mounted server.');
+		expect(whole?.description).toBe(
+			'A command of Mailfix, a mounted server. A fixture mail server, mounted for the scenarios.'
+		);
 		expect(whole?.description).not.toContain('trust');
 		expect(JSON.stringify(byName.get('mailfixb-thread-list'))).not.toContain('trust');
+	});
+
+	it('builds whole-mount deployerText from title and manifest description with safe fallbacks (#3579)', () => {
+		const makeApps = (title: string | undefined, description: string | undefined): AppsRuntime => ({
+			...EMPTY_APPS,
+			owners: new Map([
+				['ext-read', { app: 'ext', instance: 'ext', recorded: true, labels: 'whole' }],
+			]),
+			summaries: () =>
+				title === undefined
+					? []
+					: [
+							{
+								instance: 'ext',
+								app: 'ext',
+								title,
+								kind: 'mounted',
+								icon: 'system/folder',
+								order: 100,
+								state: 'ready',
+								scopeLevels: ['workspace'],
+								rail: true,
+								available: true,
+							},
+						],
+			...(description !== undefined ? { descriptionOf: () => description } : {}),
+		});
+		const textOf = (title: string | undefined, description: string | undefined) => {
+			const mount = mountOf(makeApps(title, description), 'ext-read');
+			return mount ? deployerTextOf(mount.title, mount.about) : undefined;
+		};
+		expect(textOf('Ext', '  Reads external records.  ')).toBe(
+			'A command of Ext, a mounted server. Reads external records.'
+		);
+		expect(textOf('Ext', undefined)).toBe('A command of Ext, a mounted server.');
+		expect(textOf(undefined, 'Only description.')).toBe('Only description.');
+		expect(textOf(undefined, undefined)).toBe('');
+	});
+
+	it('trims whitespace-only titles and descriptions and bounds long descriptions in mountOf (#3579)', () => {
+		const makeApps = (title: string | undefined, description: string | undefined): AppsRuntime => ({
+			...EMPTY_APPS,
+			owners: new Map([
+				['ext-read', { app: 'ext', instance: 'ext', recorded: true, labels: 'whole' }],
+			]),
+			summaries: () =>
+				title === undefined
+					? []
+					: [
+							{
+								instance: 'ext',
+								app: 'ext',
+								title,
+								kind: 'mounted',
+								icon: 'system/folder',
+								order: 100,
+								state: 'ready',
+								scopeLevels: ['workspace'],
+								rail: true,
+								available: true,
+							},
+						],
+			...(description !== undefined ? { descriptionOf: () => description } : {}),
+		});
+		const textOf = (title: string | undefined, description: string | undefined) => {
+			const mount = mountOf(makeApps(title, description), 'ext-read');
+			return mount ? deployerTextOf(mount.title, mount.about) : undefined;
+		};
+		expect(textOf('   ', 'Only description.')).toBe('Only description.');
+		expect(textOf('Ext', '   ')).toBe('A command of Ext, a mounted server.');
+		expect(textOf('Ext', 'x'.repeat(550))).toBe(
+			`A command of Ext, a mounted server. ${'x'.repeat(500)}`
+		);
 	});
 });
 
@@ -312,13 +395,39 @@ describe('P5-A4: taint and what it lowers (5.3)', () => {
 		expect(asked?.confirmation).toMatchObject({
 			command: 'project-create',
 			asked: { reason: 'taint', sources: ['mailfix'] },
-			// 5.3's line, in the shell's words: what the person sees is why it asked.
-			prompt: 'Asked because the conversation includes content from mailfix.',
+			// 5.3's line, in the shell's words: what the person sees names the instance's title (#3579).
+			prompt: 'Asked because the conversation includes content from Mailfix.',
 		});
 		// The stranger's text reached the model only inside a content block, and the server's facts as its claim.
 		onlyInContent(copilot?.provider.bodies, STRANGER_TEXT, 'mailfix');
 		const given = JSON.stringify(copilot?.provider.bodies);
 		expect(given).toContain('<loam-server-claim source=\\"mailfix\\"');
+	});
+
+	it('names taint sources by overridden and disambiguated instance titles in confirmation prompts (#3579)', async () => {
+		const { kernel } = await seed(
+			{
+				go: [READ_THR_2, read('project-create', { name: 'Payroll' }), { text: 'Asked.' }],
+			},
+			true
+		);
+		// Both mailfix and mailfixb share the default title "Mailfix", so ownerTitle disambiguates them.
+		await send(kernel, 'script:go');
+		const [twinAsked] = await pending(kernel);
+		expect(twinAsked?.confirmation?.prompt).toBe(
+			'Asked because the conversation includes content from Mailfix (mailfix).'
+		);
+		// Overriding the instance's title gives the confirmation its person-chosen title.
+		await kernel.call('workspace-app-set', { instance: 'mailfix', title: 'Work Mail' });
+		await send(kernel, 'script:go');
+		const listed = await pending(kernel);
+		expect(
+			listed.some(
+				(row) =>
+					row.confirmation?.prompt ===
+					'Asked because the conversation includes content from Work Mail.'
+			)
+		).toBe(true);
 	});
 
 	it('keeps a per-part source’s non-destructive mutation in its mode, and asks before another instance’s read', async () => {

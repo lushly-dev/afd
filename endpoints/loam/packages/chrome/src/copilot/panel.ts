@@ -24,6 +24,7 @@ import '@lushly-dev/violet-elements/message-text/define';
 import '@lushly-dev/violet-elements/chat-composer/define';
 import '@lushly-dev/violet-elements/approval-card/define';
 import '@lushly-dev/violet-elements/button/define';
+import { ownerTitle } from '@lushly-dev/loam-kernel/owner-title';
 import type { UIMessage } from '@tanstack/ai-client';
 import { renderCards, type SessionRecordsV1 } from './cards.js';
 import {
@@ -233,6 +234,25 @@ export class LoamCopilotPanel extends FASTElement {
 	#polled = 0;
 	/** The one pending read: a new one replaces it, so reads never pile up. */
 	#timer: ReturnType<typeof setTimeout> | undefined;
+	/** Cached `app-list` summaries for this session so 2 s polling does not repeatedly record `app-list`. */
+	#apps: ReadonlyArray<{ instance: string; title: string; app?: string }> | null = null;
+	/** Source/instance ids already resolved against `#apps` in this session. */
+	#checkedSources = new Set<string>();
+
+	/** Collect instance ids referenced by cards or taint so `app-list` runs only when a new one appears. */
+	#referencedSources(records: SessionRecordsV1): string[] {
+		const ids = new Set<string>();
+		for (const entry of records.session.taint) ids.add(entry.source);
+		for (const card of records.suggestions) for (const source of card.sources) ids.add(source);
+		for (const card of records.confirmations) {
+			for (const source of card.asked?.sources ?? []) ids.add(source);
+			for (const step of card.asked?.chain ?? []) {
+				const [, , instance] = step.id.split('/');
+				if (instance && instance !== '*' && instance !== 'shell') ids.add(instance);
+			}
+		}
+		return [...ids];
+	}
 
 	/**
 	 * Read the session's records and draw its cards (6.2): the kernel's, never the runtime's word. While a turn waits on
@@ -241,24 +261,45 @@ export class LoamCopilotPanel extends FASTElement {
 	async refresh(): Promise<void> {
 		const region = this.shadowRoot?.querySelector<HTMLElement>('.cards');
 		const session = this.session;
-		if (!region || !this.kernel) return;
+		const kernel = this.kernel;
+		if (!region || !kernel) return;
 		const mine = ++this.#reads;
 		if (!session) {
-			renderCards(region, null, this.kernel, () => {});
+			renderCards(region, null, kernel, () => {});
 			return;
 		}
 		// The page that holds the latest turn (at most 20 a read): an older one's cards never hide a newer one's (B15).
 		const latest = this.#conversation?.turn ?? 0;
-		const read = await this.kernel.call<SessionRecordsV1>('copilot-session-get', {
+		const read = await kernel.call<SessionRecordsV1>('copilot-session-get', {
 			session,
 			from: Math.max(1, latest - 19),
 		});
-		if (mine !== this.#reads || session !== this.session) return;
+		if (mine !== this.#reads || session !== this.session || this.kernel !== kernel) return;
 		const records = read.success && read.data ? read.data : null;
-		renderCards(region, records, this.kernel, () => {
-			this.#polls = 0;
-			void this.refresh();
-		});
+		const referenced = records ? this.#referencedSources(records) : [];
+		if (
+			referenced.length > 0 &&
+			(this.#apps === null || referenced.some((id) => !this.#checkedSources.has(id)))
+		) {
+			const listed = await kernel.call<{
+				apps?: ReadonlyArray<{ instance: string; title: string; app?: string }>;
+			}>('app-list', {});
+			if (mine !== this.#reads || session !== this.session || this.kernel !== kernel) return;
+			this.#apps = listed.success && Array.isArray(listed.data?.apps) ? listed.data.apps : [];
+			for (const app of this.#apps) this.#checkedSources.add(app.instance);
+			for (const id of referenced) this.#checkedSources.add(id);
+		}
+		const apps = this.#apps ?? [];
+		renderCards(
+			region,
+			records,
+			kernel,
+			() => {
+				this.#polls = 0;
+				void this.refresh();
+			},
+			(source) => ownerTitle(apps, source)
+		);
 		const last = records?.turns.at(-1);
 		// A fresh allowance for each turn (the re-check's improvement): a later turn's wait is read as long as its own.
 		if (last && last.seq !== this.#polled) {
@@ -281,6 +322,8 @@ export class LoamCopilotPanel extends FASTElement {
 		this.#reads += 1;
 		this.#polls = 0;
 		this.#polled = 0;
+		this.#apps = null;
+		this.#checkedSources.clear();
 		clearTimeout(this.#timer);
 		const region = this.shadowRoot?.querySelector<HTMLElement>('.cards');
 		if (region && this.kernel) renderCards(region, null, this.kernel, () => {});

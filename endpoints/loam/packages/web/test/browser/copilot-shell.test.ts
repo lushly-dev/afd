@@ -239,4 +239,71 @@ describe('the copilot named by the deployment (step 2)', () => {
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});
+
+	it('does not throw when panel.kernel is cleared mid-refresh while resolving taint titles (#3579)', async () => {
+		const opened = await openShell(browser, site.origin, {
+			viewport: { width: 1600, height: 900 },
+		});
+		const { page } = opened;
+		await agentCall(page, 'layout-set', { panel: { open: true } });
+		await page.waitForFunction(() => Boolean(customElements.get('loam-copilot-panel')));
+		await agentCall(page, 'layout-set', { panel: { open: false } });
+		const midRefreshError = await page.evaluate(async () => {
+			let releaseSessionGet: (() => void) | undefined;
+			let holdSessionGet = false;
+			const records = {
+				session: { id: 'cps_00000000000000fd', taint: [] as Array<{ source: string }> },
+				turns: [{ seq: 1, state: 'done' }],
+				confirmations: [],
+				suggestions: [],
+			};
+			const kernel = {
+				async call(name: string) {
+					if (name === 'copilot-session-start')
+						return { success: true, data: { session: { id: records.session.id } } };
+					if (name === 'copilot-session-get') {
+						if (holdSessionGet) {
+							records.session.taint = [{ source: 'mail-work' }];
+							await new Promise<void>((resolve) => {
+								releaseSessionGet = resolve;
+							});
+						}
+						return { success: true, data: records };
+					}
+					if (name === 'copilot-provider-list')
+						return { success: true, data: { providers: [{ id: 'scripted' }] } };
+					if (name === 'copilot-message-send') return { success: true, data: { turn: { seq: 1 } } };
+					if (name === 'app-list')
+						return {
+							success: true,
+							data: { apps: [{ instance: 'mail-work', title: 'Work Mail', app: 'mail' }] },
+						};
+					return { success: true, data: {} };
+				},
+			};
+			const holder = document.createElement('div');
+			const panel = document.createElement('loam-copilot-panel') as HTMLElement & {
+				kernel: unknown;
+				submit(text: string): Promise<void>;
+				refresh(): Promise<void>;
+			};
+			panel.kernel = kernel;
+			holder.append(panel);
+			document.body.append(holder);
+			void panel.submit('Hello');
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			holdSessionGet = true;
+			let error: string | null = null;
+			const pendingRefresh = panel.refresh().catch((err: unknown) => {
+				error = String(err);
+			});
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			panel.kernel = null;
+			releaseSessionGet?.();
+			await pendingRefresh;
+			return error;
+		});
+		expect(midRefreshError).toBeNull();
+		await opened.context.close();
+	});
 });

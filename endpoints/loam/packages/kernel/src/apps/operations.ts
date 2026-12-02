@@ -310,6 +310,7 @@ export function createOperations(
 			[...records.values()]
 				.sort((a, b) => a.order - b.order || (a.instance < b.instance ? -1 : 1))
 				.map((record) => summaryOf(record, host)),
+		descriptionOf: (instance) => records.get(instance)?.manifest?.plugin.description,
 		specialists: () =>
 			[...records.values()]
 				.sort((a, b) => a.order - b.order || (a.instance < b.instance ? -1 : 1))

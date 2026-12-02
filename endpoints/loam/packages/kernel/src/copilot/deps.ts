@@ -38,11 +38,16 @@ export interface CopilotDeps {
 	isMutation(name: string): boolean;
 	/** A mounted instance's command: its result is the server's, `content` whole unless its entry says `per-part` (5.1). */
 	isMounted(name: string): boolean;
-	/** Mounted command metadata: instance, `labels`, whether named, and deployer text (4.5, 5.1). */
-	mountOf?(
-		name: string
-	):
-		| { instance: string; labels: 'whole' | 'per-part'; named: boolean; deployerText: string }
+	/** Mounted command metadata: instance, `labels`, whether named, and deployer words (4.5, 5.1). */
+	mountOf?(name: string):
+		| {
+				instance: string;
+				labels: 'whole' | 'per-part';
+				named: boolean;
+				deployerText?: string;
+				title?: string;
+				about?: string;
+		  }
 		| undefined;
 	/** A native or view app's command whose app holds the `http` grant (5.3). Absent: none does. */
 	holdsHttp?(name: string): boolean;
