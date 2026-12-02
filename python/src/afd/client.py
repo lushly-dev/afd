@@ -39,7 +39,6 @@ from afd.core.contract import ServerContract, parse_server_contract
 from afd.core.errors import CommandError
 from afd.core.idempotency import AFD_IDEMPOTENCY_KEY_META_KEY
 from afd.core.result import CommandResult, failure, success
-from afd.transports._mcp_protocol import _HttpBasedTransport
 from afd.transports.base import (
     JsonRpcError,
     ToolExecutionError,
@@ -83,7 +82,7 @@ class TaskInfo:
     """Summary of an MCP task returned by ``tools/call`` or progress updates (SEP-2663)."""
 
     task_id: str
-    status: Literal["working", "completed", "failed", "cancelled"]
+    status: Literal["working", "input_required", "completed", "failed", "cancelled"]
     created_at: str
     last_updated_at: str
     ttl_ms: int
@@ -97,6 +96,7 @@ class DetailedTask(TaskInfo):
 
     result: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
+    input_requests: dict[str, Any] | None = None
 
 
 TaskProgressCallback = Callable[[TaskInfo], None]
@@ -377,6 +377,17 @@ class McpClient:
         raw = await self._request_with_timeout("get_task", task_id, timeout=timeout)
         return _parse_detailed_task(raw)
 
+    async def update_task(
+        self,
+        task_id: str,
+        input_responses: dict[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> None:
+        """Submit answers to a task's pending input requests via ``tasks/update``."""
+        self._require_connected()
+        await self._request_with_timeout("update_task", task_id, input_responses, timeout=timeout)
+
     async def cancel_task(
         self,
         task_id: str,
@@ -590,202 +601,19 @@ class McpClient:
         cancel: asyncio.Event | None,
         on_task_progress: TaskProgressCallback | None,
     ) -> Any:
-        import math
+        from afd._client_tasks import poll_mcp_task
 
-        loop = asyncio.get_running_loop()
-        disconnect_abort = asyncio.Event()
-        self._active_task_polls.add(disconnect_abort)
-
-        info = _parse_task_info(initial)
-        task_id = info.task_id
-        poll_interval_s = _normalize_poll_interval(info.poll_interval_ms)
-        last_status = info.status
-        last_message = info.status_message
-
-        def cancelled_payload() -> dict[str, Any]:
-            return {
-                "success": False,
-                "error": {
-                    "code": "COMMAND_CANCELLED",
-                    "message": "Task was cancelled",
-                    "suggestion": "Start the command again if the work is still needed",
-                    "retryable": False,
-                },
-            }
-
-        def cancel_best_effort() -> None:
-            if not self.is_connected():
-                return
-
-            async def _send_cancel() -> None:
-                with contextlib.suppress(Exception):
-                    await self.cancel_task(task_id, timeout=5.0)
-
-            task = asyncio.create_task(_send_cancel())
-            task.add_done_callback(lambda done: done.cancelled() or done.exception())
-
-        def _cleanup_tasks(tasks: Sequence[asyncio.Task[Any]]) -> None:
-            for item in tasks:
-                if not item.done():
-                    item.cancel()
-                    item.add_done_callback(lambda done: done.cancelled() or done.exception())
-                elif not item.cancelled():
-                    with contextlib.suppress(Exception):
-                        item.exception()
-
-        try:
-            if on_task_progress is not None:
-                on_task_progress(info)
-
-            while True:
-                if disconnect_abort.is_set():
-                    _mark_task_poll_failed()
-                    raise TransportError("Client disconnected")
-                if cancel is not None and cancel.is_set():
-                    cancel_best_effort()
-                    return cancelled_payload()
-
-                remaining_before_wait = deadline - loop.time()
-                if remaining_before_wait <= 0:
-                    cancel_best_effort()
-                    _mark_task_poll_failed()
-                    raise TimeoutError(f"MCP task '{task_id}' timed out after {total_timeout}s")
-
-                wait_s = min(poll_interval_s, remaining_before_wait)
-                waiters = [asyncio.create_task(disconnect_abort.wait())]
-                if cancel is not None:
-                    waiters.append(asyncio.create_task(cancel.wait()))
-                try:
-                    await asyncio.wait(waiters, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED)
-                finally:
-                    _cleanup_tasks(waiters)
-
-                if disconnect_abort.is_set():
-                    _mark_task_poll_failed()
-                    raise TransportError("Client disconnected")
-                if cancel is not None and cancel.is_set():
-                    cancel_best_effort()
-                    return cancelled_payload()
-
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    cancel_best_effort()
-                    _mark_task_poll_failed()
-                    raise TimeoutError(f"MCP task '{task_id}' timed out after {total_timeout}s")
-
-                poll_task: asyncio.Task[DetailedTask] = asyncio.create_task(
-                    self.get_task(task_id, timeout=remaining)
-                )
-                abort_waiter = asyncio.create_task(disconnect_abort.wait())
-                cancel_waiter = asyncio.create_task(cancel.wait()) if cancel is not None else None
-                race: list[asyncio.Task[Any]] = [poll_task, abort_waiter]
-                if cancel_waiter is not None:
-                    race.append(cancel_waiter)
-                done: set[asyncio.Task[Any]] = set()
-                try:
-                    done, _ = await asyncio.wait(
-                        race, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
-                    )
-                finally:
-                    to_clean: list[asyncio.Task[Any]] = [
-                        w for w in (abort_waiter, cancel_waiter) if w is not None
-                    ]
-                    if poll_task not in done:
-                        to_clean.append(poll_task)
-                    _cleanup_tasks(to_clean)
-
-                if poll_task not in done:
-                    if cancel is not None and cancel.is_set():
-                        cancel_best_effort()
-                        return cancelled_payload()
-                    if disconnect_abort.is_set():
-                        _mark_task_poll_failed()
-                        raise TransportError("Client disconnected")
-                    cancel_best_effort()
-                    _mark_task_poll_failed()
-                    raise TimeoutError(f"MCP task '{task_id}' timed out after {total_timeout}s")
-
-                try:
-                    detailed = poll_task.result()
-                except TimeoutError:
-                    cancel_best_effort()
-                    _mark_task_poll_failed()
-                    raise TimeoutError(
-                        f"MCP task '{task_id}' timed out after {total_timeout}s"
-                    ) from None
-                except TransportError as exc:
-                    if isinstance(exc.cause, asyncio.TimeoutError):
-                        cancel_best_effort()
-                        _mark_task_poll_failed()
-                        raise TimeoutError(
-                            f"MCP task '{task_id}' timed out after {total_timeout}s"
-                        ) from exc
-                    if cancel is not None and cancel.is_set():
-                        cancel_best_effort()
-                        return cancelled_payload()
-                    if disconnect_abort.is_set():
-                        _mark_task_poll_failed()
-                        raise TransportError("Client disconnected") from exc
-                    _mark_task_poll_failed()
-                    raise
-                except Exception:
-                    if cancel is not None and cancel.is_set():
-                        cancel_best_effort()
-                        return cancelled_payload()
-                    _mark_task_poll_failed()
-                    raise
-
-                if detailed.status != last_status or detailed.status_message != last_message:
-                    last_status = detailed.status
-                    last_message = detailed.status_message
-                    if on_task_progress is not None:
-                        on_task_progress(
-                            TaskInfo(
-                                task_id=detailed.task_id,
-                                status=detailed.status,
-                                status_message=detailed.status_message,
-                                created_at=detailed.created_at,
-                                last_updated_at=detailed.last_updated_at,
-                                ttl_ms=detailed.ttl_ms,
-                                poll_interval_ms=detailed.poll_interval_ms,
-                            )
-                        )
-
-                if detailed.status == "completed":
-                    if not isinstance(detailed.result, dict):
-                        _mark_task_poll_failed()
-                        raise TransportError(
-                            f"MCP task '{task_id}' completed without a valid tool result"
-                        )
-                    validator = getattr(self._transport, "validate_tool_result", None)
-                    if callable(validator):
-                        try:
-                            await validator(tool_name, detailed.result)
-                        except Exception:
-                            _mark_task_poll_failed()
-                            raise
-                    return _HttpBasedTransport._extract_content(detailed.result)
-                if detailed.status == "failed":
-                    err = detailed.error or {}
-                    code = err.get("code", -32603)
-                    message = err.get("message", "Task failed")
-                    raise JsonRpcError(
-                        code if isinstance(code, int) and not isinstance(code, bool) else -32603,
-                        str(message),
-                        err.get("data"),
-                    )
-                if detailed.status == "cancelled":
-                    return cancelled_payload()
-
-                if (
-                    isinstance(detailed.poll_interval_ms, (int, float))
-                    and not isinstance(detailed.poll_interval_ms, bool)
-                    and math.isfinite(detailed.poll_interval_ms)
-                    and detailed.poll_interval_ms > 0
-                ):
-                    poll_interval_s = max(0.01, detailed.poll_interval_ms / 1000.0)
-        finally:
-            self._active_task_polls.discard(disconnect_abort)
+        return await poll_mcp_task(
+            self,
+            initial,
+            tool_name=tool_name,
+            deadline=deadline,
+            total_timeout=total_timeout,
+            cancel=cancel,
+            on_task_progress=on_task_progress,
+            task_info_cls=TaskInfo,
+            mark_poll_failed=_mark_task_poll_failed,
+        )
 
     # ── Batch / Pipeline ──────────────────────────────────────────────────
 
@@ -1193,45 +1021,10 @@ def _accepts_keyword(fn: Any, keyword: str) -> bool:
     return False
 
 
-def _normalize_poll_interval(poll_interval_ms: int | None) -> float:
-    import math
-
-    if (
-        isinstance(poll_interval_ms, (int, float))
-        and not isinstance(poll_interval_ms, bool)
-        and math.isfinite(poll_interval_ms)
-        and poll_interval_ms > 0
-    ):
-        return max(0.01, poll_interval_ms / 1000.0)
-    return 0.25
-
-
-def _parse_task_info(raw: dict[str, Any]) -> TaskInfo:
-    raw_ttl = raw.get("ttlMs") if raw.get("ttlMs") is not None else raw.get("ttl_ms", 0)
-    return TaskInfo(
-        task_id=str(raw.get("taskId") or raw.get("task_id") or ""),
-        status=raw.get("status", "working"),
-        status_message=raw.get("statusMessage", raw.get("status_message")),
-        created_at=str(raw.get("createdAt") or raw.get("created_at") or ""),
-        last_updated_at=str(raw.get("lastUpdatedAt") or raw.get("last_updated_at") or ""),
-        ttl_ms=int(raw_ttl if raw_ttl is not None else 0),
-        poll_interval_ms=raw.get("pollIntervalMs", raw.get("poll_interval_ms")),
-    )
-
-
 def _parse_detailed_task(raw: dict[str, Any]) -> DetailedTask:
-    base = _parse_task_info(raw)
-    return DetailedTask(
-        task_id=base.task_id,
-        status=base.status,
-        status_message=base.status_message,
-        created_at=base.created_at,
-        last_updated_at=base.last_updated_at,
-        ttl_ms=base.ttl_ms,
-        poll_interval_ms=base.poll_interval_ms,
-        result=raw.get("result"),
-        error=raw.get("error"),
-    )
+    from afd._client_tasks import parse_detailed_task
+
+    return parse_detailed_task(raw, TaskInfo, DetailedTask)
 
 
 def _create_transport(config: McpClientConfig) -> Any:

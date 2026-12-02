@@ -223,6 +223,7 @@ def define_command(
         confirm_prompt=confirm_prompt,
         approval=approval,
         confirmation_mode=normalized_confirmation_mode,
+        allow_input=True,
     )
     checked_tool_meta = assert_tool_meta(name, tool_meta)
     checked_advertised = assert_advertised_input_schema(name, advertised_input_schema)

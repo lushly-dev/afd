@@ -168,12 +168,14 @@ def validate_task_declaration(
     confirm_prompt: str | None = None,
     approval: ApprovalPolicy | None = None,
     confirmation_mode: str | None = None,
+    allow_input: bool = False,
+    listed_approval_commands: frozenset[str] | set[str] | None = None,
 ) -> None:
     """Validate ``task`` metadata against ``spec/tasks.md`` ("Tasks").
 
-    Refuses unknown values and refuses ``"optional"`` / ``"required"`` beside
-    ``confirm_prompt``, an ``approval`` other than ``"not-required"``, or
-    ``confirmation_mode``.
+    Refuses unknown values and, unless ``allow_input`` is ``True``, refuses ``"optional"`` /
+    ``"required"`` beside ``confirm_prompt``, an ``approval`` other than ``"not-required"``
+    (including commands listed in an approval middleware), or ``confirmation_mode``.
     """
     if task is None:
         return
@@ -182,12 +184,14 @@ def validate_task_declaration(
             f"command '{name}': invalid task support {task!r} "
             "(expected 'never', 'optional' or 'required')"
         )
-    if task not in ("optional", "required"):
+    if allow_input or task not in ("optional", "required"):
         return
     conflicts: list[str] = []
     if confirm_prompt is not None:
         conflicts.append("confirm_prompt")
-    if approval is not None and approval != "not-required":
+    if (approval is not None and approval != "not-required") or (
+        listed_approval_commands is not None and name in listed_approval_commands
+    ):
         conflicts.append("approval")
     if confirmation_mode is not None:
         conflicts.append("confirmation_mode")
@@ -623,6 +627,7 @@ class _CommandRegistryImpl:
         idempotency: Any = None,
         on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None,
         on_error: Callable[[Exception], Any] | None = None,
+        allow_task_input: bool = False,
     ) -> None:
         if call_grant is not None and not callable(call_grant):
             raise TypeError("call_grant must be callable")
@@ -644,6 +649,7 @@ class _CommandRegistryImpl:
         self._context_defaults = ContextDefaults(clock=clock, random=random)
         self._on_command = on_command
         self._on_error = on_error
+        self._allow_task_input = allow_task_input
 
     def register(self, command: CommandDefinition) -> None:
         if command.name in self._commands:
@@ -667,6 +673,7 @@ class _CommandRegistryImpl:
             confirm_prompt=command.confirm_prompt,
             approval=command.approval,
             confirmation_mode=normalized_confirmation_mode,
+            allow_input=self._allow_task_input,
         )
         from afd.core.meta_keys import assert_advertised_input_schema, assert_tool_meta
 
@@ -785,6 +792,7 @@ def create_command_registry(
     idempotency: Any = None,
     on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None,
     on_error: Callable[[Exception], Any] | None = None,
+    allow_task_input: bool = False,
 ) -> CommandRegistry:
     """Create a new command registry.
 
@@ -829,6 +837,7 @@ def create_command_registry(
         idempotency=opts.idempotency if idempotency is None else idempotency,
         on_command=opts.on_command if on_command is None else on_command,
         on_error=opts.on_error if on_error is None else on_error,
+        allow_task_input=allow_task_input,
     )
 
 

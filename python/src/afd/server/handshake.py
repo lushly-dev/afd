@@ -135,7 +135,10 @@ def build_instance_contract(server: Any, request_context: Any) -> dict[str, Any]
         _add("idempotency")
     if server._resource_service is not None:
         _add("resources-and-skills")
-    if server._task_runtime.declares_tasks_for(request_context):
+    if (
+        server._task_runtime.declares_tasks_for(request_context)
+        and not server._task_runtime.options.allow_input
+    ):
         _add("tasks")
     return build_server_contract(active)
 

@@ -158,6 +158,18 @@ class ElicitationRound:
             return "decline"
         return "accept" if any(map(asks, accepted)) else "missing"
 
+    async def response_expiry(self, binding: str) -> int | None:
+        """Expiry (epoch ms) of the latest accepted confirmation for ``binding``, or ``None``."""
+        accepted, _ = self._answers()
+        matches = [
+            item["t"]
+            for item in accepted
+            if item["k"] == CONFIRM_INPUT_KEY
+            and item["b"] == binding
+            and isinstance(item["t"], int)
+        ]
+        return matches[-1] if matches else None
+
     async def ask(self, message: str, binding: str) -> Any:
         question = {"k": CONFIRM_INPUT_KEY, "b": binding}
         if self.modern:

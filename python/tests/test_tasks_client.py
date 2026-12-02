@@ -21,9 +21,13 @@ from afd.core.commands import CommandContext  # noqa: E402
 from afd.server import (  # noqa: E402
     ContextHookRequest,
     InMemoryTaskStore,
+    RelayApproved,
+    RelayCall,
+    RelayPrompt,
     TaskFailedChange,
     TaskOptions,
     TaskRpcError,
+    create_approval_middleware,
     create_server,
 )
 from afd.transports.streamable_http import ElicitationRequest, ElicitationResponse  # noqa: E402
@@ -715,5 +719,334 @@ async def test_read_only_vs_non_read_only_task_poll_outcomes():
             assert disc.error.retryable is False
             assert disc.error.details == {"cause": "TRANSPORT_ERROR"}
         finally:
+            if client.is_connected():
+                await client.disconnect()
+
+
+async def test_client_input_required_confirm_approval_decline_and_dedupe():
+    """End-to-end McpClient polling for input_required: confirm + approval accept/decline,
+    once-per-key dedupe on repeated stale polls, and direct update_task()."""
+    from afd.server import TaskChange, TaskWorkingChange
+
+    approval_secret = "0123456789abcdef0123456789abcdef"
+    stale_polls_seen = 0
+    release_stale = asyncio.Event()
+    hold_working = False
+
+    class StalePollStore(InMemoryTaskStore):
+        async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
+            nonlocal stale_polls_seen
+            if hold_working and isinstance(change, TaskWorkingChange):
+                cur = self._records.get(task_id)
+                if cur is not None and cur.answered_input is not None:
+                    await release_stale.wait()
+            return await super().update(task_id, owner, change)
+
+        async def get(self, task_id: str, owner: str) -> Any:
+            nonlocal stale_polls_seen
+            rec = await super().get(task_id, owner)
+            if hold_working and rec is not None and rec.answered_input is not None:
+                stale_polls_seen += 1
+                if stale_polls_seen >= 2:
+                    release_stale.set()
+            return rec
+
+    def hook(req: ContextHookRequest, ctx: CommandContext) -> CommandContext:
+        ctx.actor = Actor(kind="human", id=req.header("x-test-user") or "alice")
+        return ctx
+
+    mw = create_approval_middleware(secret=approval_secret, relay="mcp-elicitation")
+    server = create_server(
+        "live-task-input",
+        tool_strategy="individual",
+        context_hook=hook,
+        confirmations="require-human",
+        middleware=[mw],
+        task_store=StalePollStore(),
+        task_options=TaskOptions(
+            allow_input=True,
+            poll_interval_ms=15,
+            check_interval_ms=10,
+            callers_identified_by_hook=True,
+        ),
+    )
+
+    @server.command(
+        name="item-delete",
+        description="Delete item with confirmation",
+        expose=MCP,
+        task="required",
+        confirm_prompt="Really delete this item?",
+    )
+    async def item_delete(input: Any) -> CommandResult[Any]:
+        return success({"deleted": (input or {}).get("id")})
+
+    @server.command(
+        name="deploy-prod",
+        description="Deploy to prod with approval",
+        expose=MCP,
+        task="required",
+        approval="required",
+    )
+    async def deploy_prod(input: Any) -> CommandResult[Any]:
+        return success({"deployed": (input or {}).get("env")})
+
+    prompts: list[ElicitationRequest] = []
+    decision = {"mode": "accept"}
+
+    async def on_elicit(req: ElicitationRequest) -> ElicitationResponse:
+        prompts.append(req)
+        if decision["mode"] == "decline":
+            return ElicitationResponse(action="decline")
+        props = req.requested_schema.get("properties", {})
+        field = "approve" if "approve" in props else "confirm"
+        return ElicitationResponse(action="accept", content={field: True})
+
+    async with _serve_http(server) as url:
+        client = McpClient(
+            McpClientConfig(
+                url=url,
+                protocol_mode="modern",
+                tasks=True,
+                on_elicitation=on_elicit,
+                auto_reconnect=False,
+                headers={"x-test-user": "alice"},
+                timeout=10.0,
+            )
+        )
+        await client.connect()
+        try:
+            # 1. Confirm-gated task accepted via on_elicitation (including stale poll dedupe)
+            hold_working = True
+            updates: list[TaskInfo] = []
+            res = await client.call(
+                "item-delete",
+                {"id": "doc-1"},
+                on_task_progress=updates.append,
+            )
+            hold_working = False
+            assert res.success is True
+            assert res.data == {"deleted": "doc-1"}
+            assert len(prompts) == 1
+            assert stale_polls_seen >= 2
+            assert any(u.status == "input_required" for u in updates)
+            assert updates[-1].status == "completed"
+
+            # 2. Approval-gated task accepted via on_elicitation
+            prompts.clear()
+            app_res = await client.call("deploy-prod", {"env": "prod"})
+            assert app_res.success is True
+            assert app_res.data == {"deployed": "prod"}
+            assert len(prompts) == 1
+
+            # 3. Decline confirmation and decline approval
+            decision["mode"] = "decline"
+            prompts.clear()
+            dec_conf = await client.call("item-delete", {"id": "doc-2"})
+            assert dec_conf.success is False
+            assert dec_conf.error is not None
+            assert dec_conf.error.code == "CONFIRMATION_DECLINED"
+
+            dec_app = await client.call("deploy-prod", {"env": "prod"})
+            assert dec_app.success is False
+            assert dec_app.error is not None
+            assert dec_app.error.code == "APPROVAL_REQUIRED"
+            assert (dec_app.error.details or {}).get("reason") == "declined"
+        finally:
+            await client.disconnect()
+
+
+async def test_client_input_required_fallback_cancel_timeout_disconnect_and_error():
+    """Tests INPUT_REQUIRED fallback (no handler / url mode) plus cancel, timeout, disconnect,
+    and callback exception while waiting inside on_elicitation."""
+    from afd.transports.base import TransportState
+    from afd.transports.mock import MockTransport
+
+    def hook(req: ContextHookRequest, ctx: CommandContext) -> CommandContext:
+        ctx.actor = Actor(kind="human", id="alice")
+        return ctx
+
+    class _UrlRelay:
+        async def begin(self, call: RelayCall) -> RelayPrompt:
+            return RelayPrompt(
+                url="https://approve.example.com/review/1",
+                message="Open review link",
+                state="s1",
+            )
+
+        async def resume(self, state: str, call: RelayCall) -> RelayApproved:
+            return RelayApproved(decision_id="d1")
+
+    server = create_server(
+        "live-task-input-edge",
+        tool_strategy="individual",
+        context_hook=hook,
+        confirmations="require-human",
+        human_relay=_UrlRelay(),
+        task_options=TaskOptions(
+            allow_input=True,
+            poll_interval_ms=15,
+            check_interval_ms=10,
+            callers_identified_by_hook=True,
+        ),
+    )
+
+    @server.command(
+        name="read-confirm",
+        description="Read-only confirm task",
+        expose=MCP,
+        mutation=False,
+        task="required",
+        confirm_prompt="Confirm read?",
+    )
+    async def read_confirm(input: Any) -> CommandResult[Any]:
+        return success({"ok": True})
+
+    # 1. MockTransport returning input_required when client has no on_elicitation or non-form mode
+    for mode_label, req_payload, with_handler in (
+        (
+            "no-handler",
+            {
+                "confirm-1": {
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "form",
+                        "message": "Confirm?",
+                        "requestedSchema": {"type": "object"},
+                    },
+                }
+            },
+            False,
+        ),
+        (
+            "url-mode",
+            {
+                "relay-1": {
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "url",
+                        "message": "Approve at URL",
+                        "url": "https://approve.example.com/1",
+                        "elicitationId": "el-1",
+                    },
+                }
+            },
+            True,
+        ),
+    ):
+        from afd.client import _TaskSeed
+
+        class _InputMockTransport(MockTransport):
+            def __init__(self, label: str, payload: dict[str, Any]) -> None:
+                super().__init__()
+                self._label = label
+                self._payload = payload
+
+            async def call_tool(
+                self, name: str, arguments: dict[str, Any] | None = None, **kwargs: Any
+            ) -> Any:
+                return _TaskSeed(
+                    {
+                        "resultType": "task",
+                        "taskId": f"tid-{self._label}",
+                        "status": "working",
+                        "pollIntervalMs": 10,
+                    }
+                )
+
+            async def get_task(
+                self, task_id: str, *, timeout: float | None = None
+            ) -> dict[str, Any]:
+                return {
+                    "taskId": task_id,
+                    "status": "input_required",
+                    "inputRequests": self._payload,
+                    "pollIntervalMs": 10,
+                }
+
+        mock_t = _InputMockTransport(mode_label, req_payload)
+        mock_t._state = TransportState.CONNECTED
+        c_mock = McpClient(
+            McpClientConfig(
+                tasks=True,
+                on_elicitation=(
+                    (lambda _r: ElicitationResponse(action="accept", content={"confirm": True}))
+                    if with_handler
+                    else None
+                ),
+                auto_reconnect=False,
+            ),
+            transport=mock_t,
+        )
+        c_mock._state = TransportState.CONNECTED
+        c_mock._active = True
+        ir = await c_mock.call("read-confirm", {})
+        assert ir.success is False
+        assert ir.error is not None
+        assert ir.error.code == "INPUT_REQUIRED"
+        assert ir.data == {"taskId": f"tid-{mode_label}", "inputRequests": req_payload}
+
+    # 2. Live HTTP: cancel, timeout, disconnect, and exception while on_elicitation is pending
+    prompt_entered = asyncio.Event()
+    hold_prompt = asyncio.Event()
+    mode = {"behavior": "hold"}
+
+    async def slow_elicit(req: ElicitationRequest) -> ElicitationResponse:
+        prompt_entered.set()
+        if mode["behavior"] == "raise":
+            raise RuntimeError("prompt UI crashed")
+        await hold_prompt.wait()
+        return ElicitationResponse(action="accept", content={"confirm": True})
+
+    async with _serve_http(server) as url:
+        client = McpClient(
+            McpClientConfig(
+                url=url,
+                protocol_mode="modern",
+                tasks=True,
+                on_elicitation=slow_elicit,
+                auto_reconnect=False,
+                timeout=10.0,
+            )
+        )
+        await client.connect()
+        try:
+            # Cancel while waiting in on_elicitation
+            prompt_entered.clear()
+            cancel_ev = asyncio.Event()
+            call_task = asyncio.create_task(client.call("read-confirm", {}, cancel=cancel_ev))
+            await asyncio.wait_for(prompt_entered.wait(), timeout=2.0)
+            cancel_ev.set()
+            cancelled = await asyncio.wait_for(call_task, timeout=2.0)
+            assert cancelled.success is False
+            assert cancelled.error is not None
+            assert cancelled.error.code == "COMMAND_CANCELLED"
+
+            # Timeout while waiting in on_elicitation (read-only -> TIMEOUT)
+            prompt_entered.clear()
+            timed = await client.call("read-confirm", {}, timeout=0.15)
+            assert timed.success is False
+            assert timed.error is not None
+            assert timed.error.code == "TIMEOUT"
+
+            # Exception inside on_elicitation -> surfaces error (not silent hang)
+            mode["behavior"] = "raise"
+            errored = await client.call("read-confirm", {})
+            assert errored.success is False
+            assert errored.error is not None
+            assert "prompt UI crashed" in errored.error.message
+
+            # Disconnect while waiting in on_elicitation -> TRANSPORT_ERROR
+            mode["behavior"] = "hold"
+            prompt_entered.clear()
+            disc_task = asyncio.create_task(client.call("read-confirm", {}))
+            await asyncio.wait_for(prompt_entered.wait(), timeout=2.0)
+            await client.disconnect()
+            disc_res = await asyncio.wait_for(disc_task, timeout=2.0)
+            assert disc_res.success is False
+            assert disc_res.error is not None
+            assert disc_res.error.code == "TRANSPORT_ERROR"
+        finally:
+            hold_prompt.set()
             if client.is_connected():
                 await client.disconnect()

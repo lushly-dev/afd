@@ -60,6 +60,8 @@ from afd.server.approval_relay import (
     ApprovalAdmission,
     ApprovalQuestion,
     StepsHold,
+    TaskApprovalHold,
+    TaskApprovalStep,
     current_approval_relay,
     current_up_front_approval,
     input_changed_error,
@@ -72,7 +74,7 @@ from afd.server.approver import (
     take_approver_evidence,
 )
 from afd.server.instance_state import ApprovalProcessState, mark_approval_process_state
-from afd.server.relay_evidence import relay_evidence_of
+from afd.server.relay_evidence import relay_evidence_of, task_input_snapshot_of
 
 _canonical_json = canonical_json
 
@@ -379,6 +381,7 @@ def create_approval_middleware(
     memory_store = None if nonce_store is not None else _MemoryNonceStore()
 
     gated: dict[str, Any] = {}
+    listed_gated_commands: list[str] = []
     for command in commands or ():
         definition = _as_command(command)
         policy = getattr(definition, "approval", None)
@@ -392,6 +395,8 @@ def create_approval_middleware(
                 "use 'required', 'not-required' or a function"
             )
         gated[definition.name] = definition
+        if gates(policy):
+            listed_gated_commands.append(definition.name)
 
     def command_for(command_name: str, context: CommandContext) -> Any:
         """The command ``command_name`` names for this call: the one the engine runs (its own
@@ -633,6 +638,34 @@ def create_approval_middleware(
         up_front = current_up_front_approval() if effective_relays else None
         if up_front is not None:
             return await up_front.run(up_front_deps, command_name, input, context, next_fn)
+        # On a task run, if this command has any approval policy, verify its validated task
+        # snapshot BEFORE `holds()` can admit a mutated input (even if middleware changed the
+        # input so a conditional approval policy now returns False) or before `summary_of` can
+        # disclose the mutated value (spec/tasks.md).
+        snap = task_input_snapshot_of(context)
+        if (
+            snap is not None
+            and snap[0] == command_name
+            and any(gates(policy) for policy in policies_for(command_name, context))
+            and decided != snap[1]
+        ):
+            return failure(
+                CommandError(
+                    code=ErrorCodes.APPROVAL_UNAVAILABLE,
+                    message=(
+                        f"{command_name} needs a person's approval, and middleware changed "
+                        "its input before the approval step"
+                    ),
+                    suggestion=(
+                        "Do not retry: the input changed before the approval step, so the task "
+                        "cannot ask about it. Move middleware that modifies input before "
+                        "validation."
+                    ),
+                    retryable=False,
+                    details={"reason": "input-changed"},
+                    recovery=Recovery(kind="external"),
+                )
+            )
         # The policy of the command this call runs, and the one the `commands` option lists.
         if not await holds(command_name, input, context):
             return await next_fn()
@@ -735,6 +768,41 @@ def create_approval_middleware(
         )
         if relay_ev is None and not host_verified and relay_here is not None:
             bindings = relay_bindings(command_name, input_binding, actor_binding)
+            run_in_task = getattr(relay_here, "run_in_task", None)
+            if callable(run_in_task):
+
+                def _make_task_hold(note: str | None) -> TaskApprovalHold:
+                    asked_q = question(bindings, security_clock.now())
+                    return TaskApprovalHold(
+                        binding=asked_q.binding,
+                        bindings=asked_q.bindings,
+                        nonce=asked_q.nonce,
+                        expires_at=asked_q.expires_at,
+                        mac=asked_q.mac,
+                        message=relay_message(summary, command_name, input_binding, note),
+                    )
+
+                async def _admit_task(ans: AcceptedApproval) -> bool:
+                    check_now = security_clock.now()
+                    return genuine(ans, bindings, check_now) and await spend(
+                        ans.nonce, ans.expires_at, check_now
+                    )
+
+                async def _next_task(admission: ApprovalAdmission) -> CommandResult[Any]:
+                    return await next_fn(input_binding, admission)
+
+                res_in_task: CommandResult[Any] = await run_in_task(
+                    TaskApprovalStep(
+                        input_binding=input_binding,
+                        summary=summary,
+                        bindings=tuple(bindings),
+                        changed=changed,
+                        make_hold=_make_task_hold,
+                        admit=_admit_task,
+                        next=_next_task,
+                    )
+                )
+                return res_in_task
             answer = await relay_here.answer(bindings)
             if answer.kind == "decline":
                 return failure(
@@ -903,6 +971,7 @@ def create_approval_middleware(
         ApprovalProcessState(
             relay=relays,
             per_process_nonces=single_use and nonce_store is None,
+            listed_gated_commands=tuple(listed_gated_commands),
         ),
     )
     return approval_middleware

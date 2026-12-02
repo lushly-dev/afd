@@ -866,6 +866,78 @@ class HumanRelayGate:
             return
         self._pending_list_inputs.pop(self._pending_list_key(command, raw_digest, principal), None)
 
+    def resolve_pending_input(
+        self,
+        command: CommandDefinition,
+        raw_input: Any,
+        bound_principal: str,
+    ) -> tuple[Any] | None:
+        """Reuse the initial validated input from an inline relay round or pending-list refusal
+        on a host-verified task retry, so dynamic schema defaults stay bound across the decision."""
+        if self._relay is None:
+            return None
+        channel = current_human_relay_channel()
+        if channel is None or not channel.modern:
+            return None
+        is_stop_answer = channel.request_state is not None and channel.relay_action in (
+            "decline",
+            "cancel",
+        )
+        metadata = get_command_metadata(command.handler)
+        input_schema = metadata.input_schema if metadata is not None else command.input_schema
+        normalized_raw = {} if (input_schema is not None and raw_input is None) else raw_input
+        raw_canonical = _canonical_or_none(normalized_raw)
+        raw_digest = _sha256_b64url(raw_canonical) if raw_canonical is not None else None
+        if channel.relay_action == "accept" and channel.request_state:
+            return self._read_pending(
+                channel.request_state, command, input_schema, raw_digest, bound_principal
+            )
+        if (
+            not is_stop_answer
+            and not allows_url_elicitation(channel.client_capabilities)
+            and getattr(self._relay, "pending_list", None) is not None
+        ):
+            return self._read_pending_list(command, input_schema, raw_digest, bound_principal)
+        return None
+
+    def forget_pending(
+        self,
+        command: CommandDefinition,
+        raw_input: Any,
+        bound_principal: str,
+    ) -> None:
+        """Clear any remembered inline/pending-list input for ``command`` and ``bound_principal``."""
+        channel = current_human_relay_channel()
+        metadata = get_command_metadata(command.handler)
+        input_schema = metadata.input_schema if metadata is not None else command.input_schema
+        normalized_raw = {} if (input_schema is not None and raw_input is None) else raw_input
+        raw_canonical = _canonical_or_none(normalized_raw)
+        raw_digest = _sha256_b64url(raw_canonical) if raw_canonical is not None else None
+        if channel is not None and channel.request_state:
+            self._forget_pending_if_matching(
+                channel.request_state, command.name, raw_digest, bound_principal
+            )
+        self._forget_pending_list(command.name, raw_digest, bound_principal)
+
+    def remember_pending_list(
+        self,
+        command: CommandDefinition,
+        raw_input: Any,
+        bound_principal: str,
+        validated_canonical: str,
+        validated_data: Any,
+    ) -> None:
+        """Remember validated input across a pending-list retry on a host-verified task call."""
+        metadata = get_command_metadata(command.handler)
+        input_schema = metadata.input_schema if metadata is not None else command.input_schema
+        normalized_raw = {} if (input_schema is not None and raw_input is None) else raw_input
+        raw_canonical = _canonical_or_none(normalized_raw)
+        raw_digest = _sha256_b64url(raw_canonical) if raw_canonical is not None else None
+        fields_set = _extract_fields_set(validated_data)
+        self._remember_pending_list(
+            command.name, raw_digest, bound_principal, validated_canonical, fields_set
+        )
+
     def _present(
         self,
         command_name: str,

@@ -53,6 +53,9 @@ DEFAULT_MAX_TASKS = 256
 DEFAULT_MAX_RUNNING_TASKS = 64
 """Default maximum number of concurrently running tasks in one server process."""
 
+DEFAULT_TASK_FORM_TIMEOUT_MS = 10 * 60_000
+"""How long a form question (confirmation or approval) waits in a task: ten minutes (``spec/tasks.md``)."""
+
 _TASK_ID_LENGTH = 26
 _TASK_ID_RE = re.compile(r"^[a-z2-7]{26}$")
 
@@ -61,13 +64,36 @@ _TASK_ID_RE = re.compile(r"^[a-z2-7]{26}$")
 # RECORD & STATE MODEL
 # ═══════════════════════════════════════════════════════════════════════════════
 
-TaskStatus = Literal["working", "completed", "failed", "cancelled"]
-"""A task's status (SEP-2663). AFD tasks never pause for user input, so never ``input_required``."""
+TaskStatus = Literal["working", "input_required", "completed", "failed", "cancelled"]
+"""A task's status (SEP-2663)."""
 
 
 def is_terminal_task_status(status: str) -> bool:
     """Whether a task status is terminal (``completed``, ``failed`` or ``cancelled``)."""
-    return status != "working"
+    return status in ("completed", "failed", "cancelled")
+
+
+@dataclass
+class TaskPendingInput:
+    """One question waiting for a person's answer in a task (``spec/tasks.md``, "Asking a person
+    in a task"). Only ``request`` goes on the wire under ``inputRequests[key]``; ``private_state``
+    stays in the store.
+    """
+
+    key: str
+    request: dict[str, Any]
+    expires_at: int
+    private_state: dict[str, Any] | None = field(default=None, repr=False)
+    answered: bool = False
+
+
+@dataclass
+class TaskAnsweredInput:
+    """The first valid response recorded for a task's outstanding question."""
+
+    key: str
+    response: dict[str, Any]
+    at: int
 
 
 @dataclass
@@ -89,9 +115,10 @@ class TaskRpcError:
 class TaskRecord:
     """One task as a :class:`TaskStore` keeps it.
 
-    Holds no token, credentials or input: only the owner's principal binding, the command name,
-    the status, timestamps and the result or error once finished. Times are epoch milliseconds
-    from the server's clock.
+    Holds no token or credentials: only the owner's principal binding, the command name, the
+    status, timestamps, the result or error once finished, and (when ``allow_input`` is enabled)
+    the validated input snapshot and active question/answer state needed for ``input_required``
+    across processes. Times are epoch milliseconds from the server's clock.
     """
 
     id: str = field(repr=False)
@@ -106,6 +133,12 @@ class TaskRecord:
     cancel_requested: bool = False
     result: dict[str, Any] | None = field(default=None, repr=False)
     error: TaskRpcError | None = field(default=None, repr=False)
+    handler_started: bool | None = None
+    has_input_snapshot: bool = False
+    input_snapshot: Any = field(default=None, repr=False)
+    pending_input: TaskPendingInput | None = field(default=None, repr=False)
+    answered_input: TaskAnsweredInput | None = field(default=None, repr=False)
+    approval_refusal: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,25 +151,65 @@ class TaskProgressChange:
 
 
 @dataclass(frozen=True)
+class TaskInputRequestedChange:
+    """Pause a task in ``input_required`` with one outstanding question."""
+
+    key: str
+    request: dict[str, Any]
+    expires_at: int
+    status_message: str
+    at: int
+    private_state: dict[str, Any] | None = None
+    kind: Literal["input-requested"] = "input-requested"
+
+
+@dataclass(frozen=True)
+class TaskInputAnsweredChange:
+    """Atomically record the first valid response under the outstanding question's key."""
+
+    key: str
+    response: dict[str, Any]
+    at: int
+    kind: Literal["input-answered"] = "input-answered"
+
+
+@dataclass(frozen=True)
+class TaskWorkingChange:
+    """Resume a task to ``working`` after its question was handled, clearing question state."""
+
+    at: int
+    kind: Literal["working"] = "working"
+
+
+@dataclass(frozen=True)
+class TaskHandlerStartedChange:
+    """Atomically transition a task into handler execution unless cancellation was requested."""
+
+    at: int
+    kind: Literal["handler-started"] = "handler-started"
+
+
+@dataclass(frozen=True)
 class TaskCancelRequestedChange:
-    """Mark a working task as having cooperative cancellation requested."""
+    """Mark a non-terminal task as having cooperative cancellation requested."""
 
     kind: Literal["cancel-requested"] = "cancel-requested"
 
 
 @dataclass(frozen=True)
 class TaskCompletedChange:
-    """Move a working task to ``completed`` with its wire ``CallToolResult``."""
+    """Move a non-terminal task to ``completed`` with its wire ``CallToolResult``."""
 
     result: dict[str, Any]
     at: int
     kind: Literal["completed"] = "completed"
     ttl_ms: int | None = field(default=None, kw_only=True)
+    approval_refusal: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
 class TaskFailedChange:
-    """Move a working task to ``failed`` with its JSON-RPC error object."""
+    """Move a non-terminal task to ``failed`` with its JSON-RPC error object."""
 
     error: TaskRpcError
     at: int
@@ -146,7 +219,7 @@ class TaskFailedChange:
 
 @dataclass(frozen=True)
 class TaskCancelledChange:
-    """Move a working task to ``cancelled``."""
+    """Move a non-terminal task to ``cancelled``."""
 
     at: int
     kind: Literal["cancelled"] = "cancelled"
@@ -155,12 +228,16 @@ class TaskCancelledChange:
 
 TaskChange = (
     TaskProgressChange
+    | TaskInputRequestedChange
+    | TaskInputAnsweredChange
+    | TaskWorkingChange
+    | TaskHandlerStartedChange
     | TaskCancelRequestedChange
     | TaskCompletedChange
     | TaskFailedChange
     | TaskCancelledChange
 )
-"""A change applied atomically to a working task record."""
+"""A change applied atomically to a non-terminal task record."""
 
 
 def new_task_id() -> str:
@@ -201,25 +278,115 @@ def apply_task_change(record: TaskRecord, change: TaskChange) -> bool:
         record.status_message = change.message
         record.last_updated_at = change.at
         return True
+    if isinstance(change, TaskInputRequestedChange):
+        if record.cancel_requested:
+            return False
+        record.status = "input_required"
+        record.status_message = change.status_message
+        record.last_updated_at = change.at
+        record.pending_input = TaskPendingInput(
+            key=change.key,
+            request=copy.deepcopy(change.request),
+            private_state=(
+                copy.deepcopy(change.private_state) if change.private_state is not None else None
+            ),
+            expires_at=change.expires_at,
+            answered=False,
+        )
+        record.answered_input = None
+        return True
+    if isinstance(change, TaskInputAnsweredChange):
+        if (
+            record.cancel_requested
+            or record.pending_input is None
+            or record.pending_input.answered
+            or record.answered_input is not None
+            or record.pending_input.key != change.key
+            or change.at >= record.pending_input.expires_at
+        ):
+            return False
+        record.pending_input = TaskPendingInput(
+            key=record.pending_input.key,
+            request=record.pending_input.request,
+            private_state=record.pending_input.private_state,
+            expires_at=record.pending_input.expires_at,
+            answered=True,
+        )
+        record.answered_input = TaskAnsweredInput(
+            key=change.key,
+            response=copy.deepcopy(change.response),
+            at=change.at,
+        )
+        return True
+    if isinstance(change, TaskWorkingChange):
+        if record.cancel_requested:
+            return False
+        record.status = "working"
+        record.status_message = None
+        record.pending_input = None
+        record.answered_input = None
+        record.last_updated_at = change.at
+        return True
+    if isinstance(change, TaskHandlerStartedChange):
+        if record.cancel_requested or record.handler_started is True:
+            return False
+        record.handler_started = True
+        record.status = "working"
+        record.status_message = None
+        record.pending_input = None
+        record.answered_input = None
+        record.last_updated_at = change.at
+        return True
     if isinstance(change, TaskCancelRequestedChange):
         record.cancel_requested = True
+        if record.status == "input_required":
+            record.status = "working"
+            record.status_message = None
+            record.pending_input = None
+            record.answered_input = None
         return True
     if isinstance(change, TaskCompletedChange):
+        had_input = record.pending_input is not None or record.status == "input_required"
+        if record.cancel_requested and record.handler_started is False:
+            record.status = "cancelled"
+            if had_input:
+                record.status_message = None
+            record.pending_input = None
+            record.answered_input = None
+            record.last_updated_at = change.at
+            if change.ttl_ms is not None:
+                record.ttl_ms = min(record.ttl_ms, max(1, change.ttl_ms))
+            return True
         record.status = "completed"
         record.result = copy.deepcopy(change.result)
+        if had_input:
+            record.status_message = None
+        record.pending_input = None
+        record.answered_input = None
+        record.approval_refusal = bool(change.approval_refusal)
         record.last_updated_at = change.at
         if change.ttl_ms is not None:
             record.ttl_ms = min(record.ttl_ms, max(1, change.ttl_ms))
         return True
     if isinstance(change, TaskFailedChange):
+        had_input = record.pending_input is not None or record.status == "input_required"
         record.status = "failed"
         record.error = copy.deepcopy(change.error)
+        if had_input:
+            record.status_message = None
+        record.pending_input = None
+        record.answered_input = None
         record.last_updated_at = change.at
         if change.ttl_ms is not None:
             record.ttl_ms = min(record.ttl_ms, max(1, change.ttl_ms))
         return True
     if isinstance(change, TaskCancelledChange):
+        had_input = record.pending_input is not None or record.status == "input_required"
         record.status = "cancelled"
+        if had_input:
+            record.status_message = None
+        record.pending_input = None
+        record.answered_input = None
         record.last_updated_at = change.at
         if change.ttl_ms is not None:
             record.ttl_ms = min(record.ttl_ms, max(1, change.ttl_ms))
@@ -311,7 +478,7 @@ class TaskStore(Protocol):
 
     async def get(self, task_id: str, owner: str) -> TaskRecord | None: ...
 
-    async def update(self, task_id: str, owner: str, change: TaskChange) -> None: ...
+    async def update(self, task_id: str, owner: str, change: TaskChange) -> bool | None: ...
 
     async def expire(self, now: int) -> int: ...
 
@@ -334,6 +501,18 @@ def _clone_record(record: TaskRecord) -> TaskRecord:
         ttl_ms=record.ttl_ms,
         poll_interval_ms=record.poll_interval_ms,
         cancel_requested=record.cancel_requested,
+        handler_started=record.handler_started,
+        has_input_snapshot=record.has_input_snapshot,
+        input_snapshot=(
+            copy.deepcopy(record.input_snapshot) if record.has_input_snapshot else None
+        ),
+        pending_input=(
+            copy.deepcopy(record.pending_input) if record.pending_input is not None else None
+        ),
+        answered_input=(
+            copy.deepcopy(record.answered_input) if record.answered_input is not None else None
+        ),
+        approval_refusal=record.approval_refusal,
         result=copy.deepcopy(record.result) if record.result is not None else None,
         error=copy.deepcopy(record.error) if record.error is not None else None,
     )
@@ -424,11 +603,11 @@ class InMemoryTaskStore:
             return None
         return _clone_record(existing)
 
-    async def update(self, task_id: str, owner: str, change: TaskChange) -> None:
+    async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
         existing = self._records.get(task_id)
         if existing is None or not task_owner_matches(existing.owner, owner):
-            return
-        apply_task_change(existing, change)
+            return False
+        return apply_task_change(existing, change)
 
     async def expire(self, now: int) -> int:
         return self._purge_expired(now)
@@ -468,6 +647,7 @@ class TaskOptions:
     token_expiry_grace_ms: int | None = None
     callers_identified_by_hook: bool = False
     max_run_ms: int = field(default=DEFAULT_TASK_MAX_RUN_MS, kw_only=True)
+    allow_input: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         _positive_int(self.ttl_ms, "task_options.ttl_ms")
@@ -484,6 +664,8 @@ class TaskOptions:
             raise ValueError("task_options.token_expiry_grace_ms must be a non-negative integer")
         if not isinstance(self.callers_identified_by_hook, bool):
             raise ValueError("task_options.callers_identified_by_hook must be a boolean")
+        if not isinstance(self.allow_input, bool):
+            raise ValueError("task_options.allow_input must be a boolean")
 
 
 def _cap_ttl_at_token_expiry(
@@ -526,7 +708,12 @@ def finished_task_ttl_for(
     return _cap_ttl_at_token_expiry(options, created_at_ms, total, expires_at_seconds)
 
 
-def assert_valid_task_commands(commands: Sequence[CommandDefinition]) -> None:
+def assert_valid_task_commands(
+    commands: Sequence[CommandDefinition],
+    *,
+    allow_input: bool = False,
+    listed_approval_commands: frozenset[str] | set[str] | None = None,
+) -> None:
     """Validate ``task`` metadata on every command in ``commands``."""
     for command in commands:
         validate_task_declaration(
@@ -535,6 +722,8 @@ def assert_valid_task_commands(commands: Sequence[CommandDefinition]) -> None:
             confirm_prompt=command.confirm_prompt,
             approval=command.approval,
             confirmation_mode=getattr(command, "confirmation_mode", None),
+            allow_input=allow_input,
+            listed_approval_commands=listed_approval_commands,
         )
 
 
@@ -548,10 +737,17 @@ __all__ = [
     "DEFAULT_MAX_TASKS_PER_OWNER",
     "DEFAULT_MAX_TASKS",
     "DEFAULT_MAX_RUNNING_TASKS",
+    "DEFAULT_TASK_FORM_TIMEOUT_MS",
     "TaskStatus",
+    "TaskPendingInput",
+    "TaskAnsweredInput",
     "TaskRpcError",
     "TaskRecord",
     "TaskProgressChange",
+    "TaskInputRequestedChange",
+    "TaskInputAnsweredChange",
+    "TaskWorkingChange",
+    "TaskHandlerStartedChange",
     "TaskCancelRequestedChange",
     "TaskCompletedChange",
     "TaskFailedChange",

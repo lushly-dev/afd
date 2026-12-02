@@ -357,18 +357,21 @@ def test_metadata_validation_and_surface() -> None:
             )
         )
 
-    # Refused alongside task="optional" | "required", allowed with task="never".
+    # Refused at registration on default server (allow_input=False) alongside task="optional" | "required",
+    # allowed with task="never".
     for bad_task in ("optional", "required"):
-        with pytest.raises(ValueError, match="confirmation_mode"):
 
-            @define_command(
-                "task-conflict",
-                "Conflict",
-                task=bad_task,  # type: ignore[arg-type]
-                confirmation_mode="host-verified",
-            )
-            async def conflict(input: Any) -> Any:
-                return success({})
+        @define_command(
+            f"task-conflict-{bad_task}",
+            "Conflict",
+            task=bad_task,  # type: ignore[arg-type]
+            confirmation_mode="host-verified",
+        )
+        async def conflict(input: Any) -> Any:
+            return success({})
+
+        with pytest.raises(ValueError, match="confirmation_mode"):
+            create_server("hv-no-input").register(conflict)
 
     @define_command("task-never", "Allowed", task="never", confirmation_mode="host-verified")
     async def task_never(input: Any) -> Any:

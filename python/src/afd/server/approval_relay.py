@@ -155,6 +155,32 @@ its steps. A step past it is validated again by the attempt that brings the answ
 was before #1414."""
 
 
+@dataclass(frozen=True)
+class TaskApprovalHold:
+    """One approval hold prepared for asking in an MCP task (``spec/tasks.md``)."""
+
+    binding: str
+    bindings: tuple[str, ...]
+    nonce: str
+    expires_at: int
+    mac: str
+    message: str
+
+
+@dataclass(frozen=True)
+class TaskApprovalStep:
+    """What the approval middleware hands a task's approval relay so it can pause and ask in the
+    task via ``input_required`` instead of returning an inline hold (``spec/tasks.md``)."""
+
+    input_binding: str
+    summary: str
+    bindings: tuple[str, ...]
+    changed: Callable[[], bool]
+    make_hold: Callable[[str | None], TaskApprovalHold]
+    admit: Callable[[AcceptedApproval], Awaitable[bool]]
+    next: Callable[[ApprovalAdmission], Awaitable[CommandResult[Any]]]
+
+
 class ApprovalRelay(Protocol):
     """What one MCP ``tools/call`` offers the approval middleware."""
 

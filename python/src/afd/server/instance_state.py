@@ -37,6 +37,7 @@ class ApprovalProcessState:
 
     relay: bool
     per_process_nonces: bool
+    listed_gated_commands: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ def mark_approval_process_state(middleware: Any, state: ApprovalProcessState) ->
             {
                 "relay": bool(state.relay),
                 "per_process_nonces": bool(state.per_process_nonces),
+                "listed_gated_commands": tuple(state.listed_gated_commands),
             }
         ),
     )
@@ -78,8 +80,18 @@ def approval_process_state(middleware: Any) -> ApprovalProcessState | None:
         return None
     relay = marker.get("relay")
     per_process_nonces = marker.get("per_process_nonces")
+    raw_listed = marker.get("listed_gated_commands", ())
+    listed = (
+        tuple(item for item in raw_listed if isinstance(item, str))
+        if isinstance(raw_listed, (tuple, list))
+        else ()
+    )
     if isinstance(relay, bool) and isinstance(per_process_nonces, bool):
-        return ApprovalProcessState(relay=relay, per_process_nonces=per_process_nonces)
+        return ApprovalProcessState(
+            relay=relay,
+            per_process_nonces=per_process_nonces,
+            listed_gated_commands=listed,
+        )
     return None
 
 
@@ -88,11 +100,13 @@ def carry_approval_process_state(composed: Any, parts: Sequence[Any]) -> None:
     states = [state for part in parts if (state := approval_process_state(part)) is not None]
     if not states:
         return
+    listed = tuple(dict.fromkeys(cmd for state in states for cmd in state.listed_gated_commands))
     mark_approval_process_state(
         composed,
         ApprovalProcessState(
             relay=any(state.relay for state in states),
             per_process_nonces=any(state.per_process_nonces for state in states),
+            listed_gated_commands=listed,
         ),
     )
 

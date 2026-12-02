@@ -94,7 +94,7 @@ class ToolRouterDeps:
     can_run: Callable[[str], bool] | None = None
     validate_step: Callable[[str, Any], tuple[bool, Any]] | None = None
     # MCP Tasks (spec/tasks.md): single-command dispatch and composite refusal.
-    dispatch_task: Callable[[CommandDefinition, Any, CommandContext], Awaitable[Any]] | None = None
+    dispatch_task: Callable[..., Awaitable[Any]] | None = None
     refuse_composite_task: Callable[[Literal["afd-batch", "afd-pipe"], str], Any] | None = None
     # Verified credentials and per-request ScopeView admitted by AFD's HTTP auth layer, if any.
     get_admitted_credentials: Callable[[], Any] | None = None
@@ -593,12 +593,22 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             )
             if key_refused is not None:
                 return command_failure(key_refused)
-            if getattr(command, "confirmation_mode", None) == "host-verified":
-                ctx = mcp_context("afd-call", active_context, view, caller_context)
-                if ctx is None:
-                    from afd.core.dispatch_id import trace_id_entropy_error
+            ctx = mcp_context("afd-call", active_context, view, caller_context)
+            if ctx is None:
+                from afd.core.dispatch_id import trace_id_entropy_error
 
-                    return command_failure(trace_id_entropy_error())
+                return command_failure(trace_id_entropy_error())
+            if deps.dispatch_task is not None:
+                task_result = await deps.dispatch_task(
+                    command,
+                    command_input,
+                    ctx,
+                    acknowledged=payload.get("confirm") is True,
+                    how_to_acknowledge="repeat the afd-call with confirm: true",
+                )
+                if task_result is not None:
+                    return task_result
+            if getattr(command, "confirmation_mode", None) == "host-verified":
                 return await dispatch_host_verified(command, command_input, ctx)
 
             refused = await unconfirmed(
@@ -610,15 +620,6 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 return refused
 
             routed(command_name)
-            ctx = mcp_context("afd-call", active_context, view, caller_context)
-            if ctx is None:
-                from afd.core.dispatch_id import trace_id_entropy_error
-
-                return command_failure(trace_id_entropy_error())
-            if deps.dispatch_task is not None:
-                task_result = await deps.dispatch_task(command, command_input, ctx)
-                if task_result is not None:
-                    return task_result
             return await deps.execute_command(
                 command_name,
                 command_input,
@@ -805,12 +806,22 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 )
                 if key_refused is not None:
                     return command_failure(key_refused)
-                if getattr(command, "confirmation_mode", None) == "host-verified":
-                    ctx = mcp_context("trace", active_context, view, caller_context)
-                    if ctx is None:
-                        from afd.core.dispatch_id import trace_id_entropy_error
+                ctx = mcp_context("trace", active_context, view, caller_context)
+                if ctx is None:
+                    from afd.core.dispatch_id import trace_id_entropy_error
 
-                        return command_failure(trace_id_entropy_error())
+                    return command_failure(trace_id_entropy_error())
+                if deps.dispatch_task is not None:
+                    task_result = await deps.dispatch_task(
+                        command,
+                        params,
+                        ctx,
+                        acknowledged=payload.get("confirm") is True,
+                        how_to_acknowledge=f"repeat the {tool_name} call with confirm: true",
+                    )
+                    if task_result is not None:
+                        return task_result
+                if getattr(command, "confirmation_mode", None) == "host-verified":
                     return await dispatch_host_verified(command, params, ctx)
                 refused = await unconfirmed(
                     [ConfirmationStep(command.name, params)],
@@ -820,15 +831,6 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 if refused is not None:
                     return refused
                 routed(command.name)
-                ctx = mcp_context("trace", active_context, view, caller_context)
-                if ctx is None:
-                    from afd.core.dispatch_id import trace_id_entropy_error
-
-                    return command_failure(trace_id_entropy_error())
-                if deps.dispatch_task is not None:
-                    task_result = await deps.dispatch_task(command, params, ctx)
-                    if task_result is not None:
-                        return task_result
                 return await deps.execute_command(
                     command.name,
                     params,
@@ -849,23 +851,34 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             )
             if key_refused is not None:
                 return command_failure(key_refused)
-        if command is not None and getattr(command, "confirmation_mode", None) == "host-verified":
-            ctx = mcp_context("trace", active_context, view, caller_context)
-            if ctx is None:
-                from afd.core.dispatch_id import trace_id_entropy_error
-
-                return command_failure(trace_id_entropy_error())
-            return await dispatch_host_verified(command, command_input, ctx)
         acknowledged = False
         if (
             gate is not None
             and command is not None
+            and getattr(command, "confirmation_mode", None) != "host-verified"
             and command.confirm_prompt
             and isinstance(command_input, dict)
         ):
             acknowledged = command_input.get("confirm") is True
             if not declares_confirm_input(command):
                 command_input = without_confirm(command_input)
+        ctx = mcp_context("trace", active_context, view, caller_context)
+        if ctx is None:
+            from afd.core.dispatch_id import trace_id_entropy_error
+
+            return command_failure(trace_id_entropy_error())
+        if command is not None and deps.dispatch_task is not None:
+            task_result = await deps.dispatch_task(
+                command,
+                command_input,
+                ctx,
+                acknowledged=acknowledged,
+                how_to_acknowledge="repeat the call with confirm: true",
+            )
+            if task_result is not None:
+                return task_result
+        if command is not None and getattr(command, "confirmation_mode", None) == "host-verified":
+            return await dispatch_host_verified(command, command_input, ctx)
         if command is not None:
             refused = await unconfirmed(
                 [ConfirmationStep(tool_name, command_input)],
@@ -876,15 +889,6 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 return refused
 
         routed(tool_name)
-        ctx = mcp_context("trace", active_context, view, caller_context)
-        if ctx is None:
-            from afd.core.dispatch_id import trace_id_entropy_error
-
-            return command_failure(trace_id_entropy_error())
-        if command is not None and deps.dispatch_task is not None:
-            task_result = await deps.dispatch_task(command, command_input, ctx)
-            if task_result is not None:
-                return task_result
         return await deps.execute_command(
             tool_name,
             command_input,

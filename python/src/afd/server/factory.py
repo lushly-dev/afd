@@ -98,8 +98,6 @@ from afd.server import idempotency_lane as lane
 from afd.server.approval_admission import (
     Admission,
     admission_for,
-    admission_required,
-    take_admission,
 )
 from afd.server.approval_relay import bind_approval_relay, current_up_front_approval
 from afd.server.auth import (
@@ -196,6 +194,7 @@ from afd.server.relay_evidence import (
     RelayDispatchAdmission,
     clear_relay_evidence,
     clear_relay_state,
+    pop_before_task_handler,
     pop_relay_dispatch_admission,
     take_relay_context_validated,
     take_relay_validated_input,
@@ -230,13 +229,11 @@ from afd.server.tasks import (
     TaskStore,
     assert_valid_task_commands,
 )
+from afd.server.tasks_input_gate import check_execution_admission, listed_approval_commands
 from afd.server.tasks_runtime import (
     TaskRuntime,
     composite_task_error,
     is_created_task_sentinel,
-)
-from afd.server.tool_results import (
-    approval_unavailable as _approval_unavailable,
 )
 from afd.server.tool_results import (
     is_input_required as _is_input_required,
@@ -374,7 +371,10 @@ class MCPServer:
             ttl_ms=resources_ttl_ms,
             dev_mode=config.dev_mode,
         )
-        self._registry = create_command_registry(call_grant=config.call_grant)
+        self._registry = create_command_registry(
+            call_grant=config.call_grant,
+            allow_task_input=bool(config.task_options and config.task_options.allow_input),
+        )
         self._commands: dict[str, Callable[..., Any]] = {}
         self._metadata: dict[str, CommandMetadata] = {}
         self._mcp_server: Any = None
@@ -407,21 +407,10 @@ class MCPServer:
         self._idempotency = lane.build_idempotency_step(
             config, self._default_timeout_ms, auth_layer=self._auth_layer is not None
         )
-        self._task_runtime = TaskRuntime(
-            get_exposed_commands=lambda: self.list_exposed_commands(
-                interface="mcp", include_bootstrap=False, context_filtered=False
-            ),
-            execute_command=self._execute_command,
-            validate_input=self._check_input,
-            store=config.task_store,
-            options=config.task_options,
-            clock=config.clock,
-            actor=config.actor,
-            has_context_hook=config.context_hook is not None,
-            run_context_hook=(self._run_context_hook if config.context_hook is not None else None),
-            get_admitted_credentials=self._current_admitted_credentials,
-            get_scope_view=self._current_scope_view,
-        )
+        self._task_runtime = TaskRuntime.for_server(self, config)
+
+    def _listed_approval_commands(self) -> frozenset[str]:
+        return listed_approval_commands(self._middleware)
 
     @property
     def name(self) -> str:
@@ -689,6 +678,8 @@ class MCPServer:
                 confirm_prompt=func.confirm_prompt,
                 approval=func.approval,
                 confirmation_mode=normalized_confirmation_mode,
+                allow_input=self._task_runtime.options.allow_input,
+                listed_approval_commands=self._listed_approval_commands(),
             )
             normalized_output_budget = validate_output_budget_declaration(
                 func.name, func.output_budget
@@ -721,6 +712,8 @@ class MCPServer:
                 confirm_prompt=definition.confirm_prompt,
                 approval=definition.approval,
                 confirmation_mode=definition.confirmation_mode,
+                allow_input=self._task_runtime.options.allow_input,
+                listed_approval_commands=self._listed_approval_commands(),
             )
             definition.output_budget = validate_output_budget_declaration(
                 definition.name, definition.output_budget
@@ -813,7 +806,11 @@ class MCPServer:
                 command.name, command.output_budget
             )
             command.scopes = validate_command_scopes(command.name, command.scopes)
-        assert_valid_task_commands(commands)
+        assert_valid_task_commands(
+            commands,
+            allow_input=self._task_runtime.options.allow_input,
+            listed_approval_commands=self._listed_approval_commands(),
+        )
         self._check_first_class_tools()
 
     def _invalidate_caches(self) -> None:
@@ -1166,30 +1163,31 @@ class MCPServer:
     @contextmanager
     def _admission_scope_for_execution(
         self, context: CommandContext, command: CommandDefinition
-    ) -> Iterator[tuple[Admission, RelayDispatchAdmission | None]]:
+    ) -> Iterator[
+        tuple[Admission, RelayDispatchAdmission | None, Callable[[], Any] | None, CommandContext]
+    ]:
         relay_dispatch = pop_relay_dispatch_admission(context)
+        before_task_handler = pop_before_task_handler(context)
         with (
             bind_human_relay_channel(None),
             bind_relay_wire(None),
             _approver.bind_approver_call(None),
             admission_for(context, command) as record,
         ):
-            yield record, relay_dispatch
+            yield record, relay_dispatch, before_task_handler, context
 
-    def _check_admission_for_execution(
+    async def _check_admission_for_execution(
         self,
-        admission_tuple: tuple[Admission, RelayDispatchAdmission | None],
+        admission_tuple: tuple[
+            Admission, RelayDispatchAdmission | None, Callable[[], Any] | None, CommandContext
+        ],
         command: CommandDefinition,
         data: Any,
     ) -> CommandResult[Any] | None:
-        record, relay_dispatch = admission_tuple
-        if relay_dispatch is not None and relay_dispatch.consume(command.name, data) == "mismatch":
-            return _approval_unavailable(command.name, "mismatch")
-        if admission_required(record, getattr(command, "approval", None)):
-            admission = take_admission(record, command.name, data)
-            if admission != "admitted":
-                return _approval_unavailable(command.name, admission)
-        return None
+        result: CommandResult[Any] | None = await check_execution_admission(
+            admission_tuple, command, data
+        )
+        return result
 
     async def _invoke_handler_for_execution(
         self, command: CommandDefinition, data: Any, context: CommandContext
