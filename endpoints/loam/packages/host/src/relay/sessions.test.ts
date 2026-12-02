@@ -123,6 +123,74 @@ describe("P6-E5: the relay's state (8.1 steps 15 to 17)", () => {
 		expect(relay.cancel('bea', 'work', 's1', 3)).toBe(false);
 	});
 
+	it('P6-E5: two in-flight requests with one JSON-RPC id on one binding keep separate cancellation entries across both completion orders (#3835)', async () => {
+		// Both still in flight: cancel aborts both requests, not only the later one.
+		{
+			const { relay } = state();
+			const first = new AbortController();
+			const second = new AbortController();
+			const landFirst = relay.fly(
+				{ person: 'bea', instance: 'work', binding: 's1', id: 'dup' },
+				first
+			);
+			const landSecond = relay.fly(
+				{ person: 'bea', instance: 'work', binding: 's1', id: 'dup' },
+				second
+			);
+			expect(relay.cancel('bea', 'work', 's1', 'dup')).toBe(true);
+			expect(first.signal.aborted).toBe(true);
+			expect(second.signal.aborted).toBe(true);
+			landFirst();
+			landSecond();
+			expect(relay.cancel('bea', 'work', 's1', 'dup')).toBe(false);
+		}
+		// Order 1: second finishes before cancel; first stays cancellable.
+		{
+			const { relay } = state();
+			const first = new AbortController();
+			const second = new AbortController();
+			const landFirst = relay.fly({ person: 'bea', instance: 'work', binding: 's1', id: 7 }, first);
+			const landSecond = relay.fly(
+				{ person: 'bea', instance: 'work', binding: 's1', id: 7 },
+				second
+			);
+			landSecond();
+			expect(relay.cancel('bea', 'work', 's1', 7)).toBe(true);
+			expect(first.signal.aborted).toBe(true);
+			expect(second.signal.aborted).toBe(false);
+			landFirst();
+			expect(relay.cancel('bea', 'work', 's1', 7)).toBe(false);
+		}
+		// Order 2: first finishes before cancel; second stays cancellable.
+		{
+			const { relay } = state();
+			const first = new AbortController();
+			const second = new AbortController();
+			const landFirst = relay.fly({ person: 'bea', instance: 'work', binding: 's1', id: 7 }, first);
+			const landSecond = relay.fly(
+				{ person: 'bea', instance: 'work', binding: 's1', id: 7 },
+				second
+			);
+			landFirst();
+			expect(relay.cancel('bea', 'work', 's1', 7)).toBe(true);
+			expect(first.signal.aborted).toBe(false);
+			expect(second.signal.aborted).toBe(true);
+			landSecond();
+			expect(relay.cancel('bea', 'work', 's1', 7)).toBe(false);
+		}
+		// close() aborts every in-flight controller sharing the id.
+		{
+			const { relay } = state();
+			const first = new AbortController();
+			const second = new AbortController();
+			relay.fly({ person: 'bea', instance: 'work', binding: 's1', id: 'closing' }, first);
+			relay.fly({ person: 'bea', instance: 'work', binding: 's1', id: 'closing' }, second);
+			await relay.close();
+			expect(first.signal.aborted).toBe(true);
+			expect(second.signal.aborted).toBe(true);
+		}
+	});
+
 	it('P6-E5: `close()` ends every binding upstream', async () => {
 		const { relay, ended } = state();
 		relay.bind('a', 'bea', 'work');

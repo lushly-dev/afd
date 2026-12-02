@@ -1564,4 +1564,48 @@ describe("P3-E4: the re-check of step 2's fixes", () => {
 			reason: 'tab',
 		} satisfies SessionSettleInputV1);
 	});
+
+	it('P3-E4: same-person membership settle notes actorChanged without personChanged, while a person change notes both (#3844)', async () => {
+		let digest = 'd1';
+		const made = await providerWorkspace({
+			ports: {
+				...scopedPorts(),
+				readMembership: async () => ({ role: 'owner' as const, digest }),
+			},
+		});
+		const events: Array<{
+			command: string;
+			actorChanged?: true;
+			personChanged?: true;
+		}> = [];
+		made.kernel.subscribe((event) => {
+			if (event.command === 'session-settle' || event.command === 'auth-sign-in') {
+				events.push({
+					command: event.command,
+					...(event.actorChanged ? { actorChanged: true } : {}),
+					...(event.personChanged ? { personChanged: true } : {}),
+				});
+			}
+		});
+		await signIn(made.kernel, 'olu@example.com');
+		// Trigger a same-person membership settle via an owner command seeing a changed digest.
+		events.length = 0;
+		digest = 'd2';
+		expect((await made.kernel.call('project-create', { name: 'Ledger' })).success).toBe(true);
+		const samePersonSettle = events.find((event) => event.command === 'session-settle');
+		expect(samePersonSettle).toEqual({ command: 'session-settle', actorChanged: true });
+		expect(samePersonSettle?.personChanged).toBeUndefined();
+
+		// Trigger a cross-tab person change: notes both actorChanged and personChanged.
+		events.length = 0;
+		made.auth._setUser(user(BEA));
+		await vi.waitFor(() =>
+			expect(events.some((event) => event.command === 'session-settle')).toBe(true)
+		);
+		expect(events.find((event) => event.command === 'session-settle')).toEqual({
+			command: 'session-settle',
+			actorChanged: true,
+			personChanged: true,
+		});
+	});
 });

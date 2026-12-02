@@ -833,7 +833,7 @@ export interface MountedReading {
 export interface MountedHost {
 	reading: MountedReading;
 	/** `app-instance-refresh`: discover again, or keep the last good commands and say why not. */
-	refresh(): Promise<CommandResult>;
+	refresh(person?: string): Promise<CommandResult>;
 	/** Register what a journal recorded, with no network (7.6). */
 	applyCatalog(catalog: unknown): void;
 	approvalOf(command: string): 'required' | undefined;
@@ -876,7 +876,13 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 	const { record, entry, manifest, host, ports, commands, owners } = options;
 	const { instance, app } = record;
 	let transport: MountTransport | undefined;
-	let running: Promise<CommandResult> | undefined;
+	let running:
+		| {
+				person: string | undefined;
+				cancel: AbortController;
+				promise: Promise<CommandResult>;
+		  }
+		| undefined;
 	/** Set by `dispose`: a refresh that waited behind a hold opens nothing after it (#2137). */
 	let disposed = false;
 	let lastAutomatic = Number.NEGATIVE_INFINITY;
@@ -1228,15 +1234,28 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			{ retryable: false }
 		);
 
-	async function discover(): Promise<CommandResult> {
-		const signal = AbortSignal.timeout(DISCOVERY_DEADLINE_MS);
+	/** A refresh superseded by a change of person (#3861): it installed nothing for the next person. */
+	const supersededAnswer = (): CommandResult<never> =>
+		kernelFailure(
+			'SESSION_CHANGED',
+			'The person signed in changed while this instance was being discovered',
+			'Run app-instance-refresh again as the person now signed in.',
+			{ retryable: true, details: { [PAGE_DECIDED]: true } }
+		);
+
+	async function discover(caller: string | undefined, cancel: AbortSignal): Promise<CommandResult> {
+		const deadline = AbortSignal.timeout(DISCOVERY_DEADLINE_MS);
+		const signal = AbortSignal.any([deadline, cancel]);
+		const stale = () =>
+			cancel.aborted ||
+			(host.person !== undefined && caller !== undefined && host.person() !== caller);
 		let next: MountTransport | undefined;
 		try {
 			const route = entry.route;
 			if (route === undefined) throw new MountFailure('MOUNT_UNREACHABLE');
 			const url = new URL(route, ports.baseUrl).href;
-			// A transport that resolves after the discovery deadline has already rejected `raced` is closed
-			// immediately so it never leaks a handle or child process (#3583).
+			// A transport that resolves after the discovery deadline or cancellation has already rejected `raced` is
+			// closed immediately so it never leaks a handle or child process (#3583, #3861).
 			const opening = ports.mountTransport(entry as ProjectionMountedV1, url).then((made) => {
 				if (signal.aborted) {
 					void made.close().catch(() => {});
@@ -1246,16 +1265,24 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			});
 			void opening.catch(() => {});
 			next = await raced(opening, signal);
-			// Disposed while the transport was made: it is closed before it connects (#2137's re-review).
+			// Disposed or superseded while the transport was made: close before it connects (#2137, #3861).
 			if (disposed) {
 				await next.close().catch(() => {});
 				return closedAnswer();
 			}
+			if (stale()) {
+				await next.close().catch(() => {});
+				return supersededAnswer();
+			}
 			const found = await raced(discoverInstance(entry, manifest, next, signal), signal);
-			// Disposed while it discovered: nothing is installed, and the new connection is closed (#2137).
+			// Disposed or superseded while it discovered: nothing is installed, and the new connection is closed (#2137, #3861).
 			if (disposed) {
 				await next.close().catch(() => {});
 				return closedAnswer();
+			}
+			if (stale()) {
+				await next.close().catch(() => {});
+				return supersededAnswer();
 			}
 			const catalog = install(found);
 			const before = transport;
@@ -1277,11 +1304,13 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			});
 		} catch (cause) {
 			await next?.close().catch(() => {});
+			if (disposed) return closedAnswer();
+			if (stale()) return supersededAnswer();
 			const before = transport;
 			transport = undefined;
 			await before?.close().catch(() => {});
 			return failed(
-				mountError(cause instanceof MountFailure ? cause.failure : failureOf(cause, signal))
+				mountError(cause instanceof MountFailure ? cause.failure : failureOf(cause, deadline))
 			);
 		}
 	}
@@ -1339,33 +1368,63 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 	return {
 		reading,
 		view,
-		refresh() {
-			// A second call while one runs shares its answer, so two never race over the registries.
+		async refresh(caller?: string) {
+			const key = host.person ? caller : undefined;
+			const staleCaller = () =>
+				host.person !== undefined && key !== undefined && host.person() !== key;
+			// Same person (and not aborted): share the discovery already running, so two never race over the registries.
+			// Another person (or an aborted run): abort the stale discovery, wait for it to unwind, then discover again (#3861).
+			while (running && (running.person !== key || running.cancel.signal.aborted)) {
+				if (disposed) return closedAnswer();
+				if (staleCaller()) return supersededAnswer();
+				running.cancel.abort();
+				await running.promise;
+			}
+			if (disposed) return closedAnswer();
+			if (staleCaller()) return supersededAnswer();
+			if (running) return running.promise;
+			const cancel = new AbortController();
+			const holdSignal = AbortSignal.any([
+				AbortSignal.timeout(DISCOVERY_DEADLINE_MS),
+				cancel.signal,
+			]);
 			// Never while a confirmation holds the instance: its preview and its send go to one connection (7.2).
 			// A discovery is a call of its own to the hold: one claimed while it runs waits for it (the re-check's B1).
-			running ??= held
-				.enter(undefined, AbortSignal.timeout(DISCOVERY_DEADLINE_MS))
+			let current!: {
+				person: string | undefined;
+				cancel: AbortController;
+				promise: Promise<CommandResult>;
+			};
+			const promise = held
+				.enter(undefined, holdSignal)
 				.then(
 					async (leave) => {
 						try {
 							if (disposed) return closedAnswer();
-							return await discover();
+							if (cancel.signal.aborted || staleCaller()) return supersededAnswer();
+							return await discover(key, cancel.signal);
 						} finally {
 							leave();
 						}
 					},
 					() =>
-						kernelFailure(
-							'MOUNT_TIMEOUT',
-							"The instance is held for a person's approval, so it is not discovered again now",
-							'Refresh it again once the confirmation in the inbox has ended.',
-							{ retryable: true }
-						)
+						disposed
+							? closedAnswer()
+							: cancel.signal.aborted
+								? supersededAnswer()
+								: kernelFailure(
+										'MOUNT_TIMEOUT',
+										"The instance is held for a person's approval, so it is not discovered again now",
+										'Refresh it again once the confirmation in the inbox has ended.',
+										{ retryable: true }
+									)
 				)
 				.finally(() => {
-					running = undefined;
+					if (running === current) running = undefined;
 				});
-			return running;
+			current = { person: key, cancel, promise };
+			running = current;
+			return promise;
 		},
 		applyCatalog(catalog) {
 			if (isRecord(catalog) && Array.isArray(catalog.commands)) {
@@ -1378,6 +1437,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		approvalOf: (command) => approvals.get(command),
 		async dispose() {
 			disposed = true;
+			running?.cancel.abort();
 			const before = transport;
 			transport = undefined;
 			await before?.close().catch(() => {});

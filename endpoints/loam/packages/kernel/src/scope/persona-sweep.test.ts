@@ -61,11 +61,12 @@ const SWEEP_INPUTS: Readonly<Record<string, unknown>> = {
 };
 
 /**
- * Two personas, each a different title, presentation and emphasis. Their density, project and landing are the same:
- * the sweep signs the person in again after `auth-sign-out`, and at a `provider` sign-in a persona's project and
- * landing move them by design (6.2), so different ones would compare two places rather than two personas.
+ * Two personas, each a different title, presentation and emphasis. In `provider` mode their project and landing
+ * match because the sweep signs the person in again after `auth-sign-out` and a `provider` sign-in applies those
+ * defaults by design (6.2). In `local` mode sign-in does not apply them, so the local halves vary `project` and
+ * `landing` too (#3844, narrowing step 5 deviation 10's gap).
  */
-const PERSONAS = [
+const personasFor = (mode: Mode) => [
 	{
 		title: 'Reviewer',
 		presentation: { name: 'Rev', pronouns: 'they/them', avatar: 'system/folder' },
@@ -75,7 +76,10 @@ const PERSONAS = [
 	{
 		title: 'Writer',
 		presentation: { name: 'Wri' },
-		defaults: { density: 'compact', landing: { section: 'documents' }, project: 'citadel' },
+		defaults:
+			mode === 'local'
+				? { density: 'compact', landing: { section: 'projects' }, project: null }
+				: { density: 'compact', landing: { section: 'documents' }, project: 'citadel' },
 		emphasis: { apps: ['solo', 'tasks'], sections: ['projects'] },
 	},
 ];
@@ -146,7 +150,7 @@ async function twin(active: 0 | 1, mode: Mode): Promise<Twin> {
 	);
 	await kernel.call('document-open', { document }, at);
 	const ids: string[] = [];
-	for (const persona of PERSONAS) {
+	for (const persona of personasFor(mode)) {
 		const made = await kernel.call<PersonaV1>('persona-create', persona);
 		expect(made.success, JSON.stringify(made.error)).toBe(true);
 		ids.push((made.data as PersonaV1).id);

@@ -171,6 +171,8 @@ export interface SessionSettleDeps {
 	ensureEditor(project: string | undefined): Promise<unknown>;
 	/** A change of person away from `person`: their pending confirmations end `withdrawn` (phase 4 specification, 7.2). */
 	personLeft?(person: string, context: CommandContext): Promise<unknown>;
+	/** Called when `change(to)` moves the shell to another person (`null` on sign-out; #3834). */
+	onPersonChange?(person: string | null): void;
 	/**
 	 * A `provider` deployment's view-state store, keyed by {@link SessionSettle.person}, and `quiet`, which drops
 	 * the writes `fn` queues (4.5).
@@ -733,6 +735,7 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 				mainChanged: 'push',
 			});
 		}
+		deps.onPersonChange?.(to);
 	}
 
 	/** A person's active persona, read; a read that fails is `default`, never a failed settle. */
@@ -786,7 +789,10 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 				}
 			}
 			if (changed || input.reason === 'membership') {
-				deps.scope.note(context.traceId, { actorChanged: true });
+				deps.scope.note(context.traceId, {
+					actorChanged: true,
+					...(changed ? { personChanged: true } : {}),
+				});
 			}
 			return kit.success({ person: input.person, left });
 		},
@@ -891,7 +897,7 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 					if (person !== from) {
 						if (deps.personal) {
 							await change(person, call);
-							deps.scope.note(call.traceId, { actorChanged: true });
+							deps.scope.note(call.traceId, { actorChanged: true, personChanged: true });
 						} else {
 							// `local` mode's records are everyone's: only the drafts move (4.5), and the persona the
 							// next person's calls carry (6.1), read.

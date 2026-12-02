@@ -212,8 +212,10 @@ export interface KernelEvent {
 	 * editor of it re-reads.
 	 */
 	document?: string;
-	/** The person the kernel decides for changed, by `session-settle`. */
+	/** The person or membership the kernel decides for changed, by `session-settle`. */
 	actorChanged?: true;
+	/** The person signed in changed (not a same-person membership settle; #3834, #3844). */
+	personChanged?: true;
 	/** The active persona changed. */
 	personaChanged?: true;
 	/** The settings sections whose values this call changed, by full id. */

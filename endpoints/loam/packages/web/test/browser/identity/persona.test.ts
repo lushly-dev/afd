@@ -674,4 +674,40 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 			emphasis: { apps: Array.from({ length: 12 }, (_, index) => `extra${index}`) },
 		});
 	});
+
+	it('renders the rail once per persona-set instead of twice (#3844)', async () => {
+		const shell = await openShell(browser, site.root);
+		opened.push(shell);
+		const { page } = shell;
+		const made = (await kernelCall(page, 'persona-create', {
+			title: 'Reviewer',
+			emphasis: { apps: ['hello'] },
+		})) as { data: { id: string } };
+
+		// Spy on rail.render during persona-set: must render once, not twice.
+		await page.evaluate(() => {
+			const loam = document.querySelector('loam-shell') as unknown as {
+				rail: { render: (...args: unknown[]) => void };
+			};
+			let renders = 0;
+			const original = loam.rail.render.bind(loam.rail);
+			loam.rail.render = (...args: unknown[]) => {
+				renders++;
+				return original(...args);
+			};
+			(window as unknown as { railRenders: () => number }).railRenders = () => renders;
+		});
+		await kernelCall(page, 'persona-set', { persona: made.data.id });
+		await settle(page);
+		await page.waitForFunction(() => {
+			const loam = document.querySelector('loam-shell') as unknown as {
+				persona: string;
+				rail: { emphasis: readonly string[] };
+			};
+			return loam.persona === 'Reviewer' && loam.rail.emphasis.includes('hello');
+		});
+		expect(
+			await page.evaluate(() => (window as unknown as { railRenders: () => number }).railRenders())
+		).toBe(1);
+	});
 });

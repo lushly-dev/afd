@@ -74,7 +74,7 @@ export function createRelayState(options: {
 	const clock = options.clock ?? Date.now;
 	const slots = new Map<string, number>();
 	const bindings = new Map<string, Binding>();
-	const flights = new Map<string, AbortController>();
+	const flights = new Map<string, Set<AbortController>>();
 	const ending = new Set<Promise<void>>();
 	let closed = false;
 
@@ -180,22 +180,30 @@ export function createRelayState(options: {
 		},
 		fly(flight, controller) {
 			const key = flightKey(flight.person, flight.instance, flight.binding, flight.id);
-			flights.set(key, controller);
+			let held = flights.get(key);
+			if (!held) {
+				held = new Set();
+				flights.set(key, held);
+			}
+			held.add(controller);
 			return () => {
-				if (flights.get(key) === controller) flights.delete(key);
+				held.delete(controller);
+				if (held.size === 0 && flights.get(key) === held) flights.delete(key);
 			};
 		},
 		cancel(person, instance, binding, id) {
 			// With no binding (the modern era, or a stateless instance) nothing is aborted: the page's own abort ends it.
 			if (binding === undefined) return false;
-			const controller = flights.get(flightKey(person, instance, binding, id));
-			if (!controller) return false;
-			controller.abort(new Error('Cancelled by the page'));
+			const held = flights.get(flightKey(person, instance, binding, id));
+			if (!held || held.size === 0) return false;
+			for (const controller of [...held]) controller.abort(new Error('Cancelled by the page'));
 			return true;
 		},
 		async close() {
 			closed = true;
-			for (const controller of flights.values()) controller.abort(new Error('The relay closed'));
+			for (const held of [...flights.values()]) {
+				for (const controller of [...held]) controller.abort(new Error('The relay closed'));
+			}
 			flights.clear();
 			for (const binding of [...bindings.values()]) end(binding);
 			// An instance that never answers its `DELETE` does not hold the server's shutdown.

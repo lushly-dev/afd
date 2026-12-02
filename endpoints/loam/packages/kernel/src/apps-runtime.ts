@@ -157,7 +157,7 @@ export interface AppsRuntime {
 	commandList(instance: string): CommandResult<{ commands: AppCommandRowV1[]; hidden: number }>;
 	instances(): AppInstance[];
 	/** `app-instance-refresh`: a mounted instance's discovery, or why it cannot run. */
-	refreshInstance(instance: string): Promise<CommandResult>;
+	refreshInstance(instance: string, person?: string): Promise<CommandResult>;
 	/**
 	 * After `workspace-app-set` enabled `instance`: a mounted one's `app-instance-refresh`, nested in the
 	 * call `parent`, and its answer, or nothing (phase 2 specification, 4.1). Absent until stage B has

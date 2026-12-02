@@ -547,4 +547,54 @@ describe('P3-E2: what other members see (6.1)', () => {
 		expect(JSON.stringify(listed.data)).not.toContain('loam.persona');
 		expect((await kernel.call<{ active: string }>('persona-list')).data?.active).toBe(made.id);
 	});
+
+	it('P3-E2: re-choosing the active persona restores an undo appearance without re-applying defaults, and stays a no-op without appearance (#3844)', async () => {
+		const { kernel } = await workspace();
+		const made = await create(kernel, {
+			title: 'Compact Dark',
+			defaults: { density: 'compact', theme: 'dark' },
+		});
+		expect((await kernel.call('persona-set', { persona: made.id })).success).toBe(true);
+		expect(
+			(await kernel.call<{ density: string; theme: string }>('appearance-get')).data
+		).toMatchObject({ density: 'compact', theme: 'dark' });
+
+		// Manually change appearance while the persona stays active.
+		expect(
+			(await kernel.call('appearance-set', { density: 'comfortable', theme: 'light' })).success
+		).toBe(true);
+
+		// Re-choosing the active persona with no appearance (or empty object) remains an I4 no-op.
+		const noop = await kernel.call('persona-set', { persona: made.id });
+		expect(noop.success).toBe(true);
+		expect(noop.undoCommand).toBeUndefined();
+		const emptyNoop = await kernel.call('persona-set', { persona: made.id, appearance: {} });
+		expect(emptyNoop.success).toBe(true);
+		expect(emptyNoop.undoCommand).toBeUndefined();
+		expect(
+			(await kernel.call<{ density: string; theme: string }>('appearance-get')).data
+		).toMatchObject({ density: 'comfortable', theme: 'light' });
+
+		// Re-choosing the active persona with an undo's `appearance` restores only that field, not `held.defaults`.
+		const events: Array<{ personaChanged?: true }> = [];
+		const off = kernel.subscribe((event) => {
+			if (event.command === 'persona-set')
+				events.push(event.personaChanged ? { personaChanged: true } : {});
+		});
+		const restored = await kernel.call('persona-set', {
+			persona: made.id,
+			appearance: { density: 'compact' },
+		});
+		off();
+		expect(restored.success).toBe(true);
+		expect(restored.undoCommand).toBe('persona-set');
+		expect(restored.undoArgs).toEqual({
+			persona: made.id,
+			appearance: { density: 'comfortable' },
+		});
+		expect(events).toEqual([{}]);
+		expect(
+			(await kernel.call<{ density: string; theme: string }>('appearance-get')).data
+		).toMatchObject({ density: 'compact', theme: 'light' });
+	});
 });

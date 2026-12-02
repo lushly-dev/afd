@@ -413,7 +413,7 @@ export function createOperations(
 		applyCatalog(instance, catalog) {
 			records.get(instance)?.mounted?.applyCatalog(catalog);
 		},
-		async refreshInstance(instance) {
+		async refreshInstance(instance, person) {
 			const record = records.get(instance);
 			if (record?.kind !== 'mounted') {
 				return kernelFailure(
@@ -422,7 +422,7 @@ export function createOperations(
 					'List the mounted instances with app-instance-list'
 				);
 			}
-			if (record.mounted) return record.mounted.refresh();
+			if (record.mounted) return record.mounted.refresh(person);
 			return failure(
 				record.error ?? {
 					code: 'MOUNT_TRANSPORT_UNAVAILABLE',
