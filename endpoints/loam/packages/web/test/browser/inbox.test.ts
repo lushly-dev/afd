@@ -25,6 +25,7 @@ import {
 	serveDist,
 	setTheme,
 	settle,
+	surfacesIdle,
 } from './harness';
 
 let browser: Browser;
@@ -583,6 +584,8 @@ describe('P4-E6: the inbox, after the reviews', () => {
 				page.evaluate(() => (window as unknown as { settledCap?: unknown }).settledCap ?? null)
 			)
 			.toMatchObject({ result: 'dismissed', reason: 'cap' });
+		// Wait for AppSurfaces' queued `OverlaySurfaces.read()` calls from the 5 `toast-show` mutations to finish rendering (#3541).
+		await surfacesIdle(page);
 		expect(await page.locator('loam-toast').count()).toBe(5);
 		expect(errors).toEqual([]);
 		await page.context().close();
