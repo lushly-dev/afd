@@ -70,7 +70,7 @@ step 7.
 | Track | Sub-issues | What it gives | Specified in |
 | --- | --- | --- | --- |
 | Gate | [#3196](https://github.com/lushly-dev/afd/issues/3196), [#3415](https://github.com/lushly-dev/afd/issues/3415) (under [#1546](https://github.com/lushly-dev/afd/issues/1546), not this epic) | Phase 5's exit: a hosted mode that filters every answer for its caller | [Phase 5 specification](phases/5-auth-hosted/spec.md), section 14 |
-| A. Sign-in the deployer chooses | [#3623](https://github.com/lushly-dev/afd/issues/3623) (A1 to A3), [#3624](https://github.com/lushly-dev/afd/issues/3624) (S0, U1 to U4) | A provider whose tokens are not RFC 9068 with EAP `acr` values can be used, by a preset or by naming its shape | [Auth profiles specification](phases/5-auth-hosted/auth-profiles.spec.md), written and confirmed (D182 to D188, D203) |
+| A. Sign-in the deployer chooses | [#3623](https://github.com/lushly-dev/afd/issues/3623) (A1 to A4), [#3624](https://github.com/lushly-dev/afd/issues/3624) (S0, U1 to U4) | A provider whose tokens are not RFC 9068 with EAP `acr` values can be used, by a preset or by naming its shape | [Auth profiles specification](phases/5-auth-hosted/auth-profiles.spec.md), written and confirmed (D182 to D188, D203) |
 | R. Something to install | [#3625](https://github.com/lushly-dev/afd/issues/3625) | One Linux x86_64 binary and one container image of `umbel-first-party`, with a version to pin | Nothing yet: step R1 writes it |
 | I. Ideas for several people | [#3627](https://github.com/lushly-dev/afd/issues/3627), [#3628](https://github.com/lushly-dev/afd/issues/3628) | A supported, tested configuration for a team on one instance | The [Ideas specification](plugins/ideas/spec.md) covers one person; step I1 amends it |
 | G. The guide | [#3626](https://github.com/lushly-dev/afd/issues/3626) | A walk-through from nothing to a team signed in | Nothing yet: the issue's nine items, the ninth added by this plan |
@@ -79,9 +79,10 @@ step 7.
 
 ```mermaid
 flowchart LR
-    P5["Phase 5 exit (#3196, waits on #3415)"]
+    P5["Phase 5 exit, met 2026-11-30"]
     S0["S0 specification rechecked"] --> A1["A1 AFD spec"] --> A2["A2 AFD Rust"]
     A1 --> A3["A3 AFD TypeScript"]
+    A1 --> A4["A4 AFD Python"]
     S0 --> U1["U1 shapes"]
     A2 --> U2["U2 tokens"]
     U1 --> U2
@@ -101,7 +102,7 @@ flowchart LR
 ```
 
 **Steps that need no other step:** S0, I1, G1 and R1. All four are documents. R1 needed the owner's answers to F1,
-F2 and F3, given on 2026-11-30 (D234); S0 needs his answer on the configuration version before it exits. The graph shows only the edges between steps; a decision a step waits for is in its
+F2 and F3, given on 2026-11-30 (D234); S0's question on the configuration version was answered the same day (D236). The graph shows only the edges between steps; a decision a step waits for is in its
 Needs cell.
 
 **The longest chain** is S0, A1, A2, U2, U4, R3, G2, X: eight steps, one of them the owner's release. Every other
@@ -111,7 +112,7 @@ step fits beside it.
 test (I2). A release without U4 could only be used with a provider that already matches today's fixed rules, which
 is the problem the epic exists to remove. A release without I2 would ship a team configuration nothing has run.
 
-**What does not hold the release:** A3 (Umbel uses the Rust verifier), the confirmation of either preset against a
+**What does not hold the release:** A3 and A4 (Umbel uses the Rust verifier), the confirmation of either preset against a
 real deployment (step E for `entra`, and Better Auth's counterpart, which has no step), I3, and every step of
 phase 6.
 
@@ -119,14 +120,15 @@ phase 6.
 
 The steps, their deliverables and their exits are the
 [auth profiles specification's section 11](phases/5-auth-hosted/auth-profiles.spec.md#11-implementation-plan). This
-plan adds one step before them and changes none.
+plan adds one step before them, S0, which added A4 for Python's verifier; it changes none.
 
 | Step | Issue | Needs | Pull request changes |
 | --- | --- | --- | --- |
-| S0. The specification rechecked | [#3624](https://github.com/lushly-dev/afd/issues/3624) | No other step. Its exit needs the owner's answer to the version question below, which F2 bears on | Only the auth profiles specification |
-| A1. AFD spec | [#3623](https://github.com/lushly-dev/afd/issues/3623) | S0 | `spec/`, `docs/`, the two case loaders' skips |
+| S0. The specification rechecked | [#3624](https://github.com/lushly-dev/afd/issues/3624) | No other step. Its exit needed the owner's answer to the version question below, given 2026-11-30: version 9 ([D236](decisions.md)) | The auth profiles specification, and the plan and decision log where its answers land |
+| A1. AFD spec | [#3623](https://github.com/lushly-dev/afd/issues/3623) | S0 | `spec/`, `docs/`, the four case loaders' skips and counts |
 | A2. AFD Rust | [#3623](https://github.com/lushly-dev/afd/issues/3623) | A1 | `packages/rust/` |
 | A3. AFD TypeScript | [#3623](https://github.com/lushly-dev/afd/issues/3623) | A1 | `packages/server/`, a changeset |
+| A4. AFD Python | [#3623](https://github.com/lushly-dev/afd/issues/3623) | A1 | `python/`; added by S0, since Python now has a verifier |
 | U1. Shapes | [#3624](https://github.com/lushly-dev/afd/issues/3624) | S0 | `endpoints/umbel/` outside `plugins/` |
 | U2. Tokens | [#3624](https://github.com/lushly-dev/afd/issues/3624) | A2, U1 | The same |
 | U3. The person page | [#3624](https://github.com/lushly-dev/afd/issues/3624) | U1 | The same |
@@ -144,6 +146,8 @@ on 2026-11-12 at `b25d2870`. Read at `fe586d3bc`, these have moved:
   version 7 is renumbered. S0 names both readings and what each costs, and asks, as the specification's elevation
   row's "stops and amends this document by pull request" implies: the amendment pull request puts the choice to
   the owner. F2's answer bears on it, since a released version can no longer take a key additively.
+  **Answered on 2026-11-30: version 9** ([D236](decisions.md)); the specification's
+  [amendments from step S0](phases/5-auth-hosted/auth-profiles.spec.md#amendments-from-step-s0) carry it.
 - **U3's dependency.** It names the review host specification's step H3 as not yet merged. H3 merged in
   [#1137](https://github.com/lushly-dev/afd/pull/1137), so U3 needs only U1.
 - **Every cited line.** The specification cites files by line (`claims.rs:202-209`, `oidc.rs:746-772`,
@@ -302,8 +306,8 @@ of this plan or D234; the [Follow-ups](#follow-ups) record the issue edits.
 | --- | --- |
 | Both presets ship provisional (D203), so a first team signs in on rules no real deployment has confirmed | The doctor's `auth.provider` warning says so. The confirmation of the team's preset, run before or during X, removes it: step E for `entra`; for `better-auth`, its passkey claims seen from a released version, which has no step yet (a follow-up below) |
 | A preview release fixes shapes that D200 still means to collapse | F2's answer, written into R1 and into every release note: what an update may change, and that a copy is taken first |
-| Phase 5's exit waits on a security fix in flight (#3415), held by another session | Every step but R3, G2 and X proceeds without it |
-| Five of Track A's eight pull requests are on the longest chain (S0, A1, A2, U2, U4), and A2 and A3 change AFD's verifier in two languages | A1's cases are shared, and `tests/auth_canary.rs` must stay unchanged; A3 is off the release's path |
+| Phase 5's exit waited on a security fix in flight (#3415), held by another session | Every step but R3, G2 and X proceeded without it. #3415 closed and the owner confirmed the exit on 2026-11-30 ([STATUS](STATUS.md#phase-5-auth-and-hosted)) |
+| Five of Track A's nine pull requests are on the longest chain (S0, A1, A2, U2, U4), and A2 and A3 change AFD's verifier in two languages | A1's cases are shared, and `tests/auth_canary.rs` must stay unchanged; A3 is off the release's path |
 | Once released, a hosted security fix (the kind [#3415](https://github.com/lushly-dev/afd/issues/3415) is) reaches a deployer only by a new release they hear about | R1 says how a security fix is released and announced, before R3 |
 | The guide is written before the thing it describes is released, and drifts | G1 covers only what a source build already does; G2 is written against R3's artifacts, and X is the check |
 
@@ -315,5 +319,5 @@ of this plan or D234; the [Follow-ups](#follow-ups) record the issue edits.
 | 2026-11-30 | This plan | [#3626](https://github.com/lushly-dev/afd/issues/3626)'s scope lists eight items; item 9, connecting a harness, is added here | Done 2026-11-30: #3626's body lists item 9 and the split into G1, G2 and the exit walk |
 | 2026-11-30 | This plan | [#3625](https://github.com/lushly-dev/afd/issues/3625) names phase 5's exit as the release's only gate; this plan adds U4 and I2 | Decided 2026-11-30 (F1, D234): the release waits for both. Done 2026-11-30: #3625's body names its four gates, the route and the preview |
 | 2026-11-30 | This plan | The epic's body says it has no plan document of its own and links STATUS.md; [epics.md](../../../.claude/skills/triage-issues/references/epics.md) has the body link the plan | Done 2026-11-30: [#3622](https://github.com/lushly-dev/afd/issues/3622)'s body links this plan |
-| 2026-11-30 | This plan's review | `better-auth`'s confirmation against a real deployment has no step in the auth profiles specification, where `entra`'s is step E | Open: S0 raises it; operator work shared with [#2007](https://github.com/lushly-dev/afd/issues/2007) |
-| 2026-11-30 | This plan | The six sub-issues are `status:triage`. I1 and G1 need no decision; S0 needs the owner's answer on the configuration version to exit; R1 needs F1 to F3 | F1 to F3 were decided 2026-11-30 (D234), so R1 waits on no decision. Triaged 2026-11-30: #3624, #3625, #3626 and #3627 planned; #3623 deferred as blocked on S0; #3628 deferred for the owner's later decision (F4) |
+| 2026-11-30 | This plan's review | `better-auth`'s confirmation against a real deployment has no step in the auth profiles specification, where `entra`'s is step E | Raised by S0 in the auth profiles specification's follow-ups; operator work shared with [#2007](https://github.com/lushly-dev/afd/issues/2007) |
+| 2026-11-30 | This plan | The six sub-issues are `status:triage`. I1 and G1 need no decision; S0 needs the owner's answer on the configuration version to exit; R1 needs F1 to F3 | F1 to F3 were decided 2026-11-30 (D234), so R1 waits on no decision. Triaged 2026-11-30: #3624, #3625, #3626 and #3627 planned; #3623 deferred as blocked on S0; #3628 deferred for the owner's later decision (F4). S0's version question was answered 2026-11-30 (D236) |
