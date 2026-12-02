@@ -63,11 +63,23 @@ script's own failure.
    | File | Check | Steps |
    | --- | --- | --- |
    | `scripts/**/*.test.mjs`, `tests/consumers/**/*.test.mjs` listed in the working tree's `scripts/run-tooling-tests.mjs` | `ci.yml (tooling tests)` | `node --test <files>` |
-   | A workspace package's file | `ci.yml (<package>)` | the check's build (the package and its dependencies), then the package's `test` script |
-   | A lane package's file | the workflow whose steps name it | its setup and build steps, then the test steps that name the package |
+   | A workspace package's file its `test` script runs | `ci.yml (<package>)` | the check's build (the package and its dependencies), then the package's `test` script |
+   | A workspace package's file its `test` script does not run (a browser or e2e test, or a package with no `test` script) | the workflow whose step runs the package's script that does | that suite's setup and build steps, then that step (`health-dashboard.yml`'s `test:browser`, `loam.yml`'s `test:walk`) |
+   | A lane package's file | the workflow whose steps name it | its setup and build steps, then the test steps that name the package and run a script that may run the file |
    | A Python test | the suite whose step folder holds it | its setup and build steps (a build in another folder too), then the `pytest` step that collects the file (its paths and `--ignore`s read) |
    | A Rust file | the suite whose step folder holds it | its setup and build steps, then its `cargo test` steps |
    | A C++ test file | the suite whose `ctest` step folder holds it | its configure and build on the reviewed state, then a targeted rebuild (`cmake --build ... --target <target>`) and `ctest` filtered to that target |
+
+   Which of a package's scripts runs a file is read from the vitest configs the script names
+   (`--config <file>`, else the package's `vitest.config.*`), each `vitest` run of a chained script
+   read in turn: their `test.include` and `test.exclude` globs, read from the config's text without
+   its comments and `coverage` block, with a `const` array the file spreads and the lists of a config
+   it extends (`...base.test`) read in place, then the run's own file filters and `--exclude`. A
+   config whose lists cannot be read (a list built any other way, or `projects`) leaves the file
+   with the package's `test` script. A file no planned step's script runs is `could-not-replay`,
+   naming the script to prove it with `--command` (Specimen's browser suites, which the local suite
+   reaches through the root `test:specimen`). A lane package's file is refused the same way when no
+   step names a script that runs it.
 
    Lints, format checks and type checks are not run: they would fail for other reasons than the
    defect. A file no planned step runs is `could-not-replay`, with why: a tooling test the gate's

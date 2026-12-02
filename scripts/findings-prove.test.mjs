@@ -19,7 +19,16 @@ import { after, describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readState, recordPath, run } from './findings.mjs';
-import { checkFor, pytestRuns, stepKind } from './findings-checks.mjs';
+import {
+	checkFor,
+	globPattern,
+	pytestRuns,
+	scriptCollects,
+	scriptIn,
+	stepKind,
+	vitestGlobs,
+	vitestRuns,
+} from './findings-checks.mjs';
 import {
 	belongsTo,
 	botcoreFrom,
@@ -289,6 +298,181 @@ describe('the check a test file belongs to', () => {
 		assert.ok(pytestRuns('uv run pytest -q', 'tests/test_a.py'));
 		assert.ok(pytestRuns('uv run pytest -m "not live" -q', 'tests/test_a.py'));
 		assert.ok(!pytestRuns('uv run python scripts/package_tests.py', 'tests/test_a.py'));
+	});
+
+	// #3696: a browser or e2e test runs in its own workflow's script, not ci.yml's `test`.
+	it('maps a browser test file to the workflow step whose script runs it', () => {
+		const testSteps = (check) =>
+			check.steps.filter((step) => step.kind === 'test').map((step) => step.label);
+		const health = checkFor(
+			repository,
+			'endpoints/health-dashboard/test/browser/rendering.test.ts'
+		);
+		assert.equal(health.id, 'health-dashboard.yml (@lushly-dev/health-dashboard: test:browser)');
+		assert.deepEqual(testSteps(health), ['pnpm -F @lushly-dev/health-dashboard test:browser']);
+		assert.ok(health.steps.some((step) => step.kind === 'build'));
+		assert.equal(
+			checkFor(repository, 'endpoints/health-dashboard/src/report/trend.test.ts').id,
+			'ci.yml (@lushly-dev/health-dashboard)'
+		);
+		// Loam's browser config leaves the walk out; its own script runs it.
+		const loam = (file) => testSteps(checkFor(repository, `endpoints/loam/packages/web/${file}`));
+		assert.deepEqual(loam('test/browser/shell.test.ts'), [
+			'pnpm -F @lushly-dev/loam-web test:browser',
+		]);
+		assert.deepEqual(loam('test/browser/documents/walk.test.ts'), [
+			'pnpm -F @lushly-dev/loam-web test:walk',
+		]);
+		// Two scripts of one workflow are two checks, so their findings are not proven as one group.
+		const loamId = (file) => checkFor(repository, `endpoints/loam/packages/web/${file}`).id;
+		assert.notEqual(
+			loamId('test/browser/shell.test.ts'),
+			loamId('test/browser/documents/walk.test.ts')
+		);
+		// A script's own file filters are read: the hosted image test is test:image's alone.
+		// Whether a step that runs test:image is planned depends on the machine's tools.
+		const image = checkFor(
+			repository,
+			'endpoints/loam/packages/web/test/hosted/image/image.test.ts'
+		);
+		if (image.reason) assert.match(image.reason, /the script that does \(test:image\)/);
+		else assert.deepEqual(testSteps(image), ['pnpm -F @lushly-dev/loam-web test:image']);
+		// A `node --test` script that names the file runs it.
+		assert.match(
+			checkFor(
+				repository,
+				'foundations/fast-af/packages/violet-elements/scripts/check-attribute-taxonomy.test.mjs'
+			).reason,
+			/the script that does \(taxonomy:check\)/
+		);
+		assert.match(
+			checkFor(repository, 'packages/examples/todo/dx/cleanup.test.ts').reason,
+			/the script that does \(test:interop\)/
+		);
+		// A package with no `test` script (#3539): its suite's own script.
+		const violet = checkFor(
+			repository,
+			'foundations/fast-af/packages/violet-elements/src/confirm-dialog/violet-confirm-dialog.cancel.spec.ts'
+		);
+		assert.deepEqual(testSteps(violet), ['pnpm -F @lushly-dev/violet-elements test:browser']);
+		// Specimen's unit config leaves its browser suites out by a const array it spreads, and no
+		// planned step runs test:browser by name: refused, naming the command that runs it.
+		assert.match(
+			checkFor(repository, 'foundations/specimen/src/panel-walk.browser.test.ts').reason,
+			/does not run[\s\S]*pnpm -F @lushly-dev\/specimen test:browser/
+		);
+		assert.equal(
+			checkFor(repository, 'packages/core/src/actor.test.ts').id,
+			'ci.yml (@lushly-dev/afd-core)'
+		);
+	});
+
+	it('reads which files a vitest config collects', () => {
+		assert.ok(globPattern('test/browser/**/*.test.ts').test('test/browser/a/b.test.ts'));
+		assert.ok(globPattern('test/browser/**/*.test.ts').test('test/browser/b.test.ts'));
+		assert.ok(!globPattern('src/**/*.test.ts').test('test/browser/b.test.ts'));
+		assert.ok(globPattern('src/**/*.{test,spec}.ts').test('src/a.spec.ts'));
+		const config = `export default defineConfig({
+	test: {
+		// a comment naming 'test/ignored/**'
+		include: [
+			'test/browser/**/*.test.ts',
+		],
+		exclude: ['test/browser/walk.test.ts'],
+		coverage: { include: ['src/**/*.ts'], exclude: ['**/*.test.ts'] },
+	},
+});`;
+		assert.deepEqual(vitestGlobs(config), {
+			include: ['test/browser/**/*.test.ts'],
+			exclude: ['test/browser/walk.test.ts'],
+		});
+		assert.deepEqual(
+			vitestGlobs("export default { test: { coverage: { include: ['src/**'] } } };"),
+			{
+				include: null,
+				exclude: [],
+			}
+		);
+		assert.equal(
+			scriptIn('pnpm -F x test:browser', { test: '', 'test:browser': '' }),
+			'test:browser'
+		);
+		assert.equal(scriptIn('pnpm -F x build', { test: '' }), null);
+		// A glob's `/**/` is not a comment; a const array the file declares is read when spread.
+		assert.deepEqual(
+			vitestGlobs(`/* note */ const slow = ['test/slow/**/*.test.ts'];
+export default { test: { include: ['test/**/*.test.ts'], exclude: [...configDefaults.exclude, ...slow] } };`),
+			{ include: ['test/**/*.test.ts'], exclude: ['test/slow/**/*.test.ts'] }
+		);
+		// A coverage block before the lists is removed whole; a conditional spread is unknown.
+		assert.deepEqual(
+			vitestGlobs(`export default { test: { coverage: { exclude: ['src/**'] }, include: ['a/**/*.test.ts'],
+	exclude: [...(process.platform === 'win32' ? ['a/[x].test.ts'] : []), 'a/b.test.ts'] } };`),
+			{ include: ['a/**/*.test.ts'], exclude: null }
+		);
+		assert.deepEqual(vitestGlobs('export default { test: { include: [...files] } };'), {
+			include: null,
+			exclude: [],
+		});
+		// `...base.test` takes the lists the imported config names, or is unknown without it.
+		const extending = `import base from './vitest.config.js';
+export default { test: { ...base.test, exclude: ['test/b.test.ts'] } };`;
+		assert.deepEqual(vitestGlobs(extending), { include: null, exclude: ['test/b.test.ts'] });
+		assert.deepEqual(
+			vitestGlobs(extending, () => ({ include: ['test/**/*.test.ts'], exclude: [] })),
+			{ include: ['test/**/*.test.ts'], exclude: ['test/b.test.ts'] }
+		);
+		assert.deepEqual(
+			vitestRuns('pnpm build && vitest run --config a.config.ts test/x && vitest --exclude "y/**"'),
+			[
+				{ config: 'a.config.ts', filters: ['test/x'], exclude: [], once: true },
+				{ config: null, filters: [], exclude: ['y/**'], once: false },
+			]
+		);
+		const dir = 'endpoints/health-dashboard';
+		const scripts = JSON.parse(readFileSync(join(repository, dir, 'package.json'), 'utf8')).scripts;
+		assert.equal(
+			scriptCollects(repository, dir, scripts.test, 'test/browser/rendering.test.ts'),
+			false
+		);
+		assert.equal(
+			scriptCollects(repository, dir, scripts['test:browser'], 'test/browser/rendering.test.ts'),
+			true
+		);
+		assert.equal(scriptCollects(repository, dir, 'node --test', 'test/a.test.ts'), null);
+		// Naming the file runs it only for a `node --test` command: not a lint, not `--exclude`.
+		assert.equal(
+			scriptCollects(repository, dir, 'node --test test/a.test.mjs', 'test/a.test.mjs'),
+			true
+		);
+		assert.equal(
+			scriptCollects(repository, dir, 'biome check test/a.test.ts', 'test/a.test.ts'),
+			null
+		);
+		assert.equal(
+			scriptCollects(
+				repository,
+				dir,
+				'vitest run --exclude test/browser/rendering.test.ts',
+				'test/browser/rendering.test.ts'
+			),
+			false
+		);
+		// A flag not read may take a value, so the run is unknown; a `./` filter is the path.
+		assert.equal(
+			scriptCollects(repository, dir, 'vitest run --pool forks', 'src/report/trend.test.ts'),
+			null
+		);
+		assert.equal(
+			scriptCollects(repository, dir, 'vitest run ./src/', 'src/report/trend.test.ts'),
+			true
+		);
+		// An escaped quote or a regular expression does not end a string early.
+		assert.deepEqual(
+			vitestGlobs(`const r = /'[/]/g; const s = 'it\\'s';
+export default { test: { include: ['a/**/*.test.ts'], exclude: ['a/**/b.test.ts'] } };`),
+			{ include: ['a/**/*.test.ts'], exclude: ['a/**/b.test.ts'] }
+		);
 	});
 
 	it('maps this repository’s files to the steps pnpm verify runs for them', () => {
