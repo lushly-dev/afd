@@ -261,7 +261,7 @@
   | Phase 0's A4 reference index budget | The [documents specification](../2-documents/spec.md#9-references) |
   | #706, #707, #708 | Not closed here. New elements add to #708's passes and #707's fixtures; each stays open, and E12 records what it could not judge |
   | #710, limits on a view's size, rate and storage | Not closed here. Documents widen what a view stores, so [section 13](#13-security) names the limit that matters; the issue stays open for phases 6 and 7 |
-  | #711, D65's reach | Open with the owner. Phase 2 does not depend on the answer: every view it ships is first-party ([section 13](#13-security)) |
+  | #711, D65's reach | #711 decided 2026-11-26 as D185 (accepted while views are first-party); D65's reach open with the owner. Phase 2 does not depend on either: every view it ships is first-party ([section 13](#13-security)) |
   | #712, #713 | #713 is phase 5's. #712's `violet-listbox` press bug is met by the tree and New: the [documents specification](../2-documents/spec.md#8-the-documents-section) says how |
 
 ## Trajectory refresh
@@ -1458,7 +1458,7 @@ Every code has a suggestion and is added to `LoamKernelErrorCode` or the deploym
 - **What a view can learn.** Through a port, `scope-get` holds no record, a project has no members, and a document outside the call's scope answers as a missing one ([documents specification](../2-documents/spec.md#42-the-check-on-every-document-command)).
 - **Identity over MCP** is not decided, and nothing here is safe to serve to a real client until phase 3 maps `onBehalfOf` ([3.3](#33-over-mcp)).
 - **Native apps** remain trusted code (D54): `context.store`'s scope is a contract for one, since it shares the page, and a boundary for a view.
-- **What a view holds.** Documents let a view editor hold document content, so [phase 1's section 12](../1-app-contract/spec.md#12-security) reaches further: **a view's data is not confidential from its author,** and a document type served as a view can send what it reads anywhere over WebRTC. Phase 2 ships one view type, `checklist`, first-party. It therefore does not depend on the owner's answer to #711. If the owner decides otherwise, `checklist` becomes native at no cost to the phase, and the second document type's proof is unchanged.
+- **What a view holds.** Documents let a view editor hold document content, so [phase 1's section 12](../1-app-contract/spec.md#12-security) reaches further: **a view's data is not confidential from its author,** and a document type served as a view can send what it reads anywhere over WebRTC. Phase 2 ships one view type, `checklist`, first-party. It therefore does not depend on the owner's answer to #711 (accepted on 2026-11-26 as D185). If the owner decides otherwise, `checklist` becomes native at no cost to the phase, and the second document type's proof is unchanged.
 - **Limits (#710).** A journaled command's input is unbounded, and now a document's content is what commands carry. The [documents specification](../2-documents/spec.md#44-limits) bounds that one path; #710 stays open for the broker and the journal in general.
 - **Personal data.** Project names and member ids are in the store and the journal. Phase 3's `redact` extends as it was going to.
 
