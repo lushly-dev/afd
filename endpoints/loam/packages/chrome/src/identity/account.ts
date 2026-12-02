@@ -23,6 +23,7 @@ import type {
 	OwnInvitationV1,
 } from '@lushly-dev/loam-kernel';
 import type { LoamShell } from '../elements/shell.js';
+import { homeOf } from '../router.js';
 import {
 	type AppAccountTab,
 	type AppTabHost,
@@ -975,14 +976,15 @@ export async function syncAccount(shell: LoamShell): Promise<void> {
 	let section = held;
 	const entering = !section;
 	if (!section) {
+		const workspace = state.workspace.id;
 		section = shell.ownerDocument.createElement(SECTION) as LoamAccountSection;
 		section.kernel = kernel;
-		section.base = shell.base;
-		section.workspace = state.workspace.id;
+		section.base = homeOf(shell.base);
+		section.workspace = workspace;
 		section.provider = shell.identity !== null;
 		section.host = {
 			kernel,
-			workspace: state.workspace.id,
+			workspace,
 			// A reload straight into an app's tab can come before the shell has loaded the app surfaces: wait for them,
 			// as long as main waits for its owner (15 s), rather than show the tab unavailable.
 			surfaces: async (stale) => {
@@ -999,11 +1001,12 @@ export async function syncAccount(shell: LoamShell): Promise<void> {
 				return () => observer.disconnect();
 			},
 		};
-		if (main.dataset.accountReady === undefined && main.shadowRoot) {
+		const root = main.shadowRoot;
+		if (main.dataset.accountReady === undefined && root) {
 			main.dataset.accountReady = '';
 			const sheet = new CSSStyleSheet();
 			sheet.replaceSync(MAIN_WITH_ACCOUNT);
-			main.shadowRoot.adoptedStyleSheets = [...main.shadowRoot.adoptedStyleSheets, sheet];
+			root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
 		}
 		main.dataset.section = 'account';
 		main.append(section);

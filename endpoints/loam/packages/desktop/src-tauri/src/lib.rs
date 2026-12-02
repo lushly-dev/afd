@@ -534,15 +534,10 @@ fn palette_script() -> &'static str {
     "document.querySelector('loam-shell')?.openPalette()"
 }
 
-/// "Reload". On WebView2 the address follows the shell's state, so a reload restores it. On a `loam:` document
-/// the address cannot follow (WebKit rewrites no path there) and may hold a route a link loaded long ago, so the
-/// shell reloads at its root and restores from what it stored. Fixed text.
+/// "Reload". The address follows the shell's state on every platform (path on WebView2, URL fragment on
+/// `loam:` documents on macOS and Linux, #3863), so `location.reload()` restores the current state. Fixed text.
 fn reload_script() -> &'static str {
-    if cfg!(windows) {
-        "location.reload()"
-    } else {
-        "location.replace('loam://localhost/')"
-    }
+    "location.reload()"
 }
 
 fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {

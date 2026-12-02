@@ -294,3 +294,222 @@ describe('P2-E8: what the router intercepts', () => {
 		expect(seen).toEqual([]);
 	});
 });
+
+describe('P6-D3: fragment routing on loam: documents (#3863)', () => {
+	const LOAM_BASE = 'loam://localhost/';
+
+	it.each<[string, RouteV1]>([
+		['', { kind: 'root' }],
+		['#/', { kind: 'root' }],
+		['index.html', { kind: 'root' }],
+		['index.html#/', { kind: 'root' }],
+		['#/personal', { kind: 'workspace', workspace: 'personal' }],
+		['#/personal/p/atlas', { kind: 'project', workspace: 'personal', project: 'atlas' }],
+		[
+			'#/personal/~/projects',
+			{ kind: 'section', workspace: 'personal', section: 'projects', rest: [] },
+		],
+		[
+			'#/personal/p/atlas/~/documents/doc_1',
+			{
+				kind: 'section',
+				workspace: 'personal',
+				project: 'atlas',
+				section: 'documents',
+				rest: ['doc_1'],
+			},
+		],
+		[
+			'#/personal/p/atlas/~/settings/hello.general#greeting',
+			{
+				kind: 'section',
+				workspace: 'personal',
+				project: 'atlas',
+				section: 'settings',
+				rest: ['hello.general', 'greeting'],
+			},
+		],
+		[
+			'#/personal/hello/a%20b/c%23d',
+			{
+				kind: 'app',
+				workspace: 'personal',
+				instance: 'hello',
+				rest: ['a b', 'c#d'],
+			},
+		],
+	])('parses %s on loam://localhost/', (suffix, expected) => {
+		expect(parseRoute(`${LOAM_BASE}${suffix}`, LOAM_BASE)).toEqual(expected);
+	});
+
+	it('formats routes into document-relative #/... fragments and preserves index.html and query', () => {
+		const cases: Array<[RouteV1, string]> = [
+			[{ kind: 'root' }, '#/'],
+			[{ kind: 'workspace', workspace: 'personal' }, '#/personal'],
+			[{ kind: 'project', workspace: 'personal', project: 'atlas' }, '#/personal/p/atlas'],
+			[
+				{ kind: 'section', workspace: 'personal', section: 'projects', rest: [] },
+				'#/personal/~/projects',
+			],
+			[
+				{
+					kind: 'section',
+					workspace: 'personal',
+					project: 'atlas',
+					section: 'settings',
+					rest: ['hello.general', 'greeting'],
+				},
+				'#/personal/p/atlas/~/settings/hello.general#greeting',
+			],
+			[
+				{ kind: 'app', workspace: 'personal', instance: 'hello', rest: ['a b', 'c#d'] },
+				'#/personal/hello/a%20b/c%23d',
+			],
+		];
+		for (const [route, expectedHash] of cases) {
+			const formatted = formatRoute(route, LOAM_BASE);
+			expect(formatted).toBe(expectedHash);
+			expect(parseRoute(formatted, LOAM_BASE)).toEqual(route);
+			// Resolving against `index.html?x=1` preserves the document pathname and query.
+			const resolved = new URL(formatted, 'loam://localhost/index.html?x=1');
+			expect(resolved.pathname).toBe('/index.html');
+			expect(resolved.search).toBe('?x=1');
+			expect(parseRoute(resolved.href, LOAM_BASE)).toEqual(route);
+		}
+	});
+
+	it.each([
+		['a non-route anchor fragment', 'loam://localhost/#section-heading'],
+		[
+			'another custom scheme (opaque origin collision check)',
+			'loam-sandbox://localhost/#/personal',
+		],
+		['an authority-less opaque-path loam: URL', 'loam:localhost/#/personal'],
+		['another host on loam:', 'loam://evil/#/personal'],
+		['an http origin', 'http://localhost/#/personal'],
+		['a non-root path on loam:', 'loam://localhost/personal/hello'],
+		['encoded slash in fragment', 'loam://localhost/#/personal/hello/a%2Fb'],
+		['bad percent-encoding in fragment', 'loam://localhost/#/personal/hello/%E0%A4%A'],
+		['trailing slash in fragment', 'loam://localhost/#/personal/hello/'],
+		['double slash in fragment', 'loam://localhost/#///evil.com/personal'],
+		['leading dot-segment traversal in fragment', 'loam://localhost/#/../personal'],
+		['encoded leading dot-segment in fragment', 'loam://localhost/#/%2e%2e/personal'],
+		['literal dot-segment inside app rest', 'loam://localhost/#/personal/hello/../x'],
+		['encoded dot-segment inside app rest', 'loam://localhost/#/personal/hello/%2E%2E/x'],
+		['dot-segment in project slug', 'loam://localhost/#/personal/p/../atlas'],
+	])('refuses %s as not-found on loam:', (_name, url) => {
+		expect(parseRoute(url, LOAM_BASE)).toEqual({ kind: 'not-found' });
+	});
+
+	it('refuses dot segments inside the fragment under a sub-path base too', () => {
+		expect(parseRoute('loam://localhost/loam/#/../personal', 'loam://localhost/loam/')).toEqual({
+			kind: 'not-found',
+		});
+	});
+
+	it('intercepts #/... navigations (including malformed ones) on loam:, and leaves ordinary anchors untouched on push and traverse', async () => {
+		const navigation = new EventTarget();
+		const view = { location: new URL(LOAM_BASE), navigation } as unknown as Window;
+		const seen: RouteV1[] = [];
+		const router = createRouter(view, LOAM_BASE, (route) => {
+			seen.push(route);
+		});
+		const dispatch = (url: string, extra: Record<string, unknown> = {}) => {
+			let options: { handler(): unknown; focusReset?: string } | undefined;
+			const event = Object.assign(new Event('navigate'), {
+				canIntercept: true,
+				hashChange: true,
+				downloadRequest: null,
+				formData: null,
+				navigationType: 'push',
+				destination: { url },
+				intercept(given: typeof options) {
+					options = given;
+				},
+				...extra,
+			});
+			navigation.dispatchEvent(event);
+			return options;
+		};
+
+		// A person clicking a shell link (e.g. "All projects" or start page `#/`).
+		const linkOpt = dispatch('loam://localhost/#/personal/~/projects');
+		expect(linkOpt).toBeDefined();
+		expect(linkOpt?.focusReset).toBeUndefined();
+		await linkOpt?.handler();
+		expect(seen).toEqual([
+			{ kind: 'section', workspace: 'personal', section: 'projects', rest: [] },
+		]);
+		expect(router.route).toEqual(seen[0]);
+
+		// Malformed shell fragment delivers not-found instead of leaving the previous screen active.
+		const badOpt = dispatch('loam://localhost/#/personal/INVALID');
+		expect(badOpt).toBeDefined();
+		await badOpt?.handler();
+		expect(seen.at(-1)).toEqual({ kind: 'not-found' });
+		expect(router.route).toEqual({ kind: 'not-found' });
+
+		// The shell's own state write keeps focus and does not re-notify onRoute.
+		const ownOpt = dispatch('loam://localhost/#/personal/hello', { info: STATE_INFO });
+		expect(ownOpt?.focusReset).toBe('manual');
+		await ownOpt?.handler();
+		expect(seen).toHaveLength(2);
+		expect(router.route).toEqual({
+			kind: 'app',
+			workspace: 'personal',
+			instance: 'hello',
+			rest: [],
+		});
+
+		// Start page link (`#/`) stays in-page.
+		const homeOpt = dispatch('loam://localhost/#/');
+		await homeOpt?.handler();
+		expect(seen.at(-1)).toEqual({ kind: 'root' });
+
+		// Ordinary anchor fragments are left alone on BOTH push and traverse (never turned into not-found).
+		const countBefore = seen.length;
+		expect(dispatch('loam://localhost/#density', { navigationType: 'push' })).toBeUndefined();
+		expect(dispatch('loam://localhost/#density', { navigationType: 'traverse' })).toBeUndefined();
+		expect(seen).toHaveLength(countBefore);
+		router.dispose();
+	});
+
+	it('falls back to hashchange in createRouter when Navigation API is absent, preserving index.html and cleaning up on dispose', () => {
+		const target = new EventTarget();
+		const location = {
+			href: 'loam://localhost/index.html',
+			hash: '',
+		};
+		const view = Object.assign(target, { location }) as unknown as Window;
+		const seen: RouteV1[] = [];
+		const router = createRouter(view, LOAM_BASE, (route) => {
+			seen.push(route);
+		});
+		expect(router.route).toEqual({ kind: 'root' });
+
+		// Hash change before stage B updates router.route and notifies onRoute.
+		location.hash = '#/personal/~/projects';
+		location.href = `loam://localhost/index.html${location.hash}`;
+		target.dispatchEvent(new Event('hashchange'));
+		expect(router.route).toEqual({
+			kind: 'section',
+			workspace: 'personal',
+			section: 'projects',
+			rest: [],
+		});
+		expect(seen).toEqual([router.route]);
+
+		// Non-route anchor hashchange is ignored.
+		location.hash = '#density';
+		location.href = `loam://localhost/index.html${location.hash}`;
+		target.dispatchEvent(new Event('hashchange'));
+		expect(seen).toHaveLength(1);
+
+		// Disposing removes the listener so remounts never fire stale handlers.
+		router.dispose();
+		location.hash = '#/personal/hello';
+		location.href = `loam://localhost/index.html${location.hash}`;
+		target.dispatchEvent(new Event('hashchange'));
+		expect(seen).toHaveLength(1);
+	});
+});

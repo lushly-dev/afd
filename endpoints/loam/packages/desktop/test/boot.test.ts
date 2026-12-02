@@ -208,6 +208,117 @@ describe('P6-D1: the same build on the desktop', () => {
 		);
 	});
 
+	it('P6-D3: fragment routing on loam: documents keeps shell links in-page without reloading (#3863)', async () => {
+		const { browser } = desktop;
+		const isLoamScheme = process.platform !== 'win32';
+		await browser.execute(() => {
+			(window as unknown as { __loamPageAlive: string }).__loamPageAlive = 'stay';
+		});
+		const created = await desktop.call('project-create', { name: 'Atlas', slug: 'atlas' });
+		expect(created.success).toBe(true);
+		const projectId = (created.data as { id: string }).id;
+		expect((await desktop.call('scope-set', { project: projectId })).success).toBe(true);
+		expect((await desktop.call('section-open', { section: 'projects' })).success).toBe(true);
+
+		// State-to-URL carries the route in `#/...` on loam: (macOS/Linux) and in pathname on http:// (Windows).
+		await browser.waitUntil(
+			async () =>
+				browser.execute((loam) => {
+					return loam
+						? location.hash === '#/personal/p/atlas'
+						: location.pathname === '/personal/p/atlas';
+				}, isLoamScheme),
+			{ timeout: 5_000 }
+		);
+
+		// Wait for the projects section to render "All projects" and click it.
+		await browser.waitUntil(
+			async () =>
+				browser.execute(() => {
+					const shell = document.querySelector('loam-shell');
+					const section = shell?.shadowRoot?.querySelector('loam-projects-section');
+					return Boolean(section?.shadowRoot?.querySelector('p.all a'));
+				}),
+			{ timeout: 5_000 }
+		);
+		const allHref = await browser.execute(() => {
+			const shell = document.querySelector('loam-shell');
+			const section = shell?.shadowRoot?.querySelector('loam-projects-section');
+			const link = section?.shadowRoot?.querySelector<HTMLAnchorElement>('p.all a');
+			const href = link?.getAttribute('href') ?? '';
+			link?.click();
+			return href;
+		});
+		if (isLoamScheme) expect(allHref).toBe('#/personal/~/projects');
+		await browser.waitUntil(
+			async () =>
+				browser.execute((loam) => {
+					const shell = document.querySelector('loam-shell');
+					const section = shell?.shadowRoot?.querySelector('loam-projects-section');
+					const inList = Boolean(section && !section.shadowRoot?.querySelector('p.all a'));
+					const atUrl = loam
+						? location.hash === '#/personal/~/projects'
+						: location.pathname === '/personal/~/projects';
+					return atUrl && inList;
+				}, isLoamScheme),
+			{ timeout: 5_000 }
+		);
+		const scopeAfterAll = await desktop.call('scope-get');
+		expect(scopeAfterAll.success).toBe(true);
+		expect((scopeAfterAll.data as { project?: string | null }).project ?? null).toBeNull();
+		expect(
+			await browser.execute(
+				() => (window as unknown as { __loamPageAlive?: string }).__loamPageAlive
+			)
+		).toBe('stay');
+
+		// "Go to the start page" on a not-found route also stays in-page without reloading.
+		await browser.execute((loam) => {
+			const link = document.createElement('a');
+			link.href = loam ? '#/personal/nope' : '/personal/nope';
+			document.body.append(link);
+			link.click();
+			link.remove();
+		}, isLoamScheme);
+		await browser.waitUntil(
+			async () =>
+				browser.execute(() => {
+					const shell = document.querySelector('loam-shell');
+					const main = shell?.shadowRoot?.querySelector('loam-main');
+					return Boolean(main?.shadowRoot?.querySelector('section.landing a'));
+				}),
+			{ timeout: 5_000 }
+		);
+		const homeHref = await browser.execute(() => {
+			const shell = document.querySelector('loam-shell');
+			const main = shell?.shadowRoot?.querySelector('loam-main');
+			const link = main?.shadowRoot?.querySelector<HTMLAnchorElement>('section.landing a');
+			const href = link?.getAttribute('href') ?? '';
+			link?.click();
+			return href;
+		});
+		if (isLoamScheme) expect(homeHref).toBe('#/');
+		await browser.waitUntil(
+			async () =>
+				browser.execute((loam) => {
+					const shell = document.querySelector('loam-shell') as HTMLElement & { route?: string };
+					return (
+						shell?.route === 'home' &&
+						(loam ? location.hash === '#/' || location.hash === '' : location.pathname === '/')
+					);
+				}, isLoamScheme),
+			{ timeout: 5_000 }
+		);
+		expect(
+			await browser.execute(
+				() => (window as unknown as { __loamPageAlive?: string }).__loamPageAlive
+			)
+		).toBe('stay');
+
+		expect((await desktop.call('app-close')).success).toBe(true);
+		expect((await desktop.call('project-archive', { project: projectId })).success).toBe(true);
+	});
+
 	it('P6-D1: no CSP violation in any scenario', async () => {
 		expect(await violations(desktop.browser)).toEqual([]);
 	});

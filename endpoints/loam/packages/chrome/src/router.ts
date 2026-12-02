@@ -34,20 +34,43 @@ const NOT_FOUND: RouteV1 = { kind: 'not-found' };
 const unsafe = (segment: string): boolean =>
 	!segment || segment === '.' || segment === '..' || segment.includes('/');
 
+const isHttp = (u: URL): boolean => /^https?:$/.test(u.protocol);
+
+/** The start-page link `href` for `base`: the pathname on http(s), `#/` on fragment-routed schemes (#3863). */
+export const homeOf = (base: string): string => {
+	const u = new URL(base);
+	return isHttp(u) ? u.pathname : '#/';
+};
+
 /**
  * The route of `url` against `base`, the deployment's root with its trailing slash. Naming segments
  * are matched as they are, never decoded; `<rest>` is decoded once per segment, and a segment that does
  * not decode, decodes to a dot segment or a slash, or a `<rest>` over 1,024 characters, is `not-found`, as
- * `app-route-set` refuses those.
+ * `app-route-set` refuses those. On non-http(s) schemes (`loam:`), the route is carried in `#/...`.
  */
 export function parseRoute(url: string, base: string): RouteV1 {
 	const root = new URL(base);
 	const target = new URL(url, root);
-	const at = target.origin + target.pathname;
-	const from = root.origin + root.pathname;
-	if (!at.startsWith(from)) return NOT_FOUND;
-	const path = at.slice(from.length);
-	if (path === '' || path === 'index.html') return { kind: 'root' };
+	if (
+		target.protocol !== root.protocol ||
+		target.host !== root.host ||
+		!target.pathname.startsWith(root.pathname)
+	) {
+		return NOT_FOUND;
+	}
+	let path = target.pathname.slice(root.pathname.length);
+	let hash = target.hash.slice(1);
+	if (!isHttp(root)) {
+		if (path && path !== 'index.html') return NOT_FOUND;
+		if (!hash || hash === '/') return { kind: 'root' };
+		if (!hash.startsWith('/')) return NOT_FOUND;
+		const [p = '', ...moreHash] = hash.slice(1).split('#');
+		path = p.split('?')[0] ?? '';
+		hash = moreHash.join('#');
+	} else if (path === 'index.html') {
+		path = '';
+	}
+	if (!path) return { kind: 'root' };
 	const [workspace = '', ...more] = path.split('/');
 	if (!WORKSPACE.test(workspace)) return NOT_FOUND;
 	let project: string | undefined;
@@ -75,8 +98,7 @@ export function parseRoute(url: string, base: string): RouteV1 {
 		// A setting's key is the fragment of `~/settings/<section>#<key>` (phase 4 specification, 3.5), its path's last segment.
 		let key = '';
 		try {
-			key =
-				section === 'settings' && tail.length === 1 ? decodeURIComponent(target.hash.slice(1)) : '';
+			key = section === 'settings' && tail.length === 1 ? decodeURIComponent(hash) : '';
 		} catch {}
 		if (key) tail.push(key);
 		// The account section is the workspace's (phase 3 specification, 5.1): never under a project.
@@ -122,22 +144,26 @@ export function createRouter(
 	base: string,
 	onRoute: (route: RouteV1) => unknown
 ): RouterV1 {
+	const fragment = !isHttp(new URL(base));
 	let route = parseRoute(view.location.href, base);
 	const navigation = (view as unknown as { navigation?: EventTarget }).navigation;
 	const listener = (event: Event) => {
 		const navigate = event as NavigateEventLike;
-		const next = parseRoute(navigate.destination.url, base);
+		const dest = navigate.destination.url;
+		const next = parseRoute(dest, base);
 		const own = navigate.info === STATE_INFO;
-		// A link or an address to another origin, outside the base or a deployment's own file is `not-found`,
-		// and the browser loads it, as it does a form's submission. The shell's own write, and Back or
-		// Forward to an entry of this document, stay here, so main shows "Nothing here". A reload reloads.
+		const hi = dest.indexOf('#');
+		const destHash = hi < 0 ? '' : dest.slice(hi);
+		// On a fragment scheme (`loam:`), empty/#/... hash changes are shell routes (even malformed ones,
+		// so main shows "Nothing here"), while non-route anchors (#density) stay untouched on push & traverse.
+		const shellHash = fragment && navigate.hashChange && (!destHash || destHash.startsWith('#/'));
 		if (
 			!navigate.canIntercept ||
-			navigate.hashChange ||
+			(navigate.hashChange && !shellHash) ||
 			navigate.downloadRequest !== null ||
 			navigate.formData ||
 			navigate.navigationType === 'reload' ||
-			(next.kind === 'not-found' && !own && navigate.navigationType !== 'traverse')
+			(next.kind === 'not-found' && !own && !shellHash && navigate.navigationType !== 'traverse')
 		) {
 			return;
 		}
@@ -151,11 +177,21 @@ export function createRouter(
 			},
 		});
 	};
-	navigation?.addEventListener('navigate', listener);
+	const onHash = () => {
+		const h = view.location.hash ?? '';
+		if (h && !h.startsWith('#/')) return;
+		route = parseRoute(view.location.href, base);
+		onRoute(route);
+	};
+	if (navigation) navigation.addEventListener('navigate', listener);
+	else if (fragment) view.addEventListener?.('hashchange', onHash);
 	return {
 		get route() {
 			return route;
 		},
-		dispose: () => navigation?.removeEventListener('navigate', listener),
+		dispose: () => {
+			navigation?.removeEventListener('navigate', listener);
+			view.removeEventListener?.('hashchange', onHash);
+		},
 	};
 }

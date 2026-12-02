@@ -238,11 +238,7 @@ function performPageReload(shell: LoamShell): void {
 		return;
 	}
 	const view = shell.ownerDocument.defaultView ?? window;
-	if (view.location.protocol === 'loam:') {
-		view.location.replace('loam://localhost/');
-	} else {
-		view.location.reload();
-	}
+	view.location.reload();
 }
 
 async function hasAnyDirtyTab(shell: LoamShell): Promise<boolean> {

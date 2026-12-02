@@ -34,6 +34,7 @@ import {
 import { LoamStatusItem, statusItemDefinition } from './elements/status-item.js';
 import { LoamStatusbar, statusbarDefinition } from './elements/statusbar.js';
 import { LoamTitlebar, titlebarDefinition } from './elements/titlebar.js';
+import { homeOf } from './router.js';
 import { applyThemeStylesheet } from './theme.js';
 
 const ELEMENTS: [typeof FASTElement, { name: string }][] = [
@@ -140,7 +141,7 @@ export async function mountShell(
 	shell.kernel = options.kernel;
 	shell.journal = options.journal ?? null;
 	if (options.base !== undefined) shell.base = options.base;
-	shell.home = options.home ?? new URL(shell.base).pathname;
+	shell.home = options.home ?? homeOf(shell.base);
 	if (options.listsApps) shell.listsApps = true;
 	if (options.identity) shell.identity = options.identity;
 	if (options.copilot) shell.copilot = options.copilot;

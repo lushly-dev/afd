@@ -155,3 +155,142 @@ async fn hello_answers_alike_compiled_as_a_component_and_mounted() {
     assert_no_events(&component_host, "component").await;
     assert_no_events(&mounted_host, "mounted").await;
 }
+
+/// #3859: `hello-mcp` (built on `umbel_sdk::serve_mounted`) answers AFD discovery (`afd-help`
+/// and `afd-detail`) and `afd-call` directly over stdio, so AFD hosts like Loam can mount it
+/// without an intermediate host.
+#[tokio::test(flavor = "multi_thread")]
+async fn hello_mcp_answers_afd_help_afd_detail_and_afd_call_over_stdio() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::process::Command;
+
+    let mut child = Command::new(mounted::hello_mcp())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn hello-mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+
+    async fn rpc(
+        stdin: &mut tokio::process::ChildStdin,
+        stdout: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+        request: Value,
+    ) -> Value {
+        let mut line = serde_json::to_string(&request).unwrap();
+        line.push('\n');
+        stdin.write_all(line.as_bytes()).await.unwrap();
+        stdin.flush().await.unwrap();
+        let reply = stdout
+            .next_line()
+            .await
+            .unwrap()
+            .expect("hello-mcp closed stdout before answering");
+        serde_json::from_str(&reply).unwrap()
+    }
+
+    let init = rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "umbel-it", "version": "0.0.0" }
+            }
+        }),
+    )
+    .await;
+    assert!(init.get("result").is_some(), "initialize: {init}");
+
+    stdin
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .await
+        .unwrap();
+    stdin.flush().await.unwrap();
+
+    let call_tool = |id: u64, name: &str, arguments: Value| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        })
+    };
+
+    let unwrap_command_result = |reply: &Value| -> Value {
+        assert_ne!(reply["result"]["isError"], true, "tool error: {reply}");
+        let text = reply["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text content");
+        serde_json::from_str(text).expect("CommandResult JSON")
+    };
+
+    // 1. `afd-help` lists `hello-greet` in `data.commands`.
+    let help = unwrap_command_result(
+        &rpc(
+            &mut stdin,
+            &mut stdout,
+            call_tool(2, "afd-help", json!({ "format": "full" })),
+        )
+        .await,
+    );
+    assert_eq!(help["success"], true, "afd-help: {help}");
+    let names: Vec<&str> = help["data"]["commands"]
+        .as_array()
+        .expect("commands array")
+        .iter()
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"hello-greet"),
+        "afd-help must list hello-greet, got: {names:?}"
+    );
+
+    // 2. `afd-detail` returns `hello-greet`'s schema and mutation flag.
+    let detail = unwrap_command_result(
+        &rpc(
+            &mut stdin,
+            &mut stdout,
+            call_tool(3, "afd-detail", json!({ "command": ["hello-greet"] })),
+        )
+        .await,
+    );
+    assert_eq!(detail["success"], true, "afd-detail: {detail}");
+    let entries = detail["data"].as_array().expect("detail array");
+    let greet = entries
+        .iter()
+        .find(|entry| entry["name"] == "hello-greet")
+        .expect("hello-greet detail entry");
+    assert_eq!(greet["found"], true, "hello-greet detail: {greet}");
+    assert_eq!(greet["mutation"], false, "hello-greet detail: {greet}");
+    assert!(
+        greet["inputSchema"]["properties"]["name"].is_object(),
+        "hello-greet inputSchema: {greet}"
+    );
+
+    // 3. `afd-call` invokes `hello-greet` and returns the greeting.
+    let called = unwrap_command_result(
+        &rpc(
+            &mut stdin,
+            &mut stdout,
+            call_tool(
+                4,
+                "afd-call",
+                json!({ "command": "hello-greet", "input": { "name": "Ada", "space": "main" } }),
+            ),
+        )
+        .await,
+    );
+    assert_eq!(called["success"], true, "afd-call: {called}");
+    assert_eq!(without_at(&called["data"]), greeting());
+
+    drop(stdin);
+    let _ = child.wait().await;
+}
