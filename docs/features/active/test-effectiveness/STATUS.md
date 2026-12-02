@@ -112,6 +112,15 @@ the decisions taken since.
     (`4f283bb9d` and `dd15baba8` C++ fresh CMake builds, `cd6767466` Umbel components Rust crate
     build, and `0622bbeb7` full `botcore-factory.yml` suite); `botcore disk-remove-proof --repo .`
     confirmed zero orphaned proof worktrees afterward.
+  - Follow-up after #3866 (`blankPython` lexical scanner in `report-test-changes-proof.mjs`,
+    `gate-discipline` 1.5.1): re-running `fe586d3bc` (#3615) with `--prove-added` named and
+    classified all 37 of 37 added Python cases (31 in
+    `test_gate_outcome_report_pairs_regressions.py` as base-tree load/setup `failed-otherwise`,
+    plus 6 in `test_gate_outcome_report_pairs.py`), bringing the 20-commit walk to 243 of 243
+    cases named (51 `failed-as-expected`, 13 `passed-without-the-change`, 179 `failed-otherwise`,
+    0 `could-not-replay`, 0 `timed-out`). Cross-checking `extractTestCases` against Python's
+    `ast.parse` across all 373 tracked Python test files matching the report's Python pattern
+    found 0 missed module- or class-level tests.
 
 ### 2026-11-29: what the gates missed while phase 2 was built
 
@@ -520,6 +529,6 @@ The owner's decisions 2 and 3 were made on 2026-11-29. Order: #3490 follows #332
   `prepare-pr`): merged in #3542 (#3494).
 
 - Phase 6 exit walk (twenty merged changes that add test cases + planted tautology test):
-  in progress, blocked on #3866 (see the finding of 2026-12-02: 19 of 20 completed commits matched
-  every added case and the planted tautology reported `passed-without-the-change`, while #3615
-  omitted 8 Python cases because of #3866; re-run #3615 once #3866 lands).
+  completed on 2026-12-02 (see the finding of 2026-12-02: after fixing #3866 and re-running
+  #3615, all 243 of 243 added cases across 20 completed commits were named and classified across
+  JS/TS, Python and Rust, and the planted tautology reported `passed-without-the-change`).

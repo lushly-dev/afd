@@ -430,6 +430,137 @@ function extractJsTestCases(text) {
 	return cases;
 }
 
+const PY_STRING_PREFIX = new Set(['r', 'u', 'b', 'f', 't', 'rb', 'br', 'rf', 'fr', 'rt', 'tr']);
+
+/** Blank Python comments and string literals (triple-quoted, prefixed, f/t-strings), keeping newlines and offsets. */
+function blankPython(text) {
+	const out = text.split('');
+	let line = 0;
+	const startedInString = new Set();
+	const clear = (from, to, isString) => {
+		for (let k = from; k < to; k++) {
+			if (out[k] === '\n') {
+				line += 1;
+				if (isString) startedInString.add(line);
+			} else if (out[k] !== '\r') {
+				out[k] = ' ';
+			}
+		}
+	};
+	const matchStringStart = (pos) => {
+		const ch = text[pos];
+		if (ch === '"' || ch === "'") return { quotePos: pos, isFormat: false };
+		if (/\w/.test(text[pos - 1] ?? '')) return null;
+		for (const len of [2, 1]) {
+			const q = text[pos + len];
+			if (q !== '"' && q !== "'") continue;
+			const prefix = text.slice(pos, pos + len).toLowerCase();
+			if (PY_STRING_PREFIX.has(prefix)) {
+				return { quotePos: pos + len, isFormat: prefix.includes('f') || prefix.includes('t') };
+			}
+		}
+		return null;
+	};
+	const scanFExpr = (start) => {
+		let j = start;
+		let braceDepth = 1;
+		let parenDepth = 0;
+		let inFormatSpec = false;
+		while (j < text.length && braceDepth > 0) {
+			const ch = text[j];
+			if (inFormatSpec) {
+				if (ch === '{') {
+					j = scanFExpr(j + 1);
+					continue;
+				}
+				if (ch === '}') {
+					braceDepth -= 1;
+				}
+				j += 1;
+				continue;
+			}
+			if (ch === '#') {
+				const end = text.indexOf('\n', j + 1);
+				j = end === -1 ? text.length : end + 1;
+				continue;
+			}
+			const nested = matchStringStart(j);
+			if (nested) {
+				j = scanString(nested.quotePos, nested.isFormat);
+				continue;
+			}
+			if (ch === '{') {
+				braceDepth += 1;
+				j += 1;
+			} else if (ch === '}') {
+				braceDepth -= 1;
+				j += 1;
+			} else if (ch === '(' || ch === '[') {
+				parenDepth += 1;
+				j += 1;
+			} else if (ch === ')' || ch === ']') {
+				parenDepth = Math.max(0, parenDepth - 1);
+				j += 1;
+			} else if (parenDepth === 0 && braceDepth === 1 && ch === ':') {
+				inFormatSpec = true;
+				j += 1;
+			} else {
+				j += 1;
+			}
+		}
+		return j;
+	};
+	const scanString = (quotePos, isFormat) => {
+		const q = text[quotePos];
+		const triple = text[quotePos + 1] === q && text[quotePos + 2] === q;
+		const delimLen = triple ? 3 : 1;
+		let j = quotePos + delimLen;
+		while (j < text.length) {
+			const ch = text[j];
+			if (ch === '\\') {
+				if (isFormat && text[j + 1] === '{') j += 1;
+				else if (text[j + 1] === '\r' && text[j + 2] === '\n') j += 3;
+				else j += Math.min(2, text.length - j);
+				continue;
+			}
+			if (!triple && ch === '\n') break;
+			if (triple ? ch === q && text[j + 1] === q && text[j + 2] === q : ch === q) {
+				j += delimLen;
+				break;
+			}
+			if (isFormat && ch === '{') {
+				if (text[j + 1] === '{') {
+					j += 2;
+					continue;
+				}
+				j = scanFExpr(j + 1);
+				continue;
+			}
+			j += 1;
+		}
+		return j;
+	};
+	for (let i = 0; i < text.length; ) {
+		if (text[i] === '#') {
+			const end = text.indexOf('\n', i + 1);
+			const to = end === -1 ? text.length : end;
+			clear(i, to, false);
+			i = to;
+			continue;
+		}
+		const str = matchStringStart(i);
+		if (str) {
+			const to = scanString(str.quotePos, str.isFormat);
+			clear(i, to, true);
+			i = to;
+			continue;
+		}
+		if (text[i] === '\n') line += 1;
+		i += 1;
+	}
+	return { code: out.join(''), startedInString };
+}
+
 function extractPythonTestCases(text) {
 	const cases = [];
 	const classes = [];
@@ -437,26 +568,11 @@ function extractPythonTestCases(text) {
 	let inDecorator = false;
 	let decoratorParens = 0;
 	let moduleSkipped = false;
-	let triple = null; // `"""` or `'''` when inside a multi-line string
-	const lines = text.split('\n');
+	const { code, startedInString } = blankPython(text);
+	const lines = code.split('\n');
 	for (let i = 0; i < lines.length; i++) {
-		const raw = lines[i].replace(/\r$/, '');
-		// Track triple-quoted strings so `def test_...` inside fixture strings are ignored.
-		if (triple) {
-			const end = raw.indexOf(triple);
-			if (end === -1) continue;
-			triple = null;
-			if (!raw.slice(end + 3).trim()) continue;
-		}
-		const hash = raw.indexOf('#');
-		const stripped = hash === -1 ? raw : raw.slice(0, hash);
+		const stripped = lines[i].replace(/\r$/, '');
 		const trimmed = stripped.trim();
-		const tripleStart = /(?:^|[^\\])("""|''')/.exec(stripped);
-		if (tripleStart) {
-			const delim = tripleStart[1];
-			const afterFirst = stripped.indexOf(delim, tripleStart.index) + 3;
-			if (stripped.indexOf(delim, afterFirst) === -1) triple = delim;
-		}
 		if (!trimmed) continue;
 		if (inDecorator) {
 			for (const ch of stripped) {
@@ -465,6 +581,10 @@ function extractPythonTestCases(text) {
 					decoratorParens = Math.max(0, decoratorParens - 1);
 			}
 			if (decoratorParens === 0) inDecorator = false;
+			continue;
+		}
+		if (startedInString.has(i)) {
+			pendingSkip = false;
 			continue;
 		}
 		const indent = stripped

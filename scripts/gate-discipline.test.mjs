@@ -2974,6 +2974,130 @@ test('test changes proof: handles Python multiline decorators, pytestmark and tr
 	);
 });
 
+test('test changes proof: Python strings, docstrings and comments with # or quotes do not hide tests (#3866)', () => {
+	const py = LANGUAGES.find((entry) => entry.name === 'Python');
+	const src = [
+		'def test_first():',
+		'    """Finding #1: one-line docstring containing a hash."""',
+		'    assert True',
+		'',
+		'def test_after_double_hash_docstring():',
+		"    '''Issue #2: single-triple docstring with #'''",
+		'    assert True',
+		'',
+		'def test_after_single_hash_docstring():',
+		'    # Comment containing triple quotes """ and \'\'\'',
+		'    s1 = \'"""\'',
+		"    s2 = \"'''\"",
+		'    s3 = r"\\\\"  # raw string ending with escaped backslash',
+		'    s4 = r"\\""   # raw string containing escaped quote',
+		'    s5 = f"{val:#x} {d[\'#\']}"',
+		'    s6 = f"""{d["#"]} # hash inside triple f-string"""',
+		'    fake = r"""',
+		'def test_inside_raw_triple():',
+		'    assert False',
+		'"""',
+		'    assert True',
+		'',
+		'@pytest.mark.skip(reason="see #123 (pending)")',
+		'def test_skipped_with_hash_reason():',
+		'    assert True',
+		'',
+		'def test_after_hash_decorator():',
+		'    assert True',
+		'',
+		'class TestGrouped:',
+		'    """Class docstring #3."""',
+		'    def test_in_class_one(self):',
+		'        """Method docstring #4."""',
+		'        assert True',
+		'    def test_in_class_two(self):',
+		'        assert True',
+	].join('\n');
+	assert.deepEqual(
+		extractTestCases(py, src).map(({ name, skipped }) => [name, skipped]),
+		[
+			['test_first', false],
+			['test_after_double_hash_docstring', false],
+			['test_after_single_hash_docstring', false],
+			['test_skipped_with_hash_reason', true],
+			['test_after_hash_decorator', false],
+			['TestGrouped::test_in_class_one', false],
+			['TestGrouped::test_in_class_two', false],
+		]
+	);
+});
+
+test('test changes proof: Python f-string = format specs with # do not hide tests (#3866)', () => {
+	const py = LANGUAGES.find((entry) => entry.name === 'Python');
+	const src = [
+		'def test_format_spec_eq_hash():',
+		'    a = f"{n:=#10x}"',
+		'    b = f"{n:=>#10x}"',
+		'    c = f"{(x := 1):=#10x}"',
+		'    assert a and b and c',
+		'',
+		'def test_after_format_spec_eq_hash():',
+		'    assert True',
+	].join('\n');
+	assert.deepEqual(
+		extractTestCases(py, src).map(({ name }) => name),
+		['test_format_spec_eq_hash', 'test_after_format_spec_eq_hash']
+	);
+});
+
+test('test changes proof: Python raw f-string backslash-brace does not hide tests (#3866)', () => {
+	const py = LANGUAGES.find((entry) => entry.name === 'Python');
+	const singleLine = [
+		'def test_raw_fstring_escaped_open_brace():',
+		'    p = rf"\\{{"',
+		'    assert p',
+		'',
+		'def test_after_raw_fstring_escaped_open_brace():',
+		'    assert True',
+	].join('\n');
+	assert.deepEqual(
+		extractTestCases(py, singleLine).map(({ name }) => name),
+		['test_raw_fstring_escaped_open_brace', 'test_after_raw_fstring_escaped_open_brace']
+	);
+
+	const tripleLine = [
+		'def test_raw_triple_backslash_expr():',
+		'    q = rf"""\\{',
+		'        n  # comment with """',
+		'    }"""',
+		'    assert q',
+		'',
+		'def test_after_raw_triple_backslash_expr():',
+		'    assert True',
+	].join('\n');
+	assert.deepEqual(
+		extractTestCases(py, tripleLine).map(({ name }) => name),
+		['test_raw_triple_backslash_expr', 'test_after_raw_triple_backslash_expr']
+	);
+});
+
+test('test changes proof: Python multiline string closing at col 0 keeps nested class prefix (#3866)', () => {
+	const py = LANGUAGES.find((entry) => entry.name === 'Python');
+	const src = [
+		'class TestOuter:',
+		'    class TestInner:',
+		'        def test_multiline_close_col0(self):',
+		'            f("""',
+		'""")',
+		'            assert True',
+		'        def test_keeps_inner_class(self):',
+		'            assert True',
+	].join('\n');
+	assert.deepEqual(
+		extractTestCases(py, src).map(({ name }) => name),
+		[
+			'TestOuter::TestInner::test_multiline_close_col0',
+			'TestOuter::TestInner::test_keeps_inner_class',
+		]
+	);
+});
+
 test('test changes proof: handles Rust raw strings, nested comments, emojis and C++ concat/templates/TEST_P', () => {
 	const rs = LANGUAGES.find((entry) => entry.name === 'Rust');
 	const rsSrc = [
