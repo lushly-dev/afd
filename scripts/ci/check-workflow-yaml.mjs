@@ -20,7 +20,9 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(new URL('../../packages/testing/package.json', import.meta.url));
-const { isMap, parseDocument, YAMLError } = require('yaml');
+const { isAlias, isMap, isScalar, isSeq, parseDocument, YAMLError } = require('yaml');
+
+export { isAlias, isMap, isScalar, isSeq };
 
 const YAML_FILE = /\.ya?ml$/i;
 
@@ -86,7 +88,7 @@ function formatYamlError(error, source) {
  * value is not a plain YAML mapping.
  *
  * @param {string} text
- * @returns {{ valid: true, value: Record<string, unknown> } | { valid: false, errors: string[] }}
+ * @returns {{ valid: true, value: Record<string, unknown>, doc: import('yaml').Document } | { valid: false, errors: string[] }}
  */
 export function validateWorkflowYaml(text) {
 	const controlErrors = findForbiddenControlChars(text);
@@ -125,7 +127,7 @@ export function validateWorkflowYaml(text) {
 			errors: ['workflow YAML must be a top-level mapping'],
 		};
 	}
-	return { valid: true, value };
+	return { valid: true, value, doc };
 }
 
 function collectYamlEntries(root, dirRel) {

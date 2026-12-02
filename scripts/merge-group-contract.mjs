@@ -14,8 +14,11 @@
  *   - without `paths` it has no `queue` job;
  *   - past that gate nothing names the `merge_group` event, and a job that can tell a pull
  *     request from its merge group (the event's name, the pull request's own fields) is listed
- *     in PULL_REQUEST_ONLY with its reason, except SAVE_IF in a rust-cache step;
+ *     in PULL_REQUEST_ONLY with its reason, except SAVE_IF in a rust-cache step and UV_SAVE_CACHE
+ *     in a setup-uv step;
  *   - every `Swatinem/rust-cache` step saves only from main (SAVE_IF);
+ *   - every `astral-sh/setup-uv` step either disables caching (`enable-cache: false`) or saves
+ *     only from main (UV_SAVE_CACHE);
  *   - its paths use only the pattern syntax the queue job implements, and read the same two ways;
  *   - its concurrency group does not collide between merge groups, which have no pull request
  *     number;
@@ -32,7 +35,13 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { matchesFilters, readTrigger } from './affected/suites.mjs';
-import { validateWorkflowYaml } from './ci/check-workflow-yaml.mjs';
+import {
+	isAlias,
+	isMap,
+	isScalar,
+	isSeq,
+	validateWorkflowYaml,
+} from './ci/check-workflow-yaml.mjs';
 
 export const AFD_BASE =
 	"AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}";
@@ -69,12 +78,38 @@ const SETS_APART =
  * The input every `Swatinem/rust-cache` step in a queued workflow carries, word for word: it saves
  * the cache only from main, so a pull request or merge group restores main's entries and adds none
  * under its own ref, which nothing else can restore and which crowd main's out of the 10 GB the
- * repository has (#1683). It reads the ref, but it decides only whether a cache is saved after the
- * job, so it is the one ref read a queued job may hold, and only in a rust-cache step's `with:`.
+ * repository has (#1683). Together with UV_SAVE_CACHE below, these are the two ref reads a queued
+ * job may hold, and only under their respective action step's `with:` mapping.
  */
 export const SAVE_IF = "save-if: ${{ github.ref == 'refs/heads/main' }}";
 /** A step's own `uses:` key naming rust-cache: on its list item's line, or a key at the step's depth. */
-const RUST_CACHE = /^( {6}- | {8})uses:\s*['"]?Swatinem\/rust-cache@/;
+const RUST_CACHE = /^( {6}- | {8})uses:\s*['"]?Swatinem\/rust-cache@/i;
+/**
+ * The input every caching `astral-sh/setup-uv` step in a queued workflow carries, word for word
+ * (unless it sets `enable-cache: false`): `setup-uv` defaults to `save-cache: auto`, which saves
+ * from pull requests into PR-scoped caches that nothing else can restore (#1683).
+ */
+export const UV_SAVE_CACHE = "save-cache: ${{ github.ref == 'refs/heads/main' }}";
+/** A step's own `uses:` key naming setup-uv: on its list item's line, or a key at the step's depth. */
+const SETUP_UV = /^( {6}- | {8})uses:\s*['"]?astral-sh\/setup-uv@/i;
+const MAIN_ONLY_EXPR = "${{ github.ref == 'refs/heads/main' }}";
+
+const CACHE_ACTION_RULES = {
+	rust: {
+		action: 'swatinem/rust-cache@',
+		usesPattern: RUST_CACHE,
+		inputKey: 'save-if',
+		canonicalLine: SAVE_IF,
+		allowDisabled: false,
+	},
+	uv: {
+		action: 'astral-sh/setup-uv@',
+		usesPattern: SETUP_UV,
+		inputKey: 'save-cache',
+		canonicalLine: UV_SAVE_CACHE,
+		allowDisabled: true,
+	},
+};
 
 /**
  * A job's steps, each the indexes of its lines in the job's block. A step is a list item under the
@@ -82,7 +117,7 @@ const RUST_CACHE = /^( {6}- | {8})uses:\s*['"]?Swatinem\/rust-cache@/;
  */
 function steps(lines) {
 	const found = [];
-	const start = lines.findIndex((line) => /^ {4}steps:\s*$/.test(line));
+	const start = lines.findIndex((line) => /^ {4}steps:\s*(?:#.*)?$/.test(line));
 	if (start < 0) return found;
 	for (let index = start + 1; index < lines.length; index++) {
 		const line = lines[index];
@@ -93,45 +128,151 @@ function steps(lines) {
 	return found;
 }
 
+/** Resolves a YAML AST node through any alias chain (cycle-safe). */
+function resolveYamlNode(node, doc) {
+	let current = node;
+	const seen = new Set();
+	while (current && isAlias(current) && !seen.has(current)) {
+		seen.add(current);
+		current = current.resolve(doc);
+	}
+	return current ?? null;
+}
+
+/** Reads a YAML scalar node's JS value (resolving aliases), or undefined for non-scalars. */
+function scalarValue(node, doc) {
+	const resolved = resolveYamlNode(node, doc);
+	return resolved && isScalar(resolved) ? resolved.value : undefined;
+}
+
+/** Finds a pair by scalar key name in a YAML Map node. */
+function mapPair(mapNode, key, doc) {
+	if (!isMap(mapNode)) return null;
+	for (const pair of mapNode.items) {
+		if (scalarValue(pair.key, doc) === key) return pair;
+	}
+	return null;
+}
+
+/** 0-based line number of character offset `offset` in `source`. */
+function lineAtOffset(source, offset) {
+	let line = 0;
+	for (let index = 0; index < offset && index < source.length; index++) {
+		if (source.charCodeAt(index) === 10) line++;
+	}
+	return line;
+}
+
 /**
- * Where a job's rust-cache steps fall short of SAVE_IF, and the indexes of the SAVE_IF lines that
- * sit where they belong: directly under the `with:` of a rust-cache step.
+ * Checks every step in a job that invokes `rule.action` (reading resolved YAML AST steps so
+ * case-varied action refs, YAML aliases, commented `with:` lines and block scalars cannot fool it),
+ * returning missing-guard steps, the block-relative line indexes of genuine single-line
+ * `save-if`/`save-cache` entries allowed past `settingApart`, and the count of raw action
+ * references outside a standard block `uses:` line.
  */
-function rustCaches(block) {
+function actionCaches(
+	block,
+	rule,
+	{ doc = null, jobNode = null, source = '', jobStartLine = 0 } = {}
+) {
 	const lines = block.split('\n');
 	const missing = [];
 	const allowed = new Set();
 	let seen = 0;
 	for (const step of steps(lines)) {
-		const uses = step.find((index) => RUST_CACHE.test(lines[index]));
-		if (uses === undefined) continue;
-		seen++;
-		const within = step.findIndex((index) => /^ {8}with:\s*$/.test(lines[index]));
-		// The `with:` block runs to the step's next key at its own depth.
-		const inputs = [];
-		for (const index of within < 0 ? [] : step.slice(within + 1)) {
-			if (/^ {0,8}\S/.test(lines[index])) break;
-			inputs.push(index);
-		}
-		const saveIf = inputs.find((index) => lines[index] === `          ${SAVE_IF}`);
-		if (saveIf === undefined) missing.push(lines[uses].trim().replace(/^-\s+/, ''));
-		else allowed.add(saveIf);
+		if (step.some((index) => rule.usesPattern.test(lines[index]))) seen++;
 	}
-	// A rust-cache step this reader did not place in a step (another indentation, a flow mapping)
-	// would go unchecked, so it is named instead of passed.
 	const written = lines.filter(
-		(line) => !/^\s*#/.test(line) && line.includes('Swatinem/rust-cache@')
+		(line) => !/^\s*#/.test(line) && line.toLowerCase().includes(rule.action)
 	).length;
-	return { missing, allowed, unplaced: written - seen };
+
+	const resolvedJob = doc && jobNode ? resolveYamlNode(jobNode, doc) : null;
+	const stepsPair = resolvedJob ? mapPair(resolvedJob, 'steps', doc) : null;
+	const stepsNode = stepsPair ? resolveYamlNode(stepsPair.value, doc) : null;
+	const directJobAndSteps =
+		Boolean(jobNode) &&
+		!isAlias(jobNode) &&
+		!resolvedJob?.anchor &&
+		Boolean(stepsPair?.value) &&
+		!isAlias(stepsPair.value) &&
+		!stepsNode?.anchor;
+	if (isSeq(stepsNode)) {
+		for (const rawStep of stepsNode.items) {
+			const stepMap = resolveYamlNode(rawStep, doc);
+			if (!isMap(stepMap)) continue;
+			const usesPair = mapPair(stepMap, 'uses', doc);
+			const usesVal = usesPair ? scalarValue(usesPair.value, doc) : undefined;
+			if (typeof usesVal !== 'string' || !usesVal.toLowerCase().startsWith(rule.action)) continue;
+
+			const withPair = mapPair(stepMap, 'with', doc);
+			const withMap = withPair ? resolveYamlNode(withPair.value, doc) : null;
+			const savePair = mapPair(withMap, rule.inputKey, doc);
+			const saveVal = savePair ? scalarValue(savePair.value, doc) : undefined;
+			const hasSave = saveVal === MAIN_ONLY_EXPR;
+
+			let disabled = false;
+			if (rule.allowDisabled) {
+				const enablePair = mapPair(withMap, 'enable-cache', doc);
+				const enableVal = enablePair ? scalarValue(enablePair.value, doc) : undefined;
+				disabled = enableVal === false || enableVal === 'false';
+			}
+
+			// Never exempt a line reached through or exported by a YAML alias/anchor, or another
+			// step could smuggle or reuse the exempted ref read via `*anchor`.
+			const directSaveLine =
+				directJobAndSteps &&
+				!isAlias(rawStep) &&
+				!stepMap.anchor &&
+				Boolean(withPair?.value) &&
+				!isAlias(withPair.value) &&
+				Boolean(withMap) &&
+				!withMap.flow &&
+				!withMap.anchor &&
+				Boolean(savePair?.key) &&
+				Boolean(savePair?.value) &&
+				!isAlias(savePair.key) &&
+				!isAlias(savePair.value) &&
+				!savePair.key.anchor &&
+				!savePair.value.anchor;
+			if (hasSave && directSaveLine && savePair.key.range && savePair.value.range) {
+				const keyLine = lineAtOffset(source, savePair.key.range[0]);
+				const valEnd = Math.max(savePair.value.range[0], savePair.value.range[1] - 1);
+				const valLine = lineAtOffset(source, valEnd);
+				const blockLine = keyLine - jobStartLine;
+				if (
+					keyLine === valLine &&
+					blockLine >= 0 &&
+					blockLine < lines.length &&
+					uncommented(lines[blockLine]) === rule.canonicalLine
+				) {
+					allowed.add(blockLine);
+				}
+			}
+			if (!hasSave && !disabled) {
+				let label = `uses: ${usesVal}`;
+				if (usesPair.key?.range) {
+					const usesLine = lineAtOffset(source, usesPair.key.range[0]) - jobStartLine;
+					if (usesLine >= 0 && usesLine < lines.length && rule.usesPattern.test(lines[usesLine])) {
+						label = lines[usesLine].trim().replace(/^-\s+/, '');
+					}
+				}
+				missing.push(label);
+			}
+		}
+	}
+	return { missing, allowed, unplaced: Math.max(0, written - seen) };
 }
 
 /** The lines of a job that can tell a pull request from its merge group. */
-const settingApart = (block) => {
-	const { allowed } = rustCaches(block);
+const settingApart = (block, ast) => {
+	const allowed = new Set([
+		...actionCaches(block, CACHE_ACTION_RULES.rust, ast).allowed,
+		...actionCaches(block, CACHE_ACTION_RULES.uv, ast).allowed,
+	]);
 	return (
 		block
 			.split('\n')
-			// SAVE_IF in its place changes what is cached, not what runs.
+			// SAVE_IF and UV_SAVE_CACHE in their places change what is cached, not what runs.
 			.filter((_, index) => !allowed.has(index))
 			// AFD_BASE and AFD_SCOPE name the events to give a merge group its base; their own rule
 			// holds them word for word.
@@ -442,10 +583,22 @@ export function mergeGroupProblems(workflows) {
 					say(
 						`job ${id} of the verdict has a condition: "${line.trim()}". The required check runs every step for a pull request and for its merge group`
 					);
+		const doc = yamlCheck.valid ? yamlCheck.doc : null;
+		const jobsNode = doc ? resolveYamlNode(mapPair(doc.contents, 'jobs', doc)?.value, doc) : null;
+		const jobAst = (id) => {
+			const pair = mapPair(jobsNode, id, doc);
+			if (!pair?.key?.range) return { doc: null, jobNode: null, source: text, jobStartLine: 0 };
+			return {
+				doc,
+				jobNode: pair.value,
+				source: text,
+				jobStartLine: lineAtOffset(text, pair.key.range[0]),
+			};
+		};
 		const allowed = file === VERDICT ? {} : (PULL_REQUEST_ONLY[file] ?? {});
 		for (const [id, job] of jobs) {
 			if (id === 'queue' || file === VERDICT) continue;
-			const apart = settingApart(job.block);
+			const apart = settingApart(job.block, jobAst(id));
 			const entry = allowed[id];
 			if (!entry)
 				for (const line of apart)
@@ -458,14 +611,24 @@ export function mergeGroupProblems(workflows) {
 				);
 		}
 		for (const [id, job] of jobs) {
-			const { missing, unplaced } = rustCaches(job.block);
-			for (const uses of missing)
+			const ast = jobAst(id);
+			const rust = actionCaches(job.block, CACHE_ACTION_RULES.rust, ast);
+			for (const uses of rust.missing)
 				say(
 					`job ${id} has a rust-cache step without \`${SAVE_IF}\` under its \`with:\`: "${uses}". A pull request or merge group would save a cache only it can restore`
 				);
-			if (unplaced > 0)
+			if (rust.unplaced > 0)
 				say(
 					`job ${id} names Swatinem/rust-cache outside a step's own \`uses:\`, where this check cannot read it: write it as a step under \`steps:\`, or keep the name out of scripts and values`
+				);
+			const uv = actionCaches(job.block, CACHE_ACTION_RULES.uv, ast);
+			for (const uses of uv.missing)
+				say(
+					`job ${id} has a setup-uv step without \`${UV_SAVE_CACHE}\` or \`enable-cache: false\` under its \`with:\`: "${uses}". A pull request would save a cache only it can restore`
+				);
+			if (uv.unplaced > 0)
+				say(
+					`job ${id} names astral-sh/setup-uv outside a step's own \`uses:\`, where this check cannot read it: write it as a step under \`steps:\`, or keep the name out of scripts and values`
 				);
 		}
 		for (const id of Object.keys(allowed))

@@ -84,6 +84,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Match loam-plugins.yml, specimen.yml and umbel.yml so Swatinem/rust-cache hashes the same
+  # CARGO_* env across shared-key entries like specimen-host-release (#1683).
+  CARGO_TERM_COLOR: always
+
 # A newer push to a pull request supersedes the checks still running on it; pushes to main all run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
@@ -325,6 +330,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: endpoints/umbel
+          # Shared between loam.yml's mounted and hosted jobs, which both build umbel on
+          # ubuntu-latest with CARGO_PROFILE_DEV_DEBUG=line-tables-only (#1683).
+          shared-key: loam-umbel
       - name: Build the web host and its dependencies
         run: pnpm -F "@lushly-dev/loam-web..." -F "!@lushly-dev/loam-host" build
       - uses: ./.github/actions/playwright-install
@@ -374,6 +382,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: endpoints/umbel
+          # Shared between loam.yml's mounted and hosted jobs, which both build umbel on
+          # ubuntu-latest with CARGO_PROFILE_DEV_DEBUG=line-tables-only (#1683).
+          shared-key: loam-umbel
       # The web host too: the server's units and the criterion read the built shell.
       - name: Build the web host, the hosted server and their dependencies
         run: pnpm -F "@lushly-dev/loam-web..." -F "@lushly-dev/loam-host..." build
