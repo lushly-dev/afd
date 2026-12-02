@@ -88,6 +88,7 @@ export * from "./toast/violet-toast";
 export * from "./tooltip/violet-tooltip";
 export * from "./tree/violet-tree";
 export * from "./tree-item/violet-tree-item";
+export * from "./undo-notice/violet-undo-notice";
 
 // The root entry registers every element; each `<name>/define` subpath registers one.
 import "./all";

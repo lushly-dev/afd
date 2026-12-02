@@ -1,0 +1,34 @@
+{
+  "tag": "violet-undo-notice",
+  "summary": "Polite status notice with an operable undo button and optional dismiss control, built on an info violet-alert.",
+  "implements": [{ "library": "afd-defaults", "pattern": "undo-offer" }],
+  "usage": [
+    {
+      "id": "undo-notice.plain-properties",
+      "text": "It takes plain text and knows nothing about commands. Map a reversible result yourself: describe what happened in message (with an optional heading) and invoke the result's undoCommand with its undoArgs when undo fires.",
+      "members": ["message", "heading", "undo"]
+    },
+    {
+      "id": "undo-notice.undo",
+      "text": "Always renders an undo button labelled by undo-label (default \"Undo\") that fires undo. While busy it shows a spinner, is described as \"Working\", ignores clicks and keeps focus. Clear busy, and remove the notice, yourself.",
+      "members": ["undo-label", "undo", "busy"]
+    },
+    {
+      "id": "undo-notice.dismiss",
+      "text": "dismissible shows the alert's \"Dismiss alert\" button and fires dismiss once from the host without removing the notice (remove it and move focus yourself). While busy, the dismiss button is hidden and dismiss is not fired.",
+      "members": ["dismissible", "dismiss", "busy"]
+    }
+  ],
+  "a11y": [
+    {
+      "id": "undo-notice.announce",
+      "text": "The heading and message sit in a polite role=status region, announced when its text changes (mount before setting message to announce reliably). The undo and dismiss buttons sit outside that region so they are not read twice.",
+      "members": ["heading", "message"]
+    },
+    {
+      "id": "undo-notice.heading",
+      "text": "heading renders inside the alert's p title, not a heading element, so it does not change the page outline.",
+      "members": ["heading"]
+    }
+  ]
+}

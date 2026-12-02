@@ -82,3 +82,4 @@ import "./toast/violet-toast.define";
 import "./tooltip/violet-tooltip.define";
 import "./tree/violet-tree.define";
 import "./tree-item/violet-tree-item.define";
+import "./undo-notice/violet-undo-notice.define";

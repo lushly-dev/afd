@@ -332,7 +332,8 @@
 					"violet-tool-result-card",
 					"violet-tooltip",
 					"violet-tree",
-					"violet-tree-item"
+					"violet-tree-item",
+					"violet-undo-notice"
 				]
 			},
 			"basis": "authored",
@@ -1921,6 +1922,16 @@
 		{
 			"appliesTo": {
 				"attributes": [
+					"undo-label"
+				]
+			},
+			"basis": "authored",
+			"id": "taxonomy.undo-label",
+			"text": "Provides the visible text, and so the accessible name, of the undo action a component owns. Not for: labels of slotted actions."
+		},
+		{
+			"appliesTo": {
+				"attributes": [
 					"value"
 				]
 			},
@@ -2053,7 +2064,8 @@
 					"violet-tool-result-card",
 					"violet-tooltip",
 					"violet-tree",
-					"violet-tree-item"
+					"violet-tree-item",
+					"violet-undo-notice"
 				]
 			},
 			"basis": "authored",

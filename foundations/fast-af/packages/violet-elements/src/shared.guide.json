@@ -84,7 +84,8 @@
           "violet-tool-result-card",
           "violet-tooltip",
           "violet-tree",
-          "violet-tree-item"
+          "violet-tree-item",
+          "violet-undo-notice"
         ]
       }
     },
@@ -165,7 +166,8 @@
           "violet-tool-result-card",
           "violet-tooltip",
           "violet-tree",
-          "violet-tree-item"
+          "violet-tree-item",
+          "violet-undo-notice"
         ]
       }
     },

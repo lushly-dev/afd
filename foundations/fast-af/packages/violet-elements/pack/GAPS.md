@@ -4,15 +4,15 @@ Written by `node scripts/pack-gaps.mjs` from the committed records in this direc
 This is the backlog of guidance and evidence the pack does not have yet. `pnpm test:stories`
 fails when it is not the report the records give.
 
-- **Components:** 80, 54 with a guide.
-- **Statements:** 270 in component guides, 2 verified by a claim's check.
+- **Components:** 81, 55 with a guide.
+- **Statements:** 275 in component guides, 2 verified by a claim's check.
 
 | Gap | Components |
 | --- | --- |
 | No summary | 26 |
 | No usage statement | 26 |
 | No accessibility statement | 26 |
-| No role, observed or authored | 47 |
+| No role, observed or authored | 48 |
 | No example that mounts again on its own | 3 |
 | An attribute no case showed set | 27 |
 | A slot no case showed filled or empty | 0 |
@@ -86,3 +86,4 @@ fails when it is not the report the records give.
 | `violet-tool-result-card` | role | - | - |
 | `violet-tooltip` | - | `anchor`, `open` | - |
 | `violet-tree` | role | - | - |
+| `violet-undo-notice` | role | - | - |
