@@ -107,6 +107,11 @@ export interface StartDevHostOptions {
 	 * binding expire, a slot count reached or a deadline pass in seconds. Checked as `loam.server.toml`'s are.
 	 */
 	limits?: ServerConfigV1['limits'];
+	/**
+	 * The server configuration's `[discovery]` (11.5), test-only as `limits` is: toggles `server_card`,
+	 * `ai_catalog`, and `agent_guide` for P6-H11. Checked as `loam.server.toml`'s are.
+	 */
+	discovery?: ServerConfigV1['discovery'];
 	/** The child process's environment additions. */
 	env?: Record<string, string>;
 }
@@ -225,6 +230,7 @@ export async function createDevHost(
 		const extra: LaunchExtra = {
 			...(options.modules?.length ? { modules: options.modules } : {}),
 			...(options.copilot ? { copilot: options.copilot } : {}),
+			...(options.discovery ? { discovery: options.discovery } : {}),
 		};
 		running = await launch(
 			deployment,

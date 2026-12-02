@@ -70,6 +70,11 @@ export interface DevOptions {
 	 * export is one, so a child process can load them. The bin passes none.
 	 */
 	modules?: readonly string[];
+	/**
+	 * Tests only, from `startDevHost`: `[discovery]` (11.5), so P6-H11 exercises default and enabled discovery
+	 * documents (`server_card`, `ai_catalog`, `agent_guide`). Checked as `loam.server.toml`'s are. The bin passes none.
+	 */
+	discovery?: ServerConfigV1['discovery'];
 }
 
 export interface DevProfile {
@@ -138,6 +143,8 @@ export function devServerConfig(options: {
 	limits?: ServerConfigV1['limits'];
 	/** Tests only: `[copilot.<id>]`, from `runDev`'s option. */
 	copilot?: ServerConfigV1['copilot'];
+	/** Tests only: `[discovery]`, from `runDev`'s option. */
+	discovery?: ServerConfigV1['discovery'];
 }): { server: ServerConfigV1; origin: string; sandboxOrigin: string | null } {
 	const { data, ports } = options;
 	const origin = `https://localhost:${ports.port}`;
@@ -152,6 +159,7 @@ export function devServerConfig(options: {
 		mail: { transport: 'sink' },
 		...(options.limits ? { limits: options.limits } : {}),
 		...(options.copilot ? { copilot: options.copilot } : {}),
+		...(options.discovery ? { discovery: options.discovery } : {}),
 		...(sandboxOrigin
 			? { sandbox: { origin: sandboxOrigin, listen: `127.0.0.1:${ports.sandboxPort}` } }
 			: {}),
@@ -255,6 +263,7 @@ export async function runDev(options: DevOptions): Promise<DevProfile> {
 			secret,
 			...(options.limits ? { limits: options.limits } : {}),
 			...(options.copilot ? { copilot: options.copilot } : {}),
+			...(options.discovery ? { discovery: options.discovery } : {}),
 		});
 		const modules = options.modules?.length ? await loadModules(options.modules) : undefined;
 		handedOver = true;

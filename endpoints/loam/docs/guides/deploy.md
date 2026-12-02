@@ -1,0 +1,344 @@
+# Deploying Loam
+
+Loam ships one shell across three hosts: a static site for local browser workspaces, a hosted
+server (`loam-host` and its OCI image) for teams with identity and MCP, and a desktop application
+(`loam-desktop`). The rules behind each host are in the
+[phase 6 specification](../phases/6-hosts/spec.md).
+
+Nothing in this repository is published or hosted for you (D107, D112). Deployers build and run
+their own site, container, or signed installers from the workspace.
+
+## 1. Static site (`--host static`)
+
+The static site serves Loam for single-person browser workspaces using `local` identity only. A
+static host never serves a `provider` deployment (`DEPLOYMENT_PROVIDER_NEEDS_HOST`), has no MCP
+endpoint, and cannot run `stdio` mounts (`MOUNT_TRANSPORT_UNAVAILABLE`).
+
+Build the site with the Loam CLI (passing the web shell's built `dist/` directory):
+
+```sh
+loam deployment write \
+  --config loam.deployment.toml \
+  --dist endpoints/loam/packages/web/dist \
+  --out dist/site \
+  --host static
+```
+
+Configure your static file host with four rules:
+
+1. **SPA fallback (D74).** Serve the requested file if it exists; otherwise, for requests whose
+   `Accept` header names `text/html`, serve `index.html` with status `200` so workspace and project
+   deep links load cleanly. Return `404` for missing non-HTML assets.
+2. **Response headers (section 3.5).** Every response must carry:
+   - `X-Content-Type-Options: nosniff`
+   - `Referrer-Policy: no-referrer`
+   - `Cross-Origin-Opener-Policy: same-origin`
+   - `Strict-Transport-Security: max-age=31536000` (on HTTPS)
+   Shell HTML pages (`index.html`, `404.html`) must also send:
+   - `Content-Security-Policy`: the `<meta>` policy written into `index.html`, plus
+     `; frame-ancestors 'none'` (browsers ignore `frame-ancestors` in `<meta>` tags, so it must
+     travel as an HTTP header).
+   - `Permissions-Policy: camera=(), microphone=(), geolocation=(), local-network=(), loopback-network=()`
+3. **Caching.** Serve `index.html`, `404.html`, and `deployment.json` with
+   `Cache-Control: no-cache`, and hashed `assets/*` files with
+   `Cache-Control: public, max-age=31536000, immutable`.
+4. **Second-origin sandbox (D62, section 3.2).** If the deployment includes view apps or a copilot
+   frame, serve `sandbox/` from a **different registrable site** (for example
+   `https://loam-sandbox.example.net` when the shell is on `https://loam.example.com`) with
+   `Content-Security-Policy: ...; frame-ancestors https://loam.example.com`.
+
+## 2. Hosted server (`loam-host`)
+
+For a team workspace (`[host] kind = "hosted"`, `[identity] mode = "provider"`), `loam-host` runs
+one Node.js process that writes the site into `<data>/public/site`, serves the shell, Better Auth
+provider, MCP endpoint (`<base>mcp`), trust-record transport (`<base>api/kernel/call`), and hosted
+mount relay (`<base>mounts/<instance>/mcp`), and keeps secrets in memory only.
+
+### One deployment per origin
+
+The session cookie (`__Secure-better-auth.session_token`) is host-only with `Path=/`, and OAuth
+metadata lives at the origin's root (`/.well-known/oauth-protected-resource` and
+`/.well-known/oauth-authorization-server`). Setting `base_path` to a subpath other than `/` is for
+a reverse proxy that maps a path onto a dedicated origin, never for sharing an origin with another
+application (`loam-host check` warns `HOST_ORIGIN_SHARED` when `base_path != "/"`).
+
+### Development profile
+
+For local evaluation or end-to-end testing without external TLS or SMTP:
+
+```sh
+loam-host dev --deployment loam.deployment.toml
+```
+
+`loam-host dev` creates `.loam-dev/` (`0700` with `.gitignore`), generates a self-signed
+certificate and `0600` auth secret, binds `https://localhost:<port>` and a separate loopback
+sandbox origin, and writes mail to `.loam-dev/mail.jsonl`. Use `loam-host bootstrap --dev` (while
+`dev` is stopped) to create the organization and owner invitation.
+
+### Production configuration (`loam.server.toml`)
+
+A production server needs `loam.server.toml` beside your `loam.deployment.toml` (version 4 with
+`[host] kind = "hosted"`). Choose either direct TLS termination or a TLS-terminating reverse proxy
+in front of loopback HTTP.
+
+#### Option A: Direct TLS (`[tls]`)
+
+```toml
+server_version = 1
+origin = "https://loam.example.com"
+listen = "0.0.0.0:8443"
+data = "/data"
+
+[tls]
+cert_file = "/config/fullchain.pem"
+key_file = "/run/secrets/privkey.pem"
+
+[sandbox]
+origin = "https://loam-sandbox.example.net"
+listen = "0.0.0.0:8444"
+
+[auth]
+secret_file = "/run/secrets/auth-secret"
+
+[mail]
+transport = "smtp"
+from = "Loam <no-reply@loam.example.com>"
+smtp_url_file = "/run/secrets/smtp-url"
+```
+
+Renew certificates on disk and send `SIGHUP` to reload the TLS context without dropping the
+process (`loam-host` validates the new pair atomically and keeps the previous context on failure).
+
+#### Option B: Behind a TLS-terminating reverse proxy
+
+Terminate TLS at a proxy on the same host or pod sidecar and bind `loam-host` to loopback only:
+
+```toml
+server_version = 1
+origin = "https://loam.example.com"
+listen = "127.0.0.1:8080"
+data = "/data"
+
+[sandbox]
+origin = "https://loam-sandbox.example.net"
+listen = "127.0.0.1:8081"
+
+[auth]
+secret_file = "/run/secrets/auth-secret"
+
+[mail]
+transport = "smtp"
+from = "Loam <no-reply@loam.example.com>"
+smtp_url_file = "/run/secrets/smtp-url"
+```
+
+Forward the original `Host` header (`loam.example.com`) and reject untrusted `X-Forwarded-Host`
+headers at the proxy; `loam-host` enforces `Host` against `origin` (`421 Misdirected Request`) and
+ignores forged client IP headers for rate limiting.
+
+### Lifecycle commands
+
+```sh
+# 1. Validate configuration, secret permissions, and deployment compatibility
+loam-host check \
+  --server /config/loam.server.toml \
+  --deployment /config/loam.deployment.toml \
+  --dist /app/dist
+
+# 2. Bootstrap the organization once (with the server stopped)
+loam-host bootstrap \
+  --server /config/loam.server.toml \
+  --deployment /config/loam.deployment.toml \
+  --slug acme \
+  --name "Acme" \
+  --owner-email owner@example.com
+
+# 3. Start the server (stops cleanly on SIGTERM/SIGINT within 10 s)
+loam-host start \
+  --server /config/loam.server.toml \
+  --deployment /config/loam.deployment.toml \
+  --dist /app/dist
+
+# 4. Read-only health check and diagnostics (safe while the server runs)
+loam-host health --server /config/loam.server.toml
+loam-host doctor --server /config/loam.server.toml --deployment /config/loam.deployment.toml
+```
+
+### OCI image and Kubernetes secret permissions
+
+Build the two-stage OCI image from the repository root:
+
+```sh
+docker build \
+  -f endpoints/loam/packages/host/Containerfile \
+  --build-arg LOAM_REVISION="$(git rev-parse HEAD)" \
+  --build-arg LOAM_VERSION="0.1.0" \
+  -t loam-host:local \
+  .
+```
+
+The image runs as non-root UID/GID `10001`, keeps `/data` at mode `0700`, carries no secrets,
+compilers, or package managers, and uses `loam-host health` for its `HEALTHCHECK`.
+
+Because `loam-host` checks that every secret file (and `tls.key_file`) is a regular file owned by
+the server's UID with no group or other permission bits (`(mode & 0o077) === 0`, refusing group-
+readable files with `HOST_SECRET_PERMISSIONS` and symlinks with `O_NOFOLLOW`), do **not** mount a
+Kubernetes `Secret` volume directly with `fsGroup` and `defaultMode: 0400`: the kubelet ORs group
+read (`0440`, owned by `root:10001`) onto read-only Secret volumes under `fsGroup` and projects
+entries through `..data/` symlinks, while without `fsGroup` a `0400` root-owned Secret file cannot
+be read by UID `10001` (`HOST_SECRET_UNAVAILABLE`).
+
+Instead, pass secrets into the pod in one of two ways:
+
+1. **Environment variables (`*_env`, recommended behind a TLS-terminating sidecar or ingress):**
+   Configure `auth.secret_env`, `mail.smtp_url_env`, and `oidc.<id>.client_secret_env` in
+   `loam.server.toml` and inject each value from a Kubernetes `Secret` via `valueFrom.secretKeyRef`:
+
+   ```yaml
+   spec:
+     securityContext:
+       runAsNonRoot: true
+       runAsUser: 10001
+       runAsGroup: 10001
+       fsGroup: 10001
+     containers:
+       - name: loam-host
+         image: loam-host:local
+         env:
+           - name: LOAM_AUTH_SECRET
+             valueFrom:
+               secretKeyRef:
+                 name: loam-secrets
+                 key: auth-secret
+           - name: LOAM_SMTP_URL
+             valueFrom:
+               secretKeyRef:
+                 name: loam-secrets
+                 key: smtp-url
+   ```
+
+2. **File-backed secrets (required for `[tls] key_file` when terminating TLS inside `loam-host`):**
+   Mount the Kubernetes `Secret` into an `initContainer` and copy each secret into a shared
+   memory-backed `emptyDir` (`medium: Memory`) as a regular file owned by `10001:10001` with mode
+   `0400`, then mount that `emptyDir` read-only at `/run/secrets` in the `loam-host` container:
+
+   ```yaml
+   spec:
+     initContainers:
+       - name: stage-secrets
+         image: busybox:1.37
+         command:
+           - sh
+           - -ec
+           - |
+             cp /raw-secrets/privkey.pem /run/secrets/privkey.pem
+             chown 10001:10001 /run/secrets/privkey.pem
+             chmod 0400 /run/secrets/privkey.pem
+         volumeMounts:
+           - name: raw-secrets
+             mountPath: /raw-secrets
+             readOnly: true
+           - name: staged-secrets
+             mountPath: /run/secrets
+     containers:
+       - name: loam-host
+         image: loam-host:local
+         securityContext:
+           runAsNonRoot: true
+           runAsUser: 10001
+           runAsGroup: 10001
+         volumeMounts:
+           - name: config
+             mountPath: /config
+             readOnly: true
+           - name: staged-secrets
+             mountPath: /run/secrets
+             readOnly: true
+           - name: data
+             mountPath: /data
+     volumes:
+       - name: config
+         configMap:
+           name: loam-config
+       - name: raw-secrets
+         secret:
+           secretName: loam-secrets
+       - name: staged-secrets
+         emptyDir:
+           medium: Memory
+       - name: data
+         persistentVolumeClaim:
+           claimName: loam-data
+   ```
+
+### Discovery documents (`[discovery]`)
+
+Control public MCP discovery in `loam.server.toml`:
+
+```toml
+[discovery]
+server_card = true   # default: on  — serves <base>mcp/server-card (SEP-2127)
+ai_catalog = false   # default: off — serves /.well-known/ai-catalog.json
+agent_guide = false  # default: off — serves <base>mcp/agents.md
+```
+
+- **Server Card (`<base>mcp/server-card`):** Public by default (`application/mcp-server-card+json`),
+  served with `Access-Control-Allow-Origin: *`, `Cache-Control: public, max-age=3600`, `ETag`, and
+  `304`. It exposes the workspace's display name and MCP endpoint URL to anyone who can reach the
+  server, and discloses no package version, tools, instances, projects, or members. Set
+  `server_card = false` if the workspace name itself must remain private.
+- **AI Catalog (`/.well-known/ai-catalog.json`):** Off by default (`404` without CORS). Turn on
+  only when you want automated domain-level discovery to point clients to the Server Card.
+- **Agent Guide (`<base>mcp/agents.md`):** Off by default (`404` without CORS). When enabled,
+  generates plain Markdown documenting OAuth 2.1 connection steps, scopes, and the hosted MCP
+  command list (no app commands or mounted instances).
+
+`endpoints/loam/packages/host/server.json` describes Loam's OCI image for the MCP Registry schema
+(`2025-12-11`), never a private deployment. Its namespace and image coordinates are placeholders
+until publication is admitted (D112).
+
+## 3. Desktop installers (`loam-desktop`)
+
+The `loam-desktop.yml` workflow builds unsigned installers and SHA-256 checksums for Linux (`.deb`,
+`.AppImage`), Windows (`.msi`), and macOS (`.app`, `.dmg`) using
+`pnpm --filter @lushly-dev/loam-desktop build:installers`. Because code signing and notarization
+require platform identities only a distributor can hold, `build:installers` (`build-installers.mjs`)
+is strictly for unsigned quarantine/CI builds: it strips all `APPLE_*` and `TAURI_SIGNING_*`
+environment variables and passes `--no-sign` to `tauri build`.
+
+To build signed, updatable installers for your own distribution:
+
+1. Generate a Tauri updater keypair
+   (`pnpm --filter @lushly-dev/loam-desktop exec tauri signer generate`) and export both compile-time
+   environment variables read by Loam's Rust updater (`src-tauri/src/updater.rs`; the updater stays
+   off unless both are set):
+   - `LOAM_UPDATER_PUBKEY`: the base64-encoded minisign public key.
+   - `LOAM_UPDATER_ENDPOINT`: the `https://` URL of your update feed (`latest.json`).
+2. Supply platform and updater signing credentials in your build environment and a Tauri config
+   override JSON file (`override.json`, placed in `endpoints/loam/packages/desktop/` or passed by
+   absolute path) with `{ "bundle": { "createUpdaterArtifacts": true } }`:
+   - **macOS:** `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, and
+     App Store Connect notarization credentials (`APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID` or
+     API key).
+   - **Windows (Authenticode):** add `bundle.windows.certificateThumbprint` or
+     `bundle.windows.signCommand` to `override.json`.
+   - **Updater bundle signing (minisign):** `TAURI_SIGNING_PRIVATE_KEY` (and
+     `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if encrypted).
+3. Build the workspace packages, bundled web site, third-party notices, and signed Tauri bundles on
+   each target OS (always include `--config dist-notices/tauri.notices.json` so third-party notices
+   are packaged beside the app):
+
+   ```sh
+   pnpm -F "@lushly-dev/loam-desktop..." -F "!@lushly-dev/loam-host" build
+   pnpm --filter @lushly-dev/loam-desktop build:site
+   pnpm --filter @lushly-dev/loam-desktop build:notices
+   pnpm --filter @lushly-dev/loam-desktop exec tauri build \
+     --config dist-notices/tauri.notices.json \
+     --config override.json \
+     -- --locked
+   ```
+
+   Then publish the signed installers and HTTPS `latest.json` updater feed.
+
+For local desktop data storage, backups, and restore procedures, see
+[the desktop store guide](desktop-store.md).

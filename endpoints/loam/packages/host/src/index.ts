@@ -17,6 +17,30 @@ export { hostCheckCommand, hostDoctorCommand, hostHealthCommand } from './comman
 export { type LoadedServerConfig, loadServerConfig, withAbsolutePaths } from './config.js';
 export { PUBLIC_DIRECTORY, SITE_DIRECTORY } from './data.js';
 export {
+	AGENT_GUIDE_MEDIA_TYPE,
+	AI_CATALOG_MEDIA_TYPE,
+	type AiCatalogDocument,
+	type AiCatalogEntry,
+	aiCatalogIdentifier,
+	buildAgentGuide,
+	buildAiCatalog,
+	buildServerCard,
+	buildServerJson,
+	computeEtag,
+	createDiscoveryRoutes,
+	DISCOVERY_CACHE_CONTROL,
+	type DiscoveryCommandSummary,
+	type DiscoveryRoutes,
+	etagMatches,
+	SERVER_CARD_MEDIA_TYPE,
+	SERVER_CARD_SCHEMA_URL,
+	SERVER_JSON_SCHEMA_URL,
+	type ServerCardDocument,
+	type ServerJsonDocument,
+	SUPPORTED_MCP_PROTOCOL_VERSIONS,
+	serverCardName,
+} from './discovery.js';
+export {
 	BACKUP_FILES,
 	type DataFile,
 	type DoctorBinding,

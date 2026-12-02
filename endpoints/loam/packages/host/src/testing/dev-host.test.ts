@@ -46,6 +46,7 @@ async function inProcess(): Promise<{ launch: Launcher; calls: Call[] }> {
 			...(testOAuth ? { testOAuth } : {}),
 			...(extra?.modules ? { modules: extra.modules } : {}),
 			...(extra?.copilot ? { copilot: extra.copilot } : {}),
+			...(extra?.discovery ? { discovery: extra.discovery } : {}),
 		});
 		logs.push(`ready ${profile.origin}`);
 		const { origin, sandboxOrigin, spki, certificate, mail, data } = profile;
@@ -102,6 +103,39 @@ describe('startDevHost, in-process (5.2)', () => {
 		expect(calls[0]?.extra).toEqual({ copilot });
 		// `[copilot]` needs the sandbox, with no view app (10.2.2).
 		expect(host.sandboxOrigin).toMatch(/^https:\/\/127\.0\.0\.1:\d+$/);
+	});
+
+	it('P6-H11: passes `discovery` to the profile, across a restart (11.5)', async () => {
+		const discovery = { server_card: false, ai_catalog: true, agent_guide: true };
+		const { host, calls } = await start({ config: PROVIDER, discovery });
+		expect(calls[0]?.extra).toEqual({ discovery });
+
+		const checkRoutes = async () => {
+			const url = new URL(host.origin);
+			const port = Number(url.port);
+			const card = await raw(port, '/mcp/server-card', { tls: true, host: url.host });
+			expect(card.status).toBe(404);
+			expect(card.headers['access-control-allow-origin']).toBeUndefined();
+
+			const catalog = await raw(port, '/.well-known/ai-catalog.json', {
+				tls: true,
+				host: url.host,
+			});
+			expect(catalog.status).toBe(200);
+			expect(JSON.parse(catalog.body)).toEqual({
+				specVersion: '1.0',
+				entries: [],
+			});
+
+			const guide = await raw(port, '/mcp/agents.md', { tls: true, host: url.host });
+			expect(guide.status).toBe(200);
+			expect(guide.body).toContain('OAuth 2.1');
+		};
+
+		await checkRoutes();
+		await host.restart();
+		expect(calls[1]?.extra).toEqual({ discovery });
+		await checkRoutes();
 	});
 
 	it('bootstraps the organization and seeds its people before the profile starts, through bootstrap --dev (5.2, 3.7)', async () => {

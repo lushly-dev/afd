@@ -34,6 +34,7 @@ export const childLauncher: Launcher = (
 				...(testOAuth ? { testOAuth } : {}),
 				...(extra?.modules?.length ? { modules: extra.modules } : {}),
 				...(extra?.copilot ? { copilot: extra.copilot } : {}),
+				...(extra?.discovery ? { discovery: extra.discovery } : {}),
 			}),
 		],
 		{

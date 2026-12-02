@@ -30,6 +30,7 @@ import { Hono } from 'hono';
 import { unlessClosing } from './body.js';
 import { checkHost, copilotProvidersOf } from './check.js';
 import { ensureDataDirectory, writeSite } from './data.js';
+import type { DiscoveryRoutes } from './discovery.js';
 import { HostError, type HostFinding } from './errors.js';
 import { authorityOf, gate, type NodeListener, originAllowed } from './gate.js';
 import {
@@ -259,6 +260,8 @@ function shellApp(options: {
 	pages: Pages;
 	provider: HostProvider | undefined;
 	mcp: HostedMcp | undefined;
+	/** Enabled M4 discovery documents (11.5); undefined in a `local` deployment. */
+	discovery: DiscoveryRoutes | undefined;
 	/** Each registered module's handler, by its name. */
 	modules: ReadonlyMap<string, ModuleRouteHandler>;
 	/** Every configured module's name, mounted or not: one a `local` deployment does not mount answers 404. */
@@ -268,7 +271,8 @@ function shellApp(options: {
 	/** Whether structured request logging is active (records authenticated human actor on provider calls). */
 	logActive: boolean;
 }): Hono<Env> {
-	const { base, pages, provider, mcp, modules, moduleNames, origin, logActive } = options;
+	const { base, pages, provider, mcp, discovery, modules, moduleNames, origin, logActive } =
+		options;
 	const providerPrefix = provider ? `${provider.path}/` : undefined;
 	// RFC 8414's path insertion for the issuer `<origin><base><identity.path>` (A2), at the origin's root.
 	const rootMetadata = provider
@@ -284,7 +288,7 @@ function shellApp(options: {
 	app.all('*', async (c) => {
 		const path = rawPath(c.env.incoming);
 		const method = c.req.method;
-		// The well-known documents first, most specific (3.4's order), each `GET` only and public.
+		// The well-known documents first, most specific (3.4's order).
 		if (mcp && protectedResource.has(path)) {
 			if (method !== 'GET') return mcpNotFound('no-cache');
 			mcp.metadata(c.env.incoming, c.env.outgoing);
@@ -300,6 +304,11 @@ function shellApp(options: {
 					'no-cache'
 				);
 			return rootMetadataAnswer(provider, c.req.raw);
+		}
+		if (path === '/.well-known/ai-catalog.json') {
+			return (
+				discovery?.match(path, method, c.req.header('if-none-match')) ?? mcpNotFound('no-cache')
+			);
 		}
 		if (!path.startsWith(base)) return notFound();
 		// The provider's routes, `GET` and `POST` as Better Auth serves them (3.4, 3.7); nothing else under its path
@@ -317,13 +326,18 @@ function shellApp(options: {
 					})
 				: notFound('no-store');
 		}
+		// `<base>mcp/server-card` and `<base>mcp/agents.md` (11.5): most specific before `<base>mcp`.
+		if (rest === 'mcp/server-card' || rest === 'mcp/agents.md') {
+			return (
+				discovery?.match(path, method, c.req.header('if-none-match')) ?? mcpNotFound('no-cache')
+			);
+		}
 		// `<base>mcp` (3.6): `POST`, and `GET` and `DELETE` as AFD's handler answers them; nothing reads the body first.
 		if (rest === 'mcp' && mcp && (method === 'POST' || method === 'GET' || method === 'DELETE')) {
 			mcp.route(c.env.incoming, c.env.outgoing, rawSearch(c.env.incoming));
 			return RESPONSE_ALREADY_SENT;
 		}
-		// The routes of later steps, and `<base>mcp` in a `local` deployment: the shell's routes only (3.3). The server
-		// card and the guide below `<base>mcp/` are step 10's.
+		// Any other path under `<base>mcp/`, and `<base>mcp` in a `local` deployment: 404 (3.3, 3.4).
 		if (rest === 'mcp' || rest.startsWith('mcp/')) return mcpNotFound();
 		// The trust-record transport (6.2): every method reaches it, and anything but its `POST` is refused there.
 		if (rest === 'api/kernel/call' && mcp) {
@@ -761,6 +775,19 @@ async function construct(
 		}
 		origin = server.origin;
 		sandboxOrigin = server.sandbox?.origin ?? null;
+		const workspace = checked.analysis?.workspace;
+		let discovery: DiscoveryRoutes | undefined;
+		if (mcp && provider && workspace) {
+			const { createDiscoveryRoutes } = await import('./discovery.js');
+			discovery = createDiscoveryRoutes({
+				discovery: read.discovery,
+				origin: server.origin,
+				basePath: base,
+				workspace,
+				providerPath: provider.path,
+				commands: mcp.commands.map(({ name, description }) => ({ name, description })),
+			});
+		}
 		listeners = [
 			{
 				listen: server.listen,
@@ -773,6 +800,7 @@ async function construct(
 							pages,
 							provider,
 							mcp,
+							discovery,
 							modules: routes,
 							moduleNames: new Set(modules.map(({ name }) => name)),
 							origin: server.origin,

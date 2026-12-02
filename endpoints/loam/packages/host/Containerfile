@@ -20,7 +20,7 @@ COPY . .
 RUN pnpm install --frozen-lockfile --ignore-scripts --filter "@lushly-dev/loam-web..." --filter "@lushly-dev/loam-host..." \
  && pnpm -F "@lushly-dev/loam-web..." -F "@lushly-dev/loam-host..." build \
  && pnpm -F @lushly-dev/loam-host deploy --prod /out \
- && rm -rf /out/src /out/dist/testing /out/Containerfile* /out/tsconfig*.json /out/vitest.config.ts /out/pnpm-lock.yaml /out/pnpm-workspace.yaml \
+ && rm -rf /out/src /out/test /out/scripts /out/server.json /out/dist/testing /out/Containerfile* /out/tsconfig*.json /out/vitest.config.ts /out/pnpm-lock.yaml /out/pnpm-workspace.yaml \
  && find /out/node_modules/.pnpm -maxdepth 5 -type d \( -name 'src' -o -name 'test' -o -name 'tests' -o -name 'coverage' -o -name 'scripts' \) -path '*/@lushly-dev+*' -exec rm -rf {} + \
  && find /out -type f \( -name '*.tsbuildinfo' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' -o -name 'tsconfig*.json' -o -name 'vitest*.ts' -o \( -name '*.md' ! -iname 'licen[cs]e*' ! -iname 'notice*' ! -iname 'copying*' \) \) -delete
 
