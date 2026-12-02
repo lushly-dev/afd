@@ -1015,6 +1015,7 @@ fn prepare(
             .map(|decl| (decl.kind.clone(), decl.clone()))
             .collect(),
         records_default_access: instance.records_default_access,
+        records_writers: instance.records_writers.clone(),
         meaning: Arc::clone(inputs.meaning),
     });
     let pack_check = resolved.compiled.as_ref().map(|plugin| {

@@ -171,23 +171,7 @@ pub(crate) fn embed_match_texts(
     Ok(out)
 }
 
-/// The principal strings the space's person decides as (section 6.1, check 3): the configured
-/// `person`, and the principal `[principal.equivalents]` maps it to. A caller is the person
-/// when its effective principal is one of them, and a stored decision or mark counts only when
-/// its `by` is one of them.
-pub(crate) fn person_identities(
-    config: &crate::workspace::Config,
-    person: Option<&str>,
-) -> Vec<String> {
-    let Some(person) = person else {
-        return Vec::new();
-    };
-    let mut identities = vec![person.to_owned()];
-    if let Some(target) = config.principal.equivalents.get(person) {
-        identities.push(target.clone());
-    }
-    identities
-}
+pub(crate) use crate::access::person_identities;
 
 /// Withhold who affirmed a record, and how they were proven beyond the level, from a reader
 /// who is neither the operator nor the space's person (section 6.5): such a reader keeps when

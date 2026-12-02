@@ -124,6 +124,9 @@ pub(crate) struct Shared {
         allow(dead_code)
     )]
     pub(crate) records_default_access: crate::workspace::DefaultAccess,
+    /// `[plugins.<id>.grants.records_write] writers` (Ideas I1-1b): who may write records
+    /// under this instance's `records_write` grant.
+    pub(crate) records_writers: crate::workspace::RecordsWriters,
     /// Loaded embedding models and per-kind eval gate states (sections 9 and 10).
     #[cfg_attr(
         not(any(feature = "store-embedded", feature = "store-postgres")),
@@ -596,6 +599,7 @@ impl CallServices {
             prompts: Arc::new(std::sync::OnceLock::new()),
             records: BTreeMap::new(),
             records_default_access: crate::workspace::DefaultAccess::Private,
+            records_writers: crate::workspace::RecordsWriters::Any,
             meaning,
         });
         Self {

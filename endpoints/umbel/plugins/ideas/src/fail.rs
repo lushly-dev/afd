@@ -152,6 +152,12 @@ pub(crate) fn host(error: &HostError) -> Outcome {
                     "Have the space's person confirm it on the review page or at a terminal",
                 )
                 .with_error_details(json!({ "host": host })),
+                Some(host @ "STORE_WRITE_NOT_ALLOWED") => failure(
+                    "FORBIDDEN",
+                    "the caller may not write ideas in this space",
+                    "Write to your own space, or ask the operator to grant write access under [plugins.ideas.grants.records_write] in umbel.toml.",
+                )
+                .with_error_details(json!({ "host": host })),
                 Some(host) => failure(
                     "SERVICE_UNAVAILABLE",
                     "the host refused a record operation",

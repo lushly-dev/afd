@@ -24,11 +24,11 @@ Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for 
 
   - R3, the first release: not started ([#3625](https://github.com/lushly-dev/afd/issues/3625)); the owner's step.
 
-  - I1, the configuration for several people: written 2026-12-01 in [Ideas specification](plugins/ideas/spec.md#amendments-from-step-i1) (sections 9 and 11.4 amended, approach posted on [#3627](https://github.com/lushly-dev/afd/issues/3627)) in [#3725](https://github.com/lushly-dev/afd/pull/3725); awaiting owner approval of I1-1b (who may write) before I1b/I2 starts.
+  - I1, the configuration for several people: merged 2026-12-01 in [#3725](https://github.com/lushly-dev/afd/pull/3725) ([Ideas specification](plugins/ideas/spec.md#amendments-from-step-i1), [#3627](https://github.com/lushly-dev/afd/issues/3627)); owner approved I1-1b on 2026-12-01.
 
-  - I1b, a host change I1 asks for: proposed by I1-1b (`records_write.writers` at `CallServices::writing`, `plugins/ideas/src/fail.rs` `FORBIDDEN` mapping, and hosted doctor warning), awaiting owner approval ([#3627](https://github.com/lushly-dev/afd/issues/3627)).
+  - I1b, a host change I1 asks for: implemented 2026-12-01 in [#3762](https://github.com/lushly-dev/afd/pull/3762) (`records_write.writers` in `config_version = 9` at `CallServices::writing`, `plugins/ideas/src/fail.rs` `FORBIDDEN` mapping, `auth.principals` check, and hosted `plugins.grants` doctor warning; [#3627](https://github.com/lushly-dev/afd/issues/3627)).
 
-  - I2, the two-person test and the README: not started ([#3627](https://github.com/lushly-dev/afd/issues/3627)).
+  - I2, the two-person test and the README: implemented 2026-12-01 in [#3762](https://github.com/lushly-dev/afd/pull/3762) (`first-party/tests/it/exit_hosted/ideas.rs` running the hosted multi-person config in `plugins/ideas/README.md` under `auth.mode = "oauth"` in `umbel.yml`'s `hosted` job; [#3627](https://github.com/lushly-dev/afd/issues/3627)).
 
   - I3, a private idea in a shared space: not planned. The owner decided F4 on 2026-11-30: not now, and again
     after a team has used a shared space ([#3628](https://github.com/lushly-dev/afd/issues/3628)).

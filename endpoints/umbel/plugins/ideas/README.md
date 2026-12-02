@@ -194,6 +194,106 @@ key, or the pasted text keeps replacing both. It is the specification's section 
 It does not tell an agent to call `ideas-guide` first: in phase 0.10 that led one model to call it
 before every request.
 
+## A hosted instance for several people
+
+Several people sharing one hosted instance (`auth.mode = "oauth"`), each with a space of their own
+that colleagues may read, and one `ideas` instance serving them all (the specification, section
+11.4, "Several people on one hosted instance"):
+
+```toml
+config_version = 9
+default_space = "team"
+
+[principal]
+local_id = "idp/ada"
+
+[http]
+public_url = "https://ideas.example.com/mcp"
+allowed_hosts = ["ideas.example.com"]
+
+[http.tls]
+cert = "tls/cert.pem"
+key = "tls/key.pem"
+
+[auth]
+mode = "oauth"
+
+[auth.namespaces.idp]
+person = { issuer = "idp", client_id = "umbel-person-page", client_secret_env = "UMBEL_PERSON_CLIENT_SECRET", acr_values = ["phr"], uv_amr = ["pin"] }
+
+[auth.issuers.idp]
+issuer = "https://idp.example.com"
+namespace = "idp"
+access_tokens = false
+
+[auth.issuers.as]
+issuer = "https://auth.example.com"
+namespace = "idp"
+algorithms = ["ES256", "RS256"]
+
+[access.groups.team]
+members = ["human:idp/ada", "human:idp/bo"]
+
+# Concrete default space not granted to ideas records_write, so an omitted space never writes
+# into someone else's space.
+[spaces.team]
+readers = ["group:team"]
+
+[spaces.ada]
+person = "human:idp/ada"
+readers = ["human:idp/ada", "group:team"]
+
+[spaces.bo]
+person = "human:idp/bo"
+readers = ["human:idp/bo", "group:team"]
+
+[plugins]
+enabled = ["ideas"]
+
+[plugins.ideas]
+source = "compiled:ideas"
+
+# default_access = "space" lets colleagues read each person's ideas; writers = "person" keeps
+# each space writable only by its configured person (and the sealed CLI operator), even when
+# the sign-in provider mints unqualified umbel:write / umbel:approve scopes.
+[plugins.ideas.grants.records_write]
+allow = ["ada", "bo"]
+default_access = "space"
+writers = "person"
+
+[person]
+decision_ttl_s = 3600
+
+[mcp]
+confirmations = "require-human"
+first_class_tools = ["ideas-capture", "ideas-ask", "ideas-guide"]
+```
+
+Check the workspace with `umbel-first-party --workspace ~/team-ideas workspace doctor` and serve it
+over HTTPS:
+
+```sh
+umbel-first-party --workspace ~/team-ideas serve --http
+```
+
+- **Writer separation:** `writers = "person"` (`config_version = 9`) enforces write separation in
+  the host across capture, staging, unstaging and review apply. Where your provider supports
+  per-person, per-space scopes, also grant each person `umbel:write:<person>`,
+  `umbel:approve:<person>` and `umbel:read:<colleague>` as defense in depth. In hosted modes,
+  `workspace doctor` warns (`plugins.grants`) if a space with `person` and extra `readers` has no
+  `writers` rule.
+- **Assurance levels:** leave `spaces.<person>.verified_levels` at its default
+  (`["terminal", "verified"]`) on standard OIDC EAP providers. On a declared-rule provider (such as
+  Entra, once auth profiles land), set `verified_levels = ["terminal", "verified", "declared"]` on
+  each person's space so `ideas-ask` with `verifiedOnly: true` returns their affirmed ideas.
+- **Reading a colleague's space:** pass `verifiedOnly: true` to `ideas-ask` when representing or
+  quoting another person's views. If reading without `verifiedOnly`, mark every id in
+  `attention.seeds` as an unreviewed seed not yet affirmed by that person.
+
+`first-party/tests/it/exit_hosted/ideas.rs` runs this exact configuration under `auth.mode = "oauth"`
+with two people (`ada` and `bo`) and verifies cross-person reads, `verifiedOnly` filtering,
+refused cross-person writes/staging/apply, and omitted-space writes.
+
 ## Leaving with everything
 
 `ideas-export` answers pages of at most 1000 items; a writer of files keeps each page:

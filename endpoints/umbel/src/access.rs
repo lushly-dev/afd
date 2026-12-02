@@ -136,19 +136,29 @@ fn readers_admit(
         })
 }
 
-/// Whether `caller` reads everyone's usage events (phase 5 section 12.1, `usage.readers`): an
-/// entry names it, a legacy principal it stands for (4.6), or a group that holds it by a named
-/// member or its own token's claims (4.5). A group's `*` member stands for no one here: usage is
-/// everyone's own, and only callers the configuration names read everyone's. The operator reads
-/// everyone's too; that is the caller's to add ([`Caller::is_operator`]).
+/// The principal strings a space's configured `person` stands for (records host section 6.1,
+/// check 3): the configured `person`, and the principal `[principal.equivalents]` maps it to.
 #[must_use]
-pub fn reads_everyones_usage(config: &Config, caller: &Caller) -> bool {
+pub(crate) fn person_identities(config: &Config, person: Option<&str>) -> Vec<String> {
+    let Some(person) = person else {
+        return Vec::new();
+    };
+    let mut identities = vec![person.to_owned()];
+    if let Some(target) = config.principal.equivalents.get(person) {
+        identities.push(target.clone());
+    }
+    identities
+}
+
+/// Whether `caller` matches any named principal or group in `entries`: an entry names it, a
+/// legacy principal it stands for (4.6), or a group that holds it by a named member or its own
+/// token's claims (4.5). Neither `*` nor a group's `*` member admits anyone here.
+#[must_use]
+pub fn matches_named_entries(config: &Config, caller: &Caller, entries: &[String]) -> bool {
     if caller.identities.is_empty() {
         return false;
     }
-    config
-        .usage
-        .readers
+    entries
         .iter()
         .filter_map(|entry| ReaderEntry::parse(entry).ok())
         .any(|entry| match entry {
@@ -169,6 +179,16 @@ pub fn reads_everyones_usage(config: &Config, caller: &Caller) -> bool {
                         })
             }
         })
+}
+
+/// Whether `caller` reads everyone's usage events (phase 5 section 12.1, `usage.readers`): an
+/// entry names it, a legacy principal it stands for (4.6), or a group that holds it by a named
+/// member or its own token's claims (4.5). A group's `*` member stands for no one here: usage is
+/// everyone's own, and only callers the configuration names read everyone's. The operator reads
+/// everyone's too; that is the caller's to add ([`Caller::is_operator`]).
+#[must_use]
+pub fn reads_everyones_usage(config: &Config, caller: &Caller) -> bool {
+    matches_named_entries(config, caller, &config.usage.readers)
 }
 
 /// The principal strings a caller stands for: its effective principal, then each legacy

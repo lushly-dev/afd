@@ -1647,6 +1647,93 @@ fn the_version_4_config_examples_open_in_the_host_too() {
 }
 
 #[test]
+fn records_write_writers_validates_in_v9_and_refuses_older_versions_or_wildcards() {
+    let v9 = validator("workspace-config.v9");
+    let v8 = validator("workspace-config.v8");
+    let with_writers = |version: u32, writers: Value| {
+        json!({
+            "config_version": version,
+            "default_space": "ada",
+            "spaces": {
+                "ada": { "person": "human:ada" },
+                "bo": { "person": "human:bo" },
+            },
+            "access": {
+                "groups": {
+                    "team": { "members": ["human:ada", "human:bo"] },
+                },
+            },
+            "plugins": {
+                "enabled": ["ideas"],
+                "ideas": {
+                    "grants": {
+                        "records_write": {
+                            "allow": ["ada", "bo"],
+                            "default_access": "space",
+                            "writers": writers,
+                        },
+                    },
+                },
+            },
+        })
+    };
+
+    for ok in [
+        with_writers(9, json!("person")),
+        with_writers(
+            9,
+            json!({ "ada": ["human:ada"], "bo": ["human:bo", "group:team"] }),
+        ),
+        with_writers(9, json!({ "ada": [] })),
+    ] {
+        assert!(v9.is_valid(&ok), "v9 schema rejected {ok}");
+        ConfigFile::parse(&as_toml(&ok))
+            .and_then(|file| file.into_config(Path::new("/w/example")))
+            .unwrap_or_else(|e| panic!("host rejected {ok}: {e}"));
+    }
+
+    // Version 8 refuses `writers` in both the schema and the host, naming config_version = 9.
+    let too_old = with_writers(8, json!("person"));
+    assert!(!v8.is_valid(&too_old), "v8 schema accepted {too_old}");
+    let err = ConfigFile::parse(&as_toml(&too_old))
+        .and_then(|file| file.into_config(Path::new("/w/example")))
+        .unwrap_err();
+    assert!(err.message().contains("needs config_version = 9"), "{err}");
+
+    // Bad values refused by both schema and host.
+    for bad in [
+        with_writers(9, json!("everyone")),
+        with_writers(9, json!(["human:ada"])),
+        with_writers(9, json!({ "ada": ["*"] })),
+        with_writers(9, json!({ "ada": ["human:ada", "human:ada"] })),
+        with_writers(9, json!({ "NOT_A_SPACE": ["human:ada"] })),
+    ] {
+        assert!(!v9.is_valid(&bad), "v9 schema accepted {bad}");
+        let parsed = ConfigFile::parse(&as_toml(&bad))
+            .and_then(|file| file.into_config(Path::new("/w/example")));
+        assert!(parsed.is_err(), "host accepted {bad}");
+    }
+
+    // Undeclared space or group, and invalid writer entry (message must not suggest `*`).
+    for bad_ref in [
+        with_writers(9, json!({ "ghost": ["human:ada"] })),
+        with_writers(9, json!({ "ada": ["group:ghost"] })),
+    ] {
+        let parsed = ConfigFile::parse(&as_toml(&bad_ref))
+            .and_then(|file| file.into_config(Path::new("/w/example")));
+        assert!(parsed.is_err(), "host accepted {bad_ref}");
+    }
+    let invalid_entry = with_writers(9, json!({ "ada": ["not-a-principal"] }));
+    let err = ConfigFile::parse(&as_toml(&invalid_entry))
+        .and_then(|file| file.into_config(Path::new("/w/example")))
+        .unwrap_err();
+    assert!(
+        !err.message().contains("\"*\""),
+        "error message must not suggest `*`: {err}"
+    );
+}
+
+#[test]
 fn record_probes_and_eval_report_schemas_refuse_invalid_shapes() {
     let probes = validator("record-probes.v1");
     let (_, base_probes) = examples("record-probes.v1").remove(0);

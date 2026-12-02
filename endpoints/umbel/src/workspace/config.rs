@@ -32,7 +32,8 @@ use super::person::{AssuranceLevel, PersonConfig, SPACE_KEYS_V7, TOP_KEYS_V7, ve
 use super::plugins_config::{
     GRANT_KEYS, INSTANCE_JOURNAL_ENTRY_KEYS, INSTANCE_JOURNAL_KEYS, INSTANCE_KEYS,
     INSTANCE_KEYS_V3, INSTANCE_KEYS_V7, INSTANCE_RESERVED, LIMITS_KEYS, MEMORY_WRITE_GRANT_KEYS,
-    MEMORY_WRITE_GRANT_KEYS_V5, RECORDS_WRITE_GRANT_KEYS_V6, is_env_name,
+    MEMORY_WRITE_GRANT_KEYS_V5, RECORDS_WRITE_GRANT_KEYS_V6, RECORDS_WRITE_GRANT_KEYS_V9,
+    is_env_name,
 };
 use super::records::{
     COLLECTION_KEYS_V6, MeaningConfig, ModelConfig, SPACE_KEYS_V6, SpaceStanding, TOP_KEYS_V6,
@@ -677,6 +678,8 @@ impl ConfigFile {
                                 MEMORY_WRITE_GRANT_KEYS_V5
                             } else if version >= 4 && grant == "memory_write" {
                                 MEMORY_WRITE_GRANT_KEYS
+                            } else if version >= 9 && grant == "records_write" {
+                                RECORDS_WRITE_GRANT_KEYS_V9
                             } else if version >= 6 && grant == "records_write" {
                                 RECORDS_WRITE_GRANT_KEYS_V6
                             } else {
@@ -709,7 +712,7 @@ impl ConfigFile {
         let plugins = self.plugins()?;
         let rest = self.rest()?;
         let http = self.http()?;
-        check_declared_groups(&spaces, &rest.access)?;
+        check_declared_groups(&spaces, Some(&plugins), &rest.access)?;
         check_collection_roots(&spaces, root)?;
         check_meaning_models(&spaces, &rest.models)?;
         // Section 3's first rule, as written and, for the roots that exist, as resolved.
@@ -765,11 +768,12 @@ impl ConfigFile {
         let rest = self.rest()?;
         self.record_quota(rest.auth.mode.is_hosted())?;
         if let Ok((spaces, _)) = self.spaces() {
-            check_declared_groups(&spaces, &rest.access)?;
+            let plugins = self.plugins().ok();
+            check_declared_groups(&spaces, plugins.as_ref(), &rest.access)?;
             check_meaning_models(&spaces, &rest.models)?;
             self.backends(&spaces, rest.auth.mode)?;
-            if let Ok(plugins) = self.plugins() {
-                check_own_collections(&spaces, &command_writable(&spaces, &plugins, root))?;
+            if let Some(plugins) = &plugins {
+                check_own_collections(&spaces, &command_writable(&spaces, plugins, root))?;
             }
         }
         if let Ok(http) = self.http() {
@@ -1444,6 +1448,7 @@ fn check_glob(pattern: &str) -> Result<(), String> {
 /// Every group that `readers` or a collection's access set names must be declared.
 fn check_declared_groups(
     spaces: &[SpaceConfig],
+    plugins: Option<&PluginsConfig>,
     access: &AccessConfig,
 ) -> Result<(), WorkspaceError> {
     let declared = |id: &str| access.groups.iter().any(|group| group.id == id);
@@ -1471,6 +1476,9 @@ fn check_declared_groups(
                 }
             }
         }
+    }
+    if let Some(plugins) = plugins {
+        plugins.check_records_writer_groups(declared)?;
     }
     Ok(())
 }

@@ -666,6 +666,183 @@ fn a_denied_grant_fails_the_load_when_required_and_is_withheld_when_optional() {
     assert_eq!(status(&report, "plugins.grants"), CheckStatus::Warn);
 }
 
+#[test]
+fn hosted_records_write_warns_when_person_space_has_extra_readers_without_writers() {
+    let make_hosted = |mode: &str, readers: &str, writers_line: &str| {
+        format!(
+            r#"config_version = 9
+default_space = "ada"
+
+[principal]
+local_id = "corp/ada"
+
+[mcp]
+confirmations = "require-human"
+
+[http]
+public_url = "https://umbel.example.com/mcp"
+allowed_hosts = ["umbel.example.com"]
+
+[auth]
+mode = "{mode}"
+
+[auth.namespaces.corp]
+
+[auth.issuers.as]
+issuer = "https://as.example.com"
+namespace = "corp"
+
+[access.groups.team]
+members = ["human:corp/ada", "human:corp/bo"]
+
+[spaces.ada]
+person = "human:corp/ada"
+readers = {readers}
+
+[plugins]
+enabled = ["ideas"]
+
+[plugins.ideas]
+source = "compiled:ideas"
+
+[plugins.ideas.grants.records_write]
+allow = ["ada"]
+default_access = "space"
+{writers_line}
+"#
+        )
+    };
+
+    // Hosted with extra readers and no writers rule: warns.
+    let (_dir, root) = workspace(&make_hosted(
+        "oauth",
+        "[\"human:corp/ada\", \"group:team\"]",
+        "",
+    ));
+    let report = doctor::run(&root);
+    let found = check(&report, "plugins.grants");
+    assert_eq!(found.status, CheckStatus::Warn, "{}", found.message);
+    assert!(
+        found.message.contains("ada") && found.message.contains("no writers rule"),
+        "{}",
+        found.message
+    );
+    assert!(
+        found
+            .suggestion
+            .as_deref()
+            .unwrap()
+            .contains("writers = \"person\""),
+        "{:?}",
+        found.suggestion
+    );
+
+    // Hosted with writers = "person": passes.
+    let (_dir, root) = workspace(&make_hosted(
+        "oauth",
+        "[\"human:corp/ada\", \"group:team\"]",
+        "writers = \"person\"",
+    ));
+    let report = doctor::run(&root);
+    assert_eq!(status(&report, "plugins.grants"), CheckStatus::Pass);
+
+    // Hosted with readers limited to the space's person alone (including a legacy equivalent
+    // mapped to that person): passes even without writers.
+    let (_dir, root) = workspace(&make_hosted("oauth", "[\"human:corp/ada\"]", ""));
+    let report = doctor::run(&root);
+    assert_eq!(status(&report, "plugins.grants"), CheckStatus::Pass);
+
+    let with_equiv = format!(
+        "{}\n[principal.equivalents]\n\"human:ada-legacy\" = \"human:corp/ada\"\n",
+        make_hosted("oauth", "[\"human:ada-legacy\"]", "")
+    );
+    let (_dir, root) = workspace(&with_equiv);
+    let report = doctor::run(&root);
+    assert_eq!(status(&report, "plugins.grants"), CheckStatus::Pass);
+
+    // Gateway hosted mode also warns when a person space has extra readers and no writers rule.
+    let gateway_config = r#"config_version = 9
+default_space = "ada"
+
+[principal]
+local_id = "corp/ada"
+
+[mcp]
+confirmations = "require-human"
+
+[http]
+public_url = "https://umbel.example.com/mcp"
+allowed_hosts = ["umbel.example.com"]
+
+[auth]
+mode = "gateway"
+
+[auth.namespaces.corp]
+
+[auth.gateway]
+alias = "gw"
+issuer = "https://gw.example.com"
+namespace = "corp"
+keys = "gw/jwks.json"
+client_cert_sha256 = []
+max_scopes = ["umbel:read", "umbel:write"]
+
+[access.groups.team]
+members = ["human:corp/ada", "human:corp/bo"]
+
+[spaces.ada]
+person = "human:corp/ada"
+readers = ["human:corp/ada", "group:team"]
+
+[plugins]
+enabled = ["ideas"]
+
+[plugins.ideas]
+source = "compiled:ideas"
+
+[plugins.ideas.grants.records_write]
+allow = ["ada"]
+default_access = "space"
+"#;
+    let (_dir, root) = workspace(gateway_config);
+    let report = doctor::run(&root);
+    let gw_grants = check(&report, "plugins.grants");
+    assert_eq!(gw_grants.status, CheckStatus::Warn, "{}", gw_grants.message);
+    assert!(gw_grants.message.contains("ada"), "{}", gw_grants.message);
+
+    // Local mode (auth.mode = "none") with extra readers and no writers rule: passes.
+    let (_dir, root) = workspace(&make_hosted(
+        "none",
+        "[\"human:corp/ada\", \"group:team\"]",
+        "",
+    ));
+    let report = doctor::run(&root);
+    assert_eq!(status(&report, "plugins.grants"), CheckStatus::Pass);
+
+    // auth.principals catches an un-namespaced orphan principal in records_write.writers.
+    let (_dir, root) = workspace(&make_hosted(
+        "oauth",
+        "[\"human:corp/ada\", \"group:team\"]",
+        "writers = { ada = [\"human:orphan\"] }",
+    ));
+    let report = doctor::run(&root);
+    let principals = check(&report, "auth.principals");
+    assert_eq!(
+        principals.status,
+        CheckStatus::Fail,
+        "{}",
+        principals.message
+    );
+    assert!(
+        principals.message.contains("human:orphan")
+            && principals
+                .message
+                .contains("plugins.ideas.grants.records_write.writers.ada"),
+        "{}",
+        principals.message
+    );
+}
+
 // ── plugins.packs and plugins.skills ───────────────────────────────────────────────────────────
 
 fn pack_workspace() -> (tempfile::TempDir, PathBuf) {
