@@ -375,9 +375,21 @@ class StepBase:
             ),
         )
         cell = self.cell(branch)
+        change_id = entry.get("change")
+        if change_id:
+            self.factory.changes.record_ejection(
+                str(change_id),
+                attempt=entry["attempt"],
+                cause=cause,
+                detail=lines[0],
+                at=self.at,
+                log=log,
+                excused=excuse,
+            )
         ev_machine = (cell or {}).get("machine") or entry.get("machine")
         self.event(
             "ejected",
+            change=change_id,
             branch=branch,
             machine=ev_machine,
             reason=cause,
@@ -406,6 +418,7 @@ class StepBase:
                 if excuse is None and counted_ejections(cell) >= limit:
                     self.event(
                         "ejection-limit",
+                        change=change_id,
                         branch=branch,
                         machine=ev_machine,
                         detail=ejection_detail(cell, limit),

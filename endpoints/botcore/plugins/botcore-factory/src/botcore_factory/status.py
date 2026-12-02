@@ -169,6 +169,13 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
     }
     if effective_slots < configured_slots:
         slots_view["configured"] = configured_slots
+    trunk_view: dict[str, Any] | None = None
+    if world.trunk is not None:
+        base_ref = f"refs/heads/{factory.config.base_branch}"
+        trunk_view = {
+            "main": world.trunk.tip(base_ref),
+            "green": world.trunk.green(),
+        }
     return {
         "runId": lane.get("runId"),
         "host": {"id": host_id, "isLaneHost": is_lane_host, "laneHost": lane_host},
@@ -182,6 +189,7 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
         "webhook": wake.summary(factory, state),
         "draining": bool(lane.get("draining")),
         "slots": slots_view,
+        **({"trunk": trunk_view} if trunk_view is not None else {}),
         **paginate(lists, limit, cursor),
         "waitingOnOwner": waiting_on_owner(state, backlog),
         "dials": dials.values(state["dials"]),

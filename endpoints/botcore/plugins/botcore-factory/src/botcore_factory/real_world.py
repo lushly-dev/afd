@@ -1036,6 +1036,19 @@ def real_world(
         loam_os = HttpLoamOsHost(
             default_workspace(config), explicit_url=getattr(config, "machine_url", None)
         )
+    trunk = None
+    if config is not None and getattr(config, "landing", "github") == "trunk":
+        trunk_repo = getattr(config, "trunk_repo", None)
+        if not trunk_repo:
+            raise WorldError("landing='trunk' requires trunk_repo in [plugins.factory]")
+        from botcore_factory.trunk_git import BareTrunk
+
+        # Note: real-repository cut-over also requires gateway branch-push targeting the trunk
+        # host (tracked separately from T1 job 01 / #3848).
+        trunk = BareTrunk(
+            trunk_repo,
+            owner_emails=getattr(config, "trunk_owner_emails", ()),
+        )
     return World(
         github=github,
         git=CliGit(
@@ -1052,4 +1065,5 @@ def real_world(
         validation_lock=ValidationLock(processes=processes, clock=clock),
         webhook=HttpWebhook(),
         loam_os=loam_os,
+        trunk=trunk,
     )

@@ -16,7 +16,17 @@ from afd import CommandResult, success
 from botcore.host import CommandPolicy
 from pydantic import StrictInt
 
-from botcore_factory import cells, dials, events, foreman, intake, lane_process, queue, status
+from botcore_factory import (
+    cells,
+    dials,
+    events,
+    foreman,
+    intake,
+    lane_process,
+    queue,
+    status,
+    trunk_commands,
+)
 from botcore_factory.runtime import Factory, guarded, paginate
 
 GITHUB = ("gh",)
@@ -61,6 +71,9 @@ POLICIES: dict[str, CommandPolicy] = {
     "lane_drop": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     # Reads T3 Code's usage caches on this machine.
     "plan_list": CommandPolicy(("inspect",)),
+    # Local Trunk: read-only merge check against the trunk tip and indexed change record read.
+    "check_plan": CommandPolicy(("subprocess",), capabilities=GIT),
+    "change_get": CommandPolicy(("inspect",)),
 }
 
 
@@ -335,4 +348,54 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         lane_drop,
         gate_allow,
         plan_list,
+        *_make_trunk_commands(get),
     ]
+
+
+def _make_trunk_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
+    run = executor()
+
+    async def check_plan(worktree: str) -> CommandResult[Any]:
+        """Report the trunk tip, whether ``worktree`` merges cleanly onto it, and any conflicts.
+
+        Args:
+            worktree: Path to the cell's clean worktree on a branch.
+        """
+        return await run(lambda: success(trunk_commands.check_plan(get(), worktree)))
+
+    async def change_get(
+        change: str | None = None,
+        branch: str | None = None,
+        issue: StrictInt | None = None,
+        commit: str | None = None,
+        pr: StrictInt | None = None,
+        include: list[str] | None = None,
+        limit: StrictInt | None = None,
+    ) -> CommandResult[Any]:
+        """Read one permanent change record by change id, branch, issue, commit or pull request.
+
+        Args:
+            change: The change id, e.g. c-102.
+            branch: The branch name; returns the newest change and lists older matches in others.
+            issue: An issue number linked to the change.
+            commit: The landed commit SHA on main.
+            pr: An imported pull request number.
+            include: Optional extra fields to include (e.g. ["body"]).
+            limit: Maximum items per nested list (1 to 500, default 20).
+        """
+        return await run(
+            lambda: success(
+                trunk_commands.change_get(
+                    get(),
+                    change=change,
+                    branch=branch,
+                    issue=issue,
+                    commit=commit,
+                    pr=pr,
+                    include=include,
+                    limit=limit,
+                )
+            )
+        )
+
+    return [check_plan, change_get]

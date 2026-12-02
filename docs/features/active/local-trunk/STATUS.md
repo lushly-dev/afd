@@ -95,7 +95,9 @@ One line for each job, in build order. The number is the scenario file's.
 
 - **Job 01, hear of a conflict at once.** Also the landing core: the change id, the record,
   the candidate and the compare-and-swap.
-  [#3848](https://github.com/lushly-dev/afd/issues/3848). Open.
+  [#3848](https://github.com/lushly-dev/afd/issues/3848). Done in
+  [#3870](https://github.com/lushly-dev/afd/pull/3870): scenario 01 via `scenarios/run.mjs`,
+  bare-repo git/CAS race tests and `botcore-factory` unit tests.
 
 - **Job 02, get a failing change back with the failing unit and its log.** Unit checks stored
   by input digest. [#3849](https://github.com/lushly-dev/afd/issues/3849). Open; waits for

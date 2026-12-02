@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from botcore_factory import records
+from botcore_factory.changes import ChangeStore
 from botcore_factory.claims import Claim, claim_body
 from botcore_factory.fixture_parts import (
     FixtureClock,
@@ -30,6 +31,7 @@ from botcore_factory.fixture_parts import (
     FixtureValidationLock,
     FixtureWebhook,
 )
+from botcore_factory.fixture_trunk import FixtureTrunk
 from botcore_factory.state import StateStore
 from botcore_factory.world import World, WorldError
 
@@ -75,6 +77,12 @@ WORLD_KEYS = frozenset(
         "handoffInbox",  # Pending remote handoff requests by request_id (refs/factory/inbox/*).
         "handoffStatus",  # Published compact lane status snapshot (refs/factory/handoff/status).
         "handoffEjected",  # Published remote ejection artifacts by branch.
+        "trunk",  # Local Trunk bare repo state (epoch, main, green, mirror, standby).
+        "units",  # Local Trunk unit declarations (or Software Factory path->units map).
+        "sharedPaths",  # Local Trunk shared paths.
+        "checks",  # Local Trunk check definitions (fast/slow).
+        "results",  # Local Trunk stored check results by (unit, check, digest).
+        "headConflicts",  # Conflicting paths by commit head, seeded from fixture changes.
     }
 )
 STATE_KEYS = frozenset(
@@ -92,6 +100,7 @@ STATE_KEYS = frozenset(
         "experiments",
         "watching",
         "slots",
+        "changes",
     }
 )
 IGNORED_KEYS = frozenset({"$schema", "app", "description", "version"})
@@ -158,15 +167,54 @@ def open_run(world_path: Path, state_base: Path, fixture: dict[str, Any]) -> tup
     from botcore_factory.state import LANE_DEFAULTS, StateStore
 
     world_part, state_part = split_fixture(fixture)
+    raw_changes = list(state_part.pop("changes", []))
+    head_conflicts = dict(world_part.get("headConflicts") or {})
+    for item in raw_changes:
+        if isinstance(item, dict) and item.get("head") and item.get("conflictsWithTip"):
+            head_conflicts[str(item["head"])] = list(item["conflictsWithTip"])
+    if head_conflicts:
+        world_part["headConflicts"] = head_conflicts
     world = FixtureWorld.create(world_path, world_part).world()
     store = StateStore.for_repository(
         world.github.repository(), world.processes, world.clock, base=state_base
     )
+    at = world.clock.now().isoformat().replace("+00:00", "Z")
+    if raw_changes:
+        seeded = ChangeStore(store.root).seed(raw_changes, at=at)
+        queue_entries = list(state_part.get("queue") or [])
+        queued_branches = {e.get("branch") for e in queue_entries}
+        cells_by_branch = {
+            c.get("branch"): c for c in state_part.get("cells") or [] if isinstance(c, dict)
+        }
+        for rec in seeded:
+            branch = rec.get("branch")
+            cell = cells_by_branch.get(branch)
+            if cell is not None and not cell.get("change"):
+                cell["change"] = rec["change"]
+            if (
+                rec.get("state") in ("queued", "validating", "ready")
+                and branch not in queued_branches
+            ):
+                queue_entries.append(
+                    {
+                        "change": rec["change"],
+                        "branch": branch,
+                        "head": rec.get("head") or "",
+                        "base": rec.get("base"),
+                        "attempt": 1,
+                        "state": rec["state"],
+                        "issues": [i["number"] for i in rec.get("issues") or []],
+                        "units": list(rec.get("units") or []),
+                        **({"title": rec["title"]} if rec.get("title") else {}),
+                    }
+                )
+                queued_branches.add(branch)
+        if queue_entries:
+            state_part["queue"] = queue_entries
     with store.update("fixture") as state:
         state.update(state_part)
         state["lane"] = {**LANE_DEFAULTS, **state_part.get("lane", {})}
     cells = {cell["branch"]: cell for cell in state_part.get("cells", [])}
-    at = world.clock.now().isoformat().replace("+00:00", "Z")
     for worktree in world_part.get("worktrees", {}).values():
         if worktree.get("ejectedFor"):
             branch = worktree["branch"]
@@ -207,6 +255,7 @@ def _seed_running_lane(world_path: Path, store: StateStore) -> None:
                 "pid": FIXTURE_LANE_PID,
                 "startedAt": float(FIXTURE_LANE_PID),
                 "repository": repository,
+                "fixture": True,
             }
         ),
         encoding="utf-8",
@@ -245,6 +294,7 @@ class FixtureWorld:
             processes=FixtureProcesses(self),
             validation_lock=FixtureValidationLock(self),
             webhook=FixtureWebhook(self),
+            trunk=FixtureTrunk(self) if isinstance(self.data.get("trunk"), dict) else None,
         )
 
     def issue_data(self, number: int) -> dict[str, Any]:
