@@ -141,11 +141,9 @@ export function createConfirmationTracker() {
 		noteRaised(session, next.id);
 		for (const target of targets) {
 			if (!target) continue;
-			if (target.pending.delete(oldId)) {
-				target.pending.set(next.id, next.expiresAt);
-				for (const call of target.turn.calls)
-					if (call.notification === oldId) call.notification = next.id;
-			}
+			if (target.pending.delete(oldId)) target.pending.set(next.id, next.expiresAt);
+			for (const call of target.turn.calls)
+				if (call.notification === oldId) call.notification = next.id;
 		}
 	}
 

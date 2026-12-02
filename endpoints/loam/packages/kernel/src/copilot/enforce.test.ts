@@ -1147,4 +1147,163 @@ describe('the trust review’s findings (step 3)', () => {
 		});
 		await until(async () => settledTurn?.state === 'done');
 	});
+
+	it('updates persisted turn call notification ID when a confirmation is replaced on changed preview (#3584)', async () => {
+		const store = new MemoryAdapter();
+		const { DOCUMENT_KIT } = await import('../late/command-kit.js');
+		const RAISED = Symbol.for('dev.loam/raised');
+		let sessionId = '';
+		const cards = new Map<
+			string,
+			{ id: string; state: 'pending' | 'withdrawn' | 'confirmed'; expiresAt: number }
+		>();
+		const runs: Array<
+			Parameters<NonNullable<import('./types.js').CopilotOptionsV1['runner']>['start']>[0]
+		> = [];
+		let settledTurn: CopilotTurnV1 | undefined;
+		const parts = createCopilotParts({
+			store,
+			workspace: 'personal',
+			kit: DOCUMENT_KIT,
+			isMutation: () => true,
+			isMounted: () => false,
+			heldBy: () => 'approval',
+			instanceOf: () => undefined,
+			agentCommands: () => [],
+			async callAsCopilot(name, _input, trace) {
+				if (name === 'preview-mutate') {
+					cards.set('ntf_orig', { id: 'ntf_orig', state: 'pending', expiresAt: 600_000 });
+					const ctx: Record<string | symbol, unknown> = { interface: 'agent', trace };
+					return parts.gate('preview-mutate', {}, ctx as never, async () => {
+						ctx[RAISED] = 'ntf_orig';
+						return {
+							success: false,
+							error: { code: 'CONFIRMATION_PENDING', message: 'pending', suggestion: 'wait' },
+						};
+					});
+				}
+				return { success: true };
+			},
+			async runBoot(_name, input) {
+				const turn = (input as { turn?: CopilotTurnV1 }).turn;
+				if (turn) {
+					settledTurn = turn;
+					const id = `${turn.session}~${String(turn.seq).padStart(6, '0')}`;
+					if (await store.get('copilot-turn', id))
+						await store.update('copilot-turn', id, { id, ...turn });
+					else await store.create('copilot-turn', { id, ...turn });
+				}
+				return { success: true };
+			},
+			humanOnly: () => false,
+			internal: () => false,
+			digest: async () => 'sha256:0',
+			now: () => 0,
+			person: () => 'local',
+			async confirmationOf(id) {
+				const card = cards.get(id);
+				if (!card) return undefined;
+				return {
+					id: card.id,
+					command: 'preview-mutate',
+					header: 'Copilot',
+					title: 'Confirm',
+					prompt: 'Confirm',
+					danger: false,
+					input: {},
+					scope: { workspace: 'personal' },
+					state: card.state,
+					expiresAt: card.expiresAt,
+					session: sessionId,
+				};
+			},
+			options: {
+				providers: [{ id: 'test', kind: 'test', model: 'scripted' }],
+				runner: {
+					start(run) {
+						runs.push(run);
+					},
+				},
+			},
+		});
+		const startCmd = parts.commands.find((c) => c.name === 'copilot-session-start');
+		const sendCmd = parts.commands.find((c) => c.name === 'copilot-message-send');
+		const getCmd = parts.commands.find((c) => c.name === 'copilot-session-get');
+		const started = (await startCmd?.handler({}, {} as never)) as CommandResult<{
+			session: { id: string };
+		}>;
+		sessionId = started.data?.session.id as string;
+		await sendCmd?.handler({ session: sessionId, text: 'go', wait: false }, {} as never);
+		const firstRun = runs[0];
+		if (!firstRun) throw new Error('expected first run');
+		await firstRun.agent.call('preview-mutate', {});
+		firstRun.settle({
+			state: 'done',
+			reply: 'Waiting.',
+			usage: { inputTokens: 0, outputTokens: 0 },
+		});
+		await until(async () => settledTurn?.state === 'waiting');
+		// Replace confirmation after the waiting turn is persisted in copilot-turn.
+		cards.set('ntf_orig', { id: 'ntf_orig', state: 'withdrawn', expiresAt: 600_000 });
+		cards.set('ntf_reshow', { id: 'ntf_reshow', state: 'pending', expiresAt: 600_500 });
+		await parts.observe(
+			'withdrawn',
+			{
+				id: 'ntf_orig',
+				person: 'local',
+				scope: { workspace: 'personal' },
+				createdAt: 0,
+				confirmation: { command: 'preview-mutate', session: sessionId },
+			},
+			{ id: 'ntf_reshow', confirmation: { expiresAt: 600_500 } }
+		);
+		const storedTurn = await store.get<CopilotTurnV1>('copilot-turn', `${sessionId}~000001`);
+		expect(storedTurn?.calls[0]?.notification).toBe('ntf_reshow');
+		const read = (await getCmd?.handler({ session: sessionId }, {} as never)) as CommandResult<{
+			turns: CopilotTurnV1[];
+			confirmations: Array<{ id: string; state: string }>;
+		}>;
+		expect(read.data?.turns[0]?.calls[0]?.notification).toBe('ntf_reshow');
+		expect(read.data?.confirmations.map((c) => c.id)).toEqual(['ntf_reshow']);
+		// Persisted delegation rows are also updated atomically inside the session queue without clobbering state.
+		await store.create('copilot-delegation', {
+			id: 'dlg_0000000000000001',
+			session: sessionId,
+			turn: 1,
+			specialist: 'helper',
+			state: 'waiting',
+			inheritedTaint: [],
+			taint: ['mailfix'],
+			tainted: true,
+			calls: [
+				{
+					callId: 'c1',
+					command: 'preview-mutate',
+					mode: 'ask',
+					outcome: 'pending',
+					notification: 'ntf_dlg_orig',
+				},
+			],
+			startedAt: 0,
+		} as never);
+		await parts.observe(
+			'withdrawn',
+			{
+				id: 'ntf_dlg_orig',
+				person: 'local',
+				scope: { workspace: 'personal' },
+				createdAt: 0,
+				confirmation: { command: 'preview-mutate', session: sessionId },
+			},
+			{ id: 'ntf_dlg_next', confirmation: { expiresAt: 600_600 } }
+		);
+		const storedDlg = await store.get<{
+			state: string;
+			taint: string[];
+			calls: Array<{ notification?: string }>;
+		}>('copilot-delegation', 'dlg_0000000000000001');
+		expect(storedDlg?.calls[0]?.notification).toBe('ntf_dlg_next');
+		expect(storedDlg?.state).toBe('waiting');
+		expect(storedDlg?.taint).toEqual(['mailfix']);
+	});
 });

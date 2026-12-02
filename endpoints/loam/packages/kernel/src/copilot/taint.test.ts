@@ -916,4 +916,65 @@ describe('P5-A4: the re-check’s paths (stored answers, replay, held reads, ret
 			at: now,
 		});
 	});
+
+	it('serializes replaceNotification on the per-session taint queue without clobbering delegation state (#3584)', async () => {
+		const store = new MemoryAdapter();
+		const session = 'cps_00000000000000d9';
+		await store.create('copilot-session', { id: session, person: 'p', taint: [] } as never);
+		await store.create('copilot-turn', {
+			id: `${session}~000001`,
+			session,
+			seq: 1,
+			state: 'waiting',
+			calls: [{ command: 'x', notification: 'ntf_old_1' }],
+		} as never);
+		await store.create('copilot-delegation', {
+			id: 'dlg_1',
+			session,
+			turn: 1,
+			specialist: 'helper',
+			state: 'waiting',
+			inheritedTaint: [],
+			taint: [],
+			tainted: false,
+			calls: [{ command: 'x', notification: 'ntf_old_1' }],
+			startedAt: 0,
+		} as never);
+		const taint = createTaint({
+			store,
+			sessionTable: 'copilot-session',
+			commandOf: () => ({ mounted: false }),
+			mountWordsOf: () => ({ whole: [], vouched: [] }),
+			personOf: () => 'p',
+			now: () => 1,
+		});
+		await Promise.all([
+			taint.writeDelegation(session, {
+				id: 'dlg_1',
+				session,
+				turn: 1,
+				specialist: 'helper',
+				state: 'stopped',
+				inheritedTaint: [],
+				taint: ['mailfix'],
+				tainted: true,
+				calls: [{ command: 'x', notification: 'ntf_old_1' }],
+				startedAt: 0,
+			} as never),
+			taint.replaceNotification(session, 'copilot-turn', 'ntf_old_1', 'ntf_new_1'),
+		]);
+		const turn = await store.get<{ calls: Array<{ notification?: string }> }>(
+			'copilot-turn',
+			`${session}~000001`
+		);
+		const dlg = await store.get<{
+			state: string;
+			taint: string[];
+			calls: Array<{ notification?: string }>;
+		}>('copilot-delegation', 'dlg_1');
+		expect(turn?.calls[0]?.notification).toBe('ntf_new_1');
+		expect(dlg?.calls[0]?.notification).toBe('ntf_new_1');
+		expect(dlg?.state).toBe('stopped');
+		expect(dlg?.taint).toEqual(['mailfix']);
+	});
 });

@@ -68,6 +68,18 @@ export class ChannelClosed extends Error {
 const isId = (id: unknown): id is number | string =>
 	typeof id === 'number' || typeof id === 'string';
 
+function refusalError(refused: FrameRefusal): RpcError {
+	return {
+		code: refused.rpcCode,
+		message: refused.message,
+		data: {
+			code: refused.code,
+			suggestion: refused.suggestion,
+			...(refused.details ? { details: refused.details } : {}),
+		},
+	};
+}
+
 /**
  * A refusal the kernel coded goes back with its JSON-RPC code, and `data: { code, suggestion }`, which is
  * what the SDK reads (9.5, 11.2). Anything else is the shell's own failure, whose text a view has no
@@ -107,6 +119,7 @@ export class ProxyChannel {
 		number,
 		{ resolve(value: unknown): void; reject(error: Error): void }
 	>();
+	readonly #ports = new Set<MessagePort>();
 	#nextId = 1;
 	#sentHtml = false;
 	#closed = false;
@@ -134,47 +147,42 @@ export class ProxyChannel {
 
 	#onMessage = (event: MessageEvent): void => {
 		if (event.source !== this.frame.contentWindow || event.origin !== this.#sandboxOrigin) return;
-		// The kernel's gate first, before any dispatch, log, read or reply handling (section 11).
-		const refused = this.#admit?.(event.data);
-		if (refused) {
-			this.#refuse(event.data, refused);
-			return;
-		}
-		const message = event.data as RpcMessage | null | undefined;
-		if (typeof message !== 'object' || message === null || message.jsonrpc !== '2.0') return;
-		if (typeof message.method === 'string') {
-			if (message.method === PROXY_READY) this.#sendHtml();
-			else if (isId(message.id)) void this.#answer(message.id, message.method, message.params);
-			else this.onNotification(message.method, message.params);
-			return;
-		}
-		const waiting = typeof message.id === 'number' ? this.#pending.get(message.id) : undefined;
-		if (!waiting) return;
-		this.#pending.delete(message.id as number);
-		if (message.error) waiting.reject(new ChannelError(message.error));
-		else waiting.resolve(message.result);
+		this.#dispatch(event.data, (message) => this.#post(message));
 	};
 
-	/** A refused message: a request answered with the refusal, a reply failing its request, anything else dropped. */
-	#refuse(data: unknown, refused: FrameRefusal): void {
-		const { id, method } = (data ?? {}) as { id?: unknown; method?: unknown };
-		const error: RpcError = {
-			code: refused.rpcCode,
-			message: refused.message,
-			data: {
-				code: refused.code,
-				suggestion: refused.suggestion,
-				...(refused.details ? { details: refused.details } : {}),
-			},
-		};
-		if (typeof method === 'string') {
-			if (isId(id)) this.#post({ id, error });
+	/** The kernel's gate first, then JSON-RPC dispatch. With `handler`, scoped to a per-call port (requests only). */
+	#dispatch(
+		data: unknown,
+		send: (message: Omit<RpcMessage, 'jsonrpc'>) => void,
+		handler?: RequestHandler
+	): void {
+		const m = data as RpcMessage | null | undefined;
+		const refused = this.#admit?.(data);
+		if (refused) {
+			if (typeof m?.method === 'string') {
+				if (isId(m.id)) send({ id: m.id, error: refusalError(refused) });
+			} else if (!handler) {
+				this.#settle(m?.id, new ChannelError(refusalError(refused)));
+			}
 			return;
 		}
+		if (typeof m !== 'object' || m?.jsonrpc !== '2.0') return;
+		if (typeof m.method === 'string') {
+			if (!handler && m.method === PROXY_READY) this.#sendHtml();
+			else if (isId(m.id))
+				void this.#answer(m.id, m.method, m.params, handler ?? this.onRequest, send);
+			else if (!handler) this.onNotification(m.method, m.params);
+			return;
+		}
+		if (!handler) this.#settle(m.id, m.error ? new ChannelError(m.error) : undefined, m.result);
+	}
+
+	#settle(id: unknown, error?: Error, result?: unknown): void {
 		const waiting = typeof id === 'number' ? this.#pending.get(id) : undefined;
 		if (!waiting) return;
 		this.#pending.delete(id as number);
-		waiting.reject(new ChannelError(error));
+		if (error) waiting.reject(error);
+		else waiting.resolve(result);
 	}
 
 	#sendHtml(): void {
@@ -183,20 +191,56 @@ export class ProxyChannel {
 		this.#post({ method: RESOURCE_READY, params: { html: this.#html } });
 	}
 
-	async #answer(id: number | string, method: string, params: unknown): Promise<void> {
+	async #answer(
+		id: number | string,
+		method: string,
+		params: unknown,
+		handler: RequestHandler,
+		send: (message: Omit<RpcMessage, 'jsonrpc'>) => void
+	): Promise<void> {
 		try {
-			this.#post({ id, result: await this.onRequest(method, params) });
+			send({ id, result: await handler(method, params) });
 		} catch (cause) {
-			this.#post({ id, error: rpcErrorOf(cause) });
+			send({ id, error: rpcErrorOf(cause) });
 		}
 	}
 
-	#post(message: Omit<RpcMessage, 'jsonrpc'>): void {
+	#post(message: Omit<RpcMessage, 'jsonrpc'>, transfer?: Transferable[]): void {
 		if (this.#closed) return;
-		this.frame.contentWindow?.postMessage({ jsonrpc: '2.0', ...message }, this.#sandboxOrigin);
+		const payload = { jsonrpc: '2.0' as const, ...message };
+		const target = this.frame.contentWindow;
+		if (transfer) target?.postMessage(payload, this.#sandboxOrigin, transfer);
+		else target?.postMessage(payload, this.#sandboxOrigin);
 	}
 
-	request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+	/** Answer JSON-RPC requests on a per-call `MessagePort` transferred to the frame (#860). */
+	servePort(port: MessagePort, onRequest?: RequestHandler): () => void {
+		if (this.#closed) {
+			port.close();
+			return () => {};
+		}
+		const handler: RequestHandler =
+			onRequest ?? ((method, params) => this.onRequest(method, params));
+		const send = (message: Omit<RpcMessage, 'jsonrpc'>) => {
+			if (this.#ports.has(port)) port.postMessage({ jsonrpc: '2.0', ...message });
+		};
+		port.onmessage = ({ data }) => {
+			if (this.#ports.has(port)) this.#dispatch(data, send, handler);
+		};
+		this.#ports.add(port);
+		return () => {
+			if (!this.#ports.delete(port)) return;
+			port.onmessage = null;
+			port.close();
+		};
+	}
+
+	request(
+		method: string,
+		params: unknown,
+		signal?: AbortSignal,
+		transfer?: Transferable[]
+	): Promise<unknown> {
 		if (this.#closed) return Promise.reject(new ChannelClosed());
 		if (signal?.aborted) return Promise.reject(new ChannelClosed('The call was aborted'));
 		const id = this.#nextId++;
@@ -216,7 +260,7 @@ export class ProxyChannel {
 					reject(error);
 				},
 			});
-			this.#post({ id, method, params });
+			this.#post({ id, method, params }, transfer);
 		});
 	}
 
@@ -228,6 +272,11 @@ export class ProxyChannel {
 	close(): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		for (const port of this.#ports) {
+			port.onmessage = null;
+			port.close();
+		}
+		this.#ports.clear();
 		this.#view.removeEventListener('message', this.#onMessage);
 		this.frame.remove();
 		for (const waiting of this.#pending.values()) waiting.reject(new ChannelClosed());

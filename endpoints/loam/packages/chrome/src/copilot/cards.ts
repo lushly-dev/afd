@@ -18,7 +18,15 @@ import type { CopilotPanelKernelV1 } from './conversation.js';
 /** What `copilot-session-get` answers, as the cards read it. */
 export interface SessionRecordsV1 {
 	session: { id: string; taint: Array<{ source: string }> };
-	turns: Array<{ seq: number; state: string }>;
+	turns: Array<{
+		seq: number;
+		state: string;
+		calls?: ReadonlyArray<{
+			callId?: string;
+			command: string;
+			unit?: { id: string; state: 'composed' | 'failed'; reason?: string };
+		}>;
+	}>;
 	confirmations: CopilotConfirmationCardV1[];
 	suggestions: CopilotSuggestionCardV1[];
 }
@@ -124,6 +132,14 @@ export const taintWords = (
 	titleOf: (instance: string) => string = (instance) => instance
 ): string =>
 	sources.length === 0 ? '' : `This answer may repeat text from ${sources.map(titleOf).join(', ')}`;
+
+/** Why a fresh-context unit failed, in fixed shell words with its refusal code (#3584). */
+export const unitFailureWords = (command: string, reason?: string): string =>
+	reason === 'UNIT_INVALID'
+		? `Could not compose ${command} (UNIT_INVALID): the unit was invalid or blocked by your autonomy setting.`
+		: reason
+			? `Could not compose ${command} (${reason}).`
+			: `Could not compose ${command}.`;
 
 /**
  * A refused press's reason, by the card's id, kept across the panel's reads while that card is still offered (re-check
@@ -423,6 +439,20 @@ export function renderCards(
 				...reasonOf(card.id)
 			);
 		cards.push(item);
+	}
+	for (const turn of records?.turns ?? []) {
+		// Skip actively running turns: a composing unit starts as `failed`/`UNIT_INVALID` until submit settles (#3584).
+		if (turn.state === 'running') continue;
+		for (const call of turn.calls ?? []) {
+			if (call.unit?.state !== 'failed') continue;
+			const item = doc.createElement('div');
+			item.className = 'card unit-failure';
+			item.setAttribute('role', 'status');
+			item.dataset.unitFailure = call.command;
+			if (call.unit.reason) item.dataset.unitReason = call.unit.reason;
+			item.append(text('p', unitFailureWords(call.command, call.unit.reason), 'card-error'));
+			cards.push(item);
+		}
 	}
 	const taint = taintWords(records?.session.taint.map((entry) => entry.source) ?? [], titleOf);
 	if (taint) cards.push(text('p', taint, 'taint'));

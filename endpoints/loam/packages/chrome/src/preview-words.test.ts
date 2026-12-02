@@ -134,6 +134,16 @@ describe('previewWords', () => {
 			[{ a: '\uD800' }, { a: '\uFFFD' }],
 			[{ a: 'x\u00A0y' }, { a: 'x y' }],
 			[{ 'a\u00A0b': 1 }, { 'a b': 1 }],
+			// Default-ignorable code points and Braille Pattern Blank U+2800 (#3582).
+			[{ a: 'x\u034Fy' }, { a: 'xy' }],
+			[{ a: 'x\u3164y' }, { a: 'xy' }],
+			[{ a: 'x\uFE0Fy' }, { a: 'xy' }],
+			[{ a: 'x\u2800y' }, { a: 'xy' }],
+			[{ a: 'x\u2800y' }, { a: 'x y' }],
+			[{ 'a\u3164b': 1 }, { ab: 1 }],
+			[{ 'a\u2800b': 1 }, { 'a b': 1 }],
+			[{ a: 'x  y' }, { a: 'x y' }],
+			[{ a: 'x\ty' }, { a: 'x y' }],
 		];
 		for (const [one, other] of pairs)
 			expect(words(one), JSON.stringify(one)).not.toBe(words(other));
@@ -141,6 +151,9 @@ describe('previewWords', () => {
 		expect(words({ mail: { 'to.cc': 'x' } })).toBe('mail["to.cc"]: x');
 		expect(words(1)).toBe('(the preview): 1');
 		expect(words({ a: 'x\u00A0y\uD800' })).toBe('a: x\\u{A0}y\\u{D800}');
+		expect(words({ a: 'x\u034F\u3164\uFE0F\u2800y' })).toBe(
+			'a: x\\u{34F}\\u{3164}\\u{FE0F}\\u{2800}y'
+		);
 		expect(words({ body: 'a\\b' })).toBe('body: a\\\\b');
 	});
 

@@ -165,7 +165,7 @@ const STYLES = `
 	}
 	.body {
 		overflow-wrap: anywhere;
-		white-space: pre-line;
+		white-space: pre-wrap;
 	}
 	.status:empty {
 		display: none;

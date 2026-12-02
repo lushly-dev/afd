@@ -4,6 +4,7 @@
  * Chromium tests (`web/test/browser/copilot-cards.test.ts`).
  */
 
+import { readFileSync } from 'node:fs';
 import type { CopilotConfirmationCardV1 } from '@lushly-dev/loam-kernel/copilot';
 import { describe, expect, it } from 'vitest';
 import {
@@ -12,7 +13,9 @@ import {
 	endedWords,
 	groupConfirmBlocker,
 	inputWords,
+	renderCards,
 	taintWords,
+	unitFailureWords,
 } from './cards.js';
 
 describe('the panel’s card words (6.2)', () => {
@@ -167,5 +170,130 @@ describe('the panel’s card words (6.2)', () => {
 			policyCard(`ntf_${i}`)
 		);
 		expect(groupConfirmBlocker(many)).toContain(`up to ${CONFIRMATION_GROUP_MAX}`);
+	});
+
+	it('words a failed unit in fixed panel copy without leaking untrusted text (#3584)', () => {
+		expect(unitFailureWords('mailfix-replyset-next', 'UNIT_INVALID')).toBe(
+			'Could not compose mailfix-replyset-next (UNIT_INVALID): the unit was invalid or blocked by your autonomy setting.'
+		);
+		expect(unitFailureWords('mailfix-replyset-next', 'AUTONOMY_SUGGEST_ONLY')).toBe(
+			'Could not compose mailfix-replyset-next (AUTONOMY_SUGGEST_ONLY).'
+		);
+		expect(unitFailureWords('mailfix-replyset-next', 'UNIT_SUBMIT_FAILED')).toBe(
+			'Could not compose mailfix-replyset-next (UNIT_SUBMIT_FAILED).'
+		);
+		expect(unitFailureWords('mailfix-replyset-next', undefined)).toBe(
+			'Could not compose mailfix-replyset-next.'
+		);
+	});
+
+	it('renders failed unit cards on settled turns and skips actively composing running turns (#3584)', () => {
+		interface FakeEl {
+			tag: string;
+			className: string;
+			textContent: string;
+			attrs: Record<string, string>;
+			dataset: Record<string, string>;
+			children: FakeEl[];
+			hidden?: boolean;
+			setAttribute(name: string, value: string): void;
+			append(...nodes: FakeEl[]): void;
+			replaceChildren(...nodes: FakeEl[]): void;
+		}
+		const makeEl = (tag: string): FakeEl => {
+			const el: FakeEl = {
+				tag,
+				className: '',
+				textContent: '',
+				attrs: {},
+				dataset: {},
+				children: [],
+				setAttribute(name, value) {
+					el.attrs[name] = value;
+				},
+				append(...nodes) {
+					el.children.push(...nodes);
+				},
+				replaceChildren(...nodes) {
+					el.children = [...nodes];
+				},
+			};
+			return el;
+		};
+		const doc = { createElement: (tag: string) => makeEl(tag) };
+		const region = Object.assign(makeEl('div'), { ownerDocument: doc, hidden: true });
+		const kernel = { call: async () => ({ success: true }) };
+		const render = (turns: NonNullable<Parameters<typeof renderCards>[1]>['turns']) =>
+			renderCards(
+				region as unknown as HTMLElement,
+				{
+					session: { id: 'cps_1', taint: [] },
+					turns,
+					confirmations: [],
+					suggestions: [],
+				},
+				kernel as never,
+				() => {}
+			);
+		// A running turn with an in-progress composing unit must not flash a false error card.
+		render([
+			{
+				seq: 1,
+				state: 'running',
+				calls: [
+					{
+						command: 'mailfix-replyset-next',
+						unit: { id: 'u1', state: 'failed', reason: 'UNIT_INVALID' },
+					},
+				],
+			},
+		]);
+		expect(region.children).toHaveLength(0);
+		expect(region.hidden).toBe(true);
+		// A settled turn renders failed unit cards (with and without reason) and skips composed units.
+		render([
+			{
+				seq: 1,
+				state: 'done',
+				calls: [
+					{ command: 'mailfix-replyset-next', unit: { id: 'u-ok', state: 'composed' } },
+					{
+						command: 'mailfix-replyset-next',
+						unit: { id: 'u-inv', state: 'failed', reason: 'UNIT_INVALID' },
+					},
+					{
+						command: 'mailfix-replyset-next',
+						unit: { id: 'u-sug', state: 'failed', reason: 'AUTONOMY_SUGGEST_ONLY' },
+					},
+					{ command: 'mailfix-replyset-next', unit: { id: 'u-none', state: 'failed' } },
+				],
+			},
+		]);
+		expect(region.hidden).toBe(false);
+		expect(region.children).toHaveLength(3);
+		expect(region.children.map((c) => c.className)).toEqual([
+			'card unit-failure',
+			'card unit-failure',
+			'card unit-failure',
+		]);
+		expect(region.children.map((c) => c.attrs.role)).toEqual(['status', 'status', 'status']);
+		expect(region.children.map((c) => c.dataset)).toEqual([
+			{ unitFailure: 'mailfix-replyset-next', unitReason: 'UNIT_INVALID' },
+			{ unitFailure: 'mailfix-replyset-next', unitReason: 'AUTONOMY_SUGGEST_ONLY' },
+			{ unitFailure: 'mailfix-replyset-next' },
+		]);
+		expect(region.children.map((c) => c.children[0]?.textContent)).toEqual([
+			'Could not compose mailfix-replyset-next (UNIT_INVALID): the unit was invalid or blocked by your autonomy setting.',
+			'Could not compose mailfix-replyset-next (AUTONOMY_SUGGEST_ONLY).',
+			'Could not compose mailfix-replyset-next.',
+		]);
+	});
+
+	it('preserves preview whitespace with pre-wrap in both copilot panel and inbox stylesheets (#3582)', () => {
+		const panelSource = readFileSync(new URL('./panel.ts', import.meta.url), 'utf8');
+		const inboxSource = readFileSync(new URL('../inbox/inbox.ts', import.meta.url), 'utf8');
+		expect(panelSource).toMatch(/\.card-preview\s*\{[^}]*white-space:\s*pre-wrap;/);
+		expect(inboxSource).toMatch(/\.body\s*\{[^}]*white-space:\s*pre-wrap;/);
+		expect(inboxSource).not.toContain('white-space: pre-line;');
 	});
 });

@@ -32,7 +32,10 @@ export const HANDLER_READY_TIMEOUT_MS = 10_000;
 /** A call unanswered by then fails, and the frame is discarded (6.3). */
 export const HANDLER_CALL_TIMEOUT_MS = 30_000;
 
-/** The `_meta` key that ties a frame's `tools/call` to the handler call it came from. */
+/**
+ * Legacy `_meta` key previously used to tie a frame's `tools/call` to a handler call; kept as an
+ * export for compatibility. Per-call `MessagePort` channels now bind requests by construction (#860).
+ */
 export const CALL_META_KEY = 'dev.loam/call';
 
 export interface FrameHostOptions {
@@ -114,8 +117,11 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 	const { record, host, ports, config, granted, commands } = options;
 	// The instance's guard at the frame's boundary (phase 4 specification, section 11).
 	const guard = createLimitGuard(host, record.instance);
-	/** Each call in flight: its context, and whether its command may write (phase 2 specification, 5). */
-	const inFlight = new Map<string, { context: CommandContext; mutation: boolean }>();
+	interface InFlightCall {
+		readonly context: CommandContext;
+		readonly mutation: boolean;
+		active: boolean;
+	}
 	let calls = 0;
 	let opening: Promise<HandlerFrame> | undefined;
 	let current: HandlerFrame | undefined;
@@ -134,7 +140,7 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 			quota: host.storeQuota,
 			app: record.app,
 			instance: record.instance,
-			// The call's effective scope, by `callId`, as the frame's clock is (phase 2 specification, 5).
+			// The call's effective scope, bound by its per-call channel (phase 2 specification, 5; #860).
 			scope: scopeOf(context),
 			now: () => readClock(context),
 			...(context.actor !== undefined ? { actor: context.actor } : {}),
@@ -144,9 +150,8 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		});
 	}
 
-	function callOf(callId: unknown): { context: CommandContext; mutation: boolean } {
-		const call = typeof callId === 'string' ? inFlight.get(callId) : undefined;
-		if (call) return call;
+	function activeCall(call: InFlightCall | undefined): InFlightCall {
+		if (call?.active) return call;
 		throw refuseRequest({
 			code: 'HANDLER_NO_CALL',
 			rpcCode: -32600,
@@ -155,7 +160,10 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		});
 	}
 
-	async function storeRequest(params: Record<string, unknown>): Promise<unknown> {
+	async function storeRequest(
+		bound: InFlightCall | undefined,
+		params: Record<string, unknown>
+	): Promise<unknown> {
 		if (!granted.has('store')) {
 			throw refuseRequest({
 				code: 'VIEW_CALL_REFUSED',
@@ -164,7 +172,8 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 				suggestion: 'Declare the `store` grant in the manifest',
 			});
 		}
-		const call = callOf(params.callId);
+		// Bound by the per-call channel alone: any caller-supplied `callId` in `params` is ignored (#860).
+		const call = activeCall(bound);
 		const store = storeFor(call.context);
 		const invalid = (message: string, suggestion: string) =>
 			refuseRequest({ code: 'VALIDATION_ERROR', rpcCode: -32602, message, suggestion });
@@ -203,9 +212,13 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		return null;
 	}
 
-	async function toolsCall(params: Record<string, unknown>): Promise<unknown> {
+	async function toolsCall(
+		bound: InFlightCall | undefined,
+		params: Record<string, unknown>
+	): Promise<unknown> {
 		const meta = params._meta as Record<string, unknown> | undefined;
-		const { context: call } = callOf(meta?.[CALL_META_KEY]);
+		// Bound by the per-call channel alone: any caller-supplied `dev.loam/call` in `_meta` is ignored (#860).
+		const { context: call } = activeCall(bound);
 		const { name } = params;
 		if (typeof name !== 'string') {
 			// A `tools/call` refused before the port still takes its place in the rate, once (the trust review's 8).
@@ -244,6 +257,24 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		return toolCallResult(result);
 	}
 
+	function handleRequest(
+		bound: InFlightCall | undefined,
+		method: string,
+		params: unknown
+	): Promise<unknown> {
+		const fields = (params ?? {}) as Record<string, unknown>;
+		if (method === 'tools/call') return toolsCall(bound, fields);
+		if (method === 'dev.loam/store') return storeRequest(bound, fields);
+		return Promise.reject(
+			refuseRequest({
+				code: 'VIEW_CALL_REFUSED',
+				rpcCode: -32601,
+				message: `The shell answers no '${method}' from a handler frame`,
+				suggestion: 'Use tools/call or dev.loam/store',
+			})
+		);
+	}
+
 	async function open(): Promise<HandlerFrame> {
 		// Every message the frame sends passes the instance's gate first (phase 4 specification, section 11).
 		const frame = await ports.openHandlerFrame(
@@ -251,17 +282,8 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 			await options.readHandlersHtml(),
 			guard.admit
 		);
-		frame.onRequest(async (method, params) => {
-			const fields = (params ?? {}) as Record<string, unknown>;
-			if (method === 'tools/call') return toolsCall(fields);
-			if (method === 'dev.loam/store') return storeRequest(fields);
-			throw refuseRequest({
-				code: 'VIEW_CALL_REFUSED',
-				rpcCode: -32601,
-				message: `The shell answers no '${method}' from a handler frame`,
-				suggestion: 'Use tools/call or dev.loam/store',
-			});
-		});
+		// Requests on the shared frame channel are never bound to any in-flight call (#860).
+		frame.onRequest((method, params) => handleRequest(undefined, method, params));
 		current = frame;
 		let names: string[];
 		try {
@@ -330,7 +352,7 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 			}
 			// Not the trace ID, which counts every call in the kernel (9.7). `parent` is still that.
 			const callId = `${record.instance}-${++calls}`;
-			inFlight.set(callId, { context, mutation: host.isMutation(name) });
+			const bound: InFlightCall = { context, mutation: host.isMutation(name), active: true };
 			try {
 				const result: unknown = await withDeadline(
 					target.call(
@@ -349,7 +371,8 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 									: {}),
 							},
 						},
-						context.signal
+						context.signal,
+						(method, params) => handleRequest(bound, method, params)
 					),
 					HANDLER_CALL_TIMEOUT_MS
 				);
@@ -372,7 +395,7 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 					{ retryable: true, details: pageDecided() }
 				);
 			} finally {
-				inFlight.delete(callId);
+				bound.active = false;
 			}
 		},
 		dispose: () => discard(),

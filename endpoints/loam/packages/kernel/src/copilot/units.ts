@@ -17,6 +17,7 @@
 import type { CommandResult } from '@lushly-dev/afd-core';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ResultLabelsV1 } from './labels.js';
+import { KNOWN_SAFE_ERROR_CODES } from './runs-sanitize.js';
 import type { CopilotCallV1, CopilotTraceV1 } from './types.js';
 
 /** The marker a unit's result carries beside its labelled parts (7.3). */
@@ -154,7 +155,7 @@ export interface Units {
 	decide(
 		name: string,
 		result: CommandResult,
-		labels: Pick<ResultLabelsV1, 'source' | 'sources'>,
+		labels: Pick<ResultLabelsV1, 'source' | 'sources' | 'confirmed'>,
 		trace: CopilotTraceV1,
 		revoked: boolean,
 		maxUnits?: number
@@ -279,14 +280,21 @@ export function createUnits(deps: UnitDeps): Units {
 
 	const units: Units = {
 		decide(name, result, labels, trace, revoked, maxUnits) {
-			// The port's own call alone: the instance's answer, from no source the parent already holds.
+			// The port's own call alone: the instance's answer, from no source the parent already holds, and never from a
+			// confirmed run or stored outcome (#3584).
 			const own = deps.instanceOf(name);
-			if (!revoked && labels.sources.length === 0 && own !== undefined && own === labels.source)
+			if (
+				!revoked &&
+				labels.confirmed !== true &&
+				labels.sources.length === 0 &&
+				own !== undefined &&
+				own === labels.source
+			)
 				return units.open(name, result, trace, maxUnits);
 			const why = revoked ? 'the turn ended' : 'a unit whose call was confirmed is not composed';
 			return {
-				result: unitInvalid(why, deps.instanceOf(name) ?? labels.source),
-				unit: { id: 'unknown', state: 'failed' },
+				result: unitInvalid(why, own ?? labels.source),
+				unit: { id: 'unknown', state: 'failed', reason: 'UNIT_INVALID' },
 			};
 		},
 		open(name, result, trace, maxUnits) {
@@ -302,6 +310,7 @@ export function createUnits(deps: UnitDeps): Units {
 							? marked.slice(0, UNIT_LIMITS.id)
 							: 'unknown',
 				state: 'failed',
+				reason: 'UNIT_INVALID',
 			};
 			if (typeof spec === 'string') return { result: unitInvalid(spec, source), unit };
 			const key = turnKey(trace.session, trace.turn);
@@ -339,8 +348,10 @@ export function createUnits(deps: UnitDeps): Units {
 			if (!units || !held) return undefined;
 			// One submit per unit, whatever it answers.
 			units.delete(unit);
-			const answer = (state: 'composed' | 'failed') => {
+			const answer = (state: 'composed' | 'failed', reason?: string) => {
 				held.entry.state = state;
+				if (state === 'composed') delete held.entry.reason;
+				else if (reason) held.entry.reason = reason;
 				return { success: true, data: { unit, state }, ...claimOf(held.source) } as CommandResult;
 			};
 			if (typeof text !== 'string' || text.trim().length === 0 || text.length > UNIT_LIMITS.text)
@@ -350,7 +361,11 @@ export function createUnits(deps: UnitDeps): Units {
 			submitting.set(traceKey(trace), held.source);
 			try {
 				const done = await deps.callAsCopilot(command, { ...input, [field]: text }, trace, scope);
-				return answer(done.success ? 'composed' : 'failed');
+				const code = done.error?.code;
+				return answer(
+					done.success ? 'composed' : 'failed',
+					code && KNOWN_SAFE_ERROR_CODES.has(code) ? code : 'UNIT_SUBMIT_FAILED'
+				);
 			} finally {
 				submitting.delete(traceKey(trace));
 				deps.forget(trace);

@@ -13,10 +13,11 @@ import type { ConfirmationPreviewV1 } from '@lushly-dev/loam-sdk';
  * code point instead (the trust review's B1, B6), so one value is always one visual line, read in order.
  */
 /**
- * Control, format, line or paragraph separator and lone surrogate characters, by their Unicode categories, but the tab,
- * and every space but U+0020, which would read as one (the re-check).
+ * Control, format, line or paragraph separator, lone surrogate, default-ignorable and Braille blank characters, by
+ * their Unicode properties, plus every space but U+0020 (and the tab), which would otherwise hide or read alike
+ * (#2137, #3582).
  */
-const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Zs}]/u;
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Zs}\p{Default_Ignorable_Code_Point}\u2800]/u;
 const unsafe = (char: string): boolean => char !== '\t' && char !== ' ' && UNSAFE.test(char);
 
 /**

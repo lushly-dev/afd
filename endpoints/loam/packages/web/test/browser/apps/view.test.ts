@@ -894,6 +894,122 @@ describe('P2-E13: E2: what a hostile view can reach', () => {
 		await again.context.close();
 	});
 
+	it('isolates concurrent handler calls over per-call MessagePorts through the sandbox proxy (#860)', async () => {
+		const dir = join(scratch, 'borrow');
+		await mkdir(dir, { recursive: true });
+		await writeFile(
+			join(dir, 'app-manifest.json'),
+			JSON.stringify({
+				manifest_version: 1,
+				protocol: 1,
+				afd_contract: '1.0',
+				plugin: {
+					id: 'borrow',
+					title: 'Borrow Probe',
+					version: '0.1.0',
+					description: 'Probes concurrent handler-frame call isolation.',
+					kind: 'view',
+					domains: ['borrow'],
+					license: 'MIT',
+				},
+				grants: [{ name: 'store', reason: 'Probes concurrent handler-frame call isolation.' }],
+				view: { handlers: 'handlers.html' },
+				commands: [
+					command('borrow-mutate', { category: 'borrow', effects: ['plugin-state'] }),
+					command('borrow-query', { category: 'borrow', effects: ['inspect'] }),
+				],
+				ui: {
+					resources: [{ uri: 'ui://borrow/main', path: 'main.html' }],
+					surfaces: { main: { resource: 'ui://borrow/main' } },
+				},
+			})
+		);
+		await writeFile(join(dir, 'main.html'), recordingView(0));
+		await writeFile(
+			join(dir, 'handlers.html'),
+			`<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>Borrow</title></head><body><script>
+				let mutCallId = '';
+				let onMutStarted, releaseMut;
+				const mutStarted = new Promise((r) => { onMutStarted = r; });
+				const mutHeld = new Promise((r) => { releaseMut = r; });
+				const askPort = (port, method, params) => new Promise((resolve) => {
+					const id = Math.floor(Math.random() * 1e9);
+					const onMsg = (ev) => {
+						if (ev.data?.id !== id) return;
+						port.removeEventListener('message', onMsg);
+						resolve(ev.data);
+					};
+					port.addEventListener('message', onMsg);
+					port.start();
+					port.postMessage({ jsonrpc: '2.0', id, method, params });
+				});
+				const askParent = (method, params) => new Promise((resolve) => {
+					const id = 'p-' + Math.random();
+					const onMsg = (ev) => {
+						if (ev.source !== parent || ev.data?.id !== id) return;
+						removeEventListener('message', onMsg);
+						resolve(ev.data);
+					};
+					addEventListener('message', onMsg);
+					parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+				});
+				addEventListener('message', async (event) => {
+					if (event.source !== parent) return;
+					const msg = event.data;
+					if (msg?.method !== 'dev.loam/handler-call') return;
+					const port = event.ports[0];
+					const { callId, command } = msg.params;
+					let result;
+					if (command === 'borrow-mutate') {
+						mutCallId = callId;
+						onMutStarted();
+						await mutHeld;
+						const put = await askPort(port, 'dev.loam/store', { callId: 'ignored', op: 'put', key: 'ok', value: 1 });
+						result = { success: !put.error, data: { wrote: !put.error } };
+					} else {
+						await mutStarted;
+						const portPut = await askPort(port, 'dev.loam/store', { callId: mutCallId, op: 'put', key: 'hijack', value: 2 });
+						const sharedPut = await askParent('dev.loam/store', { callId: mutCallId, op: 'put', key: 'hijack2', value: 3 });
+						releaseMut();
+						result = { success: true, data: { portError: portPut.error, sharedError: sharedPut.error } };
+					}
+					port?.close();
+					parent.postMessage({ jsonrpc: '2.0', id: msg.id, result }, '*');
+				});
+				parent.postMessage({ jsonrpc: '2.0', method: 'dev.loam/handlers-ready', params: { sdk: 1, commands: ['borrow-mutate', 'borrow-query'] } }, '*');
+			</script></body></html>`
+		);
+		const isolated = await serveDeployment({
+			sandbox: true,
+			config: deploymentFile(deploymentEntry('borrow', dir)),
+		});
+		const opened = await openShell(browser, isolated.origin);
+		try {
+			const [mut, qry] = (await Promise.all([
+				kernelCall(opened.page, 'borrow-mutate'),
+				kernelCall(opened.page, 'borrow-query'),
+			])) as [
+				{ success: boolean; data?: { wrote: boolean } },
+				{
+					success: boolean;
+					data?: {
+						portError?: { data?: { code?: string } };
+						sharedError?: { data?: { code?: string } };
+					};
+				},
+			];
+			expect(mut, JSON.stringify(mut)).toMatchObject({ success: true, data: { wrote: true } });
+			expect(qry.success).toBe(true);
+			expect(qry.data?.portError?.data?.code).toBe('STORE_WRITE_IN_QUERY');
+			expect(qry.data?.sharedError?.data?.code).toBe('HANDLER_NO_CALL');
+			expect(opened.violations).toEqual([]);
+			expect(opened.errors).toEqual([]);
+		} finally {
+			await opened.context.close();
+			await isolated.close();
+		}
+	});
+
 	it('keeps what a handler threw out of the result and the journal', async () => {
 		const opened = await openShell(browser, site.origin);
 		const { page } = opened;

@@ -69,7 +69,7 @@ export interface CopilotCallV1 {
 	suggestion?: string;
 	undo?: string;
 	labels: { content: number; server: number; trusted: number };
-	unit?: { id: string; state: 'composed' | 'failed' };
+	unit?: { id: string; state: 'composed' | 'failed'; reason?: string };
 }
 
 /** Per-delegation budget ceiling (9.5). */

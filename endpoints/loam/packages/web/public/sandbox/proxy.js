@@ -35,7 +35,11 @@
 		if (event.source === window.parent && event.origin === host) {
 			if (event.data?.method === `${SANDBOX_MESSAGE}resource-ready`)
 				render(event.data.params?.html);
-			else if (!aboutTheSandbox(event.data)) inner?.contentWindow?.postMessage(event.data, '*');
+			else if (!aboutTheSandbox(event.data)) {
+				const ports = event.ports && event.ports.length > 0 ? [...event.ports] : undefined;
+				if (inner?.contentWindow) inner.contentWindow.postMessage(event.data, '*', ports);
+				else if (ports) for (const port of ports) port.close();
+			}
 		} else if (inner && event.source === inner.contentWindow && !aboutTheSandbox(event.data)) {
 			window.parent.postMessage(event.data, host);
 		}

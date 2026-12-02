@@ -3149,6 +3149,7 @@ describe('Step 11b confirmation review regressions (Blockers 1-10)', () => {
 				if (delegation.state !== 'running') writeCount += 1;
 				return structuredClone(delegation);
 			},
+			replaceNotification: async () => undefined,
 			take: () => undefined,
 		};
 		const mgr = createDelegationManager({
@@ -3288,6 +3289,7 @@ describe('Step 11b confirmation review regressions (Blockers 1-10)', () => {
 			sourcesOf: async () => [],
 			commitTurn: async () => undefined,
 			writeDelegation: async (_s, d) => structuredClone(d),
+			replaceNotification: async () => undefined,
 			take: (trace) => {
 				const k = keyOf(trace);
 				const v = taintTaken.get(k);
@@ -3514,6 +3516,7 @@ describe('Step 11b confirmation review regressions (Blockers 1-10)', () => {
 				});
 				return structuredClone(delegation);
 			},
+			replaceNotification: async () => undefined,
 			take: () => undefined,
 		};
 		const decisions = new Map<string, DecisionV1>();
@@ -4378,6 +4381,7 @@ describe('Step 11b confirmation review blockers (#2, #3, #5, #9, #10)', () => {
 			sourcesOf: async () => [],
 			commitTurn: async () => undefined,
 			writeDelegation: async (_s, d) => structuredClone(d),
+			replaceNotification: async () => undefined,
 			take: () => undefined,
 		};
 		const decisions = new Map<string, DecisionV1>();
