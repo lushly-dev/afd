@@ -15,7 +15,9 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
   ([#1932](https://github.com/lushly-dev/afd/issues/1932), [review brief](../../review-d158-d188.md), D203), the owner
   confirmed D183 to D185, D187 and D188 as written and **amended D186 in two places** (both presets ship provisional
   until confirmed against a real deployment, and `entra` no longer raises host-wide `[auth] max_token_lifetime_s`).
-- **Last verified:** 2026-11-12 against `origin/main` at `b25d2870`, by reading the files cited at each claim. The
+- **Last verified:** 2026-11-30 against `origin/main` at `51f70e1ba`, by step S0, which read every file this document
+  cites and recorded what had moved in the [amendments from step S0](#amendments-from-step-s0); before that,
+  2026-11-12 at `b25d2870`, by reading the files cited at each claim. The
   provider facts come from two read-only research notes of the same day: an Entra fit study (Microsoft's public
   documentation and `curl` against public tenant metadata) and a Better Auth fit study (the published 1.7.22 and
   1.8.0-beta.9 packages). Facts not confirmed against a real Entra tenant are listed in section 9. **No code was built
@@ -24,13 +26,15 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
 - **Steps** ([plan](#11-implementation-plan); one line each, added 2026-11-30, so parallel pull requests touch
   different lines). They serve the first hosted install, whose [plan](../../first-hosted-install-plan.md) orders
   them among its other steps and adds S0, a recheck of this document against `main` before any of them:
-  - S0, this specification rechecked: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
+  - S0, this specification rechecked: merged in [#3703](https://github.com/lushly-dev/afd/pull/3703) ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step S0](#amendments-from-step-s0).
 
   - A1, the AFD spec: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
 
   - A2, AFD Rust: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
 
   - A3, AFD TypeScript: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
+
+  - A4, AFD Python, added by step S0: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
 
   - U1, shapes: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
 
@@ -509,6 +513,60 @@ explicit; the doctor warns; every confirmation records how the person was proven
   real Better Auth 1.8+ release (7.3), and `preset = "entra"` no longer silently raises host-wide
   `[auth] max_token_lifetime_s` from 3 600 s to 5 400 s across all issuers (7.2, 7.4).
 
+## Amendments from step S0
+
+Step S0 of the [first hosted install plan](../../first-hosted-install-plan.md) read this document against `main` at
+`51f70e1ba` on 2026-11-30, eighteen days after it was last verified. It changes no rule of sections 2 to 9 but the
+configuration version and memory confirmation, which the owner decided ([D236](../../decisions.md),
+[D237](../../decisions.md)). Each row below wins over the text it
+names; the text is left as written. A line cited by number is given by name too where the name is stable. Where
+the text was silent on something that has changed since, a row states the strictest reading and says so; one row
+records a consequence of D187 that the text did not foresee (6.3, memory).
+
+**The configuration version (D236, the owner's decision of 2026-11-30).** Every key this document adds to
+configuration version 7 is a **version 9** key instead: `auth.scope_qualifier`, the six `auth.issuers.<alias>` keys of
+3.1 and section 5's `auth.namespaces.<ns>.person` keys. A file of versions 5 to 8 naming one is refused with "needs
+config_version = 9"; versions 1 to 4 already refuse `[auth]` itself with "needs config_version = 5". U1 admits them
+only from version 9, beside phase 6's keys (`backends::known` in `src/workspace/backends.rs`), and `is_v9_key`
+(`backends.rs:764`) gives the refusal its text; `is_v7_key` is not involved. Person decision version 2, envelope
+version 4 and principal version 1 are unchanged: their new members stay additive there.
+
+| Section | Said | Now | Why |
+| --- | --- | --- | --- |
+| What this specification serves | `claims.rs:202-209`, `:337`, `:345-349`, `:378-382` | `:206-213` (`typ_ok`), `:341` (`audience_accepts`), `:349-353` (the required claims), `:382-386` (`parse_scope_claim`) | Lines moved; the rules are unchanged |
+| What this specification serves | `src/surfaces/http.rs:387` | `:520`, in `protected_resource` (`:500-523`) | Lines moved |
+| 2.1 | A profile is refused "as `TokenRules` refuses today" | In Rust, an `AuthConfigError` naming the setting, for the profile and for the qualifier (2.2); A2 picks the variant its nearest sibling uses (`with_scope_prefix` refuses with `InvalidScope`). TypeScript throws as before | The Rust builders return `AuthConfigError`, not `String`, since [#3437](https://github.com/lushly-dev/afd/pull/3437) |
+| 2.3 | Rust's `-> Result` | `-> Result<Self, AuthConfigError>` | The same |
+| 2.3 | `claims.rs:198`, `:325`, `:85`; `resource.rs:178` | `check_jws_header` at `claims.rs:202`, `check_claims` at `:329`, `with_scope_prefix` at `:87`; `with_scopes_supported` at `resource.rs:182` | Lines moved |
+| 1, 2.3, 11 | Python has no MCP authorization verifier yet, and implements the profile through language parity closure | Python implements M1 to M9 (`spec/authorization.md`'s status; `python/src/afd/server/auth.py` and its `auth_*` modules), without a claim profile or a qualifier. Its implementing 2.1 to 2.3 is step A4 (needs A1), which changes `python/` as well as section 11's `spec/`, `docs/` and `packages/`, under [#3623](https://github.com/lushly-dev/afd/issues/3623) and off the first release's path | Python's verifier landed after this document |
+| 11 | A1 skips new cases in "both loaders" | Four loaders read `spec/authorization.json`: `packages/rust/tests/authorization_cases.rs` (which also asserts the total, `:63`), `packages/server/src/authorization-cases.test.ts`, `packages/server/src/mcp-auth-host.test.ts` (every 403 `challenges` case, `:364-379`) and `python/tests/test_authorization_cases.py` (which asserts each section's count, `:60`). A1 skips its cases, by name, in each, and updates the counts | Two loaders were added or count cases |
+| 3.1 | "Added to configuration version 7"; refused "needs config_version = 7" for versions 5 and 6; `is_v7_key` (`src/workspace/person.rs:257`) and `TOP_KEYS_V7` (`:18`) | Version 9; refused "needs config_version = 9" for versions 5 to 8, as the paragraph above says; `backends::known` and `is_v9_key` in `src/workspace/backends.rs` | D236 |
+| 3.3 | `protected_resource` at `src/surfaces/http.rs:366-389` | `src/surfaces/http.rs:500-523` | Lines moved |
+| 5 | The person login's keys "in configuration version 7" | Version 9 | D236 |
+| 6.3 | `PersonMark` at `src/person/mod.rs:121`; `src/person/service.rs:656` and `:668` | `src/person/mod.rs:146`; `src/person/service.rs:855` (the mark) and `:865` (`HumanPresent`) | Lines moved |
+| 6.3 | `sdk/src/cx.rs:143-165`; `store/src/envelope.rs:145-223`, `is_valid` at `:204`; `src/principal.rs:75`; `src/workspace/person.rs:47-80` | `sdk/src/cx.rs:155-177`; `store/src/envelope.rs:146-241`, `is_valid` at `:218`; `src/principal.rs:76`; `AssuranceLevel` at `src/workspace/person.rs:49-80` | Lines moved |
+| 6.3 | `umbel_store::Assurance`'s levels | It also holds `embedder` (method `library`), added by phase 5's step 10. `declared` joins `terminal`, `verified`, `embedder` and `local`; only `declared` carries `evidence`, the strictest reading of 6.3's "a `verified` assurance never carries `evidence`" | The level was added after this document |
+| 6.3 | Resume gates at `src/person/mod.rs:273-280` and `:422-429`, "step H3 … edits `:273-280` too" | `src/person/mod.rs:356-369` and `:559-572`, each testing `mark.level` (`:359`, `:562`) and `present.level` (`:366`, `:569`) against `"verified"`. H3 merged in [#1137](https://github.com/lushly-dev/afd/pull/1137) | Lines moved; H3 is done |
+| 6.3 | The journal record's input (`src/person/service.rs:692`) and the decision record's `level` (`src/shared/person.rs:141`) each write `"verified"` | Both now read the decision's `level()` (`src/shared/person.rs:176`, used at `src/person/service.rs:889` and `src/shared/person.rs:202`); the store's own `Decision::level()` (`store/src/state/person.rs:221-228`) is a second. Each derives `local` or `verified` from `is_local()`, and a decision's row stores no level, so U3 persists the login's level and evidence on the decision and has both functions return it | Step H3 moved the constant into these functions |
+| 6.3 | `src/shared/person.rs:186-196`, the login attempt's state | `LoginStatus::Verified` (`src/shared/person.rs:248`), spelled at `store/src/state/person.rs:290` and `:302`: unchanged, as before | Lines moved |
+| 6.3 | Nothing on memory | D187 accepts `declared` wherever `verified` is, and a person-page decision confirms memory (`memory-confirm`). That path takes only a `verified` decision (`verified_decision`, `src/plugins/memory_services.rs:181-186`) and writes `Assurance::verified` (`:698`) into a memory envelope, which the shared write check and the SQLite store hold at version 3 (`MEMORY_ENVELOPE_VERSION`; `store/src/memory/checks.rs:243`, `store-embedded/src/memory/change.rs:142`). Version 3 has no `evidence`. So U3 either writes a memory envelope at version 4 for a `declared` confirmation, which both, and phase 6's PostgreSQL memory step (4e), must then accept, or refuses it by name as H3 refuses `local` (`:684-691`). The first is D187 as written; the second narrows D187. **The owner chose the first on 2026-12-01 ([D237](../../decisions.md)), for all three paths `verified_decision` guards:** confirming (`memory-confirm`), erasing (`memory-erase`'s proven eraser, `:958-970`) and changing a record of authority `person` (`:359-366`) each accept `declared` with method `person-page`. U3 writes a `declared` confirmation at memory envelope version 4 with its `evidence`; the shared memory write check (`store/src/memory/checks.rs:243`) and the SQLite store's confirmation (`store-embedded/src/memory/change.rs:142`) accept version 4 for a `declared` assurance only; memory record version 2 (`schemas/memory-record.v2.json`, whose envelope is version 3) admits a version 4 envelope, additively under D188 while unshipped | Phase 5's step 10 built memory confirmation after this document; asked of the owner by step S0 |
+| 6.3 | Tests at `src/person/mod.rs:515`, `:528` and `src/person/service.rs:1024` | `src/person/mod.rs:853`, `:866` and `src/person/service/tests.rs:65` | The service's tests moved to their own file |
+| 7.1 | `umbel doctor` | `umbel workspace doctor` | The command's name; STATUS's follow-up of 2026-11-24 |
+| 10 | `tests/auth_profiles_config.rs`, `tests/auth_profiles_tokens.rs`, `tests/person_assurance.rs`, `tests/doctor_auth_provider.rs`, `tests/schemas.rs` | The same names under `tests/it/` | Umbel's tests became one binary, `tests/it/`, in [#2357](https://github.com/lushly-dev/afd/pull/2357) |
+| 10 | `workspace-config.v7.entra.json`; "version 5 and 6 files refused with 'needs config_version = 7'" | `schemas/examples/workspace-config.v9.entra.json`; files of versions 5 to 8 refused with "needs config_version = 9" | D236 |
+| 11 | U3 needs U1 "and the review host specification's H3" | U3 needs U1 only | H3 merged in [#1137](https://github.com/lushly-dev/afd/pull/1137) |
+| 11 | `.github/workflows/umbel.yml:377-399` | `:595-617`, the step "Plugins and host code are not in one pull request" | Lines moved |
+| 12 | "Configuration version 7, additively"; envelope version 4 is "H1's, which nothing writes yet"; "the renumbering follow-up between configuration version 7 and phase 6" | Configuration version 9, additively, by D236. Envelope version 4 now also admits a `local` assurance (H3), and still nothing writes it: events are written at version 3 at most and memory envelopes at version 3. The renumbering was settled: phase 6 took version 9 (D142, amended by its step 1) | D236; H3; phase 6's step 1 |
+
+Unchanged on recheck: the TypeScript citations of "What this specification serves", `resource.rs:93-102`, `src/person/oidc.rs` (every line cited),
+`src/auth/mod.rs:56-110`, `:75` and `:106`, `src/workspace/hosted.rs:78-89`, `:321-348` and `:353-368`,
+`src/auth/verifier.rs:82-101` and `:114`, `testkit-idp/src/token.rs:530-559`,
+`testkit-idp/src/role.rs:312` and `:650`, `packages/rust/tests/authorization_cases.rs:219` and `:270`, and 2.3's
+TypeScript citations (`mcp-auth-rules.ts:102`, `:235`, `:345`; `mcp-auth-resource.ts:124`). Every file
+section 10 names in `packages/` exists. Nothing of sections 2 to 7 is implemented at `51f70e1ba`: no source file under
+`packages/rust/src`, `packages/server/src`, `python/src/afd/server` or `endpoints/umbel/src` names a claim profile, a
+scope qualifier or a preset.
+
 ## Follow-ups
 
 | Date | Raised by | Follow-up | Where it goes |
@@ -518,3 +576,5 @@ explicit; the doctor warns; every confirmation records how the person was proven
 | 2026-11-12 | This specification | A command cannot ask for the standard rule only (for example `person.mcp = "verified-standard"`) | Open; a manifest change, the owner's |
 | 2026-11-12 | This specification | Better Auth 1.8 is in beta; the `better-auth` checklist names it. Which `amr` Lushly's `resolve` returns for a passkey sign-in is not confirmed | Lushly's sign-in work |
 | 2026-11-12 | This specification | A gateway backed by Entra needs its own signer of `umbel-gw+jwt` assertions; no Entra product provides one | Open |
+| 2026-11-30 | Step S0 | `better-auth`'s confirmation against a real deployment has no step here: step E is section 9, which covers Entra only. 7.3 keeps the preset provisional until its passkey `acr` and `amr` claims are seen from a released Better Auth 1.8 or later | Open: operator work, shared with [#2007](https://github.com/lushly-dev/afd/issues/2007) |
+| 2026-11-30 | Step S0 | Whether a `declared` login confirms memory: D187 says yes, which needs a memory envelope at version 4 that the memory write check, the SQLite store and phase 6's PostgreSQL memory step accept; or U3 refuses it by name, as H3 refuses `local`, which narrows D187 (the amendments from step S0, 6.3) | Decided 2026-12-01 by the owner: yes, as D187 says, for confirming, erasing and changing person-authority records ([D237](../../decisions.md)). Phase 6's PostgreSQL memory step (4e, [#3310](https://github.com/lushly-dev/afd/issues/3310)) must accept it |
