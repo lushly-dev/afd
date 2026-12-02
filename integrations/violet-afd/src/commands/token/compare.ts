@@ -2,6 +2,7 @@ import type { Node } from '@lushly-dev/violet-core/types';
 import { TokenCategorySchema } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import {
 	type MatrixCell,
@@ -199,6 +200,7 @@ export const tokensCompareCommand: CommandDefinition<typeof InputSchema, Output>
 		'Compare 2–4 nodes token by token: each value, how it got there, and what differs from the first node',
 	category: 'token',
 	mutation: false,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeIds as string[]) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

@@ -228,6 +228,54 @@ describe('a revoked key is refused (in-memory key store)', () => {
 		expect(result.status).toBe(501);
 		expect(result.body.error.code).toBe('NOT_IMPLEMENTED');
 	});
+
+	it('seeds API_KEY_BOOTSTRAP in createContext so DEV_API_KEY node.delete revokes bound seeds before any non-dev call', async () => {
+		const boundToken = generateKeyToken();
+		const now = new Date().toISOString();
+		const app = createApp();
+		const env: Bindings = {
+			ENVIRONMENT: 'development',
+			USE_MEMORY_DATABASE: true,
+			API_KEY_BOOTSTRAP: [
+				{
+					token: boundToken,
+					data: {
+						id: 'seed-bound-a',
+						name: 'Seeded Bound A',
+						createdAt: now,
+						scopes: ['read'],
+						node: 'client-a',
+					},
+				},
+			],
+		};
+
+		const createRes = await app.request(
+			'/api/v1/nodes',
+			{
+				method: 'POST',
+				headers: { 'X-API-Key': 'violet-dev-key', 'Content-Type': 'application/json' },
+				body: JSON.stringify({ name: 'client-a', type: 'custom' }),
+			},
+			env,
+		);
+		expect(createRes.status).toBe(201);
+
+		const delRes = await app.request(
+			'/api/v1/nodes/client-a?force=true',
+			{
+				method: 'DELETE',
+				headers: { 'X-API-Key': 'violet-dev-key' },
+			},
+			env,
+		);
+		expect(delRes.status).toBe(200);
+		const delBody = (await delRes.json()) as { data?: { revokedKeys?: string[] } };
+		expect(delBody.data?.revokedKeys).toEqual(['seed-bound-a']);
+
+		const retry = await app.request('/api/v1/nodes', { headers: { 'X-API-Key': boundToken } }, env);
+		expect(retry.status).toBe(401);
+	});
 });
 
 function withDatabaseName(connectionString: string, dbName: string): string {

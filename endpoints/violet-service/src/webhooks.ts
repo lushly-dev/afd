@@ -148,17 +148,85 @@ export async function hasActiveWebhooksForEvent(
 	return webhooks.some((webhook) => webhook.events.includes(eventType));
 }
 
-function scopedAffectedNodes(
+function redactWebhookData(
+	data: WebhookEvent['data'],
+	visible: ReadonlySet<string>,
+): WebhookEvent['data'] {
+	if (!data || typeof data !== 'object') return data;
+	const record = { ...(data as unknown as Record<string, unknown>) };
+
+	// Redact cross-branch copy source references inside `data.value`
+	if (record.value && typeof record.value === 'object' && !Array.isArray(record.value)) {
+		const val = record.value as Record<string, unknown>;
+		if (typeof val.fromNode === 'string' && !visible.has(val.fromNode)) {
+			const { fromNode: _fn, fromTokenId: _ft, ...restVal } = val;
+			record.value = { ...restVal, outsideScope: true };
+		}
+	}
+
+	// Redact cross-branch `includes` and `replacedBy` inside `data.changes`
+	if (record.changes && typeof record.changes === 'object' && !Array.isArray(record.changes)) {
+		const changes = { ...(record.changes as Record<string, unknown>) };
+		if (
+			changes.includes &&
+			typeof changes.includes === 'object' &&
+			!Array.isArray(changes.includes)
+		) {
+			const inc = { ...(changes.includes as Record<string, unknown>) };
+			if (Array.isArray(inc.old)) {
+				inc.old = inc.old.filter((id) => typeof id === 'string' && visible.has(id));
+			}
+			if (Array.isArray(inc.new)) {
+				inc.new = inc.new.filter((id) => typeof id === 'string' && visible.has(id));
+			}
+			changes.includes = inc;
+		}
+		if (
+			changes.replacedBy &&
+			typeof changes.replacedBy === 'object' &&
+			!Array.isArray(changes.replacedBy)
+		) {
+			const rep = { ...(changes.replacedBy as Record<string, unknown>) };
+			if (typeof rep.old === 'string' && !visible.has(rep.old)) {
+				rep.old = null;
+			}
+			if (typeof rep.new === 'string' && !visible.has(rep.new)) {
+				rep.new = null;
+			}
+			changes.replacedBy = rep;
+		}
+		record.changes = changes;
+	}
+
+	return record as unknown as WebhookEvent['data'];
+}
+
+async function scopedPayload(
+	db: Database,
 	webhook: Webhook,
+	originNodeId: string,
+	data: WebhookEvent['data'],
 	affected: ReadonlySet<string>,
 	children: Map<string, Node[]>,
-): string[] {
+): Promise<{ data: WebhookEvent['data']; affectedNodes: string[] }> {
 	if (!webhook.nodeFilter) {
-		return [...affected].sort();
+		return { data, affectedNodes: [...affected].sort() };
 	}
-	// Never expose sibling branch node IDs to a webhook scoped to a subtree.
+	// Never expose sibling branch node IDs, token IDs, or payloads to a subtree-scoped webhook.
 	const branch = collectSubtree(webhook.nodeFilter, children);
-	return [...affected].filter((id) => branch.has(id)).sort();
+	const affectedNodes = [...affected].filter((id) => branch.has(id)).sort();
+	const ancestors = await db.getAncestryChain(webhook.nodeFilter);
+	const visible = new Set<string>([...branch, ...ancestors]);
+	if (visible.has(originNodeId)) {
+		return { data: redactWebhookData(data, visible), affectedNodes };
+	}
+	return {
+		data: {
+			nodeId: affectedNodes[0] ?? webhook.nodeFilter,
+			sourceOutsideScope: true,
+		} as unknown as WebhookEvent['data'],
+		affectedNodes,
+	};
 }
 
 /**
@@ -191,13 +259,14 @@ export async function dispatchChangeWebhooks(options: DispatchChangeOptions): Pr
 			: DEFAULT_DISPATCH_DEADLINE_MS;
 	const deadlineAt = Date.now() + deadlineMs;
 
-	return mapWithConcurrency(matching, DEFAULT_CONCURRENCY, (webhook) => {
+	return mapWithConcurrency(matching, DEFAULT_CONCURRENCY, async (webhook) => {
+		const scoped = await scopedPayload(db, webhook, nodeId, data, affected, children);
 		const event: WebhookEvent & { affectedNodes: string[] } = {
 			id: eventId,
 			type: eventType,
 			timestamp,
-			data,
-			affectedNodes: scopedAffectedNodes(webhook, affected, children),
+			data: scoped.data,
+			affectedNodes: scoped.affectedNodes,
 		};
 		return createAndDeliver(db, webhook, eventType, JSON.stringify(event), deadlineAt, env);
 	});

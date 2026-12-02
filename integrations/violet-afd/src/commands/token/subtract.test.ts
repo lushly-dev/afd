@@ -154,4 +154,30 @@ describe('token.subtract command', () => {
 		expect(result.success).toBe(true);
 		expect(result.reasoning).toBeDefined();
 	});
+
+	it('does not suggest tokens.resolve on TOKEN_NOT_FOUND when caller lacks tokens:read', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'client-a', name: 'A' }, rootCtx);
+
+		const writeOnlyCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a-write',
+			scope: { key: 'key-a-write', node: 'client-a', scopes: ['tokens:write'] },
+		};
+		const res = await registry.execute(
+			'token.subtract',
+			{ nodeId: 'client-a', tokenId: 'color.does.not.exist' },
+			writeOnlyCtx,
+		);
+		expect(res.success).toBe(false);
+		expect(res.error?.code).toBe('TOKEN_NOT_FOUND');
+		expect(res.error?.suggestion).not.toContain('tokens.resolve');
+	});
 });

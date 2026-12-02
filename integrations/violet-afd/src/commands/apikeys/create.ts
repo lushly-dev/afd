@@ -23,6 +23,14 @@ const ApiKeysCreateInputSchema = z.object({
 		.array(z.string())
 		.min(1)
 		.describe(`Scopes to grant: ${KNOWN_API_KEY_SCOPES.join(', ')}`),
+	node: z
+		.string()
+		.trim()
+		.min(1)
+		.optional()
+		.describe(
+			'Node id to bind this key to (covers that node and its descendants); omit for unbound',
+		),
 	rateLimit: z
 		.number()
 		.int()
@@ -45,6 +53,7 @@ const ApiKeyDataSchema = z.object({
 	name: z.string(),
 	createdAt: z.string(),
 	scopes: z.array(z.string()),
+	node: z.string().nullable().optional(),
 	rateLimit: z.number().optional(),
 });
 
@@ -106,10 +115,14 @@ export const apiKeysCreateCommand: CommandDefinition<
 			name: input.name,
 			createdAt: new Date().toISOString(),
 			scopes,
+			...(input.node !== undefined ? { node: input.node } : {}),
 			...(input.rateLimit !== undefined ? { rateLimit: input.rateLimit } : {}),
 		};
 
-		const insert = `INSERT INTO api_keys (key_id, token_hash, name, scopes, rate_limit) VALUES (${sqlString(input.id)}, ${sqlString(tokenHash)}, ${sqlString(input.name)}, ${sqlString(JSON.stringify(scopes))}::jsonb, ${input.rateLimit ?? 'NULL'});`;
+		const insert =
+			input.node !== undefined
+				? `INSERT INTO api_keys (key_id, token_hash, name, scopes, node_id, rate_limit) VALUES (${sqlString(input.id)}, ${sqlString(tokenHash)}, ${sqlString(input.name)}, ${sqlString(JSON.stringify(scopes))}::jsonb, ${sqlString(input.node)}, ${input.rateLimit ?? 'NULL'});`
+				: `INSERT INTO api_keys (key_id, token_hash, name, scopes, rate_limit) VALUES (${sqlString(input.id)}, ${sqlString(tokenHash)}, ${sqlString(input.name)}, ${sqlString(JSON.stringify(scopes))}::jsonb, ${input.rateLimit ?? 'NULL'});`;
 		const revoke = `UPDATE api_keys SET revoked_at = NOW(), updated_at = NOW() WHERE key_id = ${sqlString(input.id)};`;
 
 		const broad = scopes.filter((scope) =>

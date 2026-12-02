@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
 import { validateCommand } from '../constraints/validate.js';
+import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 // =============================================================================
@@ -197,6 +198,7 @@ export const analyzeComplianceCommand: CommandDefinition<typeof InputSchema, Out
 	description: 'Generate compliance report for a node',
 	category: 'analyze',
 	mutation: false,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

@@ -75,31 +75,134 @@ export function scopesAllow(scopes: readonly string[], required: string): boolea
 export type CommandAccess = 'root';
 
 /**
- * The refusal for a caller the command's `access` does not admit, or null to run the command.
- * Checked before the input is validated or any record is looked up, so the answer says nothing
- * about the store. A root-only command with no scope is refused: the host did not say who called.
+ * Resource scopes each non-root command needs when called with an authenticated `CallScope`.
+ * Kept in step with the hosted service's `COMMAND_ROUTE_POLICY`: `read` covers every `*:read`
+ * scope, `write` covers every `*:write` scope, and `*` covers everything. Commands absent from
+ * this map fail closed to `['read']` when explicitly `mutation: false`, and `['write']` otherwise.
+ */
+export const COMMAND_REQUIRED_SCOPES: Readonly<Record<string, readonly string[]>> = {
+	'node.create': ['nodes:write'],
+	'node.get': ['nodes:read'],
+	'node.list': ['nodes:read'],
+	'node.update': ['nodes:write'],
+	'node.delete': ['nodes:write'],
+	'nodes.graph': ['tokens:read'],
+
+	'token.add': ['tokens:write'],
+	'token.override': ['tokens:write'],
+	'token.subtract': ['tokens:write'],
+	'token.reset': ['tokens:write'],
+	'token.copy': ['tokens:write'],
+	'token.remove': ['tokens:write'],
+	'tokens.resolve': ['tokens:read'],
+	'token.lineage': ['tokens:read'],
+	'tokens.matrix': ['tokens:read'],
+	'tokens.compare': ['tokens:read'],
+	'tokens.catalog': ['tokens:read'],
+
+	export: ['export:read'],
+	'export.tree': ['export:read'],
+
+	'import.json': ['tokens:write'],
+	'import.tree': ['nodes:write', 'tokens:write'],
+	'import.validate': ['tokens:read'],
+
+	'constraints.set': ['tokens:write'],
+	'constraints.list': ['analyze:read'],
+	'constraints.validate': ['analyze:read'],
+
+	'analyze.deviations': ['analyze:read'],
+	'analyze.compliance': ['analyze:read'],
+	'compare.nodes': ['analyze:read'],
+	'analyze.violations': ['analyze:read'],
+	'analyze.health': ['analyze:read'],
+	'analyze.trends': ['analyze:read'],
+	'analyze.snapshot': ['analyze:read', 'analyze:write'],
+	'interface.check': ['analyze:read'],
+	'changes.impact': ['analyze:read'],
+
+	'audit.list': ['audit:read'],
+
+	'specimen.get': ['tokens:read'],
+	'specimen.set': ['tokens:write'],
+
+	doctor: ['read'],
+	validate: ['read'],
+	'docs.generate': ['read'],
+
+	'webhooks.register': ['write'],
+	'webhooks.list': ['read'],
+	'webhooks.get': ['read'],
+	'webhooks.update': ['write'],
+	'webhooks.delete': ['write'],
+	'webhooks.test': ['write'],
+	'webhooks.logs': ['read'],
+};
+
+/**
+ * The refusal for a caller the command's `access` or resource scopes do not admit, or null to run
+ * the command. Checked before the input is validated or any record is looked up, so the answer
+ * says nothing about the store. A root-only command with no scope is refused: the host did not say
+ * who called. When a host supplies `scope`, a malformed scope or missing resource scope is refused.
  */
 export function checkCommandAccess(
-	command: { name: string; access?: CommandAccess },
+	command: { name: string; access?: CommandAccess; mutation?: boolean },
 	scope: CallScope | undefined,
 ): CommandResult<never> | null {
-	if (command.access !== 'root') return null;
-	// A missing or malformed scope is refused, never read as the root key
-	const parsed = scope === undefined ? null : parseCallScope(scope);
-	if (parsed && isRootScope(parsed)) return null;
+	if (command.access === 'root') {
+		// A missing or malformed scope is refused, never read as the root key
+		const parsed = scope === undefined ? null : parseCallScope(scope);
+		if (parsed && isRootScope(parsed)) return null;
+		return {
+			success: false,
+			error: {
+				// The shared catalog's code (spec/authorization.md, M6), written out so an older
+				// @lushly-dev/afd-core without the constant still sends it
+				code: 'INSUFFICIENT_SCOPE',
+				message: `${command.name} needs the root key, the unbound key with the '${ROOT_SCOPE}' scope; ${scope === undefined ? 'this host did not say who is calling' : `this key is ${describeScope(parsed)}`}`,
+				suggestion:
+					scope === undefined
+						? 'Run it with the Violet CLI on its own database, or on the hosted service with the deployment root key'
+						: 'Ask whoever holds the deployment root key to make, list or revoke keys; no other key can',
+				retryable: false,
+				details: { scopes: [ROOT_SCOPE], bound: parsed?.node ?? null },
+			},
+		};
+	}
+
+	if (scope === undefined) return null;
+
+	const parsed = parseCallScope(scope);
+	if (!parsed) {
+		return {
+			success: false,
+			error: {
+				code: 'INSUFFICIENT_SCOPE',
+				message: 'Caller scope is not a valid call scope',
+				suggestion:
+					'Authenticate with a valid API key or run the command locally with the Violet CLI',
+				retryable: false,
+			},
+		};
+	}
+
+	const required = Object.hasOwn(COMMAND_REQUIRED_SCOPES, command.name)
+		? COMMAND_REQUIRED_SCOPES[command.name]
+		: command.mutation === false
+			? ['read']
+			: ['write'];
+	const missing = required.filter((req) => !scopesAllow(parsed.scopes, req));
+	if (missing.length === 0) return null;
+
+	const list = missing.map((req) => `'${req}'`).join(', ');
 	return {
 		success: false,
 		error: {
-			// The shared catalog's code (spec/authorization.md, M6), written out so an older
-			// @lushly-dev/afd-core without the constant still sends it
 			code: 'INSUFFICIENT_SCOPE',
-			message: `${command.name} needs the root key, the unbound key with the '${ROOT_SCOPE}' scope; ${scope === undefined ? 'this host did not say who is calling' : `this key is ${describeScope(parsed)}`}`,
-			suggestion:
-				scope === undefined
-					? 'Run it with the Violet CLI on its own database, or on the hosted service with the deployment root key'
-					: 'Ask whoever holds the deployment root key to make, list or revoke keys; no other key can',
+			message: `${command.name} requires scope${missing.length > 1 ? 's' : ''} ${list}; this key is ${describeScope(parsed)}`,
+			suggestion: `Use a key with ${list} (the broad 'read' or 'write' scope covers every resource scope of that kind); ask whoever holds the deployment root key to make one`,
 			retryable: false,
-			details: { scopes: [ROOT_SCOPE], bound: parsed?.node ?? null },
+			details: { scopes: [...missing], bound: parsed.node ?? null },
 		},
 	};
 }

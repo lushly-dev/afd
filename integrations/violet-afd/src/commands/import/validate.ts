@@ -1,6 +1,7 @@
 import { validateTokenId } from '@lushly-dev/violet-core/engine';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { findDuplicateTokenIds, flattenTokenFile } from './flatten.js';
 
@@ -64,6 +65,7 @@ export const importValidateCommand: CommandDefinition<typeof InputSchema, Output
 	description: 'Validate import content and show diff without committing',
 	category: 'import',
 	mutation: false,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.targetNode as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

@@ -8,6 +8,7 @@ import { TokenMetadataSchema, TokenValueSchema } from '@lushly-dev/violet-core/t
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs, resolveBoundScope, sanitizeResolutionError } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { tokenIdSuggestion, unsafeValueSuggestion } from '../value-checks.js';
 
@@ -44,6 +45,7 @@ export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
 	description: 'Add a new token to a node',
 	category: 'token',
 	mutation: true,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -116,9 +118,10 @@ export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
 			}
 		} catch (error) {
 			if (error instanceof InheritanceResolutionError) {
+				const bound = await resolveBoundScope(context);
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
-					message: error.message,
+					message: sanitizeResolutionError(error, bound),
 					suggestion: 'Remove the copy or include that creates the loop, then try again',
 				});
 			}

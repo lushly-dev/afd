@@ -1,10 +1,17 @@
 import {
 	type AuditDayCount,
 	type AuditEvent,
+	type AuditEventType,
 	AuditEventTypeSchema,
 } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import {
+	type ResolvedBoundScope,
+	collectRefs,
+	isVisibleSource,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /** Largest page `audit.list` returns; page through longer histories with `offset` */
@@ -100,7 +107,75 @@ function parseJson(raw: string | null): unknown {
 	}
 }
 
-function toEntry(event: AuditEvent): AuditEntry {
+const WEBHOOK_AUDIT_TYPES: readonly AuditEventType[] = [
+	'webhook_registered',
+	'webhook_updated',
+	'webhook_deleted',
+];
+const WEBHOOK_AUDIT_TYPE_SET = new Set<AuditEventType>(WEBHOOK_AUDIT_TYPES);
+const NON_WEBHOOK_AUDIT_TYPES: readonly AuditEventType[] = AuditEventTypeSchema.options.filter(
+	(t) => !WEBHOOK_AUDIT_TYPE_SET.has(t),
+);
+
+function redactAuditPayload(value: unknown, bound: ResolvedBoundScope | null): unknown {
+	if (!bound || !value || typeof value !== 'object' || Array.isArray(value)) return value;
+	const record = value as Record<string, unknown>;
+	let copy: Record<string, unknown> | null = null;
+	const ensureCopy = () => {
+		if (!copy) copy = { ...record };
+		return copy;
+	};
+	if (typeof record.fromNode === 'string' && !isVisibleSource(bound, record.fromNode)) {
+		const next = ensureCopy();
+		delete next.fromNode;
+		delete next.fromTokenId;
+		next.outsideScope = true;
+	}
+	if (typeof record.oldValueFrom === 'string' && !isVisibleSource(bound, record.oldValueFrom)) {
+		const next = ensureCopy();
+		delete next.oldValueFrom;
+		next.outsideScope = true;
+	}
+	if (typeof record.nodeFilter === 'string' && !bound.allIds.has(record.nodeFilter)) {
+		const next = ensureCopy();
+		delete next.nodeFilter;
+		next.outsideScope = true;
+	}
+	if (
+		typeof record.previousNodeFilter === 'string' &&
+		!bound.allIds.has(record.previousNodeFilter)
+	) {
+		const next = ensureCopy();
+		delete next.previousNodeFilter;
+		next.outsideScope = true;
+	}
+	if (Array.isArray(record.includes)) {
+		const filtered = record.includes.filter(
+			(id) => typeof id === 'string' && isVisibleSource(bound, id),
+		);
+		if (filtered.length !== record.includes.length) {
+			ensureCopy().includes = filtered;
+		}
+	}
+	if (typeof record.replacedBy === 'string' && !isVisibleSource(bound, record.replacedBy)) {
+		delete ensureCopy().replacedBy;
+	}
+	return copy ?? value;
+}
+
+/** Extract the nodeFilter recorded on a webhook audit event (if any), for bound-scope filtering. */
+function webhookEventNodeFilter(event: AuditEvent): string | null {
+	for (const raw of [event.metadata, event.newValue, event.oldValue]) {
+		const parsed = parseJson(raw);
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+			const filter = (parsed as Record<string, unknown>).nodeFilter;
+			if (typeof filter === 'string' && filter.length > 0) return filter;
+		}
+	}
+	return null;
+}
+
+function toEntry(event: AuditEvent, bound: ResolvedBoundScope | null): AuditEntry {
 	const entry: AuditEntry = {
 		id: event.id,
 		timestamp: event.timestamp,
@@ -109,11 +184,11 @@ function toEntry(event: AuditEvent): AuditEntry {
 		targetNode: event.targetNode,
 	};
 	if (event.targetToken) entry.targetToken = event.targetToken;
-	const oldValue = parseJson(event.oldValue);
+	const oldValue = redactAuditPayload(parseJson(event.oldValue), bound);
 	if (oldValue !== undefined) entry.oldValue = oldValue;
-	const newValue = parseJson(event.newValue);
+	const newValue = redactAuditPayload(parseJson(event.newValue), bound);
 	if (newValue !== undefined) entry.newValue = newValue;
-	const metadata = parseJson(event.metadata);
+	const metadata = redactAuditPayload(parseJson(event.metadata), bound);
 	if (metadata !== undefined) entry.metadata = metadata;
 	return entry;
 }
@@ -166,6 +241,11 @@ export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
 		'Query the audit log by node, token, event type, actor and time range, with counts per day',
 	category: 'audit',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(input.nodeId as string | undefined),
+		allowDeletedRefs: () => true,
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -174,6 +254,7 @@ export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		const range = resolveRange(input);
 		if ('invalid' in range) {
@@ -198,31 +279,149 @@ export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
 				}
 				nodeIds.push(...(await db.getDescendants(input.nodeId)).map((child) => child.id));
 			}
+		} else if (bound) {
+			nodeIds = [...bound.allIds];
+			if (nodeIds.length === 0) {
+				return success(
+					{
+						events: [],
+						days: [],
+						summary: { total: 0, byType: {}, ...range, nodes: [] },
+						page: { offset: input.offset, limit: input.limit, returned: 0, nextOffset: null },
+					},
+					{ reasoning: '0 event(s) over 0 day(s); showing none' },
+				);
+			}
 		}
 
-		const page = await db.queryAuditEvents({
-			nodeIds,
-			tokenId: input.tokenId,
-			eventTypes: input.eventTypes,
-			actor: input.actor,
-			...range,
-			limit: input.limit,
-			offset: input.offset,
-		});
+		let events: AuditEvent[];
+		let total: number;
+		let dayCounts: AuditDayCount[];
 
-		const { days, byType } = groupDays(page.days);
+		if (!bound) {
+			const page = await db.queryAuditEvents({
+				nodeIds,
+				tokenId: input.tokenId,
+				eventTypes: input.eventTypes,
+				actor: input.actor,
+				...range,
+				limit: input.limit,
+				offset: input.offset,
+			});
+			events = page.events;
+			total = page.total;
+			dayCounts = page.days;
+		} else {
+			// Webhook audit rows store webhookId in targetNode (a separate namespace from node IDs).
+			// Query node-scoped non-webhook rows by nodeIds, and separately include webhook rows
+			// whose recorded nodeFilter lies in the requested in-branch node set.
+			const allowedSet = new Set(nodeIds ?? []);
+			const requestedTypes = input.eventTypes;
+			const nonWebhookTypes = requestedTypes
+				? requestedTypes.filter((t) => !WEBHOOK_AUDIT_TYPE_SET.has(t))
+				: [...NON_WEBHOOK_AUDIT_TYPES];
+			const webhookTypes = requestedTypes
+				? requestedTypes.filter((t) => WEBHOOK_AUDIT_TYPE_SET.has(t))
+				: [...WEBHOOK_AUDIT_TYPES];
 
-		const end = input.offset + page.events.length;
+			// Collect matching in-branch webhook audit rows (when tokenId filter is absent, since webhooks have no targetToken)
+			const scopedWebhookEvents: AuditEvent[] = [];
+			if (webhookTypes.length > 0 && !input.tokenId) {
+				let whOffset = 0;
+				const whBatch = 500;
+				while (true) {
+					const whPage = await db.queryAuditEvents({
+						eventTypes: webhookTypes,
+						actor: input.actor,
+						...range,
+						limit: whBatch,
+						offset: whOffset,
+					});
+					for (const ev of whPage.events) {
+						const filter = webhookEventNodeFilter(ev);
+						if (filter && allowedSet.has(filter)) {
+							scopedWebhookEvents.push(ev);
+						}
+					}
+					if (whOffset + whPage.events.length >= whPage.total || whPage.events.length === 0) {
+						break;
+					}
+					whOffset += whPage.events.length;
+				}
+			}
+
+			if (scopedWebhookEvents.length === 0) {
+				if (nonWebhookTypes.length === 0) {
+					events = [];
+					total = 0;
+					dayCounts = [];
+				} else {
+					const page = await db.queryAuditEvents({
+						nodeIds,
+						tokenId: input.tokenId,
+						eventTypes: nonWebhookTypes,
+						actor: input.actor,
+						...range,
+						limit: input.limit,
+						offset: input.offset,
+					});
+					events = page.events;
+					total = page.total;
+					dayCounts = page.days;
+				}
+			} else {
+				// Merge non-webhook events with in-branch webhook events in newest-first order
+				const combined: AuditEvent[] = [...scopedWebhookEvents];
+				const dayMap = new Map<string, AuditDayCount>();
+				const bumpDay = (date: string, eventType: AuditEventType, count: number) => {
+					const key = `${date}|${eventType}`;
+					const existing = dayMap.get(key);
+					if (existing) existing.count += count;
+					else dayMap.set(key, { date, eventType, count });
+				};
+				for (const ev of scopedWebhookEvents) {
+					bumpDay(ev.timestamp.slice(0, 10), ev.eventType, 1);
+				}
+
+				let nodeTotal = 0;
+				if (nonWebhookTypes.length > 0) {
+					// Fetch enough newest node events to cover offset + limit cleanly
+					const needed = input.offset + input.limit;
+					const nodePage = await db.queryAuditEvents({
+						nodeIds,
+						tokenId: input.tokenId,
+						eventTypes: nonWebhookTypes,
+						actor: input.actor,
+						...range,
+						limit: Math.max(needed, 1),
+						offset: 0,
+					});
+					nodeTotal = nodePage.total;
+					combined.push(...nodePage.events);
+					for (const d of nodePage.days) {
+						bumpDay(d.date, d.eventType, d.count);
+					}
+				}
+				combined.sort((a, b) => b.timestamp.localeCompare(a.timestamp) || b.id.localeCompare(a.id));
+				events = combined.slice(input.offset, input.offset + input.limit);
+				total = nodeTotal + scopedWebhookEvents.length;
+				dayCounts = [...dayMap.values()];
+			}
+		}
+
+		const { days, byType } = groupDays(dayCounts);
+
+		const end = input.offset + events.length;
 		const scope = input.nodeId
 			? ` on ${input.nodeId}${input.subtree ? ` and ${(nodeIds?.length ?? 1) - 1} descendant(s)` : ''}`
 			: '';
 
 		return success(
 			{
-				events: page.events.map(toEntry),
+				events: events.map((event) => toEntry(event, bound)),
 				days,
 				summary: {
-					total: page.total,
+					total,
 					byType,
 					...range,
 					...(nodeIds ? { nodes: nodeIds } : {}),
@@ -230,12 +429,12 @@ export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
 				page: {
 					offset: input.offset,
 					limit: input.limit,
-					returned: page.events.length,
-					nextOffset: end < page.total ? end : null,
+					returned: events.length,
+					nextOffset: end < total ? end : null,
 				},
 			},
 			{
-				reasoning: `${page.total} event(s)${scope} over ${days.length} day(s); showing ${page.events.length > 0 ? `${input.offset + 1}–${end}` : 'none'}`,
+				reasoning: `${total} event(s)${scope} over ${days.length} day(s); showing ${events.length > 0 ? `${input.offset + 1}–${end}` : 'none'}`,
 			},
 		);
 	},

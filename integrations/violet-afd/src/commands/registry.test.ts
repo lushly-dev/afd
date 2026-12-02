@@ -50,4 +50,36 @@ describe('CommandRegistry mutation metadata', () => {
 			expect(registry.get(readOnly)?.mutation, readOnly).toBe(false);
 		}
 	});
+
+	it('enforces command resource scopes in registry.execute so read-only bound keys cannot mutate', async () => {
+		const { createMemoryDatabase } = await import('@lushly-dev/violet-core/engine');
+		initializeCore();
+		const db = createMemoryDatabase();
+		const rootCtx = { db, actor: 'root', scope: { key: 'root', node: null, scopes: ['*'] } };
+		await registry.execute('node.create', { id: 'client-a', name: 'Client A' }, rootCtx);
+		await registry.execute(
+			'node.create',
+			{ id: 'client-a-web', name: 'Client A Web', parentId: 'client-a' },
+			rootCtx,
+		);
+
+		const readOnlyCtx = {
+			db,
+			actor: 'key-a-read',
+			scope: { key: 'key-a-read', node: 'client-a', scopes: ['read'] },
+		};
+		for (const [command, input] of [
+			['node.delete', { id: 'client-a-web' }],
+			['node.create', { id: 'client-a-ro', name: 'RO' }],
+			['token.add', { nodeId: 'client-a', tokenId: 'color.ro', value: '#000000' }],
+		] as const) {
+			const res = await registry.execute(command, input, readOnlyCtx);
+			expect({ command, success: res.success, code: res.error?.code }).toEqual({
+				command,
+				success: false,
+				code: 'INSUFFICIENT_SCOPE',
+			});
+		}
+		expect((await db.getNode('client-a-web'))?.deletedAt).toBeNull();
+	});
 });

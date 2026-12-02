@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import { revokeKeysForNodes } from '../apikeys/store.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -20,6 +22,8 @@ const OutputSchema = z.object({
 	deletedAt: z.string(),
 	cascade: z.boolean(),
 	affectedNodes: z.array(z.string()).optional(),
+	/** Ids of API keys bound to the deleted node or its deleted descendants that were revoked */
+	revokedKeys: z.array(z.string()).optional(),
 });
 
 type Output = z.infer<typeof OutputSchema>;
@@ -34,6 +38,7 @@ export const nodeDeleteCommand: CommandDefinition<typeof InputSchema, Output> = 
 	description: 'Delete a node from the design system tree (soft delete)',
 	category: 'node',
 	mutation: true,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.id as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -54,6 +59,15 @@ export const nodeDeleteCommand: CommandDefinition<typeof InputSchema, Output> = 
 		}
 
 		if (node.deletedAt) {
+			// Self-heal any bound keys left live by a prior interrupted delete before answering
+			if (context.keys) {
+				const priorDescendants = await db.getDescendants(input.id);
+				await revokeKeysForNodes(
+					context.keys,
+					[input.id, ...priorDescendants.filter((d) => d.deletedAt).map((d) => d.id)],
+					contextNow(context),
+				);
+			}
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.id}' is already deleted`,
@@ -85,16 +99,36 @@ export const nodeDeleteCommand: CommandDefinition<typeof InputSchema, Output> = 
 		}
 
 		const now = contextNow(context);
-		const affectedNodes: string[] = [input.id];
+		const affectedNodes: string[] = [
+			input.id,
+			...(input.force ? activeDescendants.map((d) => d.id) : []),
+		];
 
-		// Soft delete the node
-		await db.updateNode(input.id, { deletedAt: now });
+		// Soft-delete the whole subtree atomically first so concurrent violet-key-create calls
+		// see deletedAt before (or immediately after) insert, then revoke every bound key.
+		// If key revocation fails transiently, restore deletedAt so retrying cannot stop at
+		// "already deleted" with live keys still active.
+		await db.transaction(async () => {
+			for (const id of affectedNodes) {
+				await db.updateNode(id, { deletedAt: now });
+			}
+		});
 
-		// Cascade delete if forced
-		if (input.force && activeDescendants.length > 0) {
-			for (const descendant of activeDescendants) {
-				await db.updateNode(descendant.id, { deletedAt: now });
-				affectedNodes.push(descendant.id);
+		let revokedKeys: string[] | undefined;
+		if (context.keys) {
+			try {
+				revokedKeys = await revokeKeysForNodes(context.keys, affectedNodes, now);
+			} catch (error) {
+				try {
+					await db.transaction(async () => {
+						for (const id of affectedNodes) {
+							await db.updateNode(id, { deletedAt: null });
+						}
+					});
+				} catch {
+					// If compensation also fails, a retry on the deleted node still sweeps bound keys above
+				}
+				throw error;
 			}
 		}
 
@@ -112,8 +146,12 @@ export const nodeDeleteCommand: CommandDefinition<typeof InputSchema, Output> = 
 				reason: input.reason,
 				cascade: input.force,
 				affectedNodes,
+				...(revokedKeys && revokedKeys.length > 0 ? { revokedKeys } : {}),
 			}),
 		});
+
+		const revokedNote =
+			revokedKeys && revokedKeys.length > 0 ? `; revoked ${revokedKeys.length} bound key(s)` : '';
 
 		return success(
 			{
@@ -121,12 +159,13 @@ export const nodeDeleteCommand: CommandDefinition<typeof InputSchema, Output> = 
 				deletedAt: now,
 				cascade: input.force && activeDescendants.length > 0,
 				affectedNodes: affectedNodes.length > 1 ? affectedNodes : undefined,
+				...(revokedKeys !== undefined ? { revokedKeys } : {}),
 			},
 			{
 				reasoning:
 					affectedNodes.length > 1
-						? `Deleted '${input.id}' and ${affectedNodes.length - 1} descendant(s)`
-						: `Deleted '${input.id}'`,
+						? `Deleted '${input.id}' and ${affectedNodes.length - 1} descendant(s)${revokedNote}`
+						: `Deleted '${input.id}'${revokedNote}`,
 				warnings:
 					affectedNodes.length > 1
 						? [

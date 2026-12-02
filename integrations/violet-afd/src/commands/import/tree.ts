@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { findDuplicateConstraintIds, validateConstraintSemantics } from '../constraints/set.js';
 import { nodeCreateCommand } from '../node/create.js';
+import { type ResolvedBoundScope, nodeNotFoundForScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import {
 	type KnownToken,
@@ -107,6 +108,8 @@ type Output = z.infer<typeof OutputSchema>;
 interface PlannedNode {
 	id: string;
 	parentId: string | null;
+	/** True when the file explicitly set `"parent": null` (as opposed to omitting `parent`). */
+	explicitNullParent: boolean;
 	type?: z.infer<typeof NodeTypeSchema>;
 	includes: string[];
 	includePolicy?: z.infer<typeof IncludePolicySchema>;
@@ -129,6 +132,7 @@ export const importTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 		'Create a node tree from DTCG token files (one node per file, each naming its parent)',
 	category: 'import',
 	mutation: true,
+	nodeScope: { mode: 'custom' },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -136,13 +140,29 @@ export const importTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 		const input = InputSchema.parse(rawInput);
 
 		try {
+			const bound = await resolveBoundScope(context);
 			const planned = planNodes(input.files);
+			if (bound) {
+				checkPlannedNodesInBoundScope(planned, bound, context);
+			}
 			const ordered = await orderNodes(planned, context.db);
-			await refuseBeforeWriting(ordered, context);
+			await refuseBeforeWriting(ordered, context, bound);
 
+			// All planned nodes are verified to sit inside the bound subtree; run nested handlers
+			// with boundScope refreshed as each new node lands so child nodes see their new parents.
 			const nodes: Output['nodes'] = [];
+			const liveIds = bound ? new Set(bound.liveIds) : null;
+			const allIds = bound ? new Set(bound.allIds) : null;
 			for (const node of ordered) {
-				nodes.push(await createNodeFromFile(node, context));
+				const stepContext: CommandContext =
+					bound && liveIds && allIds
+						? { ...context, boundScope: { ...bound, liveIds, allIds } }
+						: context;
+				nodes.push(await createNodeFromFile(node, stepContext));
+				if (liveIds && allIds) {
+					liveIds.add(node.id);
+					allIds.add(node.id);
+				}
 			}
 
 			const tokenCount = nodes.reduce((sum, node) => sum + node.tokensImported, 0);
@@ -254,6 +274,7 @@ function planNodes(files: Array<{ name: string; content: string }>): Map<string,
 		planned.set(id, {
 			id,
 			parentId: extension.data.parent ?? null,
+			explicitNullParent: extension.data.parent === null,
 			type: extension.data.type,
 			includes: extension.data.includes ?? [],
 			includePolicy: extension.data.includePolicy,
@@ -316,19 +337,70 @@ async function orderNodes(
 }
 
 /**
+ * Verify every planned node sits inside a bound key's subtree before any ordering or DB reads:
+ * root nodes are refused, and external parent or include references outside the bound branch
+ * answer the exact same `NODE_NOT_FOUND` as missing nodes.
+ */
+function checkPlannedNodesInBoundScope(
+	planned: Map<string, PlannedNode>,
+	bound: ResolvedBoundScope,
+	context: CommandContext,
+): void {
+	if (!bound.live) {
+		const refusal = nodeNotFoundForScope(bound.rootId, context.scope).error;
+		throw new TreeImportError({
+			code: refusal?.code ?? ErrorCodes.NODE_NOT_FOUND,
+			message: refusal?.message ?? `Node '${bound.rootId}' not found`,
+			suggestion: refusal?.suggestion,
+		});
+	}
+	for (const node of planned.values()) {
+		if (node.explicitNullParent) {
+			throw new TreeImportError({
+				code: ErrorCodes.OPERATION_NOT_ALLOWED,
+				message: `A key bound to node '${bound.rootId}' cannot import root node '${node.id}' outside its branch`,
+				suggestion: `Set $extensions["${VIOLET_EXTENSION_KEY}"].parent to '${bound.rootId}' or one of its descendants`,
+			});
+		}
+		// Match node.create: an omitted parent defaults to the bound key's root node
+		if (node.parentId === null) {
+			node.parentId = bound.rootId;
+		}
+		for (const depId of [node.parentId, ...node.includes]) {
+			if (!depId || planned.has(depId)) continue;
+			if (!bound.liveIds.has(depId)) {
+				const refusal = nodeNotFoundForScope(depId, context.scope).error;
+				throw new TreeImportError({
+					code: refusal?.code ?? ErrorCodes.NODE_NOT_FOUND,
+					message: refusal?.message ?? `Node '${depId}' not found`,
+					suggestion: refusal?.suggestion,
+				});
+			}
+		}
+	}
+}
+
+/**
  * Check the whole plan before any node is created, so a later file's failure
  * leaves nothing behind: no planned node may exist yet, and every value must
  * reach CSS safely for the type it will have (#1325). A token a file overrides
  * keeps the type its parent gives it; one it adds over an included token takes
  * the file's `$type`, or the included one's.
  */
-async function refuseBeforeWriting(ordered: PlannedNode[], context: CommandContext): Promise<void> {
+async function refuseBeforeWriting(
+	ordered: PlannedNode[],
+	context: CommandContext,
+	bound: ResolvedBoundScope | null = null,
+): Promise<void> {
 	for (const node of ordered) {
 		if (await context.db.getNode(node.id)) {
+			const inBranch = !bound || bound.allIds.has(node.id);
 			throw new TreeImportError({
 				code: ErrorCodes.NODE_ALREADY_EXISTS,
 				message: `Node '${node.id}' (from '${node.file}') already exists, so no node was created`,
-				suggestion: `Import into an empty database, or delete '${node.id}' with 'node.delete' first`,
+				suggestion: inBranch
+					? `Import into an empty database, or delete '${node.id}' with 'node.delete' first`
+					: `Give '${node.file}' a different $extensions["${VIOLET_EXTENSION_KEY}"].node`,
 			});
 		}
 	}

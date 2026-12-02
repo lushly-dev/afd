@@ -8,6 +8,12 @@ import { type ResolvedToken, TokenValueSchema } from '@lushly-dev/violet-core/ty
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import {
+	collectRefs,
+	resolveBoundScope,
+	sanitizeResolutionError,
+	scopedSuggestion,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { tokenIdSuggestion, unsafeValueSuggestion } from '../value-checks.js';
 import { previousValue } from './previous-value.js';
@@ -45,6 +51,7 @@ export const tokenOverrideCommand: CommandDefinition<typeof InputSchema, Output>
 	description: "Override an inherited token's value",
 	category: 'token',
 	mutation: true,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -91,14 +98,20 @@ export const tokenOverrideCommand: CommandDefinition<typeof InputSchema, Output>
 				return failure({
 					code: ErrorCodes.TOKEN_NOT_FOUND,
 					message: `Token '${input.tokenId}' not found in node '${input.nodeId}' or its ancestors`,
-					suggestion: `Use 'token.add' to create a new token, or 'tokens.resolve' to see available tokens`,
+					suggestion: scopedSuggestion(
+						context.scope,
+						'tokens:read',
+						`Use 'token.add' to create a new token, or 'tokens.resolve' to see available tokens`,
+						`Use 'token.add' to create a new token, or check the token id and try again`,
+					),
 				});
 			}
 		} catch (error) {
 			if (error instanceof InheritanceResolutionError) {
+				const bound = await resolveBoundScope(context);
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
-					message: error.message,
+					message: sanitizeResolutionError(error, bound),
 					suggestion: 'Remove the copy or include that creates the loop, then try again',
 				});
 			}

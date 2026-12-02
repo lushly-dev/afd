@@ -196,4 +196,65 @@ describe('webhooks.update command', () => {
 		expect(result.success).toBe(true);
 		expect((await db.getWebhook(webhookId))?.updatedAt).toBe('2026-01-01T00:00:00.000Z');
 	});
+
+	it('scopes webhook audit events by recorded nodeFilter rather than node-ID namespace', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		const whA = (
+			await registry.execute(
+				'webhooks.register',
+				{
+					name: 'Hook A',
+					url: 'https://client-a.example/hook',
+					events: ['token.updated'],
+					nodeFilter: 'client-a',
+				},
+				rootCtx,
+			)
+		).data as { webhook: { id: string } };
+		const whB = (
+			await registry.execute(
+				'webhooks.register',
+				{
+					name: 'Hook B',
+					url: 'https://client-b.example/hook',
+					events: ['token.updated'],
+					nodeFilter: 'client-b',
+				},
+				rootCtx,
+			)
+		).data as { webhook: { id: string } };
+
+		const boundCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] },
+		};
+		// Namespace collision trap: node in branch A shares branch B's webhook ID
+		await registry.execute(
+			'node.create',
+			{ id: whB.webhook.id, name: 'Collision Node', parentId: 'client-a' },
+			boundCtx,
+		);
+
+		const audit = await registry.execute('audit.list', {}, boundCtx);
+		expect(audit.success).toBe(true);
+		const events = (audit.data as { events: Array<{ eventType: string; targetNode: string }> })
+			.events;
+		expect(
+			events.some((e) => e.eventType === 'webhook_registered' && e.targetNode === whA.webhook.id),
+		).toBe(true);
+		expect(
+			events.some((e) => e.eventType === 'webhook_registered' && e.targetNode === whB.webhook.id),
+		).toBe(false);
+	});
 });

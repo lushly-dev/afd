@@ -275,6 +275,7 @@ export const systemValidateCommand: CommandDefinition<typeof ValidateInputSchema
 		description: 'Run test suite and optionally collect coverage',
 		category: 'system',
 		mutation: false,
+		nodeScope: { mode: 'deny-bound' },
 		inputSchema: ValidateInputSchema,
 		outputSchema: ValidateOutputSchema,
 		handler: validateHandler,

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
 import { WebhookDispatcher } from '../../webhooks/dispatcher.js';
+import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { safeDeliveryResponse } from './redact.js';
 
@@ -39,6 +40,7 @@ export const webhooksTestCommand: CommandDefinition<typeof InputSchema, Output> 
 	description: 'Send a test ping to verify webhook connectivity',
 	category: 'webhook',
 	mutation: true,
+	nodeScope: { mode: 'custom' },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -47,11 +49,12 @@ export const webhooksTestCommand: CommandDefinition<typeof InputSchema, Output> 
 
 		// Parse input
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		// Get webhook from database
 		const webhook = await db.getWebhook(input.id);
 
-		if (!webhook) {
+		if (!webhook || !isWebhookInScope(webhook, bound)) {
 			return failure({
 				code: 'WEBHOOK_NOT_FOUND',
 				message: `Webhook '${input.id}' not found`,

@@ -3,6 +3,13 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { parseAuditTime } from '../audit/list.js';
 import { selectSubtree } from '../node/scope.js';
+import {
+	type ResolvedBoundScope,
+	boundRootOrInput,
+	collectRefs,
+	nodeNotFoundForScope,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { compareIssues } from './snapshot.js';
 import { type NodeViolation, analyzeViolationsCommand } from './violations.js';
@@ -119,10 +126,15 @@ export function daysBetween(since: string, until: string): string[] {
 async function dateViolations(
 	context: CommandContext,
 	violations: NodeViolation[],
+	bound: ResolvedBoundScope | null,
 ): Promise<Map<NodeViolation, string | null>> {
 	const setAt = new Map<string, string | null>();
 	const dated = new Map<NodeViolation, string | null>();
 	for (const violation of violations) {
+		if (bound && !bound.allIds.has(violation.source)) {
+			dated.set(violation, null);
+			continue;
+		}
 		const key = `${violation.source}\u0000${violation.tokenId}`;
 		if (!setAt.has(key)) {
 			const page = await context.db.queryAuditEvents({
@@ -236,6 +248,10 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 		'Changes per day, open rule issues by the day their value was set, and recorded rule checks, for a node and its descendants',
 	category: 'analyze',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(input.rootId as string | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -244,15 +260,17 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
+		const effectiveRootId = boundRootOrInput(bound, input.rootId);
 
 		const now = Date.now();
 		const since = parseAuditTime(input.since, now);
 		const until = input.until ? parseAuditTime(input.until, now) : new Date(now).toISOString();
 		if (!since || !until) {
-			const bound = since ? 'until' : 'since';
+			const boundName = since ? 'until' : 'since';
 			return failure({
 				code: ErrorCodes.VALIDATION_ERROR,
-				message: `Invalid ${bound} '${input[bound]}'`,
+				message: `Invalid ${boundName} '${input[boundName]}'`,
 				suggestion: 'Use an ISO date or time (2026-10-01) or a span back from now (30d, 12h, 2w)',
 			});
 		}
@@ -265,18 +283,21 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 			});
 		}
 
-		const scope = await selectSubtree(db, input.rootId);
+		const scope = await selectSubtree(db, effectiveRootId);
 		if (!scope) {
+			if (bound && effectiveRootId) {
+				return nodeNotFoundForScope(effectiveRootId, context.scope);
+			}
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Node '${input.rootId}' not found`,
+				message: `Node '${effectiveRootId}' not found`,
 				suggestion: `Use 'node.list' to see available nodes`,
 			});
 		}
 
 		// Day counts cover every match, so one event is enough to page
 		const audit = await db.queryAuditEvents({
-			nodeIds: input.rootId ? scope.map((node) => node.id) : undefined,
+			nodeIds: effectiveRootId ? scope.map((node) => node.id) : undefined,
 			since,
 			until,
 			limit: 1,
@@ -301,7 +322,7 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 		};
 
 		if (input.includeViolations) {
-			const checked = await analyzeViolationsCommand.handler({ rootId: input.rootId }, context);
+			const checked = await analyzeViolationsCommand.handler({ rootId: effectiveRootId }, context);
 			if (!checked.success || !checked.data) {
 				return failure(
 					checked.error ?? {
@@ -310,17 +331,17 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 					},
 				);
 			}
-			const dated = await dateViolations(context, checked.data.violations);
+			const dated = await dateViolations(context, checked.data.violations, bound);
 			summary.violations = addViolations(days, dated, since);
 		}
 
 		if (input.includeHistory) {
 			const covering: Array<string | null> = [null];
-			if (input.rootId) {
-				covering.push(...(await db.getAncestryChain(input.rootId)), input.rootId);
+			if (effectiveRootId) {
+				covering.push(...(await db.getAncestryChain(effectiveRootId)), effectiveRootId);
 			}
 			const snapshots = await db.listCheckSnapshots({ rootIds: covering, since, until });
-			const nodeIds = input.rootId ? new Set(scope.map((node) => node.id)) : null;
+			const nodeIds = effectiveRootId ? new Set(scope.map((node) => node.id)) : null;
 			summary.history = addHistory(days, snapshots, nodeIds);
 		}
 

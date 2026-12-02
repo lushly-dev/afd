@@ -2,6 +2,7 @@ import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { operationTarget } from './definitions.js';
 
@@ -63,12 +64,14 @@ export const tokenRemoveCommand: CommandDefinition<typeof InputSchema, Output> =
 		"Remove a node's own operation, by operationId or every one on a tokenId, as if never written (the undo of token.add)",
 	category: 'token',
 	mutation: true,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
 	async handler(rawInput, context: CommandContext) {
 		const { db, actor } = context;
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		const node = await db.getNode(input.nodeId);
 		if (!node || node.deletedAt) {
@@ -105,11 +108,23 @@ export const tokenRemoveCommand: CommandDefinition<typeof InputSchema, Output> =
 			const removing = new Set(targets.map((op) => op.id));
 			const dependents = await dependentsOf(context, input.nodeId, addedTokens, removing);
 			if (dependents.length > 0) {
-				const names = dependents.map((entry) => `${entry.node} (${entry.why})`).join(', ');
+				const visible = bound
+					? dependents.filter((entry) => bound.liveIds.has(entry.node))
+					: dependents;
+				const hasOutside = bound !== null && visible.length < dependents.length;
+				const parts = visible.map((entry) => `${entry.node} (${entry.why})`);
+				if (hasOutside) {
+					parts.push("another node outside this key's scope");
+				}
+				const visibleNodes = [...new Set(visible.map((entry) => entry.node))];
+				const suggestion =
+					visibleNodes.length > 0
+						? `Remove or change what each of ${visibleNodes.join(', ')} holds on the token first ('token.remove' there), or pass force: true`
+						: 'Pass force: true to remove it anyway, or coordinate with an unbound key holder';
 				return failure({
 					code: ErrorCodes.OPERATION_NOT_ALLOWED,
-					message: `Other nodes still read ${[...addedTokens].map((id) => `'${id}'`).join(', ')}: ${names}`,
-					suggestion: `Remove or change what each of ${[...new Set(dependents.map((entry) => entry.node))].join(', ')} holds on the token first ('token.remove' there), or pass force: true`,
+					message: `Other nodes still read ${[...addedTokens].map((id) => `'${id}'`).join(', ')}: ${parts.join(', ')}`,
+					suggestion,
 				});
 			}
 		}

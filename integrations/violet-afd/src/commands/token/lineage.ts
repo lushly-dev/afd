@@ -1,7 +1,15 @@
 import { InheritanceResolutionError, resolveInheritance } from '@lushly-dev/violet-core/engine';
-import type { ResolvedToken, TokenLineage } from '@lushly-dev/violet-core/types';
+import type { ResolvedToken } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
+import {
+	type ResolvedBoundScope,
+	collectRefs,
+	isVisibleSource,
+	resolveBoundScope,
+	sanitizeResolutionError,
+	scopedSuggestion,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -19,6 +27,8 @@ const OutputSchema = z.object({
 	tokenId: z.string(),
 	currentValue: z.any(),
 	resolvedAt: z.string(),
+	/** True when the effective value was borrowed or included from outside the caller's bound scope */
+	outsideScope: z.boolean().optional(),
 	chain: z.array(
 		z.object({
 			nodeId: z.string(),
@@ -30,6 +40,8 @@ const OutputSchema = z.object({
 			fromOwner: z.string().optional(),
 			/** Source token id, when a copy renamed it */
 			fromToken: z.string().optional(),
+			/** True when `fromNode` is outside the caller's bound scope and withheld */
+			outsideScope: z.boolean().optional(),
 			/**
 			 * True when later changes at `fromNode` show up here. Copies, includes and
 			 * resets are re-resolved from their source on every read, never snapshotted.
@@ -53,6 +65,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 	description: "Trace a token's value through the inheritance chain",
 	category: 'token',
 	mutation: false,
+	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -61,6 +74,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		// Verify node exists
 		const node = await db.getNode(input.nodeId);
@@ -93,7 +107,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 			if (error instanceof InheritanceResolutionError) {
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
-					message: error.message,
+					message: sanitizeResolutionError(error, bound),
 					suggestion:
 						'Remove the copy or include that creates the loop (see node.get) and trace again',
 				});
@@ -107,7 +121,12 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 				{
 					code: ErrorCodes.TOKEN_NOT_FOUND,
 					message: `Token '${input.tokenId}' not found in node '${input.nodeId}' or its ancestors`,
-					suggestion: `Use 'tokens.resolve ${input.nodeId}' to see available tokens`,
+					suggestion: scopedSuggestion(
+						context.scope,
+						'tokens:read',
+						`Use 'tokens.resolve ${input.nodeId}' to see available tokens`,
+						'Check the token id and try again',
+					),
 				},
 				{
 					sources: fullChain.map((id) => ({ type: 'node' as const, id })),
@@ -117,7 +136,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 
 		// Walk the chain root -> target, listing what happened to the token at each node
 		const history = token.operationHistory ?? [];
-		const chain: TokenLineage['chain'] = [];
+		const chain: Output['chain'] = [];
 		const owners = new Map<string, string | undefined>();
 		const ownerOf = async (id: string) => {
 			if (!owners.has(id)) owners.set(id, (await db.getNode(id))?.owner);
@@ -134,7 +153,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 			}
 			seen = true;
 			for (const [index, entry] of entries.entries()) {
-				const link = await toLineageStep(entry, ownerOf);
+				const link = await toLineageStep(entry, ownerOf, bound);
 				// Only the last change on a node sticks; earlier ones are kept as history
 				if (index < entries.length - 1) {
 					link.superseded = true;
@@ -144,17 +163,26 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 		}
 
 		const currentValue = token.value;
-		const resolvedAt = token.resolvedAt;
+		// Follow back past synthetic `inherit` steps to the effective value-producing operation
+		const effectiveStep =
+			[...chain].reverse().find((step) => !step.superseded && step.operation !== 'inherit') ??
+			[...chain].reverse().find((step) => !step.superseded);
+		const hiddenResolvedAt = !isVisibleSource(bound, token.resolvedAt);
+		const outsideScope = hiddenResolvedAt || Boolean(effectiveStep?.outsideScope);
+		const resolvedAt = hiddenResolvedAt ? input.nodeId : token.resolvedAt;
 
 		return success(
 			{
 				tokenId: input.tokenId,
 				currentValue,
 				resolvedAt,
+				...(outsideScope ? { outsideScope: true } : {}),
 				chain,
 			},
 			{
-				reasoning: `Token '${input.tokenId}' was set at '${resolvedAt}' and passed through ${chain.length} node(s)`,
+				reasoning: outsideScope
+					? `Token '${input.tokenId}' resolved from outside this key's scope and passed through ${chain.length} node(s)`
+					: `Token '${input.tokenId}' was set at '${resolvedAt}' and passed through ${chain.length} node(s)`,
 				sources: [
 					{ type: 'node', id: input.nodeId, title: node.name },
 					{ type: 'token', id: input.tokenId },
@@ -174,8 +202,8 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 	],
 };
 
-type LineageOperation = TokenLineage['chain'][number]['operation'];
-type LineageStep = TokenLineage['chain'][number];
+type LineageOperation = Output['chain'][number]['operation'];
+type LineageStep = Output['chain'][number];
 type HistoryEntry = NonNullable<ResolvedToken['operationHistory']>[number];
 
 /**
@@ -186,6 +214,7 @@ type HistoryEntry = NonNullable<ResolvedToken['operationHistory']>[number];
 async function toLineageStep(
 	entry: HistoryEntry,
 	ownerOf: (nodeId: string) => Promise<string | undefined>,
+	bound: ResolvedBoundScope | null,
 ): Promise<LineageStep> {
 	const step: LineageStep = {
 		nodeId: entry.nodeId,
@@ -195,11 +224,16 @@ async function toLineageStep(
 		step.value = entry.value;
 	}
 	if (entry.fromNode) {
-		step.fromNode = entry.fromNode;
-		const owner = await ownerOf(entry.fromNode);
-		if (owner) step.fromOwner = owner;
-		if (entry.fromToken) step.fromToken = entry.fromToken;
-		step.tracksSource = true;
+		if (!isVisibleSource(bound, entry.fromNode)) {
+			step.outsideScope = true;
+			step.tracksSource = true;
+		} else {
+			step.fromNode = entry.fromNode;
+			const owner = await ownerOf(entry.fromNode);
+			if (owner) step.fromOwner = owner;
+			if (entry.fromToken) step.fromToken = entry.fromToken;
+			step.tracksSource = true;
+		}
 	}
 	return step;
 }

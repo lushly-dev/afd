@@ -190,4 +190,30 @@ describe('token.override command', () => {
 			expect(await db.getOperations('xbox')).toHaveLength(0);
 		},
 	);
+
+	it('omits tokens.resolve from TOKEN_NOT_FOUND suggestion when caller lacks tokens:read', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'client-a', name: 'A' }, rootCtx);
+
+		const writeOnlyCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a-write',
+			scope: { key: 'key-a-write', node: 'client-a', scopes: ['tokens:write'] },
+		};
+		const res = await registry.execute(
+			'token.override',
+			{ nodeId: 'client-a', tokenId: 'color.does.not.exist', value: '#123456' },
+			writeOnlyCtx,
+		);
+		expect(res.success).toBe(false);
+		expect(res.error?.code).toBe('TOKEN_NOT_FOUND');
+		expect(res.error?.suggestion).not.toContain('tokens.resolve');
+	});
 });

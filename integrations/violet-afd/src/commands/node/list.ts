@@ -1,6 +1,12 @@
 import { NodeSchema, type NodeTreeItem } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { success } from '../../types/command-result.js';
+import {
+	type ResolvedBoundScope,
+	collectRefs,
+	redactNodeForScope,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -51,6 +57,11 @@ export const nodeListCommand: CommandDefinition<typeof InputSchema, Output> = {
 	description: 'List nodes in the design system tree',
 	category: 'node',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(typeof input.parentId === 'string' ? input.parentId : undefined),
+		allowDeletedRefs: (input) => Boolean(input.includeDeleted),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -59,12 +70,19 @@ export const nodeListCommand: CommandDefinition<typeof InputSchema, Output> = {
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		let nodes = await db.listNodes(input.parentId);
 
 		// Filter out deleted nodes unless requested
 		if (!input.includeDeleted) {
 			nodes = nodes.filter((n) => !n.deletedAt);
+		}
+
+		// Restrict to the caller's bound branch
+		if (bound) {
+			const allowed = input.includeDeleted ? bound.allIds : bound.liveIds;
+			nodes = nodes.filter((n) => allowed.has(n.id)).map((n) => redactNodeForScope(n, bound));
 		}
 
 		// Apply filters
@@ -82,7 +100,7 @@ export const nodeListCommand: CommandDefinition<typeof InputSchema, Output> = {
 
 		// Return appropriate view
 		if (input.view === 'tree') {
-			const tree = await buildTree(db, nodes);
+			const tree = await buildTree(db, nodes, bound);
 			return success(
 				{ tree, total: nodes.length },
 				{
@@ -133,12 +151,16 @@ export const nodeListCommand: CommandDefinition<typeof InputSchema, Output> = {
 async function buildTree(
 	db: CommandContext['db'],
 	_nodes: import('@lushly-dev/violet-core/types').Node[],
+	bound: ResolvedBoundScope | null = null,
 ): Promise<NodeTreeItem[]> {
-	// Get all nodes for tree building
-	const allNodes = await db.listNodes();
+	// Get all nodes for tree building, cut to the bound branch when bound
+	const rawNodes = await db.listNodes();
+	const allNodes = bound ? rawNodes.filter((n) => bound.liveIds.has(n.id)) : rawNodes;
 
-	// Find root nodes (no parent or parent is null)
-	const rootNodes = allNodes.filter((n) => !n.parentId && !n.deletedAt);
+	// Find root nodes (no parent, or parent outside the bound branch)
+	const rootNodes = allNodes.filter(
+		(n) => !n.deletedAt && (!n.parentId || (bound !== null && !bound.liveIds.has(n.parentId))),
+	);
 
 	// Recursive tree builder
 	function buildSubtree(

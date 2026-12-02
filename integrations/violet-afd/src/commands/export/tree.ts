@@ -17,6 +17,14 @@ import { findDuplicateConstraintIds, validateConstraintSemantics } from '../cons
 import { dtcgTypeToCategory } from '../import/flatten.js';
 import { VIOLET_EXTENSION_KEY, nodeIdFromFileName } from '../import/tree.js';
 import { selectSubtree } from '../node/scope.js';
+import {
+	type ResolvedBoundScope,
+	boundRootOrInput,
+	collectRefs,
+	isVisibleSource,
+	nodeNotFoundForScope,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -140,11 +148,14 @@ function ownTokens(
 	inherited: ReadonlySet<string>,
 	unwritable: Unwritable[],
 	dropped: Output['dropped'],
+	bound: ResolvedBoundScope | null,
 ): WrittenToken[] {
 	const tokens = new Map<string, WrittenToken>();
 	for (const op of [...ops].sort((a, b) => a.sequence - b.sequence)) {
 		if (op.type !== 'add' && op.type !== 'override') {
-			unwritable.push({ node: node.id, token: op.tokenId, why: `a ${op.type}` });
+			const hiddenSource = Boolean(op.fromNode && !isVisibleSource(bound, op.fromNode));
+			const token = hiddenSource && op.asTokenId ? op.asTokenId : op.tokenId;
+			unwritable.push({ node: node.id, token, why: `a ${op.type}` });
 			continue;
 		}
 		// An add for a token an ancestor now provides does nothing (the ancestor's add
@@ -304,18 +315,27 @@ export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 		"Write a node tree as DTCG token files, one per node with only that node's own tokens and constraints (the inverse of import.tree)",
 	category: 'export',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(input.rootId as string | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
 	async handler(rawInput, context: CommandContext) {
 		const input = InputSchema.parse(rawInput);
 		const { db } = context;
+		const bound = await resolveBoundScope(context);
+		const effectiveRootId = boundRootOrInput(bound, input.rootId);
 
-		const nodes = await selectSubtree(db, input.rootId);
+		const nodes = await selectSubtree(db, effectiveRootId);
 		if (!nodes) {
+			if (bound && effectiveRootId) {
+				return nodeNotFoundForScope(effectiveRootId, context.scope);
+			}
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Node '${input.rootId}' not found`,
+				message: `Node '${effectiveRootId}' not found`,
 				suggestion: `Use 'node.list' to see available nodes`,
 			});
 		}
@@ -333,7 +353,7 @@ export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 
 			const inherited = new Set((await resolveAncestorTokenMap(db, node.parentId)).keys());
 			const ops = await db.getOperations(node.id);
-			const tokens = ownTokens(node, ops, inherited, unwritable, dropped);
+			const tokens = ownTokens(node, ops, inherited, unwritable, dropped, bound);
 			unsafe.push(...unsafeWrittenValues(node.id, tokens, await resolveNodeTokenMap(db, node.id)));
 			const tiers = tokens.some((token) => token.tier);
 			const groups = nestTokens(node.id, tokens, tiers, unwritable);
@@ -343,11 +363,15 @@ export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 				invalidConstraints,
 			);
 			const name = names.get(node.id) as string;
+			const visibleIncludes = node.includes.filter((id) => isVisibleSource(bound, id));
+			if (visibleIncludes.length < node.includes.length) {
+				dropped.push({ node: node.id, fields: ['includes (outside scope)'] });
+			}
 			const extension = {
 				...(nodeIdFromFileName(name) === node.id ? {} : { node: node.id }),
 				...(node.parentId ? { parent: node.parentId } : {}),
 				type: node.type,
-				...(node.includes.length > 0 ? { includes: node.includes } : {}),
+				...(visibleIncludes.length > 0 ? { includes: visibleIncludes } : {}),
 				...(node.includePolicy !== 'merge' ? { includePolicy: node.includePolicy } : {}),
 				...(tiers ? { tiers: true } : {}),
 				...(constraints.length > 0 ? { constraints } : {}),

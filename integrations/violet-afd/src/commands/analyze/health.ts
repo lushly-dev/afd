@@ -8,6 +8,15 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { daysUntil } from '../node/deprecation.js';
 import { selectSubtree } from '../node/scope.js';
+import {
+	type ResolvedBoundScope,
+	boundRootOrInput,
+	collectRefs,
+	isVisibleSource,
+	nodeNotFoundForScope,
+	resolveBoundScope,
+	sanitizeResolutionError,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { operationTarget } from '../token/definitions.js';
 import { nodeViolations } from './violations.js';
@@ -275,7 +284,7 @@ function formatValue(value: unknown): string {
 /** Resolves each node once; a string is why it could not be resolved */
 type Resolve = (nodeId: string) => Promise<TokenMap | string>;
 
-function createResolver(db: CommandContext['db']): Resolve {
+function createResolver(db: CommandContext['db'], bound: ResolvedBoundScope | null): Resolve {
 	const resolved = new Map<string, TokenMap | string>();
 	return async (nodeId) => {
 		let entry = resolved.get(nodeId);
@@ -284,7 +293,7 @@ function createResolver(db: CommandContext['db']): Resolve {
 				entry = await resolveNodeTokenMap(db, nodeId);
 			} catch (error) {
 				if (!(error instanceof InheritanceResolutionError)) throw error;
-				entry = error.message;
+				entry = sanitizeResolutionError(error, bound);
 			}
 			resolved.set(nodeId, entry);
 		}
@@ -294,6 +303,7 @@ function createResolver(db: CommandContext['db']): Resolve {
 
 interface HealthRun {
 	context: CommandContext;
+	bound: ResolvedBoundScope | null;
 	resolve: Resolve;
 	baseline: string;
 	includeViolations: boolean;
@@ -303,8 +313,14 @@ interface HealthRun {
 }
 
 function baselineFor(run: HealthRun, node: Node, chain: string[]): string | null {
-	if (run.baseline === 'parent') return node.parentId;
-	if (run.baseline === 'root') return chain[0] ?? node.id;
+	if (run.baseline === 'parent') {
+		if (run.bound && node.id === run.bound.rootId) return null;
+		return node.parentId;
+	}
+	if (run.baseline === 'root') {
+		if (run.bound) return run.bound.rootId;
+		return chain[0] ?? node.id;
+	}
 	return run.baseline;
 }
 
@@ -329,16 +345,20 @@ function redundantOverride(
 	op: OperationRecord,
 	own: ResolvedToken | undefined,
 	from: ResolvedToken | undefined,
+	bound: ResolvedBoundScope | null,
 ): HealthFlag | null {
 	if (op.type !== 'override' || !own || !from || own.resolvedAt !== nodeId) return null;
 	if (valueKey(own) !== valueKey(from)) return null;
 	const value = parseValue(op.value);
+	const visibleFrom = isVisibleSource(bound, from.resolvedAt);
 	return {
 		kind: 'redundant-override',
-		message: `Overrides ${own.id} with ${formatValue(value)}, the value it already inherits from ${from.resolvedAt}`,
+		message: visibleFrom
+			? `Overrides ${own.id} with ${formatValue(value)}, the value it already inherits from ${from.resolvedAt}`
+			: `Overrides ${own.id} with ${formatValue(value)}, the value it already inherits`,
 		tokenId: own.id,
 		value,
-		inheritedFrom: from.resolvedAt,
+		...(visibleFrom ? { inheritedFrom: from.resolvedAt } : {}),
 	};
 }
 
@@ -346,19 +366,29 @@ function redundantOverride(
  * Flags for every stored reset that lands nowhere, effective or not: a reset on
  * a root, or to a node that is not an ancestor. It is stored but does nothing.
  */
-function inertResets(node: Node, chain: string[], operations: OperationRecord[]): HealthFlag[] {
+function inertResets(
+	node: Node,
+	chain: string[],
+	operations: OperationRecord[],
+	bound: ResolvedBoundScope | null,
+): HealthFlag[] {
 	return operations
 		.filter((op) => op.type === 'reset' && !resetTarget(op, chain))
-		.map((op) => ({
-			kind: 'inert-reset',
-			message: `Resets ${op.tokenId}, but ${
-				op.toAncestor
-					? `'${op.toAncestor}' is not an ancestor of ${node.id}`
-					: `${node.id} is a root, so there is no ancestor to reset to`
-			}: the reset does nothing`,
-			tokenId: op.tokenId,
-			...(op.toAncestor ? { toAncestor: op.toAncestor } : {}),
-		}));
+		.map((op) => {
+			const visibleTarget = Boolean(op.toAncestor && isVisibleSource(bound, op.toAncestor));
+			return {
+				kind: 'inert-reset',
+				message: `Resets ${op.tokenId}, but ${
+					op.toAncestor
+						? visibleTarget
+							? `'${op.toAncestor}' is not an ancestor of ${node.id}`
+							: `its target is not an ancestor of ${node.id}`
+						: `${node.id} is a root, so there is no ancestor to reset to`
+				}: the reset does nothing`,
+				tokenId: op.tokenId,
+				...(visibleTarget && op.toAncestor ? { toAncestor: op.toAncestor } : {}),
+			};
+		});
 }
 
 /**
@@ -378,7 +408,7 @@ async function scanOperations(
 	const borrows = new Map<string, HealthNode['coupling']['borrows'][number]>();
 	const { customizations } = entry;
 	const operations = await run.context.db.getOperations(node.id);
-	entry.flags.push(...inertResets(node, chain, operations));
+	entry.flags.push(...inertResets(node, chain, operations, run.bound));
 
 	for (const op of effectiveOperations(operations)) {
 		const target = operationTarget(op);
@@ -389,10 +419,18 @@ async function scanOperations(
 		customizations.total += 1;
 		customizations.byCategory[category] = (customizations.byCategory[category] ?? 0) + 1;
 
-		const redundant = redundantOverride(node.id, op, own, from);
+		const redundant = redundantOverride(node.id, op, own, from, run.bound);
 		if (redundant) entry.flags.push(redundant);
 
 		if (op.type !== 'copy' || !op.fromNode) continue;
+		if (!isVisibleSource(run.bound, op.fromNode)) {
+			entry.flags.push({
+				kind: 'sibling-borrow',
+				message: `Borrows ${target} from outside this key's scope: a change there silently changes this node`,
+				tokenId: target,
+			});
+			continue;
+		}
 		let borrow = borrows.get(op.fromNode);
 		if (!borrow) {
 			const relation = await relationTo(run, node.id, ancestors, op.fromNode);
@@ -419,7 +457,9 @@ async function scanOperations(
  */
 async function planDeprecation(run: HealthRun, node: Node, entry: HealthNode): Promise<void> {
 	const sunsetAt = node.sunsetAt ?? null;
-	const replacedBy = node.replacedBy ?? null;
+	const rawReplacedBy = node.replacedBy ?? null;
+	const replacedBy =
+		rawReplacedBy && isVisibleSource(run.bound, rawReplacedBy) ? rawReplacedBy : null;
 	if (node.status !== 'deprecated' && !sunsetAt && !replacedBy) return;
 	const replacement = replacedBy ? await run.context.db.getNode(replacedBy) : null;
 	const available = replacement && !replacement.deletedAt ? replacement : null;
@@ -471,7 +511,11 @@ async function describeNode(run: HealthRun, node: Node): Promise<HealthNode> {
 			byCategory: {},
 		},
 		drift: { baseline: baselineId, compared: 0, changed: 0, added: 0, removed: 0, ratio: 0 },
-		coupling: { includes: node.includes ?? [], borrows: [], borrowedBy: [] },
+		coupling: {
+			includes: (node.includes ?? []).filter((id) => isVisibleSource(run.bound, id)),
+			borrows: [],
+			borrowedBy: [],
+		},
 		flags: [],
 		subtree: { nodes: 1, customizations: 0, violations: 0, maxDrift: 0 },
 	};
@@ -698,6 +742,16 @@ export const analyzeHealthCommand: CommandDefinition<typeof InputSchema, Output>
 		'Health report per node: customizations by category, drift against a baseline, violations, owner, status, deprecation plans, coupling and risk flags',
 	category: 'analyze',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => {
+			const baseline = input.baseline as string | undefined;
+			return collectRefs(
+				input.rootId as string | undefined,
+				baseline && baseline !== 'parent' && baseline !== 'root' ? baseline : undefined,
+			);
+		},
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -706,17 +760,22 @@ export const analyzeHealthCommand: CommandDefinition<typeof InputSchema, Output>
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
+		const effectiveRootId = boundRootOrInput(bound, input.rootId);
 
-		const scope = await selectSubtree(db, input.rootId);
+		const scope = await selectSubtree(db, effectiveRootId);
 		if (!scope) {
+			if (bound && effectiveRootId) {
+				return nodeNotFoundForScope(effectiveRootId, context.scope);
+			}
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Node '${input.rootId}' not found`,
+				message: `Node '${effectiveRootId}' not found`,
 				suggestion: `Use 'node.list' to see available nodes`,
 			});
 		}
 
-		const resolve = createResolver(db);
+		const resolve = createResolver(db, bound);
 		if (input.baseline !== 'parent' && input.baseline !== 'root') {
 			const node = await db.getNode(input.baseline);
 			if (!node || node.deletedAt) {
@@ -746,6 +805,7 @@ export const analyzeHealthCommand: CommandDefinition<typeof InputSchema, Output>
 
 		const run: HealthRun = {
 			context,
+			bound,
 			resolve,
 			baseline: input.baseline,
 			includeViolations: input.includeViolations,

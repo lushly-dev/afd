@@ -241,6 +241,7 @@ export const doctorCommand: CommandDefinition<typeof DoctorInputSchema, DoctorOu
 	description: 'Check system health and configuration',
 	category: 'system',
 	mutation: false,
+	nodeScope: { mode: 'deny-bound' },
 	inputSchema: DoctorInputSchema,
 	outputSchema: DoctorOutputSchema,
 	handler: doctorHandler,

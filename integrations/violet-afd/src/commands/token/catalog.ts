@@ -1,3 +1,4 @@
+import { resolveNodeTokenMap, withResolutionCache } from '@lushly-dev/violet-core/engine';
 import type { OperationRecord } from '@lushly-dev/violet-core/types';
 import {
 	TokenCategorySchema,
@@ -7,6 +8,13 @@ import {
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { selectSubtree } from '../node/scope.js';
+import {
+	boundRootOrInput,
+	collectRefs,
+	isVisibleSource,
+	nodeNotFoundForScope,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { collectDefinitions, definitionOrder, operationTarget } from './definitions.js';
 
@@ -33,6 +41,8 @@ const CatalogTokenSchema = z.object({
 	deprecatedBy: z.string().optional(),
 	/** Node whose `add` defines the token */
 	definedAt: z.string(),
+	/** True when `definedAt` lies outside a bound key's scope and is withheld */
+	outsideScope: z.boolean().optional(),
 	/** Nodes in scope that set their own value: override, copy, reset, or a mixin */
 	customizedOn: z.array(z.string()),
 	/** Nodes in scope that subtract the token */
@@ -75,6 +85,10 @@ export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output>
 		'List tokens with metadata, where each is defined, and which nodes customize or remove it',
 	category: 'token',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(input.rootId as string | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -83,12 +97,17 @@ export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output>
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
+		const effectiveRootId = boundRootOrInput(bound, input.rootId);
 
-		const scope = await selectSubtree(db, input.rootId);
+		const scope = await selectSubtree(db, effectiveRootId);
 		if (!scope) {
+			if (bound && effectiveRootId) {
+				return nodeNotFoundForScope(effectiveRootId, context.scope);
+			}
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Node '${input.rootId}' not found`,
+				message: `Node '${effectiveRootId}' not found`,
 				suggestion: `Use 'node.list' to see available nodes`,
 			});
 		}
@@ -96,7 +115,7 @@ export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output>
 
 		// Definitions come from the scope, its ancestors (a subtree inherits their
 		// tokens) and the mixins it includes
-		const ancestors = input.rootId ? await db.getAncestryChain(input.rootId) : [];
+		const ancestors = effectiveRootId ? await db.getAncestryChain(effectiveRootId) : [];
 		const mixins = [
 			...new Set(
 				scope.flatMap((node) => node.includes ?? []).filter((id) => !scopeIds.includes(id)),
@@ -108,6 +127,23 @@ export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output>
 			opsByNode.set(nodeId, await db.getOperations(nodeId));
 		}
 		const definitions = collectDefinitions(definingIds, opsByNode);
+
+		// For bound callers with external (sibling) mixins, only expose external token definitions
+		// that at least one in-scope node actually resolves (never a sibling token that was
+		// subsequently subtracted on that sibling).
+		let resolvedInScope: Set<string> | null = null;
+		if (bound && mixins.some((id) => !isVisibleSource(bound, id))) {
+			resolvedInScope = new Set<string>();
+			const scoped = withResolutionCache(context);
+			for (const node of scope) {
+				try {
+					const map = await resolveNodeTokenMap(db, node.id, scoped.resolutionCache);
+					for (const tokenId of map.keys()) resolvedInScope.add(tokenId);
+				} catch {
+					// A node that fails resolution contributes no external tokens to the catalog
+				}
+			}
+		}
 
 		// Customizations and removals inside the scope
 		const customizedOn = new Map<string, Set<string>>();
@@ -135,18 +171,26 @@ export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output>
 		const matching: CatalogToken[] = [];
 		for (const definition of definitions.values()) {
 			const { metadata } = definition;
+			const hiddenDefinedAt = Boolean(bound && !isVisibleSource(bound, definition.definedAt));
+			const hiddenSource =
+				hiddenDefinedAt ||
+				Boolean(bound && definition.sourceNode && !isVisibleSource(bound, definition.sourceNode));
+			if (hiddenDefinedAt && resolvedInScope && !resolvedInScope.has(definition.id)) {
+				continue;
+			}
 			const token: CatalogToken = {
 				id: definition.id,
 				category: metadata.category,
 				tier: metadata.tier,
 				status: metadata.status,
-				definedAt: definition.definedAt,
+				definedAt: hiddenDefinedAt && bound ? bound.rootId : definition.definedAt,
+				...(hiddenSource ? { outsideScope: true } : {}),
 				customizedOn: [...(customizedOn.get(definition.id) ?? [])].sort(),
 				removedOn: [...(removedOn.get(definition.id) ?? [])].sort(),
 			};
 			if (metadata.description) token.description = metadata.description;
-			if (metadata.owner) token.owner = metadata.owner;
-			if (metadata.deprecatedBy) token.deprecatedBy = metadata.deprecatedBy;
+			if (metadata.owner && !hiddenSource) token.owner = metadata.owner;
+			if (metadata.deprecatedBy && !hiddenSource) token.deprecatedBy = metadata.deprecatedBy;
 
 			if (input.category && token.category !== input.category) continue;
 			if (input.tier && token.tier !== input.tier) continue;

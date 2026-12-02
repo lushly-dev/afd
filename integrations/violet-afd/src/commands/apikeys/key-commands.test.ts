@@ -48,8 +48,12 @@ describe('the call scope', () => {
 		).toMatchObject({ success: false, error: { code: 'INSUFFICIENT_SCOPE' } });
 	});
 
-	it('leaves commands without access to any caller', async () => {
-		expect((await run('node.get', { id: 'base' }, BOUND)).success).toBe(true);
+	it('leaves commands without access to any caller within their bound subtree', async () => {
+		expect((await run('node.get', { id: 'client-a' }, BOUND)).success).toBe(true);
+		expect((await run('node.get', { id: 'base' }, UNBOUND)).success).toBe(true);
+		const outside = await run('node.get', { id: 'base' }, BOUND);
+		expect(outside.success).toBe(false);
+		expect(outside.error.code).toBe('NODE_NOT_FOUND');
 	});
 });
 

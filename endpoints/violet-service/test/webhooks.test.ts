@@ -751,4 +751,215 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 			);
 		}
 	});
+
+	it('redacts sibling branch payload when a cross-branch copy triggers a branch-filtered webhook', async () => {
+		const { createMemoryKeyStore, generateKeyToken, hashKeyToken } = await import(
+			'@lushly-dev/violet-afd/worker'
+		);
+		const { getDb } = await import('../src/middleware/context.js');
+		const keys = createMemoryKeyStore();
+		const now = new Date().toISOString();
+		const root = generateKeyToken();
+		await keys.insert(
+			{ id: 'root', name: 'Root', scopes: ['*'], node: null, origins: [], createdAt: now },
+			await hashKeyToken(root),
+		);
+
+		const delivered: Array<{ url: string; body: Record<string, unknown> }> = [];
+		const app = createApp();
+		const env = {
+			ENVIRONMENT: 'production',
+			USE_MEMORY_DATABASE: true,
+			KEY_STORE: keys,
+			WEBHOOK_LOOKUP: async () => [{ address: '93.184.216.34', family: 4 }],
+			WEBHOOK_FETCH: async (input: string | URL | Request, init?: RequestInit) => {
+				delivered.push({
+					url: String(input),
+					body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+				});
+				return new Response(null, { status: 200 });
+			},
+		};
+		const req = async (method: string, path: string, body?: unknown) =>
+			app.request(
+				path,
+				{
+					method,
+					headers: {
+						'X-API-Key': root,
+						...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+					},
+					...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+				},
+				env,
+			);
+
+		for (const node of [
+			{ name: 'base', type: 'shared' },
+			{ name: 'client-a', type: 'custom', parentId: 'base' },
+			{ name: 'client-b', type: 'custom', parentId: 'base' },
+		]) {
+			expect((await req('POST', '/api/v1/nodes', node)).status).toBe(201);
+		}
+		expect(
+			(
+				await req('POST', '/api/v1/nodes/client-b/tokens', {
+					token: 'color.canary.source',
+					value: '#dead00',
+				})
+			).status,
+		).toBe(201);
+		expect(
+			(
+				await req('POST', '/api/v1/tokens/copy', {
+					nodeId: 'client-a',
+					token: 'color.canary.source',
+					fromNodeId: 'client-b',
+					asTokenId: 'color.a.borrowed',
+				})
+			).status,
+		).toBe(201);
+
+		const probe = createApp();
+		let dbRef: ReturnType<typeof getDb> | undefined;
+		probe.get('/__db', (c) => {
+			dbRef = getDb(c);
+			return c.json({ ok: true });
+		});
+		await probe.request('/__db', {}, env);
+		await dbRef?.createWebhook({
+			id: 'wh_client_a',
+			url: 'https://client-a.example/hook',
+			secret: 'whsec_test_secret_1234567890',
+			events: ['token.updated'],
+			nodeFilter: 'client-a',
+			active: true,
+			createdAt: now,
+			updatedAt: now,
+		});
+
+		expect(
+			(
+				await req('PUT', '/api/v1/nodes/client-b/tokens/color.canary.source', {
+					value: '#beef00',
+				})
+			).status,
+		).toBe(200);
+
+		expect(delivered).toHaveLength(1);
+		const payload = delivered[0]?.body;
+		expect(payload?.affectedNodes).toEqual(['client-a']);
+		expect(payload?.data).toEqual({ nodeId: 'client-a', sourceOutsideScope: true });
+		const serialized = JSON.stringify(payload);
+		expect(serialized).not.toContain('client-b');
+		expect(serialized).not.toContain('color.canary.source');
+		expect(serialized).not.toContain('#beef00');
+	});
+
+	it('redacts cross-branch fromNode/includes/replacedBy in webhook payloads when originNodeId is in branch', async () => {
+		const { createMemoryKeyStore, generateKeyToken, hashKeyToken } = await import(
+			'@lushly-dev/violet-afd/worker'
+		);
+		const { getDb } = await import('../src/middleware/context.js');
+		const keys = createMemoryKeyStore();
+		const now = new Date().toISOString();
+		const root = generateKeyToken();
+		await keys.insert(
+			{ id: 'root', name: 'Root', scopes: ['*'], node: null, origins: [], createdAt: now },
+			await hashKeyToken(root),
+		);
+
+		const delivered: Array<{ url: string; body: Record<string, unknown> }> = [];
+		const app = createApp();
+		const env = {
+			ENVIRONMENT: 'production',
+			USE_MEMORY_DATABASE: true,
+			KEY_STORE: keys,
+			WEBHOOK_LOOKUP: async () => [{ address: '93.184.216.34', family: 4 }],
+			WEBHOOK_FETCH: async (input: string | URL | Request, init?: RequestInit) => {
+				delivered.push({
+					url: String(input),
+					body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+				});
+				return new Response(null, { status: 200 });
+			},
+		};
+		const req = async (method: string, path: string, body?: unknown) =>
+			app.request(
+				path,
+				{
+					method,
+					headers: {
+						'X-API-Key': root,
+						...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+					},
+					...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+				},
+				env,
+			);
+
+		for (const node of [
+			{ name: 'base', type: 'shared' },
+			{ name: 'client-a', type: 'custom', parentId: 'base' },
+			{ name: 'client-b', type: 'custom', parentId: 'base' },
+		]) {
+			expect((await req('POST', '/api/v1/nodes', node)).status).toBe(201);
+		}
+		expect(
+			(
+				await req('POST', '/api/v1/nodes/client-b/tokens', {
+					token: 'color.canary.source',
+					value: '#dead00',
+				})
+			).status,
+		).toBe(201);
+
+		const probe = createApp();
+		let dbRef: ReturnType<typeof getDb> | undefined;
+		probe.get('/__db', (c) => {
+			dbRef = getDb(c);
+			return c.json({ ok: true });
+		});
+		await probe.request('/__db', {}, env);
+		await dbRef?.createWebhook({
+			id: 'wh_client_a_inbranch',
+			url: 'https://client-a.example/inbranch',
+			secret: 'whsec_test_secret_1234567890',
+			events: ['token.added', 'node.updated'],
+			nodeFilter: 'client-a',
+			active: true,
+			createdAt: now,
+			updatedAt: now,
+		});
+
+		// (a) Root copies from client-b into client-a (originNodeId === 'client-a', in branch)
+		expect(
+			(
+				await req('POST', '/api/v1/tokens/copy', {
+					nodeId: 'client-a',
+					token: 'color.canary.source',
+					fromNodeId: 'client-b',
+					asTokenId: 'color.a.borrowed',
+				})
+			).status,
+		).toBe(201);
+
+		// (b) Root updates client-a with cross-branch includes and replacedBy pointing to client-b
+		expect(
+			(
+				await req('PATCH', '/api/v1/nodes/client-a', {
+					includes: ['client-b'],
+					replacedBy: 'client-b',
+				})
+			).status,
+		).toBe(200);
+
+		expect(delivered).toHaveLength(2);
+		const serialized = JSON.stringify(delivered);
+		expect(serialized).not.toContain('client-b');
+		expect(serialized).not.toContain('color.canary.source');
+		expect(
+			(delivered[0]?.body.data as { value?: { outsideScope?: boolean } })?.value?.outsideScope,
+		).toBe(true);
+	});
 });

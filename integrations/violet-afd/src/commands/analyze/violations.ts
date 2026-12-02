@@ -10,6 +10,13 @@ import { ConstraintSeveritySchema } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { selectSubtree } from '../node/scope.js';
+import {
+	boundRootOrInput,
+	collectRefs,
+	isVisibleSource,
+	nodeNotFoundForScope,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 
 /**
@@ -86,8 +93,10 @@ export async function nodeViolations(
 		throw error;
 	}
 
+	const bound = await resolveBoundScope(context);
 	return report.results.flatMap((tokenResult) => {
-		const source = resolved.get(tokenResult.tokenId)?.resolvedAt ?? node.id;
+		const rawSource = resolved.get(tokenResult.tokenId)?.resolvedAt ?? node.id;
+		const source = isVisibleSource(bound, rawSource) ? rawSource : node.id;
 		return tokenResult.violations
 			.filter((violation) => !severity || violation.severity === severity)
 			.map((violation) => ({
@@ -96,7 +105,7 @@ export async function nodeViolations(
 				tokenId: tokenResult.tokenId,
 				value: tokenResult.value as string | number,
 				source,
-				inherited: source !== node.id,
+				inherited: rawSource !== node.id,
 				constraintId: violation.constraintId,
 				constraintName: violation.constraintName,
 				severity: violation.severity,
@@ -122,6 +131,10 @@ export const analyzeViolationsCommand: CommandDefinition<typeof InputSchema, Out
 		'List every constraint violation across a subtree, with the node, rule, values and owner',
 	category: 'analyze',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(input.rootId as string | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -130,12 +143,17 @@ export const analyzeViolationsCommand: CommandDefinition<typeof InputSchema, Out
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
+		const effectiveRootId = boundRootOrInput(bound, input.rootId);
 
-		const scope = await selectSubtree(db, input.rootId);
+		const scope = await selectSubtree(db, effectiveRootId);
 		if (!scope) {
+			if (bound && effectiveRootId) {
+				return nodeNotFoundForScope(effectiveRootId, context.scope);
+			}
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Node '${input.rootId}' not found`,
+				message: `Node '${effectiveRootId}' not found`,
 				suggestion: `Use 'node.list' to see available nodes`,
 			});
 		}

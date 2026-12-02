@@ -1,9 +1,23 @@
 import type { Database, ResolutionCache } from '@lushly-dev/violet-core';
+import { InheritanceResolutionError } from '@lushly-dev/violet-core/engine';
 import type { z } from 'zod';
 import type { CommandResult } from '../types/command-result.js';
 import type { KeyStore } from './apikeys/store.js';
-import { type CallScope, type CommandAccess, checkCommandAccess } from './call-scope.js';
+import {
+	type CallScope,
+	type CommandAccess,
+	checkCommandAccess,
+	parseCallScope,
+} from './call-scope.js';
 import { type JsonSchema, toJsonSchema } from './json-schema.js';
+import {
+	type CommandNodeScope,
+	type ResolvedBoundScope,
+	denyBoundCommand,
+	nodeNotFoundForScope,
+	resolveBoundScope,
+	sanitizeResolutionError,
+} from './node-scope.js';
 
 /**
  * Command definition with typed input/output schemas
@@ -61,6 +75,12 @@ export interface CommandDefinition<TSchema extends z.ZodType, TOutput> {
 	 * checks it against `CommandContext.scope` before validating the input (see call-scope.ts).
 	 */
 	access?: CommandAccess;
+
+	/**
+	 * Node-bound scope policy for keys bound to a subtree (`CommandContext.scope.node`).
+	 * Required on every non-root command: the registry fails closed for bound callers when absent.
+	 */
+	nodeScope?: CommandNodeScope;
 
 	/** Zod schema for input validation */
 	inputSchema: TSchema;
@@ -128,6 +148,12 @@ export interface CommandContext {
 	 * execution; never set it on a context that outlives it or sees writes.
 	 */
 	resolutionCache?: ResolutionCache;
+
+	/**
+	 * Pre-resolved bound subtree for the current execution when `scope.node` is set.
+	 * Populated by `registry.execute`; handlers should read it via `resolveBoundScope(context)`.
+	 */
+	boundScope?: ResolvedBoundScope;
 }
 
 /**
@@ -232,6 +258,26 @@ export class CommandRegistry {
 			return refusal as CommandResult<TOutput>;
 		}
 
+		// Node-bound keys fail closed when a command declares no nodeScope or forbids bound callers
+		const parsedScope = context.scope === undefined ? undefined : parseCallScope(context.scope);
+		const boundRoot = parsedScope?.node ?? null;
+		if (boundRoot) {
+			if (!command.nodeScope) {
+				return {
+					success: false,
+					error: {
+						code: 'OPERATION_NOT_ALLOWED',
+						message: `Command '${name}' does not support node-bound keys`,
+						suggestion: 'Use an unbound key or run the command locally with the Violet CLI',
+						retryable: false,
+					},
+				} as CommandResult<TOutput>;
+			}
+			if (command.nodeScope.mode === 'deny-bound') {
+				return denyBoundCommand(name, boundRoot) as CommandResult<TOutput>;
+			}
+		}
+
 		// Validate input
 		const validation = command.inputSchema.safeParse(input);
 		if (!validation.success) {
@@ -248,15 +294,60 @@ export class CommandRegistry {
 		// Execute handler
 		const startTime = Date.now();
 		try {
-			const result = await command.handler(validation.data, context);
-			return {
-				...result,
-				metadata: {
-					...result.metadata,
-					executionTimeMs: Date.now() - startTime,
-					traceId: context.traceId,
-				},
-			} as CommandResult<TOutput>;
+			let execContext = context;
+			let resolvedBoundScope: ResolvedBoundScope | null = null;
+			if (boundRoot && command.nodeScope) {
+				const boundScope = await resolveBoundScope(context);
+				if (boundScope) {
+					resolvedBoundScope = boundScope;
+					execContext = { ...context, boundScope };
+					if (command.nodeScope.refs) {
+						const validated = validation.data as Record<string, unknown>;
+						const allowDeleted = command.nodeScope.allowDeletedRefs?.(validated) ?? false;
+						const allowed = allowDeleted ? boundScope.allIds : boundScope.liveIds;
+						for (const refId of command.nodeScope.refs(validated)) {
+							if (!allowed.has(refId)) {
+								return {
+									...nodeNotFoundForScope(refId, context.scope),
+									metadata: {
+										executionTimeMs: Date.now() - startTime,
+										traceId: context.traceId,
+									},
+								} as CommandResult<TOutput>;
+							}
+						}
+					}
+				}
+			}
+
+			try {
+				const result = await command.handler(validation.data, execContext);
+				return {
+					...result,
+					metadata: {
+						...result.metadata,
+						executionTimeMs: Date.now() - startTime,
+						traceId: context.traceId,
+					},
+				} as CommandResult<TOutput>;
+			} catch (error) {
+				if (resolvedBoundScope && error instanceof InheritanceResolutionError) {
+					return {
+						success: false,
+						error: {
+							code: 'CIRCULAR_REFERENCE',
+							message: sanitizeResolutionError(error, resolvedBoundScope),
+							suggestion: 'Remove the copy or include that creates the loop, then try again',
+							retryable: false,
+						},
+						metadata: {
+							executionTimeMs: Date.now() - startTime,
+							traceId: context.traceId,
+						},
+					};
+				}
+				throw error;
+			}
 		} catch (error) {
 			return {
 				success: false,

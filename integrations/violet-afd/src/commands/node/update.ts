@@ -3,6 +3,13 @@ import { NodeSchema, UpdateNodeInputSchema } from '@lushly-dev/violet-core/types
 import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import {
+	collectRefs,
+	formatPathForScope,
+	isVisibleSource,
+	redactNodeForScope,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { checkDeprecationPlan } from './deprecation.js';
 
@@ -34,6 +41,17 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 	description: 'Update a node in the design system tree',
 	category: 'node',
 	mutation: true,
+	nodeScope: {
+		mode: 'subtree',
+		refs: (input) => {
+			const u = (input.updates ?? {}) as Record<string, unknown>;
+			return collectRefs(
+				input.id as string,
+				u.includes as string[] | undefined,
+				typeof u.replacedBy === 'string' ? u.replacedBy : undefined,
+			);
+		},
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -42,6 +60,7 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		const node = await db.getNode(input.id);
 
@@ -91,17 +110,24 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 					return failure({
 						code: ErrorCodes.CIRCULAR_REFERENCE,
 						message: `Including '${includeId}' would create a circular reference`,
-						suggestion: `'${includeId}' already depends on '${input.id}' (${cyclePath.join(' -> ')}) through parent, include, or copy relationships`,
+						suggestion: `'${includeId}' already depends on '${input.id}' (${formatPathForScope(cyclePath, bound)}) through parent, include, or copy relationships`,
 					});
 				}
 			}
 		}
 
-		// The plan the node will have, so a write that leaves it alone still warns about it
+		// The plan the node will have, so a write that leaves it alone still warns about it.
+		// When a bound caller leaves an existing out-of-scope replacedBy untouched, skip checking
+		// it so updating an unrelated field cannot leak a sibling replacement's status or deletion.
+		const effectiveReplacedBy =
+			input.updates.replacedBy === undefined
+				? bound && node.replacedBy && !isVisibleSource(bound, node.replacedBy)
+					? undefined
+					: node.replacedBy
+				: input.updates.replacedBy;
 		const plan = await checkDeprecationPlan(db, input.id, {
 			sunsetAt: input.updates.sunsetAt === undefined ? node.sunsetAt : input.updates.sunsetAt,
-			replacedBy:
-				input.updates.replacedBy === undefined ? node.replacedBy : input.updates.replacedBy,
+			replacedBy: effectiveReplacedBy,
 		});
 		if ('error' in plan) return failure(plan.error);
 		const warnings = [...plan.warnings];
@@ -170,7 +196,7 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 
 		if (changedFields.length === 0) {
 			return success(
-				{ node, changedFields: [] },
+				{ node: redactNodeForScope(node, bound), changedFields: [] },
 				{
 					reasoning: 'No changes detected',
 					...(warnings.length > 0 ? { warnings } : {}),
@@ -181,7 +207,12 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 		// Deprecating a node other nodes name as their replacement leaves them pointing at it
 		if (updates.status === 'deprecated') {
 			const replaced = (await db.listNodes())
-				.filter((other) => other.replacedBy === input.id && !other.deletedAt)
+				.filter(
+					(other) =>
+						other.replacedBy === input.id &&
+						!other.deletedAt &&
+						(!bound || bound.liveIds.has(other.id)),
+				)
 				.map((other) => other.id);
 			if (replaced.length > 0) {
 				warnings.push({
@@ -219,7 +250,7 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 		});
 
 		return success(
-			{ node: updatedNode, changedFields },
+			{ node: redactNodeForScope(updatedNode, bound), changedFields },
 			{
 				reasoning: `Updated ${changedFields.length} field(s): ${changedFields.join(', ')}`,
 				sources: [{ type: 'node', id: updatedNode.id, title: updatedNode.name }],

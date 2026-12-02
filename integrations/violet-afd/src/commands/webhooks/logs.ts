@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { failure, success } from '../../types/command-result.js';
+import { isWebhookInScope, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { safeDeliveryResponse } from './redact.js';
 
@@ -76,6 +77,7 @@ export const webhooksLogsCommand: CommandDefinition<typeof InputSchema, Output> 
 	description: 'Get delivery logs for a specific webhook',
 	category: 'webhook',
 	mutation: false,
+	nodeScope: { mode: 'custom' },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -84,11 +86,12 @@ export const webhooksLogsCommand: CommandDefinition<typeof InputSchema, Output> 
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		// Verify webhook exists
 		const webhook = await db.getWebhook(input.id);
 
-		if (!webhook) {
+		if (!webhook || !isWebhookInScope(webhook, bound)) {
 			return failure({
 				code: 'WEBHOOK_NOT_FOUND',
 				message: `Webhook '${input.id}' not found`,

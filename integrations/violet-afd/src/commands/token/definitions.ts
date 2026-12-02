@@ -5,6 +5,8 @@ import { type TokenMetadata, TokenMetadataSchema } from '@lushly-dev/violet-core
 export interface TokenDefinitionSite {
 	id: string;
 	definedAt: string;
+	/** For copy-created tokens, the node the copied value/metadata came from. */
+	sourceNode?: string;
 	metadata: TokenMetadata;
 }
 
@@ -49,6 +51,7 @@ export function collectDefinitions(
 				definitions.set(target, {
 					id: target,
 					definedAt: nodeId,
+					sourceNode: op.fromNode ?? source?.definedAt,
 					metadata: source?.metadata ?? TokenMetadataSchema.parse({}),
 				});
 			}

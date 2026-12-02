@@ -5,6 +5,12 @@ import { z } from 'zod';
 import { type CommandResult, ErrorCodes, failure, success } from '../../types/command-result.js';
 import { type NodeViolation, NodeViolationSchema, nodeViolations } from '../analyze/violations.js';
 import { selectSubtree } from '../node/scope.js';
+import {
+	type ResolvedBoundScope,
+	collectRefs,
+	isVisibleSource,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { tokenAddCommand } from '../token/add.js';
 import {
@@ -201,9 +207,15 @@ function describeToken(
 	nodeId: string,
 	changed: { id: string; ancestors: Set<string> },
 	direct: boolean,
+	bound: ResolvedBoundScope | null,
 ): ImpactToken {
 	const entry: ImpactToken = { tokenId, effect: 'unaffected', before, after, direct };
-	if (before.state === 'copy' && after.state !== 'copy' && before.fromNode) {
+	if (
+		before.state === 'copy' &&
+		after.state !== 'copy' &&
+		before.fromNode &&
+		isVisibleSource(bound, before.fromNode)
+	) {
 		entry.copySourceRemoved = before.fromNode;
 	}
 	if (before.state === 'unresolved' || after.state === 'unresolved') {
@@ -227,7 +239,9 @@ function describeToken(
 		// Same value (or still removed) because a node closer than the change sets it;
 		// a value from above the changed node means the change simply made no difference
 		entry.effect = 'shielded';
-		entry.shieldedBy = after.source;
+		if (isVisibleSource(bound, after.source)) {
+			entry.shieldedBy = after.source;
+		}
 	}
 	return entry;
 }
@@ -418,6 +432,7 @@ function compareNodes(
 	reach: Map<string, Reach>,
 	changedTokens: string[],
 	changed: { id: string; ancestors: Set<string> },
+	bound: ResolvedBoundScope | null,
 ): ImpactNode[] {
 	const beforeRows = new Map(before.rows.map((row) => [row.id, row]));
 	const afterRows = new Map(after.rows.map((row) => [row.id, row]));
@@ -432,7 +447,7 @@ function compareNodes(
 			const now = afterRows.get(id)?.cells[nodeId] ?? missing();
 			const direct = changedTokens.includes(id);
 			if (!direct && valueKey(was) === valueKey(now)) return [];
-			const entry = describeToken(id, was, now, nodeId, changed, direct);
+			const entry = describeToken(id, was, now, nodeId, changed, direct, bound);
 			return direct || entry.effect !== 'unaffected' ? [entry] : [];
 		});
 
@@ -441,6 +456,11 @@ function compareNodes(
 		tokens.sort((a, b) => rank(a) - rank(b) || a.tokenId.localeCompare(b.tokenId));
 
 		const error = column.error ?? before.nodes.find((entry) => entry.id === column.id)?.error;
+		const rawReach = reach.get(column.id) as Reach;
+		const nodeReach: Reach =
+			rawReach.through && !isVisibleSource(bound, rawReach.through)
+				? { via: rawReach.via }
+				: rawReach;
 		return {
 			id: column.id,
 			name: column.name,
@@ -448,7 +468,7 @@ function compareNodes(
 			status: column.status,
 			parentId: column.parentId,
 			depth: column.depth,
-			...(reach.get(column.id) as Reach),
+			...nodeReach,
 			effect: error ? 'unresolved' : nodeEffect(tokens),
 			tokens,
 			violations: { introduced: [], resolved: [] },
@@ -540,6 +560,17 @@ export const changesImpactCommand: CommandDefinition<typeof InputSchema, Output>
 		'Preview token changes on a node without writing them: who changes, who is shielded, and which rule violations appear or clear',
 	category: 'analyze',
 	mutation: false,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => {
+			const list =
+				(input.changes as Array<{ type: string; toAncestor?: string }> | undefined) ?? [];
+			return collectRefs(
+				input.nodeId as string,
+				...list.map((c) => (c.type === 'reset' ? c.toAncestor : undefined)),
+			);
+		},
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
@@ -548,6 +579,7 @@ export const changesImpactCommand: CommandDefinition<typeof InputSchema, Output>
 
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		const node = await db.getNode(input.nodeId);
 		if (!node || node.deletedAt) {
@@ -582,7 +614,10 @@ export const changesImpactCommand: CommandDefinition<typeof InputSchema, Output>
 			if (sources.length > 0) copySources.set(candidate.id, sources);
 		}
 		const reach = affectedNodes(input.nodeId, live, copySources);
-		const columns = live.filter((candidate) => reach.has(candidate.id));
+		// Cut the preview to the caller's bound branch before counting or capping nodes
+		const columns = live.filter(
+			(candidate) => reach.has(candidate.id) && (!bound || bound.liveIds.has(candidate.id)),
+		);
 		if (columns.length > MAX_MATRIX_NODES) {
 			return failure({
 				code: ErrorCodes.VALIDATION_ERROR,
@@ -602,7 +637,7 @@ export const changesImpactCommand: CommandDefinition<typeof InputSchema, Output>
 			ancestors: new Set(await db.getAncestryChain(input.nodeId)),
 		};
 		const changedTokens = [...new Set(changes.map((change) => change.tokenId))];
-		const nodes = compareNodes(before, after, reach, changedTokens, changed);
+		const nodes = compareNodes(before, after, reach, changedTokens, changed, bound);
 		if (input.includeViolations) {
 			const owners = new Map(columns.map((column) => [column.id, column.owner]));
 			const hasReasonAffectingChange = changes.some(

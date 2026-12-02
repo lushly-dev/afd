@@ -555,4 +555,38 @@ describe('export.tree command', () => {
 		expect(result.error?.message).toContain('bad-stored');
 		expect(result.error?.suggestion).toContain('constraints.set');
 	});
+
+	it('reports omitted outside-scope includes in dropped without naming the sibling', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute(
+			'node.create',
+			{ id: 'client-a-web', name: 'A Web', parentId: 'client-a', includes: ['client-b'] },
+			rootCtx,
+		);
+
+		const boundCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read'] },
+		};
+		const exp = await registry.execute('export.tree', { rootId: 'client-a-web' }, boundCtx);
+		expect(exp.success).toBe(true);
+		const dropped = (exp.data as { dropped: Array<{ node: string; fields: string[] }> }).dropped;
+		expect(
+			dropped.some(
+				(d) => d.node === 'client-a-web' && d.fields.includes('includes (outside scope)'),
+			),
+		).toBe(true);
+		expect(JSON.stringify(exp)).not.toContain('client-b');
+	});
 });

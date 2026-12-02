@@ -9,6 +9,12 @@ import type { CommandResult } from '../../types/command-result.js';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { selectSubtree } from '../node/scope.js';
+import {
+	boundRootOrInput,
+	collectRefs,
+	nodeNotFoundForScope,
+	resolveBoundScope,
+} from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { analyzeViolationsCommand } from './violations.js';
 
@@ -70,6 +76,10 @@ export async function recordCheckSnapshot(
 ): Promise<CommandResult<Output>> {
 	const scope = await selectSubtree(context.db, rootId);
 	if (!scope) {
+		const bound = await resolveBoundScope(context);
+		if (bound && rootId) {
+			return nodeNotFoundForScope(rootId, context.scope);
+		}
 		return failure({
 			code: ErrorCodes.NODE_NOT_FOUND,
 			message: `Node '${rootId}' not found`,
@@ -146,12 +156,17 @@ export const analyzeSnapshotCommand: CommandDefinition<typeof InputSchema, Outpu
 		'Check the rules on a node and its descendants and store the results, for rule-check history in analyze.trends',
 	category: 'analyze',
 	mutation: true,
+	nodeScope: {
+		mode: 'custom',
+		refs: (input) => collectRefs(input.rootId as string | undefined),
+	},
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
 	async handler(rawInput, context: CommandContext) {
 		const input = InputSchema.parse(rawInput);
-		return recordCheckSnapshot(context, input.rootId, contextNow(context));
+		const bound = await resolveBoundScope(context);
+		return recordCheckSnapshot(context, boundRootOrInput(bound, input.rootId), contextNow(context));
 	},
 
 	examples: [

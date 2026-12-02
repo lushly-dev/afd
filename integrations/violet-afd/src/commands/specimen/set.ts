@@ -4,6 +4,7 @@ import { type SpecimenMap, SpecimenMapSchema } from '@lushly-dev/violet-core/typ
 import { z } from 'zod';
 import { ErrorCodes, type Warning, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext, CommandDefinition } from '../registry.js';
 import { SPECIMEN_INTERFACE_MAP, specimenRolesOf, specimenTakesRole } from './model.js';
 import { KNOWN_COMPONENTS, treeRootOf, treeTokenIds } from './shared.js';
@@ -85,12 +86,14 @@ export const specimenSetCommand: CommandDefinition<typeof InputSchema, Output> =
 		"Store which tokens draw each component specimen's roles, on the root of a node's tree",
 	category: 'specimen',
 	mutation: true,
+	nodeScope: { mode: 'custom', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
 	async handler(rawInput, context: CommandContext) {
 		const { db, actor } = context;
 		const input = InputSchema.parse(rawInput);
+		const bound = await resolveBoundScope(context);
 
 		const tree = await treeRootOf(db, input.nodeId);
 		if (!tree) {
@@ -98,6 +101,15 @@ export const specimenSetCommand: CommandDefinition<typeof InputSchema, Output> =
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.nodeId}' not found`,
 				suggestion: `Use 'node.list' to see available nodes`,
+			});
+		}
+
+		if (bound && !bound.liveIds.has(tree.rootId)) {
+			return failure({
+				code: ErrorCodes.OPERATION_NOT_ALLOWED,
+				message: `The specimen map is stored on the tree root '${tree.rootId}', outside the branch this key is bound to`,
+				suggestion: `Ask an unbound key holder or a key bound to '${tree.rootId}' to update the specimen map`,
+				retryable: false,
 			});
 		}
 

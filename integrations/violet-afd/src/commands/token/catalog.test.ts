@@ -175,4 +175,42 @@ describe('tokens.catalog command', () => {
 		const result = await tokensCatalogCommand.handler({ rootId: 'nope' }, context);
 		expect(result.error?.code).toBe('NODE_NOT_FOUND');
 	});
+
+	it('omits sibling tokens subtracted on an included sibling from bound tokens.catalog', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('node.create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-a', name: 'A', parentId: 'base' }, rootCtx);
+		await registry.execute('node.create', { id: 'client-b', name: 'B', parentId: 'base' }, rootCtx);
+		await registry.execute(
+			'node.create',
+			{ id: 'client-a-web', name: 'A Web', parentId: 'client-a', includes: ['client-b'] },
+			rootCtx,
+		);
+		await registry.execute(
+			'token.add',
+			{ nodeId: 'client-b', tokenId: 'color.b.subtracted-secret', value: '#abcdef' },
+			rootCtx,
+		);
+		await registry.execute(
+			'token.subtract',
+			{ nodeId: 'client-b', tokenId: 'color.b.subtracted-secret' },
+			rootCtx,
+		);
+
+		const boundCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read'] },
+		};
+		const catalog = await registry.execute('tokens.catalog', {}, boundCtx);
+		expect(catalog.success).toBe(true);
+		expect(JSON.stringify(catalog)).not.toContain('color.b.subtracted-secret');
+	});
 });
