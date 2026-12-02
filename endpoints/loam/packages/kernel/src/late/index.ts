@@ -180,6 +180,8 @@ export async function createLateParts(
 	endIfDisposed();
 	const packs = createPacksRuntime({ scope: deps.scope });
 	let trust: TrustWiring | undefined; // Phase 6's trust records (6.1, 6.3, A5), wired once the commands are built.
+	// The editor owner after a call that may move it (documents specification, 5.4); built below, with its scope.
+	let editor: EditorParts | undefined;
 	const copilot: CopilotParts = copilotPartsOf(createCopilotParts, deps, documents, {
 		settings: () => settings,
 		autonomy: () => autonomy,
@@ -197,6 +199,7 @@ export async function createLateParts(
 		packs: () => packs,
 		deferredToServer: (name, input, context) => trust?.copilotRouted(name, input, context) === true,
 		canWithdrawServer: () => deps.internals?.replaying !== true && trust?.servesCopilot() === true,
+		editorOwner: () => editor?.owner(),
 	});
 	/** A command's definition, an app's or the shell's, for 6.1's destructive and approval-held bound. */
 	const definitionOf = (
@@ -249,8 +252,6 @@ export async function createLateParts(
 	await agentMembers.cache.load(deps.store);
 	endIfDisposed();
 	deps.scope.agents = agentMembers.cache;
-	// The editor owner after a call that may move it (documents specification, 5.4); built below, with its scope.
-	let editor: EditorParts | undefined;
 	/** `shell-open`'s, told of each call's moves of main (9.3); made with the commands below. */
 	let shellOpen: ShellOpenParts | undefined;
 	// `loam.layout.~documents` declares the inspector while the editor owner, the active tab's plugin, has a

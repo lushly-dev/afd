@@ -1296,6 +1296,10 @@ describe('copilot-message-send attachments (#1508; 3.5, 5.1, 5.2, 5.3)', () => {
 					{ tools: [{ name: 'project-create', input: { name: 'DeskProj' } }] },
 					{ text: 'Continued.' },
 				],
+				ask2: [
+					{ tools: [{ name: 'project-create', input: { name: 'DeskProj2' } }] },
+					{ text: 'Continued.' },
+				],
 			},
 			{
 				extraApps: [{ instance: 'desk', app: 'desk', package: 'fixtures/desk/' }],
@@ -1351,7 +1355,7 @@ describe('copilot-message-send attachments (#1508; 3.5, 5.1, 5.2, 5.3)', () => {
 		const turn2 = data<{ turn: CopilotTurnV1 }>(
 			await kernel.call('copilot-message-send', {
 				session: session2,
-				text: 'script:ask',
+				text: 'script:ask2',
 				attach: [link],
 			})
 		).turn;

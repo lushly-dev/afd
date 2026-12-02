@@ -88,9 +88,19 @@ export interface EnforcementDeps {
 	heldBy(name: string): 'destructive' | 'approval' | undefined;
 	/**
 	 * A refusal the command's own path would make before running, which no question may come before (6.1's order): a
-	 * mounted instance that does not serve the call's project. Undefined for none.
+	 * mounted instance that does not serve the call's project, or a shell command's resource checks (document of
+	 * another scope, restricted/missing project, disabled/unlisted app, missing/restricted notice). Undefined for none.
 	 */
-	preflight(name: string, context: CommandContext): CommandResult<never> | undefined;
+	preflight(
+		name: string,
+		context: CommandContext
+	): CommandResult<never> | undefined | Promise<CommandResult<never> | undefined>;
+	/** Lazy shell resource preflight callback supplied by `late/` (#3577). */
+	shellPreflight?(
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined>;
 	/** Whether the journal records a call of `name`: approval health counts only what a replay sees (6.3). */
 	journaled(name: string, context?: CommandContext): boolean;
 	/** A command that declares a `confirm_prompt`: the confirmations' gate asks for it in `act` too. */
@@ -193,7 +203,7 @@ export interface Enforcement {
 }
 
 export function createEnforcement(deps: EnforcementDeps): Enforcement {
-	const { store, health } = deps;
+	const { store, health, shellPreflight } = deps;
 
 	const keyOf: Enforcement['keyOf'] = (person, name, scope, reason, at) => ({
 		person,
@@ -256,6 +266,14 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		);
 	}
 
+	const runPreflight = async (
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined> =>
+		(await deps.preflight(name, context)) ??
+		(deps.instanceOf(name) === undefined ? shellPreflight?.(name, input, context) : undefined);
+
 	/**
 	 * A call an app makes while running a command the copilot called (L2, 5.3): it carries the trace, and taint lowers it
 	 * by the same rule, with the calling app as the caller, so the confirmations' gate asks the person, saying why.
@@ -281,6 +299,8 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const held = deps.heldBy(name);
 		if (!tainted && held === undefined) return next();
 		if (!deps.enterable(call)) return deps.projectNotFound();
+		const before = await runPreflight(name, input, call);
+		if (before) return before;
 		const asked: ConfirmationAskedV1 = {
 			mode: 'ask',
 			reason: tainted ? 'taint' : 'policy',
@@ -365,8 +385,11 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 							(call as { copilotTaint?: { sources?: string[] } }).copilotTaint?.sources ?? [],
 					}
 				: undefined;
-		const before = deps.preflight(name, context);
-		if (before) return before;
+		const deferred = deps.deferredToServer?.(name, input, context) === true;
+		if (!deferred) {
+			const before = await runPreflight(name, input, context);
+			if (before) return before;
+		}
 		const resolved = await deps.resolve(name, context);
 		const unit = trace !== undefined ? deps.unitOf?.(trace) : undefined;
 		let mode: AutonomyModeV1 = unit
@@ -450,6 +473,11 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		// No confirmation or suggestion for a project the caller may not enter (6.1's order): a shell command that ignores
 		// its scope would otherwise put the project's name in a header, and the person in front of a call that fails.
 		if (mode !== 'act' && !deps.enterable(context)) return deps.projectNotFound();
+		// A hosted browser handles `suggest` locally without calling the server, so run preflight before storing a suggestion.
+		if (deferred && mode === 'suggest') {
+			const before = await runPreflight(name, input, context);
+			if (before) return before;
+		}
 		const decision: DecisionV1 = { mode, reason };
 		// Journaled with the call (#1936): a replay that answers it from its record runs this gate again all the same.
 		call.autonomy = mode;
@@ -492,7 +520,6 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				{ details: { command: name, ...(id !== undefined ? { suggestion: id } : {}) } }
 			);
 		}
-		const deferred = deps.deferredToServer?.(name, input, context) === true;
 		if (!deferred) {
 			const asked: ConfirmationAskedV1 = { mode: 'ask', reason, sources: [...sources], chain };
 			(call as unknown as Record<symbol, unknown>)[ENFORCED] = {

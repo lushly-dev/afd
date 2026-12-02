@@ -94,6 +94,12 @@ export interface CopilotDeps {
 	heldBy?(name: string): 'destructive' | 'approval' | undefined;
 	/** A refusal a command's own path makes before it runs, which no question may precede (6.1's order). */
 	preflight?(name: string, context: CommandContext): CommandResult<never> | undefined;
+	/** Lazy shell resource preflight callback supplied by `late/` (#3577), keeping `copilot/` free of `late/` imports. */
+	shellPreflight?(
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined>;
 	/** Whether the journal records a call of `name` (approval health counts what a replay sees). Absent: all. */
 	journaled?(name: string, context?: CommandContext): boolean;
 	/** A command that declares a `confirm_prompt` (phase 4's 7.2). */
