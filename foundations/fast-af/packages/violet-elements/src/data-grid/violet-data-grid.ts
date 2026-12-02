@@ -53,6 +53,7 @@ import {
 } from "./violet-data-grid-fill";
 import {
   findFocusedSelectionControl,
+  focusControlWithoutScroll,
   isDocumentFocusAvailableForGrid,
   isGridCellElementNode,
   mergePendingCellFocusRecovery,
@@ -113,7 +114,10 @@ import {
   handleCustomCellWidgetKeydownEvent,
   handleRowModeBodyKeydownEvent,
   handleSelectionCellKeydownEvent,
+  resolveRowModeBodyTargetState,
+  resolveRowModeMountedRowId,
   syncCustomCellWidgetTabIndexesInShadow,
+  syncVirtualScrollOffsetIfStale,
 } from "./violet-data-grid-roving-focus";
 import {
   nextTabLocation,
@@ -1041,27 +1045,16 @@ export class VioletDataGrid extends FASTElement {
     }
 
     private resolveRowModeBodyTarget(): { rowId: string; columnId: string | null } | null {
-        if (this.focusMode !== "row" || this.presentedRows.length === 0) {
-            return null;
-        }
-
-        const columns = this.rowModeInteractiveColumns();
-        if (columns.length === 0) {
-            return null;
-        }
-
-        const preferredRowId =
-            this.rowModeFocusRowId && this.#rowIndexById.has(this.rowModeFocusRowId)
-                ? this.rowModeFocusRowId
-                : this.presentedRows[0]!.id;
-        const rowId =
-            this.virtualize && this.rowModeMountedRowId && this.#rowIndexById.has(this.rowModeMountedRowId)
-                ? this.rowModeMountedRowId
-                : preferredRowId;
-        const columnId = columns.includes(this.rowModeFocusColumnId)
-            ? this.rowModeFocusColumnId
-            : columns[0]!;
-        return { rowId, columnId };
+        return resolveRowModeBodyTargetState({
+            focusMode: this.focusMode,
+            presentedRows: this.presentedRows,
+            columns: this.rowModeInteractiveColumns(),
+            rowIndexById: this.#rowIndexById,
+            rowModeFocusRowId: this.rowModeFocusRowId,
+            rowModeFocusColumnId: this.rowModeFocusColumnId,
+            rowModeMountedRowId: this.rowModeMountedRowId,
+            virtualize: this.virtualize,
+        });
     }
 
     public get activeCellDescription(): string {
@@ -1878,6 +1871,7 @@ export class VioletDataGrid extends FASTElement {
     public handleSelectionHeaderFocus(event: FocusEvent): void {
         if (this.hasSelectAllHeaderControl && event.target === this.selectionHeaderFocusTarget()) {
             this.headerFocusSelection = true;
+            syncVirtualScrollOffsetIfStale(this.virtualize, this.getScrollContainer(), this.#rowVirtualizer.scrollOffset);
         }
     }
 
@@ -1907,6 +1901,7 @@ export class VioletDataGrid extends FASTElement {
         if (event.target === this.columnHeaderFocusTargetFor(columnId)) {
             this.headerFocusSelection = false;
             this.headerFocusColumnId = columnId;
+            syncVirtualScrollOffsetIfStale(this.virtualize, this.getScrollContainer(), this.#rowVirtualizer.scrollOffset);
         }
     }
 
@@ -2866,6 +2861,9 @@ export class VioletDataGrid extends FASTElement {
   public handleGridScroll(): void {
     if (this.editingCell) {
       this.positionEditingOverlay();
+    }
+    if (this.virtualize && this.focusMode === "row") {
+      this.syncRowModeMountedRowId(this.renderedRows);
     }
   }
 
@@ -4064,11 +4062,7 @@ export class VioletDataGrid extends FASTElement {
     this.rovingCellMounted = Boolean(
       rovingTarget && nextRenderedRows.some((rendered) => rendered.row.id === rovingTarget.rowId),
     );
-    const mountedRowIds = new Set(nextRenderedRows.map((rendered) => rendered.row.id));
-    this.rowModeMountedRowId =
-      this.rowModeFocusRowId && mountedRowIds.has(this.rowModeFocusRowId)
-        ? this.rowModeFocusRowId
-        : (nextRenderedRows[0]?.row.id ?? null);
+    this.syncRowModeMountedRowId(nextRenderedRows);
     this.scheduleRenderedRowMeasurement();
     this.restoreSelectionControlFocus(focusedSelectionControl);
     this.recheckCellFocusAfterRender(
@@ -4142,7 +4136,7 @@ export class VioletDataGrid extends FASTElement {
         const cell = this.getActiveGridCellElement();
         if (cell) {
           this.#pendingGridFocus = false;
-          if (isDocumentFocusAvailableForGrid(this, this.ownerDocument) || Boolean(this.shadowRoot?.activeElement)) {
+          if (isDocumentFocusAvailableForGrid(this, this.ownerDocument) || this.shadowRoot?.activeElement) {
             cell.focus({ preventScroll: true });
           }
         }
@@ -4170,6 +4164,11 @@ export class VioletDataGrid extends FASTElement {
     return selectionControlRowIdFromElement(element);
   }
 
+  private syncRowModeMountedRowId(rows: readonly VioletRenderedRow[]): void {
+    const scroller = this.getScrollContainer();
+    this.rowModeMountedRowId = resolveRowModeMountedRowId(rows, this.rowModeFocusRowId, this.virtualize, scroller?.scrollTop ?? 0, Math.max(0, scroller?.clientHeight ?? 0));
+  }
+
   private restoreSelectionControlFocus(focused: VioletFocusedSelectionControl | null): void {
     if (!focused) return;
     const revision = ++this.#selectionControlFocusRevision;
@@ -4192,10 +4191,11 @@ export class VioletDataGrid extends FASTElement {
       )
         return;
       if (this.#focusGeneration !== focused.focusGeneration) return;
+      if (this.virtualize && this.focusMode === "row" && this.rowModeMountedRowId !== focused.rowId) return;
       const replacement = Array.from(
         this.shadowRoot?.querySelectorAll<HTMLElement>(focused.selector) ?? [],
       ).find((control) => this.selectionControlRowId(control) === focused.rowId);
-      replacement?.focus({ preventScroll: true });
+      focusControlWithoutScroll(replacement, this.getScrollContainer());
     });
   }
 

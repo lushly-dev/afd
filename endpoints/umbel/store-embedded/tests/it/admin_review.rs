@@ -496,3 +496,179 @@ fn a_memory_database_without_its_schema_records_nothing_and_resume_finishes() {
         .unwrap_or_default();
     assert!(left.is_empty(), "store/ still holds {left:?}");
 }
+
+#[test]
+fn snapshot_export_callback_reentering_digest_returns_busy_instead_of_deadlocking() {
+    let dir = tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let space = backend.open_space("main").unwrap();
+    space
+        .documents
+        .put_document(
+            samples::document("notes/doc", &["space"], "text", "tr-1"),
+            Expect::Any,
+        )
+        .unwrap();
+    let snap = space.admin.snapshot().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut nested = None;
+        let outcome = snap.export(&mut |_item| {
+            if nested.is_none() {
+                nested = Some(snap.archive_digest());
+            }
+            Ok(())
+        });
+        let _ = tx.send((outcome, nested));
+    });
+    let (outcome, nested) = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("re-entrant digest from export callback deadlocked");
+    assert!(outcome.is_ok(), "outer export should complete: {outcome:?}");
+    assert!(
+        matches!(nested, Some(Err(StoreError::Busy))),
+        "re-entrant digest from export callback must return Busy instead of deadlocking, got {nested:?}"
+    );
+}
+
+#[test]
+fn retire_releases_same_process_index_writer_and_removes_index() {
+    let dir = tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let space_dir = backend.space_dir("main");
+    let space = backend.open_space("main").unwrap();
+    space
+        .documents
+        .put_document(
+            samples::document("notes/doc", &["space"], "text", "tr-1"),
+            Expect::Any,
+        )
+        .unwrap();
+    let mut writer = space.index.writer().unwrap();
+    writer
+        .replace(
+            &"notes/doc".to_owned(),
+            vec![samples::chunk("notes/doc", 0, "Title", "text", &["space"])],
+        )
+        .unwrap();
+    // Hold the uncommitted writer open across retirement.
+    space
+        .admin
+        .retire(RetiredMark {
+            move_id: "mv-open-writer".into(),
+            target_backend: "pg".into(),
+            retired_at: AT.into(),
+            completed: false,
+        })
+        .unwrap();
+    assert!(!space_dir.join("index").exists());
+    assert!(matches!(writer.commit(1), Err(StoreError::Retired { .. })));
+}
+
+#[test]
+fn retire_returns_busy_without_destroying_keys_when_external_handle_lock_is_held() {
+    let dir = tempdir().unwrap();
+    let short_opts = StoreOptions {
+        lock_timeout_ms: 150,
+    };
+    let backend = EmbeddedBackend::new(dir.path(), short_opts);
+    let space_dir = backend.space_dir("main");
+    let space = backend.open_space("main").unwrap();
+    space
+        .documents
+        .put_document(
+            samples::document("notes/doc", &["space"], "text", "tr-1"),
+            Expect::Any,
+        )
+        .unwrap();
+    space
+        .memory
+        .write(samples::memory_batch(
+            samples::MEMORY_AT,
+            vec![samples::memory_entry(
+                1,
+                "human:ada",
+                &["space"],
+                "Keep keys intact while another process holds a snapshot",
+                "ephemeral",
+            )],
+        ))
+        .unwrap();
+
+    // Hold `<space_dir>/handle.lock` shared outside the same-process registry, simulating another
+    // process pinning `store.sqlite3` with a live snapshot or index writer.
+    let external_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(space_dir.join("handle.lock"))
+        .unwrap();
+    external_lock.lock_shared().unwrap();
+
+    let err = space
+        .admin
+        .retire(RetiredMark {
+            move_id: "mv-external-handle".into(),
+            target_backend: "pg".into(),
+            retired_at: AT.into(),
+            completed: false,
+        })
+        .expect_err("retire must return Busy while external handle.lock is held");
+    assert!(
+        matches!(err, StoreError::Busy),
+        "expected Busy, got {err:?}"
+    );
+    assert!(
+        !space_dir.join("moved.json").exists(),
+        "retire must not write moved.json when pre-check sees an external pinning handle"
+    );
+    assert!(
+        space_dir.join("store/memory.keys").is_file(),
+        "memory.keys must stay intact when retire fails before step 1"
+    );
+    drop(external_lock);
+
+    // Once the external handle releases, retirement completes cleanly.
+    space
+        .admin
+        .retire(RetiredMark {
+            move_id: "mv-external-handle".into(),
+            target_backend: "pg".into(),
+            retired_at: AT.into(),
+            completed: false,
+        })
+        .unwrap();
+    assert!(!space_dir.join("store/store.sqlite3").exists());
+    assert!(!space_dir.join("store/memory.keys").exists());
+}
+
+#[test]
+fn document_write_waits_on_move_lock_and_fails_busy_during_exclusive_move() {
+    let dir = tempdir().unwrap();
+    let short_opts = StoreOptions {
+        lock_timeout_ms: 150,
+    };
+    let backend = EmbeddedBackend::new(dir.path(), short_opts);
+    let space_dir = backend.space_dir("main");
+    let space = backend.open_space("main").unwrap();
+    let move_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(space_dir.join("move.lock"))
+        .unwrap();
+    move_lock.lock().unwrap();
+    let err = space
+        .documents
+        .put_document(
+            samples::document("notes/blocked", &["space"], "text", "tr-1"),
+            Expect::Any,
+        )
+        .expect_err("document write must respect exclusive move.lock");
+    assert!(
+        matches!(err, StoreError::Busy),
+        "expected Busy, got {err:?}"
+    );
+}

@@ -362,8 +362,8 @@ fn import_into_already_initialized_empty_memory_db_rebuilds_recall_fts() {
             let _ = conn.execute(&format!("DELETE FROM {tbl}"), []);
         }
     }
-    std::fs::remove_file(dst_store_dir.join("memory.keys")).unwrap();
     drop(dst_space);
+    std::fs::remove_file(dst_store_dir.join("memory.keys")).unwrap();
 
     // Import into the initialized empty target with the external keyfile.
     let dst_space_dir = dst.space_dir("main");

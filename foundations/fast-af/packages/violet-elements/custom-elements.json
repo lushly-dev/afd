@@ -11599,6 +11599,30 @@
         },
         {
           "kind": "function",
+          "name": "focusControlWithoutScroll",
+          "return": {
+            "type": {
+              "text": "void"
+            }
+          },
+          "parameters": [
+            {
+              "name": "control",
+              "type": {
+                "text": "HTMLElement | null | undefined"
+              }
+            },
+            {
+              "name": "scrollContainer",
+              "type": {
+                "text": "HTMLElement | null"
+              }
+            }
+          ],
+          "description": "Focuses a selection control without scrolling `scrollContainer`. WebKit can ignore\n`{ preventScroll: true }` when forwarding `.focus()` across a `delegatesFocus: true` shadow host\n(such as `<violet-checkbox>`), snapping a virtualized grid back to an overscan row after\n`RepeatBehavior` splices `tbody`. Focusing the inner native control directly when present and\nrestoring the container scroll offsets keeps the viewport pinned."
+        },
+        {
+          "kind": "function",
           "name": "isDocumentFocusAvailableForGrid",
           "return": {
             "type": {
@@ -11760,6 +11784,14 @@
           "name": "findFocusedSelectionControl",
           "declaration": {
             "name": "findFocusedSelectionControl",
+            "module": "src/data-grid/violet-data-grid-focus-recovery.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "focusControlWithoutScroll",
+          "declaration": {
+            "name": "focusControlWithoutScroll",
             "module": "src/data-grid/violet-data-grid-focus-recovery.ts"
           }
         },
@@ -16831,6 +16863,63 @@
         },
         {
           "kind": "function",
+          "name": "resolveRowModeBodyTargetState",
+          "return": {
+            "type": {
+              "text": "{ rowId: string; columnId: string | null } | null"
+            }
+          },
+          "parameters": [
+            {
+              "name": "options",
+              "type": {
+                "text": "{\n  focusMode: VioletDataGridFocusMode;\n  presentedRows: readonly VioletPresentedRow[];\n  columns: readonly (string | null)[];\n  rowIndexById: ReadonlyMap<string, number>;\n  rowModeFocusRowId: string | null;\n  rowModeFocusColumnId: string | null;\n  rowModeMountedRowId: string | null;\n  virtualize: boolean;\n}"
+              }
+            }
+          ]
+        },
+        {
+          "kind": "function",
+          "name": "resolveRowModeMountedRowId",
+          "return": {
+            "type": {
+              "text": "string | null"
+            }
+          },
+          "parameters": [
+            {
+              "name": "renderedRows",
+              "type": {
+                "text": "readonly VioletRenderedRow[]"
+              }
+            },
+            {
+              "name": "focusRowId",
+              "type": {
+                "text": "string | null"
+              }
+            },
+            {
+              "name": "virtualize",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
+              "name": "scrollTop",
+              "type": {
+                "text": "number"
+              }
+            },
+            {
+              "name": "viewportHeight",
+              "default": "0"
+            }
+          ],
+          "description": "Picks the mounted row that owns the row-mode body Tab stop. When virtualized, ensures the\nreturned row actually intersects the visible viewport `[scrollTop, scrollTop + viewportHeight)`\n(preferring the tracked row if visible, then the first row starting inside the viewport, then\nany tall row spanning across `scrollTop`) rather than an offscreen overscan row, so Tab entry\ndoes not scroll the container and splice recycled rows mid-navigation (#3758)."
+        },
+        {
+          "kind": "function",
           "name": "syncCustomCellWidgetTabIndexesInShadow",
           "return": {
             "type": {
@@ -16857,6 +16946,36 @@
               }
             }
           ]
+        },
+        {
+          "kind": "function",
+          "name": "syncVirtualScrollOffsetIfStale",
+          "return": {
+            "type": {
+              "text": "void"
+            }
+          },
+          "parameters": [
+            {
+              "name": "virtualize",
+              "type": {
+                "text": "boolean"
+              }
+            },
+            {
+              "name": "scroll",
+              "type": {
+                "text": "HTMLElement | null"
+              }
+            },
+            {
+              "name": "scrollOffset",
+              "type": {
+                "text": "number | null"
+              }
+            }
+          ],
+          "description": "When focusing a non-sticky header scrolls a virtualized `.table-scroll` back to the top,\nbrowsers can defer the native `scroll` event past the next `Tab` keypress. Sync the virtualizer\nimmediately when `scrollTop` diverged from `scrollOffset` so recycled rows never race with Tab."
         }
       ],
       "exports": [
@@ -16910,9 +17029,33 @@
         },
         {
           "kind": "js",
+          "name": "resolveRowModeBodyTargetState",
+          "declaration": {
+            "name": "resolveRowModeBodyTargetState",
+            "module": "src/data-grid/violet-data-grid-roving-focus.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "resolveRowModeMountedRowId",
+          "declaration": {
+            "name": "resolveRowModeMountedRowId",
+            "module": "src/data-grid/violet-data-grid-roving-focus.ts"
+          }
+        },
+        {
+          "kind": "js",
           "name": "syncCustomCellWidgetTabIndexesInShadow",
           "declaration": {
             "name": "syncCustomCellWidgetTabIndexesInShadow",
+            "module": "src/data-grid/violet-data-grid-roving-focus.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "syncVirtualScrollOffsetIfStale",
+          "declaration": {
+            "name": "syncVirtualScrollOffsetIfStale",
             "module": "src/data-grid/violet-data-grid-roving-focus.ts"
           }
         }
@@ -22926,6 +23069,24 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "syncRowModeMountedRowId",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "rows",
+                  "type": {
+                    "text": "readonly VioletRenderedRow[]"
+                  }
+                }
+              ]
             },
             {
               "kind": "method",

@@ -38,9 +38,9 @@ use crate::documents::parse_json;
 use crate::error::to_u64;
 
 /// How long a rebuild leaves the write lock free between two chunks: longer than the longest
-/// sleep of SQLite's busy handler (100 ms), so a writer waiting in it wakes while the lock is
-/// free.
-pub(crate) const CHUNK_PAUSE: Duration = Duration::from_millis(120);
+/// sleep of SQLite's busy handler (100 ms), with headroom for OS scheduling and macOS `fullfsync`,
+/// so a writer waiting in it wakes while the lock is free.
+pub(crate) const CHUNK_PAUSE: Duration = Duration::from_millis(150);
 
 /// One chunk's records: after the id `?3` (none: from the kind's first), by id, at most `?4`.
 /// The comparison is one range over the primary key `(ns, kind, id)`, so a chunk reads its own

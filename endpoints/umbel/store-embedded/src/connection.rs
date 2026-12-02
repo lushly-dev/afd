@@ -14,6 +14,7 @@ use crate::schema::{
 };
 
 /// How many idle connections the pool keeps.
+#[cfg(not(windows))]
 const MAX_IDLE: usize = 8;
 
 /// Backend settings from `[store]` in `umbel.toml`.
@@ -61,13 +62,29 @@ impl Pool {
         let mut conn = connect(&path, timeout).map_err(StoreError::from)?;
         initialise(&mut conn, &space_dir, &path, space, timeout).map_err(StoreError::from)?;
         drop(turn);
+        // On Windows, SQLite opens database files without FILE_SHARE_DELETE, so an idle pooled
+        // connection would block retirement or rollback from unlinking the file.
+        #[cfg(not(windows))]
+        let idle = Mutex::new(vec![conn]);
+        #[cfg(windows)]
+        let idle = {
+            drop(conn);
+            Mutex::new(Vec::new())
+        };
         Ok(Self {
             space_dir,
             path,
             timeout,
-            idle: Mutex::new(vec![conn]),
+            idle,
             limit,
         })
+    }
+
+    /// Drop any cached idle connections (used before unlinking database files on retirement).
+    pub(crate) fn close_idle(&self) {
+        if let Ok(mut idle) = self.idle.lock() {
+            idle.clear();
+        }
     }
 
     /// Run `work` on a pooled connection after checking blocking context, retirement, and active
@@ -86,13 +103,15 @@ impl Pool {
         })
     }
 
-    /// Run a write closure inside a `BEGIN IMMEDIATE` transaction, verifying blocking context,
-    /// retirement, and freeze mark both before and inside the transaction.
+    /// Run a write closure inside a `BEGIN IMMEDIATE` transaction, holding the shared space move
+    /// lock across the writable check and SQLite connection lifetime so retirement cannot delete
+    /// `store.sqlite3` and let a delayed writer recreate it.
     pub(crate) fn write_tx<T>(
         &self,
         work: impl FnOnce(rusqlite::Transaction<'_>) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
         umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
         crate::move_state::check_writable_dir(&self.space_dir)?;
         self.with_raw(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -115,6 +134,7 @@ impl Pool {
             None => connect(&self.path, self.timeout).map_err(StoreError::from)?,
         };
         let result = work(&mut conn);
+        #[cfg(not(windows))]
         if result.is_ok()
             && let Ok(mut idle) = self.idle.lock()
             && idle.len() < MAX_IDLE

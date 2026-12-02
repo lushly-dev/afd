@@ -19,6 +19,7 @@ pub use import::EmbeddedImportReport;
 pub(crate) use import::{import_archive_verified, import_items, import_items_with_keys};
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -37,6 +38,26 @@ use crate::move_state::{
 };
 use crate::{DATABASE_FILE, KEYS_FILE, MEMORY_FILE, STORE_DIR, StoreOptions};
 
+struct SnapshotConns {
+    store_conn: Connection,
+    memory_conn: Option<Connection>,
+    _handle_lock: Option<crate::move_state::SpaceHandleLock>,
+}
+
+struct SnapshotHandle {
+    conns: Mutex<Option<SnapshotConns>>,
+    keys: KeyFile,
+}
+
+impl crate::move_state::CloseHandle for SnapshotHandle {
+    fn close_handles(&self) {
+        if let Ok(mut guard) = self.conns.lock() {
+            *guard = None;
+        }
+        self.keys.close_idle();
+    }
+}
+
 /// Consistent read-only snapshot of a space's stores, pinned with `BEGIN DEFERRED` + read query so
 /// concurrent writers are never blocked.
 pub(crate) struct EmbeddedSpaceSnapshot {
@@ -46,9 +67,7 @@ pub(crate) struct EmbeddedSpaceSnapshot {
     store_id: String,
     memory_store_id: Option<String>,
     heads: ArchiveHeads,
-    store_conn: Connection,
-    memory_conn: Option<Connection>,
-    keys: KeyFile,
+    handle: Arc<SnapshotHandle>,
 }
 
 impl EmbeddedSpaceSnapshot {
@@ -154,7 +173,27 @@ impl EmbeddedSpaceSnapshot {
             (None, None, 0)
         };
 
+        // Lock order: `move.lock` (shared, held above when `!allow_import_mark`) before
+        // `handle.lock` (shared). Holding `handle.lock` while the snapshot lives prevents another
+        // process's `retire()` from destroying keys and then hitting a Windows sharing violation
+        // while this snapshot still pins `store.sqlite3`.
+        let handle_lock = if !allow_import_mark {
+            Some(crate::move_state::lock_handle_shared(space_dir, timeout)?)
+        } else {
+            None
+        };
         let keys = KeyFile::new(space_dir.join(STORE_DIR).join(KEYS_FILE), timeout);
+        let handle = Arc::new(SnapshotHandle {
+            conns: Mutex::new(Some(SnapshotConns {
+                store_conn,
+                memory_conn,
+                _handle_lock: handle_lock,
+            })),
+            keys,
+        });
+        let weak: Weak<dyn crate::move_state::CloseHandle> =
+            Arc::downgrade(&handle) as Weak<dyn crate::move_state::CloseHandle>;
+        crate::move_state::register_space_handle(space_dir, weak, !allow_import_mark);
         Ok(Self {
             space_dir: space_dir.to_path_buf(),
             lock_timeout: timeout,
@@ -165,9 +204,7 @@ impl EmbeddedSpaceSnapshot {
                 documents: to_u64(doc_head)?,
                 memory: mem_head,
             },
-            store_conn,
-            memory_conn,
-            keys,
+            handle,
         })
     }
 }
@@ -181,11 +218,24 @@ impl EmbeddedSpaceSnapshot {
     ) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         check_not_retired_dir(&self.space_dir)?;
-        export_documents(&self.store_conn, sink)?;
-        export_records(&self.store_conn, sink)?;
-        export_changes(&self.store_conn, sink)?;
-        export_graph(&self.store_conn, sink)?;
-        if let Some(mem_conn) = &self.memory_conn {
+        // Non-blocking lock prevents a re-entrant caller callback (e.g. calling `archive_digest()`
+        // from inside an `export()` sink) from deadlocking on the same snapshot mutex.
+        let guard = match self.handle.conns.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Err(StoreError::Busy),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(StoreError::Io("snapshot handle lock poisoned".to_owned()));
+            }
+        };
+        let Some(conns) = guard.as_ref() else {
+            check_not_retired_dir(&self.space_dir)?;
+            return Err(StoreError::Retired { to: None });
+        };
+        export_documents(&conns.store_conn, sink)?;
+        export_records(&conns.store_conn, sink)?;
+        export_changes(&conns.store_conn, sink)?;
+        export_graph(&conns.store_conn, sink)?;
+        if let Some(mem_conn) = &conns.memory_conn {
             export_memory_items(mem_conn, sink)?;
             if let Some(sid) = &self.memory_store_id {
                 export_memory_keys(mem_conn, sid, sink)?;
@@ -225,6 +275,7 @@ impl EmbeddedSpaceSnapshot {
                     })?;
                     if loaded_keys.is_none() {
                         let loaded = self
+                            .handle
                             .keys
                             .with(sid, |kc| keys::all(kc))
                             .map_err(StoreError::from)?;

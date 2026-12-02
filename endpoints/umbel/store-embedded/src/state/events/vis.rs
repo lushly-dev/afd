@@ -99,16 +99,23 @@ mod imp {
         ino: i64,
     }
 
-    fn file_dev_ino(meta: &fs::Metadata) -> (i64, i64) {
+    fn file_dev_ino(file: &File, meta: &fs::Metadata) -> Result<(i64, i64), String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            (meta.dev() as i64, meta.ino() as i64)
+            let _ = file;
+            Ok((meta.dev() as i64, meta.ino() as i64))
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
             let _ = meta;
-            (0, 0)
+            let (vol, idx) = umbel_windows::file_id::file_id(file).map_err(|e| e.to_string())?;
+            Ok((vol as i64, idx as i64))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (file, meta);
+            Ok((0, 0))
         }
     }
 
@@ -144,7 +151,7 @@ mod imp {
                 meta.len()
             ));
         }
-        let (dev, ino) = file_dev_ino(&meta);
+        let (dev, ino) = file_dev_ino(file, &meta)?;
         let head_len = usize::try_from(end_offset.min(PREFIX_BYTES as u64)).unwrap_or(PREFIX_BYTES);
         let tail_avail = end_offset.saturating_sub(tail_offset);
         let tail_len = usize::try_from(tail_avail.min(PREFIX_BYTES as u64)).unwrap_or(PREFIX_BYTES);
@@ -342,7 +349,7 @@ mod imp {
                 if file_meta.len() < end_offset {
                     return Ok(false);
                 }
-                let (cur_dev, cur_ino) = file_dev_ino(&file_meta);
+                let (cur_dev, cur_ino) = file_dev_ino(stream_file, &file_meta)?;
                 if cur_dev != dev || cur_ino != ino {
                     return Ok(false);
                 }

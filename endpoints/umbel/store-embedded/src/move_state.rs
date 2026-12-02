@@ -8,9 +8,11 @@
 //! - `frozen.json` and `moved.json` let `TantivyIndex`, an unprovisioned `SqliteMemoryStore`, and
 //!   `Backend::open_space` observe freeze and retirement immediately without opening SQLite.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -27,6 +29,11 @@ pub(crate) const FROZEN_FILE: &str = "frozen.json";
 /// memory writes, index commits and opens, snapshot exports and an open's freeze-mark repair hold
 /// it shared.
 const MOVE_LOCK_FILE: &str = "move.lock";
+/// Advisory lock file held shared by long-lived open handles that pin space files across calls
+/// (`EmbeddedSpaceSnapshot`, uncommitted `CheckedWriterSession`), and acquired exclusively by
+/// retirement before destroying keys or removing files so another process's open handle causes a
+/// clean `Busy` rather than a partial retirement or Windows sharing violation.
+const HANDLE_LOCK_FILE: &str = "handle.lock";
 
 /// `meta` key holding the store's 128-bit random identifier in `store.sqlite3`.
 pub(crate) const META_STORE_ID: &str = "store_id";
@@ -332,10 +339,15 @@ pub(crate) struct SpaceMoveLock {
     _file: File,
 }
 
-fn open_move_lock(space_dir: &Path) -> Result<File, StoreError> {
-    let io = |e: std::io::Error| StoreError::Io(format!("{MOVE_LOCK_FILE}: {e}"));
+/// Held advisory lock on `<space_dir>/handle.lock`; releasing drops the lock.
+pub(crate) struct SpaceHandleLock {
+    _file: File,
+}
+
+fn open_lock_file(space_dir: &Path, name: &str) -> Result<File, StoreError> {
+    let io = |e: std::io::Error| StoreError::Io(format!("{name}: {e}"));
     ensure_dir_private(space_dir).map_err(io)?;
-    let path = space_dir.join(MOVE_LOCK_FILE);
+    let path = space_dir.join(name);
     let mut options = OpenOptions::new();
     options.create(true).truncate(false).read(true).write(true);
     #[cfg(unix)]
@@ -345,14 +357,15 @@ fn open_move_lock(space_dir: &Path) -> Result<File, StoreError> {
     Ok(file)
 }
 
-/// Take `move.lock` within `timeout`, polling, and answer `Busy` past it, as every other lock
-/// wait of the store does.
-fn lock_within(
+/// Take `<space_dir>/<name>` within `timeout`, polling, and answer `Busy` past it, as every other
+/// lock wait of the store does.
+fn lock_file_within(
     space_dir: &Path,
+    name: &str,
     timeout: Duration,
     exclusive: bool,
-) -> Result<SpaceMoveLock, StoreError> {
-    let file = open_move_lock(space_dir)?;
+) -> Result<File, StoreError> {
+    let file = open_lock_file(space_dir, name)?;
     let deadline = std::time::Instant::now() + timeout;
     loop {
         let taken = if exclusive {
@@ -361,7 +374,7 @@ fn lock_within(
             file.try_lock_shared()
         };
         match taken {
-            Ok(()) => return Ok(SpaceMoveLock { _file: file }),
+            Ok(()) => return Ok(file),
             Err(fs::TryLockError::WouldBlock) => {
                 if std::time::Instant::now() >= deadline {
                     return Err(StoreError::Busy);
@@ -369,7 +382,7 @@ fn lock_within(
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(fs::TryLockError::Error(error)) => {
-                return Err(StoreError::Io(format!("{MOVE_LOCK_FILE}: {error}")));
+                return Err(StoreError::Io(format!("{name}: {error}")));
             }
         }
     }
@@ -380,7 +393,9 @@ pub(crate) fn lock_space_exclusive(
     space_dir: &Path,
     timeout: Duration,
 ) -> Result<SpaceMoveLock, StoreError> {
-    lock_within(space_dir, timeout, true)
+    Ok(SpaceMoveLock {
+        _file: lock_file_within(space_dir, MOVE_LOCK_FILE, timeout, true)?,
+    })
 }
 
 /// Acquire a shared advisory lock on `<space_dir>/move.lock`, or `Busy` after `timeout`.
@@ -388,7 +403,29 @@ pub(crate) fn lock_space_shared(
     space_dir: &Path,
     timeout: Duration,
 ) -> Result<SpaceMoveLock, StoreError> {
-    lock_within(space_dir, timeout, false)
+    Ok(SpaceMoveLock {
+        _file: lock_file_within(space_dir, MOVE_LOCK_FILE, timeout, false)?,
+    })
+}
+
+/// Acquire a shared advisory lock on `<space_dir>/handle.lock`, or `Busy` after `timeout`.
+pub(crate) fn lock_handle_shared(
+    space_dir: &Path,
+    timeout: Duration,
+) -> Result<SpaceHandleLock, StoreError> {
+    Ok(SpaceHandleLock {
+        _file: lock_file_within(space_dir, HANDLE_LOCK_FILE, timeout, false)?,
+    })
+}
+
+/// Acquire an exclusive advisory lock on `<space_dir>/handle.lock`, or `Busy` after `timeout`.
+pub(crate) fn lock_handle_exclusive(
+    space_dir: &Path,
+    timeout: Duration,
+) -> Result<SpaceHandleLock, StoreError> {
+    Ok(SpaceHandleLock {
+        _file: lock_file_within(space_dir, HANDLE_LOCK_FILE, timeout, true)?,
+    })
 }
 
 /// Open `store.sqlite3` read-only to read its `meta` marks, or `None` when it does not exist.
@@ -564,4 +601,87 @@ fn sync_memory_frozen(mem_path: &Path, mark: Option<&FreezeMark>) -> Result<(), 
     }
     tx.commit()?;
     Ok(())
+}
+
+/// An open same-process handle holding OS file descriptors or memory mappings under a space
+/// directory (such as a [`crate::TantivyIndex`] or an [`crate::archive::EmbeddedSpaceSnapshot`])
+/// that must release its handles before retirement removes the space's files on Windows.
+pub(crate) trait CloseHandle: Send + Sync {
+    fn close_handles(&self);
+}
+
+struct RegisteredHandle {
+    handle: Weak<dyn CloseHandle>,
+    holds_handle_lock: bool,
+}
+
+type SpaceHandleMap = HashMap<PathBuf, Vec<RegisteredHandle>>;
+
+static SPACE_HANDLES: OnceLock<Mutex<SpaceHandleMap>> = OnceLock::new();
+
+fn space_handle_key(space_dir: &Path) -> PathBuf {
+    fs::canonicalize(space_dir).unwrap_or_else(|_| space_dir.to_path_buf())
+}
+
+/// Register a same-process handle under `space_dir` so retirement can close its OS handles before
+/// deleting files in `store/` and `index/`. Set `holds_handle_lock` when the handle holds a shared
+/// lock on `<space_dir>/handle.lock` (`EmbeddedSpaceSnapshot`, `CheckedWriterSession`).
+pub(crate) fn register_space_handle(
+    space_dir: &Path,
+    handle: Weak<dyn CloseHandle>,
+    holds_handle_lock: bool,
+) {
+    let key = space_handle_key(space_dir);
+    let map = SPACE_HANDLES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        // Prune dead handles across all spaces so long-lived hosts do not accumulate stale keys
+        // for spaces that were dropped without retiring.
+        guard.retain(|_, list| {
+            list.retain(|entry| entry.handle.strong_count() > 0);
+            !list.is_empty()
+        });
+        guard.entry(key).or_default().push(RegisteredHandle {
+            handle,
+            holds_handle_lock,
+        });
+    }
+}
+
+/// Whether this process currently holds any live handle that owns a shared `handle.lock` under
+/// `space_dir`.
+pub(crate) fn has_live_handle_locks(space_dir: &Path) -> bool {
+    let key = space_handle_key(space_dir);
+    let map = SPACE_HANDLES.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut guard) = map.lock() else {
+        return false;
+    };
+    let Some(list) = guard.get_mut(&key) else {
+        return false;
+    };
+    list.retain(|entry| entry.handle.strong_count() > 0);
+    if list.is_empty() {
+        guard.remove(&key);
+        return false;
+    }
+    list.iter().any(|entry| entry.holds_handle_lock)
+}
+
+/// Release every registered same-process handle for `space_dir`.
+pub(crate) fn close_space_handles(space_dir: &Path) {
+    let key = space_handle_key(space_dir);
+    let handles: Vec<Arc<dyn CloseHandle>> = {
+        let map = SPACE_HANDLES.get_or_init(|| Mutex::new(HashMap::new()));
+        let Ok(mut guard) = map.lock() else {
+            return;
+        };
+        let Some(list) = guard.remove(&key) else {
+            return;
+        };
+        list.into_iter()
+            .filter_map(|entry| entry.handle.upgrade())
+            .collect()
+    };
+    for handle in handles {
+        handle.close_handles();
+    }
 }
