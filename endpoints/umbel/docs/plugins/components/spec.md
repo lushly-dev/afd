@@ -685,9 +685,12 @@ component manifests (`umbel-plugin.toml`, `manifests/component.toml`) declare bo
   Measured in Phase 0.4 (`docs/features/complete/patterns/STATUS.md#step-04-brief-size-check-post-a24-baseline`) to keep
   Loam `chrome` strictly smaller than the post-A24 baseline at both 96 000 B and 40 000 B budgets:
   - **Step 5b** (after step 5 `declaredAttributes`, **before** step 6 `usage`): shed `content.patterns[].customize`
-    (piece `patternCustomize`).
+    (piece `patternCustomize`) for each pattern whose removal strictly reduces serialized response bytes (in JSON or
+    `render: "text"`), keeping short or `known`-shrunk `customize` arrays inline when emitting their callable
+    per-pattern `omitted` entry would instead grow the response (#3711).
   - **Step 10b** (after step 10 `ruleText`, before step 11 `a11y`): shed `content.patterns` (piece `patternKeep`),
-    keeping component `patterns` links.
+    keeping component `patterns` links. Any pattern whose visible `customize` was kept inline at Step 5b is now dropped
+    whole and reports both `patternCustomize` and `patternKeep` (`open.sections: ["customize", "keep"]`).
   - **Step 10c** (after step 10b `patternKeep`, before step 11 `a11y`; skipped when `content.components` is empty):
     shed `content.copies` (piece `copies`).
   - **Step 13:** `themes`, `gaps`, `rules`, and component `patterns` links (recovered via `components-open`
@@ -695,7 +698,7 @@ component manifests (`umbel-plugin.toml`, `manifests/component.toml`) declare bo
   - **Recovery shape in `omitted[]`:** Section 6.4's single component `reason: "budget"` entry (with
     `open: { command: "components-open", sections: [...] }`) stays unchanged for component sections/pieces. When Step
     5b or Step 10b sheds pattern content, each affected pattern emits its own directly callable budget entry:
-    `{ "reason": "budget", "pattern": "<library>/<pattern>", "sections": [], "pieces": ["patternCustomize" | "patternKeep"], "open": { "command": "components-pattern-open", "library": "<library>", "pattern": "<pattern>", "sections": ["customize" | "keep"] } }`
+    `{ "reason": "budget", "pattern": "<library>/<pattern>", "sections": [], "pieces": ["patternCustomize"?, "patternKeep"?], "open": { "command": "components-pattern-open", "library": "<library>", "pattern": "<pattern>", "sections": ["customize"?, "keep"?] } }`
     (so every `omitted[].open` call is runnable directly with no missing required `pattern` field).
 - **Provenance markers in `source` (`content.copies`, Slice 2, D153):**
   - One linear forward pass over `source` (no regex over source, bounded by 262 144 B cap) extracts both

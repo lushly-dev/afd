@@ -327,6 +327,32 @@ fn component(component: &Value, several: bool, out: &mut String) {
     }
 }
 
+/// Formats a pattern's `customize` statement items as quoted text lines.
+pub(crate) fn pattern_customize_lines(items: &[Value], out: &mut String) {
+    for item in items {
+        let tag = if item.get("approvalStatus").and_then(Value::as_str) == Some("proposed") {
+            "customize (proposed)"
+        } else {
+            "customize"
+        };
+        let mut text = match item.get("text").and_then(Value::as_str) {
+            Some(body) => format!("{tag} {}: {body}", str_of(item, "id")),
+            None => format!("{tag} {}: (known)", str_of(item, "id")),
+        };
+        flagged(&mut text, item.get("flags"));
+        quote(&text, out);
+    }
+}
+
+/// Formats a per-pattern omitted header line (`[left out ...: <pattern> (<names>); ...]\n`).
+pub(crate) fn pattern_omitted_header(why: &str, pattern: &str, names: &[&str], out: &mut String) {
+    let words = format!(
+        "{why}: {pattern} ({}); components-pattern-open returns them",
+        names.join(" ")
+    );
+    header(&[&words], out);
+}
+
 /// The brief's `data`, before `content` is replaced, as the text block.
 pub(crate) fn text(data: &Value) -> String {
     let content = &data["content"];
@@ -424,18 +450,8 @@ pub(crate) fn text(data: &Value) -> String {
             flagged(&mut text, item.get("flags"));
             quote(&text, &mut out);
         }
-        for item in pat["customize"].as_array().into_iter().flatten() {
-            let tag = if item.get("approvalStatus").and_then(Value::as_str) == Some("proposed") {
-                "customize (proposed)"
-            } else {
-                "customize"
-            };
-            let mut text = match item.get("text").and_then(Value::as_str) {
-                Some(body) => format!("{tag} {}: {body}", str_of(item, "id")),
-                None => format!("{tag} {}: (known)", str_of(item, "id")),
-            };
-            flagged(&mut text, item.get("flags"));
-            quote(&text, &mut out);
+        if let Some(items) = pat["customize"].as_array() {
+            pattern_customize_lines(items, &mut out);
         }
     }
     let unknown = data["unknown"].as_array().map_or(&[][..], Vec::as_slice);
@@ -484,11 +500,7 @@ pub(crate) fn text(data: &Value) -> String {
             "left out to fit"
         };
         if let Some(pat) = item.get("pattern").and_then(Value::as_str) {
-            let words = format!(
-                "{why}: {pat} ({}); components-pattern-open returns them",
-                names.join(" ")
-            );
-            header(&[&words], &mut out);
+            pattern_omitted_header(why, pat, &names, &mut out);
             continue;
         }
         let words = format!("{why}: {}; components-open returns them", names.join(" "));

@@ -9,7 +9,7 @@ use umbel_sdk::Outcome;
 use crate::entry::{Entry, Section};
 use crate::pack::Library;
 use crate::pack::schema_pattern::{ComponentPattern, PatternRecord, is_visible_approval};
-use crate::{fail, select};
+use crate::{fail, render, select};
 
 /// Maximum binding traversal hops before refusing as depth-exceeded.
 const MAX_BINDING_HOPS: usize = 8;
@@ -355,4 +355,120 @@ pub(crate) fn resolve_explicit_patterns(
     }
 
     Ok(ResolvedExplicit { resolved, unknown })
+}
+
+/// Builds one callable per-pattern `reason: "budget"` entry for `omitted[]` (amendment A31.5).
+pub(crate) fn pattern_budget_omitted_entry(
+    lib: &str,
+    pat: &str,
+    pieces: &[&str],
+    sections: &[&str],
+    include_proposed: bool,
+) -> Value {
+    let mut open = json!({
+        "command": "components-pattern-open",
+        "library": lib,
+        "pattern": pat,
+        "sections": sections,
+    });
+    if include_proposed {
+        open["includeProposed"] = Value::Bool(true);
+    }
+    json!({
+        "reason": "budget",
+        "pattern": format!("{lib}/{pat}"),
+        "sections": [],
+        "pieces": pieces,
+        "open": open,
+    })
+}
+
+/// Serialized JSON length of a string's escaped body (excluding the surrounding quotes).
+fn json_string_body_len(text: &str) -> usize {
+    serde_json::to_string(text).map_or(usize::MAX, |s| s.len().saturating_sub(2))
+}
+
+/// Whether shedding `customize` alone at Step 5b (`Step::PatternCustomize`) strictly reduces
+/// serialized response bytes for `(owner_id, pattern_name)` (#3711).
+///
+/// Removing `,"customize":[...]` (or its rendered `> customize ...` lines in `render: "text"`)
+/// adds a callable per-pattern `omitted` object (and in `render: "text"`, a `[left out to fit:
+/// ...]` header line), plus up to 1 byte for an array comma (and 2 JSON bytes for a leading
+/// `\n` in `render: "text"`) and up to 1 byte if `shed_count` in `reasoning` gains a digit.
+pub(crate) fn should_shed_pattern_customize(
+    owner_id: &str,
+    pattern_name: &str,
+    customize: &[Value],
+    text: bool,
+    include_proposed: bool,
+) -> bool {
+    if customize.is_empty() {
+        return false;
+    }
+    let omitted_entry = pattern_budget_omitted_entry(
+        owner_id,
+        pattern_name,
+        &["patternCustomize"],
+        &["customize"],
+        include_proposed,
+    );
+    let omitted_json_bytes = serde_json::to_string(&omitted_entry).map_or(usize::MAX, |s| s.len());
+    if text {
+        let mut customize_text = String::new();
+        render::pattern_customize_lines(customize, &mut customize_text);
+        let saved = json_string_body_len(&customize_text);
+
+        let mut header_text = String::new();
+        render::pattern_omitted_header(
+            "left out to fit",
+            &format!("{owner_id}/{pattern_name}"),
+            &["patternCustomize"],
+            &mut header_text,
+        );
+        let header_bytes = json_string_body_len(&header_text);
+        let added = omitted_json_bytes
+            .saturating_add(1)
+            .saturating_add(header_bytes)
+            .saturating_add(2)
+            .saturating_add(1);
+        saved > added
+    } else {
+        let saved = serde_json::to_string(customize)
+            .map_or(0, |s| s.len().saturating_add(1 + "\"customize\":".len()));
+        let added = omitted_json_bytes.saturating_add(2);
+        saved > added
+    }
+}
+
+/// Records or merges `(pieces, open_sections)` for `(lib, pat)` in `pattern_omissions`, preserving
+/// first-shedding order (amendment A9 / A31.5).
+pub(crate) fn note_pattern_omission(
+    pattern_omissions: &mut Vec<(String, String, Vec<&'static str>, Vec<&'static str>)>,
+    lib: &str,
+    pat: &str,
+    pieces: &[&'static str],
+    open_sections: &[&'static str],
+) {
+    if let Some((_, _, pcs, secs)) = pattern_omissions
+        .iter_mut()
+        .find(|(l, p, _, _)| l == lib && p == pat)
+    {
+        for &piece in pieces {
+            if !pcs.contains(&piece) {
+                pcs.push(piece);
+            }
+        }
+        for &sec in open_sections {
+            if !secs.contains(&sec) {
+                secs.push(sec);
+            }
+        }
+    } else {
+        pattern_omissions.push((
+            lib.to_owned(),
+            pat.to_owned(),
+            pieces.to_vec(),
+            open_sections.to_vec(),
+        ));
+    }
 }

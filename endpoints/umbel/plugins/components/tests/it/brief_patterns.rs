@@ -554,3 +554,340 @@ async fn brief_patterns_edge_cases_deprecated_multi_known_api_open_skip_and_cons
         "consumer omission fell through: {block}"
     );
 }
+
+#[tokio::test]
+async fn step_5b_never_increases_bytes_on_short_customize_and_keeps_phase_04_for_long() {
+    // 1. Synthetic short-customize fixture (JSON and render: "text"): `example-select` and
+    //    `example-field` each have a single short customize statement (< 215 B). Step 5b must not
+    //    shed them alone (which would grow the serialized brief), while Step 10b (`patternKeep`)
+    //    must still report both `patternCustomize` and `patternKeep` once `content.patterns` drops.
+    let fx = Pack::example().host();
+    for render in [None, Some("text")] {
+        let mut base_req = json!({
+            "tags": ["example-select", "example-field"],
+            "detail": "full"
+        });
+        if let Some(mode) = render {
+            base_req["render"] = json!(mode);
+        }
+        let full = fx.brief(base_req.clone()).await;
+        let mut saw_usage_with_customize_kept = false;
+        let mut saw_pattern_keep_reporting_customize = false;
+
+        let mut target = result_bytes(&full).saturating_sub(1);
+        while target >= 1_024 {
+            let mut req = base_req.clone();
+            req["maxBytes"] = json!(target);
+            let res = fx.brief(req).await;
+            if res["success"] == false {
+                break;
+            }
+            let bytes = result_bytes(&res);
+            assert!(bytes <= target, "render={render:?}: {bytes} > {target}");
+
+            let d = data(&res);
+            let omitted = d["omitted"].as_array().unwrap();
+            let comp_sections: Vec<&str> = omitted
+                .iter()
+                .find(|o| o["reason"] == "budget" && o.get("pattern").is_none())
+                .and_then(|o| o["sections"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let pat_omitted: Vec<&Value> = omitted
+                .iter()
+                .filter(|o| o["reason"] == "budget" && o.get("pattern").is_some())
+                .collect();
+
+            let has_only_customize = pat_omitted.iter().any(|o| {
+                let pcs = o["pieces"].as_array().unwrap();
+                pcs.contains(&json!("patternCustomize")) && !pcs.contains(&json!("patternKeep"))
+            });
+            assert!(
+                !has_only_customize,
+                "render={render:?}: Step 5b shed short customize alone at maxBytes={target}: {pat_omitted:?}"
+            );
+
+            if comp_sections.contains(&"usage") && pat_omitted.is_empty() {
+                saw_usage_with_customize_kept = true;
+                if render.is_none() {
+                    let pats = d["content"]["patterns"].as_array().unwrap();
+                    assert!(
+                        pats.iter().all(|p| p.get("customize").is_some()),
+                        "short customize must remain inline when Step 5b skips it"
+                    );
+                }
+            }
+
+            if pat_omitted.iter().any(|o| {
+                let pcs = o["pieces"].as_array().unwrap();
+                pcs == &vec![json!("patternCustomize"), json!("patternKeep")]
+                    && o["open"]["sections"] == json!(["customize", "keep"])
+            }) {
+                saw_pattern_keep_reporting_customize = true;
+            }
+
+            target = bytes.saturating_sub(1);
+        }
+        assert!(
+            saw_usage_with_customize_kept,
+            "render={render:?}: expected usage to shed while short customize stayed inline"
+        );
+        assert!(
+            saw_pattern_keep_reporting_customize,
+            "render={render:?}: expected Step 10b to report both patternCustomize and patternKeep"
+        );
+    }
+
+    // 2. Mixed fixture: `select` has long customize (> 215 B) while `field` keeps its short
+    //    customize. Step 5b must shed ONLY `select` before `usage` (strictly shrinking the brief)
+    //    while keeping `field`'s customize inline, and if `known` strips `select`'s customize text
+    //    below the break-even threshold, Step 5b skips `select` too.
+    let mut mixed = Pack::example();
+    mixed.edit("data/example/patterns/select.json", |pat| {
+        pat["customize"] = json!([
+            {
+                "id": "pattern.select.option-order",
+                "text": "Order options by the user's most likely choice or natural sequence so common choices appear first."
+            },
+            {
+                "id": "pattern.select.width",
+                "text": "Size the trigger to the longest expected option label without forcing truncation on standard viewports."
+            },
+            {
+                "id": "pattern.select.placeholder",
+                "text": "Provide a neutral prompt when no option is preselected so the user knows a choice is required."
+            }
+        ]);
+    });
+    mixed.regenerate("example");
+    let mixed_fx = mixed.host();
+    let full = mixed_fx
+        .brief(json!({ "tags": ["example-select", "example-field"], "detail": "full" }))
+        .await;
+    let mut saw_mixed_step_5b = false;
+    let mut target = result_bytes(&full).saturating_sub(1);
+    while target >= 1_024 {
+        let res = mixed_fx
+            .brief(json!({
+                "tags": ["example-select", "example-field"],
+                "detail": "full",
+                "maxBytes": target
+            }))
+            .await;
+        if res["success"] == false {
+            break;
+        }
+        let bytes = result_bytes(&res);
+        assert!(bytes <= target);
+        let d = data(&res);
+        let omitted = d["omitted"].as_array().unwrap();
+        let comp_sections: Vec<&str> = omitted
+            .iter()
+            .find(|o| o["reason"] == "budget" && o.get("pattern").is_none())
+            .and_then(|o| o["sections"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let pat_omitted: Vec<&Value> = omitted
+            .iter()
+            .filter(|o| o["reason"] == "budget" && o.get("pattern").is_some())
+            .collect();
+        if !comp_sections.contains(&"usage")
+            && pat_omitted.len() == 1
+            && pat_omitted[0]["pattern"] == "example/select"
+            && pat_omitted[0]["pieces"] == json!(["patternCustomize"])
+        {
+            let pats = d["content"]["patterns"].as_array().unwrap();
+            let select_pat = pats.iter().find(|p| p["pattern"] == "select").unwrap();
+            let field_pat = pats.iter().find(|p| p["pattern"] == "field").unwrap();
+            assert!(select_pat.get("customize").is_none());
+            assert!(
+                field_pat.get("customize").is_some(),
+                "short customize on field must not be shed at Step 5b"
+            );
+            saw_mixed_step_5b = true;
+        }
+        target = bytes.saturating_sub(1);
+    }
+    assert!(
+        saw_mixed_step_5b,
+        "expected Step 5b to shed long select customize while keeping short field customize"
+    );
+
+    // When all of `select`'s customize statements are in `known`, only short `{"id":...}` stubs
+    // remain (< 215 B), so Step 5b must not shed `select`'s customize either (including with
+    // `includeProposed: true`, which adds `"includeProposed":true` to `omitted[].open`).
+    let known_ids = json!([
+        "pattern.select.option-order",
+        "pattern.select.width",
+        "pattern.select.placeholder"
+    ]);
+    for include_proposed in [false, true] {
+        let full_known = mixed_fx
+            .brief(json!({
+                "tags": ["example-select"],
+                "detail": "full",
+                "known": known_ids,
+                "includeProposed": include_proposed
+            }))
+            .await;
+        let mut saw_known_usage_kept = false;
+        let mut saw_known_pattern_keep = false;
+        let mut target = result_bytes(&full_known).saturating_sub(1);
+        while target >= 1_024 {
+            let res = mixed_fx
+                .brief(json!({
+                    "tags": ["example-select"],
+                    "detail": "full",
+                    "known": known_ids,
+                    "includeProposed": include_proposed,
+                    "maxBytes": target
+                }))
+                .await;
+            if res["success"] == false {
+                break;
+            }
+            let bytes = result_bytes(&res);
+            assert!(bytes <= target);
+            let d = data(&res);
+            let omitted = d["omitted"].as_array().unwrap();
+            let comp_sections: Vec<&str> = omitted
+                .iter()
+                .find(|o| o["reason"] == "budget" && o.get("pattern").is_none())
+                .and_then(|o| o["sections"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let pat_omitted: Vec<&Value> = omitted
+                .iter()
+                .filter(|o| o["reason"] == "budget" && o.get("pattern").is_some())
+                .collect();
+            assert!(
+                !pat_omitted.iter().any(|o| {
+                    let pcs = o["pieces"].as_array().unwrap();
+                    pcs == &vec![json!("patternCustomize")]
+                }),
+                "known-shrunk customize (includeProposed={include_proposed}) must not be shed alone at maxBytes={target}: {pat_omitted:?}"
+            );
+            if comp_sections.contains(&"usage") && pat_omitted.is_empty() {
+                saw_known_usage_kept = true;
+            }
+            if pat_omitted.iter().any(|o| {
+                o["pieces"] == json!(["patternCustomize", "patternKeep"])
+                    && o["open"]["sections"] == json!(["customize", "keep"])
+            }) {
+                saw_known_pattern_keep = true;
+            }
+            target = bytes.saturating_sub(1);
+        }
+        assert!(
+            saw_known_usage_kept,
+            "includeProposed={include_proposed}: expected usage to shed with known-shrunk customize kept inline"
+        );
+        assert!(
+            saw_known_pattern_keep,
+            "includeProposed={include_proposed}: expected Step 10b to report patternCustomize + patternKeep"
+        );
+    }
+
+    // 3. Real `@lushly-dev/violet-elements` pack (`select`, `field`, `dialog.modal` patterns):
+    //    for every pattern whose `customize` field is shorter than its callable `omitted` object,
+    //    Step 5b must keep it inline rather than growing the brief; if Violet later adds a longer
+    //    `customize` array, shedding it alone is allowed only when it strictly saves bytes.
+    let violet = Pack::fast_af().host();
+    let violet_full = violet
+        .brief(json!({
+            "tags": ["violet-select", "violet-text-field", "violet-dialog"],
+            "detail": "full"
+        }))
+        .await;
+    let violet_patterns = data(&violet_full)["content"]["patterns"]
+        .as_array()
+        .unwrap();
+    let short_violet_patterns: Vec<String> = violet_patterns
+        .iter()
+        .filter_map(|p| {
+            let customize = p.get("customize")?;
+            let lib = p["library"].as_str()?;
+            let pat = p["pattern"].as_str()?;
+            let removed = serde_json::to_string(customize).unwrap().len() + ",\"customize\":".len();
+            let omitted_obj = json!({
+                "reason": "budget",
+                "pattern": format!("{lib}/{pat}"),
+                "sections": [],
+                "pieces": ["patternCustomize"],
+                "open": {
+                    "command": "components-pattern-open",
+                    "library": lib,
+                    "pattern": pat,
+                    "sections": ["customize"],
+                }
+            });
+            let added = serde_json::to_string(&omitted_obj).unwrap().len() + 2;
+            (removed <= added).then(|| format!("{lib}/{pat}"))
+        })
+        .collect();
+    assert!(
+        !short_violet_patterns.is_empty(),
+        "expected at least one short-customize pattern in violet-elements"
+    );
+
+    let mut target = result_bytes(&violet_full).saturating_sub(1);
+    let mut saw_violet_usage_shed = false;
+    while target >= 2_048 {
+        let res = violet
+            .brief(json!({
+                "tags": ["violet-select", "violet-text-field", "violet-dialog"],
+                "detail": "full",
+                "maxBytes": target
+            }))
+            .await;
+        if res["success"] == false {
+            break;
+        }
+        let bytes = result_bytes(&res);
+        assert!(bytes <= target);
+        let omitted = data(&res)["omitted"].as_array().unwrap();
+        let comp_sections: Vec<&str> = omitted
+            .iter()
+            .find(|o| o["reason"] == "budget" && o.get("pattern").is_none())
+            .and_then(|o| o["sections"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let pat_omitted: Vec<&Value> = omitted
+            .iter()
+            .filter(|o| o["reason"] == "budget" && o.get("pattern").is_some())
+            .collect();
+        for o in &pat_omitted {
+            let pcs = o["pieces"].as_array().unwrap();
+            let pat_id = o["pattern"].as_str().unwrap();
+            if pcs.contains(&json!("patternCustomize")) && !pcs.contains(&json!("patternKeep")) {
+                assert!(
+                    !short_violet_patterns.iter().any(|s| s == pat_id),
+                    "violet-elements short customize `{pat_id}` must not be shed alone at maxBytes={target}: {pat_omitted:?}"
+                );
+            }
+        }
+        if comp_sections.contains(&"usage")
+            && !pat_omitted.iter().any(|o| {
+                o["pieces"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("patternKeep"))
+            })
+        {
+            saw_violet_usage_shed = true;
+        }
+        target = bytes.saturating_sub(1);
+    }
+    assert!(
+        saw_violet_usage_shed,
+        "expected violet-elements brief to shed usage without net-growing Step 5b omissions"
+    );
+}

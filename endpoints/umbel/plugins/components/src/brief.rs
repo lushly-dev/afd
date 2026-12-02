@@ -8,7 +8,8 @@ use serde_json::{Map, Value, json};
 use umbel_sdk::{Cx, Level, Outcome, success};
 
 use crate::brief_patterns::{
-    ResolvedExplicit, find_pattern, resolve_entry_patterns, resolve_explicit_patterns,
+    ResolvedExplicit, find_pattern, note_pattern_omission, pattern_budget_omitted_entry,
+    resolve_entry_patterns, resolve_explicit_patterns, should_shed_pattern_customize,
 };
 use crate::entry::{self, Entry, SECTIONS, Section};
 use crate::fit::{fit_count, fits};
@@ -80,13 +81,22 @@ impl Step {
     }
 }
 
+/// One pattern affected by `Step::PatternCustomize` or `Step::PatternKeep`.
+#[derive(Debug, Clone)]
+struct PatternEffect {
+    library: String,
+    pattern: String,
+    /// Set on `Step::PatternKeep` when the pattern has visible `customize` statements that Step 10b
+    /// drops along with `keep` (even if Step 5b kept short `customize` inline).
+    also_drops_customize: bool,
+}
+
 /// What one step of the order took away, from the requested tags answered so far.
 #[derive(Debug, Clone, Default)]
 struct Effect {
     sections: Vec<&'static str>,
     piece: Option<&'static str>,
-    /// `(library, pattern)` pairs affected by `Step::PatternCustomize` or `Step::PatternKeep`.
-    patterns: Vec<(String, String)>,
+    patterns: Vec<PatternEffect>,
 }
 
 impl Effect {
@@ -433,6 +443,61 @@ impl Brief<'_> {
         out
     }
 
+    /// Indices of libraries contributing served components (and, when `include_patterns` is true,
+    /// referenced patterns), sorted and deduplicated so `assemble()` and `effects()` agree on
+    /// `qualify`.
+    fn served_libraries(
+        &self,
+        count: usize,
+        include_patterns: bool,
+        referenced: &[(usize, &PatternRecord)],
+    ) -> Vec<usize> {
+        let mut served: Vec<usize> = self.entries(count).map(|(library, _)| library).collect();
+        if include_patterns {
+            for (owner_index, _) in referenced {
+                served.push(*owner_index);
+            }
+        }
+        served.sort_unstable();
+        served.dedup();
+        served
+    }
+
+    /// Builds the visible `customize` statement objects for one pattern (and how many were flagged).
+    fn build_pattern_customize(
+        &self,
+        owner_id: &str,
+        record: &PatternRecord,
+        qualify: bool,
+    ) -> (Vec<Value>, usize) {
+        let mut customize = Vec::new();
+        let mut flagged = 0;
+        if !self.serves_authored {
+            return (customize, 0);
+        }
+        for st in &record.customize {
+            if !is_visible_approval(st.approval_status.as_deref(), self.include_proposed) {
+                continue;
+            }
+            let mut obj = Map::new();
+            obj.insert("id".to_owned(), Value::String(st.id.clone()));
+            if effective_approval(st.approval_status.as_deref()) == "proposed" {
+                obj.insert(
+                    "approvalStatus".to_owned(),
+                    Value::String("proposed".to_owned()),
+                );
+            }
+            if !self.is_known(owner_id, &st.id, qualify) {
+                obj.insert("text".to_owned(), Value::String(st.text.clone()));
+                if scan::flag_item(&mut obj) {
+                    flagged += 1;
+                }
+            }
+            customize.push(Value::Object(obj));
+        }
+        (customize, flagged)
+    }
+
     fn assemble(&self, steps: usize, count: usize) -> Assembled {
         let send_rules = self.rule_text && !ORDER[..steps].contains(&Step::RuleText);
         let send_patterns = self.rule_text
@@ -441,14 +506,7 @@ impl Brief<'_> {
         let shed_customize = ORDER[..steps].contains(&Step::PatternCustomize);
         let referenced = self.referenced_patterns(count);
 
-        let mut served: Vec<usize> = self.entries(count).map(|(library, _)| library).collect();
-        if send_patterns {
-            for (owner_index, _) in &referenced {
-                served.push(*owner_index);
-            }
-        }
-        served.sort_unstable();
-        served.dedup();
+        let served = self.served_libraries(count, send_patterns, &referenced);
         let qualify = served.len() > 1;
         let mut components = Vec::new();
         let mut unknown = Vec::new();
@@ -550,32 +608,24 @@ impl Brief<'_> {
                     }
                     keep.push(Value::Object(obj));
                 }
-                let mut customize = Vec::new();
-                if self.serves_authored && !shed_customize {
-                    for st in &record.customize {
-                        if !is_visible_approval(
-                            st.approval_status.as_deref(),
+                let (customize, customize_flagged) = {
+                    let (items, count_flagged) =
+                        self.build_pattern_customize(owner_id, record, qualify);
+                    if shed_customize
+                        && should_shed_pattern_customize(
+                            owner_id,
+                            &record.pattern,
+                            &items,
+                            self.text,
                             self.include_proposed,
-                        ) {
-                            continue;
-                        }
-                        let mut obj = Map::new();
-                        obj.insert("id".to_owned(), Value::String(st.id.clone()));
-                        if effective_approval(st.approval_status.as_deref()) == "proposed" {
-                            obj.insert(
-                                "approvalStatus".to_owned(),
-                                Value::String("proposed".to_owned()),
-                            );
-                        }
-                        if !self.is_known(owner_id, &st.id, qualify) {
-                            obj.insert("text".to_owned(), Value::String(st.text.clone()));
-                            if scan::flag_item(&mut obj) {
-                                flagged += 1;
-                            }
-                        }
-                        customize.push(Value::Object(obj));
+                        )
+                    {
+                        (Vec::new(), 0)
+                    } else {
+                        (items, count_flagged)
                     }
-                }
+                };
+                flagged += customize_flagged;
                 let mut entry = Map::new();
                 entry.insert("library".to_owned(), Value::String(owner_id.to_owned()));
                 entry.insert("pattern".to_owned(), Value::String(record.pattern.clone()));
@@ -613,6 +663,14 @@ impl Brief<'_> {
 
     /// What each step of the order takes away from the first `count` requested tags.
     fn effects(&self, count: usize) -> Vec<Effect> {
+        let referenced = self.referenced_patterns(count);
+        let sends_patterns = self.rule_text
+            && (self.names.contains(&"patterns") || !self.resolved_explicit.is_empty());
+        let qualify_with_patterns = self
+            .served_libraries(count, sends_patterns, &referenced)
+            .len()
+            > 1;
+
         ORDER
             .iter()
             .enumerate()
@@ -665,18 +723,27 @@ impl Brief<'_> {
                         sections: Vec::new(),
                         piece: None,
                         patterns: if self.rule_text && self.serves_authored {
-                            self.referenced_patterns(count)
-                                .into_iter()
-                                .filter(|(_, record)| {
-                                    record.customize.iter().any(|st| {
-                                        is_visible_approval(
-                                            st.approval_status.as_deref(),
-                                            self.include_proposed,
-                                        )
-                                    })
+                            referenced
+                                .iter()
+                                .filter(|(owner, record)| {
+                                    let owner_id = self.libraries[*owner].id.as_str();
+                                    let (customize, _) = self.build_pattern_customize(
+                                        owner_id,
+                                        record,
+                                        qualify_with_patterns,
+                                    );
+                                    should_shed_pattern_customize(
+                                        owner_id,
+                                        &record.pattern,
+                                        &customize,
+                                        self.text,
+                                        self.include_proposed,
+                                    )
                                 })
-                                .map(|(owner, record)| {
-                                    (self.libraries[owner].id.clone(), record.pattern.clone())
+                                .map(|(owner, record)| PatternEffect {
+                                    library: self.libraries[*owner].id.clone(),
+                                    pattern: record.pattern.clone(),
+                                    also_drops_customize: false,
                                 })
                                 .collect()
                         } else {
@@ -696,10 +763,21 @@ impl Brief<'_> {
                         sections: Vec::new(),
                         piece: None,
                         patterns: if self.rule_text {
-                            self.referenced_patterns(count)
-                                .into_iter()
+                            referenced
+                                .iter()
                                 .map(|(owner, record)| {
-                                    (self.libraries[owner].id.clone(), record.pattern.clone())
+                                    let also_drops_customize = self.serves_authored
+                                        && record.customize.iter().any(|st| {
+                                            is_visible_approval(
+                                                st.approval_status.as_deref(),
+                                                self.include_proposed,
+                                            )
+                                        });
+                                    PatternEffect {
+                                        library: self.libraries[*owner].id.clone(),
+                                        pattern: record.pattern.clone(),
+                                        also_drops_customize,
+                                    }
                                 })
                                 .collect()
                         } else {
@@ -791,30 +869,35 @@ impl Brief<'_> {
                 continue;
             }
             match step {
-                Step::PatternCustomize | Step::PatternKeep => {
-                    let (piece, open_section) = if *step == Step::PatternCustomize {
-                        ("patternCustomize", "customize")
-                    } else {
-                        ("patternKeep", "keep")
-                    };
-                    for (lib, pat) in &effect.patterns {
-                        if let Some((_, _, pcs, secs)) = pattern_omissions
-                            .iter_mut()
-                            .find(|(l, p, _, _)| l == lib && p == pat)
-                        {
-                            if !pcs.contains(&piece) {
-                                pcs.push(piece);
-                            }
-                            if !secs.contains(&open_section) {
-                                secs.push(open_section);
-                            }
+                Step::PatternCustomize => {
+                    for pat in &effect.patterns {
+                        note_pattern_omission(
+                            &mut pattern_omissions,
+                            &pat.library,
+                            &pat.pattern,
+                            &["patternCustomize"],
+                            &["customize"],
+                        );
+                    }
+                }
+                Step::PatternKeep => {
+                    for pat in &effect.patterns {
+                        if pat.also_drops_customize {
+                            note_pattern_omission(
+                                &mut pattern_omissions,
+                                &pat.library,
+                                &pat.pattern,
+                                &["patternCustomize", "patternKeep"],
+                                &["customize", "keep"],
+                            );
                         } else {
-                            pattern_omissions.push((
-                                lib.clone(),
-                                pat.clone(),
-                                vec![piece],
-                                vec![open_section],
-                            ));
+                            note_pattern_omission(
+                                &mut pattern_omissions,
+                                &pat.library,
+                                &pat.pattern,
+                                &["patternKeep"],
+                                &["keep"],
+                            );
                         }
                     }
                 }
@@ -843,22 +926,13 @@ impl Brief<'_> {
             }));
         }
         for (lib, pat, pcs, secs) in pattern_omissions {
-            let mut open = json!({
-                "command": "components-pattern-open",
-                "library": lib,
-                "pattern": pat,
-                "sections": secs,
-            });
-            if include_proposed {
-                open["includeProposed"] = Value::Bool(true);
-            }
-            omitted.push(json!({
-                "reason": "budget",
-                "pattern": format!("{lib}/{pat}"),
-                "sections": [],
-                "pieces": pcs,
-                "open": open,
-            }));
+            omitted.push(pattern_budget_omitted_entry(
+                &lib,
+                &pat,
+                &pcs,
+                &secs,
+                include_proposed,
+            ));
         }
         omitted
     }
@@ -1327,3 +1401,7 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
     );
     outcome
 }
+
+#[cfg(test)]
+#[path = "brief_tests.rs"]
+mod tests;
