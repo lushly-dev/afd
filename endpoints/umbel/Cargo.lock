@@ -4837,6 +4837,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "umbel-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "umbel-embed"
 version = "0.1.0"
 dependencies = [

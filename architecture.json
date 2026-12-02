@@ -470,6 +470,12 @@
 			"family": "umbel",
 			"layer": "endpoint",
 			"publicSurfaces": ["rust-library"]
+		},
+		{
+			"manifest": "endpoints/umbel/bench/Cargo.toml",
+			"family": "umbel",
+			"layer": "endpoint",
+			"publicSurfaces": ["bin:umbel-bench"]
 		}
 	],
 	"familyRules": {
@@ -498,7 +504,8 @@
 				"plugin": ["base", "plugin"],
 				"bundle": ["base", "host", "plugin"],
 				"adapter": ["base", "host"],
-				"fixture": ["base"]
+				"fixture": ["base"],
+				"client": []
 			},
 			"buildAllowed": {
 				"base": ["base", "fixture"],
@@ -506,7 +513,8 @@
 				"plugin": ["base", "host", "plugin", "fixture"],
 				"bundle": ["base", "host", "plugin", "adapter", "fixture"],
 				"adapter": ["base", "host"],
-				"fixture": ["base"]
+				"fixture": ["base"],
+				"client": []
 			},
 			"assign": [
 				{ "match": "umbel", "sublayer": "host" },
@@ -516,6 +524,7 @@
 				{ "match": "umbel-hook", "sublayer": "adapter" },
 				{ "match": "umbel-testkit-idp", "sublayer": "fixture" },
 				{ "match": "umbel-testkit-pg", "sublayer": "fixture" },
+				{ "match": "umbel-bench", "sublayer": "client" },
 				{ "prefix": "umbel-fixture-", "sublayer": "fixture" },
 				{ "prefix": "umbel-plugin-", "sublayer": "plugin" },
 				{ "match": "umbel-store", "sublayer": "base" },
