@@ -1,33 +1,45 @@
-//! Memory archive v1 validation and transactional import for `umbel-store-postgres` (phase 6
-//! specification, sections 4.9 and 6.2; D82, D143).
+//! Streaming memory archive v1 validation and transactional import for `umbel-store-postgres`
+//! (phase 6 specification, sections 4.9 and 6.2; D82, D143).
+//!
+//! Processes `Memory`, `MemoryKey`, `MemoryChange`, `MemoryErasure` and `MemoryReceipt` items
+//! directly into an open write transaction without buffering `Vec<ArchiveItem>` payloads in
+//! memory: records whose key is already available (`provided_keys` or an earlier `MemoryKey`)
+//! are verified and indexed immediately, while records arriving before their `MemoryKey` in
+//! canonical archive order are staged directly into PostgreSQL as pending rows and bound in
+//! place as soon as their `MemoryKey` arrives.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 use tokio_postgres::Transaction;
-use umbel_store::archive::{ArchiveItem, ArchiveMemoryKey, MemoryArchiveState, base64url_decode};
+use umbel_store::archive::{ArchiveMemoryKey, MemoryArchiveState, base64url_decode};
 use umbel_store::memory::MemoryFlag;
 use umbel_store::{AccessSet, Actor, Envelope, Rev, StoreError};
 
+use crate::archive_keys::DestroyedMemoryKey;
 use crate::error::map_pg_error;
 use crate::mirrors::{MemoryKeyMirror, MemoryRecordMirror, MemoryVersionMirror};
 use crate::seal::{
     AAD_VERSION_V1, AAD_VERSION_V2, DataKey, EpochKey, LookupDomain, LookupKey, MemoryAad,
     MemorySealPart, access_lookups, canonical_access_tokens, lookup_value, open_memory_part,
-    open_mirror, partition_id_lookup, partition_lookup_value, seal_mirror, unwrap_data_key,
-    wrap_data_key,
+    open_mirror, partition_id_lookup, seal_mirror, unwrap_data_key, wrap_data_key,
 };
 use crate::space::{EpochKeyMap, parse_rev_i64, parse_rfc3339_ms};
 use crate::tx::HeadRow;
 
+use super::archive::{
+    attach_keyfile_store_id_in_tx, bind_one_staged_memory_record_in_tx,
+    insert_pending_key_row_in_tx, insert_pending_memory_record_in_tx,
+    insert_pending_memory_version_in_tx, load_live_record_key_and_cols_in_tx,
+};
 use super::codec::{
     MARKER_CAPTURE_ERASURE, MARKER_IDEMPOTENCY, MARKER_TOMBSTONE_ERASE, MARKER_TOMBSTONE_FORGET,
     MARKER_TOMBSTONE_RECOVERED, MemoryChangePayload, MemoryMarkerPayload, MemoryRecordExtra,
-    MemoryVersionExtra, PendingKeyMirror, StoredObservation, bucketed_content_size,
-    canonical_actor_string, encode_memory_flags, epoch_to_i64, idempotency_marker_id, lookup_epoch,
-    merge_version_sealed, parse_change_kind, seal_marker_row, seal_memory_change_row,
-    seal_memory_record_row, seal_memory_version_row, seal_pending_mirror, tokenize_body_columns,
-    upsert_erase_target_marker, wrap_v1_blob_keyed, wrap_v1_blob_pending,
+    MemoryVersionExtra, StoredObservation, bucketed_content_size, canonical_actor_string,
+    encode_memory_flags, epoch_to_i64, idempotency_marker_id, lookup_epoch, merge_version_sealed,
+    parse_change_kind, seal_marker_row, seal_memory_change_row, seal_memory_record_row,
+    seal_memory_version_row, tokenize_body_columns, upsert_erase_target_marker, wrap_v1_blob_keyed,
+    wrap_v1_blob_pending,
 };
 use super::erase::append_outbox_notices;
 use super::write::{
@@ -35,244 +47,8 @@ use super::write::{
     insert_sealed_memory_record, insert_sealed_memory_version, update_memory_rev, upsert_partition,
 };
 
-// ---------------------------------------------------------------------------
-// Memory archive validation & import
-// ---------------------------------------------------------------------------
-
-pub(crate) struct ValidatedMemoryArchive {
-    pub(crate) memories: Vec<ArchiveItem>,
-    pub(crate) keys: HashMap<String, ArchiveMemoryKey>,
-    pub(crate) changes: Vec<ArchiveItem>,
-    pub(crate) erasures: Vec<ArchiveItem>,
-    pub(crate) receipts: Vec<ArchiveItem>,
-}
-
-impl ValidatedMemoryArchive {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.memories.is_empty()
-            && self.keys.is_empty()
-            && self.changes.is_empty()
-            && self.erasures.is_empty()
-            && self.receipts.is_empty()
-    }
-}
-
-pub(crate) fn validate_memory_archive(
-    memories: Vec<ArchiveItem>,
-    memory_keys: Vec<ArchiveItem>,
-    changes: Vec<ArchiveItem>,
-    erasures: Vec<ArchiveItem>,
-    receipts: Vec<ArchiveItem>,
-) -> Result<ValidatedMemoryArchive, StoreError> {
-    let mut max_created_rev: Rev = 0;
-    let mut seen_mem: HashSet<(String, u32)> = HashSet::with_capacity(memories.len());
-    for item in &memories {
-        let ArchiveItem::Memory {
-            id,
-            version,
-            state,
-            metadata,
-            sealed,
-            aad,
-            ..
-        } = item
-        else {
-            unreachable!();
-        };
-        if !seen_mem.insert((id.clone(), *version)) {
-            return Err(StoreError::invalid(format!(
-                "archive names memory `{id}` version {version} twice"
-            )));
-        }
-        if *aad != 1 && *aad != 2 {
-            return Err(StoreError::invalid(format!(
-                "unsupported memory archive aad version {aad}"
-            )));
-        }
-        if matches!(state, MemoryArchiveState::Live) {
-            let obj = metadata
-                .as_object()
-                .ok_or_else(|| StoreError::invalid("memory metadata must be an object"))?;
-            for k in ["class", "owner", "sensitivity", "authority"] {
-                if obj.get(k).and_then(Value::as_str).is_none() {
-                    return Err(StoreError::invalid(format!(
-                        "memory metadata missing `{k}`"
-                    )));
-                }
-            }
-            for k in [
-                "expires",
-                "createdRev",
-                "storedBytes",
-                "validFrom",
-                "recordedAt",
-            ] {
-                if obj.get(k).and_then(Value::as_i64).is_none() {
-                    return Err(StoreError::invalid(format!(
-                        "memory metadata missing `{k}`"
-                    )));
-                }
-            }
-            let created_rev_i64 = obj
-                .get("createdRev")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| StoreError::invalid("memory metadata missing `createdRev`"))?;
-            max_created_rev = max_created_rev.max(parse_rev_i64(created_rev_i64)?);
-            let access_arr: Vec<String> = serde_json::from_value(
-                obj.get("access")
-                    .cloned()
-                    .ok_or_else(|| StoreError::invalid("memory metadata missing `access`"))?,
-            )
-            .map_err(|e| StoreError::invalid(format!("memory access: {e}")))?;
-            AccessSet::new(access_arr)?;
-            if obj.get("envelope").is_none() {
-                return Err(StoreError::invalid("memory metadata missing `envelope`"));
-            }
-            let body_b64 = sealed
-                .get("body")
-                .ok_or_else(|| StoreError::invalid("live memory missing sealed.body"))?;
-            if base64url_decode(body_b64)?.is_empty() {
-                return Err(StoreError::invalid(
-                    "live memory sealed.body must not be empty",
-                ));
-            }
-            for (k, v) in sealed {
-                if k != "body" {
-                    base64url_decode(v)?;
-                }
-            }
-        }
-    }
-
-    let mut key_map: HashMap<String, ArchiveMemoryKey> = HashMap::with_capacity(memory_keys.len());
-    for item in memory_keys {
-        let ArchiveItem::MemoryKey { id, key } = item else {
-            unreachable!();
-        };
-        // Defense in depth alongside `umbel_store::archive`'s shared validator (`validate.rs`).
-        if let ArchiveMemoryKey::Wrapped { wrapped, .. } = &key
-            && base64url_decode(wrapped)?.is_empty()
-        {
-            return Err(StoreError::invalid("wrapped memory key must be non-empty"));
-        }
-        if key_map.insert(id.clone(), key).is_some() {
-            return Err(StoreError::invalid(format!(
-                "archive names memory-key `{id}` twice"
-            )));
-        }
-    }
-
-    let mut seen_ch: HashSet<Rev> = HashSet::with_capacity(changes.len());
-    for item in &changes {
-        let ArchiveItem::MemoryChange {
-            rev, change, at, ..
-        } = item
-        else {
-            unreachable!();
-        };
-        if *rev == 0 {
-            return Err(StoreError::invalid(
-                "memory change rev must be >= 1".to_owned(),
-            ));
-        }
-        if !seen_ch.insert(*rev) {
-            return Err(StoreError::invalid(format!(
-                "archive names memory change rev {rev} twice"
-            )));
-        }
-        parse_change_kind(change)?;
-        if parse_rfc3339_ms(at).is_none() {
-            return Err(StoreError::invalid(format!(
-                "invalid memory change timestamp `{at}`"
-            )));
-        }
-    }
-    let max_change_rev = changes.len() as Rev;
-    for expected in 1..=max_change_rev {
-        if !seen_ch.contains(&expected) {
-            return Err(StoreError::invalid(format!(
-                "archive memory change log is not dense: missing rev {expected}"
-            )));
-        }
-    }
-    if max_created_rev > max_change_rev {
-        return Err(StoreError::invalid(format!(
-            "archived memory createdRev ({max_created_rev}) exceeds memory change log head ({max_change_rev})"
-        )));
-    }
-
-    let mut seen_er: HashSet<(String, String)> = HashSet::with_capacity(erasures.len());
-    for item in &erasures {
-        let ArchiveItem::MemoryErasure {
-            owner,
-            key_prefix,
-            erased_at,
-            ..
-        } = item
-        else {
-            unreachable!();
-        };
-        if !seen_er.insert((owner.clone(), key_prefix.clone())) {
-            return Err(StoreError::invalid(format!(
-                "archive names memory erasure `({owner}, {key_prefix})` twice"
-            )));
-        }
-        if parse_rfc3339_ms(erased_at).is_none() {
-            return Err(StoreError::invalid(format!(
-                "invalid memory erasure timestamp `{erased_at}`"
-            )));
-        }
-    }
-
-    let mut seen_rc: HashSet<(String, String, String)> = HashSet::with_capacity(receipts.len());
-    for item in &receipts {
-        let ArchiveItem::MemoryReceipt {
-            owner,
-            authority,
-            key,
-            at,
-            ..
-        } = item
-        else {
-            unreachable!();
-        };
-        if !seen_rc.insert((owner.clone(), authority.clone(), key.clone())) {
-            return Err(StoreError::invalid(format!(
-                "archive names memory receipt `({owner}, {authority}, {key})` twice"
-            )));
-        }
-        if parse_rfc3339_ms(at).is_none() {
-            return Err(StoreError::invalid(format!(
-                "invalid memory receipt timestamp `{at}`"
-            )));
-        }
-    }
-
-    Ok(ValidatedMemoryArchive {
-        memories,
-        keys: key_map,
-        changes,
-        erasures,
-        receipts,
-    })
-}
-
-struct InsertedRecordState {
-    row_ep: u64,
-    rk: Option<DataKey>,
-    tok_counts: [i32; 3],
-    cols: Option<[Vec<String>; 3]>,
-    access: Vec<String>,
-}
-
-struct DroppedByKey {
-    dk: crate::archive_keys::DestroyedMemoryKey,
-    owner: String,
-    agent_id: Option<String>,
-    capture_key: Option<String>,
-    access: Vec<String>,
-    max_ver: u32,
-}
+/// Expected wrapped DataKey length: 1-byte version (`0x01`) + 24-byte nonce + 32-byte key + 16-byte tag.
+const WRAPPED_KEY_LEN: usize = 1 + 24 + 32 + 16;
 
 pub(crate) fn verify_archived_record_mirror(
     id: &str,
@@ -325,104 +101,149 @@ pub(crate) fn verify_archived_version_mirror(
     Ok(())
 }
 
-/// Import validated memory items into an empty PostgreSQL space inside `import_items`'s write tx.
-///
-/// Any record id present in `provided_keys` (supplied in process from `--keys` or unwrapped from
-/// another PostgreSQL backend's keyring epoch) is wrapped under `head.current_epoch`, verified
-/// against its sealed body/version/mirrors, and indexed into `memory_terms` in the same
-/// transaction.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn import_memory_items_in_tx(
-    tx: &Transaction<'_>,
-    s: &str,
-    space_id: &str,
-    head: &HeadRow,
-    keys: &EpochKeyMap,
-    ek_cur: &EpochKey,
-    lk_cur: &LookupKey,
-    archive: &ValidatedMemoryArchive,
-    provided_keys: &HashMap<String, DataKey>,
-    destroyed_keys: &HashMap<String, crate::archive_keys::DestroyedMemoryKey>,
-    source_archive_digest: Option<&str>,
-) -> Result<(), StoreError> {
-    if archive.is_empty() {
-        return Ok(());
-    }
+struct InsertedRecordState {
+    row_ep: u64,
+    bound: bool,
+    tok_counts: [i32; 3],
+    access: Vec<String>,
+}
 
-    let cur_ep = head.current_epoch;
-    // Expected wrapped DataKey length: 1-byte version (0x01) + 24-byte nonce + 32-byte key + 16-byte tag.
-    const WRAPPED_KEY_LEN: usize = 1 + 24 + 32 + 16;
-    // Probe each archive wrapping epoch present in this keyring: if at least one record key for
-    // epoch `E` unwraps under `keys[E]`, then `keys[E]` is confirmed to be the archive's wrapping
-    // key for epoch `E` and any remaining unwrap failure in epoch `E` is tampering (`SealInvalid`).
-    // If zero keys unwrap under `keys[E]`, `keys[E]` belongs to a different space/keyring (e.g. a
-    // fresh restore target before `carry_keys` / `store-restore --keys`) and rows enter pending.
-    // Limit: in an archive whose epoch `E` has only one wrapped key (or every key in epoch `E` is
-    // tampered), no other archive item is sealed under the space's epoch key, so same-space
-    // pre-`carry_keys` import stages the row as pending and `bind_pending_memory_rows` fails
-    // closed with `SealInvalid` once epoch `E`'s wrapping key is carried/bound.
-    let mut unwrapped_keys: HashMap<String, (u64, Vec<u8>, DataKey)> = HashMap::new();
-    let mut matched_epochs: HashSet<u64> = HashSet::new();
-    let mut failed_present_epochs: Vec<(String, u64)> = Vec::new();
-    for (rec_id, key_desc) in &archive.keys {
-        if let ArchiveMemoryKey::Wrapped { epoch, wrapped } = key_desc {
-            let wk = base64url_decode(wrapped)?;
-            if wk.len() != WRAPPED_KEY_LEN || wk[0] != 0x01 {
-                return Err(StoreError::SealInvalid { id: rec_id.clone() });
-            }
-            if provided_keys.contains_key(rec_id) {
-                continue;
-            }
-            if let Some((ek_src, lk_src)) = keys.get(epoch) {
-                let r_lookup = lookup_value(lk_src, LookupDomain::MemoryRecord, rec_id.as_bytes());
-                match unwrap_data_key(ek_src, space_id, *epoch, "memory_keys", &r_lookup, &wk) {
-                    Ok(rk) => {
-                        matched_epochs.insert(*epoch);
-                        unwrapped_keys.insert(rec_id.clone(), (*epoch, wk, rk));
-                    }
-                    Err(_) => {
-                        failed_present_epochs.push((rec_id.clone(), *epoch));
-                    }
-                }
-            }
+struct EraseTargetEntry {
+    owner: String,
+    latest_version: u32,
+    at: i64,
+    access: Vec<String>,
+    capture_key: Option<String>,
+    agent_id: Option<String>,
+}
+
+struct DroppedByKey {
+    dk: DestroyedMemoryKey,
+    owner: String,
+    agent_id: Option<String>,
+    capture_key: Option<String>,
+    access: Vec<String>,
+    max_ver: u32,
+}
+
+enum EarlyKey {
+    Unwrapped {
+        epoch: u64,
+        wk: Vec<u8>,
+        rk: DataKey,
+    },
+    PendingWrapped {
+        epoch: u64,
+        wk: Vec<u8>,
+    },
+    Keyfile(String),
+}
+
+struct DeferredMemoryChange {
+    rev: Rev,
+    change: String,
+    id: String,
+    record_version: u32,
+    trace_id: Option<String>,
+    at: String,
+    access: Option<Vec<String>>,
+    owner: Option<String>,
+    agent: Option<String>,
+    bytes: Option<u64>,
+    principal: Option<String>,
+}
+
+/// Streaming transactional importer for all 5 memory archive item kinds.
+pub(crate) struct StreamingMemoryImporter<'a> {
+    s: &'a str,
+    space_id: &'a str,
+    head: &'a HeadRow,
+    provided_keys: &'a HashMap<String, DataKey>,
+    destroyed_keys: &'a HashMap<String, DestroyedMemoryKey>,
+    source_archive_digest: Option<&'a str>,
+
+    saw_any_memory_item: bool,
+    max_created_rev: Rev,
+    next_expected_mem_rev: Rev,
+    out_of_order_mem_revs: BTreeSet<Rev>,
+    mem_change_count: Rev,
+    max_mem_change_rev: Rev,
+
+    matched_epochs: HashSet<u64>,
+    failed_present_epochs: Vec<(String, u64)>,
+    early_keys: HashMap<String, EarlyKey>,
+    rec_meta: HashMap<String, (String, Option<String>, Vec<String>)>,
+    inserted_records: HashMap<String, InsertedRecordState>,
+    /// Single-entry O(1) cache holding `(id, rk, tokenized_cols)` only for contiguous versions of
+    /// the current live record; evicted immediately when another record id arrives so decrypted
+    /// tokens and record keys are never retained across the corpus.
+    last_live_cache: Option<(String, DataKey, [Vec<String>; 3])>,
+    max_ver_by_record: HashMap<String, EraseTargetEntry>,
+    dropped_by_key: BTreeMap<String, DroppedByKey>,
+    tombstones: Vec<String>,
+    latest_tomb_at: i64,
+    deferred_mem_changes: Vec<DeferredMemoryChange>,
+}
+
+impl<'a> StreamingMemoryImporter<'a> {
+    pub(crate) fn new(
+        s: &'a str,
+        space_id: &'a str,
+        head: &'a HeadRow,
+        provided_keys: &'a HashMap<String, DataKey>,
+        destroyed_keys: &'a HashMap<String, DestroyedMemoryKey>,
+        source_archive_digest: Option<&'a str>,
+    ) -> Self {
+        Self {
+            s,
+            space_id,
+            head,
+            provided_keys,
+            destroyed_keys,
+            source_archive_digest,
+            saw_any_memory_item: false,
+            max_created_rev: 0,
+            next_expected_mem_rev: 1,
+            out_of_order_mem_revs: BTreeSet::new(),
+            mem_change_count: 0,
+            max_mem_change_rev: 0,
+            matched_epochs: HashSet::new(),
+            failed_present_epochs: Vec::new(),
+            early_keys: HashMap::new(),
+            rec_meta: HashMap::new(),
+            inserted_records: HashMap::new(),
+            last_live_cache: None,
+            max_ver_by_record: HashMap::new(),
+            dropped_by_key: BTreeMap::new(),
+            tombstones: Vec::new(),
+            latest_tomb_at: 0,
+            deferred_mem_changes: Vec::new(),
         }
     }
-    for (rec_id, epoch) in failed_present_epochs {
-        if matched_epochs.contains(&epoch) {
-            return Err(StoreError::SealInvalid { id: rec_id });
+
+    /// Validate and stream one [`ArchiveItem::Memory`] into `tx`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn push_memory(
+        &mut self,
+        tx: &Transaction<'_>,
+        keys: &EpochKeyMap,
+        ek_cur: &EpochKey,
+        lk_cur: &LookupKey,
+        id: String,
+        version: u32,
+        state: MemoryArchiveState,
+        metadata: Value,
+        sealed: BTreeMap<String, String>,
+        aad: u32,
+    ) -> Result<(), StoreError> {
+        self.saw_any_memory_item = true;
+        if aad != 1 && aad != 2 {
+            return Err(StoreError::invalid(format!(
+                "unsupported memory archive aad version {aad}"
+            )));
         }
-    }
-
-    struct EraseTargetEntry {
-        owner: String,
-        latest_version: u32,
-        at: i64,
-        access: Vec<String>,
-        capture_key: Option<String>,
-        agent_id: Option<String>,
-    }
-
-    let mut rec_meta: HashMap<String, (String, Option<String>, Vec<String>)> = HashMap::new();
-    let mut inserted_records: HashMap<String, InsertedRecordState> = HashMap::new();
-    let mut max_ver_by_record: HashMap<String, EraseTargetEntry> = HashMap::new();
-    let mut dropped_by_key: BTreeMap<String, DroppedByKey> = BTreeMap::new();
-    let mut tombstones: Vec<String> = Vec::new();
-    let mut latest_tomb_at: i64 = 0;
-
-    for item in &archive.memories {
-        let ArchiveItem::Memory {
-            id,
-            version,
-            state,
-            metadata,
-            sealed,
-            aad,
-            ..
-        } = item
-        else {
-            unreachable!();
-        };
-        let aad_v = i16::try_from(*aad).unwrap_or(AAD_VERSION_V2);
+        let aad_v = i16::try_from(aad).unwrap_or(AAD_VERSION_V2);
+        let cur_ep = self.head.current_epoch;
 
         match state {
             MemoryArchiveState::Live => {
@@ -449,9 +270,15 @@ pub(crate) async fn import_memory_items_in_tx(
 
                 let class = req_str("class")?;
                 let owner = req_str("owner")?;
-                let agent_id = opt_str("agentId");
-                let capture_key = opt_str("captureKey");
+                let sensitivity = req_str("sensitivity")?;
+                let authority = req_str("authority")?;
+                let expires_at = req_i64("expires")?;
+                let created_rev = req_i64("createdRev")?;
+                let orig_stored_bytes = req_i64("storedBytes")?;
+                let valid_from = req_i64("validFrom")?;
                 let recorded_at = req_i64("recordedAt")?;
+                self.max_created_rev = self.max_created_rev.max(parse_rev_i64(created_rev)?);
+
                 let access_arr: Vec<String> = serde_json::from_value(
                     obj.get("access")
                         .cloned()
@@ -460,33 +287,55 @@ pub(crate) async fn import_memory_items_in_tx(
                 .map_err(|e| StoreError::invalid(format!("memory access: {e}")))?;
                 let canonical_access =
                     canonical_access_tokens(AccessSet::new(access_arr)?.tokens());
-                rec_meta.insert(
+                if obj.get("envelope").is_none() {
+                    return Err(StoreError::invalid("memory metadata missing `envelope`"));
+                }
+                let body_b64 = sealed
+                    .get("body")
+                    .ok_or_else(|| StoreError::invalid("live memory missing sealed.body"))?;
+                let body_blob = base64url_decode(body_b64)?;
+                if body_blob.is_empty() {
+                    return Err(StoreError::invalid(
+                        "live memory sealed.body must not be empty",
+                    ));
+                }
+                for (k, v) in &sealed {
+                    if k != "body" {
+                        base64url_decode(v)?;
+                    }
+                }
+
+                let agent_id = opt_str("agentId");
+                let capture_key = opt_str("captureKey");
+                self.rec_meta.insert(
                     id.clone(),
                     (owner.clone(), agent_id.clone(), canonical_access.clone()),
                 );
-                if let Some(&dk) = destroyed_keys.get(id) {
-                    dropped_by_key
-                        .entry(id.clone())
+
+                if let Some(&dk) = self.destroyed_keys.get(&id) {
+                    self.dropped_by_key
+                        .entry(id)
                         .and_modify(|d| {
-                            if *version > d.max_ver {
-                                d.max_ver = *version;
+                            if version > d.max_ver {
+                                d.max_ver = version;
                             }
                         })
                         .or_insert_with(|| DroppedByKey {
                             dk,
-                            owner: owner.clone(),
-                            agent_id: agent_id.clone(),
-                            capture_key: capture_key.clone(),
-                            access: canonical_access.clone(),
-                            max_ver: *version,
+                            owner,
+                            agent_id,
+                            capture_key,
+                            access: canonical_access,
+                            max_ver: version,
                         });
-                    continue;
+                    return Ok(());
                 }
-                max_ver_by_record
+
+                self.max_ver_by_record
                     .entry(id.clone())
                     .and_modify(|entry| {
-                        if *version > entry.latest_version {
-                            entry.latest_version = *version;
+                        if version > entry.latest_version {
+                            entry.latest_version = version;
                         }
                         if recorded_at > entry.at {
                             entry.at = recorded_at;
@@ -494,18 +343,14 @@ pub(crate) async fn import_memory_items_in_tx(
                     })
                     .or_insert_with(|| EraseTargetEntry {
                         owner: owner.clone(),
-                        latest_version: *version,
+                        latest_version: version,
                         at: recorded_at,
                         access: canonical_access.clone(),
                         capture_key: capture_key.clone(),
                         agent_id: agent_id.clone(),
                     });
 
-                if !inserted_records.contains_key(id) {
-                    let body_blob =
-                        base64url_decode(sealed.get("body").ok_or_else(|| {
-                            StoreError::invalid("live memory missing sealed.body")
-                        })?)?;
+                if !self.inserted_records.contains_key(&id) {
                     let archived_rec_mirror_blob = sealed
                         .get("recordMirror")
                         .map(|b| base64url_decode(b))
@@ -557,29 +402,25 @@ pub(crate) async fn import_memory_items_in_tx(
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let created_rev = req_i64("createdRev")?;
 
-                    // Use the pre-probed unwrapped key when this keyring holds the archive's
-                    // matching epoch key, or a caller-provided in-process key (from `--keys` or
-                    // cross-backend keyring unwrap); otherwise preserve verbatim wrapped bytes
-                    // (or Keyfile store_id descriptor) as pending.
                     let (key_epoch, wrapped_bytes, keyfile_store_id, rk_opt, preserve_wrapped) =
-                        if let Some((ep, wk, rk)) = unwrapped_keys.remove(id) {
-                            let is_live = head.live_epochs.contains(&ep);
-                            (ep, Some(wk), None, Some(rk), is_live)
-                        } else if let Some(rk) = provided_keys.get(id) {
+                        if let Some(early) = self.early_keys.remove(&id) {
+                            match early {
+                                EarlyKey::Unwrapped { epoch, wk, rk } => {
+                                    let is_live = self.head.live_epochs.contains(&epoch);
+                                    (epoch, Some(wk), None, Some(rk), is_live)
+                                }
+                                EarlyKey::PendingWrapped { epoch, wk } => {
+                                    (epoch, Some(wk), None, None, false)
+                                }
+                                EarlyKey::Keyfile(store_id) => {
+                                    (cur_ep, None, Some(store_id), None, false)
+                                }
+                            }
+                        } else if let Some(rk) = self.provided_keys.get(&id) {
                             (cur_ep, None, None, Some(rk.clone()), false)
                         } else {
-                            match archive.keys.get(id) {
-                                Some(ArchiveMemoryKey::Wrapped { epoch, wrapped }) => {
-                                    let wk = base64url_decode(wrapped)?;
-                                    (*epoch, Some(wk), None, None, false)
-                                }
-                                Some(ArchiveMemoryKey::Keyfile { store_id }) => {
-                                    (cur_ep, None, Some(store_id.clone()), None, false)
-                                }
-                                None => (cur_ep, None, None, None, false),
-                            }
+                            (cur_ep, None, None, None, false)
                         };
 
                     let extra = MemoryRecordExtra {
@@ -589,36 +430,30 @@ pub(crate) async fn import_memory_items_in_tx(
                     };
                     let mut extra_val = serde_json::to_value(&extra)
                         .map_err(|e| StoreError::Corrupt(format!("record extra json: {e}")))?;
-                    let orig_stored_bytes = req_i64("storedBytes")?;
 
                     let mut rec_mirror = MemoryRecordMirror {
                         record_id: id.clone(),
-                        class: class.clone(),
+                        class,
                         owner: owner.clone(),
                         project: opt_str("project"),
-                        agent_id: agent_id.clone(),
+                        agent_id,
                         agent: canonical_actor_string(agent_obj.as_ref())?,
                         session: opt_str("session"),
-                        capture_key: capture_key.clone(),
+                        capture_key,
                         content_hash: None,
                         tags: Vec::new(),
                         flags: flags_mask,
                         flagged,
-                        expires_at: req_i64("expires")?,
+                        expires_at,
                         created_rev,
                         stored_bytes: orig_stored_bytes,
-                        sensitivity: req_str("sensitivity")?,
+                        sensitivity,
                         aad_version: aad_v,
                         access: canonical_access.clone(),
                         meta: Some(extra_val.clone()),
                     };
 
                     if let Some(rk) = &rk_opt {
-                        // When the record's source epoch is live on this space, preserve its exact
-                        // `(key_epoch, wrapped_bytes)`. When it was retired-but-kept outside
-                        // `head.live_epochs` or provided in process from another backend/keyfile,
-                        // rewrap and rederive lookups under `cur_ep` so normal readers find and
-                        // recall the restored record immediately.
                         let (target_ep, ek_row, lk_row) = if preserve_wrapped {
                             let (e, l) = lookup_epoch(keys, key_epoch)?;
                             (key_epoch, e, l)
@@ -627,8 +462,8 @@ pub(crate) async fn import_memory_items_in_tx(
                         };
                         upsert_partition(
                             tx,
-                            s,
-                            space_id,
+                            self.s,
+                            self.space_id,
                             target_ep,
                             ek_row,
                             lk_row,
@@ -647,7 +482,7 @@ pub(crate) async fn import_memory_items_in_tx(
                         } else {
                             wrap_data_key(
                                 ek_row,
-                                space_id,
+                                self.space_id,
                                 target_ep,
                                 "memory_keys",
                                 &key_lookup,
@@ -660,14 +495,20 @@ pub(crate) async fn import_memory_items_in_tx(
                             record_id: id.clone(),
                             access: canonical_access.clone(),
                         };
-                        let (key_sm, _) =
-                            seal_mirror(rk, space_id, "memory_keys", AAD_VERSION_V2, &key_mirror)?;
+                        let (key_sm, _) = seal_mirror(
+                            rk,
+                            self.space_id,
+                            "memory_keys",
+                            AAD_VERSION_V2,
+                            &key_mirror,
+                        )?;
                         let ep_i64 = epoch_to_i64(target_ep)?;
                         tx.execute(
                             &format!(
                                 "INSERT INTO {s}.memory_keys \
                                  (record_lookup, partition_id, epoch, access, wrapped_key, sealed_mirror) \
-                                 VALUES ($1,$2,$3,$4,$5,$6)"
+                                 VALUES ($1,$2,$3,$4,$5,$6)",
+                                s = self.s
                             ),
                             &[&key_lookup, &key_pid, &ep_i64, &key_acc, &wk, &key_sm],
                         )
@@ -680,18 +521,18 @@ pub(crate) async fn import_memory_items_in_tx(
                                     .ok_or_else(|| StoreError::SealInvalid { id: id.clone() })?;
                                 let (opened_m, sha) = open_mirror::<MemoryRecordMirror>(
                                     rk,
-                                    space_id,
+                                    self.space_id,
                                     "memory_records",
                                     AAD_VERSION_V2,
                                     &arch_sm,
                                 )?;
-                                verify_archived_record_mirror(id, &opened_m, &rec_mirror)?;
+                                verify_archived_record_mirror(&id, &opened_m, &rec_mirror)?;
                                 let plain = open_memory_part(
                                     rk,
                                     &MemoryAad {
                                         aad_version: AAD_VERSION_V2,
-                                        space_id,
-                                        record_id: id,
+                                        space_id: self.space_id,
+                                        record_id: &id,
                                         owner: &owner,
                                         part: MemorySealPart::Body,
                                         mirror_sha256: Some(&sha),
@@ -705,8 +546,8 @@ pub(crate) async fn import_memory_items_in_tx(
                                     rk,
                                     &MemoryAad {
                                         aad_version: AAD_VERSION_V1,
-                                        space_id,
-                                        record_id: id,
+                                        space_id: self.space_id,
+                                        record_id: &id,
                                         owner: &owner,
                                         part: MemorySealPart::Body,
                                         mirror_sha256: None,
@@ -717,7 +558,7 @@ pub(crate) async fn import_memory_items_in_tx(
                                 (rec_mirror.clone(), None, plain)
                             };
 
-                        let parsed = super::codec::parse_body_plain(id, &body_plain)?;
+                        let parsed = super::codec::parse_body_plain(&id, &body_plain)?;
                         let mut effective_mirror = final_rec_mirror;
                         let stored_body_blob = if aad_v == AAD_VERSION_V1 {
                             effective_mirror.content_hash =
@@ -725,9 +566,9 @@ pub(crate) async fn import_memory_items_in_tx(
                             effective_mirror.tags = canonical_access_tokens(&parsed.tags);
                             let wrapped = wrap_v1_blob_keyed(
                                 rk,
-                                space_id,
+                                self.space_id,
                                 "memory_records",
-                                id,
+                                &id,
                                 0,
                                 &body_blob,
                             )?;
@@ -758,7 +599,7 @@ pub(crate) async fn import_memory_items_in_tx(
                         ];
 
                         let mut sealed_rec = seal_memory_record_row(
-                            space_id,
+                            self.space_id,
                             target_ep,
                             lk_row,
                             rk,
@@ -769,30 +610,26 @@ pub(crate) async fn import_memory_items_in_tx(
                         if let Some(exact_sm) = final_sm_blob {
                             sealed_rec.sealed_mirror = exact_sm;
                         }
-                        insert_sealed_memory_record(tx, s, &sealed_rec).await?;
+                        insert_sealed_memory_record(tx, self.s, &sealed_rec).await?;
 
-                        inserted_records.insert(
+                        self.last_live_cache = Some((id.clone(), rk.clone(), cols));
+                        self.inserted_records.insert(
                             id.clone(),
                             InsertedRecordState {
                                 row_ep: target_ep,
-                                rk: Some(rk.clone()),
+                                bound: true,
                                 tok_counts,
-                                cols: Some(cols),
                                 access: canonical_access.clone(),
                             },
                         );
                     } else {
-                        // Record key unavailable right now (destroyed epoch or awaiting `carry_keys`):
-                        // preserve verbatim wrapped key, sealed body (padded for AD v1), any archived
-                        // v2 mirror, and any embedded `Keyfile { store_id }` inside an epoch-sealed
-                        // pending mirror stored at `cur_ep`.
                         let stored_body_blob = if aad_v == AAD_VERSION_V1 {
                             let wrapped = wrap_v1_blob_pending(
                                 ek_cur,
-                                space_id,
+                                self.space_id,
                                 cur_ep,
                                 "memory_records",
-                                id,
+                                &id,
                                 0,
                                 &body_blob,
                             )?;
@@ -823,7 +660,7 @@ pub(crate) async fn import_memory_items_in_tx(
                                     Value::String(store_id),
                                 );
                             }
-                            if let Some(dig) = source_archive_digest {
+                            if let Some(dig) = self.source_archive_digest {
                                 obj_map.insert(
                                     "_pendingArchiveDigest".to_owned(),
                                     Value::String(dig.to_owned()),
@@ -833,154 +670,73 @@ pub(crate) async fn import_memory_items_in_tx(
                         }
                         upsert_partition(
                             tx,
-                            s,
-                            space_id,
+                            self.s,
+                            self.space_id,
                             cur_ep,
                             ek_cur,
                             lk_cur,
                             &canonical_access,
                         )
                         .await?;
-                        let rec_lookup_cur =
-                            lookup_value(lk_cur, LookupDomain::MemoryRecord, id.as_bytes());
-                        let pid_cur = partition_id_lookup(lk_cur, &canonical_access);
-                        let acc_cur = access_lookups(lk_cur, &canonical_access);
-                        let cur_i64 = epoch_to_i64(cur_ep)?;
 
                         if let Some(wk) = wrapped_bytes {
-                            let pending_key = PendingKeyMirror {
-                                record_id: id.clone(),
-                                access: canonical_access.clone(),
-                                source_epoch: key_epoch,
-                            };
-                            let (key_sm, _) = seal_pending_mirror(
-                                ek_cur,
-                                space_id,
+                            insert_pending_key_row_in_tx(
+                                tx,
+                                self.s,
+                                self.space_id,
                                 cur_ep,
-                                "memory_keys",
-                                AAD_VERSION_V2,
-                                &pending_key,
-                            )?;
-                            tx.execute(
-                                &format!(
-                                    "INSERT INTO {s}.memory_keys \
-                                     (record_lookup, partition_id, epoch, access, wrapped_key, sealed_mirror) \
-                                     VALUES ($1,$2,$3,$4,$5,$6)"
-                                ),
-                                &[&rec_lookup_cur, &pid_cur, &cur_i64, &acc_cur, &wk, &key_sm],
+                                ek_cur,
+                                lk_cur,
+                                &id,
+                                &canonical_access,
+                                key_epoch,
+                                &wk,
                             )
-                            .await
-                            .map_err(|e| map_pg_error(&e))?;
+                            .await?;
                         }
 
-                        let (rec_sm, _) = seal_pending_mirror(
-                            ek_cur,
-                            space_id,
+                        insert_pending_memory_record_in_tx(
+                            tx,
+                            self.s,
+                            self.space_id,
                             cur_ep,
-                            "memory_records",
-                            aad_v,
+                            ek_cur,
+                            lk_cur,
+                            &id,
+                            &owner,
+                            &canonical_access,
                             &rec_mirror,
-                        )?;
-                        let pk_cur = rec_mirror.partition_key(lk_cur);
-                        let owner_l = lookup_value(lk_cur, LookupDomain::Owner, owner.as_bytes());
-                        let proj_l = rec_mirror.project.as_deref().map(|v| {
-                            partition_lookup_value(
-                                &pk_cur,
-                                LookupDomain::MemoryScopeProject,
-                                v.as_bytes(),
-                            )
-                        });
-                        let aid_l = rec_mirror.agent_id.as_deref().map(|v| {
-                            partition_lookup_value(
-                                &pk_cur,
-                                LookupDomain::MemoryScopeAgentId,
-                                v.as_bytes(),
-                            )
-                        });
-                        let ag_l = rec_mirror.agent.as_deref().map(|v| {
-                            partition_lookup_value(
-                                &pk_cur,
-                                LookupDomain::MemoryScopeAgent,
-                                v.as_bytes(),
-                            )
-                        });
-                        let sess_l = rec_mirror.session.as_deref().map(|v| {
-                            partition_lookup_value(
-                                &pk_cur,
-                                LookupDomain::MemoryScopeSession,
-                                v.as_bytes(),
-                            )
-                        });
-                        let cap_l = rec_mirror.capture_key.as_deref().map(|v| {
-                            partition_lookup_value(
-                                &pk_cur,
-                                LookupDomain::MemoryScopeCaptureKey,
-                                v.as_bytes(),
-                            )
-                        });
-                        let empty_tags: Vec<Vec<u8>> = Vec::new();
-                        let none_hash: Option<Vec<u8>> = None;
-                        tx.execute(
-                            &format!(
-                                "INSERT INTO {s}.memory_records \
-                                 (record_lookup, partition_id, epoch, class, owner_lookup, \
-                                  project_lookup, agent_id_lookup, agent_lookup, session_lookup, \
-                                  capture_key_lookup, content_hash_lookup, tags, flags, flagged, \
-                                  expires_at, created_rev, stored_bytes, sensitivity, aad_version, \
-                                  access, sealed_record, sealed_mirror) \
-                                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)"
-                            ),
-                            &[
-                                &rec_lookup_cur,
-                                &pid_cur,
-                                &cur_i64,
-                                &rec_mirror.class,
-                                &owner_l,
-                                &proj_l,
-                                &aid_l,
-                                &ag_l,
-                                &sess_l,
-                                &cap_l,
-                                &none_hash,
-                                &empty_tags,
-                                &rec_mirror.flags,
-                                &rec_mirror.flagged,
-                                &rec_mirror.expires_at,
-                                &rec_mirror.created_rev,
-                                &rec_mirror.stored_bytes,
-                                &rec_mirror.sensitivity,
-                                &rec_mirror.aad_version,
-                                &acc_cur,
-                                &stored_body_blob,
-                                &rec_sm,
-                            ],
+                            &stored_body_blob,
                         )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
+                        .await?;
 
-                        inserted_records.insert(
+                        self.last_live_cache = None;
+                        self.inserted_records.insert(
                             id.clone(),
                             InsertedRecordState {
                                 row_ep: cur_ep,
-                                rk: None,
+                                bound: false,
                                 tok_counts: [0, 0, 0],
-                                cols: None,
                                 access: canonical_access.clone(),
                             },
                         );
                     }
                 }
 
-                let state_entry = inserted_records.get(id).ok_or_else(|| {
-                    StoreError::Corrupt(format!("missing inserted record state for `{id}`"))
-                })?;
-                if state_entry.access != canonical_access {
-                    return Err(StoreError::SealInvalid { id: id.clone() });
-                }
-                let row_ep = state_entry.row_ep;
-                let tok_counts = state_entry.tok_counts;
+                let (row_ep, is_bound, tok_counts) = {
+                    let state_entry = self.inserted_records.get(&id).ok_or_else(|| {
+                        StoreError::Corrupt(format!("missing inserted record state for `{id}`"))
+                    })?;
+                    if state_entry.access != canonical_access {
+                        return Err(StoreError::SealInvalid { id });
+                    }
+                    (
+                        state_entry.row_ep,
+                        state_entry.bound,
+                        state_entry.tok_counts,
+                    )
+                };
 
-                // Insert the version row.
                 let env: Envelope =
                     serde_json::from_value(obj.get("envelope").cloned().ok_or_else(|| {
                         StoreError::invalid("memory metadata missing `envelope`")
@@ -992,7 +748,7 @@ pub(crate) async fn import_memory_items_in_tx(
                     .transpose()?
                     .unwrap_or_default();
                 if aad_v >= AAD_VERSION_V2 && ver_blob.is_empty() {
-                    return Err(StoreError::SealInvalid { id: id.clone() });
+                    return Err(StoreError::SealInvalid { id });
                 }
                 let archived_ver_mirror_blob = sealed
                     .get("versionMirror")
@@ -1013,12 +769,12 @@ pub(crate) async fn import_memory_items_in_tx(
                 }
                 let mut ver_mirror = MemoryVersionMirror {
                     record_id: id.clone(),
-                    record_version: i64::from(*version),
-                    valid_from: req_i64("validFrom")?,
+                    record_version: i64::from(version),
+                    valid_from,
                     valid_until: opt_i64("validUntil"),
                     recorded_at,
                     recorded_until: opt_i64("recordedUntil"),
-                    authority: req_str("authority")?,
+                    authority,
                     inv_at: opt_i64("invAt"),
                     subject_tokens: tok_counts[0],
                     tags_tokens: tok_counts[1],
@@ -1028,27 +784,45 @@ pub(crate) async fn import_memory_items_in_tx(
                     meta: Some(ver_extra_val.clone()),
                 };
 
-                if let Some(rk) = &state_entry.rk {
+                if is_bound {
+                    if !self
+                        .last_live_cache
+                        .as_ref()
+                        .is_some_and(|(cached_id, _, _)| cached_id == &id)
+                    {
+                        let (rk, cols) = load_live_record_key_and_cols_in_tx(
+                            tx,
+                            self.s,
+                            self.space_id,
+                            keys,
+                            row_ep,
+                            &id,
+                        )
+                        .await?;
+                        self.last_live_cache = Some((id.clone(), rk, cols));
+                    }
+                    let (_, rk, cols) = self.last_live_cache.as_ref().ok_or_else(|| {
+                        StoreError::Corrupt(format!("missing cached record key for `{id}`"))
+                    })?;
                     let (_, lk_row) = lookup_epoch(keys, row_ep)?;
                     let (effective_vm, exact_vsm, ver_sha) = if aad_v == AAD_VERSION_V2 {
                         let arch_vsm = archived_ver_mirror_blob
                             .ok_or_else(|| StoreError::SealInvalid { id: id.clone() })?;
                         let (opened_vm, sha) = open_mirror::<MemoryVersionMirror>(
                             rk,
-                            space_id,
+                            self.space_id,
                             "memory_versions",
                             AAD_VERSION_V2,
                             &arch_vsm,
                         )?;
-                        verify_archived_version_mirror(id, &opened_vm, &ver_mirror)?;
+                        verify_archived_version_mirror(&id, &opened_vm, &ver_mirror)?;
                         (opened_vm, Some(arch_vsm), Some(sha))
                     } else {
                         (ver_mirror, None, None)
                     };
 
-                    // Authenticate every supplied version ciphertext before committing.
                     if effective_vm.aad_version >= AAD_VERSION_V2 && ver_blob.is_empty() {
-                        return Err(StoreError::SealInvalid { id: id.clone() });
+                        return Err(StoreError::SealInvalid { id });
                     }
                     let ver_plain_opt = if ver_blob.is_empty() {
                         None
@@ -1057,10 +831,10 @@ pub(crate) async fn import_memory_items_in_tx(
                             rk,
                             &MemoryAad {
                                 aad_version: effective_vm.aad_version,
-                                space_id,
+                                space_id: self.space_id,
                                 record_id: &effective_vm.record_id,
                                 owner: &owner,
-                                part: MemorySealPart::Version(*version),
+                                part: MemorySealPart::Version(version),
                                 mirror_sha256: ver_sha.as_ref(),
                             },
                             &ver_blob,
@@ -1086,10 +860,10 @@ pub(crate) async fn import_memory_items_in_tx(
                     let stored_ver_blob = if effective_vm.aad_version == AAD_VERSION_V1 {
                         wrap_v1_blob_keyed(
                             rk,
-                            space_id,
+                            self.space_id,
                             "memory_versions",
-                            id,
-                            u64::from(*version),
+                            &id,
+                            u64::from(version),
                             &ver_blob,
                         )?
                     } else {
@@ -1097,7 +871,7 @@ pub(crate) async fn import_memory_items_in_tx(
                     };
 
                     let mut sealed_ver = seal_memory_version_row(
-                        space_id,
+                        self.space_id,
                         row_ep,
                         lk_row,
                         rk,
@@ -1109,25 +883,21 @@ pub(crate) async fn import_memory_items_in_tx(
                     if let Some(vsm) = exact_vsm {
                         sealed_ver.sealed_mirror = vsm;
                     }
-                    insert_sealed_memory_version(tx, s, &sealed_ver).await?;
+                    insert_sealed_memory_version(tx, self.s, &sealed_ver).await?;
 
-                    // Index `memory_terms` for EVERY imported version (not just the first).
-                    if let Some(cols) = &state_entry.cols {
-                        let pk =
-                            crate::seal::derive_partition_lookup_key(lk_row, &canonical_access);
-                        insert_memory_terms_for_columns(
-                            tx,
-                            s,
-                            &sealed_ver.record_lookup,
-                            i64::from(*version),
-                            &sealed_ver.partition_id,
-                            sealed_ver.epoch_i64,
-                            &sealed_ver.access,
-                            &pk,
-                            cols,
-                        )
-                        .await?;
-                    }
+                    let pk = crate::seal::derive_partition_lookup_key(lk_row, &canonical_access);
+                    insert_memory_terms_for_columns(
+                        tx,
+                        self.s,
+                        &sealed_ver.record_lookup,
+                        i64::from(version),
+                        &sealed_ver.partition_id,
+                        sealed_ver.epoch_i64,
+                        &sealed_ver.access,
+                        &pk,
+                        cols,
+                    )
+                    .await?;
                 } else {
                     if let Some(arch_b64) = sealed.get("versionMirror")
                         && let Some(obj_map) = ver_extra_val.as_object_mut()
@@ -1138,63 +908,20 @@ pub(crate) async fn import_memory_items_in_tx(
                         );
                         ver_mirror.meta = Some(ver_extra_val);
                     }
-                    let rec_lookup_cur =
-                        lookup_value(lk_cur, LookupDomain::MemoryRecord, id.as_bytes());
-                    let pid_cur = partition_id_lookup(lk_cur, &canonical_access);
-                    let acc_cur = access_lookups(lk_cur, &canonical_access);
-                    let cur_i64 = epoch_to_i64(cur_ep)?;
-                    let stored_ver_blob = if aad_v == AAD_VERSION_V1 {
-                        wrap_v1_blob_pending(
-                            ek_cur,
-                            space_id,
-                            cur_ep,
-                            "memory_versions",
-                            id,
-                            u64::from(*version),
-                            &ver_blob,
-                        )?
-                    } else {
-                        ver_blob
-                    };
-                    let (ver_sm, _) = seal_pending_mirror(
-                        ek_cur,
-                        space_id,
+                    insert_pending_memory_version_in_tx(
+                        tx,
+                        self.s,
+                        self.space_id,
                         cur_ep,
-                        "memory_versions",
-                        aad_v,
+                        ek_cur,
+                        lk_cur,
+                        &id,
+                        version,
+                        &canonical_access,
                         &ver_mirror,
-                    )?;
-                    tx.execute(
-                        &format!(
-                            "INSERT INTO {s}.memory_versions \
-                             (record_lookup, record_version, partition_id, epoch, valid_from, \
-                              valid_until, recorded_at, recorded_until, authority, inv_at, \
-                              subject_tokens, tags_tokens, text_tokens, aad_version, access, \
-                              sealed_version, sealed_mirror) \
-                             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)"
-                        ),
-                        &[
-                            &rec_lookup_cur,
-                            &ver_mirror.record_version,
-                            &pid_cur,
-                            &cur_i64,
-                            &ver_mirror.valid_from,
-                            &ver_mirror.valid_until,
-                            &ver_mirror.recorded_at,
-                            &ver_mirror.recorded_until,
-                            &ver_mirror.authority,
-                            &ver_mirror.inv_at,
-                            &ver_mirror.subject_tokens,
-                            &ver_mirror.tags_tokens,
-                            &ver_mirror.text_tokens,
-                            &ver_mirror.aad_version,
-                            &acc_cur,
-                            &stored_ver_blob,
-                            &ver_sm,
-                        ],
+                        ver_blob,
                     )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
+                    .await?;
                 }
             }
             MemoryArchiveState::Tombstone | MemoryArchiveState::Destroyed => {
@@ -1217,11 +944,11 @@ pub(crate) async fn import_memory_items_in_tx(
                     _ => MARKER_TOMBSTONE_FORGET,
                 };
                 let sealed_m = seal_marker_row(
-                    space_id,
+                    self.space_id,
                     cur_ep,
                     ek_cur,
                     lk_cur,
-                    id,
+                    &id,
                     marker_kind,
                     erased_at,
                     trace_id,
@@ -1229,36 +956,212 @@ pub(crate) async fn import_memory_items_in_tx(
                         tombstone_kind: kind_str.to_owned(),
                     },
                 )?;
-                insert_sealed_marker(tx, s, &sealed_m).await?;
-                tombstones.push(id.clone());
-                latest_tomb_at = latest_tomb_at.max(erased_at);
+                insert_sealed_marker(tx, self.s, &sealed_m).await?;
+                self.tombstones.push(id);
+                self.latest_tomb_at = self.latest_tomb_at.max(erased_at);
             }
         }
+        Ok(())
     }
 
-    // Record authenticated keyless blind-erasure target markers for every imported record (both
-    // live and pending/unreadable) so `erase_targets` and `erase` cover them without reading keys.
-    for (rec_id, entry) in &max_ver_by_record {
-        upsert_erase_target_marker(
-            tx,
-            s,
-            space_id,
-            keys,
-            &head.live_epochs,
-            cur_ep,
-            rec_id,
-            &entry.owner,
-            entry.latest_version,
-            &entry.access,
-            entry.capture_key.as_deref(),
-            entry.agent_id.as_deref(),
-            entry.at,
-        )
-        .await?;
+    /// Validate and apply one [`ArchiveItem::MemoryKey`] into `tx`.
+    ///
+    /// When the corresponding `Memory` record was already staged as pending in `tx`, a wrappable
+    /// key binds that record and its versions in place immediately (preserving exact wrapped bytes
+    /// on live epochs and indexing `memory_terms`).
+    pub(crate) async fn push_memory_key(
+        &mut self,
+        tx: &Transaction<'_>,
+        keys: &EpochKeyMap,
+        ek_cur: &EpochKey,
+        lk_cur: &LookupKey,
+        id: String,
+        key: ArchiveMemoryKey,
+    ) -> Result<(), StoreError> {
+        self.saw_any_memory_item = true;
+        let cur_ep = self.head.current_epoch;
+
+        match key {
+            ArchiveMemoryKey::Wrapped { epoch, wrapped } => {
+                let wk = base64url_decode(&wrapped)?;
+                if wk.is_empty() {
+                    return Err(StoreError::invalid("wrapped memory key must be non-empty"));
+                }
+                if wk.len() != WRAPPED_KEY_LEN || wk[0] != 0x01 {
+                    return Err(StoreError::SealInvalid { id });
+                }
+                if self.destroyed_keys.contains_key(&id) || self.provided_keys.contains_key(&id) {
+                    return Ok(());
+                }
+
+                if let Some((ek_src, lk_src)) = keys.get(&epoch) {
+                    let r_lookup = lookup_value(lk_src, LookupDomain::MemoryRecord, id.as_bytes());
+                    match unwrap_data_key(
+                        ek_src,
+                        self.space_id,
+                        epoch,
+                        "memory_keys",
+                        &r_lookup,
+                        &wk,
+                    ) {
+                        Ok(rk) => {
+                            self.matched_epochs.insert(epoch);
+                            if let Some(existing) = self.inserted_records.get(&id) {
+                                if !existing.bound {
+                                    let canonical_access = existing.access.clone();
+                                    let preserve_wrapped = self.head.live_epochs.contains(&epoch);
+                                    let (target_ep, ek_row, lk_row) = if preserve_wrapped {
+                                        (epoch, ek_src, lk_src)
+                                    } else {
+                                        (cur_ep, ek_cur, lk_cur)
+                                    };
+                                    let old_lookup = lookup_value(
+                                        lk_cur,
+                                        LookupDomain::MemoryRecord,
+                                        id.as_bytes(),
+                                    );
+                                    let bound = bind_one_staged_memory_record_in_tx(
+                                        tx,
+                                        self.s,
+                                        self.space_id,
+                                        cur_ep,
+                                        ek_cur,
+                                        &old_lookup,
+                                        &id,
+                                        &canonical_access,
+                                        target_ep,
+                                        ek_row,
+                                        lk_row,
+                                        &rk,
+                                        preserve_wrapped.then_some(wk.as_slice()),
+                                        true,
+                                    )
+                                    .await?;
+                                    if let Some(tok_counts) = bound
+                                        && let Some(entry) = self.inserted_records.get_mut(&id)
+                                    {
+                                        entry.row_ep = target_ep;
+                                        entry.bound = true;
+                                        entry.tok_counts = tok_counts;
+                                    }
+                                    // Drop `rk` and tokenized columns immediately; any late
+                                    // out-of-order version re-opens from `tx` on demand.
+                                    self.last_live_cache = None;
+                                }
+                            } else {
+                                self.early_keys
+                                    .insert(id, EarlyKey::Unwrapped { epoch, wk, rk });
+                            }
+                            return Ok(());
+                        }
+                        Err(_) => {
+                            self.failed_present_epochs.push((id.clone(), epoch));
+                        }
+                    }
+                }
+
+                // Epoch absent/destroyed or unwrap failed against a non-matching keyring epoch:
+                // keep the wrapped key pending (tamper detection re-checks `failed_present_epochs`
+                // against `matched_epochs` at `finish()`).
+                if let Some(existing) = self.inserted_records.get(&id) {
+                    if !existing.bound {
+                        let canonical_access = existing.access.clone();
+                        insert_pending_key_row_in_tx(
+                            tx,
+                            self.s,
+                            self.space_id,
+                            cur_ep,
+                            ek_cur,
+                            lk_cur,
+                            &id,
+                            &canonical_access,
+                            epoch,
+                            &wk,
+                        )
+                        .await?;
+                    }
+                } else {
+                    self.early_keys
+                        .insert(id, EarlyKey::PendingWrapped { epoch, wk });
+                }
+            }
+            ArchiveMemoryKey::Keyfile { store_id } => {
+                if self.destroyed_keys.contains_key(&id) || self.provided_keys.contains_key(&id) {
+                    return Ok(());
+                }
+                if let Some(existing) = self.inserted_records.get(&id) {
+                    if !existing.bound {
+                        attach_keyfile_store_id_in_tx(
+                            tx,
+                            self.s,
+                            self.space_id,
+                            cur_ep,
+                            ek_cur,
+                            lk_cur,
+                            &id,
+                            &store_id,
+                        )
+                        .await?;
+                    }
+                } else {
+                    self.early_keys.insert(id, EarlyKey::Keyfile(store_id));
+                }
+            }
+        }
+        Ok(())
     }
 
-    for item in &archive.changes {
-        let ArchiveItem::MemoryChange {
+    /// Validate and stream one [`ArchiveItem::MemoryChange`] into `tx`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn push_memory_change(
+        &mut self,
+        tx: &Transaction<'_>,
+        ek_cur: &EpochKey,
+        lk_cur: &LookupKey,
+        rev: Rev,
+        change: String,
+        id: String,
+        record_version: u32,
+        trace_id: Option<String>,
+        at: String,
+        access: Option<Vec<String>>,
+        owner: Option<String>,
+        agent: Option<String>,
+        bytes: Option<u64>,
+        principal: Option<String>,
+    ) -> Result<(), StoreError> {
+        self.saw_any_memory_item = true;
+        if rev == 0 {
+            return Err(StoreError::invalid(
+                "memory change rev must be >= 1".to_owned(),
+            ));
+        }
+        parse_change_kind(&change)?;
+        if parse_rfc3339_ms(&at).is_none() {
+            return Err(StoreError::invalid(format!(
+                "invalid memory change timestamp `{at}`"
+            )));
+        }
+
+        // O(1) density tracking in canonical ascending `rev` order.
+        self.mem_change_count = self.mem_change_count.saturating_add(1);
+        self.max_mem_change_rev = self.max_mem_change_rev.max(rev);
+        if rev == self.next_expected_mem_rev {
+            self.next_expected_mem_rev = self.next_expected_mem_rev.saturating_add(1);
+            while self
+                .out_of_order_mem_revs
+                .remove(&self.next_expected_mem_rev)
+            {
+                self.next_expected_mem_rev = self.next_expected_mem_rev.saturating_add(1);
+            }
+        } else if rev > self.next_expected_mem_rev {
+            self.out_of_order_mem_revs.insert(rev);
+        }
+
+        let needs_rec_meta = (owner.is_none()
+            || access.as_deref().is_none_or(<[String]>::is_empty))
+            && !self.rec_meta.contains_key(&id);
+        let item = DeferredMemoryChange {
             rev,
             change,
             id,
@@ -1270,35 +1173,45 @@ pub(crate) async fn import_memory_items_in_tx(
             agent,
             bytes,
             principal,
-        } = item
-        else {
-            unreachable!();
         };
-        let at_ms = parse_rfc3339_ms(at).ok_or_else(|| {
-            StoreError::invalid(format!("invalid memory change timestamp `{at}`"))
+        if needs_rec_meta {
+            self.deferred_mem_changes.push(item);
+            return Ok(());
+        }
+        self.insert_memory_change(tx, ek_cur, lk_cur, &item).await
+    }
+
+    async fn insert_memory_change(
+        &self,
+        tx: &Transaction<'_>,
+        ek_cur: &EpochKey,
+        lk_cur: &LookupKey,
+        item: &DeferredMemoryChange,
+    ) -> Result<(), StoreError> {
+        let cur_ep = self.head.current_epoch;
+        let at_ms = parse_rfc3339_ms(&item.at).ok_or_else(|| {
+            StoreError::invalid(format!("invalid memory change timestamp `{}`", item.at))
         })?;
-        let kind = parse_change_kind(change)?;
-        let current = rec_meta.get(id);
-        let owner_str = owner
+        let kind = parse_change_kind(&item.change)?;
+        let current = self.rec_meta.get(&item.id);
+        let owner_str = item
+            .owner
             .as_deref()
             .or_else(|| current.map(|(o, _, _)| o.as_str()))
             .unwrap_or("");
-        let agent_str = if owner.is_some() {
-            agent.clone()
+        let agent_str = if item.owner.is_some() {
+            item.agent.clone()
         } else {
             current.and_then(|(_, a, _)| a.clone())
         };
         let fallback = vec!["space".to_owned()];
-        let acc_tokens: &[String] = access
+        let acc_tokens: &[String] = item
+            .access
             .as_deref()
             .filter(|a| !a.is_empty())
             .or_else(|| current.map(|(_, _, t)| t.as_slice()))
             .unwrap_or(&fallback);
-        let orig_bytes = bytes.unwrap_or(0);
-        // Derive the bucketed change charge purely from `orig_bytes` on the native PG
-        // `256*k + 41` grid so native AD v2 charges stay untouched (idempotent fixed point)
-        // and imported embedded AD v1 charges remain identical whether the record is live,
-        // pending, or erased and re-imported.
+        let orig_bytes = item.bytes.unwrap_or(0);
         let orig_i64 = i64::try_from(orig_bytes)
             .ok()
             .filter(|&v| v <= i64::MAX - 256)
@@ -1310,78 +1223,81 @@ pub(crate) async fn import_memory_items_in_tx(
             (u64::try_from(bucketed).unwrap_or(0), Some(orig_i64))
         };
         let sealed_c = seal_memory_change_row(
-            space_id,
+            self.space_id,
             cur_ep,
             ek_cur,
             lk_cur,
-            *rev,
+            item.rev,
             kind,
-            id,
-            *record_version,
+            &item.id,
+            item.record_version,
             owner_str,
-            trace_id.clone(),
+            item.trace_id.clone(),
             at_ms,
             stored_change_bytes,
             acc_tokens,
             &MemoryChangePayload {
                 agent: agent_str,
-                principal: principal.clone(),
+                principal: item.principal.clone(),
                 archived_bytes,
             },
         )?;
-        insert_sealed_memory_change(tx, s, &sealed_c).await?;
+        insert_sealed_memory_change(tx, self.s, &sealed_c).await
     }
 
-    for item in &archive.erasures {
-        let ArchiveItem::MemoryErasure {
-            owner,
-            key_prefix,
-            erased_at,
-            trace_id,
-        } = item
-        else {
-            unreachable!();
-        };
-        let at_ms = parse_rfc3339_ms(erased_at).ok_or_else(|| {
+    /// Validate and stream one [`ArchiveItem::MemoryErasure`] into `tx`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn push_memory_erasure(
+        &mut self,
+        tx: &Transaction<'_>,
+        ek_cur: &EpochKey,
+        lk_cur: &LookupKey,
+        owner: String,
+        key_prefix: String,
+        erased_at: String,
+        trace_id: Option<String>,
+    ) -> Result<(), StoreError> {
+        self.saw_any_memory_item = true;
+        let at_ms = parse_rfc3339_ms(&erased_at).ok_or_else(|| {
             StoreError::invalid(format!("invalid memory erasure timestamp `{erased_at}`"))
         })?;
-        let mid = super::codec::capture_erasure_marker_id(owner, key_prefix);
+        let mid = super::codec::capture_erasure_marker_id(&owner, &key_prefix);
         let sealed_m = seal_marker_row(
-            space_id,
-            cur_ep,
+            self.space_id,
+            self.head.current_epoch,
             ek_cur,
             lk_cur,
             &mid,
             MARKER_CAPTURE_ERASURE,
             at_ms,
-            trace_id.clone(),
-            &MemoryMarkerPayload::CaptureErasure {
-                owner: owner.clone(),
-                key_prefix: key_prefix.clone(),
-            },
+            trace_id,
+            &MemoryMarkerPayload::CaptureErasure { owner, key_prefix },
         )?;
-        insert_sealed_marker(tx, s, &sealed_m).await?;
+        insert_sealed_marker(tx, self.s, &sealed_m).await
     }
 
-    for item in &archive.receipts {
-        let ArchiveItem::MemoryReceipt {
-            owner,
-            authority,
-            key,
-            rev,
-            at,
-            receipt,
-        } = item
-        else {
-            unreachable!();
-        };
-        let at_ms = parse_rfc3339_ms(at).ok_or_else(|| {
+    /// Validate and stream one [`ArchiveItem::MemoryReceipt`] into `tx`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn push_memory_receipt(
+        &mut self,
+        tx: &Transaction<'_>,
+        ek_cur: &EpochKey,
+        lk_cur: &LookupKey,
+        owner: String,
+        authority: String,
+        key: String,
+        rev: Rev,
+        at: String,
+        receipt: String,
+    ) -> Result<(), StoreError> {
+        self.saw_any_memory_item = true;
+        let at_ms = parse_rfc3339_ms(&at).ok_or_else(|| {
             StoreError::invalid(format!("invalid memory receipt timestamp `{at}`"))
         })?;
-        let mid = idempotency_marker_id(owner, authority, key);
+        let mid = idempotency_marker_id(&owner, &authority, &key);
         let sealed_m = seal_marker_row(
-            space_id,
-            cur_ep,
+            self.space_id,
+            self.head.current_epoch,
             ek_cur,
             lk_cur,
             &mid,
@@ -1389,98 +1305,156 @@ pub(crate) async fn import_memory_items_in_tx(
             at_ms,
             None,
             &MemoryMarkerPayload::Idempotency {
-                owner: owner.clone(),
-                authority: authority.clone(),
-                key: key.clone(),
-                rev: *rev,
-                receipt: receipt.clone(),
+                owner,
+                authority,
+                key,
+                rev,
+                receipt,
             },
         )?;
-        insert_sealed_marker(tx, s, &sealed_m).await?;
+        insert_sealed_marker(tx, self.s, &sealed_m).await
     }
 
-    let mut next_change_rev = archive
-        .changes
-        .iter()
-        .filter_map(|item| match item {
-            ArchiveItem::MemoryChange { rev, .. } => Some(*rev),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
+    /// Verify cross-item memory invariants, flush any deferred non-canonical changes, write
+    /// blind-erasure target markers, apply D83 destroyed-key tombstones/changes, append outbox
+    /// notices, and update `<schema>.head.memory_rev`.
+    pub(crate) async fn finish(
+        mut self,
+        tx: &Transaction<'_>,
+        keys: &EpochKeyMap,
+        ek_cur: &EpochKey,
+        lk_cur: &LookupKey,
+    ) -> Result<(), StoreError> {
+        self.last_live_cache = None;
+        if !self.saw_any_memory_item {
+            return Ok(());
+        }
 
-    // Apply D83 destroyed-key markers (from a post-forget/post-purge embedded keyfile supplied
-    // alongside an earlier archive) inside the same transaction so forgotten/purged records never
-    // enter PostgreSQL as bindable pending rows.
-    for (rec_id, dropped) in &dropped_by_key {
-        next_change_rev = next_change_rev.saturating_add(1);
-        let change_kind = if dropped.dk.forget {
-            let sealed_m = seal_marker_row(
-                space_id,
+        if !self.out_of_order_mem_revs.is_empty()
+            || self.max_mem_change_rev != self.mem_change_count
+        {
+            return Err(StoreError::invalid(format!(
+                "archive memory change log is not dense: missing rev {}",
+                self.next_expected_mem_rev
+            )));
+        }
+        if self.max_created_rev > self.mem_change_count {
+            return Err(StoreError::invalid(format!(
+                "archived memory createdRev ({}) exceeds memory change log head ({})",
+                self.max_created_rev, self.mem_change_count
+            )));
+        }
+        for (rec_id, epoch) in &self.failed_present_epochs {
+            if self.matched_epochs.contains(epoch) {
+                return Err(StoreError::SealInvalid { id: rec_id.clone() });
+            }
+        }
+
+        let deferred = std::mem::take(&mut self.deferred_mem_changes);
+        for item in &deferred {
+            self.insert_memory_change(tx, ek_cur, lk_cur, item).await?;
+        }
+
+        let cur_ep = self.head.current_epoch;
+        for (rec_id, entry) in &self.max_ver_by_record {
+            upsert_erase_target_marker(
+                tx,
+                self.s,
+                self.space_id,
+                keys,
+                &self.head.live_epochs,
                 cur_ep,
-                ek_cur,
-                lk_cur,
                 rec_id,
-                MARKER_TOMBSTONE_RECOVERED,
-                dropped.dk.at,
-                None,
-                &MemoryMarkerPayload::Tombstone {
-                    tombstone_kind: "forget-recovered".to_owned(),
-                },
-            )?;
-            insert_sealed_marker(tx, s, &sealed_m).await?;
-            tombstones.push(rec_id.clone());
-            latest_tomb_at = latest_tomb_at.max(dropped.dk.at);
-            if let Some(ck) = &dropped.capture_key {
-                let mid = super::codec::capture_erasure_marker_id(&dropped.owner, ck);
-                let sealed_ce = seal_marker_row(
-                    space_id,
+                &entry.owner,
+                entry.latest_version,
+                &entry.access,
+                entry.capture_key.as_deref(),
+                entry.agent_id.as_deref(),
+                entry.at,
+            )
+            .await?;
+        }
+
+        let mut next_change_rev = self.max_mem_change_rev;
+        for (rec_id, dropped) in &self.dropped_by_key {
+            next_change_rev = next_change_rev.saturating_add(1);
+            let change_kind = if dropped.dk.forget {
+                let sealed_m = seal_marker_row(
+                    self.space_id,
                     cur_ep,
                     ek_cur,
                     lk_cur,
-                    &mid,
-                    MARKER_CAPTURE_ERASURE,
+                    rec_id,
+                    MARKER_TOMBSTONE_RECOVERED,
                     dropped.dk.at,
                     None,
-                    &MemoryMarkerPayload::CaptureErasure {
-                        owner: dropped.owner.clone(),
-                        key_prefix: ck.clone(),
+                    &MemoryMarkerPayload::Tombstone {
+                        tombstone_kind: "forget-recovered".to_owned(),
                     },
                 )?;
-                insert_sealed_marker(tx, s, &sealed_ce).await?;
-            }
-            umbel_store::memory::MemoryChangeKind::Erased
-        } else {
-            umbel_store::memory::MemoryChangeKind::Purged
-        };
-        let sealed_c = seal_memory_change_row(
-            space_id,
-            cur_ep,
-            ek_cur,
-            lk_cur,
-            next_change_rev,
-            change_kind,
-            rec_id,
-            dropped.max_ver,
-            &dropped.owner,
-            None,
-            dropped.dk.at,
-            0,
-            &dropped.access,
-            &MemoryChangePayload {
-                agent: dropped.agent_id.clone(),
-                principal: None,
-                archived_bytes: None,
-            },
-        )?;
-        insert_sealed_memory_change(tx, s, &sealed_c).await?;
-    }
+                insert_sealed_marker(tx, self.s, &sealed_m).await?;
+                self.tombstones.push(rec_id.clone());
+                self.latest_tomb_at = self.latest_tomb_at.max(dropped.dk.at);
+                if let Some(ck) = &dropped.capture_key {
+                    let mid = super::codec::capture_erasure_marker_id(&dropped.owner, ck);
+                    let sealed_ce = seal_marker_row(
+                        self.space_id,
+                        cur_ep,
+                        ek_cur,
+                        lk_cur,
+                        &mid,
+                        MARKER_CAPTURE_ERASURE,
+                        dropped.dk.at,
+                        None,
+                        &MemoryMarkerPayload::CaptureErasure {
+                            owner: dropped.owner.clone(),
+                            key_prefix: ck.clone(),
+                        },
+                    )?;
+                    insert_sealed_marker(tx, self.s, &sealed_ce).await?;
+                }
+                umbel_store::memory::MemoryChangeKind::Erased
+            } else {
+                umbel_store::memory::MemoryChangeKind::Purged
+            };
+            let sealed_c = seal_memory_change_row(
+                self.space_id,
+                cur_ep,
+                ek_cur,
+                lk_cur,
+                next_change_rev,
+                change_kind,
+                rec_id,
+                dropped.max_ver,
+                &dropped.owner,
+                None,
+                dropped.dk.at,
+                0,
+                &dropped.access,
+                &MemoryChangePayload {
+                    agent: dropped.agent_id.clone(),
+                    principal: None,
+                    archived_bytes: None,
+                },
+            )?;
+            insert_sealed_memory_change(tx, self.s, &sealed_c).await?;
+        }
 
-    if !tombstones.is_empty() {
-        append_outbox_notices(tx, s, space_id, cur_ep, keys, &tombstones, latest_tomb_at).await?;
-    }
+        if !self.tombstones.is_empty() {
+            append_outbox_notices(
+                tx,
+                self.s,
+                self.space_id,
+                cur_ep,
+                keys,
+                &self.tombstones,
+                self.latest_tomb_at,
+            )
+            .await?;
+        }
 
-    let head_rev = next_change_rev.max(archive.changes.len() as Rev);
-    update_memory_rev(tx, s, head_rev).await?;
-    Ok(())
+        let head_rev = next_change_rev.max(self.mem_change_count);
+        update_memory_rev(tx, self.s, head_rev).await?;
+        Ok(())
+    }
 }

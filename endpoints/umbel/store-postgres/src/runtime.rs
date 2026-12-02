@@ -15,11 +15,13 @@
 //! - Dropping the last [`PgRuntime`] inside an async Tokio runtime calls `shutdown_background()`
 //!   so it never panics with "Cannot drop a runtime in a context where blocking is not allowed".
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
-use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::Notify;
 use umbel_store::StoreError;
 
 /// Dedicated Tokio runtime driving PostgreSQL I/O for a backend instance.
@@ -99,5 +101,270 @@ impl PgRuntime {
         });
         rx.recv()
             .map_err(|_| StoreError::Unavailable { retryable: true })?
+    }
+
+    /// Spawn a background future onto this dedicated Tokio runtime.
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] if the internal runtime has already shut down.
+    pub(crate) fn spawn<F>(&self, future: F) -> Result<(), StoreError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let rt = self
+            .runtime
+            .as_ref()
+            .ok_or(StoreError::Unavailable { retryable: true })?;
+        rt.spawn(future);
+        Ok(())
+    }
+}
+
+struct SyncToAsyncState<T> {
+    queue: VecDeque<T>,
+    tx_closed: bool,
+    rx_closed: bool,
+}
+
+struct SyncToAsyncInner<T> {
+    cap: usize,
+    state: Mutex<SyncToAsyncState<T>>,
+    tx_wake: Condvar,
+    rx_wake: Notify,
+}
+
+/// Synchronous producer end of a bounded channel into an async task on [`PgRuntime`].
+///
+/// Safe to call from both plain OS threads and outer Tokio `spawn_blocking` threads (never calls
+/// `tokio::sync::mpsc::Sender::blocking_send`, which panics inside any Tokio runtime context).
+pub(crate) struct SyncToAsyncSender<T> {
+    inner: Arc<SyncToAsyncInner<T>>,
+}
+
+/// Async consumer end of a bounded channel fed from a synchronous caller thread.
+///
+/// Never blocks a Tokio worker thread while waiting for the producer.
+pub(crate) struct SyncToAsyncReceiver<T> {
+    inner: Arc<SyncToAsyncInner<T>>,
+}
+
+/// Create a bounded sync-producer / async-consumer channel with capacity `cap` (clamped to `>= 1`).
+pub(crate) fn sync_to_async_channel<T>(
+    cap: usize,
+) -> (SyncToAsyncSender<T>, SyncToAsyncReceiver<T>) {
+    let inner = Arc::new(SyncToAsyncInner {
+        cap: cap.max(1),
+        state: Mutex::new(SyncToAsyncState {
+            queue: VecDeque::with_capacity(cap.max(1)),
+            tx_closed: false,
+            rx_closed: false,
+        }),
+        tx_wake: Condvar::new(),
+        rx_wake: Notify::new(),
+    });
+    (
+        SyncToAsyncSender {
+            inner: Arc::clone(&inner),
+        },
+        SyncToAsyncReceiver { inner },
+    )
+}
+
+impl<T> SyncToAsyncSender<T> {
+    /// Block the calling thread until capacity is available and enqueue `value`.
+    /// Returns `Err(value)` if the receiver has closed or been dropped.
+    pub(crate) fn send(&self, value: T) -> Result<(), T> {
+        let mut guard = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while guard.queue.len() >= self.inner.cap && !guard.rx_closed {
+            guard = self
+                .inner
+                .tx_wake
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        if guard.rx_closed {
+            return Err(value);
+        }
+        guard.queue.push_back(value);
+        drop(guard);
+        self.inner.rx_wake.notify_one();
+        Ok(())
+    }
+
+    /// Immediately discard any queued items and close the channel without blocking, so the async
+    /// consumer wakes and rolls back without executing already-queued batches.
+    pub(crate) fn abort(&self) {
+        let mut guard = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.queue.clear();
+        guard.tx_closed = true;
+        drop(guard);
+        self.inner.rx_wake.notify_one();
+    }
+}
+
+impl<T> Drop for SyncToAsyncSender<T> {
+    fn drop(&mut self) {
+        let mut guard = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.tx_closed = true;
+        drop(guard);
+        self.inner.rx_wake.notify_one();
+    }
+}
+
+impl<T> SyncToAsyncReceiver<T> {
+    /// Asynchronously receive the next item, returning `None` once the sender is dropped and the
+    /// queue is drained.
+    pub(crate) async fn recv(&mut self) -> Option<T> {
+        loop {
+            let notified = self.inner.rx_wake.notified();
+            {
+                let mut guard = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(item) = guard.queue.pop_front() {
+                    drop(guard);
+                    self.inner.tx_wake.notify_one();
+                    return Some(item);
+                }
+                if guard.tx_closed {
+                    return None;
+                }
+            }
+            notified.await;
+        }
+    }
+}
+
+impl<T> Drop for SyncToAsyncReceiver<T> {
+    fn drop(&mut self) {
+        let mut guard = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.rx_closed = true;
+        guard.queue.clear();
+        drop(guard);
+        self.inner.tx_wake.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_to_async_channel_preserves_order_and_backpressure() {
+        let rt = PgRuntime::new().expect("pg runtime");
+        let (tx, mut rx) = sync_to_async_channel::<u32>(2);
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        rt.spawn(async move {
+            let mut got = Vec::new();
+            while let Some(v) = rx.recv().await {
+                got.push(v);
+            }
+            let _ = done_tx.send(got);
+        })
+        .expect("spawn");
+
+        for i in 0..100u32 {
+            tx.send(i).expect("send");
+        }
+        drop(tx);
+        let got = done_rx.recv().expect("result");
+        assert_eq!(got, (0..100u32).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn sync_to_async_channel_wakes_producer_when_receiver_drops_early() {
+        let rt = PgRuntime::new().expect("pg runtime");
+        let (tx, mut rx) = sync_to_async_channel::<u32>(1);
+        rt.spawn(async move {
+            let first = rx.recv().await;
+            assert_eq!(first, Some(0));
+            // Drop receiver early to simulate a mid-stream write-tx error.
+            drop(rx);
+        })
+        .expect("spawn");
+
+        let mut saw_closed = false;
+        for i in 0..100u32 {
+            if tx.send(i).is_err() {
+                saw_closed = true;
+                break;
+            }
+        }
+        assert!(saw_closed, "producer must observe receiver close");
+    }
+
+    #[test]
+    fn sync_to_async_channel_works_inside_outer_tokio_spawn_blocking() {
+        let outer = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("outer current_thread runtime");
+        let pg_rt = Arc::new(PgRuntime::new().expect("pg runtime"));
+        let pg_rt_c = Arc::clone(&pg_rt);
+        let sum = outer.block_on(async move {
+            tokio::task::spawn_blocking(move || {
+                umbel_store::blocking::in_blocking(|| {
+                    let (tx, mut rx) = sync_to_async_channel::<u32>(2);
+                    let (done_tx, done_rx) = mpsc::sync_channel(1);
+                    pg_rt_c
+                        .spawn(async move {
+                            let mut total = 0u32;
+                            while let Some(v) = rx.recv().await {
+                                total += v;
+                            }
+                            let _ = done_tx.send(total);
+                        })
+                        .expect("spawn");
+                    for i in 1..=20u32 {
+                        tx.send(i).expect("send");
+                    }
+                    drop(tx);
+                    done_rx.recv().expect("recv")
+                })
+            })
+            .await
+            .expect("join")
+        });
+        assert_eq!(sum, 210);
+    }
+
+    #[test]
+    fn sync_to_async_channel_abort_drops_queued_items_without_blocking() {
+        let rt = PgRuntime::new().expect("pg runtime");
+        let (tx, mut rx) = sync_to_async_channel::<u32>(2);
+        // Fill the bounded queue before the consumer starts draining.
+        tx.send(1).expect("queue 1");
+        tx.send(2).expect("queue 2");
+        // Abort must clear queued items and close immediately without blocking.
+        tx.abort();
+
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        rt.spawn(async move {
+            let mut got = Vec::new();
+            while let Some(v) = rx.recv().await {
+                got.push(v);
+            }
+            let _ = done_tx.send(got);
+        })
+        .expect("spawn");
+        assert!(done_rx.recv().expect("recv").is_empty());
     }
 }

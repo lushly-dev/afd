@@ -25,6 +25,14 @@ use crate::space::{
 };
 use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_space_write_tx, check_readable_head};
 
+/// Column list for selecting lightweight `graph_nodes` origin-discovery columns (5 columns).
+pub(crate) const GRAPH_NODE_ORIGIN_SELECT: &str =
+    "origin_lookup, node_lookup, epoch, wrapped_key, sealed_mirror";
+
+/// Column list for selecting lightweight `graph_edges` origin-discovery columns (7 columns).
+pub(crate) const GRAPH_EDGE_ORIGIN_SELECT: &str =
+    "origin_lookup, from_lookup, to_lookup, kind, epoch, wrapped_key, sealed_mirror";
+
 /// Column list for selecting full `graph_nodes` rows (10 columns, indices 0..=9).
 pub(crate) const GRAPH_NODE_SELECT: &str = "origin_lookup, node_lookup, kind, epoch, access, \
      wrapped_key, sealed_origin, sealed_node, sealed_label, sealed_mirror";
@@ -296,6 +304,50 @@ pub(crate) async fn insert_sealed_graph_edge(
     .await
     .map_err(|e| map_pg_error(&e))?;
     Ok(())
+}
+
+/// Open only `(origin, origin_lookup)` from a `graph_nodes` row selected with
+/// [`GRAPH_NODE_ORIGIN_SELECT`] during streaming snapshot pass 1.
+pub(crate) fn open_graph_node_origin_only(
+    row: &Row,
+    space_id: &str,
+    keys: &EpochKeyMap,
+) -> Result<(String, Vec<u8>), StoreError> {
+    let origin_lookup: Vec<u8> = row.get(0);
+    let node_lookup: Vec<u8> = row.get(1);
+    let epoch = parse_epoch_i64(row.get(2))?;
+    let wrapped_key: Vec<u8> = row.get(3);
+    let sealed_mirror: Vec<u8> = row.get(4);
+
+    let (ek, _) = keys.get(&epoch).ok_or(StoreError::EpochMissing { epoch })?;
+    let pk = composite_row_pk(&[&origin_lookup, &node_lookup]);
+    let dk = unwrap_data_key(ek, space_id, epoch, "graph_nodes", &pk, &wrapped_key)?;
+    let (mirror, _): (GraphNodeMirror, _) =
+        open_mirror(&dk, space_id, "graph_nodes", AAD_VERSION_V2, &sealed_mirror)?;
+    Ok((mirror.origin, origin_lookup))
+}
+
+/// Open only `(origin, origin_lookup)` from a `graph_edges` row selected with
+/// [`GRAPH_EDGE_ORIGIN_SELECT`] during streaming snapshot pass 1.
+pub(crate) fn open_graph_edge_origin_only(
+    row: &Row,
+    space_id: &str,
+    keys: &EpochKeyMap,
+) -> Result<(String, Vec<u8>), StoreError> {
+    let origin_lookup: Vec<u8> = row.get(0);
+    let from_lookup: Vec<u8> = row.get(1);
+    let to_lookup: Vec<u8> = row.get(2);
+    let kind: String = row.get(3);
+    let epoch = parse_epoch_i64(row.get(4))?;
+    let wrapped_key: Vec<u8> = row.get(5);
+    let sealed_mirror: Vec<u8> = row.get(6);
+
+    let (ek, _) = keys.get(&epoch).ok_or(StoreError::EpochMissing { epoch })?;
+    let pk = composite_row_pk(&[&origin_lookup, &from_lookup, &to_lookup, kind.as_bytes()]);
+    let dk = unwrap_data_key(ek, space_id, epoch, "graph_edges", &pk, &wrapped_key)?;
+    let (mirror, _): (GraphEdgeMirror, _) =
+        open_mirror(&dk, space_id, "graph_edges", AAD_VERSION_V2, &sealed_mirror)?;
+    Ok((mirror.origin, origin_lookup))
 }
 
 /// Open and verify one `graph_nodes` row selected with [`GRAPH_NODE_SELECT`].
