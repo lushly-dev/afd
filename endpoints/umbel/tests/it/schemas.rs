@@ -6,7 +6,9 @@
 //! whose manifest version 7 schema is held to the host in `manifest_v7.rs`; the Ideas host-review
 //! specification sections 3 and 6.4, in `schemas/review.rs`, whose configuration version 7 is
 //! held to the host in `config_v7.rs`; phase 6 section 2, in `schemas/phase6.rs`, whose
-//! configuration version 9 is held to the host in `config_v9.rs`) and the WIT world.
+//! configuration version 9 is held to the host in `config_v9.rs`; the auth profiles
+//! specification sections 3.1, 5, 6.1 and 6.3, at the end of this file, whose configuration keys
+//! are held to the host in `auth_profiles_config.rs`) and the WIT world.
 #[path = "../schemas/phase4.rs"]
 mod phase4;
 #[path = "../schemas/phase5.rs"]
@@ -1786,4 +1788,273 @@ fn record_probes_and_eval_report_schemas_refuse_invalid_shapes() {
     let mut too_many_probes = base_report;
     too_many_probes["probes"] = json!(5001);
     assert!(!report.is_valid(&too_many_probes));
+}
+
+// ── The auth profiles specification (sections 3.1, 5, 6.1 and 6.3; step U1) ────────────────────
+
+/// `instance` with the member at the JSON pointer `pointer` set to `value`, inserted when missing.
+fn set(instance: &Value, pointer: &str, value: Value) -> Value {
+    edited(instance, |v| {
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        let target = if parent.is_empty() {
+            v
+        } else {
+            v.pointer_mut(parent).unwrap()
+        };
+        target
+            .as_object_mut()
+            .unwrap()
+            .insert(key.to_owned(), value);
+    })
+}
+
+fn unset(instance: &Value, pointer: &str) -> Value {
+    edited(instance, |v| {
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        v.pointer_mut(parent)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(key)
+            .unwrap();
+    })
+}
+
+fn evidence() -> Value {
+    json!({ "rule": "entra-passkey", "acrClaim": "acrs", "amr": ["fido", "mfa"] })
+}
+
+/// Evidence each schema that holds it refuses (6.3).
+fn broken_evidence() -> Vec<Value> {
+    vec![
+        set(&evidence(), "/rule", json!("standard")),
+        set(&evidence(), "/rule", json!("Entra")),
+        set(&evidence(), "/acrClaim", json!("amr")),
+        set(&evidence(), "/amr", json!([])),
+        set(&evidence(), "/amr", json!(vec!["mfa"; 17])),
+        set(&evidence(), "/amr", json!(["has space"])),
+        set(&evidence(), "/amr", json!(["m".repeat(33)])),
+        set(&evidence(), "/extra", json!(1)),
+        unset(&evidence(), "/amr"),
+    ]
+}
+
+#[test]
+fn a_declared_person_decision_records_its_evidence_and_only_it_does() {
+    let validator = validator("person-decision.v2");
+    let declared = example("person-decision.v2", "declared");
+    let approved = example("person-decision.v2", "approved");
+    assert_eq!(declared["level"], "declared");
+    assert!(validator.is_valid(&declared));
+    let mut refused = vec![
+        // Evidence is required on a declared decision, and only there.
+        unset(&declared, "/evidence"),
+        set(&approved, "/evidence", evidence()),
+        set(&declared, "/level", json!("verified")),
+        set(&declared, "/level", json!("local")),
+        // A declared decision records its login.
+        set(&declared, "/authTime", Value::Null),
+        set(&declared, "/acr", Value::Null),
+        // A pending decision has no level, so no evidence.
+        set(
+            &set(&declared, "/status", json!("pending")),
+            "/evidence",
+            evidence(),
+        ),
+    ];
+    refused.extend(
+        broken_evidence()
+            .into_iter()
+            .map(|broken| set(&declared, "/evidence", broken)),
+    );
+    assert_refuses(&validator, "person-decision.v2", &refused);
+    // A decision under the standard rule is written without the member, as before.
+    for (name, decision) in examples("person-decision.v2") {
+        if decision["level"] != "declared" {
+            assert!(decision.get("evidence").is_none(), "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_version_4_envelope_holds_a_declared_assurance_with_its_evidence() {
+    let validator = validator("provenance-envelope.v4");
+    let declared = example("provenance-envelope.v4", "declared");
+    let assurance = "/confirmation/assurance";
+    assert_eq!(declared["confirmation"]["assurance"]["level"], "declared");
+    let mut refused = vec![
+        unset(&declared, &format!("{assurance}/evidence")),
+        unset(&declared, &format!("{assurance}/namespace")),
+        unset(&declared, &format!("{assurance}/authTime")),
+        unset(&declared, &format!("{assurance}/acr")),
+        set(
+            &declared,
+            &format!("{assurance}/method"),
+            json!("local-page"),
+        ),
+        set(&declared, &format!("{assurance}/level"), json!("verified")),
+        set(&declared, "/version", json!(3)),
+    ];
+    refused.extend(
+        broken_evidence()
+            .into_iter()
+            .map(|broken| set(&declared, &format!("{assurance}/evidence"), broken)),
+    );
+    assert_refuses(&validator, "provenance-envelope.v4", &refused);
+    // Version 3 holds no declared assurance, and a verified one never carries evidence.
+    let v3 = self::validator("provenance-envelope.v3");
+    assert!(!v3.is_valid(&set(&declared, "/version", json!(3))));
+    let verified = example("provenance-envelope.v3", "verified");
+    assert!(v3.is_valid(&verified));
+    assert!(!v3.is_valid(&set(
+        &verified,
+        &format!("{assurance}/evidence"),
+        evidence()
+    )));
+    // The store reads the example as it is written, and holds it to the same rule.
+    let envelope = umbel_store::Envelope::from_value(declared.clone()).unwrap();
+    assert!(envelope.check("main").is_ok());
+    assert_eq!(serde_json::to_value(&envelope).unwrap(), declared);
+    let mut as_v3 = envelope;
+    as_v3.version = 3;
+    assert!(as_v3.check("main").is_err());
+}
+
+#[test]
+fn a_principal_may_be_present_as_declared_with_the_fields_verified_requires() {
+    let validator = validator("principal.v1");
+    let page = example("principal.v1", "person-page");
+    let declared = set(&page, "/humanPresent/level", json!("declared"));
+    assert!(validator.is_valid(&declared));
+    assert_refuses(
+        &validator,
+        "principal.v1",
+        &[
+            unset(&declared, "/humanPresent/acr"),
+            unset(&declared, "/humanPresent/authTime"),
+            set(&declared, "/humanPresent/method", json!("local-page")),
+            set(&declared, "/humanPresent/evidence", evidence()),
+        ],
+    );
+}
+
+#[test]
+fn the_version_9_config_schema_holds_the_auth_profile_keys() {
+    let v9 = validator("workspace-config.v9");
+    let v8 = validator("workspace-config.v8");
+    let entra = example("workspace-config.v9", "entra");
+    assert!(v9.is_valid(&entra));
+    assert!(!v8.is_valid(&set(&entra, "/config_version", json!(8))));
+    let issuer = "/auth/issuers/entra";
+    let person = "/auth/namespaces/work/person";
+    let full = set(
+        &set(
+            &set(
+                &set(
+                    &set(
+                        &set(
+                            &entra,
+                            &format!("{issuer}/token_types"),
+                            json!(["JWT", "at+jwt"]),
+                        ),
+                        &format!("{issuer}/token_id_claim"),
+                        json!("uti"),
+                    ),
+                    &format!("{issuer}/client_id_claim"),
+                    json!("appid"),
+                ),
+                &format!("{issuer}/scope_claims"),
+                json!(["scp", "roles"]),
+            ),
+            "/auth/scope_qualifier",
+            json!("https://umbel.example.com/mcp/"),
+        ),
+        &format!("{person}/assurance"),
+        json!([
+            { "name": "entra-passkey", "acr_claim": "acrs", "acr_values": ["c1"], "amr_all": ["fido", "mfa"] },
+            { "name": "any-key", "acr_values": ["c1"], "amr_any": ["hwk", "swk"] }
+        ]),
+    );
+    let full = set(
+        &set(
+            &full,
+            &format!("{person}/scopes"),
+            json!(["openid", "profile"]),
+        ),
+        &format!("{person}/claims_supported_check"),
+        json!("warn"),
+    );
+    assert!(v9.is_valid(&full), "{}", v9.validate(&full).unwrap_err());
+    // `declared` is a level a space's verified_levels may list.
+    let levels = json!({ "config_version": 9, "spaces": { "main": { "verified_levels": ["terminal", "verified", "local", "declared"] } } });
+    assert!(v9.is_valid(&levels));
+    ConfigFile::parse(&as_toml(&levels))
+        .and_then(|file| file.into_config(Path::new("/w/example")))
+        .unwrap();
+    let rule = |edit: Value| {
+        let mut rule = json!({ "name": "r", "acr_values": ["c1"], "amr_all": ["mfa"] });
+        for (key, value) in edit.as_object().unwrap() {
+            rule[key] = value.clone();
+        }
+        set(&entra, &format!("{person}/assurance"), json!([rule]))
+    };
+    assert!(v9.is_valid(&rule(json!({}))));
+    assert_refuses(
+        &v9,
+        "workspace-config.v9",
+        &[
+            set(&entra, "/auth/scope_qualifier", json!("has space/")),
+            set(&entra, "/auth/scope_qualifier", json!("")),
+            set(&entra, &format!("{issuer}/preset"), json!("okta")),
+            unset(&entra, &format!("{issuer}/audience")),
+            set(&entra, &format!("{issuer}/audience"), json!("has space")),
+            set(&entra, &format!("{issuer}/token_types"), json!([])),
+            set(&entra, &format!("{issuer}/token_types"), json!(["jwt"])),
+            set(
+                &entra,
+                &format!("{issuer}/token_types"),
+                json!(["JWT", "JWT"]),
+            ),
+            set(&entra, &format!("{issuer}/token_id_claim"), json!("sid")),
+            set(&entra, &format!("{issuer}/client_id_claim"), json!("sub")),
+            set(&entra, &format!("{issuer}/scope_claims"), json!(["groups"])),
+            // A JWT issuer names its audience; the profile is for access-token issuers only.
+            set(
+                &unset(
+                    &set(&entra, &format!("{issuer}/preset"), json!("better-auth")),
+                    &format!("{issuer}/audience"),
+                ),
+                &format!("{issuer}/token_types"),
+                json!(["JWT"]),
+            ),
+            set(&entra, &format!("{issuer}/access_tokens"), json!(false)),
+            // The standard rule is both keys or neither.
+            set(&entra, &format!("{person}/acr_values"), json!(["phr"])),
+            set(&entra, &format!("{person}/uv_amr"), json!(["pin"])),
+            set(&entra, &format!("{person}/scopes"), json!(["profile"])),
+            set(&entra, &format!("{person}/scopes"), json!([])),
+            set(
+                &entra,
+                &format!("{person}/claims_supported_check"),
+                json!("maybe"),
+            ),
+            rule(json!({ "name": "standard" })),
+            rule(json!({ "name": "Upper" })),
+            rule(json!({ "acr_claim": "amr" })),
+            rule(json!({ "acr_values": [] })),
+            rule(json!({ "acr_values": ["c".repeat(65)] })),
+            rule(json!({ "amr_all": [] })),
+            rule(json!({ "amr_all": ["a.b"] })),
+            rule(json!({ "extra": true })),
+            set(
+                &entra,
+                &format!("{person}/assurance"),
+                json!(vec![
+                    json!({ "name": "r", "acr_values": ["c1"], "amr_all": ["mfa"] });
+                    9
+                ]),
+            ),
+            set(&levels, "/spaces/main/verified_levels", json!(["strong"])),
+        ],
+    );
 }

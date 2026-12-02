@@ -1,0 +1,42 @@
+{
+	"version": 2,
+	"id": "nb2hi4dthixs6zdfmnwgc4tfmq",
+	"for": {
+		"actor": {
+			"kind": "agent",
+			"id": "work/f53f191f9311af35",
+			"onBehalfOf": "work/11111111-aaaa-bbbb-cccc-222222222222"
+		},
+		"clientId": "f53f191f9311af35",
+		"issuer": "entra",
+		"namespace": "work",
+		"subject": "11111111-aaaa-bbbb-cccc-222222222222"
+	},
+	"command": "knowledge-approve",
+	"inputDigest": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+	"properties": {
+		"space": "alpha",
+		"id": "p-0a1b2c3d4e5f60718293"
+	},
+	"createdAt": "2026-11-09T10:00:00.000Z",
+	"expires": "2026-11-09T10:10:00.000Z",
+	"status": "approved",
+	"decidedAt": "2026-11-09T10:02:11.000Z",
+	"level": "declared",
+	"authTime": "2026-11-09T10:01:58Z",
+	"acr": "c1",
+	"evidence": {
+		"rule": "entra-passkey",
+		"acrClaim": "acrs",
+		"amr": ["fido", "mfa"]
+	},
+	"previewHash": "sha256:7d1e0a4f9b3c2e5d6a8b7c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b",
+	"pages": [
+		{
+			"page": 1,
+			"hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+			"items": []
+		}
+	],
+	"excluded": []
+}

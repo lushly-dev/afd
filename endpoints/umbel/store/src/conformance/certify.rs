@@ -702,7 +702,7 @@ mod tests {
             std::panic::catch_unwind(|| with_skipped_state.assert_space_certified(&embedded(), 0))
                 .is_err()
         );
-        // A signed `full` report carrying space-only suite counts (30/211) is rejected by both
+        // A signed `full` report carrying space-only suite counts (30/212) is rejected by both
         // `satisfies` and `verify_signed_for_scope`.
         let mut forged_full = cert.clone();
         forged_full.scope = CertificationScope::Full;
@@ -768,7 +768,7 @@ mod tests {
         ));
 
         // Wire-format shapes that `serde_json` accepts for enums/structs (`{"full": null}` and
-        // `[4, 4, 38, 245]`) violate `certification.v1.json` and must be rejected even with a
+        // `[4, 4, 38, 246]`) violate `certification.v1.json` and must be rejected even with a
         // valid MAC computed over those values.
         let sign_raw = |mut doc: Value| -> Value {
             doc.as_object_mut().expect("object").remove("mac");

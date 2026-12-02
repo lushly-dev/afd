@@ -54,6 +54,16 @@ pub(crate) fn login_findings(
 ) -> (Vec<String>, Vec<String>) {
     let mut failures = Vec::new();
     let mut warnings = Vec::new();
+    // A login with declared assurance rules only (the auth profiles specification, 6.1; the
+    // `entra` preset's default) has no rule the page checks yet: the declared rules are applied
+    // from that specification's step U3. Until then it fails here, so its namespace's verified
+    // commands are not served, and the return refuses every ID token (`acr_values` is empty).
+    if !login.has_standard_rule() && !login.assurance.is_empty() {
+        failures.push(format!(
+            "namespace {ns}: its person login proves a person by declared assurance rules only, and this build does not check declared rules yet (the auth profiles specification, step U3); set acr_values and uv_amr, the standard rule, to serve it"
+        ));
+        return (failures, warnings);
+    }
     let phishable: Vec<&str> = login
         .acr_values
         .iter()
@@ -798,6 +808,96 @@ mod tests {
             max_age_s: 300,
             acr_values: vec!["phr".into()],
             uv_amr: vec!["pin".into()],
+            scopes: vec!["openid".into()],
+            claims_supported_check: crate::workspace::ClaimsSupportedCheck::Fail,
+            assurance: Vec::new(),
+            preset_filled: Vec::new(),
+        }
+    }
+
+    /// The `entra` preset's login (the auth profiles specification, 7.2): declared rules only.
+    fn declared_only() -> PersonLogin {
+        let mut login = login();
+        login.acr_values = Vec::new();
+        login.uv_amr = Vec::new();
+        login.assurance = match crate::auth::presets::Preset::Entra.defaults().person_rules {
+            crate::auth::presets::PresetRules::Declared(rules) => {
+                rules.iter().map(|rule| rule.to_rule()).collect()
+            }
+            crate::auth::presets::PresetRules::Standard { .. } => unreachable!(),
+        };
+        login
+    }
+
+    #[test]
+    fn a_login_with_declared_rules_only_fails_auth_person_until_they_are_checked() {
+        let document = serde_json::json!({ "acr_values_supported": ["c1"], "claims_supported": ["acr", "acrs", "amr"] });
+        for strict in [true, false] {
+            let (failures, _) = login_findings(
+                "work",
+                "entra",
+                &declared_only(),
+                document.as_object().unwrap(),
+                strict,
+            );
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert!(
+                failures[0].contains("declared assurance rules only"),
+                "{failures:?}"
+            );
+        }
+        // With the standard rule beside them, the login is checked exactly as before.
+        let mut both = declared_only();
+        both.acr_values = vec!["phr".into()];
+        both.uv_amr = vec!["pin".into()];
+        let document = serde_json::json!({ "acr_values_supported": ["phr"], "claims_supported": ["acr", "amr"] });
+        let (failures, warnings) =
+            login_findings("work", "entra", &both, document.as_object().unwrap(), false);
+        assert!(failures.is_empty() && warnings.is_empty(), "{failures:?}");
+    }
+
+    #[tokio::test]
+    async fn a_login_with_declared_rules_only_admits_no_id_token() {
+        let kit = umbel_testkit_idp::TestIdp::start().await.unwrap();
+        let environment = crate::auth::fetch::AuthEnvironment {
+            roots: vec![kit.ca().certificate_pem().as_bytes().to_vec()],
+            ..crate::auth::fetch::AuthEnvironment::default()
+        };
+        let fetcher = Fetcher::new(&environment).unwrap();
+        let provider = Provider::new(
+            "work",
+            "idp",
+            kit.identity_provider().issuer(),
+            vec!["RS256".into()],
+            declared_only(),
+            fetcher,
+            &environment,
+            60,
+            Some("secret".into()),
+        );
+        let now_ms = afd::Clock::now(&afd::SYSTEM_CLOCK);
+        let expected = Expected {
+            nonce: "n-1",
+            started_ms: now_ms - 5_000,
+        };
+        // An ID token every declared rule would match, and one the standard rule's own shape
+        // would: each is refused as insufficient, since no rule the page checks exists yet.
+        for (acr, amr) in [
+            ("c1", serde_json::json!(["fido", "mfa"])),
+            ("c1", serde_json::json!(["hwk", "ngcmfa", "mfa"])),
+            ("phr", serde_json::json!(["mfa", "pin"])),
+        ] {
+            let token = kit
+                .identity_provider()
+                .id_token("ada", "page")
+                .nonce("n-1")
+                .claim("acr", serde_json::json!(acr))
+                .claim("acrs", serde_json::json!([acr]))
+                .claim("amr", amr)
+                .sign();
+            let refusal = provider.verify(&token, &expected).await.err();
+            assert_eq!(refusal, Some(Refusal::Acr), "{acr}");
+            assert!(Refusal::Acr.insufficient());
         }
     }
 

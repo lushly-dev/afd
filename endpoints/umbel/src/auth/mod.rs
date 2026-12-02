@@ -8,7 +8,8 @@
 //! (`doctor`, with `files` for the certificates, keys and CA files it reads, which the verifier's
 //! per-issuer `ca_file` shares). Step 3 adds section 5's resolver (`scopes`) and scope gate
 //! (`scope_gate`), replacing step 2b's interim rule. Step 4 adds section 4.4's gateway-trusted
-//! mode (`gateway`): the pinned channel, the assertion's verification and its mapping.
+//! mode (`gateway`): the pinned channel, the assertion's verification and its mapping. Step U1 of
+//! the auth profiles specification adds the provider presets as data (`presets`).
 
 use crate::workspace::SpaceId;
 
@@ -27,6 +28,7 @@ pub(crate) mod introspection;
 pub(crate) mod keys;
 #[cfg(feature = "auth")]
 pub(crate) mod mapping;
+pub mod presets;
 pub(crate) mod scope_gate;
 pub(crate) mod scopes;
 #[cfg(feature = "auth")]

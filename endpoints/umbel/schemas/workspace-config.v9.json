@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://afd.dev/umbel/schemas/workspace-config.v9.json",
 	"title": "Umbel workspace configuration, version 9",
-	"description": "umbel.toml read as JSON (D142, amended 2026-11-29: the phase 6 specification's configuration version 6 is version 9 under D170; the phase 6 specification section 2.1). Version 9 is version 8 with [backends.<id>], a postgres instance (host or socket, port, database, user, the runtime and admin roles' passwords as *_file or *_env, never a literal, ca_file, pool_size, statement_timeout_ms, and [backends.<id>.epochs] rotate_hours and recovery_days); [keyring] (kind files, single machines only, or postgres with [keyring.key_service], whose deletion_delay_days is required); [deployment] (instances single, the default, or shared, and state, the instance holding host state); store.max_freeze_minutes; spaces.<id>.backend, reserved before version 9, naming embedded (the default, built in) or a declared instance; and a collection's source (files, the default, or store). Nothing acts on these keys yet (phase 6 step 1): every space is still served from the embedded store. The host reads versions 1 to 8 as version 9 with every space embedded, no backends, no keyring, instances single, max_freeze_minutes 60 and every collection source files (workspace-config.v1.json to workspace-config.v8.json), refuses the keys version 9 adds before it (spaces.<id>.backend stays reserved there), and umbel init writes version 9. Rules that need more than a schema are checked when the host opens the workspace, each a WORKSPACE_CONFIG_INVALID naming the key: a space's backend and deployment.state name a declared instance; [keyring] is required when a space or the state names a postgres instance; key_service kind test exists only in builds with the testkit feature; instances shared needs every space on a postgres instance and every collection's source store; and every version 8 rule. umbel.toml read as JSON (D107; D212, the records host specification section 4.2). Version 8 is version 7 with limits.kind_records and limits.kind_postings, the records write quota: the most records, and the most postings (a record's distinct terms in each of its text fields, which a match's bound counts), that the records one principal last wrote may hold in one declared record kind of one space, each 1 to 1000000000. In a hosted mode (auth.mode oauth or gateway) a key not set is 50000 and 1000000; in mode none a key limits only when set. A put that would leave its principal past a limit, and would add to its use of it, is refused (RECORD_QUOTA_EXCEEDED) and writes nothing; a put that keeps or shrinks what the principal holds is admitted, even past a lowered limit, and store-records-reindex refuses nothing. The host reads versions 1 to 7 as version 8 with their mode's default quota (workspace-config.v1.json to workspace-config.v7.json), and refuses the two keys before version 8; umbel init writes version 8. umbel.toml read as JSON (D107; D180, the Ideas host-review specification sections 4, 6.1 and 6.5; D196, the component journal specification). Version 7 is version 6 with [plugins.<id>.journal], a component instance's journal mode set by the deployer (added in place 2026-11-17 by D188's rule: mode plain or digest, keep with digest only, and commands.<name> = { mode, keep } replacing them for one command; the host refuses it on any other kind and refuses a command name the manifest does not declare, each PLUGIN_CONFIG_INVALID at load); [person]: decision_ttl_s, the lifetime of every person decision begun on this host (60 to 86400 seconds, default 600), moved by each page the person is shown and never past 24 hours after the decision began; and [person.local], the person page served on a loopback address by umbel person page-serve for a workspace in auth.mode none, with no login: enabled (default false; only with auth.mode none, and only in a build with the auth feature), bind (a loopback address, default 127.0.0.1:7421) and public_origin (the page's https origin behind a TLS-terminating proxy on the same machine, not set by default). A space gains verified_levels, the levels of affirmation a call's verified_only admits: terminal, verified and local, each at most once, default [\"terminal\", \"verified\"]. The host reads versions 1 to 6 as version 7 with the default lifetime, no local page and the default verified_levels (workspace-config.v1.json to workspace-config.v6.json); umbel init writes version 7. Rules that need more than a schema are checked when the host opens the workspace, each a WORKSPACE_CONFIG_INVALID naming the key: person.local.enabled needs auth.mode none and the auth feature; person.local.public_origin's host is in its canonical form and its port has no leading zero; and every version 6 rule. umbel.toml read as JSON (D107, phase 5 specification section 2.2; D161, D166, the records host specification sections 3 and 9.2). Version 6 is version 5 with a space's person (the one person, human:<id>, whose decisions give standing in the space), verified_admits (what a call that asks for verified content only is given: affirmed, the default, or affirmed+attested) and [spaces.<id>.meaning] (the model the space's record lanes are matched by meaning with, the weight of the fused score and the k its gate counts within); a collection's own (its documents are the person's own; it needs the space's person) and speaker (which part of each document is the person's; with own only); [models] (the embedding models a space may name, none by default: static and onnx read pinned files from a directory of the workspace, http posts to an endpoint and so sends record text off the machine); and the records_write grant table's default_access (the access set of a new record of a declared kind: private, the default, or space). Version 5 is version 4 with [auth] (mode none, oauth or gateway; the scope prefix; identity namespaces with at most one person login each; issuers; the gateway), [http.tls], http.public_url and http.trusted_proxies (phase 5 step 3), [http.person] (phase 5 step 5b), [limits], [usage], [principal.equivalents], an access group's claim, and the memory_write grant table's editors, erasers, erase_approvals and erase_approval_window_s (sections 8.3 and 8.4). The host reads versions 1 to 5 as version 6 with no person, no own collection and no model (workspace-config.v1.json to workspace-config.v5.json); umbel init writes version 6. Every key but config_version has a default baked into the binary. Rules that need more than a schema are checked when the host opens the workspace, each a WORKSPACE_CONFIG_INVALID naming the key: a non-loopback http.bind needs a hosted mode and [http.tls]; http.public_url's host is one http.allowed_hosts admits and its path is http.path; every issuer and the gateway name a declared namespace, a person login's issuer is an issuer of its namespace, an issuer's iss is unique, an issuer serving a person login states access_tokens, the gateway's alias and iss are no issuer's; a gateway on a non-loopback bind needs client_cert_sha256 and client_auth = \"ca\", and pinned certificates need client_auth other than none; in a hosted mode principal.local_id and principal.on_behalf_of are <namespace>/<subject> for a declared namespace; each equivalent maps a principal no namespace can produce to one a namespace produces; a group claim names an issuer whose access tokens are accepted; usage.readers' groups are declared; a space's meaning.model is the id of a [models] table; a collection with own = true is not command-writable, which is to say no enabled instance's grants.content_write.allow covers it or covers a collection of any space whose root overlaps its root, as written or once resolved; and every version 4 rule.",
+	"description": "Version 9 also carries the auth profiles specification's keys (D236; that specification, sections 3.1, 5, 6.1 and 7): auth.scope_qualifier; an issuer's preset (better-auth or entra, which fills the keys the file leaves out, on any issuer; its services fill reaches any issuer whose access tokens are accepted); the claim profile's audience, token_types, token_id_claim, client_id_claim and scope_claims, only on an issuer of JWT access tokens; and a person login's scopes, claims_supported_check and assurance, the deployer's declared rules, beside or instead of the standard rule (acr_values with uv_amr, now both set or both absent). Versions 5 to 8 refuse each with \"needs config_version = 9\". Rules that need more than a schema are checked at open, each a WORKSPACE_CONFIG_INVALID naming the key: an issuer of JWT access tokens whose token_types admits JWT, or whose preset is entra, sets audience, and when token_types admits JWT the audience is not the client id of a person login at it; a login sets the standard rule, a declared rule, or both, where its issuer's preset may fill them; mode gateway refuses declared rules; and with no auth.scope_qualifier, an access-token issuer with the entra preset makes it http.public_url followed by /. Nothing acts on these keys yet (step U1). umbel.toml read as JSON (D142, amended 2026-11-29: the phase 6 specification's configuration version 6 is version 9 under D170; the phase 6 specification section 2.1). Version 9 is version 8 with [backends.<id>], a postgres instance (host or socket, port, database, user, the runtime and admin roles' passwords as *_file or *_env, never a literal, ca_file, pool_size, statement_timeout_ms, and [backends.<id>.epochs] rotate_hours and recovery_days); [keyring] (kind files, single machines only, or postgres with [keyring.key_service], whose deletion_delay_days is required); [deployment] (instances single, the default, or shared, and state, the instance holding host state); store.max_freeze_minutes; spaces.<id>.backend, reserved before version 9, naming embedded (the default, built in) or a declared instance; and a collection's source (files, the default, or store). Nothing acts on these keys yet (phase 6 step 1): every space is still served from the embedded store. The host reads versions 1 to 8 as version 9 with every space embedded, no backends, no keyring, instances single, max_freeze_minutes 60 and every collection source files (workspace-config.v1.json to workspace-config.v8.json), refuses the keys version 9 adds before it (spaces.<id>.backend stays reserved there), and umbel init writes version 9. Rules that need more than a schema are checked when the host opens the workspace, each a WORKSPACE_CONFIG_INVALID naming the key: a space's backend and deployment.state name a declared instance; [keyring] is required when a space or the state names a postgres instance; key_service kind test exists only in builds with the testkit feature; instances shared needs every space on a postgres instance and every collection's source store; and every version 8 rule. umbel.toml read as JSON (D107; D212, the records host specification section 4.2). Version 8 is version 7 with limits.kind_records and limits.kind_postings, the records write quota: the most records, and the most postings (a record's distinct terms in each of its text fields, which a match's bound counts), that the records one principal last wrote may hold in one declared record kind of one space, each 1 to 1000000000. In a hosted mode (auth.mode oauth or gateway) a key not set is 50000 and 1000000; in mode none a key limits only when set. A put that would leave its principal past a limit, and would add to its use of it, is refused (RECORD_QUOTA_EXCEEDED) and writes nothing; a put that keeps or shrinks what the principal holds is admitted, even past a lowered limit, and store-records-reindex refuses nothing. The host reads versions 1 to 7 as version 8 with their mode's default quota (workspace-config.v1.json to workspace-config.v7.json), and refuses the two keys before version 8; umbel init writes version 8. umbel.toml read as JSON (D107; D180, the Ideas host-review specification sections 4, 6.1 and 6.5; D196, the component journal specification). Version 7 is version 6 with [plugins.<id>.journal], a component instance's journal mode set by the deployer (added in place 2026-11-17 by D188's rule: mode plain or digest, keep with digest only, and commands.<name> = { mode, keep } replacing them for one command; the host refuses it on any other kind and refuses a command name the manifest does not declare, each PLUGIN_CONFIG_INVALID at load); [person]: decision_ttl_s, the lifetime of every person decision begun on this host (60 to 86400 seconds, default 600), moved by each page the person is shown and never past 24 hours after the decision began; and [person.local], the person page served on a loopback address by umbel person page-serve for a workspace in auth.mode none, with no login: enabled (default false; only with auth.mode none, and only in a build with the auth feature), bind (a loopback address, default 127.0.0.1:7421) and public_origin (the page's https origin behind a TLS-terminating proxy on the same machine, not set by default). A space gains verified_levels, the levels of affirmation a call's verified_only admits: terminal, verified and local, each at most once, default [\"terminal\", \"verified\"]. The host reads versions 1 to 6 as version 7 with the default lifetime, no local page and the default verified_levels (workspace-config.v1.json to workspace-config.v6.json); umbel init writes version 7. Rules that need more than a schema are checked when the host opens the workspace, each a WORKSPACE_CONFIG_INVALID naming the key: person.local.enabled needs auth.mode none and the auth feature; person.local.public_origin's host is in its canonical form and its port has no leading zero; and every version 6 rule. umbel.toml read as JSON (D107, phase 5 specification section 2.2; D161, D166, the records host specification sections 3 and 9.2). Version 6 is version 5 with a space's person (the one person, human:<id>, whose decisions give standing in the space), verified_admits (what a call that asks for verified content only is given: affirmed, the default, or affirmed+attested) and [spaces.<id>.meaning] (the model the space's record lanes are matched by meaning with, the weight of the fused score and the k its gate counts within); a collection's own (its documents are the person's own; it needs the space's person) and speaker (which part of each document is the person's; with own only); [models] (the embedding models a space may name, none by default: static and onnx read pinned files from a directory of the workspace, http posts to an endpoint and so sends record text off the machine); and the records_write grant table's default_access (the access set of a new record of a declared kind: private, the default, or space). Version 5 is version 4 with [auth] (mode none, oauth or gateway; the scope prefix; identity namespaces with at most one person login each; issuers; the gateway), [http.tls], http.public_url and http.trusted_proxies (phase 5 step 3), [http.person] (phase 5 step 5b), [limits], [usage], [principal.equivalents], an access group's claim, and the memory_write grant table's editors, erasers, erase_approvals and erase_approval_window_s (sections 8.3 and 8.4). The host reads versions 1 to 5 as version 6 with no person, no own collection and no model (workspace-config.v1.json to workspace-config.v5.json); umbel init writes version 6. Every key but config_version has a default baked into the binary. Rules that need more than a schema are checked when the host opens the workspace, each a WORKSPACE_CONFIG_INVALID naming the key: a non-loopback http.bind needs a hosted mode and [http.tls]; http.public_url's host is one http.allowed_hosts admits and its path is http.path; every issuer and the gateway name a declared namespace, a person login's issuer is an issuer of its namespace, an issuer's iss is unique, an issuer serving a person login states access_tokens, the gateway's alias and iss are no issuer's; a gateway on a non-loopback bind needs client_cert_sha256 and client_auth = \"ca\", and pinned certificates need client_auth other than none; in a hosted mode principal.local_id and principal.on_behalf_of are <namespace>/<subject> for a declared namespace; each equivalent maps a principal no namespace can produce to one a namespace produces; a group claim names an issuer whose access tokens are accepted; usage.readers' groups are declared; a space's meaning.model is the id of a [models] table; a collection with own = true is not command-writable, which is to say no enabled instance's grants.content_write.allow covers it or covers a collection of any space whose root overlaps its root, as written or once resolved; and every version 4 rule.",
 	"type": "object",
 	"required": ["config_version"],
 	"additionalProperties": false,
@@ -90,13 +90,13 @@
 						"pattern": "^[a-z][a-z0-9-]{0,62}$"
 					},
 					"verified_levels": {
-						"description": "The levels of affirmation a call's verified_only admits: terminal (the CLI's prompt), verified (the hosted person page) and local (the local person page), each at most once. Default [\"terminal\", \"verified\"].",
+						"description": "The levels of affirmation a call's verified_only admits: terminal (the CLI's prompt), verified (the hosted person page, under the standard rule), local (the local person page) and declared (the hosted person page, under a deployer's declared assurance rule; the auth profiles specification, 6.3), each at most once. Default [\"terminal\", \"verified\"].",
 						"type": "array",
 						"minItems": 1,
-						"maxItems": 3,
+						"maxItems": 4,
 						"uniqueItems": true,
 						"items": {
-							"enum": ["terminal", "verified", "local"]
+							"enum": ["terminal", "verified", "local", "declared"]
 						}
 					}
 				},
@@ -1315,10 +1315,10 @@
 			}
 		},
 		"personLogin": {
-			"description": "The namespace's person login (section 7.2): an OIDC confidential client at an issuer of the namespace. User verification is mandatory (owner decision 6): acr_values names classes requiring it, and uv_amr the RFC 8176 methods an ID token's amr must show. uv_amr may also name mfa, a passkey login, but only when every acr_values class is phishing-resistant, phr or phrh (D181).",
+			"description": "The namespace's person login (section 7.2): an OIDC confidential client at an issuer of the namespace. User verification is mandatory (owner decision 6): acr_values names classes requiring it, and uv_amr the RFC 8176 methods an ID token's amr must show. uv_amr may also name mfa, a passkey login, but only when every acr_values class is phishing-resistant, phr or phrh (D181). From version 9 (the auth profiles specification, 5 and 6.1), acr_values and uv_amr are the standard rule, set both or neither; assurance holds the deployer's declared rules, whose logins are recorded as declared; a login has the standard rule, a declared rule, or both, which its issuer's preset may fill (checked at open). scopes and claims_supported_check shape the request and the provider check.",
 			"type": "object",
 			"additionalProperties": false,
-			"required": ["issuer", "client_id", "client_secret_env", "acr_values", "uv_amr"],
+			"required": ["issuer", "client_id", "client_secret_env"],
 			"if": {
 				"required": ["uv_amr"],
 				"properties": {
@@ -1372,7 +1372,37 @@
 					"items": {
 						"enum": ["pin", "fpt", "face", "iris", "retina", "vbm", "mfa"]
 					}
+				},
+				"scopes": {
+					"description": "The scopes the authorization request asks for: 1 to 8 RFC 6749 scope tokens, each once, openid among them. Default [\"openid\"].",
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 8,
+					"uniqueItems": true,
+					"contains": {
+						"const": "openid"
+					},
+					"items": {
+						"type": "string",
+						"pattern": "^[\\u0021\\u0023-\\u005b\\u005d-\\u007e]+$"
+					}
+				},
+				"claims_supported_check": {
+					"description": "fail (the default) or warn: what auth.person does when the provider's claims_supported lacks a claim the rules read; a login lacking one is refused either way.",
+					"enum": ["fail", "warn"]
+				},
+				"assurance": {
+					"description": "The deployer's declared rules, tried in order after the standard rule, at most 8 (6.1). Refused in mode gateway (checked at open).",
+					"type": "array",
+					"maxItems": 8,
+					"items": {
+						"$ref": "#/$defs/assuranceRule"
+					}
 				}
+			},
+			"dependentRequired": {
+				"acr_values": ["uv_amr"],
+				"uv_amr": ["acr_values"]
 			}
 		},
 		"issuer": {
@@ -1467,6 +1497,41 @@
 				"access_tokens": {
 					"description": "Whether its access tokens are accepted and the protected-resource metadata names it. Required on an issuer that serves a person login (checked at open), false in mode gateway, true by default otherwise; false for an issuer that only serves a person login.",
 					"type": "boolean"
+				},
+				"preset": {
+					"description": "A provider preset (the auth profiles specification, 7): fills only the keys the file leaves out, here and in every person login at this issuer; never issuer or audience. Default none.",
+					"enum": ["better-auth", "entra"]
+				},
+				"audience": {
+					"description": "The aud a token must carry, byte for byte (2.1): 1 to 255 characters in %x21-7E. Default none: the resource, http.public_url. Required when token_types admits JWT, and with the entra preset (the API app's application (client) ID); when token_types admits JWT, never a person login's client id at this issuer.",
+					"type": "string",
+					"pattern": "^[\\u0021-\\u007e]{1,255}$"
+				},
+				"token_types": {
+					"description": "The header typ values admitted (2.1): at+jwt (at+jwt or application/at+jwt) and JWT. Default [\"at+jwt\"].",
+					"type": "array",
+					"minItems": 1,
+					"uniqueItems": true,
+					"items": {
+						"enum": ["at+jwt", "JWT"]
+					}
+				},
+				"token_id_claim": {
+					"description": "Default jti.",
+					"enum": ["jti", "uti"]
+				},
+				"client_id_claim": {
+					"description": "Default client_id.",
+					"enum": ["client_id", "azp", "appid"]
+				},
+				"scope_claims": {
+					"description": "The claims scopes are read from, in order (2.1). Default [\"scope\"].",
+					"type": "array",
+					"minItems": 1,
+					"uniqueItems": true,
+					"items": {
+						"enum": ["scope", "scp", "roles"]
+					}
 				}
 			},
 			"allOf": [
@@ -1484,13 +1549,88 @@
 						"properties": {
 							"access_tokens": {
 								"const": true
-							}
+							},
+							"audience": false,
+							"token_types": false,
+							"token_id_claim": false,
+							"client_id_claim": false,
+							"scope_claims": false
 						}
 					},
 					"else": {
 						"properties": {
 							"introspection": false
 						}
+					}
+				},
+				{
+					"description": "The claim profile applies only to an issuer whose access tokens are accepted (the auth profiles specification, 3.2).",
+					"if": {
+						"properties": {
+							"access_tokens": {
+								"const": false
+							}
+						},
+						"required": ["access_tokens"]
+					},
+					"then": {
+						"properties": {
+							"audience": false,
+							"token_types": false,
+							"token_id_claim": false,
+							"client_id_claim": false,
+							"scope_claims": false
+						}
+					}
+				},
+				{
+					"description": "An issuer whose token_types admits JWT names its own audience: an OpenID Connect ID token is typed JWT too (2.1 rule 7, 3.2).",
+					"if": {
+						"properties": {
+							"token_types": {
+								"contains": {
+									"const": "JWT"
+								}
+							}
+						},
+						"required": ["token_types"]
+					},
+					"then": {
+						"required": ["audience"]
+					}
+				},
+				{
+					"description": "The entra preset needs the API app's application (client) ID on an issuer of JWT access tokens (7.2).",
+					"if": {
+						"properties": {
+							"preset": {
+								"const": "entra"
+							}
+						},
+						"required": ["preset"],
+						"not": {
+							"anyOf": [
+								{
+									"properties": {
+										"access_tokens": {
+											"const": false
+										}
+									},
+									"required": ["access_tokens"]
+								},
+								{
+									"properties": {
+										"verify": {
+											"const": "introspection"
+										}
+									},
+									"required": ["verify"]
+								}
+							]
+						}
+					},
+					"then": {
+						"required": ["audience"]
 					}
 				}
 			]
@@ -1556,6 +1696,13 @@
 					"description": "Default umbel.",
 					"type": "string",
 					"pattern": "^[a-z][a-z0-9.-]{0,31}$"
+				},
+				"scope_qualifier": {
+					"description": "The prefix a provider names scopes by (the auth profiles specification, 2.2): 1 to 255 characters, none a space, a quote or a backslash. With it, published scopes are qualified, and a token's qualified scope is read bare. Default none, or, when an issuer whose access tokens are accepted (introspected or not) has the entra preset, http.public_url followed by /.",
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 255,
+					"pattern": "^[\\u0021\\u0023-\\u005b\\u005d-\\u007e]+$"
 				},
 				"filter_tools_by_scope": {
 					"description": "Default true.",
@@ -2288,6 +2435,71 @@
 							}
 						}
 					]
+				}
+			]
+		},
+		"assuranceRule": {
+			"description": "A declared rule (the auth profiles specification, 6.1): it matches when the ID token's acr_claim names one of acr_values and its amr holds every amr_all method and, when amr_any is not empty, one of those. Names are unique in the login (checked at open).",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["name", "acr_values"],
+			"properties": {
+				"name": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,31}$",
+					"not": {
+						"const": "standard"
+					}
+				},
+				"acr_claim": {
+					"description": "Default acr.",
+					"enum": ["acr", "acrs"]
+				},
+				"acr_values": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 8,
+					"uniqueItems": true,
+					"items": {
+						"type": "string",
+						"pattern": "^[\\u0021-\\u007e]{1,64}$"
+					}
+				},
+				"amr_all": {
+					"type": "array",
+					"maxItems": 8,
+					"uniqueItems": true,
+					"items": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9_-]{1,32}$"
+					}
+				},
+				"amr_any": {
+					"type": "array",
+					"maxItems": 8,
+					"uniqueItems": true,
+					"items": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9_-]{1,32}$"
+					}
+				}
+			},
+			"anyOf": [
+				{
+					"required": ["amr_all"],
+					"properties": {
+						"amr_all": {
+							"minItems": 1
+						}
+					}
+				},
+				{
+					"required": ["amr_any"],
+					"properties": {
+						"amr_any": {
+							"minItems": 1
+						}
+					}
 				}
 			]
 		}

@@ -75,6 +75,10 @@ pub use services::{
 pub use store::{CollectionInfo, CollectionMeta, ContentEntry, Reader, SpaceCx};
 /// The store types the methods take and return (phase 2 specification, section 3.3).
 pub use umbel_store;
+/// How a declared assurance rule proved a person (the auth profiles specification, 6.3): the
+/// store's type, which a `declared` assurance carries. Not the record lane's evidence
+/// (`umbel_store::lane::Evidence`).
+pub use umbel_store::Evidence;
 
 /// A plugin written against the SDK. One value serves every kind.
 pub trait Plugin: Send + Sync + 'static {

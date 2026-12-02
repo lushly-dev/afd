@@ -1,10 +1,13 @@
-//! Group `envelope`: the refusals of section 2.1, on every write path, and the `local` assurance
-//! that only envelope version 4 holds (the Ideas host-review specification, section 6.4).
+//! Group `envelope`: the refusals of section 2.1, on every write path, and the `local` and
+//! `declared` assurances that only envelope version 4 holds (the Ideas host-review
+//! specification, section 6.4; the auth profiles specification, 6.3).
 
 use serde_json::json;
 
 use super::{CaseResult, Ctx, Env, ensure_eq, everyone, expect_err, invalid, pass, samples};
-use crate::{Assurance, Authority, Confirmation, DocumentStore, Envelope, Expect, Origin, Source};
+use crate::{
+    Assurance, Authority, Confirmation, DocumentStore, Envelope, Evidence, Expect, Origin, Source,
+};
 
 pub(super) const CASES: &[(&str, super::CaseFn)] = &[
     ("origin_unspecified_is_refused", unspecified),
@@ -12,6 +15,7 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
     ("malformed_values_are_refused", malformed),
     ("reserved_fields_do_not_parse", reserved),
     ("a_local_assurance_needs_version_4", local_assurance),
+    ("a_declared_assurance_needs_version_4", declared_assurance),
 ];
 
 fn base() -> Envelope {
@@ -194,5 +198,71 @@ fn local_assurance(env: &Env<'_>) -> CaseResult {
         .ctx("get_record")?
         .ok_or("the version 3 record is not readable")?;
     ensure_eq(got.envelope, terminal, "the version 3 envelope reads back")?;
+    pass()
+}
+
+/// A login a declared rule proved (the auth profiles specification, 6.3).
+fn declared() -> Assurance {
+    Assurance::declared(
+        "work",
+        "2026-11-02T09:59:00Z",
+        "c1",
+        Evidence {
+            rule: "entra-passkey".to_owned(),
+            acr_claim: "acrs".to_owned(),
+            amr: vec!["fido".to_owned(), "mfa".to_owned()],
+        },
+    )
+}
+
+fn declared_assurance(env: &Env<'_>) -> CaseResult {
+    let s = env.fresh()?;
+    let d = &*s.stores.documents;
+    // Version 3 holds no `declared` assurance, on every write path.
+    refused(
+        d,
+        |e| *e = confirmed(3, declared()),
+        "a declared assurance in version 3",
+    )?;
+    // Nor does any version without its evidence, and a verified one never carries evidence.
+    refused(
+        d,
+        |e| {
+            let mut bare = declared();
+            bare.evidence = None;
+            *e = confirmed(4, bare);
+        },
+        "a declared assurance without evidence",
+    )?;
+    refused(
+        d,
+        |e| {
+            let evidence = declared().evidence;
+            let mut verified = Assurance::verified("work", "2026-11-02T09:59:00Z", "phr");
+            verified.evidence = evidence;
+            *e = confirmed(3, verified);
+        },
+        "a verified assurance with evidence",
+    )?;
+    // A version 4 envelope holding it is stored and read back as it was written.
+    let envelope = confirmed(4, declared());
+    d.put_record(
+        "suite",
+        "confirmed",
+        "declared",
+        json!({ "note": "turn the compost" }),
+        envelope.clone(),
+        Expect::Absent,
+    )
+    .ctx("put_record with a declared version 4 envelope")?;
+    let got = d
+        .get_record("suite", "confirmed", "declared", &everyone())
+        .ctx("get_record")?
+        .ok_or("the declared version 4 record is not readable")?;
+    ensure_eq(
+        got.envelope,
+        envelope,
+        "the declared version 4 envelope reads back",
+    )?;
     pass()
 }

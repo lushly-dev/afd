@@ -823,7 +823,9 @@ fn scan_v9(table: &Table, scan: &mut KeyScan) {
     }
 }
 
-/// Whether `key` is one configuration version 9 adds, for the message an older version gives it.
+/// Whether `key` is one configuration version 9 adds, for the message an older version gives it:
+/// phase 6's and the auth profiles specification's (`auth.scope_qualifier`, an issuer's `preset`
+/// and claim profile, a person login's `scopes`, `claims_supported_check` and `assurance`).
 /// `spaces.<id>.backend` is not: before version 9 it stays reserved, as it was.
 fn is_v9_key(key: &str) -> bool {
     let parts: Vec<&str> = key.split('.').collect();
@@ -832,6 +834,12 @@ fn is_v9_key(key: &str) -> bool {
         ["store", "max_freeze_minutes"]
         | ["spaces", _, "collections", _, "source"]
         | ["plugins", _, "grants", "records_write", "writers"] => true,
+        // The auth profiles specification's keys (3.1, 5; D236).
+        ["auth", key] => super::auth_profiles::AUTH_KEYS_V9.contains(key),
+        ["auth", "issuers", _, key] => super::auth_profiles::ISSUER_KEYS_V9.contains(key),
+        ["auth", "namespaces", _, "person", key] => {
+            super::auth_profiles::PERSON_KEYS_V9.contains(key)
+        }
         _ => false,
     }
 }

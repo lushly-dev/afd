@@ -76,7 +76,7 @@ async fn call_as(
 /// - `store-init` idempotence and secret hygiene,
 /// - uncertified refusal (`STORE_BACKEND_UNCERTIFIED`: operator details vs non-operator redaction,
 ///   and uniform `SPACE_NOT_READABLE` for hosted non-readers), while embedded spaces stay usable,
-/// - `store-certify` spawning `umbel store certify --child` (30 space groups, 211 cases, 0 skips),
+/// - `store-certify` spawning `umbel store certify --child` (30 space groups, 212 cases, 0 skips),
 ///   scratch schema cleanup, and secret hygiene,
 /// - end-to-end reads/writes on certified PG space + embedded space in one workspace,
 /// - operator-only backend, certification, epoch, and honest erasure horizon fields in
@@ -327,8 +327,15 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
             assert_eq!(cert_json["data"]["backend"], json!("pg"));
             assert_eq!(cert_json["data"]["scope"], json!("space"));
             assert_eq!(cert_json["data"]["outcome"], json!("passed"));
-            assert_eq!(cert_json["data"]["suite"]["cases"], json!(211));
-            assert_eq!(cert_json["data"]["suite"]["groups"], json!(30));
+            let (groups, cases) =
+                umbel_store::conformance::CertificationScope::Space.expected_suite_counts();
+            assert_eq!(
+                (groups, cases),
+                (30, 212),
+                "the space suite's registry counts"
+            );
+            assert_eq!(cert_json["data"]["suite"]["cases"], json!(cases));
+            assert_eq!(cert_json["data"]["suite"]["groups"], json!(groups));
             assert_eq!(cert_json["data"]["failures"], json!([]));
             assert_eq!(cert_json["data"]["skipped"], json!([]));
 

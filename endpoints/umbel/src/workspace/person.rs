@@ -53,11 +53,15 @@ pub enum AssuranceLevel {
     Verified,
     /// A form posted to the local person page, which has no login.
     Local,
+    /// A fresh login on the hosted person page that a deployer's declared assurance rule proved
+    /// (the auth profiles specification, 6.1 and 6.3; D185). Last, so the derived order of the
+    /// levels before it is unchanged. Nothing records it before that specification's step U3.
+    Declared,
 }
 
 impl AssuranceLevel {
     /// Every level, in the order above.
-    pub const ALL: [Self; 3] = [Self::Terminal, Self::Verified, Self::Local];
+    pub const ALL: [Self; 4] = [Self::Terminal, Self::Verified, Self::Local, Self::Declared];
 
     /// The configuration and record spelling.
     pub fn as_str(self) -> &'static str {
@@ -65,6 +69,7 @@ impl AssuranceLevel {
             Self::Terminal => "terminal",
             Self::Verified => "verified",
             Self::Local => "local",
+            Self::Declared => "declared",
         }
     }
 
@@ -75,7 +80,8 @@ impl AssuranceLevel {
 }
 
 /// The default `spaces.<id>.verified_levels`: a call's `verified_only` admits an affirmation made
-/// at a terminal or on the hosted page, and not one made on the local page.
+/// at a terminal or on the hosted page under the standard rule, and not one made on the local
+/// page or proven by a declared rule.
 pub const DEFAULT_VERIFIED_LEVELS: [AssuranceLevel; 2] =
     [AssuranceLevel::Terminal, AssuranceLevel::Verified];
 
@@ -296,7 +302,8 @@ fn public_origin(text: &str) -> Result<String, String> {
 }
 
 /// `verified_levels` of the space table `entry` (section 6.5): the default before version 7 or
-/// when absent; otherwise one to three levels, each once.
+/// when absent; otherwise one to four levels, each once. `declared` (the auth profiles
+/// specification, 6.3) is a version 9 value: an earlier version refuses it.
 pub(super) fn verified_levels(
     entry: &Table,
     key: &str,
@@ -306,13 +313,18 @@ pub(super) fn verified_levels(
         return Ok(DEFAULT_VERIFIED_LEVELS.to_vec());
     }
     let at = format!("{key}.verified_levels");
+    let levels_listed = if version >= 9 {
+        "\"terminal\", \"verified\", \"local\" or \"declared\""
+    } else {
+        "\"terminal\", \"verified\" or \"local\""
+    };
     let Some(names) = Reader::new(Some(entry), key).string_array("verified_levels")? else {
         return Ok(DEFAULT_VERIFIED_LEVELS.to_vec());
     };
     if names.is_empty() {
         return Err(WorkspaceError::config_invalid(
             &at,
-            "must name at least one level: \"terminal\", \"verified\" or \"local\"",
+            format!("must name at least one level: {levels_listed}"),
         ));
     }
     let mut levels = Vec::new();
@@ -320,9 +332,15 @@ pub(super) fn verified_levels(
         let Some(level) = AssuranceLevel::parse(name) else {
             return Err(WorkspaceError::config_invalid(
                 &at,
-                format!("entry `{name}` is not a level: \"terminal\", \"verified\" or \"local\""),
+                format!("entry `{name}` is not a level: {levels_listed}"),
             ));
         };
+        if level == AssuranceLevel::Declared && version < 9 {
+            return Err(WorkspaceError::config_invalid(
+                &at,
+                format!("entry `{name}` needs config_version = 9"),
+            ));
+        }
         if levels.contains(&level) {
             return Err(WorkspaceError::config_invalid(
                 &at,
@@ -370,6 +388,21 @@ mod tests {
             assert_eq!(AssuranceLevel::parse(level.as_str()), Some(level));
         }
         assert_eq!(AssuranceLevel::parse("Verified"), None);
+    }
+
+    #[test]
+    fn declared_comes_last_and_is_not_admitted_by_default() {
+        // The auth profiles specification, 6.3: the order of the three earlier levels is kept.
+        assert_eq!(AssuranceLevel::ALL.len(), 4);
+        assert_eq!(AssuranceLevel::ALL.last(), Some(&AssuranceLevel::Declared));
+        assert!(AssuranceLevel::Terminal < AssuranceLevel::Verified);
+        assert!(AssuranceLevel::Verified < AssuranceLevel::Local);
+        assert!(AssuranceLevel::Local < AssuranceLevel::Declared);
+        assert_eq!(
+            AssuranceLevel::parse("declared"),
+            Some(AssuranceLevel::Declared)
+        );
+        assert!(!DEFAULT_VERIFIED_LEVELS.contains(&AssuranceLevel::Declared));
     }
 
     #[test]

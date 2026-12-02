@@ -203,6 +203,9 @@ mod tests {
             introspection: None,
             access_tokens: true,
             ca_file: None,
+            preset: None,
+            profile: crate::workspace::ClaimProfileConfig::default(),
+            preset_filled: Vec::new(),
         }
     }
 

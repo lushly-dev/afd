@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://afd.dev/umbel/schemas/provenance-envelope.v4.json",
 	"title": "Umbel provenance envelope, version 4",
-	"description": "Version 3 with a third assurance, local (the Ideas host-review specification section 6.4, D180): a decision on the local person page, served on a loopback address for a workspace in auth.mode none with no login, which records only its level and method (local, local-page). It shows that something on the machine reached the page and posted its form, not that a person clicked. Version 4 is written only for an envelope whose confirmation carries a local assurance, and holds only that: every other envelope stays version 3, so every record written before stays byte-identical and a reader that knows only version 3 refuses a local envelope instead of misreading it. Every other field keeps version 3's meaning. Where a record came from (D71), version 3 (phase 5 section 2.4, D111, D115): version 2 with delegationChain given its meaning, the principal's chain at the write (outermost first, at most 8, empty when the call had no token or assertion), and confirmation gaining assurance, how the person who confirmed was proven: terminal (the CLI's check) or verified (the person page, with the namespace, the login's authTime and its acr). Every other field keeps version 2's meaning. Reserved, and refused by version 3: tenant (owner decision 14). Rows and lines written in versions 0 to 2 stay as written and are read in their own version; a document keeps its envelope version, since an applied document's decision trace is its proposal.",
+	"description": "The auth profiles specification (6.3, D187) adds a fourth assurance version 4 holds: declared, a decision on the person page after a login a deployer's declared assurance rule proved, with what verified records (the namespace, the login's authTime and its acr, the matched value of the rule's claim) and its evidence. An envelope holding it is written as version 4; one holding verified stays version 3, with no evidence. Version 3 with a third assurance, local (the Ideas host-review specification section 6.4, D180): a decision on the local person page, served on a loopback address for a workspace in auth.mode none with no login, which records only its level and method (local, local-page). It shows that something on the machine reached the page and posted its form, not that a person clicked. Version 4 is written only for an envelope whose confirmation carries a local assurance, and holds only that: every other envelope stays version 3, so every record written before stays byte-identical and a reader that knows only version 3 refuses a local envelope instead of misreading it. Every other field keeps version 3's meaning. Where a record came from (D71), version 3 (phase 5 section 2.4, D111, D115): version 2 with delegationChain given its meaning, the principal's chain at the write (outermost first, at most 8, empty when the call had no token or assertion), and confirmation gaining assurance, how the person who confirmed was proven: terminal (the CLI's check) or verified (the person page, with the namespace, the login's authTime and its acr). Every other field keeps version 2's meaning. Reserved, and refused by version 3: tenant (owner decision 14). Rows and lines written in versions 0 to 2 stay as written and are read in their own version; a document keeps its envelope version, since an applied document's decision trace is its proposal.",
 	"type": "object",
 	"required": [
 		"version",
@@ -263,7 +263,7 @@
 			]
 		},
 		"confirmation": {
-			"description": "Filled only by the host: who vouched for the record, when, the authority it had before, and how that person was proven, which in version 4 is always on the local page. Never null in version 4.",
+			"description": "Filled only by the host: who vouched for the record, when, the authority it had before, and how that person was proven, which in version 4 is always on the local page or under a declared rule. Never null in version 4.",
 			"type": "object",
 			"required": ["by", "at", "priorAuthority", "assurance"],
 			"additionalProperties": false,
@@ -279,7 +279,14 @@
 					"$ref": "#/$defs/authority"
 				},
 				"assurance": {
-					"$ref": "#/$defs/localAssurance"
+					"oneOf": [
+						{
+							"$ref": "#/$defs/localAssurance"
+						},
+						{
+							"$ref": "#/$defs/declaredAssurance"
+						}
+					]
 				}
 			}
 		},
@@ -351,6 +358,64 @@
 				},
 				"method": {
 					"const": "local-page"
+				}
+			}
+		},
+		"declaredAssurance": {
+			"description": "A decision on the person page after a login a declared rule proved (the auth profiles specification, 6.3).",
+			"type": "object",
+			"required": ["level", "method", "namespace", "authTime", "acr", "evidence"],
+			"additionalProperties": false,
+			"properties": {
+				"level": {
+					"const": "declared"
+				},
+				"method": {
+					"const": "person-page"
+				},
+				"namespace": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,31}$"
+				},
+				"authTime": {
+					"description": "The ID token's auth_time, ISO 8601 UTC.",
+					"type": "string",
+					"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+				},
+				"acr": {
+					"description": "The matched value of the rule's claim.",
+					"type": "string",
+					"pattern": "^[^\\s\\u0000-\\u001f\\u007f-\\u009f]{1,255}$"
+				},
+				"evidence": {
+					"$ref": "#/$defs/evidence"
+				}
+			}
+		},
+		"evidence": {
+			"description": "How a declared assurance rule proved the person (the auth profiles specification, 6.3): the rule's name, the claim its class was read from, and the ID token's amr, its first 16 strings of 1 to 32 characters in %x21-7E in token order. The standard rule records no evidence.",
+			"type": "object",
+			"required": ["rule", "acrClaim", "amr"],
+			"additionalProperties": false,
+			"properties": {
+				"rule": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,31}$",
+					"not": {
+						"const": "standard"
+					}
+				},
+				"acrClaim": {
+					"enum": ["acr", "acrs"]
+				},
+				"amr": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 16,
+					"items": {
+						"type": "string",
+						"pattern": "^[\\u0021-\\u007e]{1,32}$"
+					}
 				}
 			}
 		}

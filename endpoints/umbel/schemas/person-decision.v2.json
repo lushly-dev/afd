@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://afd.dev/umbel/schemas/person-decision.v2.json",
 	"title": "Umbel person decision, version 2",
-	"description": "Version 1 (phase 5 section 7.2, D115) with what the Ideas host-review specification adds (sections 3, 4 and 6, D180): pages, each page of a paged preview the page rendered, with the SHA-256 of what it showed and the ids of its items; excluded, the item ids the person unchecked before confirming, final on Approve and told to the run, never part of the input or its digest; and the level local, a decision on the local person page served on a loopback address with no login, which records no authTime or acr and is for the local person (namespace local, no issuer, no client). A decision's expiry moves to each render's time plus person.decision_ttl_s, at most 24 hours after createdAt. A version 1 row reads as version 2 with no pages and nothing excluded. One decision a person makes on the person page, in state/shared/person.sqlite3 (phase 5 section 7.2, D115). HumanRelay::begin over MCP, or the CLI, writes it pending; the page records the decision after a fresh login with user verification whose subject is for.subject in for.namespace; the retry spends it once and runs the call with humanPresent set when every field of for equals the retrying caller's and the input digest matches. It holds no text: only the preview's declared properties, which manifest version 5 requires to be in the gated command's journal.keep (ids), and the SHA-256 of the preview the page rendered from the live store. An expired decision keeps status pending past expires and is refused (PERSON_DECISION_EXPIRED at the CLI; over MCP the relay asks again); rows are purged an hour after expiry, with secure_delete. The URL https://<public host><path>/d/<id> holds no identity.",
+	"description": "The auth profiles specification (6.3, D187) adds the level declared, a decision on the person page after a login a deployer's declared assurance rule proved, which records its authTime and acr (the matched value of the rule's claim) and, in evidence, how the rule proved it; evidence is present only on a decided declared decision, so a decision under the standard rule is byte-identical to before. Version 1 (phase 5 section 7.2, D115) with what the Ideas host-review specification adds (sections 3, 4 and 6, D180): pages, each page of a paged preview the page rendered, with the SHA-256 of what it showed and the ids of its items; excluded, the item ids the person unchecked before confirming, final on Approve and told to the run, never part of the input or its digest; and the level local, a decision on the local person page served on a loopback address with no login, which records no authTime or acr and is for the local person (namespace local, no issuer, no client). A decision's expiry moves to each render's time plus person.decision_ttl_s, at most 24 hours after createdAt. A version 1 row reads as version 2 with no pages and nothing excluded. One decision a person makes on the person page, in state/shared/person.sqlite3 (phase 5 section 7.2, D115). HumanRelay::begin over MCP, or the CLI, writes it pending; the page records the decision after a fresh login with user verification whose subject is for.subject in for.namespace; the retry spends it once and runs the call with humanPresent set when every field of for equals the retrying caller's and the input digest matches. It holds no text: only the preview's declared properties, which manifest version 5 requires to be in the gated command's journal.keep (ids), and the SHA-256 of the preview the page rendered from the live store. An expired decision keeps status pending past expires and is refused (PERSON_DECISION_EXPIRED at the CLI; over MCP the relay asks again); rows are purged an hour after expiry, with secure_delete. The URL https://<public host><path>/d/<id> holds no identity.",
 	"type": "object",
 	"required": [
 		"version",
@@ -173,7 +173,7 @@
 					"type": "null"
 				},
 				{
-					"enum": ["verified", "local"]
+					"enum": ["verified", "local", "declared"]
 				}
 			]
 		},
@@ -199,6 +199,9 @@
 					"pattern": "^[^\\s\\u0000-\\u001f\\u007f-\\u009f]{1,255}$"
 				}
 			]
+		},
+		"evidence": {
+			"$ref": "#/$defs/evidence"
 		},
 		"previewHash": {
 			"description": "sha256 of the preview the page rendered; the preview itself is never stored.",
@@ -286,7 +289,7 @@
 						"type": "string"
 					},
 					"level": {
-						"enum": ["verified", "local"]
+						"enum": ["verified", "local", "declared"]
 					},
 					"previewHash": {
 						"type": "string"
@@ -348,6 +351,42 @@
 					}
 				}
 			}
+		},
+		{
+			"description": "A decision a declared rule proved records the login and how the rule proved it.",
+			"if": {
+				"properties": {
+					"level": {
+						"const": "declared"
+					}
+				},
+				"required": ["level"]
+			},
+			"then": {
+				"required": ["evidence"],
+				"properties": {
+					"authTime": {
+						"type": "string"
+					},
+					"acr": {
+						"type": "string"
+					}
+				}
+			}
+		},
+		{
+			"description": "Only a declared decision carries evidence.",
+			"if": {
+				"required": ["evidence"]
+			},
+			"then": {
+				"properties": {
+					"level": {
+						"const": "declared"
+					}
+				},
+				"required": ["level"]
+			}
 		}
 	],
 	"$defs": {
@@ -375,6 +414,33 @@
 			"description": "An item's id: 1 to 64 letters, digits, '.', '_' and '-', unique across the decision's pages.",
 			"type": "string",
 			"pattern": "^[A-Za-z0-9._-]{1,64}$"
+		},
+		"evidence": {
+			"description": "How a declared assurance rule proved the person (the auth profiles specification, 6.3): the rule's name, the claim its class was read from, and the ID token's amr, its first 16 strings of 1 to 32 characters in %x21-7E in token order. The standard rule records no evidence.",
+			"type": "object",
+			"required": ["rule", "acrClaim", "amr"],
+			"additionalProperties": false,
+			"properties": {
+				"rule": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,31}$",
+					"not": {
+						"const": "standard"
+					}
+				},
+				"acrClaim": {
+					"enum": ["acr", "acrs"]
+				},
+				"amr": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 16,
+					"items": {
+						"type": "string",
+						"pattern": "^[\\u0021-\\u007e]{1,32}$"
+					}
+				}
+			}
 		}
 	}
 }
