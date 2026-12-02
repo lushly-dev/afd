@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from afd.server.frontmatter import FrontmatterError, parse_frontmatter
@@ -209,3 +211,112 @@ def test_names_the_line_of_a_repeated_key():
         parse_frontmatter("---\na: 1\na: |\n  text\n---\n")
     with pytest.raises(FrontmatterError, match=r'repeats the key "b" \(line 4\)'):
         parse_frontmatter("---\nx:\n  b: 1\n  b: 2\n---\n")
+
+
+# YAML 1.2 where PyYAML follows YAML 1.1 or is lenient (#3644). As above, the answers are the ones
+# Rust's saphyr-parser and TypeScript's yaml agree on.
+@pytest.mark.parametrize(
+    ("yaml_text", "expected"),
+    [
+        # In flow context `?` and `:` are indicators only before whitespace.
+        ("{?name: v}", {"?name": "v"}),
+        ("{? ?name: v}", {"?name": "v"}),
+        ("{? name: v}", {"name": "v"}),
+        ("{a: :x, b: x?y}", {"a": ":x", "b": "x?y"}),
+        ("a: [b\n ? more]", {"a": ["b ? more"]}),
+        ("a: [-?, ::x]", {"a": ["-?", "::x"]}),
+        # After a quoted key `:` needs nothing after it.
+        ("{\"a\":b, 'c' :d}", {"a": "b", "c": "d"}),
+        ("{a:b}", {"a:b": None}),
+        # An implicit key may run over lines in a flow mapping.
+        ("a: {'x\n  y': v}", {"a": {"x y": "v"}}),
+        ("a: {x\n  y: v}", {"a": {"x y": "v"}}),
+        ("a: {x\n : v}", {"a": {"x": "v"}}),
+        # Comment and empty lines, and the line that closes a flow collection, need no indentation.
+        ("a: [x,\n# c\n\n  y]", {"a": ["x", "y"]}),
+        ("a: [\n  x\n]", {"a": ["x"]}),
+        ("a:\n  b: {\n    c: d\n  }", {"a": {"b": {"c": "d"}}}),
+        ("{\na: b\n}", {"a": "b"}),
+        ("a: 'x\n\n y'", {"a": "x\ny"}),
+        ("a:\n- |\n x", {"a": ["x\n"]}),
+        ("a:\n |\n x", {"a": "x\n"}),
+        ("a: [] # c", {"a": []}),
+        ("a: x#y", {"a": "x#y"}),
+        # An empty block scalar's spaces are no indentation for the next key to miss.
+        ("a: |\n   \nb: 1", {"a": "", "b": 1}),
+    ],
+)
+def test_reads_flow_context_as_yaml_12(yaml_text: str, expected: dict):
+    assert parse_frontmatter(f"---\n{yaml_text}\n---\n") == expected
+
+
+@pytest.mark.parametrize(
+    "yaml_text",
+    [
+        # A flow collection's lines are indented past the block it is in.
+        "a: {\nx: 2}",
+        "a: [\ny]",
+        "a:\n  b: [x,\n  y]",
+        "a:\n  b: [x,\n ]",
+        "a: [{\n}]",
+        # Also in the middle of a plain scalar, where Rust accepts it and TypeScript does not.
+        "a: [x\ny]",
+        # So are a quoted scalar's, its closing quote's included.
+        "a: 'x\ny'",
+        "a:\n  h: 'i\n j'",
+        'a: "x\n"',
+        'a: "x\\\ny"',
+        "a: ['x\n\t\n y']",
+        # And a block scalar's header.
+        "a:\n|\n  f: g",
+        "a:\n-\n>",
+        # A leading empty line with more spaces than the content.
+        "a: |\n   \n x",
+        # A comment needs whitespace before it.
+        "a: []#x",
+        "a: 'x'#y",
+        "{#e: x}",
+        # An implicit key is on one line outside a flow mapping.
+        "a: ['x\n  y': v]",
+        "a: [{}, ['x\n  y': v]]",
+        "'x\n y': v",
+    ],
+)
+def test_refuses_what_yaml_12_refuses(yaml_text: str):
+    with pytest.raises(FrontmatterError, match="not valid YAML"):
+        parse_frontmatter(f"---\n{yaml_text}\n---\n")
+
+
+@pytest.mark.parametrize("ch", ["\x85", "\u2028", "\u2029"])
+def test_reads_yaml_11_line_breaks_as_characters(ch: str):
+    # YAML 1.2 breaks lines only at LF and CR. The private-use character checks that the one these
+    # are hidden behind while parsing is not one the text holds.
+    parsed = parse_frontmatter(
+        f'---\na: "x{ch} y\ue000"\nb: p{ch}q # c{ch}d: 1\nc: [r{ch}s]\nt: |\n  u{ch}v\n---\n'
+    )
+    assert parsed == {"a": f"x{ch} y\ue000", "b": f"p{ch}q", "c": [f"r{ch}s"], "t": f"u{ch}v\n"}
+
+
+def test_restores_only_the_characters_it_hid():
+    # Escapes, and characters already there, keep their values beside a hidden U+2028.
+    assert parse_frontmatter(
+        '---\n"\\uE000": "\\U0000E001 \\L"\n"\u2028": "\ue002" # \u2028\n---\n'
+    ) == {"\ue000": "\ue001 \u2028", "\u2028": "\ue002"}
+    # Past the private-use characters, the next PyYAML reads as text are the supplementary ones: it
+    # refuses U+FFFE.
+    private = "".join(map(chr, range(0xE000, 0xFFFE)))
+    assert parse_frontmatter(f"---\na: b # {private}\u2028\n---\n") == {"a": "b"}
+
+
+@pytest.mark.parametrize("escape", ["\\U00110000", "\\UFFFFFFFF"])
+def test_refuses_an_escape_past_unicode(escape: str):
+    with pytest.raises(FrontmatterError, match="not valid YAML"):
+        parse_frontmatter(f'---\na: "{escape}"\n---\n')
+
+
+def test_a_collection_as_a_flow_mapping_key_is_refused_without_reading_all_of_it():
+    # Each `{` may start an implicit key; holding them all back would take quadratic time.
+    started = time.monotonic()
+    with pytest.raises(FrontmatterError):
+        parse_frontmatter("---\na: " + "{" * 20_000 + "\n---\n")
+    assert time.monotonic() - started < 10

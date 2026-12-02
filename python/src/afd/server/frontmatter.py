@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import re
+from itertools import chain
 from typing import Any
 
 MAX_FRONTMATTER_DEPTH = 64
@@ -104,20 +105,41 @@ _BREAKS = "\r\n\x85\u2028\u2029"
 
 
 def _yaml12_loader(yaml: Any) -> Any:
-    """PyYAML's ``SafeLoader`` with YAML 1.2's tab rule (YAML 1.2.2, sections 6.1 to 6.3).
+    """PyYAML's ``SafeLoader`` with YAML 1.2's rules where PyYAML follows YAML 1.1 or is lenient.
 
-    PyYAML follows YAML 1.1 and refuses a tab anywhere between tokens. YAML 1.2 lets a tab separate
-    tokens (``a:<TAB>b``, ``{?<TAB>key: value}``) and sit inside a plain scalar, but a line's
+    Tabs (YAML 1.2.2, sections 6.1 to 6.3): PyYAML refuses a tab anywhere between tokens. YAML 1.2
+    lets a tab separate tokens (``a:<TAB>b``, ``{?<TAB>key: value}``) and sit inside a plain scalar, but a line's
     indentation is spaces only. So this loader skips a tab between tokens and, as PyYAML's own
     ``scan_to_next_token`` comment proposes, lets no simple key or sequence entry start after one in
     block context; and it refuses a tab before content on a line whose leading spaces do not
     already reach the indentation, as YAML 1.2 does.
+
+    Indentation (sections 7 and 8): PyYAML ignores it inside flow collections and quoted scalars. In
+    YAML 1.2 each of their lines with content is indented past the block they are in, and so is a
+    block scalar's header.
+
+    Flow context (section 7.3.3 and 7.4): PyYAML takes every ``?`` and ``:`` for an indicator. In
+    YAML 1.2 each is one only before whitespace (``:`` also before a flow indicator, or after a
+    quoted or flow-collection key), and otherwise belongs to a plain scalar: ``{?name: v}`` has the
+    key ``?name``. Comments (section 6.6) need whitespace before their ``#``.
     """
     global _LOADER
     if _LOADER is not None:
         return _LOADER
 
     class Yaml12Loader(yaml.SafeLoader):  # type: ignore[misc]  # PyYAML is imported lazily
+        # The number of tokens once the last quoted scalar or flow collection ended: a `:` fetched
+        # at that count follows a JSON-like key.
+        _json_key_end = -1
+
+        def __init__(self, stream: Any) -> None:
+            # The flow levels that are mappings, not sequences.
+            self._mapping_levels: set[int] = set()
+            super().__init__(stream)
+
+        def _tokens_fetched(self) -> int:
+            return int(self.tokens_taken) + len(self.tokens)
+
         def _next_content(self) -> str:
             # The first character after the spaces and tabs ahead.
             length = 0
@@ -127,12 +149,19 @@ def _yaml12_loader(yaml: Any) -> Any:
 
         def _refuse_tab_indentation(self, spaces: int, required: int) -> None:
             # A tab before content, with fewer leading spaces than the indentation needs.
-            length = 0
-            while self.peek(length) in " \t":
-                length += 1
-            if spaces < required and self.peek(length) not in "#\0" + _BREAKS:
+            if spaces < required and self._next_content() not in "#\0" + _BREAKS:
                 raise yaml.scanner.ScannerError(
                     None, None, "found a tab character used as indentation", self.get_mark()
+                )
+
+        def _check_flow_line(self, spaces: int) -> None:
+            # A line of a flow collection, at its content: indented past the block it is in, all
+            # but the one that closes the outermost, which may sit at the block's own indentation.
+            content = self._next_content()
+            closing = self.flow_level == 1 and content in "]}"
+            if spaces < self.indent + (not closing) and content not in "#\0" + _BREAKS:
+                raise yaml.scanner.ScannerError(
+                    None, None, "found a flow collection line indented too little", self.get_mark()
                 )
 
         def scan_to_next_token(self) -> None:
@@ -142,21 +171,21 @@ def _yaml12_loader(yaml: Any) -> Any:
             while not found:
                 leading = self.column == 0
                 spaces = 0
-                while self.peek() in " \t":
-                    if self.peek() == " ":
-                        spaces += leading
-                    else:
-                        if leading:
-                            # A flow collection's lines are indented past their block as well,
-                            # all but the one that closes the outermost, which may sit at the
-                            # block's own.
-                            closing = self.flow_level == 1 and self._next_content() in "]}"
-                            self._refuse_tab_indentation(spaces, self.indent + (not closing))
-                            leading = False
-                        if not self.flow_level:
-                            self.allow_simple_key = False
+                while leading and self.peek() == " ":
                     self.forward()
-                if self.peek() == "#":
+                    spaces += 1
+                if leading and self.flow_level:
+                    self._check_flow_line(spaces)
+                elif leading and self.peek() == "\t":
+                    self._refuse_tab_indentation(spaces, self.indent + 1)
+                while self.peek() in " \t":
+                    if self.peek() == "\t" and not self.flow_level:
+                        self.allow_simple_key = False
+                    self.forward()
+                # A comment's `#` starts a line or follows whitespace; any other starts no token.
+                if self.peek() == "#" and (
+                    self.column == 0 or self.buffer[self.pointer - 1] in " \t"
+                ):
                     while self.peek() not in "\0" + _BREAKS:
                         self.forward()
                 if self.scan_line_break():
@@ -194,11 +223,13 @@ def _yaml12_loader(yaml: Any) -> Any:
                     if self._document_marker():
                         return None
                     continue
-                if rest:
+                if self.flow_level:
+                    self._check_flow_line(spaces)
+                elif rest:
                     # A tab after the continuation's spaces separates once they reach the
                     # scalar's indentation; before that it stands in for indentation.
                     self._refuse_tab_indentation(spaces, indent)
-                    self.forward(rest)
+                self.forward(rest)
                 break
             chunks = []
             if line_break != "\n":
@@ -208,12 +239,111 @@ def _yaml12_loader(yaml: Any) -> Any:
             chunks.extend(breaks)
             return chunks
 
+        def scan_plain(self) -> Any:
+            # PyYAML's own, but a `?` in flow context is a character like any other.
+            chunks: list[str] = []
+            start_mark = end_mark = self.get_mark()
+            indent = self.indent + 1
+            spaces: list[str] = []
+            ends = "\0 \t" + _BREAKS
+            closers = ",[]{}" if self.flow_level else ""
+            while self.peek() != "#":
+                length = 0
+                while (ch := self.peek(length)) not in ends + closers and not (
+                    ch == ":" and self.peek(length + 1) in ends + closers
+                ):
+                    length += 1
+                if not length:
+                    break
+                self.allow_simple_key = False
+                chunks.extend(spaces)
+                chunks.append(self.prefix(length))
+                self.forward(length)
+                end_mark = self.get_mark()
+                spaces = self.scan_plain_spaces(indent, start_mark)
+                if not spaces or (not self.flow_level and self.column < indent):
+                    break
+            return yaml.ScalarToken("".join(chunks), True, start_mark, end_mark)
+
         def check_plain(self) -> bool:
-            # YAML 1.2: in flow context `-` starts a plain scalar only before a character that can
-            # continue one, never a flow indicator, so `{? -}` and `[-]` are refused.
-            if self.flow_level and self.peek() == "-" and self.peek(1) in ",[]{}":
-                return False
+            # `-`, `?` and `:` start a plain scalar only before a character that can continue one,
+            # which in flow context excludes the flow indicators: `{? -}` and `[-]` are refused.
+            if self.peek() in "-?:":
+                return self.peek(1) not in "\0 \t" + _BREAKS + (",[]{}" if self.flow_level else "")
             return bool(super().check_plain())
+
+        def check_key(self) -> bool:
+            return self.peek(1) in "\0 \t" + _BREAKS
+
+        def check_value(self) -> bool:
+            if self.peek(1) in "\0 \t" + _BREAKS:
+                return True
+            return bool(self.flow_level) and (
+                self.peek(1) in ",[]{}" or self._json_key_end == self._tokens_fetched()
+            )
+
+        def fetch_flow_scalar(self, style: str) -> None:
+            super().fetch_flow_scalar(style)
+            self._json_key_end = self._tokens_fetched()
+
+        def fetch_flow_collection_start(self, token_class: Any) -> None:
+            super().fetch_flow_collection_start(token_class)
+            if token_class is yaml.FlowMappingStartToken:
+                self._mapping_levels.add(self.flow_level)
+
+        def stale_possible_simple_keys(self) -> None:
+            # An implicit key is on one line, except directly in a flow mapping, where PyYAML drops
+            # it at the line break: `{'x<newline> y': v}`. Kept only as the last token, a scalar, so
+            # that a collection there never holds back the tokens inside it.
+            last = self._tokens_fetched() - 1
+            kept = {
+                level: key
+                for level, key in self.possible_simple_keys.items()
+                if level in self._mapping_levels and key.token_number == last
+            }
+            super().stale_possible_simple_keys()
+            self.possible_simple_keys.update(kept)
+
+        def fetch_flow_collection_end(self, token_class: Any) -> None:
+            self._mapping_levels.discard(self.flow_level)
+            super().fetch_flow_collection_end(token_class)
+            self._json_key_end = self._tokens_fetched()
+
+        def scan_flow_scalar_breaks(self, double: bool, start_mark: Any) -> Any:
+            # PyYAML's own, but a quoted scalar's lines are indented past the block it is in: each
+            # with content, and an empty one may not use a tab for it.
+            chunks: list[str] = []
+            while True:
+                if self._document_marker():
+                    raise yaml.scanner.ScannerError(
+                        "while scanning a quoted scalar",
+                        start_mark,
+                        "found unexpected document separator",
+                        self.get_mark(),
+                    )
+                spaces = 0
+                while self.peek() == " ":
+                    self.forward()
+                    spaces += 1
+                if spaces <= self.indent and self.peek() not in "\0" + _BREAKS:
+                    raise yaml.scanner.ScannerError(
+                        "while scanning a quoted scalar",
+                        start_mark,
+                        "found a line indented too little",
+                        self.get_mark(),
+                    )
+                while self.peek() in " \t":
+                    self.forward()
+                if self.peek() not in _BREAKS:
+                    return chunks
+                chunks.append(self.scan_line_break())
+
+        def fetch_block_scalar(self, style: str) -> None:
+            if self.column <= self.indent:
+                raise yaml.scanner.ScannerError(
+                    None, None, "found a block scalar indented too little", self.get_mark()
+                )
+            super().fetch_block_scalar(style)
 
         def scan_block_scalar_indicators(self, start_mark: Any) -> Any:
             # PyYAML's own, but a tab may follow the indicators, as a space may (`>-<TAB># note`).
@@ -267,6 +397,14 @@ def _yaml12_loader(yaml: Any) -> Any:
                 raise yaml.scanner.ScannerError(
                     None, None, "found a tab character used as indentation", self.get_mark()
                 )
+            # Nor may a leading empty line hold more spaces than that first content line.
+            if self.indent < self.column < max_indent:
+                raise yaml.scanner.ScannerError(
+                    None,
+                    None,
+                    "found a block scalar's empty line indented too far",
+                    self.get_mark(),
+                )
             return chunks, max_indent, end_mark
 
         def _document_marker(self) -> bool:
@@ -275,6 +413,29 @@ def _yaml12_loader(yaml: Any) -> Any:
 
     _LOADER = Yaml12Loader
     return _LOADER
+
+
+_HEX_ESCAPE_RE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))")
+
+
+def _hide_yaml11_breaks(text: str) -> tuple[str, dict[int, int]]:
+    """``text`` with U+0085, U+2028 and U+2029 replaced, and the table that restores them.
+
+    YAML 1.1, and so PyYAML, breaks lines at them; in YAML 1.2 (section 5.4) they are characters like
+    any other. Each becomes a private-use or supplementary character, which PyYAML reads as text,
+    that ``text`` neither holds nor writes as an escape (``"\ue000"``), so restoring it changes
+    nothing else.
+    """
+    present = [ch for ch in "\x85\u2028\u2029" if ch in text]
+    if not present:
+        return text, {}
+    used = {ord(ch) for ch in set(text)}
+    used.update(int("".join(digits), 16) for digits in _HEX_ESCAPE_RE.findall(text))
+    unused = (cp for cp in chain(range(0xE000, 0xF900), range(0x10000, 0x110000)) if cp not in used)
+    hidden = dict(zip(map(ord, present), unused, strict=False))
+    if len(hidden) < len(present):
+        raise FrontmatterError("the frontmatter holds too many different characters to read")
+    return text.translate(hidden), {new: old for old, new in hidden.items()}
 
 
 def parse_frontmatter(text: str) -> dict[str, Any]:
@@ -291,7 +452,7 @@ def parse_frontmatter(text: str) -> dict[str, Any]:
             "Install with: pip install afd[server]"
         ) from exc
 
-    yaml_text = _extract_yaml(text)
+    yaml_text, hidden = _hide_yaml11_breaks(_extract_yaml(text))
 
     # Explicit frame stack so deeply nested input can never hit Python's recursion limit.
     # Each frame is either ("seq", list) or ("map", dict, pending_key_or_sentinel).
@@ -367,12 +528,14 @@ def parse_frontmatter(text: str) -> dict[str, Any]:
                 frame = stack.pop()
                 push_value(frame[1])
             elif isinstance(event, yaml.ScalarEvent):
-                resolved = _resolve_core_scalar(event.value, event.style)
+                value = event.value.translate(hidden) if hidden else event.value
+                resolved = _resolve_core_scalar(value, event.style)
                 # The line in SKILL.md: the YAML starts on line 2, after the opening ---.
                 push_value(resolved, event.start_mark.line + 2)
     except FrontmatterError:
         raise
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError, OverflowError) as exc:
+        # PyYAML lets `chr` fail on an escape past U+10FFFF, such as "\U00110000".
         first_line = str(exc).splitlines()[0] if str(exc) else "syntax error"
         raise FrontmatterError(f"the frontmatter is not valid YAML: {first_line}") from exc
 
