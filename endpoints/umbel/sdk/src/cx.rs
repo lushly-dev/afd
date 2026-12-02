@@ -205,7 +205,7 @@ pub enum HostError {
     /// The answer would exceed a cap.
     TooLarge(String),
     /// A compare-and-set or revision check failed and nothing was written. `current` is the
-    /// current content hash, or the current revision for an applied revision.
+    /// current content hash, or the current revision for `Expect::Rev` and an applied revision.
     Conflict {
         /// What the store holds now.
         current: Option<String>,

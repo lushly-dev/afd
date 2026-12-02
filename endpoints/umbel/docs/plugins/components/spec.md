@@ -724,7 +724,7 @@ component manifests (`umbel-plugin.toml`, `manifests/component.toml`) declare bo
 Applies across `components-brief`, `components-pattern-open`, and `components-pattern-list` so Section 10's security
 rule ("`minimum_basis = "observed"` serves no authored text at all") holds for pattern content:
 
-- **Authored pattern text (`useWhen`, `avoidWhen`, `customize`, and `ungated` `keep` statements):** carry `authored`
+- **Authored pattern text (`useWhen`, `avoidWhen`, `customize`, `ungated` `keep` statements, and copy `changeNote`):** carry `authored`
   strength. Whenever `minimum_basis` is stronger than `authored` (`declared`, `observed`, or `verified`), these
   statements are omitted from `content.patterns` and `content.pattern` and counted in `omitted`
   `{ "reason": "minimum-basis", "facts": <count> }`.

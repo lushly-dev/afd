@@ -344,6 +344,12 @@ impl CallServices {
             Expect::Absent => {}
             Expect::Hash(hash) if current.as_ref() != Some(hash) => return Err(conflict(&current)),
             Expect::Hash(_) => {}
+            Expect::Rev(_) => {
+                return Err(ServiceError::Invalid(
+                    "content_replace does not support Expect::Rev; use Expect::Hash or Expect::Absent"
+                        .to_owned(),
+                ));
+            }
         }
         let parent = target.parent().unwrap_or(&root);
         fs::create_dir_all(parent).map_err(|error| io(&error, parent))?;

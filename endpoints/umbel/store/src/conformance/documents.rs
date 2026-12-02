@@ -13,6 +13,7 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
     ("put_then_get_returns_what_was_written", put_then_get),
     ("revisions_are_consecutive_from_one", revisions),
     ("expect_is_a_compare_and_set", expect_cas),
+    ("expect_rev_is_a_compare_and_set", expect_rev_cas),
     (
         "a_refused_write_changes_nothing",
         refused_writes_change_nothing,
@@ -130,6 +131,98 @@ fn expect_cas(env: &Env<'_>) -> CaseResult {
     d.put_document(second, Expect::Hash(hash))
         .ctx("Hash match")?;
     ensure_eq(d.head().ctx("head")?, 2, "head after the compare-and-set")?;
+    pass()
+}
+
+fn expect_rev_cas(env: &Env<'_>) -> CaseResult {
+    let s = env.fresh()?;
+    let d = &s.stores.documents;
+    let first = samples::document("a/doc", &["space"], "one", "t");
+    expect_err(
+        d.put_document(first.clone(), Expect::Rev(1)),
+        "Rev against an absent document",
+        |e| matches!(e, StoreError::Conflict { current: None }),
+    )?;
+    ensure_eq(
+        d.head().ctx("head")?,
+        0,
+        "absent Rev conflict writes nothing",
+    )?;
+    let meta1 = d
+        .put_document(first, Expect::Absent)
+        .ctx("Absent on a new document")?;
+    ensure_eq(meta1.rev, 1, "initial rev")?;
+    ensure_eq(d.head().ctx("head")?, 1, "head after initial put")?;
+    expect_err(
+        d.put_document(
+            samples::document("a/doc", &["space"], "two", "t"),
+            Expect::Rev(99),
+        ),
+        "Rev mismatch",
+        |e| matches!(e, StoreError::Conflict { current: Some(c) } if c == "1"),
+    )?;
+    ensure_eq(
+        d.head().ctx("head")?,
+        1,
+        "stale Rev conflict writes nothing",
+    )?;
+    // Access-only change keeping identical bytes advances rev; Expect::Rev detects it while
+    // Expect::Hash alone would not (#3776).
+    let tightened = samples::document("a/doc", &["group:sec"], "one", "t");
+    let meta2 = d
+        .put_document(tightened, Expect::Rev(meta1.rev))
+        .ctx("Rev match for access-only update")?;
+    ensure_eq(meta2.rev, 2, "rev after access-only update")?;
+    ensure_eq(d.head().ctx("head")?, 2, "head after access-only update")?;
+    expect_err(
+        d.put_document(
+            samples::document("a/doc", &["space"], "three", "t"),
+            Expect::Rev(meta1.rev),
+        ),
+        "stale Rev after access-only change",
+        |e| matches!(e, StoreError::Conflict { current: Some(c) } if c == "2"),
+    )?;
+    ensure_eq(
+        d.head().ctx("head")?,
+        2,
+        "stale Rev after access-only change writes nothing",
+    )?;
+    let kept = d
+        .get_document("a/doc", &super::reader(&["group:sec"]))
+        .ctx("get after stale Rev")?
+        .ok_or("the document vanished")?;
+    ensure_eq(
+        kept.write.access.tokens(),
+        &["group:sec".to_owned()],
+        "stale Rev preserves concurrent access-only change",
+    )?;
+    let meta3 = d
+        .put_document(
+            samples::document("a/doc", &["group:sec"], "three", "t"),
+            Expect::Rev(meta2.rev),
+        )
+        .ctx("matching Rev after access-only update")?;
+    ensure_eq(meta3.rev, 3, "rev after matching Rev update")?;
+    ensure_eq(d.head().ctx("head")?, 3, "head after matching Rev update")?;
+    let envelope =
+        |trace: &str| samples::envelope(&["group:sec"], trace, "2026-11-02T10:01:00.000Z");
+    expect_err(
+        d.delete_document("a/doc", Expect::Rev(meta2.rev), envelope("t-stale")),
+        "deleting with a stale rev",
+        |e| matches!(e, StoreError::Conflict { current: Some(c) } if c == "3"),
+    )?;
+    ensure_eq(d.head().ctx("head")?, 3, "stale Rev delete writes nothing")?;
+    let del_rev = d
+        .delete_document("a/doc", Expect::Rev(meta3.rev), envelope("t-del"))
+        .ctx("deleting with matching Rev")?;
+    ensure_eq(del_rev, 4, "rev-checked delete takes the next revision")?;
+    ensure_eq(d.head().ctx("head")?, 4, "head after rev-checked delete")?;
+    ensure(
+        d.get_document("a/doc", &super::reader(&["group:sec"]))
+            .ctx("get after rev-checked delete")?
+            .is_none(),
+        "rev-checked deleted document is gone",
+    )?;
     pass()
 }
 

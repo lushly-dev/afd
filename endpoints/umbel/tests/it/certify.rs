@@ -76,7 +76,7 @@ async fn call_as(
 /// - `store-init` idempotence and secret hygiene,
 /// - uncertified refusal (`STORE_BACKEND_UNCERTIFIED`: operator details vs non-operator redaction,
 ///   and uniform `SPACE_NOT_READABLE` for hosted non-readers), while embedded spaces stay usable,
-/// - `store-certify` spawning `umbel store certify --child` (30 space groups, 212 cases, 0 skips),
+/// - `store-certify` spawning `umbel store certify --child` (30 space groups, 215 cases, 0 skips),
 ///   scratch schema cleanup, and secret hygiene,
 /// - end-to-end reads/writes on certified PG space + embedded space in one workspace,
 /// - operator-only backend, certification, epoch, and honest erasure horizon fields in
@@ -331,7 +331,7 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                 umbel_store::conformance::CertificationScope::Space.expected_suite_counts();
             assert_eq!(
                 (groups, cases),
-                (30, 212),
+                (30, 215),
                 "the space suite's registry counts"
             );
             assert_eq!(cert_json["data"]["suite"]["cases"], json!(cases));
@@ -1111,6 +1111,116 @@ fn store_certify_refuses_over_privileged_runtime_role_and_files_horizon_is_hones
             "DROP EVENT TRIGGER block_scratch_drop_trig; DROP FUNCTION block_scratch_drop();",
         )
         .expect("remove scratch-drop blocking event trigger");
+}
+
+/// Regression stress test for #3767 and #3846: repeatedly spawns concurrent
+/// `umbel store certify --child` writer processes and one-shot `umbel call store-init` CLI
+/// invocations against PostgreSQL + SoftHSM to verify clean `PgRuntime` / SoftHSM teardown with
+/// zero heap-corruption aborts on process exit.
+#[test]
+fn certify_child_and_cli_teardown_under_softhsm() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    use umbel_store::conformance::{ENV_COUNT, ENV_ID, ENV_WRITER, WROTE_PREFIX};
+
+    run_with_isolated_softhsm(
+        "certify::certify_child_and_cli_teardown_under_softhsm",
+        |hsm| {
+            let content = PgCluster::start().expect("start content PG cluster");
+            let keyring = PgCluster::start().expect("start keyring PG cluster");
+            let toml = render_pg_toml(&PgTomlOptions {
+                content: &content,
+                pg_keyring: Some((&keyring, &hsm)),
+                deletion_delay_days: 7,
+                rotate_hours: Some(24),
+                recovery_days: Some(30),
+                deployment_state: None,
+                extra_toml: "",
+            });
+            let ws = write_workspace(&toml);
+
+            // Exercise non-`--child` CLI exit (including `wait_for_pg_runtimes_exit`) repeatedly.
+            for round in 0..4 {
+                let (out, json) = run_umbel_json(ws.path(), &["call", "store-init", "backend=pg"]);
+                assert!(
+                    out.status.success() && json["success"] == json!(true),
+                    "store-init round {round} failed (status={:?}): stdout={} stderr={}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr),
+                );
+            }
+
+            let schema_name = content
+                .run_sql_socket(
+                    content.superuser(),
+                    content.database(),
+                    "SELECT schema_name FROM umbel_meta.spaces LIMIT 1",
+                )
+                .expect("query main space schema")
+                .trim()
+                .to_owned();
+            assert!(
+                schema_name.starts_with("us_"),
+                "unexpected schema name `{schema_name}`"
+            );
+
+            let scratch_dir = tempfile::tempdir().expect("scratch dir");
+            let descriptor = json!({
+                "workspace": ws.path(),
+                "backend_id": "pg",
+                "space_id": "main",
+                "schema_name": schema_name,
+            });
+            std::fs::write(
+                scratch_dir.path().join("certify-space.json"),
+                serde_json::to_vec(&descriptor).expect("serialize descriptor"),
+            )
+            .expect("write certify-space.json");
+
+            let bin = env!("CARGO_BIN_EXE_umbel");
+            // 8 rounds × 2 concurrent writer processes = 16 full child startup + SoftHSM + teardown cycles.
+            for round in 0..8 {
+                let mut children = Vec::with_capacity(2);
+                for side in ["a", "b"] {
+                    let mut child = Command::new(bin)
+                        .arg("--workspace")
+                        .arg(ws.path())
+                        .args(["store", "certify", "--child"])
+                        .env(ENV_WRITER, scratch_dir.path())
+                        .env(ENV_ID, format!("r{round}{side}"))
+                        .env(ENV_COUNT, "10")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .expect("spawn certify child");
+                    if let Some(mut stdin) = child.stdin.take() {
+                        stdin.write_all(b"go\n").expect("write go");
+                    }
+                    children.push((side, child));
+                }
+                for (side, child) in children {
+                    let output = child.wait_with_output().expect("wait certify child");
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    assert!(
+                        output.status.success(),
+                        "certify child round {round}{side} failed (status={:?}): stderr={stderr}",
+                        output.status
+                    );
+                    let wrote = stdout
+                        .lines()
+                        .filter(|l| l.starts_with(WROTE_PREFIX))
+                        .count();
+                    assert_eq!(
+                        wrote, 10,
+                        "certify child round {round}{side} wrote {wrote} lines: stdout={stdout}"
+                    );
+                }
+            }
+        },
+    );
 }
 
 fn copy_tree(src: &Path, dst: &Path) {

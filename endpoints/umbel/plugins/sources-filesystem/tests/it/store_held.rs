@@ -552,3 +552,295 @@ async fn an_export_past_the_calls_bytes_continues_after_where_it_stopped() {
     assert_eq!(total, 70);
     assert_eq!(sidecar(&fx)["documents"].as_object().unwrap().len(), 70);
 }
+
+mod race {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+    use umbel_sdk::{
+        CallContext, ClockServices, CollectionInfo, ConfigServices, ContentEntry, ContentServices,
+        ContentWriteServices, Cx, DeriveServices, DocumentServices, DocumentWriteServices,
+        EventServices, GraphServices, GraphWriteServices, HostError, IndexServices,
+        IndexWriteServices, LogServices, MaintenanceServices, MemoryServices, MemoryWriteServices,
+        PackServices, Plugin, RandomServices, ReaderServices, RecordServices, RecordWriteServices,
+    };
+    use umbel_store::{
+        AccessSet, ContentHash, DocMeta, Document, DocumentWrite, Envelope, Expect, Origin, Page,
+        Rev, Sensitivity, Status, Tier, Verification,
+    };
+
+    const FILE_V1: &str = "# A\n\nfirst\n";
+    const FILE_V2: &str = "# A\n\nsecond\n";
+    const SCHEMA_JSON: &[u8] = include_bytes!("../../packs/frontmatter/data/schema.json");
+
+    struct RacingImportServices {
+        stored: Arc<Mutex<Document>>,
+        put_attempts: Arc<AtomicUsize>,
+        seen_expect: Arc<Mutex<Option<Expect>>>,
+        competing_access: Vec<String>,
+        injected: Mutex<bool>,
+    }
+
+    impl ConfigServices for RacingImportServices {}
+    impl LogServices for RacingImportServices {}
+    impl PackServices for RacingImportServices {
+        fn pack_read(&self, pack: &str, path: &str) -> Result<Vec<u8>, HostError> {
+            assert_eq!((pack, path), ("frontmatter", "data/schema.json"));
+            Ok(SCHEMA_JSON.to_vec())
+        }
+    }
+    impl EventServices for RacingImportServices {}
+    impl ClockServices for RacingImportServices {
+        fn now_ms(&self) -> Result<i64, HostError> {
+            Ok(1_767_225_600_000)
+        }
+    }
+    impl RandomServices for RacingImportServices {}
+    impl ContentServices for RacingImportServices {
+        fn content_collections(&self, _space: &str) -> Result<Vec<CollectionInfo>, HostError> {
+            Ok(vec![CollectionInfo {
+                id: "handbook".to_owned(),
+                kind: "markdown".to_owned(),
+                include: vec!["**/*.md".to_owned()],
+                exclude: Vec::new(),
+                access: vec!["space".to_owned()],
+                sensitivity: "internal".to_owned(),
+                default_type: "document".to_owned(),
+                strict: false,
+                max_file_bytes: 16 * 1024 * 1024,
+                source: "store".to_owned(),
+            }])
+        }
+
+        fn content_list(
+            &self,
+            _space: &str,
+            _collection: &str,
+            _after: Option<&str>,
+            _limit: u32,
+        ) -> Result<Page<ContentEntry>, HostError> {
+            Ok(Page {
+                items: vec![ContentEntry {
+                    path: "a.md".to_owned(),
+                    size: FILE_V2.len() as u64,
+                    mtime_ms: 1_767_225_600_000,
+                }],
+                next: None,
+            })
+        }
+
+        fn content_read(
+            &self,
+            _space: &str,
+            _collection: &str,
+            path: &str,
+        ) -> Result<Vec<u8>, HostError> {
+            match path {
+                "a.md" => Ok(FILE_V2.as_bytes().to_vec()),
+                _ => Err(HostError::NotFound(path.to_owned())),
+            }
+        }
+    }
+    impl ContentWriteServices for RacingImportServices {
+        fn content_replace(
+            &self,
+            _space: &str,
+            _collection: &str,
+            _path: &str,
+            bytes: &[u8],
+            _expect: Expect,
+        ) -> Result<ContentHash, HostError> {
+            Ok(ContentHash::of(bytes))
+        }
+    }
+    impl DocumentServices for RacingImportServices {
+        fn doc_get(&self, _space: &str, id: &str) -> Result<Option<Document>, HostError> {
+            let doc = self.stored.lock().unwrap();
+            Ok((doc.write.id == id).then(|| doc.clone()))
+        }
+    }
+    impl DocumentWriteServices for RacingImportServices {
+        fn doc_put(
+            &self,
+            _space: &str,
+            doc: DocumentWrite,
+            expect: Expect,
+        ) -> Result<DocMeta, HostError> {
+            self.put_attempts.fetch_add(1, Ordering::SeqCst);
+            *self.seen_expect.lock().unwrap() = Some(expect.clone());
+
+            let mut stored = self.stored.lock().unwrap();
+            let mut injected = self.injected.lock().unwrap();
+            if !*injected {
+                // Inject an access-only change (identical bytes/hash, rev bumped +1) right between
+                // `import_one`'s `doc_get` and `doc_put` (#3776).
+                *injected = true;
+                stored.rev += 1;
+                stored.write.access = AccessSet::new(self.competing_access.clone()).unwrap();
+                stored.write.envelope.access = stored.write.access.tokens().to_vec();
+            }
+            match expect {
+                Expect::Any => {}
+                Expect::Absent => {
+                    return Err(HostError::Conflict {
+                        current: Some(stored.write.content_hash.to_string()),
+                    });
+                }
+                Expect::Hash(h) if stored.write.content_hash != h => {
+                    return Err(HostError::Conflict {
+                        current: Some(stored.write.content_hash.to_string()),
+                    });
+                }
+                Expect::Hash(_) => {}
+                Expect::Rev(r) if stored.rev != r => {
+                    return Err(HostError::Conflict {
+                        current: Some(stored.rev.to_string()),
+                    });
+                }
+                Expect::Rev(_) => {}
+            }
+            stored.rev += 1;
+            let rev = stored.rev;
+            let meta = doc.meta(rev);
+            stored.write = doc;
+            Ok(meta)
+        }
+    }
+    impl RecordServices for RacingImportServices {}
+    impl RecordWriteServices for RacingImportServices {}
+    impl IndexServices for RacingImportServices {}
+    impl IndexWriteServices for RacingImportServices {}
+    impl GraphServices for RacingImportServices {}
+    impl GraphWriteServices for RacingImportServices {}
+    impl DeriveServices for RacingImportServices {}
+    impl MaintenanceServices for RacingImportServices {
+        fn checkpoint(&self, _space: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+    }
+    impl ReaderServices for RacingImportServices {}
+    impl MemoryServices for RacingImportServices {}
+    impl MemoryWriteServices for RacingImportServices {}
+
+    fn initial_doc(rev: Rev) -> Document {
+        let bytes = FILE_V1.as_bytes().to_vec();
+        let hash = ContentHash::of(&bytes);
+        let access = AccessSet::new(["space"]).unwrap();
+        let envelope = Envelope {
+            version: 1,
+            origin: Origin::DocumentDerived,
+            space: "main".to_owned(),
+            plugin: Some("sources".to_owned()),
+            agent: None,
+            principal: None,
+            session: None,
+            trace_id: None,
+            observed_at: "2026-01-01T00:00:00.000Z".to_owned(),
+            valid_from: None,
+            valid_until: None,
+            confidence: None,
+            authority: None,
+            sources: None,
+            generated: None,
+            content_hash: Some(hash.to_string()),
+            derived_from: None,
+            access: access.tokens().to_vec(),
+            sensitivity: Some(Sensitivity::Internal),
+            redactions: None,
+            constraints: None,
+            confirmation: None,
+            delegation_chain: None,
+        };
+        Document {
+            rev,
+            write: DocumentWrite {
+                version: 1,
+                id: "handbook/a".to_owned(),
+                space: "main".to_owned(),
+                collection: "handbook".to_owned(),
+                path: "a.md".to_owned(),
+                content_hash: hash,
+                size: bytes.len() as u64,
+                lines: 3,
+                bytes,
+                frontmatter: serde_json::Map::new(),
+                doc_type: "document".to_owned(),
+                title: "A".to_owned(),
+                description: None,
+                tags: Vec::new(),
+                aliases: Vec::new(),
+                owners: Vec::new(),
+                status: Status::Stable,
+                stale_after: None,
+                superseded_by: None,
+                verification: Verification {
+                    tier: Tier::Unverified,
+                    last: None,
+                    count: 0,
+                },
+                access,
+                sensitivity: Sensitivity::Internal,
+                flags: Vec::new(),
+                envelope,
+            },
+        }
+    }
+
+    #[test]
+    fn an_import_detects_a_concurrent_access_only_change_without_retrying() {
+        let initial_rev = 5;
+        let stored = Arc::new(Mutex::new(initial_doc(initial_rev)));
+        let put_attempts = Arc::new(AtomicUsize::new(0));
+        let seen_expect = Arc::new(Mutex::new(None));
+        let services = RacingImportServices {
+            stored: Arc::clone(&stored),
+            put_attempts: Arc::clone(&put_attempts),
+            seen_expect: Arc::clone(&seen_expect),
+            competing_access: vec!["group:sec".to_owned()],
+            injected: Mutex::new(false),
+        };
+        let call = CallContext {
+            command: "sources-import".to_owned(),
+            trace_id: "trace-import".to_owned(),
+            space: Some("main".to_owned()),
+            spaces: vec!["main".to_owned()],
+            actor_kind: "human".to_owned(),
+            actor_id: Some("ada".to_owned()),
+            interface: "cli".to_owned(),
+            person: true,
+            ..CallContext::default()
+        };
+        let mut cx = Cx::new(call, services);
+        let outcome = umbel_plugin_sources_filesystem::plugin().handle(
+            "sources-import",
+            json!({ "collection": "handbook", "force": ["a.md"] }),
+            &mut cx,
+        );
+        let val: Value = outcome.as_value().clone();
+        assert_eq!(val["success"], true, "{val}");
+        assert_eq!(val["data"]["updated"], 0, "{val}");
+        assert_eq!(
+            val["data"]["skipped"],
+            json!({ "SOURCE_CONFLICT": 1 }),
+            "{val}"
+        );
+        assert_eq!(
+            put_attempts.load(Ordering::SeqCst),
+            1,
+            "sources-import must not retry after a lost compare-and-set race"
+        );
+        assert_eq!(
+            *seen_expect.lock().unwrap(),
+            Some(Expect::Rev(initial_rev)),
+            "sources-import must condition its write on Expect::Rev"
+        );
+        let final_doc = stored.lock().unwrap();
+        assert_eq!(
+            final_doc.write.access.tokens(),
+            &["group:sec".to_owned()],
+            "competing access-only tightening must be preserved"
+        );
+        assert_eq!(final_doc.write.bytes, FILE_V1.as_bytes());
+    }
+}

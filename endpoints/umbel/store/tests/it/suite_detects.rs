@@ -32,7 +32,7 @@ fn a_correct_in_memory_backend_passes_every_case() {
     let (quota, other): (Vec<_>, Vec<_>) = other
         .into_iter()
         .partition(|s| s.starts_with("quota::") && s.contains("no record lane"));
-    assert_eq!(lane.len(), 18, "every lane case: {skipped:?}");
+    assert_eq!(lane.len(), 19, "every lane case: {skipped:?}");
     assert_eq!(standing.len(), 17, "every standing case: {skipped:?}");
     assert_eq!(matching.len(), 18, "every matching case: {skipped:?}");
     assert_eq!(quota.len(), 7, "every quota case: {skipped:?}");

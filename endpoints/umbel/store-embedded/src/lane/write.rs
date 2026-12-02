@@ -72,15 +72,15 @@ fn claim_kind(tx: &Transaction<'_>, ns: &str, decl: &RecordDecl) -> Result<(), F
     }
 }
 
-/// The stored content hash of a record, and whether `writer` may read it.
+/// The stored content hash and revision of a record, and whether `writer` may read it.
 fn stored_record(
     tx: &Transaction<'_>,
     ns: &str,
     kind: &str,
     id: &str,
     writer: &ReaderFilter,
-) -> Result<Option<(String, bool)>, Fail> {
-    let mut sql = Sql::new("SELECT r.content_hash, (1 = 1");
+) -> Result<Option<(String, Rev, bool)>, Fail> {
+    let mut sql = Sql::new("SELECT r.content_hash, r.rev, (1 = 1");
     sql.and_readable(
         "record_access",
         &[("ns", "r.ns"), ("kind", "r.kind"), ("id", "r.id")],
@@ -92,11 +92,13 @@ fn stored_record(
         .bind(kind)
         .push(" AND r.id = ")
         .bind(id);
-    Ok(tx
+    let row: Option<(String, i64, bool)> = tx
         .query_row(&sql.text, params_from_iter(&sql.params), |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })
-        .optional()?)
+        .optional()?;
+    row.map(|(hash, rev, readable)| Ok((hash, to_u64(rev)?, readable)))
+        .transpose()
 }
 
 /// The revision and time of a record's first put, from the change log: one pass over it, for a
@@ -281,7 +283,7 @@ fn resolve_inherited_access(
     )?;
     let mut combined: Option<Vec<String>> = None;
     for target in refs {
-        let Some((_, true)) = stored_record(tx, ns, &target.kind, &target.id, writer)? else {
+        let Some((_, _, true)) = stored_record(tx, ns, &target.kind, &target.id, writer)? else {
             return Err(StoreError::AccessTargetInvalid(
                 "target record does not exist or is not readable by the writer".to_owned(),
             )
@@ -351,12 +353,15 @@ impl SqliteStore {
         self.pool().write_tx(|tx| {
             claim_kind(&tx, ns, decl)?;
             let stored = stored_record(&tx, ns, kind, id, writer)?;
-            if matches!(stored, Some((_, false))) {
+            if matches!(stored, Some((_, _, false))) {
                 // To this writer the id is taken, and nothing more is said.
                 return Err(StoreError::Conflict { current: None }.into());
             }
-            let current = stored.as_ref().map(|(hash, _)| hash.as_str());
-            check_expect(&expect, current)?;
+            let (current_hash, current_rev) = match &stored {
+                Some((hash, rev, _)) => (Some(hash.as_str()), Some(*rev)),
+                None => (None, None),
+            };
+            check_expect(&expect, current_hash, current_rev)?;
             let row = lane_row(&tx, ns, kind, id)?;
             let values = LaneValues::of(&found);
             let wording_changed = row

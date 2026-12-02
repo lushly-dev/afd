@@ -82,19 +82,29 @@ impl Fake {
         }
     }
 
-    fn check_expect(&self, expect: &Expect, current: Option<&str>) -> Result<(), StoreError> {
-        let holds = self.fault == Fault::IgnoreExpect
-            || match expect {
-                Expect::Any => true,
-                Expect::Absent => current.is_none(),
-                Expect::Hash(h) => current == Some(h.as_str()),
-            };
-        if holds {
-            Ok(())
-        } else {
-            Err(StoreError::Conflict {
-                current: current.map(str::to_owned),
-            })
+    fn check_expect(
+        &self,
+        expect: &Expect,
+        current_hash: Option<&str>,
+        current_rev: Option<Rev>,
+    ) -> Result<(), StoreError> {
+        if self.fault == Fault::IgnoreExpect {
+            return Ok(());
+        }
+        match expect {
+            Expect::Any => Ok(()),
+            Expect::Absent if current_hash.is_none() => Ok(()),
+            Expect::Absent => Err(StoreError::Conflict {
+                current: current_hash.map(str::to_owned),
+            }),
+            Expect::Hash(h) if current_hash == Some(h.as_str()) => Ok(()),
+            Expect::Hash(_) => Err(StoreError::Conflict {
+                current: current_hash.map(str::to_owned),
+            }),
+            Expect::Rev(r) if current_rev == Some(*r) => Ok(()),
+            Expect::Rev(_) => Err(StoreError::Conflict {
+                current: current_rev.map(|rev| rev.to_string()),
+            }),
         }
     }
 
@@ -169,13 +179,11 @@ impl DocumentStore for Fake {
             doc.check("main")?;
         }
         let mut state = self.lock();
-        self.check_expect(
-            &expect,
-            state
-                .docs
-                .get(&doc.id)
-                .map(|(_, d)| d.content_hash.as_str()),
-        )?;
+        let (current_hash, current_rev) = match state.docs.get(&doc.id) {
+            Some((rev, d)) => (Some(d.content_hash.as_str()), Some(*rev)),
+            None => (None, None),
+        };
+        self.check_expect(&expect, current_hash, current_rev)?;
         let rev = self.next_rev(&state);
         state.writes += 1;
         if self.fault == Fault::LostWrite && state.writes % 11 == 10 {
@@ -207,10 +215,10 @@ impl DocumentStore for Fake {
         check_identifier("a document id", id)?;
         self.envelope_ok(&envelope)?;
         let mut state = self.lock();
-        let Some((_, doc)) = state.docs.get(id).cloned() else {
+        let Some((current_rev, doc)) = state.docs.get(id).cloned() else {
             return Err(StoreError::NotFound);
         };
-        self.check_expect(&expect, Some(doc.content_hash.as_str()))?;
+        self.check_expect(&expect, Some(doc.content_hash.as_str()), Some(current_rev))?;
         let rev = self.next_rev(&state);
         state.writes += 1;
         let access = if self.fault == Fault::DeleteChangeVisibleToAll {
@@ -495,7 +503,11 @@ impl DocumentStore for Fake {
             };
         let mut state = self.lock();
         let key = (ns.to_owned(), kind.to_owned(), id.to_owned());
-        self.check_expect(&expect, state.records.get(&key).map(|r| r.1.as_str()))?;
+        let (current_hash, current_rev) = match state.records.get(&key) {
+            Some(r) => (Some(r.1.as_str()), Some(r.0)),
+            None => (None, None),
+        };
+        self.check_expect(&expect, current_hash, current_rev)?;
         let rev = self.next_rev(&state);
         state.writes += 1;
         state.changes.push((

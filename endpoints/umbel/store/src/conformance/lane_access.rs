@@ -149,6 +149,100 @@ pub(super) fn access_is_kept(env: &Env<'_>) -> CaseResult {
     pass()
 }
 
+pub(super) fn expect_rev_declared(env: &Env<'_>) -> CaseResult {
+    let Some((fresh, _)) = lane(env)? else {
+        return skip(NO_LANE);
+    };
+    let d = &*fresh.stores.documents;
+    let decl = decl()?;
+    let absent_rev = d.put_declared_record(
+        NS,
+        &decl,
+        "a",
+        note("Prune roses in late winter.", "north", &[]),
+        samples::envelope(&["space"], "lane", AT),
+        Expect::Rev(1),
+        LaneWrite::default(),
+        &writer(),
+    );
+    ensure_eq(
+        absent_rev.err(),
+        Some(StoreError::Conflict { current: None }),
+        "Expect::Rev against an absent declared record",
+    )?;
+    ensure_eq(
+        d.head().ctx("head")?,
+        0,
+        "absent Rev conflict writes nothing",
+    )?;
+    let first = put(
+        d,
+        &decl,
+        "a",
+        note("Prune roses in late winter.", "north", &[]),
+        &["space"],
+    )
+    .ctx("first put")?;
+    ensure_eq(first.meta.rev, 1, "first rev")?;
+    ensure_eq(d.head().ctx("head")?, 1, "head after first put")?;
+    let second = put(
+        d,
+        &decl,
+        "a",
+        note("Prune roses before the buds swell.", "east", &[]),
+        &["space"],
+    )
+    .ctx("second put")?;
+    ensure_eq(second.meta.rev, 2, "second rev")?;
+    ensure_eq(d.head().ctx("head")?, 2, "head after second put")?;
+    let stale_rev = d.put_declared_record(
+        NS,
+        &decl,
+        "a",
+        note("Roses want sun.", "north", &[]),
+        samples::envelope(&["space"], "lane", AT),
+        Expect::Rev(first.meta.rev),
+        LaneWrite::default(),
+        &writer(),
+    );
+    expect_err(
+        stale_rev,
+        "an earlier version's rev",
+        |e| matches!(e, StoreError::Conflict { current: Some(c) } if c == "2"),
+    )?;
+    let unreadable_rev = d.put_declared_record(
+        NS,
+        &decl,
+        "a",
+        note("Roses want sun.", "north", &[]),
+        samples::envelope(&["space"], "lane", AT),
+        Expect::Rev(second.meta.rev),
+        LaneWrite::default(),
+        &reader(&["group:other"]),
+    );
+    ensure_eq(
+        unreadable_rev.err(),
+        Some(StoreError::Conflict { current: None }),
+        "Expect::Rev on an unreadable declared record must not reveal its rev",
+    )?;
+    ensure_eq(d.head().ctx("head")?, 2, "refused puts took no revision")?;
+    let rev_ok = d
+        .put_declared_record(
+            NS,
+            &decl,
+            "a",
+            note("Roses want sun.", "north", &["garden"]),
+            samples::envelope(&["space"], "lane", AT),
+            Expect::Rev(second.meta.rev),
+            LaneWrite::default(),
+            &writer(),
+        )
+        .ctx("matching Expect::Rev on declared record")?;
+    ensure_eq(rev_ok.meta.rev, 3, "matching Expect::Rev takes next rev")?;
+    ensure_eq(d.head().ctx("head")?, 3, "head after matching Expect::Rev")?;
+    pass()
+}
+
 /// D169 (#3417): a newly put declared record inherits the meet of its `inherit_access_from`
 /// targets' stored access sets rather than taking the envelope's default access; missing and
 /// unreadable targets refuse uniformly; disjoint non-space targets fall back to the writer's

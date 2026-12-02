@@ -101,7 +101,7 @@ pub use keyring::{
 pub use keyservice::TestKeyService;
 pub use keyservice::{
     Destroyed, KeyHandle, KeyService, KeyServiceDescriptor, KeyServiceError, KeyServiceKind,
-    KeyState, Pkcs11Config, Pkcs11KeyService,
+    KeyState, Pkcs11Config, Pkcs11KeyService, finalize_pkcs11_modules,
 };
 pub use lane::mirrors::{
     DocStandingMirror, RecordChargeMirror, RecordDecisionMirror, RecordDecisionRowColumns,
@@ -130,7 +130,7 @@ pub use mirrors::{
 };
 pub use rotation::{DEFAULT_ROTATE_HOURS, MAX_ROTATE_BATCH, PgKeyAdmin, RotationLease};
 pub use rotation_rows::EPOCH_BEARING_TABLES;
-pub use runtime::PgRuntime;
+pub use runtime::{PgRuntime, wait_for_pg_runtimes_exit};
 pub use schema::{
     META_SCHEMA, META_TABLES, SCHEMA_VERSION, SPACE_ACCESS_TABLES, SPACE_PRIVILEGED_TABLES,
     SPACE_SHARED_TABLES, STATE_SPACE_NAME, SchemaName, all_space_tables,

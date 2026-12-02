@@ -214,9 +214,10 @@ fn embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d
             assert_no_secrets_leaked(&backend_ok_out, &base_secrets);
             assert!(
                 backend_ok_out.status.success() && backend_ok_json["success"] == json!(true),
-                "store-certify failed (status={}, code={})",
+                "store-certify failed (status={}, code={}, failures={})",
                 backend_ok_out.status,
-                backend_ok_json["error"]["code"]
+                backend_ok_json["error"]["code"],
+                backend_ok_json["error"]["details"]["failures"],
             );
 
             let keyring = open_pg_keyring(&keyring_cluster, &hsm);

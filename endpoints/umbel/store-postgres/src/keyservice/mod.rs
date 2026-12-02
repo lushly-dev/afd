@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use umbel_store::StoreError;
 use zeroize::Zeroizing;
 
-pub use pkcs11::{Pkcs11Config, Pkcs11KeyService};
+pub use pkcs11::{Pkcs11Config, Pkcs11KeyService, finalize_pkcs11_modules};
 #[cfg(feature = "testkit")]
 pub use test_service::TestKeyService;
 

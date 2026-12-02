@@ -20,19 +20,28 @@ use crate::error::{Fail, to_i64, to_u64};
 use crate::sql::Sql;
 
 /// Compare a write's condition with what is stored.
-pub(crate) fn check_expect(expect: &Expect, current: Option<&str>) -> Result<(), Fail> {
-    let holds = match expect {
-        Expect::Any => true,
-        Expect::Absent => current.is_none(),
-        Expect::Hash(hash) => current == Some(hash.as_str()),
-    };
-    if holds {
-        Ok(())
-    } else {
-        Err(StoreError::Conflict {
-            current: current.map(str::to_owned),
+pub(crate) fn check_expect(
+    expect: &Expect,
+    current_hash: Option<&str>,
+    current_rev: Option<Rev>,
+) -> Result<(), Fail> {
+    match expect {
+        Expect::Any => Ok(()),
+        Expect::Absent if current_hash.is_none() => Ok(()),
+        Expect::Absent => Err(StoreError::Conflict {
+            current: current_hash.map(str::to_owned),
         }
-        .into())
+        .into()),
+        Expect::Hash(hash) if current_hash == Some(hash.as_str()) => Ok(()),
+        Expect::Hash(_) => Err(StoreError::Conflict {
+            current: current_hash.map(str::to_owned),
+        }
+        .into()),
+        Expect::Rev(rev) if current_rev == Some(*rev) => Ok(()),
+        Expect::Rev(_) => Err(StoreError::Conflict {
+            current: current_rev.map(|r| r.to_string()),
+        }
+        .into()),
     }
 }
 
@@ -171,10 +180,18 @@ impl SqliteStore {
         let status = enum_text(&doc.status)?;
         let sensitivity = enum_text(&doc.sensitivity)?;
         self.pool().write_tx(|tx| {
-            let current: Option<String> = tx
-                .query_row("SELECT content_hash FROM documents WHERE doc = ?1", [&doc.id], |r| r.get(0))
+            let current: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT content_hash, rev FROM documents WHERE doc = ?1",
+                    [&doc.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
                 .optional()?;
-            check_expect(&expect, current.as_deref())?;
+            let (current_hash, current_rev) = match &current {
+                Some((hash, rev)) => (Some(hash.as_str()), Some(to_u64(*rev)?)),
+                None => (None, None),
+            };
+            check_expect(&expect, current_hash, current_rev)?;
             let rev = next_rev(&tx)?;
             tx.execute(
                 "INSERT INTO documents (doc, rev, collection, path, doc_type, title, status, content_hash, size, sensitivity, flags, record, bytes)
@@ -254,17 +271,17 @@ impl DocumentStore for SqliteStore {
         check_identifier("a document id", id)?;
         envelope.check(self.space())?;
         self.pool().write_tx(|tx| {
-            let current: Option<String> = tx
+            let current: Option<(String, i64)> = tx
                 .query_row(
-                    "SELECT content_hash FROM documents WHERE doc = ?1",
+                    "SELECT content_hash, rev FROM documents WHERE doc = ?1",
                     [id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            let Some(hash) = current else {
+            let Some((hash, current_rev)) = current else {
                 return Err(StoreError::NotFound.into());
             };
-            check_expect(&expect, Some(&hash))?;
+            check_expect(&expect, Some(&hash), Some(to_u64(current_rev)?))?;
             let access: Vec<String> = {
                 let mut statement =
                     tx.prepare("SELECT token FROM doc_access WHERE doc = ?1 ORDER BY token")?;
@@ -441,14 +458,18 @@ impl DocumentStore for SqliteStore {
         let envelope_text = serde_json::to_string(&envelope)
             .map_err(|e| StoreError::Corrupt(format!("an envelope would not serialise: {e}")))?;
         self.pool().write_tx(|tx| {
-            let current: Option<String> = tx
+            let current: Option<(String, i64)> = tx
                 .query_row(
-                    "SELECT content_hash FROM records WHERE ns = ?1 AND kind = ?2 AND id = ?3",
+                    "SELECT content_hash, rev FROM records WHERE ns = ?1 AND kind = ?2 AND id = ?3",
                     params![ns, kind, id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            check_expect(&expect, current.as_deref())?;
+            let (current_hash, current_rev) = match &current {
+                Some((hash, rev)) => (Some(hash.as_str()), Some(to_u64(*rev)?)),
+                None => (None, None),
+            };
+            check_expect(&expect, current_hash, current_rev)?;
             let rev = next_rev(&tx)?;
             tx.execute(
                 "INSERT INTO records (ns, kind, id, rev, content_hash, body, envelope) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)

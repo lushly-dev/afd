@@ -43,6 +43,10 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
         super::lane_access::access_is_kept,
     ),
     (
+        "expect_rev_on_declared_record_checks_rev_and_hides_unreadable",
+        super::lane_access::expect_rev_declared,
+    ),
+    (
         "extract_refuses_naming_the_pointer_and_never_the_value",
         extract_refusals,
     ),

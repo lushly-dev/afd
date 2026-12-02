@@ -161,19 +161,26 @@ pub(crate) fn parse_change_kind(kind: &str) -> Result<ChangeKind, StoreError> {
     }
 }
 
-/// Validate compare-and-set [`Expect`] against the stored content hash.
-pub(crate) fn check_expect(expect: &Expect, current: Option<&str>) -> Result<(), StoreError> {
-    let holds = match expect {
-        Expect::Any => true,
-        Expect::Absent => current.is_none(),
-        Expect::Hash(hash) => current == Some(hash.as_str()),
-    };
-    if holds {
-        Ok(())
-    } else {
-        Err(StoreError::Conflict {
-            current: current.map(str::to_owned),
-        })
+/// Validate compare-and-set [`Expect`] against the stored content hash and revision.
+pub(crate) fn check_expect(
+    expect: &Expect,
+    current_hash: Option<&str>,
+    current_rev: Option<Rev>,
+) -> Result<(), StoreError> {
+    match expect {
+        Expect::Any => Ok(()),
+        Expect::Absent if current_hash.is_none() => Ok(()),
+        Expect::Absent => Err(StoreError::Conflict {
+            current: current_hash.map(str::to_owned),
+        }),
+        Expect::Hash(hash) if current_hash == Some(hash.as_str()) => Ok(()),
+        Expect::Hash(_) => Err(StoreError::Conflict {
+            current: current_hash.map(str::to_owned),
+        }),
+        Expect::Rev(rev) if current_rev == Some(*rev) => Ok(()),
+        Expect::Rev(_) => Err(StoreError::Conflict {
+            current: current_rev.map(|r| r.to_string()),
+        }),
     }
 }
 

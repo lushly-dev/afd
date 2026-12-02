@@ -7,7 +7,8 @@ use std::fmt;
 #[non_exhaustive]
 pub enum StoreError {
     /// A compare-and-set or a revision check failed and nothing was written. `current` is the
-    /// current content hash, or the current revision for `applied`, when there is one.
+    /// current content hash, or the current revision for [`crate::Expect::Rev`] and `applied`,
+    /// when there is one.
     Conflict {
         /// What the store holds now.
         current: Option<String>,

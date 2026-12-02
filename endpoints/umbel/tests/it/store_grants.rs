@@ -844,6 +844,16 @@ async fn content_replace_writes_atomically_after_checking_the_expected_hash() {
     assert_eq!(code(&stale), "CONFLICT");
     assert!(message(&stale).contains(&hash), "{stale:?}");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "one");
+    let rev_err = run(
+        &host,
+        "sp-files",
+        "main",
+        "content-replace",
+        args("two", Some("rev:1"), "new.md"),
+    )
+    .await;
+    assert_eq!(code(&rev_err), "INVALID");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "one");
     let replaced = run(
         &host,
         "sp-files",

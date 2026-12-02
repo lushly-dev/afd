@@ -914,9 +914,9 @@ impl Sync<'_> {
         }
         let change = if stored.is_some() { "updated" } else { "added" };
         if !self.dry_run {
-            let expect = stored.as_ref().map_or(Expect::Absent, |stored| {
-                Expect::Hash(stored.write.content_hash.clone())
-            });
+            let expect = stored
+                .as_ref()
+                .map_or(Expect::Absent, |stored| Expect::Rev(stored.rev));
             match cx.doc_put(space, document, expect) {
                 Ok(meta) => {
                     work.report.revs.push(meta.rev);
