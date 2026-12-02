@@ -13,6 +13,7 @@ mod admin_archive;
 mod admin_review;
 mod conformance;
 mod connection_limit;
+mod import_assurance;
 mod import_rollback;
 mod index;
 mod index_suite_detects;

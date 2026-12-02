@@ -1012,7 +1012,8 @@ impl RecordDecision {
 /// `terminal`, `verified` and `local` (the Ideas host-review specification, step H3), and
 /// `declared` with its evidence (the auth profiles specification, 6.3). A decision is a row of
 /// the record lane, never an envelope, so recording `local` or `declared` changes no envelope.
-const DECISION_ASSURANCE_VERSION: u32 = crate::envelope::LOCAL_ASSURANCE_ENVELOPE_VERSION;
+pub(crate) const DECISION_ASSURANCE_VERSION: u32 =
+    crate::envelope::LOCAL_ASSURANCE_ENVELOPE_VERSION;
 
 /// Who decided, when and how: the three members a decision and a mark share.
 fn check_decider(by: &str, at: &str, assurance: &Assurance) -> Result<()> {
@@ -1026,7 +1027,7 @@ fn check_decider(by: &str, at: &str, assurance: &Assurance) -> Result<()> {
     }
     if !assurance.is_valid(DECISION_ASSURANCE_VERSION) {
         return Err(StoreError::invalid(
-            "a decision's assurance must be the terminal's, the person page's (verified, or declared with its evidence) or the local page's",
+            "a decision's assurance must be the terminal's, the person page's (verified, or declared with its evidence), the local page's or the embedder's",
         ));
     }
     Ok(())

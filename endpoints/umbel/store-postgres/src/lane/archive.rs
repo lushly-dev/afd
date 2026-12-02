@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio_postgres::{GenericClient, Transaction};
 use umbel_store::archive::{base64url_decode, base64url_encode};
 use umbel_store::lane::{RecordDecl, resolve_stale_bindings};
-use umbel_store::{Assurance, MemoryFlag, Rev, StoreError};
+use umbel_store::{MemoryFlag, Rev, StoreError};
 
 use crate::error::map_pg_error;
 use crate::lane::codec::{
@@ -401,8 +401,10 @@ pub(crate) fn check_standing(kind: &str, standing: &Value) -> Result<RecordDecl,
         for name in ["wordingHash", "by", "at"] {
             member_str(decision, name)?;
         }
-        let _: Assurance = serde_json::from_value(member(decision, "assurance")?.clone())
-            .map_err(|e| StoreError::invalid(format!("archived decision `assurance`: {e}")))?;
+        umbel_store::archive::archived_assurance(
+            member(decision, "assurance")?,
+            "archived decision `assurance`",
+        )?;
     }
     if let Some(wording_val) = standing.get("laneWordingHash")
         && !wording_val.is_null()
@@ -436,8 +438,10 @@ pub(crate) fn check_own(own: &Value) -> Result<(), StoreError> {
         member_str(own, name)?;
     }
     member_i64(own, "rev")?;
-    let _: Assurance = serde_json::from_value(member(own, "assurance")?.clone())
-        .map_err(|e| StoreError::invalid(format!("archived own `assurance`: {e}")))?;
+    umbel_store::archive::archived_assurance(
+        member(own, "assurance")?,
+        "archived own `assurance`",
+    )?;
     Ok(())
 }
 
@@ -508,10 +512,10 @@ pub(crate) async fn import_standing(
             .flatten()
         {
             let seq = member_i64(decision, "seq")?;
-            let assurance: Assurance =
-                serde_json::from_value(member(decision, "assurance")?.clone()).map_err(|e| {
-                    StoreError::invalid(format!("archived decision `assurance`: {e}"))
-                })?;
+            let assurance = umbel_store::archive::archived_assurance(
+                member(decision, "assurance")?,
+                "archived decision `assurance`",
+            )?;
             let payload = StoredRecordDecision {
                 id: id.to_owned(),
                 decision: member_str(decision, "decision")?.to_owned(),
@@ -644,9 +648,10 @@ pub(crate) async fn import_standing(
         .flatten()
     {
         let seq = member_i64(decision, "seq")?;
-        let assurance: Assurance =
-            serde_json::from_value(member(decision, "assurance")?.clone())
-                .map_err(|e| StoreError::invalid(format!("archived decision `assurance`: {e}")))?;
+        let assurance = umbel_store::archive::archived_assurance(
+            member(decision, "assurance")?,
+            "archived decision `assurance`",
+        )?;
         let payload = StoredRecordDecision {
             id: id.to_owned(),
             decision: member_str(decision, "decision")?.to_owned(),
@@ -748,9 +753,11 @@ pub(crate) async fn materialize_legacy_standing(
             }
             continue;
         }
-        let assurance: Assurance =
-            serde_json::from_value(member(decision, "assurance")?.clone())
-                .map_err(|e| StoreError::Corrupt(format!("legacy v1 decision `assurance`: {e}")))?;
+        let assurance = umbel_store::archive::archived_assurance(
+            member(decision, "assurance")?,
+            "legacy v1 decision `assurance`",
+        )
+        .map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let payload = StoredRecordDecision {
             id: id.to_owned(),
             decision: member_str(decision, "decision")?.to_owned(),
@@ -994,9 +1001,11 @@ pub(crate) async fn preserve_legacy_decisions_and_clear_standing(
             }
             continue;
         }
-        let assurance: Assurance =
-            serde_json::from_value(member(decision, "assurance")?.clone())
-                .map_err(|e| StoreError::Corrupt(format!("legacy v1 decision `assurance`: {e}")))?;
+        let assurance = umbel_store::archive::archived_assurance(
+            member(decision, "assurance")?,
+            "legacy v1 decision `assurance`",
+        )
+        .map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let payload = StoredRecordDecision {
             id: id.to_owned(),
             decision: member_str(decision, "decision")?.to_owned(),
@@ -1022,4 +1031,77 @@ pub(crate) async fn preserve_legacy_decisions_and_clear_standing(
         .await?;
     }
     clear_record_legacy_standing(tx, schema, space_id, keys, rec_uid).await
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use umbel_store::{Assurance, Evidence};
+
+    use super::{check_own, check_standing};
+
+    fn declared(evidence: bool) -> Value {
+        let assurance = Assurance::declared(
+            "work",
+            "2026-12-02T08:00:00Z",
+            "c1",
+            Evidence {
+                rule: "entra-passkey".to_owned(),
+                acr_claim: "acrs".to_owned(),
+                amr: vec!["fido".to_owned()],
+            },
+        );
+        let mut value = serde_json::to_value(assurance).unwrap();
+        if !evidence {
+            value.as_object_mut().unwrap().remove("evidence");
+        }
+        value
+    }
+
+    fn standing(assurance: Value) -> Value {
+        json!({
+            "decl": { "keys": [], "kind": "note", "match": null, "standing": true, "text": ["/body"] },
+            "createdRev": 1,
+            "createdAt": "2026-12-02T08:00:00Z",
+            "flags": [],
+            "vectors": [],
+            "decisions": [{
+                "seq": 1,
+                "decision": "affirm",
+                "wordingHash": "w",
+                "by": "ada",
+                "at": "2026-12-02T08:00:00Z",
+                "assurance": assurance,
+            }],
+        })
+    }
+
+    fn own(assurance: Value) -> Value {
+        json!({ "docHash": "h", "by": "ada", "at": "2026-12-02T08:00:00Z", "rev": 1, "assurance": assurance })
+    }
+
+    // Issue #3818: serde alone restored one, and standing counted it.
+    #[test]
+    fn an_import_refuses_a_declared_assurance_without_its_evidence() {
+        check_standing("note", &standing(declared(true))).unwrap();
+        check_own(&own(declared(true))).unwrap();
+        let err = check_standing("note", &standing(declared(false))).unwrap_err();
+        assert!(
+            matches!(err, umbel_store::StoreError::Invalid(_)),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string().contains("archived decision `assurance`"),
+            "{err}"
+        );
+        let err = check_own(&own(declared(false))).unwrap_err();
+        assert!(
+            matches!(err, umbel_store::StoreError::Invalid(_)),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string().contains("archived own `assurance`"),
+            "{err}"
+        );
+    }
 }
