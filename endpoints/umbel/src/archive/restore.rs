@@ -245,13 +245,9 @@ fn verify_archive_dir(
     }
     match &manifest.memory_keys {
         ArchiveMemoryKeys::Keyfile { store_id } => {
-            if !wrapped_epochs.is_empty() {
-                return Err(restore_invalid(
-                    "manifest.memoryKeys declares keyfile mode, but memory-keys.jsonl holds epoch-wrapped descriptors",
-                    Some("manifest.json"),
-                    "Restore from an undamaged archive written by store-backup.",
-                ));
-            }
+            // Embedded archives (schema v3, #3701) may carry unresolved PostgreSQL `Wrapped`
+            // descriptors alongside or instead of `Keyfile` entries; validate any `Keyfile`
+            // entries against `manifest.memoryKeys.storeId`.
             if let Some(&ksid) = keyfile_store_ids.first()
                 && ksid != store_id.as_str()
             {

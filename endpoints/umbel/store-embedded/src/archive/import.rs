@@ -21,6 +21,7 @@ use super::checks::{
     clear_store, remove_keys_files, remove_memory_files,
 };
 use super::lane::{check_own, check_standing, import_own, import_standing};
+use super::wrapped;
 use super::{enum_to_text, is_memory_empty, is_store_tx_empty};
 use crate::error::{Fail, to_i64};
 use crate::memory::keys::{self, KeyFile, KeyfileExport};
@@ -293,7 +294,7 @@ pub(crate) fn import_archive_verified(
                         )?;
                     }
                 }
-                ArchiveItem::MemoryKey { key, .. } => match key {
+                ArchiveItem::MemoryKey { id, key } => match key {
                     ArchiveMemoryKey::Keyfile { store_id: sid } => {
                         if let Some(prev) = &mem_store_id
                             && prev != &sid
@@ -305,14 +306,15 @@ pub(crate) fn import_archive_verified(
                         }
                         mem_store_id = Some(sid);
                     }
-                    ArchiveMemoryKey::Wrapped { .. } => {
-                        if provided_keys.is_none() {
-                            return Err(StoreError::Unsupported(
-                                "the embedded backend cannot import epoch-wrapped memory keys"
-                                    .to_owned(),
-                            )
-                            .into());
-                        }
+                    ArchiveMemoryKey::Wrapped { epoch, wrapped } => {
+                        let mem = ensure_pending_mem(
+                            &mut pending_mem,
+                            &store_dir,
+                            &mem_path,
+                            exclude_machine_backup,
+                            timeout,
+                        )?;
+                        wrapped::record_wrapped_key(mem.conn()?, &id, epoch, &wrapped)?;
                     }
                 },
                 ArchiveItem::Memory {
@@ -321,6 +323,7 @@ pub(crate) fn import_archive_verified(
                     state,
                     metadata,
                     sealed,
+                    aad,
                     ..
                 } => {
                     if state == MemoryArchiveState::Live {
@@ -354,6 +357,7 @@ pub(crate) fn import_archive_verified(
                         state,
                         &metadata,
                         &sealed,
+                        aad,
                         &mut inserted_memory_records,
                     )?;
                 }
@@ -476,6 +480,7 @@ pub(crate) fn import_archive_verified(
         )?;
 
         if let Some(pending) = pending_mem {
+            wrapped::verify_before_commit(pending.conn()?)?;
             if provided_keys.is_none() {
                 check_key_file(&keys_path, mem_store_id.as_deref(), timeout)?;
             }
@@ -895,7 +900,7 @@ impl PendingMemTx {
         let conn = crate::memory::pool::connect(mem_path, timeout).map_err(StoreError::from)?;
         conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        conn.execute_batch("BEGIN IMMEDIATE")
+        conn.execute_batch("BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON;")
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;
         let has_meta: bool = conn
             .query_row(
@@ -1210,6 +1215,7 @@ fn insert_record_item(
     Ok((hash.as_str().to_owned(), access.tokens().to_vec()))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_memory_item(
     conn: &Connection,
     id: &str,
@@ -1217,6 +1223,7 @@ fn insert_memory_item(
     state: MemoryArchiveState,
     metadata: &Value,
     sealed: &std::collections::BTreeMap<String, String>,
+    aad: u32,
     inserted_records: &mut HashSet<String>,
 ) -> Result<(), Fail> {
     match state {
@@ -1270,7 +1277,8 @@ fn insert_memory_item(
             )
             .map_err(|e| StoreError::invalid(format!("envelope json: {e}")))?;
 
-            if !inserted_records.contains(id) {
+            let is_first_version = !inserted_records.contains(id);
+            if is_first_version {
                 let agent_json = obj
                     .get("agent")
                     .filter(|v| !v.is_null())
@@ -1337,6 +1345,7 @@ fn insert_memory_item(
                 inserted_records.insert(id.to_owned());
             }
 
+            let has_nonempty_version = version_blob.as_ref().is_some_and(|b| !b.is_empty());
             conn.execute(
                 "INSERT INTO versions (id, record_version, valid_from, valid_until, recorded_at,
                      recorded_until, authority, inv_at, inv_by, inv_reason, superseded_by,
@@ -1357,6 +1366,15 @@ fn insert_memory_item(
                     envelope_json,
                     version_blob,
                 ],
+            )?;
+            wrapped::record_memory_item(
+                conn,
+                id,
+                version,
+                aad,
+                sealed,
+                has_nonempty_version,
+                is_first_version,
             )?;
         }
         MemoryArchiveState::Tombstone | MemoryArchiveState::Destroyed => {

@@ -1,7 +1,7 @@
-//! The memory database's schema, version 1 (phase 3 section 5.3).
+//! The memory database's schema, version 3 (phase 3 section 5.3 + #3406 + #3701).
 
 /// `PRAGMA user_version` of the memory schema this build writes and serves.
-pub const MEMORY_SCHEMA_VERSION: u32 = 2;
+pub const MEMORY_SCHEMA_VERSION: u32 = 3;
 
 /// The tables of section 5.3 that a `store-backup` copy keeps: every one but `record_derived`
 /// ([`DERIVED_SCHEMA`]) and `records_fts` ([`CREATE_FTS`]). Tables are `STRICT`. `sealed`
@@ -121,6 +121,22 @@ CREATE TABLE idempotency (
     receipt   TEXT NOT NULL,
     PRIMARY KEY (owner, authority, key)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE pending_wrapped_records (
+    id            TEXT PRIMARY KEY REFERENCES records (id) ON DELETE CASCADE,
+    epoch         INTEGER,
+    wrapped_key   TEXT,
+    aad_version   INTEGER NOT NULL DEFAULT 1 CHECK (aad_version IN (1, 2)),
+    record_mirror BLOB
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE pending_wrapped_versions (
+    id             TEXT NOT NULL,
+    record_version INTEGER NOT NULL,
+    version_mirror BLOB NOT NULL,
+    PRIMARY KEY (id, record_version),
+    FOREIGN KEY (id, record_version) REFERENCES versions (id, record_version) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 ";
 
 /// `record_derived`: what the observation key and the tag filter need in clear, the content hash
@@ -181,6 +197,26 @@ WHERE c.kind = 'confirmed'
   AND json_extract(v.envelope, '$.confirmation.by') != '';
 ";
 
+/// Schema v2 -> v3 migration: create companion tables for unresolved PostgreSQL wrapped memory
+/// descriptors and AD v2 mirrors (#3701) so cross-backend restores with a temporarily missing
+/// epoch preserve every descriptor and authenticated mirror verbatim across subsequent backups.
+pub(crate) const MEMORY_MIGRATE_V2_TO_V3: &str = "
+CREATE TABLE IF NOT EXISTS pending_wrapped_records (
+    id            TEXT PRIMARY KEY REFERENCES records (id) ON DELETE CASCADE,
+    epoch         INTEGER,
+    wrapped_key   TEXT,
+    aad_version   INTEGER NOT NULL DEFAULT 1 CHECK (aad_version IN (1, 2)),
+    record_mirror BLOB
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pending_wrapped_versions (
+    id             TEXT NOT NULL,
+    record_version INTEGER NOT NULL,
+    version_mirror BLOB NOT NULL,
+    PRIMARY KEY (id, record_version),
+    FOREIGN KEY (id, record_version) REFERENCES versions (id, record_version) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+";
+
 /// The tables a `store-backup` copy holds, in [`MEMORY_SCHEMA`]'s order, and whether each has
 /// an implicit rowid to carry over.
 pub(crate) const BACKUP_TABLES: &[(&str, bool)] = &[
@@ -195,6 +231,8 @@ pub(crate) const BACKUP_TABLES: &[(&str, bool)] = &[
     ("tombstones", false),
     ("capture_erasures", false),
     ("idempotency", false),
+    ("pending_wrapped_records", false),
+    ("pending_wrapped_versions", false),
 ];
 
 /// The lexical lane: an ordinary FTS5 table holding its own plaintext copy, `rowid` equal to

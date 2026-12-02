@@ -1307,3 +1307,93 @@ fn unmark_document_own_by_records_effective_principal_not_first_token() {
         "must record effective principal `human:zzz`, not lexicographically-first `agent:aaa`"
     );
 }
+
+/// #3701: `memory.sqlite3` v2 -> v3 migration creates `pending_wrapped_records` and
+/// `pending_wrapped_versions` with a D214 pre-migration copy, and an unmigrated v2 snapshot
+/// exports cleanly on a read-only connection without needing those tables.
+#[test]
+fn memory_v2_to_v3_migration_and_unmigrated_readonly_export() {
+    use umbel_store::Backend;
+    use umbel_store::archive::{ArchiveItem, ArchiveMemoryKey};
+    use umbel_store_embedded::{EmbeddedBackend, MEMORY_SCHEMA_VERSION};
+
+    let dir = tempfile::tempdir().expect("dir");
+    let backend = EmbeddedBackend::new(dir.path(), StoreOptions::default());
+    let space = backend.open_space("main").expect("open");
+    let entry = samples::memory_entry(1, "human:ada", &["space"], "v2-fact", "Memory at v2.");
+    let id = entry.id.clone();
+    space
+        .memory
+        .write(samples::memory_batch(samples::MEMORY_AT, vec![entry]))
+        .expect("write");
+    drop(space);
+    drop(backend);
+
+    let mem_db = dir.path().join("main/store/memory.sqlite3");
+    let raw = Connection::open(&mem_db).expect("raw memory");
+    raw.execute_batch(
+        "DROP TABLE pending_wrapped_versions;
+         DROP TABLE pending_wrapped_records;
+         PRAGMA user_version = 2;",
+    )
+    .expect("downgrade memory to v2");
+    drop(raw);
+
+    let backend = EmbeddedBackend::new(dir.path(), StoreOptions::default());
+    let space = backend.open_space("main").expect("reopen v2");
+
+    // Exporting directly BEFORE any lazy `space.memory.*` open must work on an unmigrated v2 DB.
+    let mut exported = Vec::new();
+    space
+        .admin
+        .export(&mut |item| {
+            exported.push(item);
+            Ok(())
+        })
+        .expect("export unmigrated v2 memory store");
+    assert!(
+        exported.iter().any(|item| matches!(
+            item,
+            ArchiveItem::Memory { id: mid, aad: 1, sealed, .. }
+                if mid == &id && !sealed.contains_key("recordMirror") && !sealed.contains_key("versionMirror")
+        )),
+        "unmigrated v2 export must emit aad=1 without mirrors: {exported:?}"
+    );
+    assert!(
+        exported.iter().any(|item| matches!(
+            item,
+            ArchiveItem::MemoryKey { id: mid, key: ArchiveMemoryKey::Keyfile { .. } }
+                if mid == &id
+        )),
+        "unmigrated v2 export must emit Keyfile descriptor: {exported:?}"
+    );
+
+    // First memory read triggers lazy open and v2 -> v3 migration.
+    let reader = all_seeing();
+    let changes = space
+        .memory
+        .changes(0, 100, &reader, None)
+        .expect("changes");
+    assert!(!changes.is_empty());
+
+    let raw = Connection::open(&mem_db).expect("raw after migration");
+    assert_eq!(user_version(&raw), MEMORY_SCHEMA_VERSION);
+    for table in ["pending_wrapped_records", "pending_wrapped_versions"] {
+        let exists: bool = raw
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .expect("table check");
+        assert!(exists, "v2 -> v3 migration must create {table}");
+    }
+    let backup_copy = umbel_store_embedded::pre_migration_path(&mem_db, 2);
+    assert!(
+        backup_copy.is_file(),
+        "D214 pre-migration copy for v2 must exist at {}",
+        backup_copy.display()
+    );
+    let copy_raw = Connection::open(&backup_copy).expect("open pre-migration copy");
+    assert_eq!(user_version(&copy_raw), 2);
+}

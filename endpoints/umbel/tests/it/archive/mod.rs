@@ -1199,3 +1199,5 @@ mod edge;
 
 #[cfg(all(feature = "store-postgres", feature = "cli"))]
 mod pg;
+#[cfg(all(feature = "store-postgres", feature = "cli"))]
+mod pg_v3;
