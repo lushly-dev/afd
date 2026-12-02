@@ -13,10 +13,11 @@
  *   longer than 10 minutes); the hosted verifier allows 60 s of clock skew past `exp` (AFD's `DEFAULT_CLOCK_SKEW_S`).
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import {
 	agentToken,
 	type DevHost,
@@ -24,8 +25,8 @@ import {
 	startDevHost,
 } from '@lushly-dev/loam-host/testing';
 import { TEST_RATE_LIMIT } from '@lushly-dev/loam-identity/testing';
-import type { Browser, Page } from 'playwright';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
 	addVirtualAuthenticator,
 	focused,
@@ -158,8 +159,34 @@ async function signInWithPassword(page: Page, email: string): Promise<void> {
 	await settle(page);
 }
 
+/** Where a failed case's Playwright traces go: under `test-results/`, which the hosted job uploads (#3607). */
+const TRACES = new URL('../../test-results/traces/', import.meta.url);
+/** The contexts `shell()` opened in this case, each tracing until the case ends. */
+const tracing: BrowserContext[] = [];
+
+// A case that fails keeps a trace of each shell `shell()` opened for it (#3607: a rare sign-in race in the passkey
+// cases, which no local run reproduced), so the next CI failure says which wait never returned; a case that passes
+// keeps none. Shells other helpers open (`signedInShell`, `openPage`) are not traced.
+afterEach(async (context) => {
+	const failed = context.task.result?.state === 'fail';
+	const name = context.task.name.replace(/[^a-z0-9]+/gi, '-').slice(0, 80);
+	if (failed) await mkdir(TRACES, { recursive: true });
+	for (const [index, traced] of tracing.splice(0).entries()) {
+		if (!failed) {
+			await traced.tracing.stop().catch(() => undefined);
+			continue;
+		}
+		const path = fileURLToPath(new URL(`${Date.now()}-${name}-${index}.zip`, TRACES));
+		await traced.tracing.stop({ path }).catch((error: unknown) => {
+			console.warn(`the trace of a failed case was not saved to ${path}:`, error);
+		});
+	}
+});
+
 async function shell(): Promise<ShellPage> {
 	const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	await context.tracing.start({ screenshots: true, snapshots: true });
+	tracing.push(context);
 	const page = await openShell(browser, host.root, {}, context);
 	opened.push(page);
 	return page;
