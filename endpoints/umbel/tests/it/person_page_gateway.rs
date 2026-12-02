@@ -141,7 +141,11 @@ fn write_person_tls(dir: &Path, ca: &TestCa, names: &[&str]) {
     std::fs::write(tls.join("cert.pem"), issued.certificate_pem()).unwrap();
     std::fs::write(tls.join("key.pem"), issued.private_key_pem()).unwrap();
     #[cfg(unix)]
-    chmod(&tls.join("key.pem"), 0o600);
+    {
+        chmod(&tls, 0o700);
+        chmod(&tls.join("cert.pem"), 0o644);
+        chmod(&tls.join("key.pem"), 0o600);
+    }
 }
 
 /// A host's person listener, served on a listener the test bound, until dropped or stopped.

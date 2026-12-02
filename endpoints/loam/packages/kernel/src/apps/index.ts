@@ -534,8 +534,9 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		host.onPacks(await loadPackManifests(packEntries, ports));
 	}
 
+	const ops = createOperations(records, host);
 	return {
-		...createOperations(records, host),
+		...ops,
 		storeQuota: host.storeQuota,
 		commands,
 		owners,
@@ -545,6 +546,21 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		documentAppsGate: docCalls.gate,
 		documentCallAllowed: docCalls.allowed,
 		documentAppAsk: docCalls.inactivePrompt,
+		callsGranted(caller, command) {
+			const detail = ops.detail(caller);
+			let calls: ReturnType<AppsRuntime['port']>['manifest']['calls'];
+			try {
+				calls = ops.port(caller).manifest.calls;
+			} catch {
+				return false;
+			}
+			const granted = new Set(
+				detail.success
+					? (detail.data?.grants ?? []).filter((each) => each.served).map((each) => each.name)
+					: []
+			);
+			return appCallGranted(owners.get(command), command, caller, granted, calls);
+		},
 		// `shell-open`'s mounted view (phase 5 specification, 9.3): a connected instance enabled here, read by its host.
 		async mountedView(instance, uri, scope) {
 			const record = records.get(instance);

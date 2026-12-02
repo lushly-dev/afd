@@ -795,6 +795,7 @@ mod tests {
     fn permissions_follow_the_files_secrecy() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = temp.path().join("file");
         std::fs::write(&path, "x").unwrap();
         let set = |mode| {

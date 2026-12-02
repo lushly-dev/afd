@@ -251,9 +251,16 @@ async fn with_ca_file(as_roots: Option<&str>, kit_ca_is_a_platform_root: bool) -
         "access_tokens = true\nalgorithms = [\"ES256\", \"RS256\"]",
     );
     let dir = support::workspace(&text);
-    std::fs::create_dir_all(dir.path().join("trust")).unwrap();
+    let trust = dir.path().join("trust");
+    std::fs::create_dir_all(&trust).unwrap();
     let roots = as_roots.map_or_else(|| kit.ca().certificate_pem().to_owned(), str::to_owned);
-    std::fs::write(dir.path().join("trust/as.pem"), roots).unwrap();
+    let ca_file = trust.join("as.pem");
+    std::fs::write(&ca_file, roots).unwrap();
+    #[cfg(unix)]
+    {
+        support::set_mode(&trust, 0o700);
+        support::set_mode(&ca_file, 0o644);
+    }
     let clock = afd::fixed_clock(support::oauth::now_ms());
     let mut builder = umbel::HostBuilder::open(dir.path())
         .unwrap()
@@ -334,9 +341,15 @@ async fn a_ca_file_that_cannot_be_trusted_stops_the_server_before_it_starts() {
             ..Setup::default()
         };
         let dir = support::workspace(&support::oauth::config(&kit, &setup));
-        std::fs::create_dir_all(dir.path().join("trust")).unwrap();
+        let trust = dir.path().join("trust");
+        std::fs::create_dir_all(&trust).unwrap();
+        #[cfg(unix)]
+        support::set_mode(&trust, 0o700);
         if let Some(roots) = roots {
-            std::fs::write(dir.path().join("trust/as.pem"), roots).unwrap();
+            let ca_file = trust.join("as.pem");
+            std::fs::write(&ca_file, roots).unwrap();
+            #[cfg(unix)]
+            support::set_mode(&ca_file, 0o644);
         }
         let host = umbel::HostBuilder::open(dir.path())
             .unwrap()

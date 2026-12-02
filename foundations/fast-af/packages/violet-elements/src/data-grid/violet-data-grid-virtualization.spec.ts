@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  type HeaderKeyboardHost,
+  handleColumnHeaderKeydownEvent,
+  handleSelectionHeaderKeydownEvent,
+} from "./violet-data-grid-header-nav";
+import { syncVirtualScrollOffsetIfStale } from "./violet-data-grid-roving-focus";
+import {
   buildRenderedRows,
   buildVirtualizerUpdateOptions,
 } from "./violet-data-grid-virtualization";
@@ -71,5 +77,56 @@ describe("violet-data-grid-virtualization helpers", () => {
     expect(options.enabled).toBe(true);
     expect(options.getItemKey(1)).toBe("row-2");
     expect(options.getItemKey(9)).toBe(9);
+  });
+
+  it("dispatches scroll synchronously and flushes pending updates when virtualized (#3522)", () => {
+    const scroll = document.createElement("div");
+    const order: string[] = [];
+    scroll.addEventListener("scroll", () => {
+      order.push("scroll");
+    });
+    const flush = () => {
+      order.push("flush");
+    };
+    expect(syncVirtualScrollOffsetIfStale(true, scroll, 0, flush)).toBe(false);
+    expect(order).toEqual(["flush"]);
+    order.length = 0;
+    expect(syncVirtualScrollOffsetIfStale(true, scroll, 1200, flush)).toBe(true);
+    expect(order).toEqual(["scroll", "flush"]);
+    order.length = 0;
+    expect(syncVirtualScrollOffsetIfStale(false, scroll, 1200, flush)).toBe(false);
+    expect(order).toEqual([]);
+  });
+
+  it("syncs stale virtualizer scroll on forward Tab from a row-mode header (#3522)", () => {
+    const header = document.createElement("button");
+    let synced = 0;
+    const host: HeaderKeyboardHost = {
+      element: document.createElement("div"),
+      focusMode: "row",
+      presentedColumns: [],
+      presentedRows: [],
+      selectionHeaderFocusTarget: () => header,
+      columnHeaderFocusTargetFor: () => header,
+      focusColumnResizer: () => false,
+      temporarilySuspendRovingCellTabStop: () => {},
+      focusActiveCell: () => false,
+      setFocusedSelectionRow: () => {},
+      focusFirstRowFromHeader: () => false,
+      syncVirtualizerScrollIfStale: () => {
+        synced += 1;
+      },
+    };
+    const tabEvent = (shiftKey = false) => {
+      const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey });
+      Object.defineProperty(event, "target", { value: header });
+      return event;
+    };
+    expect(handleColumnHeaderKeydownEvent(host, "name", tabEvent(false))).toBe(true);
+    expect(handleSelectionHeaderKeydownEvent(host, tabEvent(false))).toBe(true);
+    expect(synced).toBe(2);
+    expect(handleColumnHeaderKeydownEvent(host, "name", tabEvent(true))).toBe(true);
+    expect(handleSelectionHeaderKeydownEvent(host, tabEvent(true))).toBe(true);
+    expect(synced).toBe(2);
   });
 });

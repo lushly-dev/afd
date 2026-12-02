@@ -222,9 +222,14 @@ fn write_tls(dir: &Path, ca: &TestCa) -> String {
     let server = ca.server_certificate(&["127.0.0.1"]).unwrap();
     std::fs::write(tls.join("cert.pem"), server.certificate_pem()).unwrap();
     std::fs::write(tls.join("key.pem"), server.private_key_pem()).unwrap();
-    #[cfg(unix)]
-    chmod(&tls.join("key.pem"), 0o600);
     std::fs::write(tls.join("ca.pem"), ca.certificate_pem()).unwrap();
+    #[cfg(unix)]
+    {
+        chmod(&tls, 0o700);
+        chmod(&tls.join("cert.pem"), 0o644);
+        chmod(&tls.join("key.pem"), 0o600);
+        chmod(&tls.join("ca.pem"), 0o644);
+    }
     server.private_key_pem().to_owned()
 }
 
@@ -333,10 +338,16 @@ async fn gateway_mode_is_served_and_its_pinned_key_set_checked_as_the_gateway_la
     let kit = kit().await;
     let gateway = kit.gateway();
     let dir = support::tempdir();
-    let keys = dir.path().join("gw/jwks.json");
-    std::fs::create_dir_all(dir.path().join("gw")).unwrap();
+    let gw = dir.path().join("gw");
+    let keys = gw.join("jwks.json");
+    std::fs::create_dir_all(&gw).unwrap();
     let pinned = support::gateway::pinned_jwks(&kit);
     std::fs::write(&keys, pinned.to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        chmod(&gw, 0o700);
+        chmod(&keys, 0o644);
+    }
     let text = format!(
         r#"config_version = 5
 [principal]
@@ -581,8 +592,11 @@ async fn ca_files_check_each_issuers_roots() {
         ..Config::default()
     };
     let dir = workspace(&config(&kit, &with_ca));
-    std::fs::create_dir_all(dir.path().join("trust")).unwrap();
-    let ca_file = dir.path().join("trust/as.pem");
+    let trust = dir.path().join("trust");
+    std::fs::create_dir_all(&trust).unwrap();
+    #[cfg(unix)]
+    chmod(&trust, 0o700);
+    let ca_file = trust.join("as.pem");
 
     // Missing.
     let message = doctor(dir.path(), &kit)
@@ -592,6 +606,8 @@ async fn ca_files_check_each_issuers_roots() {
 
     // Not a certificate.
     std::fs::write(&ca_file, "not pem\n").unwrap();
+    #[cfg(unix)]
+    chmod(&ca_file, 0o644);
     let message = doctor(dir.path(), &kit)
         .await
         .expect("auth.ca_files", "fail");
@@ -794,8 +810,15 @@ async fn an_issuer_with_a_ca_file_is_reached_through_its_roots_alone() {
         ..Config::default()
     };
     let dir = workspace(&config(&kit, &with_ca));
-    std::fs::create_dir_all(dir.path().join("trust")).unwrap();
-    std::fs::write(dir.path().join("trust/as.pem"), kit.ca().certificate_pem()).unwrap();
+    let trust = dir.path().join("trust");
+    std::fs::create_dir_all(&trust).unwrap();
+    let ca_file = trust.join("as.pem");
+    std::fs::write(&ca_file, kit.ca().certificate_pem()).unwrap();
+    #[cfg(unix)]
+    {
+        chmod(&trust, 0o700);
+        chmod(&ca_file, 0o644);
+    }
     let run = cli_with(
         dir.path(),
         &["workspace", "doctor"],
@@ -1263,7 +1286,9 @@ async fn trust_files_are_read_only_when_they_are_small_regular_files_no_one_else
     std::fs::remove_file(trust.join("as.pem")).unwrap();
     // A good root in a directory anyone may write, without the sticky bit: refused, since anyone
     // could replace it by a rename.
-    std::fs::write(trust.join("as.pem"), kit.ca().certificate_pem()).unwrap();
+    let ca_file = trust.join("as.pem");
+    std::fs::write(&ca_file, kit.ca().certificate_pem()).unwrap();
+    chmod(&ca_file, 0o644);
     chmod(&trust, 0o777);
     let message = doctor(dir.path(), &kit)
         .await
@@ -1300,6 +1325,24 @@ async fn a_host_sealed_in_mode_none_does_not_report_a_hosted_profile_once_the_fi
         .execute("workspace-doctor", json!({}), Some(context))
         .await;
     assert_eq!(after.error.expect("refused").code, "COMMAND_NOT_EXPOSED");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_helpers_set_explicit_unix_modes_independent_of_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let kit = kit().await;
+    let dir = support::tempdir();
+    assert_eq!(mode(dir.path()), 0o700);
+    support::gateway::write_keys(dir.path(), &kit);
+    assert_eq!(mode(&dir.path().join("gateway")), 0o700);
+    assert_eq!(mode(&dir.path().join("gateway/jwks.json")), 0o644);
+    support::hosted::write_tls(dir.path(), &kit);
+    assert_eq!(mode(&dir.path().join("tls")), 0o700);
+    assert_eq!(mode(&dir.path().join("tls/cert.pem")), 0o644);
+    assert_eq!(mode(&dir.path().join("tls/key.pem")), 0o600);
+    assert_eq!(mode(&dir.path().join("tls/client-ca.pem")), 0o644);
 }
 
 #[tokio::test]

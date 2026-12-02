@@ -441,17 +441,25 @@ export function resolveRowModeMountedRowId(
 
 /**
  * When focusing a non-sticky header scrolls a virtualized `.table-scroll` back to the top,
- * browsers can defer the native `scroll` event past the next `Tab` keypress. Sync the virtualizer
- * immediately when `scrollTop` diverged from `scrollOffset` so recycled rows never race with Tab.
+ * browsers can defer the native `scroll` event (or FAST's `requestAnimationFrame`-queued template
+ * updates) past the next `Tab` keypress. Sync the virtualizer immediately when `scrollTop`
+ * diverged from `scrollOffset` and flush pending FAST updates so recycled rows never race with Tab.
  */
 export function syncVirtualScrollOffsetIfStale(
   virtualize: boolean,
   scroll: HTMLElement | null,
   scrollOffset: number | null,
-): void {
-  if (virtualize && scroll && scrollOffset !== null && scroll.scrollTop !== scrollOffset) {
+  flushUpdates?: () => void,
+): boolean {
+  if (!virtualize || !scroll) {
+    return false;
+  }
+  const stale = Math.abs(scroll.scrollTop - (scrollOffset ?? 0)) > 0.5;
+  if (stale) {
     scroll.dispatchEvent(new Event("scroll"));
   }
+  flushUpdates?.();
+  return stale;
 }
 
 export function resolveRowModeBodyTargetState(options: {

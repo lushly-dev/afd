@@ -243,8 +243,8 @@ export function commandFolders(command) {
 			if (eq) return word.slice(eq.length + 1);
 			return flags.includes(word) ? words[i + 1] : undefined;
 		};
-		if (word === 'cd') {
-			const next = words[i + 1] === '/d' ? words[i + 2] : words[i + 1];
+		if (word.toLowerCase() === 'cd') {
+			const next = words[i + 1]?.toLowerCase() === '/d' ? words[i + 2] : words[i + 1];
 			if (next) folder(next);
 			continue;
 		}
@@ -274,10 +274,39 @@ export function namesFile(text, rels) {
 	);
 }
 
+/** Terminal control sequences (a runner's colours), which split a summary's words. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: a terminal's escape is what is matched.
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
+
+/**
+ * `pnpm -r`'s prefix on a package's output: its directory, then the script (Botcore's `_PNPM`,
+ * without matching `:` in a path token such as `src/foo.test.ts:42: AssertionError:`).
+ */
+const PNPM_PREFIX = /^((?:[A-Za-z]:)?[^\s:]*[/\\][^\s:]*) [\w:.-]+: /gm;
+
+/** Output stripped of its leading `$ <label>` header, ANSI escapes and `pnpm -r` package prefixes. */
+function cleanOutput(log) {
+	return log
+		.replace(/^\$ [^\n]*\n/, '')
+		.replace(ANSI, '')
+		.replace(PNPM_PREFIX, '');
+}
+
 /** The names pytest's short summary gives an `ERROR` row: a setup or collection error, not a case. */
 export function pytestErrors(log) {
 	return new Set(
-		[...log.matchAll(/^ERROR (\S+?\.py(?:::.+?)?)(?: - .*)?$/gm)].map((match) => match[1])
+		[...cleanOutput(log).matchAll(/^ERROR (\S+?\.py(?:::.+?)?)(?: - .*)?$/gm)].map(
+			(match) => match[1]
+		)
+	);
+}
+
+/** The names pytest's short summary gives a `FAILED` row: a test body that actually ran and failed. */
+function pytestFailed(log) {
+	return new Set(
+		[...cleanOutput(log).matchAll(/^FAILED (\S+?\.py(?:::.+?)?)(?: - .*)?$/gm)].map(
+			(match) => match[1]
+		)
 	);
 }
 
@@ -292,24 +321,21 @@ export function ended(ran) {
 		: `exited ${ran.code ?? 'without starting'}`;
 }
 
-/** Terminal control sequences (a runner's colours), which split a summary's words. */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: a terminal's escape is what is matched.
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
-
 /**
  * A runner's own line saying it ran no test, or that a test file did not load, which proves
  * nothing: vitest's `No test files found` (a filter it resolved from another folder) and its
  * `Tests  no tests` summary, vite's `Failed to resolve import` / `Failed to load url` (a package
- * the tree has not built), jest's `No tests found`, pytest's `no tests ran` and collection errors,
- * and node:test's `tests 0` and `Could not find '<file>'`. Each is matched only at the start of a
- * line, so an assertion's message or a diff quoting one is not read as it.
+ * the tree has not built), jest's `No tests found`, Playwright's `Error: No tests found`, pytest's
+ * `no tests ran` and collection errors, and node:test's `tests 0` and `Could not find '<file>'`.
+ * Each is matched only at the start of a line (after stripping terminal colours and `pnpm -r`'s
+ * package prefix), so an assertion's message or a diff quoting one is not read as it.
  */
 const NO_TESTS = new RegExp(
 	[
 		String.raw`^\s*No test files found\b`,
 		String.raw`^\s*Test(?:s| Files)\s+no tests\b`,
 		String.raw`^\s*(?:\S*Error: )?Failed to (?:resolve import|load url)\b`,
-		String.raw`^\s*No tests found\b`,
+		String.raw`^\s*(?:Error:\s+)?No tests found\b`,
 		String.raw`^\s*=*\s*no tests ran\b`,
 		String.raw`^[\s_]*ERROR collecting\b`,
 		String.raw`^[\s=!]*Interrupted: \d+ errors? during collection\b`,
@@ -321,7 +347,7 @@ const NO_TESTS = new RegExp(
 
 /** Whether a step's output shows its runner ran no test, read without its `$ <label>` header. */
 export function ranNoTest(log) {
-	return NO_TESTS.test(log.replace(/^\$ [^\n]*\n/, '').replace(ANSI, ''));
+	return NO_TESTS.test(cleanOutput(log));
 }
 
 /**
@@ -347,13 +373,20 @@ export function commandResult(ran, reader, log) {
 			result: 'failed-otherwise',
 			why: 'the command failed for want of a module or file the reviewed state lacks: add it with --with, or build it in the command',
 		};
-	// A case the reader names failing is a catch, even beside another runner's empty run. A run
-	// that names only files that did not load, or none beside a runner's own "ran no test", is not.
-	const cases = (reader.tests ?? []).filter((name) => !fileFailed(name));
+	// A case the reader names failing is a catch, even beside another runner's empty run or a
+	// teardown ERROR on the same case. A run that names only files that did not load or pure
+	// pytest setup errors, or none beside a runner's own "ran no test", is not.
+	const failed = new Set([...pytestFailed(log)].map(slashed));
+	const setup = [...pytestErrors(log)].map(slashed).filter((error) => !failed.has(error));
+	const cases = (reader.tests ?? []).filter((name) => {
+		if (fileFailed(name)) return false;
+		const clean = slashed(name);
+		return !setup.some((error) => clean === error || clean.endsWith(`/${error}`));
+	});
 	if (cases.length === 0 && ((reader.tests ?? []).length > 0 || ranNoTest(log)))
 		return {
 			result: 'failed-otherwise',
-			why: 'the command ran no test: its runner found no test file, or the test file did not load on the reviewed state (an import it could not resolve)',
+			why: 'the command ran no test: its runner found no test file, or the test file did not load or set up on the reviewed state',
 		};
 	if (reader.reasons.some((reason) => reason.startsWith('the disk is full')))
 		return { result: 'failed-otherwise', why: 'the disk is full' };

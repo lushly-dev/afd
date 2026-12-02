@@ -1871,7 +1871,7 @@ export class VioletDataGrid extends FASTElement {
     public handleSelectionHeaderFocus(event: FocusEvent): void {
         if (this.hasSelectAllHeaderControl && event.target === this.selectionHeaderFocusTarget()) {
             this.headerFocusSelection = true;
-            syncVirtualScrollOffsetIfStale(this.virtualize, this.getScrollContainer(), this.#rowVirtualizer.scrollOffset);
+            syncVirtualScrollOffsetIfStale(this.virtualize, this.getScrollContainer(), this.#rowVirtualizer.scrollOffset, () => Updates.process());
         }
     }
 
@@ -1890,6 +1890,7 @@ export class VioletDataGrid extends FASTElement {
             setFocusedSelectionRow: (rowId) => this.setFocusedSelectionRow(rowId),
             focusFirstRowFromHeader: (columnId, event) =>
                 this.focusFirstRowFromHeader(columnId, event),
+            syncVirtualizerScrollIfStale: () => syncVirtualScrollOffsetIfStale(this.virtualize, this.getScrollContainer(), this.#rowVirtualizer.scrollOffset, () => Updates.process()),
         };
     }
 
@@ -1901,7 +1902,7 @@ export class VioletDataGrid extends FASTElement {
         if (event.target === this.columnHeaderFocusTargetFor(columnId)) {
             this.headerFocusSelection = false;
             this.headerFocusColumnId = columnId;
-            syncVirtualScrollOffsetIfStale(this.virtualize, this.getScrollContainer(), this.#rowVirtualizer.scrollOffset);
+            syncVirtualScrollOffsetIfStale(this.virtualize, this.getScrollContainer(), this.#rowVirtualizer.scrollOffset, () => Updates.process());
         }
     }
 
