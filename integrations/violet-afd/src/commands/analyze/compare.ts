@@ -93,6 +93,9 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 			error: {
 				code: 'RESOLUTION_FAILED',
 				message: `Failed to resolve tokens for '${input.nodeA}'`,
+				suggestion:
+					resolveA.error?.suggestion ??
+					`Run 'tokens.resolve' on '${input.nodeA}' to see why it does not resolve`,
 			},
 		};
 	}
@@ -103,6 +106,9 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 			error: {
 				code: 'RESOLUTION_FAILED',
 				message: `Failed to resolve tokens for '${input.nodeB}'`,
+				suggestion:
+					resolveB.error?.suggestion ??
+					`Run 'tokens.resolve' on '${input.nodeB}' to see why it does not resolve`,
 			},
 		};
 	}

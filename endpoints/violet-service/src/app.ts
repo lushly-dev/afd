@@ -24,6 +24,7 @@ import {
 } from './respond.js';
 import { analyze } from './routes/analyze.js';
 import { audit } from './routes/audit.js';
+import { command } from './routes/command.js';
 import { exportRoutes } from './routes/export.js';
 import { health } from './routes/health.js';
 import { nodes } from './routes/nodes.js';
@@ -127,6 +128,9 @@ export function createApp() {
 
 	// Audit log
 	app.route('/api/v1/audit', audit);
+
+	// Any violet-afd command by name, under the scopes command-policy.ts gives it
+	app.route('/api/v1', command);
 
 	// ─────────────────────────────────────────────────────────────────────────────
 	// Error Handling

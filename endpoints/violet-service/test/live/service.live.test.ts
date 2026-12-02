@@ -2,11 +2,12 @@
  * The live gate (#3714): the real clients against the service `serve.ts` started.
  *
  * Nothing here stubs `fetch`. violet-runtime makes its own requests, the `#3719` case also
- * uses real `fetch` to seed/mutate its test node and inspect raw `ETag`/`304` headers, and
- * the sync case runs the "Fetch tokens from Violet" step of the tokens-sync.yml that
- * `violet cicd setup` writes, in bash with curl and jq, as GitHub Actions would. Each case
- * fails when the service is not running: violet.yml's stores job runs this file a second time
- * after stopping it and requires every case to fail.
+ * uses real `fetch` to seed/mutate its test node and inspect raw `ETag`/`304` headers, the sync
+ * case runs the "Fetch tokens from Violet" step of the tokens-sync.yml that `violet cicd setup`
+ * writes, in bash with curl and jq, as GitHub Actions would, and the author case runs the Violet
+ * CLI with `--service` and a key (#3715). Each case fails when the service is not running:
+ * violet.yml's stores job runs this file a second time after stopping it and requires every case
+ * to fail.
  *
  * Run with `pnpm -F @lushly-dev/violet-api test:live` and VIOLET_LIVE_URL set.
  */
@@ -19,7 +20,7 @@ import { promisify } from 'node:util';
 import { type Token, VioletRuntime } from '@lushly-dev/violet-runtime';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { LIVE_KEYS, LIVE_NODES, LIVE_URL_ENV } from './fixture.js';
+import { LIVE_IMPORT, LIVE_KEYS, LIVE_NODES, LIVE_URL_ENV } from './fixture.js';
 
 const run = promisify(execFile);
 const baseUrl = process.env[LIVE_URL_ENV] as string;
@@ -50,6 +51,12 @@ async function withCause<T>(request: Promise<T>): Promise<T> {
 			cause: error,
 		});
 	}
+}
+
+/** The built Violet CLI, as `npx violet` would run it. */
+function violetCli(): string {
+	const require = createRequire(import.meta.url);
+	return join(dirname(require.resolve('@lushly-dev/violet-cli/package.json')), 'dist/bin.js');
 }
 
 function values(tokens: Token[]): Record<string, unknown> {
@@ -198,11 +205,7 @@ describe('the tokens-sync.yml that `violet cicd setup` writes', () => {
 	it("fetches the node's exports into the output directory", async () => {
 		const work = await mkdtemp(join(tmpdir(), 'violet-live-'));
 		scratch.push(work);
-		const require = createRequire(import.meta.url);
-		const cli = join(
-			dirname(require.resolve('@lushly-dev/violet-cli/package.json')),
-			'dist/bin.js',
-		);
+		const cli = violetCli();
 		const workflows = join(work, '.github/workflows');
 		await run(process.execPath, [
 			cli,
@@ -257,5 +260,94 @@ describe('the tokens-sync.yml that `violet cicd setup` writes', () => {
 			expect(content, file).toContain(dark.overrides['color.surface']);
 			expect(content, file).toContain(base.tokens['color.brand']);
 		}
+	});
+});
+
+describe('an author changing the hosted tree with `violet --service` (#3715)', () => {
+	/**
+	 * Runs the CLI as its own process with only an API key: no database URL, no --db, and a home
+	 * directory of its own, so the only way to the tree is the service's command route.
+	 */
+	async function violet(key: string, ...args: string[]) {
+		const home = await mkdtemp(join(tmpdir(), 'violet-live-cli-'));
+		scratch.push(home);
+		let stdout: string;
+		try {
+			({ stdout } = await run(
+				process.execPath,
+				[violetCli(), '--service', baseUrl, '--json', ...args],
+				{
+					env: { PATH: process.env.PATH, HOME: home, VIOLET_API_KEY: key },
+				},
+			));
+		} catch (error) {
+			// A failed command exits 1 and still prints its CommandResult
+			stdout = (error as { stdout?: string }).stdout ?? '';
+			if (!stdout) throw error;
+		}
+		const result = JSON.parse(stdout);
+		// It opened no database of its own
+		await expect(readFile(join(home, '.violet', 'violet.db'))).rejects.toThrow();
+		expect(stdout).not.toContain(key);
+		return result;
+	}
+
+	it('imports a tree and overrides a token through the service, then reads the value back', async () => {
+		const author = LIVE_KEYS.author.token;
+		const imported = await violet(
+			author,
+			'call',
+			'import.tree',
+			'-i',
+			JSON.stringify({ files: LIVE_IMPORT.files }),
+		);
+		expect(imported.success, imported.error?.message).toBe(true);
+		expect(imported.data.nodes.map((node: { id: string }) => node.id)).toEqual([
+			'live-cli-brand',
+			'live-cli-brand-dark',
+		]);
+
+		const { nodeId, tokenId, value } = LIVE_IMPORT.override;
+		const overridden = await violet(
+			author,
+			'token',
+			'override',
+			'--node-id',
+			nodeId,
+			'--token-id',
+			tokenId,
+			'--value',
+			value,
+		);
+		expect(overridden.success, overridden.error?.message).toBe(true);
+		expect(overridden.data).toMatchObject({ nodeId, tokenId, newValue: value });
+
+		// What a page reads now has the new value, inherited and overridden values resolved together
+		const runtime = new VioletRuntime({
+			nodeId,
+			apiUrl: baseUrl,
+			apiKey: LIVE_KEYS.runtime.token,
+			cacheEnabled: false,
+			timeout: 5_000,
+		});
+		expect(values(await withCause(runtime.load()))).toMatchObject({
+			'color.accent': value,
+			'color.text': '#F4F4F5',
+		});
+	});
+
+	it("passes the service's refusal on, with its suggestion, to a key without the scope", async () => {
+		const { nodeId, tokenId } = LIVE_IMPORT.override;
+		const refused = await violet(
+			LIVE_KEYS.runtime.token,
+			'call',
+			'token.override',
+			'-i',
+			JSON.stringify({ nodeId, tokenId, value: '#000000' }),
+		);
+		expect(refused.success).toBe(false);
+		expect(refused.error.code, refused.error.message).toBe('INSUFFICIENT_SCOPE');
+		expect(refused.error.details).toEqual({ scopes: ['tokens:write'] });
+		expect(refused.error.suggestion).toEqual(expect.any(String));
 	});
 });

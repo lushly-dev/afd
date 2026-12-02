@@ -22,6 +22,10 @@ export interface GlobalCliOptions {
 	memory?: boolean;
 	/** Directories of DTCG node files, read into one tree (`--from`, repeated or comma-separated) */
 	from?: string[];
+	/** A hosted Violet service to send commands to instead of opening a database (hosted.ts). */
+	service?: string;
+	/** The file holding the hosted API key (`-` for stdin); VIOLET_API_KEY otherwise. */
+	apiKeyFile?: string;
 	json?: boolean;
 	agent?: boolean;
 }
@@ -122,6 +126,15 @@ export interface RegisterCommandsDeps {
 	outputResult: (result: CommandResult<unknown>, opts: GlobalCliOptions) => void;
 	formatError: (msg: string) => string;
 	rejectFileMutation: (commandName: string, opts: GlobalCliOptions) => void;
+	/**
+	 * Run the command on the hosted service `--service` names, or return undefined to run it locally.
+	 * Offline commands never reach it.
+	 */
+	runHosted?: (
+		commandName: string,
+		input: Record<string, unknown>,
+		opts: GlobalCliOptions,
+	) => Promise<CommandResult<unknown>> | undefined;
 }
 
 /** Convert a camelCase schema field name to kebab-case CLI flag name. */
@@ -583,16 +596,22 @@ function registerLeafCommand(
 			if (proceed === false) return;
 		}
 
-		const access: DatabaseAccess =
-			cmdDef?.mutation === false ? { access: 'read' } : { access: 'write', commandName };
-		const db = override?.offline
-			? createMemoryDatabase()
-			: await deps.getDatabase(globalOpts, access);
-		if (!db) return;
-		const context = deps.createContext(db);
-		const result = await deps.registry.execute(commandName, input, context);
+		const hosted = override?.offline ? undefined : deps.runHosted?.(commandName, input, globalOpts);
+		let result: CommandResult<unknown>;
+		if (hosted) {
+			result = await hosted;
+		} else {
+			const access: DatabaseAccess =
+				cmdDef?.mutation === false ? { access: 'read' } : { access: 'write', commandName };
+			const db = override?.offline
+				? createMemoryDatabase()
+				: await deps.getDatabase(globalOpts, access);
+			if (!db) return;
+			result = await deps.registry.execute(commandName, input, deps.createContext(db));
+		}
 
-		if (override?.formatResult) {
+		// A refusal from the service goes out whole: a command's own formatter may print only its message
+		if (override?.formatResult && !(hosted && !result.success)) {
 			override.formatResult(result, {
 				commandName,
 				input,

@@ -12,13 +12,26 @@ import { isDevelopmentEnvironment, isPreviewEnvironment } from '../env.js';
 import { createNeonApiKeyStore } from '../storage/neon.js';
 import type { ApiKeyData, ApiKeyStore, Bindings, Variables } from '../types.js';
 
-const DEV_API_KEY_DATA: ApiKeyData = {
-	id: 'dev-key',
-	name: 'Development Key',
-	createdAt: new Date().toISOString(),
-	scopes: ['*'],
-	rateLimit: 1000,
-};
+/**
+ * The built-in dev key. Its token is public (`DEV_API_KEY`), so it is never the root key: it holds
+ * the broad `read` and `write` scopes, which cover every route and every command but the root-only
+ * key commands, and not `*`. With `*` it would pass the registry's root check (call-scope.ts), and a preview
+ * with ALLOW_DEV_API_KEY on would let anyone make keys that outlast the flag (#3785, point 2).
+ */
+export const DEV_API_KEY_SCOPES: readonly string[] = ['read', 'write'];
+
+const DEV_KEY_CREATED_AT = new Date().toISOString();
+
+/** The dev key's data, made fresh for each request so no route can change it for the next. */
+function devApiKeyData(): ApiKeyData {
+	return {
+		id: 'dev-key',
+		name: 'Development Key',
+		createdAt: DEV_KEY_CREATED_AT,
+		scopes: [...DEV_API_KEY_SCOPES],
+		rateLimit: 1000,
+	};
+}
 
 /**
  * API key authentication middleware
@@ -40,7 +53,7 @@ export async function authMiddleware(
 		isDevelopment || (isPreviewEnvironment(c.env) && isTruthyEnvValue(c.env?.ALLOW_DEV_API_KEY));
 
 	if ((isDevelopment && !apiKey) || (allowDevApiKey && apiKey === DEV_API_KEY)) {
-		c.set('apiKey', DEV_API_KEY_DATA);
+		c.set('apiKey', devApiKeyData());
 		await next();
 		return;
 	}
@@ -124,14 +137,39 @@ export function hasScope(
 	return scopesAllow(apiKey.scopes, scope);
 }
 
+/**
+ * The refusal for a key that lacks `missing`: 403 with the registry's code for the same refusal,
+ * `INSUFFICIENT_SCOPE` (call-scope.ts, spec/authorization.md M6), the scopes it needs and how to
+ * get them (#3785, point 3). The REST routes and the command route both answer with it.
+ */
+export function insufficientScope(
+	c: Context<{ Bindings: Bindings; Variables: Variables }>,
+	missing: readonly string[],
+): Response {
+	const list = missing.map((scope) => `'${scope}'`).join(', ');
+	return c.json(
+		{
+			success: false,
+			error: {
+				code: 'INSUFFICIENT_SCOPE',
+				message: `API key is missing required scope${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}`,
+				suggestion: `Use a key with ${list} (the broad 'read' or 'write' scope covers every resource scope of that kind); the holder of the root key can make one with violet-key-create`,
+				retryable: false,
+				details: { scopes: [...missing] },
+			},
+			meta: { requestId: c.get('requestId') || 'unknown' },
+		},
+		403,
+	);
+}
+
 export function requireScope(scope: string) {
 	return async (c: Context<{ Bindings: Bindings; Variables: Variables }>, next: Next) => {
 		if (!hasScope(c, scope)) {
-			throw new HTTPException(403, {
-				message: `API key is missing required scope: ${scope}`,
-			});
+			return insufficientScope(c, [scope]);
 		}
 
 		await next();
+		return undefined;
 	};
 }

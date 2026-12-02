@@ -275,6 +275,44 @@ describe('import commands', () => {
 			);
 			expect(resolved.data?.tokens[0]?.resolvedValue).toBe('#0078D4');
 		});
+
+		it('records an audit event for each token it imports, with the actor (#3715)', async () => {
+			await tokenAddCommand.handler(
+				{ nodeId: 'test-root', tokenId: 'color.brand.primary', value: '#FF0000' },
+				context,
+			);
+			const before = (await db.getAuditEvents({ targetNode: 'test-root' })).length;
+
+			const result = await importJsonCommand.handler(
+				{ targetNode: 'test-root', content: validStyleDictionaryJson, merge: true },
+				context,
+			);
+			expect(result.success).toBe(true);
+
+			// Newest first: the import's events come before the earlier ones
+			const all = await db.getAuditEvents({ targetNode: 'test-root' });
+			const events = all.slice(0, all.length - before);
+			expect(events).toHaveLength(4);
+			expect(events.every((event) => event.actor === 'test')).toBe(true);
+			const updated = events.find((event) => event.targetToken === 'color.brand.primary');
+			expect(updated).toMatchObject({
+				eventType: 'token_updated',
+				oldValue: JSON.stringify('#FF0000'),
+				newValue: JSON.stringify('#0078D4'),
+			});
+			const created = events.find((event) => event.targetToken === 'spacing.small');
+			expect(created).toMatchObject({ eventType: 'token_created', oldValue: null });
+			expect(JSON.parse(created?.newValue ?? 'null')).toMatchObject({ value: '8px' });
+		});
+
+		it('records no audit event on a dry run', async () => {
+			const before = (await db.getAuditEvents({ targetNode: 'test-root' })).length;
+			await importJsonCommand.handler(
+				{ targetNode: 'test-root', content: validStyleDictionaryJson, dryRun: true },
+				context,
+			);
+			expect(await db.getAuditEvents({ targetNode: 'test-root' })).toHaveLength(before);
+		});
 	});
 
 	// ═══════════════════════════════════════════════════════════════════════════

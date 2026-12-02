@@ -90,6 +90,7 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 				error: {
 					code: 'NODE_NOT_FOUND',
 					message: `Ancestor node '${input.fromAncestor}' not found`,
+					suggestion: `Use 'node.get' on '${input.nodeId}' to see its ancestors, or leave fromAncestor out to compare with the parent`,
 				},
 			};
 		}

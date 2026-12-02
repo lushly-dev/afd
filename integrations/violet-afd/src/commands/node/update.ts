@@ -201,6 +201,7 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.INTERNAL_ERROR,
 				message: 'Failed to retrieve updated node',
+				suggestion: `Run 'node.get' on '${input.id}' to see whether the update applied, then retry`,
 			});
 		}
 

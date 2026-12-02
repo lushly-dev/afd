@@ -16,6 +16,7 @@ import {
 import { Command } from 'commander';
 import { nanoid } from 'nanoid';
 import { addHostCommands } from './host-commands.js';
+import { HOSTED_API_KEY_ENV, callHosted, resolveHostedTarget } from './hosted.js';
 import {
 	type AuditData,
 	type CatalogData,
@@ -550,8 +551,47 @@ export function createCLI(skipInit = false): Command {
 			'Build an in-memory node tree from DTCG token files in <dirs> (one node per file; no database). Repeat it or separate directories with commas to read several into one tree',
 			collectFromDirs,
 		)
+		.option(
+			'--service <url>',
+			`Send each command to a hosted Violet service at <url> instead of a database, with the API key in ${HOSTED_API_KEY_ENV} or --api-key-file`,
+		)
+		.option(
+			'--api-key-file <path>',
+			`With --service: read the API key from <path> (- for stdin) instead of ${HOSTED_API_KEY_ENV}`,
+		)
 		.option('--json', 'Output as JSON')
 		.option('--agent', 'Agent-optimized output (JSON, no colors)');
+
+	// --service sends commands to a service, so a local database option alongside it is a mistake
+	program.hook('preAction', () => {
+		const opts = program.opts<GlobalCliOptions>();
+		const conflict =
+			opts.service !== undefined
+				? (['memory', 'from', 'db'] as const).find(
+						(name) => program.getOptionValueSource(name) === 'cli',
+					)
+				: opts.apiKeyFile !== undefined
+					? 'api-key-file'
+					: undefined;
+		if (!conflict) return;
+		outputResult(
+			failure(
+				opts.service !== undefined
+					? {
+							code: 'INVALID_INPUT',
+							message: `--service sends commands to a hosted service, so --${conflict} has nothing to open`,
+							suggestion: `Drop --${conflict} to run on the service, or drop --service to run on a local database`,
+						}
+					: {
+							code: 'INVALID_INPUT',
+							message: '--api-key-file is used only with --service',
+							suggestion:
+								'Add --service <url> to send the command to a hosted service, or drop --api-key-file',
+						},
+			),
+			opts,
+		);
+	});
 
 	// Release the SQLite file once a command finishes so -wal/-shm are checkpointed (Windows).
 	program.hook('postAction', () => {
@@ -568,12 +608,14 @@ export function createCLI(skipInit = false): Command {
 		outputResult,
 		formatError,
 		rejectFileMutation,
+		runHosted,
 	});
 
 	addHostCommands(program, {
 		getDatabase,
 		createContext,
 		outputResult,
+		runHosted,
 	});
 
 	return program;
@@ -901,10 +943,41 @@ function formatApiKeyCheckResult(result: CommandResult<unknown>, ctx: ActionResu
 
 const openDatabases = new Set<ReturnType<typeof createSQLiteDatabase>>();
 
+/**
+ * With --service, run the command on the hosted service (hosted.ts); otherwise undefined, and it runs on
+ * the local database. Offline commands (key seeds) stay local: what they read never leaves the machine.
+ */
+function runHosted(
+	commandName: string,
+	input: Record<string, unknown>,
+	options: GlobalCliOptions,
+): Promise<CommandResult<unknown>> | undefined {
+	if (options.service === undefined || VIOLET_COMMAND_OVERRIDES[commandName]?.offline)
+		return undefined;
+	const target = resolveHostedTarget(options);
+	if (!('endpoint' in target)) return Promise.resolve(target);
+	return callHosted(target, commandName, input, {
+		mutation: registry.get(commandName)?.mutation !== false,
+	});
+}
+
 async function getDatabase(
 	options: GlobalCliOptions,
 	request: DatabaseAccess,
 ): Promise<Database | undefined> {
+	if (options.service !== undefined) {
+		// Only the registry's commands and `call` go to a service; the rest need a local database
+		outputResult(
+			failure({
+				code: 'UNSUPPORTED_OPTION',
+				message: `${request.access === 'write' ? `'${request.commandName}'` : 'This command'} runs on a local database and cannot be sent to a hosted service with --service`,
+				suggestion:
+					"Drop --service to run it locally, or send the service the registry command it uses, such as 'violet --service <service> call <command> -i <json>'",
+			}),
+			options,
+		);
+		return undefined;
+	}
 	if (options.from) {
 		if (request.access === 'write') {
 			rejectFileMutation(request.commandName, options);

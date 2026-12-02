@@ -787,7 +787,12 @@ describe('API key scopes', () => {
 		expect(post.status).toBe(403);
 		const json = await post.json();
 		expect(json.success).toBe(false);
-		expect(json.error.code).toBe('FORBIDDEN');
+		// The registry's code for the same refusal, with the scope it needs and how to get it (#3785)
+		expect(json.error).toMatchObject({
+			code: 'INSUFFICIENT_SCOPE',
+			details: { scopes: ['nodes:write'] },
+			suggestion: expect.stringContaining('violet-key-create'),
+		});
 
 		expect((await call('DELETE', ['read'], '/api/v1/nodes/scope-node')).status).toBe(403);
 		expect((await call('PATCH', ['read'], '/api/v1/nodes/scope-node')).status).toBe(403);
