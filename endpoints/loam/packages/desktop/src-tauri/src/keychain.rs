@@ -466,6 +466,15 @@ pub(crate) fn read(service: &str, account: &str) -> Option<String> {
     read_via("secret-tool", service, account)
 }
 
+/// `Unavailable` for a `secret-tool` that could not be started, with why in the debug log
+/// (`NotFound`, `PermissionDenied`, `ExecutableFileBusy`, …), so the next one says (#3618). The
+/// error names the program and the OS's reason, never a secret.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn not_started(program: &str, error: &std::io::Error) -> KeychainError {
+    tracing::debug!(program, kind = ?error.kind(), %error, "secret-tool could not be started");
+    KeychainError::Unavailable
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 fn read_via(program: &str, service: &str, account: &str) -> Option<String> {
     validate_names(service, account).ok()?;
@@ -474,6 +483,7 @@ fn read_via(program: &str, service: &str, account: &str) -> Option<String> {
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
+        .map_err(|error| not_started(program, &error))
         .ok()?;
     output
         .status
@@ -508,7 +518,7 @@ fn write_via(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|_| KeychainError::Unavailable)?;
+        .map_err(|error| not_started(program, &error))?;
     let write_result = match child.stdin.take() {
         Some(mut stdin) => stdin
             .write_all(secret.as_bytes())
@@ -539,7 +549,7 @@ fn delete_via(program: &str, service: &str, account: &str) -> Result<(), Keychai
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .output()
-        .map_err(|_| KeychainError::Unavailable)?;
+        .map_err(|error| not_started(program, &error))?;
     if output.status.success() {
         return Ok(());
     }
@@ -746,6 +756,68 @@ mod tests {
         delete(&service, &account).expect("idempotent delete of absent entry");
     }
 
+    /// Wait until a script this test just wrote can be run. A test running beside it may fork
+    /// while the script is still open for writing, and that child holds the write handle until
+    /// it execs, so running the script meanwhile fails with `ETXTBSY` ("Text file busy"), which
+    /// `write_via` reports as `Unavailable` (#3618). The script exits at once under
+    /// `LOAM_FAKE_PROBE`, writing nothing.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn wait_until_runnable(program: &str) {
+        for _ in 0..200 {
+            match std::process::Command::new(program)
+                .env("LOAM_FAKE_PROBE", "1")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+            {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("the fake script could not run: {error}"),
+                Ok(_) => return,
+            }
+        }
+        panic!("the fake script stayed busy for two seconds");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_fake_script_still_open_for_writing_cannot_run_until_it_is_closed() {
+        // #3618's cause, made to happen: a script some process still holds open for writing
+        // cannot be run (`ETXTBSY`), which `write_via` reports as `Unavailable`.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-secret-tool");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n[ -n \"$LOAM_FAKE_PROBE\" ] && exit 0\ncat > /dev/null\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let prog = script.to_str().unwrap().to_owned();
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&script)
+            .unwrap();
+        let busy = std::process::Command::new(&prog)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .unwrap_err();
+        assert_eq!(busy.kind(), std::io::ErrorKind::ExecutableFileBusy);
+        assert!(matches!(
+            write_via(&prog, "loam-plugin-mount", "mail.tok_1", "x"),
+            Err(KeychainError::Unavailable)
+        ));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        wait_until_runnable(&prog);
+        release.join().unwrap();
+        write_via(&prog, "loam-plugin-mount", "mail.tok_1", "x").unwrap();
+    }
+
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn p5_s9_3_linux_secret_tool_pipes_secret_on_stdin_never_argv() {
@@ -762,6 +834,7 @@ mod tests {
             &script,
             format!(
                 "#!/bin/sh\n\
+                 [ -n \"$LOAM_FAKE_PROBE\" ] && exit 0\n\
                  printf '%s\\n' \"$@\" >> \"{}\"\n\
                  if [ -f \"{}\" ]; then\n\
                    echo \"secret-tool: Cannot autolaunch D-Bus without X11\" >&2\n\
@@ -792,6 +865,7 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let prog = script.to_str().unwrap();
+        wait_until_runnable(prog);
 
         let secret = "sk-linux-stdin-only-01234567";
         assert_eq!(read_via(prog, "loam-plugin-mount", "mail.tok_1"), None);
