@@ -18,23 +18,22 @@ Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for 
 - **Steps** (one line each, so parallel pull requests touch different lines; a step edits its own line and no
   other). Track A's lines are in the
   [auth profiles specification's status](phases/5-auth-hosted/auth-profiles.spec.md#status), which owns those steps:
-  - R1, the release specification: not started ([#3625](https://github.com/lushly-dev/afd/issues/3625)).
+  - R1, the release specification: written 2026-12-01 in [first-hosted-release.spec.md](first-hosted-release.spec.md) ([#3725](https://github.com/lushly-dev/afd/pull/3725), [#3625](https://github.com/lushly-dev/afd/issues/3625)); awaiting owner approval before R2 starts.
 
   - R2, the build route: not started ([#3625](https://github.com/lushly-dev/afd/issues/3625)).
 
   - R3, the first release: not started ([#3625](https://github.com/lushly-dev/afd/issues/3625)); the owner's step.
 
-  - I1, the configuration for several people: not started ([#3627](https://github.com/lushly-dev/afd/issues/3627)).
+  - I1, the configuration for several people: written 2026-12-01 in [Ideas specification](plugins/ideas/spec.md#amendments-from-step-i1) (sections 9 and 11.4 amended, approach posted on [#3627](https://github.com/lushly-dev/afd/issues/3627)) in [#3725](https://github.com/lushly-dev/afd/pull/3725); awaiting owner approval of I1-1b (who may write) before I1b/I2 starts.
 
-  - I1b, a host change I1 asks for: not planned unless I1 asks
-    ([#3627](https://github.com/lushly-dev/afd/issues/3627)).
+  - I1b, a host change I1 asks for: proposed by I1-1b (`records_write.writers` at `CallServices::writing`, `plugins/ideas/src/fail.rs` `FORBIDDEN` mapping, and hosted doctor warning), awaiting owner approval ([#3627](https://github.com/lushly-dev/afd/issues/3627)).
 
   - I2, the two-person test and the README: not started ([#3627](https://github.com/lushly-dev/afd/issues/3627)).
 
   - I3, a private idea in a shared space: not planned. The owner decided F4 on 2026-11-30: not now, and again
     after a team has used a shared space ([#3628](https://github.com/lushly-dev/afd/issues/3628)).
 
-  - G1, the guide against a build from source: not started ([#3626](https://github.com/lushly-dev/afd/issues/3626)).
+  - G1, the guide against a build from source: merged 2026-12-01 in [#3725](https://github.com/lushly-dev/afd/pull/3725) ([first-hosted-install.md](first-hosted-install.md), [#3626](https://github.com/lushly-dev/afd/issues/3626)); all non-provider commands for items 1, 2, 5, 6 and 8 executed against a debug build of `umbel-first-party` from `main` (`2213fc75d`) with outputs quoted and live-provider items marked not yet run for G2.
 
   - G2, the guide against the release and the presets: not started
     ([#3626](https://github.com/lushly-dev/afd/issues/3626)).
