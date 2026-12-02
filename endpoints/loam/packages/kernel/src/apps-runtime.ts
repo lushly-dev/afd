@@ -8,6 +8,7 @@
 import {
 	type Actor,
 	type CommandError,
+	type CommandMiddleware,
 	type CommandResult,
 	type JournalRecord,
 	success,
@@ -134,6 +135,16 @@ export interface AppsRuntime {
 		commands: ZodCommandDefinition[],
 		options: Omit<AppCallRegistryOptions, 'callGrant'>
 	): DirectCommandRegistry;
+	/** Per-call grant and scope gate for shell document mutations on `interface: 'apps'` (#882). */
+	documentAppsGate?: CommandMiddleware;
+	/** Whether `caller` holds a live `[[calls]].documents` grant for shell `command` in `scope` (#882). */
+	documentCallAllowed?(caller: string, command: string, scope: ScopeV1, input?: unknown): boolean;
+	/** Inactive-caller confirmation prompt for shell document mutations on `interface: 'apps'` (#882). */
+	documentAppAsk?(
+		command: string,
+		context: import('@lushly-dev/afd-core').CommandContext,
+		isActive: (instance: string) => Promise<boolean>
+	): Promise<{ title: string; prompt: string; danger: boolean; instance: string } | undefined>;
 	summaries(): AppSummary[];
 	/** `statusItems` answer for `project`, the call's scope, as `setStatusItem` keys them (7.6). */
 	detail(instance: string, project?: string): CommandResult<AppDetail>;

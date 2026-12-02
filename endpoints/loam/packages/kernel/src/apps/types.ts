@@ -91,6 +91,8 @@ export interface AppsHost {
 	storeQuota?: StoreQuota;
 	/** What a call's store operations tell the journal's order, by its trace ID and the instance (#1936). */
 	storeOrder?(traceId: string, instance: string): StoreOrderV1;
+	/** What a document-call read tells the journal's order, by its trace ID and resource (#882). */
+	docOrder?(traceId: string, resource: string): StoreOrderV1;
 	/**
 	 * The kernel's scope state, read only: the active scope, for the chrome's port and its store (phase 2
 	 * specification, 3.6 and 5), the project and workspace-app records a mounted instance is checked

@@ -259,7 +259,8 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"embed",
 			"inspector",
 			"binding",
-			"templates"
+			"templates",
+			"expose"
 		],
 		"/ui/documents/*/instance_commands": [],
 		"/ui/documents/*/scope_levels": [],
@@ -285,6 +286,9 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"id",
 			"title",
 			"content"
+		],
+		"/ui/documents/*/expose": [
+			"apps"
 		],
 		"/ui/new": [],
 		"/ui/new/*": [
@@ -363,9 +367,16 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 		"/calls": [],
 		"/calls/*": [
 			"app",
-			"commands"
+			"commands",
+			"documents"
 		],
 		"/calls/*/commands": [],
+		"/calls/*/documents": [],
+		"/calls/*/documents/*": [
+			"type",
+			"actions"
+		],
+		"/calls/*/documents/*/actions": [],
 		"/agents": [],
 		"/agents/*": [
 			"id",

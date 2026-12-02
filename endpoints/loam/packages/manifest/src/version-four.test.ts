@@ -62,7 +62,12 @@ describe('P5-B5: manifest profile version 4 (agents[])', () => {
 		};
 		expect(four.$ref).toBe(`${readCore(2).$id}#/$defs/manifest`);
 		expect(four.properties.manifest_version).toEqual({ enum: [1, 2, 3, 4] });
-		expect(VERSION_FOUR_KEYS).toEqual([{ pointer: '/agents' }, { pointer: '/ui/route_reader' }]);
+		expect(VERSION_FOUR_KEYS).toEqual([
+			{ pointer: '/agents' },
+			{ pointer: '/ui/route_reader' },
+			{ pointer: '/calls/*/documents' },
+			{ pointer: '/ui/documents/*/expose' },
+		]);
 
 		const ok = readManifest(
 			nativeManifest(4, {
@@ -710,5 +715,226 @@ describe('manifest profile version 4: ui.route_reader (#3586)', () => {
 				})
 			);
 		}
+	});
+});
+
+describe('manifest profile version 4: calls[].documents and ui.documents[].expose (#882)', () => {
+	const documentManifest = (
+		version = 4,
+		expose?: Record<string, unknown>
+	): Record<string, unknown> => ({
+		manifest_version: version,
+		protocol: 1,
+		afd_contract: '1.0',
+		plugin: {
+			id: 'notes',
+			title: 'Notes',
+			version: '0.1.0',
+			description: 'A notes document plugin.',
+			kind: 'native',
+			domains: ['notes'],
+			license: 'MIT',
+		},
+		native: { entry: 'dist/native.js' },
+		app: { scope_levels: ['workspace', 'project'] },
+		grants: [{ name: 'store', reason: 'Store note documents' }],
+		commands: [
+			{
+				name: 'notes-save',
+				description: 'Save a note',
+				input_schema: {
+					type: 'object',
+					properties: { document: { type: 'string' }, body: { type: 'string' } },
+					required: ['document', 'body'],
+					additionalProperties: false,
+				},
+				effects: ['store-write'],
+			},
+		],
+		ui: {
+			documents: [
+				{
+					id: 'notes',
+					title: 'Note',
+					icon: 'system/document',
+					content_schema: { type: 'object', properties: { body: { type: 'string' } } },
+					content_version: 1,
+					instance_commands: ['notes-save'],
+					editor: { element: 'notes-editor' },
+					binding: {
+						model: 'command',
+						selection: 'none',
+						locator: 'none',
+						conflict: 'last-writer-wins',
+					},
+					templates: [{ id: 'blank', title: 'Untitled note', content: { body: '' } }],
+					...(expose !== undefined ? { expose } : {}),
+				},
+			],
+		},
+	});
+
+	it('accepts calls[].documents alone or with commands, and ui.documents[].expose as boolean or action subset', () => {
+		const docsOnly = readManifest(
+			nativeManifest(4, {
+				grants: [{ name: 'calls', reason: 'Create notes' }],
+				calls: [
+					{
+						app: 'notes',
+						documents: [
+							{
+								type: 'notes',
+								actions: ['create', 'rename', 'update', 'move', 'trash', 'restore'],
+							},
+							{ type: 'notes-memo', actions: ['create'] },
+						],
+					},
+				],
+			})
+		);
+		expect(docsOnly.ok ? [] : docsOnly.refusals).toEqual([]);
+
+		const both = readManifest(
+			nativeManifest(4, {
+				grants: [{ name: 'calls', reason: 'Create and edit notes' }],
+				calls: [
+					{
+						app: 'notes',
+						commands: ['notes-save'],
+						documents: [{ type: 'notes', actions: ['create'] }],
+					},
+				],
+			})
+		);
+		expect(both.ok ? [] : both.refusals).toEqual([]);
+
+		for (const expose of [{ apps: true }, { apps: false }, { apps: ['create', 'rename'] }]) {
+			const ok = readManifest(documentManifest(4, expose));
+			expect(ok.ok ? [] : ok.refusals, JSON.stringify(expose)).toEqual([]);
+		}
+	});
+
+	it('refuses calls[].documents and ui.documents[].expose under manifest_version 1, 2, and 3', () => {
+		for (const version of [1, 2, 3]) {
+			const callRead = readManifest(
+				nativeManifest(version, {
+					grants: [{ name: 'calls', reason: 'Create notes' }],
+					calls: [{ app: 'notes', documents: [{ type: 'notes', actions: ['create'] }] }],
+				})
+			);
+			expect(callRead.ok, `calls v${version}`).toBe(false);
+			if (!callRead.ok) {
+				expect(callRead.refusals).toContainEqual(
+					expect.objectContaining({
+						code: 'MANIFEST_SURFACE_UNAVAILABLE',
+						key: 'calls[0].documents',
+						suggestion: 'Set manifest_version = 4.',
+					})
+				);
+			}
+
+			const exposeRead = readManifest(documentManifest(version, { apps: true }));
+			expect(exposeRead.ok, `expose v${version}`).toBe(false);
+			if (!exposeRead.ok) {
+				expect(exposeRead.refusals).toContainEqual(
+					expect.objectContaining({
+						code: 'MANIFEST_SURFACE_UNAVAILABLE',
+						key: 'ui.documents[0].expose',
+						suggestion: 'Set manifest_version = 4.',
+					})
+				);
+			}
+		}
+	});
+
+	it('refuses invalid calls[].documents shapes, ownership mismatches, duplicates, and empty calls entries', () => {
+		const neither = readManifest(
+			nativeManifest(4, {
+				grants: [{ name: 'calls', reason: 'Missing targets' }],
+				calls: [{ app: 'notes' }],
+			})
+		);
+		expect(neither.ok).toBe(false);
+		if (!neither.ok) {
+			expect(neither.refusals).toContainEqual(
+				expect.objectContaining({ code: 'MANIFEST_INVALID', key: 'calls[0]' })
+			);
+		}
+
+		const wrongOwner = readManifest(
+			nativeManifest(4, {
+				grants: [{ name: 'calls', reason: 'Wrong type owner' }],
+				calls: [{ app: 'notes', documents: [{ type: 'other-doc', actions: ['create'] }] }],
+			})
+		);
+		expect(wrongOwner.ok).toBe(false);
+		if (!wrongOwner.ok) {
+			expect(wrongOwner.refusals).toContainEqual(
+				expect.objectContaining({
+					code: 'DOCUMENT_TYPE_ID_INVALID',
+					key: 'calls[0].documents[0].type',
+				})
+			);
+		}
+
+		const dupType = readManifest(
+			nativeManifest(4, {
+				grants: [{ name: 'calls', reason: 'Duplicate type' }],
+				calls: [
+					{
+						app: 'notes',
+						documents: [
+							{ type: 'notes', actions: ['create'] },
+							{ type: 'notes', actions: ['rename'] },
+						],
+					},
+				],
+			})
+		);
+		expect(dupType.ok).toBe(false);
+		if (!dupType.ok) {
+			expect(dupType.refusals).toContainEqual(
+				expect.objectContaining({ code: 'MANIFEST_DUPLICATE', key: 'calls[0].documents[1].type' })
+			);
+		}
+
+		const dupAction = readManifest(
+			nativeManifest(4, {
+				grants: [{ name: 'calls', reason: 'Duplicate action' }],
+				calls: [{ app: 'notes', documents: [{ type: 'notes', actions: ['create', 'create'] }] }],
+			})
+		);
+		expect(dupAction.ok).toBe(false);
+
+		const badAction = readManifest(
+			nativeManifest(4, {
+				grants: [{ name: 'calls', reason: 'Bad action' }],
+				calls: [{ app: 'notes', documents: [{ type: 'notes', actions: ['delete'] }] }],
+			})
+		);
+		expect(badAction.ok).toBe(false);
+
+		const emptyExpose = readManifest(documentManifest(4, { apps: [] }));
+		expect(emptyExpose.ok).toBe(false);
+
+		const dupExpose = readManifest(documentManifest(4, { apps: ['create', 'create'] }));
+		expect(dupExpose.ok).toBe(false);
+
+		const noGrant = readManifest(
+			nativeManifest(4, {
+				calls: [{ app: 'notes', documents: [{ type: 'notes', actions: ['create'] }] }],
+			})
+		);
+		expect(noGrant.ok).toBe(false);
+		if (!noGrant.ok) {
+			expect(noGrant.refusals).toContainEqual(
+				expect.objectContaining({ code: 'GRANT_REQUIRED', key: 'calls' })
+			);
+		}
+	});
+
+	it('refuses ui.documents[].expose without apps at the schema level (#882)', () => {
+		const missingExposeApps = readManifest(documentManifest(4, {}));
+		expect(missingExposeApps.ok).toBe(false);
 	});
 });

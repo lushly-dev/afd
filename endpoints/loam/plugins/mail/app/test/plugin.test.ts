@@ -161,7 +161,7 @@ describe('mail loam-plugin.toml', () => {
 		}
 		for (const call of appManifest.calls ?? []) {
 			if (call.app === 'mail') {
-				for (const cmd of call.commands) {
+				for (const cmd of call.commands ?? []) {
 					expect(
 						commands[cmd]?.expose?.apps,
 						`mailapp call ${cmd} must have expose.apps = true in loam-plugin.toml`
@@ -205,7 +205,7 @@ describe('mail loam-plugin.toml', () => {
 		expect(Object.fromEntries(readme)).toEqual(Object.fromEntries(plugin));
 
 		const calls = (appManifest.calls ?? []).flatMap((call) =>
-			call.app === 'mail' ? call.commands : []
+			call.app === 'mail' ? (call.commands ?? []) : []
 		);
 		expect(calls).toEqual([...READS, ...CHANGES, ...WRITES, ...HELD]);
 		for (const command of calls) {

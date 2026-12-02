@@ -49,7 +49,7 @@ export interface AppPortOptions {
 	 * 9.1), asked before a nested or embedded mutation is refused, so its refusal never tells an ungranted command apart.
 	 * Absent: never.
 	 */
-	admits?(command: string, scope: ScopeV1 | undefined): boolean;
+	admits?(command: string, scope: ScopeV1 | undefined, input?: unknown): boolean;
 	load(): Promise<AppDefinitionV1>;
 	/** A view's broker, closed over one caller's `call`: the port's, or a surface's (3.6). */
 	/** `scope`, the surface's: a linked call's result reaches it only from a call in that scope. */
@@ -261,7 +261,7 @@ export function createAppPort(options: AppPortOptions): {
 			host.runAs<T>(internal, { command: command.slice(0, 256) }, rest, fields);
 		const mutation = host.isMutation(command);
 		if (mutation && (binding.parent !== undefined || binding.readOnly)) {
-			if (options.admits?.(command, fields.scope ?? host.scope.active()) !== true)
+			if (options.admits?.(command, fields.scope ?? host.scope.active(), input) !== true)
 				return refuse('app-call-refuse');
 			return refuse(binding.parent !== undefined ? 'app-nested-refuse' : 'app-embed-refuse');
 		}

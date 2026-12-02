@@ -578,7 +578,13 @@ export async function createKernelParts(
 			scopeMiddleware,
 			// The copilot's gate, after access (phase 5 specification, 6.1's order), then the confirmations' (phase 4's 7.2,
 			// F9): once `late/` has loaded.
-			...(lateParts ? [lateParts.copilot.gate, lateParts.confirmations.gate] : []),
+			...(lateParts
+				? [
+						...(apps.documentAppsGate ? [apps.documentAppsGate] : []),
+						lateParts.copilot.gate,
+						lateParts.confirmations.gate,
+					]
+				: []),
 			order.handler,
 		];
 	};
@@ -871,6 +877,7 @@ export async function createKernelParts(
 				setCommands: setAppCommands,
 				// What each call's store operations tell the journal's order (#1936, #2117).
 				storeOrder: (traceId, instance) => order.store(traceId, `app:${instance}`),
+				docOrder: (traceId, resource) => order.store(traceId, resource),
 				palette: () => ({
 					commands: registries.palette.listCommands(),
 					rows: summarize(registries.palette),

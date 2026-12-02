@@ -710,6 +710,7 @@ export async function createLateParts(
 			isMutation: deps.isMutation,
 			...(deps.runConfirmed ? { runConfirmed: deps.runConfirmed } : {}),
 			isActive: appActive,
+			appAsk: (command, call) => deps.apps().documentAppAsk?.(command, call, appActive),
 			askedFor: (command) => confirmPromptOf(command) ?? released.askedFor(command),
 			previewFor: released.previewFor,
 			release: released.release,
@@ -740,7 +741,7 @@ export async function createLateParts(
 			allows: (actor, scope) => deps.scope.allows(actor, scope),
 			// The re-check past access (7.2): the command's app still enabled for the project and loaded, and a calling app
 			// still the command's own (an app calls no other app's command in phase 4).
-			served(command, caller, scope) {
+			served(command, caller, scope, input) {
 				const owner = deps.apps().owners.get(command);
 				// A shell command an agent was asked for (phase 5's 6.1): the shell's own, which no app serves; access, re-checked
 				// beside this, is all it needs, and no app may call it.
@@ -749,7 +750,10 @@ export async function createLateParts(
 					(byName.has(command) || deps.definitionOf?.(command) !== undefined) &&
 					!INTERNAL_COMMANDS.includes(command)
 				)
-					return caller === undefined ? undefined : `'${caller}' may not call it`;
+					return caller === undefined ||
+						deps.apps().documentCallAllowed?.(caller, command, scope, input) === true
+						? undefined
+						: `'${caller}' may not call it`;
 				if (!owner) return `'${command}' is no longer registered`;
 				const app = deps.summaries().find((each) => each.instance === owner.instance);
 				if (app?.state !== 'ready') return `'${owner.instance}' is not loaded`;
