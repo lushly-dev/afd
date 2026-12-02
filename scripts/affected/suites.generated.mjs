@@ -462,6 +462,19 @@ export const SUITES = [
 					"leg": "Hosted development profile",
 					"step": "Mounted suite through the hosted relay"
 				}
+			},
+			{
+				"gate": "hosted",
+				"optionalTools": [
+					"docker",
+					"openssl"
+				],
+				"run": "pnpm -F @lushly-dev/loam-web test:image",
+				"origin": {
+					"job": "OCI image",
+					"leg": "OCI image",
+					"step": "Build and run the image"
+				}
 			}
 		]
 	},

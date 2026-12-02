@@ -273,7 +273,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 - **Steps** ([plan](phases/6-hosts/spec.md#20-implementation-plan); one line each, made before the step starts, so parallel pull requests touch different lines):
   - 8, M2, the production profile: in progress on `lush/loam-p6-step-8-production-profile` (2026-11-29; SMTP mail, `SIGHUP` TLS reload, 10 s drain, structured stdout logs + relay refusal metrics, complete read-only `doctor`, `loam-host health`, P6-H9, P6-H10, P6-M1; [its record](phases/6-hosts/spec.md#status), [session](sessions/2026-11-29-lush-loam-p6-step-8-production-profile.md)).
 
-  - 9, the OCI image: Unblocked 2026-11-29 by phase 5's milestone B (D173); not started.
+  - 9, the OCI image ([#3721](https://github.com/lushly-dev/afd/issues/3721)): in progress on `t3/loam-phase-six` (2026-12-01; `Containerfile`, `OCI image` job, `WORKFLOWS.loam.jobs`, `suites.generated.mjs` optional `docker`, Dependabot Docker entry, `P6-I1`; [its record](phases/6-hosts/spec.md#status), [session](sessions/2026-12-01-t3-loam-phase-six.md)).
 
   - 10, M4's documents: Unblocked 2026-11-29 by phase 5's milestone B (D173); not started.
 

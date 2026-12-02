@@ -123,12 +123,13 @@ jobs:
       # The same packages, and an Umbel or `afd` crate change, which reaches this job and not the ones below.
       - id: mounted
         run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/ --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/
-      # The frozen hosted lane (Loam's D162 and D164): `@lushly-dev/loam-host` and the hosted criterion, whose packages
-      # and paths architecture.json's `lanes` lists once. Its packages are named in neither gate above, and the jobs above
-      # leave them out of their builds and suites, so a local change waits on nothing of the lane. This gate opens when a
-      # lane path or input changes (`inputs`: the files outside it that it reads) or a package the server imports does
-      # (the kernel, `@lushly-dev/loam-deployment`, identity, an AFD package), or the CLI or anything it imports: the
-      # criterion's harness packs apps with `appPack`, whose check runs the theme's token lint (#1780).
+      # The frozen hosted lane (Loam's D162 and D164): `@lushly-dev/loam-host`, the hosted criterion and the OCI image
+      # (`Hosted development profile` and `OCI image`), whose packages and paths architecture.json's `lanes` lists once.
+      # Its packages are named in neither gate above, and the jobs above leave them out of their builds and suites, so a
+      # local change waits on nothing of the lane. This gate opens when a lane path or input changes (`inputs`: the files
+      # outside it that it reads) or a package the server imports does (the kernel, `@lushly-dev/loam-deployment`,
+      # identity, an AFD package), or the CLI or anything it imports: the criterion's harness packs apps with `appPack`,
+      # whose check runs the theme's token lint (#1780).
       - id: hosted
         run: node scripts/affected.mjs gate --lane loam-hosted --package @lushly-dev/loam-cli --path .cargo/config.toml --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/ --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/ --path architecture.json
 
@@ -142,8 +143,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node-pnpm
       # Without the hosted server, the frozen lane's (D162), which the web host lists only for its hosted criterion: the
-      # "Hosted development profile" job builds and tests it. scripts/affected.test.mjs holds every job but that one to
-      # the `!` filter.
+      # "Hosted development profile" and "OCI image" jobs build and test it. scripts/affected.test.mjs holds every job
+      # outside the hosted gate to the `!` filter.
       - name: Build the web host and its dependencies
         run: pnpm -F "@lushly-dev/loam-web..." -F "@lushly-dev/violet-server..." -F "!@lushly-dev/loam-host" build
       - name: Typecheck the packages and apps
@@ -411,3 +412,19 @@ jobs:
           path: endpoints/loam/packages/web/test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  # Phase 6 step 9 (11.2, P6-I1): build and verify the hosted server OCI image.
+  image:
+    name: OCI image
+    needs: scope
+    if: needs.scope.outputs.hosted == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-node-pnpm
+      # Verbose, so each P6-I1 title is in the log for the exit check (scripts/loam-exit-check.mjs).
+      - name: Build and run the image
+        run: pnpm -F @lushly-dev/loam-web test:image
+      - name: The run leaves tracked files unchanged
+        run: test -z "$(git status --porcelain)"

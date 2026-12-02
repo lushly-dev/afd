@@ -392,6 +392,32 @@
 					"conclusion": "success"
 				}
 			]
+		},
+		{
+			"name": "OCI image",
+			"databaseId": 9,
+			"status": "completed",
+			"conclusion": "success",
+			"steps": [
+				{
+					"name": "Set up job",
+					"number": 1,
+					"status": "completed",
+					"conclusion": "success"
+				},
+				{
+					"name": "Build and run the image",
+					"number": 2,
+					"status": "completed",
+					"conclusion": "success"
+				},
+				{
+					"name": "Complete job",
+					"number": 3,
+					"status": "completed",
+					"conclusion": "success"
+				}
+			]
 		}
 	]
 }

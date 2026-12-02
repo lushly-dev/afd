@@ -217,3 +217,17 @@ updates:
         update-types:
           - minor
           - patch
+
+  # Phase 6 step 9 (11.2): keep endpoints/loam/packages/host/Containerfile's pinned node base digest current.
+  - package-ecosystem: docker
+    directory: /endpoints/loam/packages/host
+    commit-message:
+      prefix: chore(deps)
+    schedule:
+      interval: weekly
+    labels:
+      - dependencies
+    ignore:
+      - dependency-name: node
+        update-types:
+          - version-update:semver-major

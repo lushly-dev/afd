@@ -646,6 +646,7 @@ test("loam.yml shows the titles Loam phase 2's exit check reads, and manual and 
 		['webkit', 'run'],
 		['mounted', 'mounted'],
 		['hosted', 'hosted'],
+		['image', 'hosted'],
 	]) {
 		const block = new RegExp(
 			`^ {2}${job}:\\n[\\s\\S]*?(?=^ {2}[\\w-]+:\\n|$(?![\\s\\S]))`,

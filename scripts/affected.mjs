@@ -270,13 +270,44 @@ function matchesPlatform(step, platform) {
 }
 
 /**
+ * Whether an optional local tool is usable on this host. For `docker`, probes the daemon (`docker info`)
+ * rather than PATH alone so a host with the CLI installed and the daemon stopped treats the step as
+ * remote-only instead of failing `pnpm verify`.
+ */
+export function hasOptionalTool(tool, { isWindows = windows, exec = execFileSync } = {}) {
+	try {
+		if (tool === 'docker') {
+			exec('docker', ['info'], { stdio: 'ignore', timeout: 5000 });
+			return true;
+		}
+		exec(isWindows ? 'where' : 'which', [tool], { stdio: 'ignore', timeout: 5000 });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Optional tools a step declares that are missing on this host. */
+function missingOptionalTools(step, hasTool) {
+	if (!step.optionalTools?.length) return [];
+	return step.optionalTools.filter((tool) => !hasTool(tool));
+}
+
+/**
  * The local suite steps a change selects, in order: a suite whose workflow's pull-request path
- * filter matches a changed file, minus the steps whose `Affected units` gate would not pass or
- * whose `platform` does not match the current host (#2366).
+ * filter matches a changed file, minus the steps whose `Affected units` gate would not pass,
+ * whose `platform` does not match the current host (#2366), or whose optional tools (such as
+ * `docker`) are absent locally.
  */
 export function planSuites(
 	scope,
-	{ root, suites = SUITES, read = readSuiteTrigger, platform = process.platform } = {}
+	{
+		root,
+		suites = SUITES,
+		read = readSuiteTrigger,
+		platform = process.platform,
+		hasTool = hasOptionalTool,
+	} = {}
 ) {
 	const plan = [];
 	for (const suite of suites) {
@@ -294,6 +325,7 @@ export function planSuites(
 		const gates = new Map();
 		for (const step of suite.steps) {
 			if (!matchesPlatform(step, platform)) continue;
+			if (missingOptionalTools(step, hasTool).length > 0) continue;
 			if (!step.gate) {
 				plan.push({ suite, step, reason });
 				continue;
@@ -309,14 +341,24 @@ export function planSuites(
 	return plan;
 }
 
-/** What a suite leaves to remote CI on `platform`: its `remote` note plus any steps gated to another platform. */
-export function suiteRemoteOnly(suite, platform = process.platform) {
-	const skipped = suite.steps
-		.filter((step) => !matchesPlatform(step, platform))
-		.map((step) => {
+/** What a suite leaves to remote CI on `platform`: its `remote` note plus any steps skipped for platform or missing optional tools. */
+export function suiteRemoteOnly(
+	suite,
+	platform = process.platform,
+	{ hasTool = hasOptionalTool } = {}
+) {
+	const skipped = [];
+	for (const step of suite.steps) {
+		if (!matchesPlatform(step, platform)) {
 			const label = Array.isArray(step.platform) ? step.platform.join(', ') : step.platform;
-			return `${step.run} (${label} only)`;
-		});
+			skipped.push(`${step.run} (${label} only)`);
+			continue;
+		}
+		const absent = missingOptionalTools(step, hasTool);
+		if (absent.length > 0) {
+			skipped.push(`${step.run} (needs ${absent.join(', ')})`);
+		}
+	}
 	return [suite.remote, ...skipped].filter(Boolean).join('; ');
 }
 
