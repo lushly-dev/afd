@@ -20,6 +20,7 @@ pub mod leaks;
 #[path = "../../../tests/support/hosted.rs"]
 pub mod net;
 pub mod probes;
+pub mod readme;
 pub mod stores;
 
 use std::path::{Path, PathBuf};

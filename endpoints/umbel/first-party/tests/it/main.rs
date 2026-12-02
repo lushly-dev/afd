@@ -13,6 +13,7 @@ mod exit_hosted;
 mod exit_memory;
 mod first_class;
 mod forget_bytes;
+mod hook_readme;
 mod hook_smoke;
 mod hosted_leaks;
 mod hosted_not_request_path;
