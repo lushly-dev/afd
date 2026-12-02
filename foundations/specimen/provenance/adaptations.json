@@ -5140,11 +5140,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "aeefc3bcb08d87257808f65ceb214bfdefeeabc96679988cea3a041faef837fa",
+      "current_import_sha256": "3276be2f3ccf2af06a7baf651da8a7556f974245192ba665601647d769130b96",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Component Briefs step B3: specimen pack builds, checks and exports a library's component pack, with its commands and --component; Component Briefs B4: guide sources, Specimen's fifth plugin point, run in Node from the guideSources key; their rules join the guide files' for validation, guides@1, the pack's rules and export's recheck; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions"
+      "import_reason": "Component Briefs step B3: specimen pack builds, checks and exports a library's component pack, with its commands and --component; Component Briefs B4: guide sources, Specimen's fifth plugin point, run in Node from the guideSources key; their rules join the guide files' for validation, guides@1, the pack's rules and export's recheck; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Report guide, guide-source and pattern load errors in exportPack before checking staleness (#3664)"
     },
     {
       "path": "foundations/specimen/src/pack-files.ts",
@@ -5152,11 +5152,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "1e67140516d89a74a484c70a62686a7ed914ed8810d298b453b4cd2fa8834594",
+      "current_import_sha256": "c7e13a67d61db53e4710e34d07a86ede7f8294e81683a005162463f2422d71b9",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Component Briefs step B3: specimen pack builds, checks and exports a library's component pack, with its commands and --component; Component Briefs B4: guide sources, Specimen's fifth plugin point, run in Node from the guideSources key; their rules join the guide files' for validation, guides@1, the pack's rules and export's recheck; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Agent-First Design Phase B2: copied patterns (approvalStatus, derivedFrom, waivedKeep, compiled patternBindings, WAIVER_REASON_REQUIRED, specimen-pattern-fork/compare/merge) (#2559); Phase B2 copied patterns: approvalStatus, derivedFrom, waivedKeep, patternBindings, specimen-pattern-{fork,compare,merge} and review hardening; Patterns B5 Slice 2 (#2823): Pack Format 2 copy records from specimen-pack, the copy recheck in export, and the browserless specimen-pack-check { fingerprintsOnly: true }"
+      "import_reason": "Component Briefs step B3: specimen pack builds, checks and exports a library's component pack, with its commands and --component; Component Briefs B4: guide sources, Specimen's fifth plugin point, run in Node from the guideSources key; their rules join the guide files' for validation, guides@1, the pack's rules and export's recheck; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Agent-First Design Phase B2: copied patterns (approvalStatus, derivedFrom, waivedKeep, compiled patternBindings, WAIVER_REASON_REQUIRED, specimen-pattern-fork/compare/merge) (#2559); Phase B2 copied patterns: approvalStatus, derivedFrom, waivedKeep, patternBindings, specimen-pattern-{fork,compare,merge} and review hardening; Patterns B5 Slice 2 (#2823): Pack Format 2 copy records from specimen-pack, the copy recheck in export, and the browserless specimen-pack-check { fingerprintsOnly: true }; Report guide, guide-source and pattern load errors in exportPack before checking staleness (#3664)"
     },
     {
       "path": "foundations/specimen/src/pack-run.test.ts",

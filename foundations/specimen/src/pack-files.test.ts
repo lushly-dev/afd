@@ -205,6 +205,72 @@ describe('specimen pack-export', () => {
 		);
 	});
 
+	it('reports guide source, guide file and pattern load errors instead of false staleness', async () => {
+		// A guide source that fails to load (for example, importing an unbuilt workspace package)
+		// leaves its rules out of config.guides; export must name GUIDE_SOURCE_FAILED instead of
+		// claiming the committed records are out of date.
+		{
+			const root = await copy();
+			const library = join(root, 'pack-library');
+			await writeFile(
+				join(library, 'broken.source.mjs'),
+				"import './missing-module.mjs';\nexport default { id: 'broken', rules: () => [] };\n"
+			);
+			await edit(
+				join(library, 'specimen.config.json'),
+				'"guides": ["./guides/*.guide.json"],',
+				'"guides": ["./guides/*.guide.json"],\n\t"guideSources": ["./broken.source.mjs"],'
+			);
+			const failure = await exportFrom(root, '../out').catch((error: unknown) => error);
+			expect(failure).toBeInstanceOf(Error);
+			expect((failure as Error).message).toContain('GUIDE_SOURCE_FAILED');
+			expect((failure as Error).message).toContain('./broken.source.mjs');
+			expect((failure as Error).message).not.toContain('committed records are out of date');
+			expect((failure as { suggestion?: string }).suggestion).toContain('specimen validate');
+		}
+		// An unreadable/invalid guide JSON file surfaces GUIDE_JSON_INVALID instead of false staleness.
+		{
+			const root = await copy();
+			await writeFile(join(root, 'pack-library/guides/field.guide.json'), '{not json');
+			const failure = await exportFrom(root, '../out').catch((error: unknown) => error);
+			expect(failure).toBeInstanceOf(Error);
+			expect((failure as Error).message).toContain('GUIDE_JSON_INVALID');
+			expect((failure as Error).message).not.toContain('committed records are out of date');
+		}
+		// A broken pattern.json surfaces PATTERN_JSON_INVALID instead of false staleness.
+		{
+			const root = await copy();
+			await writeFile(join(root, 'pack-library/patterns/select/pattern.json'), '{not json');
+			const failure = await exportFrom(root, '../out').catch((error: unknown) => error);
+			expect(failure).toBeInstanceOf(Error);
+			expect((failure as Error).message).toContain('PATTERN_JSON_INVALID');
+			expect((failure as Error).message).not.toContain('committed records are out of date');
+		}
+	});
+
+	it('attaches structured problem details when guides or patterns fail to load', async () => {
+		const root = await copy();
+		const library = join(root, 'pack-library');
+		await writeFile(
+			join(library, 'broken.source.mjs'),
+			"import './missing-module.mjs';\nexport default { id: 'broken', rules: () => [] };\n"
+		);
+		await edit(
+			join(library, 'specimen.config.json'),
+			'"guides": ["./guides/*.guide.json"],',
+			'"guides": ["./guides/*.guide.json"],\n\t"guideSources": ["./broken.source.mjs"],'
+		);
+		const failure = await exportFrom(root, '../out').catch((error: unknown) => error);
+		const details = (failure as { details?: { problems?: Array<Record<string, unknown>> } })
+			.details;
+		expect(details?.problems).toEqual([
+			expect.objectContaining({
+				code: 'GUIDE_SOURCE_FAILED',
+				file: './broken.source.mjs',
+			}),
+		]);
+	});
+
 	it('refuses a target that is not a pack, and puts back a pack an earlier export left aside', async () => {
 		const root = await copy();
 		await mkdir(join(root, 'out'), { recursive: true });

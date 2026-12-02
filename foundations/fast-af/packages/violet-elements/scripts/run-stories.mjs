@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Every story on Specimen: each must pass, the story contract must hold, the review page must
 // build within its budgets, and the committed component pack and its gap report must be the ones
-// the stories give. Prints the contract's report and the pack check's, and fails if any of these
-// do not hold.
+// the stories give and export cleanly. Prints the contract's report and the pack check's, and
+// fails if any of these do not hold.
 import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -69,6 +69,16 @@ try {
     }
     if (drifted > 0) {
       console.error("Rebuild the records with `specimen pack` (see the package README) and commit them.");
+    }
+    process.exitCode = 1;
+  }
+  try {
+    const exported = await bench.packExport({ directory: join(site, "pack-export") });
+    console.log(`pack-export: ${exported.files.length} files for ${exported.library} (${exported.digest})`);
+  } catch (error) {
+    console.error(`pack-export: failed: ${error instanceof Error ? error.message : String(error)}`);
+    if (error instanceof Error && "suggestion" in error && typeof error.suggestion === "string") {
+      console.error(`pack-export: suggestion: ${error.suggestion}`);
     }
     process.exitCode = 1;
   }

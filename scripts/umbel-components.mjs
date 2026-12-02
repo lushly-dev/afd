@@ -8,9 +8,10 @@
  *   node scripts/umbel-components.mjs [serve]   export, then `umbel-first-party serve --stdio`
  *   node scripts/umbel-components.mjs prepare   export only, and print what would be served as JSON
  *
- * It never builds anything. Build the binary once, from `endpoints/umbel`:
- *   cargo build --locked --release -p umbel-first-party
- * and Specimen's CLI with `pnpm build` (or `pnpm -F @lushly-dev/specimen-cli... build`).
+ * It never builds anything. Build once:
+ *   pnpm -F "@lushly-dev/specimen-cli..." -F "@lushly-dev/specimen-fast-af..." build   # or `pnpm build`
+ *   pnpm -F @lushly-dev/specimen build:host
+ *   (cd endpoints/umbel && cargo build --locked --release -p umbel-first-party)
  *
  * Environment:
  *   UMBEL_FIRST_PARTY            the binary; otherwise the newest of release then debug under
@@ -57,6 +58,7 @@ import { resolveCargoTargetDir } from './cargo-target.mjs';
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const LIBRARY = 'foundations/fast-af/packages/violet-elements';
 export const SPECIMEN_CLI = 'endpoints/specimen-cli/dist/bin.js';
+export const SPECIMEN_FAST_AF_GUIDES = 'integrations/specimen-fast-af/dist/guides.js';
 export const BINARY = 'umbel-first-party';
 export const SPACE = 'main';
 export const CONSUMERS = {
@@ -409,8 +411,38 @@ export function withLock(lock, work, { waitMs = 30_000, staleMs = 60_000 } = {})
 	}
 }
 
+export const SPECIMEN_HOST_BINARY = 'specimen-host';
+
+/** The Specimen native host binary's file name on `platform`: cargo adds `.exe` on Windows. */
+export const specimenHostName = (platform = process.platform) =>
+	platform === 'win32' ? `${SPECIMEN_HOST_BINARY}.exe` : SPECIMEN_HOST_BINARY;
+
+/** Candidate paths where Specimen resolves its native host in a source checkout. */
+export function specimenHostCandidates(
+	environment = process.env,
+	root = REPO_ROOT,
+	platform = process.platform,
+	arch = process.arch
+) {
+	const configured = environment.SPECIMEN_HOST_BINARY?.trim();
+	if (configured) return [resolve(configured)];
+	const bin = specimenHostName(platform);
+	const suffix = platform === 'linux' ? '-gnu' : '';
+	return [
+		join(root, 'foundations/specimen/host/target/release', bin),
+		join(root, 'foundations/specimen/packages', `host-${platform}-${arch}${suffix}`, 'bin', bin),
+	];
+}
+
 /** Runs `specimen pack-export` from `library` into the override; returns its parsed CommandResult. */
-export function exportPack(override, root = REPO_ROOT, library = join(root, LIBRARY)) {
+export function exportPack(
+	override,
+	root = REPO_ROOT,
+	library = join(root, LIBRARY),
+	environment = process.env,
+	platform = process.platform,
+	arch = process.arch
+) {
 	const cli = join(root, SPECIMEN_CLI);
 	if (!existsSync(cli))
 		return {
@@ -418,7 +450,21 @@ export function exportPack(override, root = REPO_ROOT, library = join(root, LIBR
 			error: {
 				code: 'SPECIMEN_CLI_NOT_BUILT',
 				message: `${SPECIMEN_CLI} does not exist`,
-				suggestion: 'Run `pnpm build` (or build @lushly-dev/specimen-cli and its dependencies).',
+				suggestion:
+					'Run `pnpm build` (or `pnpm -F "@lushly-dev/specimen-cli..." -F "@lushly-dev/specimen-fast-af..." build`).',
+			},
+		};
+	if (
+		resolve(library) === resolve(root, LIBRARY) &&
+		!existsSync(join(root, SPECIMEN_FAST_AF_GUIDES))
+	)
+		return {
+			success: false,
+			error: {
+				code: 'SPECIMEN_FAST_AF_NOT_BUILT',
+				message: `${SPECIMEN_FAST_AF_GUIDES} does not exist`,
+				suggestion:
+					'Run `pnpm build` (or `pnpm -F "@lushly-dev/specimen-cli..." -F "@lushly-dev/specimen-fast-af..." build`).',
 			},
 		};
 	const started = Date.now();
@@ -432,8 +478,20 @@ export function exportPack(override, root = REPO_ROOT, library = join(root, LIBR
 					'Check UMBEL_COMPONENTS_LIBRARIES: each entry is a library directory whose specimen.config.json has a pack section.',
 			},
 		};
+	const hostCandidates = specimenHostCandidates(environment, root, platform, arch);
+	if (!hostCandidates.some((candidate) => existsSync(candidate)))
+		return {
+			success: false,
+			error: {
+				code: 'SPECIMEN_HOST_NOT_BUILT',
+				message: `Specimen native host binary does not exist (checked ${hostCandidates.join(', ')})`,
+				suggestion:
+					'Run `pnpm -F @lushly-dev/specimen build:host` (or set SPECIMEN_HOST_BINARY to a built specimen-host binary).',
+			},
+		};
 	const run = spawnSync(process.execPath, [cli, 'pack-export', override], {
 		cwd: library,
+		env: environment,
 		encoding: 'utf8',
 	});
 	try {

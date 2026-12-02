@@ -162,6 +162,45 @@ test('an export with no Specimen CLI fails with a suggestion, and starts nothing
 	assert.equal(result.success, false);
 	assert.equal(result.error.code, 'SPECIMEN_CLI_NOT_BUILT');
 	assert.match(result.error.suggestion, /pnpm build/);
+	assert.match(result.error.suggestion, /specimen-fast-af/);
+});
+
+test('exporting violet-elements without built specimen-fast-af guides fails with a suggestion', (t) => {
+	const root = scratch(t);
+	const cli = join(root, 'endpoints/specimen-cli/dist/bin.js');
+	mkdirSync(join(cli, '..'), { recursive: true });
+	writeFileSync(cli, '');
+	const result = exportPack(join(root, 'override'), root);
+	assert.equal(result.success, false);
+	assert.equal(result.error.code, 'SPECIMEN_FAST_AF_NOT_BUILT');
+	assert.match(result.error.suggestion, /pnpm build/);
+	assert.match(result.error.suggestion, /specimen-fast-af/);
+});
+
+test('exporting without a built Specimen native host fails with a build:host suggestion', (t) => {
+	const root = scratch(t);
+	const cli = join(root, 'endpoints/specimen-cli/dist/bin.js');
+	const guides = join(root, 'integrations/specimen-fast-af/dist/guides.js');
+	const config = join(root, LIBRARY, 'specimen.config.json');
+	for (const file of [cli, guides, config]) {
+		mkdirSync(join(file, '..'), { recursive: true });
+		writeFileSync(file, '');
+	}
+	const result = exportPack(join(root, 'override'), root, join(root, LIBRARY), {}, 'linux', 'x64');
+	assert.equal(result.success, false);
+	assert.equal(result.error.code, 'SPECIMEN_HOST_NOT_BUILT');
+	assert.match(result.error.suggestion, /build:host/);
+	const badEnv = exportPack(
+		join(root, 'override'),
+		root,
+		join(root, LIBRARY),
+		{ SPECIMEN_HOST_BINARY: join(root, 'missing-host') },
+		'linux',
+		'x64'
+	);
+	assert.equal(badEnv.success, false);
+	assert.equal(badEnv.error.code, 'SPECIMEN_HOST_NOT_BUILT');
+	assert.match(badEnv.error.message, /missing-host/);
 });
 
 test('an export holds a lock, waits for another and takes a stale one', (t) => {
