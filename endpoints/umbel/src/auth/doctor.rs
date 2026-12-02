@@ -835,7 +835,7 @@ fn services(config: &Config) -> Check {
 /// `editors` and `erasers`, `usage.readers`, and an area's `approvers` in an instance's
 /// configuration (`[plugins.<id>.config.areas.<area>] approvers`).
 fn granted(config: &Config) -> Vec<(String, String)> {
-    let mut entries = Vec::new();
+    let mut entries = config.plugins.records_writer_principals();
     let mut reader = |key: String, text: &str| {
         if let Ok(ReaderEntry::Principal(principal)) = ReaderEntry::parse(text) {
             entries.push((key, principal));

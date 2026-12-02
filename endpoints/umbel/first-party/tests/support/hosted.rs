@@ -296,10 +296,19 @@ impl Deployment {
     /// Start the kit, write the workspace with `extra` appended to [`config`] and `files` (paths
     /// relative to the workspace), and start two processes behind the balancer.
     pub async fn start(extra: &str, files: &[(&str, String)]) -> Self {
+        Self::start_with(|kit| config(kit, extra), files).await
+    }
+
+    /// Start the kit, write the workspace with `make_config(kit)` and `files`, and start two
+    /// processes behind the balancer.
+    pub async fn start_with(
+        make_config: impl FnOnce(&TestIdp) -> String,
+        files: &[(&str, String)],
+    ) -> Self {
         let kit = TestIdp::start().await.unwrap();
         register(&kit);
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("umbel.toml"), config(&kit, extra)).unwrap();
+        std::fs::write(dir.path().join("umbel.toml"), make_config(&kit)).unwrap();
         write_files(dir.path(), &kit);
         for (path, text) in files {
             let path = dir.path().join(path);

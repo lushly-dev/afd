@@ -1078,7 +1078,7 @@
 			}
 		},
 		"recordsWriteAllow": {
-			"description": "Entries <space> or *, and default_access: the access set the host gives a new record of a declared kind, private (the writer's principal, the default) or space.",
+			"description": "Entries <space> or *, default_access (the access set the host gives a new record of a declared kind: private, the default, or space), and writers (version 9: \"person\", admitting each space's configured person and the sealed CLI operator, or a per-space table of principals and groups, never *).",
 			"type": "object",
 			"additionalProperties": false,
 			"required": ["allow"],
@@ -1094,6 +1094,36 @@
 				},
 				"default_access": {
 					"enum": ["private", "space"]
+				},
+				"writers": {
+					"description": "Who may write records under this grant: \"person\" (each space's person plus the sealed CLI operator) or a per-space table mapping space ids to arrays of principals and group:<id> entries (never \"*\"). Omitted admits every reader whose token carries a write scope.",
+					"oneOf": [
+						{
+							"const": "person"
+						},
+						{
+							"type": "object",
+							"propertyNames": {
+								"type": "string",
+								"pattern": "^[a-z][a-z0-9-]{0,62}$"
+							},
+							"additionalProperties": {
+								"type": "array",
+								"uniqueItems": true,
+								"items": {
+									"oneOf": [
+										{
+											"$ref": "#/$defs/principalString"
+										},
+										{
+											"type": "string",
+											"pattern": "^group:[a-z][a-z0-9-]{0,62}$"
+										}
+									]
+								}
+							}
+						}
+					]
 				}
 			}
 		},

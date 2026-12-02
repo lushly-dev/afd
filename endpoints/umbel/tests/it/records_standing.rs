@@ -2411,3 +2411,51 @@ async fn a_mark_made_on_the_local_page_attests_verified_content_only_when_local_
         );
     }
 }
+
+/// I1-1b: `writers = "person"` refuses non-writers on `record_put_cited` (`cite`),
+/// `doc_own_mark` (`mark`) and `doc_own_unmark` (`unmark`) with `STORE_WRITE_NOT_ALLOWED`.
+#[tokio::test]
+async fn records_write_writers_person_refuses_cite_mark_and_unmark_for_colleagues() {
+    let text = config(PERSON, "", "")
+        .replace("config_version = 6", "config_version = 9")
+        .replace(
+            "[plugins.notes.grants.records_write]\n",
+            "[plugins.notes.grants.records_write]\nwriters = \"person\"\n",
+        );
+    let dir = workspace(&text);
+    sync(dir.path(), "talks", "sun", SUN).await;
+    let host = host(dir.path());
+    let owner = afd::Actor::new(afd::ActorKind::Human).with_id("local");
+    let bo = afd::Actor::new(afd::ActorKind::Human).with_id("bo");
+
+    // Non-writer `bo` is refused on `record_put_cited` (`cite`), `doc_own_mark` (`mark`), and
+    // `doc_own_unmark` (`unmark`) with `STORE_WRITE_NOT_ALLOWED`.
+    for (op, args) in [
+        (
+            "cite",
+            json!({ "id": "c1", "doc": "talks/sun", "body": { "statement": SUN, "bed": "row-1" } }),
+        ),
+        ("mark", json!({ "doc": "talks/sun" })),
+        ("unmark", json!({ "doc": "talks/sun" })),
+    ] {
+        let outcome = run(&host, bo.clone(), "notes-write", op, args).await;
+        assert!(!outcome.success, "{op}: {outcome:?}");
+        let err = outcome.error.as_ref().unwrap();
+        assert_eq!(err.code, "NOT_GRANTED", "{op}: {outcome:?}");
+        assert!(
+            err.message.contains("STORE_WRITE_NOT_ALLOWED"),
+            "{op}: {outcome:?}"
+        );
+    }
+
+    // The space's person (`human:local`, from `PERSON`) succeeds on `record_put_cited`.
+    let cited_ok = run(
+        &host,
+        owner,
+        "notes-write",
+        "cite",
+        json!({ "id": "c1", "doc": "talks/sun", "body": { "statement": SUN, "bed": "row-1" } }),
+    )
+    .await;
+    assert!(cited_ok.success, "{cited_ok:?}");
+}

@@ -17,8 +17,12 @@ use umbel_store::{
 };
 
 use super::grants::CallServices;
-use crate::access::{Caller, effective_principal_of, reader_filter};
+use crate::access::{
+    Caller, effective_principal_of, is_operator, matches_named_entries, person_identities,
+    reader_filter,
+};
 use crate::store::{SpaceStores, codes, host_error, records};
+use crate::workspace::RecordsWriters;
 
 type Result<T> = std::result::Result<T, ServiceError>;
 
@@ -165,6 +169,45 @@ impl CallServices {
         Ok((self.stores(space)?, filter))
     }
 
+    /// Who may write records in `space` under `[plugins.<id>.grants.records_write] writers`
+    /// (Ideas I1-1b): `Any` admits every reader; `Person` admits the space's configured `person`
+    /// (and equivalents via `person_identities`) plus the sealed CLI operator; `BySpace` admits
+    /// the named principals and groups for `space` (omitted spaces fail closed for non-operators)
+    /// plus the sealed CLI operator. An MCP caller matching `principal.local_id` is never an
+    /// operator (`access::is_operator`).
+    fn record_writer_allowed(&self, space: &str) -> Result<()> {
+        let writers = &self.shared.records_writers;
+        if matches!(writers, RecordsWriters::Any) || is_operator(&self.context) {
+            return Ok(());
+        }
+        let config = self.shared.workspace.config();
+        let allowed = match writers {
+            RecordsWriters::Any => true,
+            RecordsWriters::Person => {
+                let person = config
+                    .spaces
+                    .iter()
+                    .find(|declared| declared.id.as_str() == space)
+                    .and_then(|declared| declared.person.as_deref());
+                let persons = person_identities(config, person);
+                effective_principal_of(&self.context)
+                    .is_some_and(|principal| persons.contains(&principal))
+            }
+            RecordsWriters::BySpace(by_space) => by_space.get(space).is_some_and(|entries| {
+                let caller = Caller::of(config, &self.context);
+                matches_named_entries(config, &caller, entries)
+            }),
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(write_not_allowed(format!(
+                "the caller may not use `records_write` on `{space}` under [plugins.{}.grants.records_write] writers",
+                self.shared.instance
+            )))
+        }
+    }
+
     /// Write access to `space` under `grant` for `collection`.
     pub(super) fn writing(
         &self,
@@ -173,6 +216,9 @@ impl CallServices {
         collection: Option<&str>,
     ) -> Result<Arc<SpaceStores>> {
         self.allowed(grant, space, collection)?;
+        if grant == "records_write" {
+            self.record_writer_allowed(space)?;
+        }
         self.note_use();
         self.stores(space)
     }

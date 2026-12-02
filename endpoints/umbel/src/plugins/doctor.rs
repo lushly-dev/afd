@@ -26,9 +26,12 @@ use super::packs::{PackOrigin, PackState, check_pack};
 use super::pipelines::PipelineState;
 use super::skills::check_skill;
 use super::source::{CompiledCatalog, ResolvedSource, resolve_source};
+use crate::access::person_identities;
 use crate::doctor::{Check, NEEDS_CONFIG};
 use crate::surfaces::FirstClassPlan;
-use crate::workspace::{ConfigFile, PluginInstance, SpaceId};
+use crate::workspace::{
+    Config, ConfigFile, PluginInstance, ReaderEntry, RecordsWriters, SpaceConfig, SpaceId,
+};
 use afd::server::MAX_FIRST_CLASS_TOOLS;
 
 const NEEDS_PLUGIN_CONFIG: &str = "Needs a valid plugin configuration; plugins.config failed.";
@@ -650,6 +653,7 @@ fn shown_problems(error: &serde_json::Value) -> String {
 /// The ten plugin checks, in order.
 pub(crate) fn checks(
     file: Option<&ConfigFile>,
+    workspace_config: Option<&Config>,
     root: &Path,
     catalog: Option<&CompiledCatalog>,
 ) -> Vec<Check> {
@@ -715,7 +719,7 @@ pub(crate) fn checks(
     let mut all = vec![
         Check::pass("plugins.config", summary),
         sources(&loaded),
-        grants(&loaded),
+        grants(&loaded, workspace_config),
         packs(root, &loaded, &declared),
         skills(&loaded),
     ];
@@ -926,44 +930,132 @@ fn sources(loaded: &[Loaded<'_>]) -> Check {
     )
 }
 
-fn grants(loaded: &[Loaded<'_>]) -> Check {
+/// Whether `space.readers` admits anyone beyond `space.person` (and any principal equivalent to
+/// it in `[principal.equivalents]`): `*`, any unrelated principal, or any group with a dynamic
+/// claim or a member outside the space's person (including `*`).
+fn space_has_extra_readers(config: &Config, space: &SpaceConfig) -> bool {
+    let persons = person_identities(config, space.person.as_deref());
+    let is_person = |principal: &String| {
+        persons.contains(principal)
+            || config
+                .principal
+                .equivalents
+                .get(principal)
+                .is_some_and(|target| persons.contains(target))
+    };
+    space
+        .readers
+        .iter()
+        .any(|entry| match ReaderEntry::parse(entry) {
+            Ok(ReaderEntry::Anyone) => true,
+            Ok(ReaderEntry::Principal(principal)) => !is_person(&principal),
+            Ok(ReaderEntry::Group(group_id)) => config
+                .access
+                .groups
+                .iter()
+                .find(|group| group.id == group_id)
+                .is_some_and(|group| {
+                    group.claim.is_some()
+                        || group
+                            .members
+                            .iter()
+                            .any(|member| member == "*" || !is_person(member))
+                }),
+            Err(_) => false,
+        })
+}
+
+fn grants(loaded: &[Loaded<'_>], config: Option<&Config>) -> Check {
     let mut issues = Vec::new();
     let mut counted = 0;
+    let hosted_config = config.filter(|cfg| cfg.auth.mode.is_hosted());
+    let declared_ids: Vec<SpaceId> = hosted_config
+        .map(|cfg| cfg.spaces.iter().map(|space| space.id.clone()).collect())
+        .unwrap_or_default();
     for entry in loaded {
-        let Some(manifest) = entry.manifest() else {
-            continue;
-        };
-        let id = &entry.instance.id;
-        for grant in &manifest.grants {
-            counted += 1;
-            // A required grant that is missing fails the load of a required instance only.
-            let fatal = grant.required && entry.required();
-            let name = grant.name.as_str();
-            let problem = if entry.instance.deny.iter().any(|denied| denied == name) {
-                Some(PluginError::grant_denied(id, name))
-            } else if let Some(why) = super::unavailable_grant(name) {
-                Some(PluginError::grant_unavailable(id, name, why))
-            } else if crate::store::STORE_GRANTS.contains(&name)
-                && manifest.plugin.kind != super::manifest::PluginKind::Compiled
-            {
-                Some(PluginError::grant_unavailable(
-                    id,
-                    name,
-                    "is held by compiled plugins only in protocol 1 (no WIT world yet gives a component store imports; a later minor version of world 1 may)",
-                ))
-            } else if super::needs_allow_list(name)
-                && entry.instance.allow.get(name).is_none_or(Vec::is_empty)
-            {
-                Some(PluginError::grant_denied_because(
-                    id,
-                    name,
-                    "the instance gives it no allow list",
-                ))
-            } else {
-                None
-            };
-            if let Some(error) = problem {
-                issues.push(Issue::new(id, fatal, &error));
+        if let Some(manifest) = entry.manifest() {
+            let id = &entry.instance.id;
+            for grant in &manifest.grants {
+                counted += 1;
+                // A required grant that is missing fails the load of a required instance only.
+                let fatal = grant.required && entry.required();
+                let name = grant.name.as_str();
+                let problem = if entry.instance.deny.iter().any(|denied| denied == name) {
+                    Some(PluginError::grant_denied(id, name))
+                } else if let Some(why) = super::unavailable_grant(name) {
+                    Some(PluginError::grant_unavailable(id, name, why))
+                } else if crate::store::STORE_GRANTS.contains(&name)
+                    && manifest.plugin.kind != super::manifest::PluginKind::Compiled
+                {
+                    Some(PluginError::grant_unavailable(
+                        id,
+                        name,
+                        "is held by compiled plugins only in protocol 1 (no WIT world yet gives a component store imports; a later minor version of world 1 may)",
+                    ))
+                } else if super::needs_allow_list(name)
+                    && entry.instance.allow.get(name).is_none_or(Vec::is_empty)
+                {
+                    Some(PluginError::grant_denied_because(
+                        id,
+                        name,
+                        "the instance gives it no allow list",
+                    ))
+                } else {
+                    None
+                };
+                if let Some(error) = problem {
+                    issues.push(Issue::new(id, fatal, &error));
+                }
+            }
+        }
+        // Ideas I1-1b: in hosted modes, warn when a plugin allows `records_write` on a space that
+        // has a configured `person` and extra `readers`, with no `writers` rule to stop colleague
+        // readers holding an unqualified write scope from writing records there.
+        if let Some(cfg) = hosted_config
+            && entry.instance.records_writers == RecordsWriters::Any
+            && !entry
+                .instance
+                .deny
+                .iter()
+                .any(|denied| denied == "records_write")
+            && entry.manifest().is_none_or(|manifest| {
+                manifest
+                    .grants
+                    .iter()
+                    .any(|grant| grant.name == "records_write")
+            })
+            && let Some(allow) = entry
+                .instance
+                .allow
+                .get("records_write")
+                .filter(|allow| !allow.is_empty())
+        {
+            let enabled = entry.instance.enabled_spaces(&declared_ids);
+            let unprotected: Vec<&str> = cfg
+                .spaces
+                .iter()
+                .filter(|space| {
+                    space.person.is_some()
+                        && enabled.contains(&space.id)
+                        && super::store_services::allows(allow, space.id.as_str(), None)
+                        && space_has_extra_readers(cfg, space)
+                })
+                .map(|space| space.id.as_str())
+                .collect();
+            if !unprotected.is_empty() {
+                issues.push(Issue {
+                    fatal: false,
+                    message: format!(
+                        "{}: grants.records_write allows writes to {} (which {} a person and extra readers) with no writers rule: any reader holding an unqualified write scope may write records there",
+                        entry.instance.id,
+                        unprotected.join(", "),
+                        if unprotected.len() == 1 { "has" } else { "have" },
+                    ),
+                    suggestion: format!(
+                        "Set writers = \"person\" (or an explicit per-space writers table) under [plugins.{}.grants.records_write] in umbel.toml (config_version = 9), or narrow the space's readers.",
+                        entry.instance.id,
+                    ),
+                });
             }
         }
     }

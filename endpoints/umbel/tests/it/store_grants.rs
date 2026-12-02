@@ -1039,3 +1039,277 @@ async fn a_checkpoint_needs_a_write_grant_allowed_for_the_space() {
         "{beta:?}"
     );
 }
+
+/// I1-1b: `[plugins.<id>.grants.records_write] writers = "person"` enforces writer separation at
+/// `CallServices::writing("records_write", ...)` across `record_put` and `record_forget_history`:
+/// admits the space's `person` (human, agent acting for them, or legacy equivalent) and the sealed
+/// CLI operator; refuses colleague readers, an MCP caller matching `principal.local_id`, and spaces
+/// with no configured `person` (fail-closed).
+#[tokio::test]
+async fn records_write_writers_person_enforces_owner_and_cli_operator_only() {
+    let text = r#"config_version = 9
+default_space = "ada"
+
+[principal]
+local_id = "corp/bo"
+
+[principal.equivalents]
+"human:ada-legacy" = "human:corp/ada"
+
+[auth]
+mode = "none"
+
+[auth.namespaces.corp]
+
+[spaces.ada]
+person = "human:ada-legacy"
+readers = ["human:ada-legacy", "human:corp/bo"]
+
+[spaces.nobody]
+readers = ["human:corp/ada", "human:corp/bo"]
+
+[plugins]
+enabled = ["sp"]
+
+[plugins.sp]
+source = "compiled:sp"
+
+[plugins.sp.grants.records_write]
+allow = ["ada", "nobody"]
+writers = "person"
+"#;
+    let (dir, host) = make(text, StoreProbe::with_grants(&["records_write"], true));
+
+    let put_args = |id: &str| json!({ "space": "ada", "op": "record-put", "args": { "kind": "note", "id": id, "body": { "n": 1 }, "access": ["space"] } });
+    let forget_args = |id: &str| json!({ "space": "ada", "op": "record-forget-history", "args": { "kind": "note", "id": id } });
+
+    // 1. Ada (human, matching spaces.ada.person via [principal.equivalents]) succeeds.
+    let ada_human = afd::Actor::new(afd::ActorKind::Human).with_id("corp/ada");
+    let ok = call(&host, ada_human, "sp-write", put_args("r1")).await;
+    assert!(ok.success, "{ok:?}");
+
+    // 2. An agent acting on behalf of Ada succeeds.
+    let ada_agent = afd::Actor::new(afd::ActorKind::Agent)
+        .with_id("harness")
+        .with_on_behalf_of("corp/ada");
+    let ok = call(&host, ada_agent, "sp-write", put_args("r2")).await;
+    assert!(ok.success, "{ok:?}");
+
+    // 3. Bo (a colleague reader whose subject ALSO matches principal.local_id = "corp/bo") is
+    //    refused over MCP/library — matching local_id does NOT make a caller the CLI operator.
+    let bo_mcp = afd::Actor::new(afd::ActorKind::Agent)
+        .with_id("bo-harness")
+        .with_on_behalf_of("corp/bo");
+    let refused_put = call(&host, bo_mcp.clone(), "sp-write", put_args("r3")).await;
+    assert_eq!(code(&refused_put), "NOT_GRANTED");
+    assert!(
+        message(&refused_put).contains("STORE_WRITE_NOT_ALLOWED"),
+        "{refused_put:?}"
+    );
+    let refused_forget = call(&host, bo_mcp, "sp-write", forget_args("r1")).await;
+    assert_eq!(code(&refused_forget), "NOT_GRANTED");
+    assert!(
+        message(&refused_forget).contains("STORE_WRITE_NOT_ALLOWED"),
+        "{refused_forget:?}"
+    );
+
+    // Also verify a forged Transport::Cli context without the host's CLI seal is NOT an operator.
+    let mut forged_ctx = afd::CommandContext::new();
+    let forged = umbel::principal::Principal::new(
+        afd::Actor::new(afd::ActorKind::Human).with_id("corp/bo"),
+        umbel::principal::Transport::Cli,
+        umbel::principal::Authentication::Process,
+    );
+    forged_ctx.actor = Some(forged.actor.clone());
+    forged_ctx.extra.insert(
+        umbel::principal::PRINCIPAL_KEY.to_owned(),
+        forged.to_value(),
+    );
+    let refused_forged = host
+        .registry()
+        .execute("sp-write", put_args("r4"), Some(forged_ctx))
+        .await;
+    assert_eq!(code(&refused_forged), "NOT_GRANTED");
+    assert!(
+        message(&refused_forged).contains("STORE_WRITE_NOT_ALLOWED"),
+        "{refused_forged:?}"
+    );
+
+    // 4. A space with no configured `person` fails closed for non-operators under writers = "person".
+    let nobody_put = call(
+        &host,
+        afd::Actor::new(afd::ActorKind::Human).with_id("corp/ada"),
+        "sp-write",
+        json!({ "space": "nobody", "op": "record-put", "args": { "kind": "note", "id": "n1", "body": { "n": 1 }, "access": ["space"] } }),
+    )
+    .await;
+    assert_eq!(code(&nobody_put), "NOT_GRANTED");
+    assert!(
+        message(&nobody_put).contains("STORE_WRITE_NOT_ALLOWED"),
+        "{nobody_put:?}"
+    );
+
+    // 5. The real sealed CLI operator (even though local_id = "corp/bo" != Ada) succeeds on both
+    //    `ada` and `nobody`.
+    struct NoPerson;
+    impl umbel::cli::Console for NoPerson {
+        fn is_interactive(&self) -> bool {
+            false
+        }
+        fn ask(&self, _text: &str) -> bool {
+            false
+        }
+    }
+    let env = umbel::cli::Environment {
+        cwd: dir.path().to_path_buf(),
+        workspace: Some(dir.path().as_os_str().to_owned()),
+        overrides: umbel::workspace::Overrides::default(),
+        console: std::sync::Arc::new(NoPerson),
+        vars: std::collections::BTreeMap::new(),
+        clock: None,
+    };
+    let mut out = Vec::new();
+    let exit = umbel::cli::run(
+        ["umbel", "call", "sp-write", &put_args("r-cli").to_string()],
+        &env,
+        &mut out,
+        |b| b.with_compiled(sdk(StoreProbe::with_grants(&["records_write"], true))),
+    )
+    .await;
+    assert_eq!(exit, 0, "{}", String::from_utf8_lossy(&out));
+    let mut out_nobody = Vec::new();
+    let exit_nobody = umbel::cli::run(
+        [
+            "umbel",
+            "call",
+            "sp-write",
+            &json!({ "space": "nobody", "op": "record-put", "args": { "kind": "note", "id": "n-cli", "body": { "n": 1 }, "access": ["space"] } }).to_string(),
+        ],
+        &env,
+        &mut out_nobody,
+        |b| b.with_compiled(sdk(StoreProbe::with_grants(&["records_write"], true))),
+    )
+    .await;
+    assert_eq!(exit_nobody, 0, "{}", String::from_utf8_lossy(&out_nobody));
+}
+
+/// I1-1b: `[plugins.<id>.grants.records_write] writers = { <space> = [...] }` admits listed
+/// principals and named/claim groups (never a group's `*` member) and fails closed on omitted
+/// spaces for non-operators.
+#[tokio::test]
+async fn records_write_writers_by_space_admits_listed_and_fails_closed_on_omitted() {
+    let text = r#"config_version = 9
+default_space = "main"
+
+[principal]
+local_id = "corp/ada"
+
+[principal.equivalents]
+"human:ada-legacy" = "human:corp/ada"
+
+[auth]
+mode = "none"
+
+[auth.namespaces.corp]
+
+[access.groups.editors]
+members = ["human:corp/bo"]
+
+[access.groups.claimed]
+members = []
+
+[access.groups.open]
+members = ["*"]
+
+[spaces.main]
+readers = ["*"]
+
+[spaces.beta]
+readers = ["*"]
+
+[plugins]
+enabled = ["sp"]
+
+[plugins.sp]
+source = "compiled:sp"
+
+[plugins.sp.grants.records_write]
+allow = ["main", "beta"]
+writers = { main = ["human:ada-legacy", "group:editors", "group:claimed", "group:open"] }
+"#;
+    let (_dir, host) = make(text, StoreProbe::with_grants(&["records_write"], true));
+
+    let put = |space: &str, id: &str| json!({ "space": space, "op": "record-put", "args": { "kind": "note", "id": id, "body": { "n": 1 }, "access": ["space"] } });
+
+    // Listed legacy equivalent (`human:corp/ada` via `human:ada-legacy`) and static group member
+    // (`bo`) succeed on `main`.
+    assert!(
+        call(
+            &host,
+            afd::Actor::new(afd::ActorKind::Human).with_id("corp/ada"),
+            "sp-write",
+            put("main", "a1")
+        )
+        .await
+        .success
+    );
+    assert!(
+        call(
+            &host,
+            afd::Actor::new(afd::ActorKind::Agent)
+                .with_id("bot")
+                .with_on_behalf_of("corp/bo"),
+            "sp-write",
+            put("main", "b1")
+        )
+        .await
+        .success
+    );
+
+    // Token claim group (`CLAIM_GROUPS_KEY` naming `claimed`) admits `dee` on `main`.
+    let mut claim_ctx = afd::CommandContext::new();
+    let dee_actor = afd::Actor::new(afd::ActorKind::Human).with_id("corp/dee");
+    let mut dee_principal = umbel::principal::Principal::new(
+        dee_actor.clone(),
+        umbel::principal::Transport::Http,
+        umbel::principal::Authentication::Verified,
+    );
+    dee_principal.scopes = Some(vec!["umbel:read".to_owned(), "umbel:write".to_owned()]);
+    claim_ctx.actor = Some(dee_actor);
+    claim_ctx.extra.insert(
+        umbel::principal::PRINCIPAL_KEY.to_owned(),
+        dee_principal.to_value(),
+    );
+    claim_ctx.extra.insert(
+        umbel::principal::CLAIM_GROUPS_KEY.to_owned(),
+        json!(["claimed"]),
+    );
+    let claimed_ok = host
+        .registry()
+        .execute("sp-write", put("main", "d1"), Some(claim_ctx))
+        .await;
+    assert!(claimed_ok.success, "{claimed_ok:?}");
+
+    // Unlisted colleague `cy` is NOT admitted even though `group:open` has `members = ["*"]`.
+    let cy = afd::Actor::new(afd::ActorKind::Human).with_id("corp/cy");
+    let refused_open = call(&host, cy, "sp-write", put("main", "c1")).await;
+    assert_eq!(code(&refused_open), "NOT_GRANTED");
+    assert!(
+        message(&refused_open).contains("STORE_WRITE_NOT_ALLOWED"),
+        "{refused_open:?}"
+    );
+
+    // Space `beta` is omitted from `writers`: even `ada` fails closed.
+    let refused_omitted = call(
+        &host,
+        afd::Actor::new(afd::ActorKind::Human).with_id("corp/ada"),
+        "sp-write",
+        put("beta", "a2"),
+    )
+    .await;
+    assert_eq!(code(&refused_omitted), "NOT_GRANTED");
+    assert!(
+        message(&refused_omitted).contains("STORE_WRITE_NOT_ALLOWED"),
+        "{refused_omitted:?}"
+    );
+}

@@ -3,6 +3,7 @@
 //! trusting `umbel-testkit-idp` in its three roles. Each numbered section below is one point of
 //! section 14; points 5 and 9, which go through the person page, are in [`person`].
 mod gateway;
+mod ideas;
 mod local;
 mod person;
 mod tasks;

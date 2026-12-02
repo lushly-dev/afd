@@ -16,7 +16,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde_json::Value as Json;
 use toml::{Table, Value};
 
-use super::access::AccessToken;
+use super::access::{AccessToken, ReaderEntry};
 use super::config::{ConfigFile, Reader};
 use super::error::WorkspaceError;
 use super::space::SpaceId;
@@ -106,6 +106,9 @@ pub(super) const MEMORY_WRITE_GRANT_KEYS_V5: &[&str] = &[
 /// The keys of `grants.records_write` from configuration version 6, which adds the access set
 /// the host gives a declared kind's record (the records host specification, sections 3 and 4.2).
 pub(super) const RECORDS_WRITE_GRANT_KEYS_V6: &[&str] = &["allow", "default_access"];
+/// The keys of `grants.records_write` from configuration version 9, which adds `writers`
+/// (Ideas I1-1b): `"person"` or an explicit per-space table of principals and groups.
+pub(super) const RECORDS_WRITE_GRANT_KEYS_V9: &[&str] = &["allow", "default_access", "writers"];
 /// The grants configuration version 4 adds to `deny` and `grants`.
 const GRANTS_V4: &[&str] = &["memory_write"];
 /// The component limits.
@@ -161,6 +164,21 @@ impl DefaultAccess {
             Self::Space => "space",
         }
     }
+}
+
+/// `[plugins.<id>.grants.records_write] writers` (configuration version 9, Ideas I1-1b):
+/// who may write records under this instance's `records_write` grant.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum RecordsWriters {
+    /// Default: any caller admitted by the space's `readers` and the token's write scope.
+    #[default]
+    Any,
+    /// `"person"`: only each space's configured `person` (plus equivalents via `person_identities`)
+    /// and the sealed CLI operator (`access::is_operator`).
+    Person,
+    /// Explicit per-space list of principals (`<kind>:<id>`) and groups (`group:<id>`), never `*`.
+    /// A space omitted from the table admits only the sealed CLI operator (fail-closed).
+    BySpace(BTreeMap<String, Vec<String>>),
 }
 
 /// `[plugins.<id>.grants.memory_write]`'s sharing policy (configuration version 4, phase 3 section
@@ -254,6 +272,9 @@ pub struct PluginInstance {
     /// set the host gives a new record of a declared kind, `private` (the writer's principal) by
     /// default, or `space` (the records host specification, section 4.2).
     pub records_default_access: DefaultAccess,
+    /// `[plugins.<id>.grants.records_write] writers`, configuration version 9 (Ideas I1-1b):
+    /// who may write records under this instance's `records_write` grant.
+    pub records_writers: RecordsWriters,
     /// The instance configuration, an object.
     pub config: Json,
     /// A component's limits.
@@ -292,6 +313,63 @@ pub struct PluginsConfig {
     pub enabled: Vec<String>,
     /// The instances, in `enabled` order.
     pub instances: Vec<PluginInstance>,
+}
+
+impl PluginsConfig {
+    /// Verify that every `group:<id>` in any `[plugins.<id>.grants.records_write] writers` table
+    /// names a declared `[access.groups.<id>]` entry.
+    pub(super) fn check_records_writer_groups(
+        &self,
+        declared: impl Fn(&str) -> bool,
+    ) -> Result<(), WorkspaceError> {
+        for instance in &self.instances {
+            if let RecordsWriters::BySpace(by_space) = &instance.records_writers {
+                for (space, entries) in by_space {
+                    for entry in entries {
+                        if let Ok(ReaderEntry::Group(id)) = ReaderEntry::parse(entry)
+                            && !declared(&id)
+                        {
+                            return Err(WorkspaceError::config_invalid(
+                                &format!(
+                                    "plugins.{}.grants.records_write.writers.{space}",
+                                    instance.id
+                                ),
+                                format!(
+                                    "names group `{id}`, which no [access.groups.{id}] table declares"
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every `(config_key, principal)` entry named in any `[plugins.<id>.grants.records_write]
+    /// writers` per-space table, for `auth.principals`.
+    #[cfg(feature = "auth")]
+    pub(crate) fn records_writer_principals(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for instance in &self.instances {
+            if let RecordsWriters::BySpace(by_space) = &instance.records_writers {
+                for (space, writers) in by_space {
+                    for entry in writers {
+                        if let Ok(ReaderEntry::Principal(principal)) = ReaderEntry::parse(entry) {
+                            out.push((
+                                format!(
+                                    "plugins.{}.grants.records_write.writers.{space}",
+                                    instance.id
+                                ),
+                                principal,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 impl ConfigFile {
@@ -359,11 +437,7 @@ impl ConfigFile {
             .into_iter()
             .find(|key| key.starts_with("plugins."))
         {
-            let problem = if self.version() < 7 && super::person::is_v7_key(&key) {
-                "needs config_version = 7"
-            } else {
-                "is not a known key"
-            };
+            let problem = super::backends::unknown_key(self.version(), &key);
             return Err(WorkspaceError::config_invalid(&key, problem));
         }
         let instances = enabled
@@ -452,10 +526,15 @@ fn instance(
             return Err(invalid("deny", &format!("names `{grant}` twice")));
         }
     }
-    let (allow, memory_write, records_default_access) = if version >= 3 {
+    let (allow, memory_write, records_default_access, records_writers) = if version >= 3 {
         allow_lists(table, &prefix_key, declared, version)?
     } else {
-        (BTreeMap::new(), None, DefaultAccess::default())
+        (
+            BTreeMap::new(),
+            None,
+            DefaultAccess::default(),
+            RecordsWriters::default(),
+        )
     };
     let config = match table.and_then(|t| t.get("config")) {
         None => Json::Object(serde_json::Map::new()),
@@ -511,6 +590,7 @@ fn instance(
         allow,
         memory_write,
         records_default_access,
+        records_writers,
         config,
         limits,
         journal,
@@ -528,16 +608,18 @@ fn instance(
     })
 }
 
-/// An instance's allow lists by grant, its `memory_write` policy when it has one, and its
-/// `records_write` default access.
+/// An instance's allow lists by grant, its `memory_write` policy when it has one, its
+/// `records_write` default access, and its `records_write` writers policy.
 type AllowLists = (
     BTreeMap<String, Vec<String>>,
     Option<MemoryWritePolicy>,
     DefaultAccess,
+    RecordsWriters,
 );
 
 /// `grants.<grant>.allow` of one instance (configuration version 3), the `memory_write` policy
-/// of version 4 and the `records_write` default access of version 6.
+/// of version 4, the `records_write` default access of version 6 and `records_write` writers of
+/// version 9.
 fn allow_lists(
     table: Option<&Table>,
     prefix_key: &str,
@@ -547,8 +629,16 @@ fn allow_lists(
     let key = format!("{prefix_key}.grants");
     let mut memory_write = None;
     let mut records_default_access = DefaultAccess::default();
+    let mut records_writers = RecordsWriters::default();
     let grants = match table.and_then(|t| t.get("grants")) {
-        None => return Ok((BTreeMap::new(), None, records_default_access)),
+        None => {
+            return Ok((
+                BTreeMap::new(),
+                None,
+                records_default_access,
+                records_writers,
+            ));
+        }
         Some(Value::Table(grants)) => grants,
         Some(_) => return Err(WorkspaceError::config_invalid(&key, "must be a table")),
     };
@@ -579,6 +669,7 @@ fn allow_lists(
         let known = match (grant.as_str(), version) {
             ("memory_write", 5..) => MEMORY_WRITE_GRANT_KEYS_V5,
             ("memory_write", _) => MEMORY_WRITE_GRANT_KEYS,
+            ("records_write", 9..) => RECORDS_WRITE_GRANT_KEYS_V9,
             ("records_write", 6..) => RECORDS_WRITE_GRANT_KEYS_V6,
             _ => GRANT_KEYS,
         };
@@ -588,6 +679,10 @@ fn allow_lists(
                 if grant == "records_write" {
                     if RECORDS_WRITE_GRANT_KEYS_V6.contains(&unknown.as_str()) {
                         "needs config_version = 6"
+                    } else if RECORDS_WRITE_GRANT_KEYS_V9.contains(&unknown.as_str()) {
+                        "needs config_version = 9"
+                    } else if version >= 9 {
+                        "is not a known key; the records_write table holds allow, default_access and writers"
                     } else if version >= 6 {
                         "is not a known key; the records_write table holds allow and default_access"
                     } else {
@@ -609,6 +704,9 @@ fn allow_lists(
         }
         if grant == "records_write" {
             records_default_access = default_access(entry, &grant_key)?;
+            if version >= 9 {
+                records_writers = parse_records_writers(entry, &grant_key, declared)?;
+            }
         }
         let allow_key = format!("{grant_key}.allow");
         let entries = Reader::new(Some(entry), &grant_key)
@@ -670,7 +768,89 @@ fn allow_lists(
         }
         lists.insert(grant.clone(), entries);
     }
-    Ok((lists, memory_write, records_default_access))
+    Ok((lists, memory_write, records_default_access, records_writers))
+}
+
+/// `writers` of `grants.records_write` (configuration version 9, Ideas I1-1b): omitted (`Any`),
+/// `"person"`, or a per-space table of principals and groups (never `*`).
+fn parse_records_writers(
+    entry: &Table,
+    grant_key: &str,
+    declared: Option<&[SpaceId]>,
+) -> Result<RecordsWriters, WorkspaceError> {
+    let key = format!("{grant_key}.writers");
+    let Some(value) = entry.get("writers") else {
+        return Ok(RecordsWriters::Any);
+    };
+    match value {
+        Value::String(text) if text == "person" => Ok(RecordsWriters::Person),
+        Value::String(_) => Err(WorkspaceError::config_invalid(
+            &key,
+            "must be \"person\" or a per-space table of principals and groups",
+        )),
+        Value::Table(spaces) => {
+            let mut by_space = BTreeMap::new();
+            for (space, writers_value) in spaces {
+                let space_key = format!("{key}.{space}");
+                if !SpaceId::is_valid(space) {
+                    return Err(WorkspaceError::config_invalid(
+                        &space_key,
+                        "must name a valid space id",
+                    ));
+                }
+                if declared.is_some_and(|declared| !declared.iter().any(|d| d.as_str() == space)) {
+                    return Err(WorkspaceError::config_invalid(
+                        &space_key,
+                        format!("names `{space}`, which no [spaces.{space}] table declares"),
+                    ));
+                }
+                let Value::Array(items) = writers_value else {
+                    return Err(WorkspaceError::config_invalid(
+                        &space_key,
+                        "must be an array of principals or groups",
+                    ));
+                };
+                let mut entries = Vec::with_capacity(items.len());
+                for item in items {
+                    let Value::String(text) = item else {
+                        return Err(WorkspaceError::config_invalid(
+                            &space_key,
+                            "must hold only strings",
+                        ));
+                    };
+                    match ReaderEntry::parse(text).map_err(|_| {
+                        WorkspaceError::config_invalid(
+                            &space_key,
+                            format!(
+                                "entry `{text}` must be a principal string <kind>:<id> or group:<id>"
+                            ),
+                        )
+                    })? {
+                        ReaderEntry::Anyone => {
+                            return Err(WorkspaceError::config_invalid(
+                                &space_key,
+                                "must not hold `*`: writers are named by principal or group, or omit writers to admit every reader",
+                            ));
+                        }
+                        ReaderEntry::Principal(_) | ReaderEntry::Group(_) => {}
+                    }
+                    if entries.contains(text) {
+                        return Err(WorkspaceError::config_invalid(
+                            &space_key,
+                            format!("names `{text}` twice"),
+                        ));
+                    }
+                    entries.push(text.clone());
+                }
+                by_space.insert(space.clone(), entries);
+            }
+            Ok(RecordsWriters::BySpace(by_space))
+        }
+        _ => Err(WorkspaceError::config_invalid(
+            &key,
+            "must be \"person\" or a per-space table of principals and groups",
+        )),
+    }
 }
 
 /// `default_access` of a grant table: `private` (the default) or `space`.

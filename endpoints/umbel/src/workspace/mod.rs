@@ -62,7 +62,8 @@ pub use person::{
     LocalPageConfig, PERSON_DECISION_TTL_MAX_S, PERSON_DECISION_TTL_MIN_S, PersonConfig,
 };
 pub use plugins_config::{
-    DefaultAccess, InstanceJournal, Limits, MemoryWritePolicy, PluginInstance, PluginsConfig, caps,
+    DefaultAccess, InstanceJournal, Limits, MemoryWritePolicy, PluginInstance, PluginsConfig,
+    RecordsWriters, caps,
 };
 pub use record_limits::{
     DEFAULT_KIND_POSTINGS, DEFAULT_KIND_RECORDS, MAX_KIND_LIMIT, default_record_quota,

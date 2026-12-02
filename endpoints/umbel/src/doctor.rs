@@ -376,6 +376,7 @@ pub(crate) fn inspect_with(
     checks.push(Check::skip_sealed("cli.verbs"));
     checks.extend(crate::plugins::doctor_checks(
         file.as_ref(),
+        config.as_ref(),
         &located.root,
         catalog,
     ));

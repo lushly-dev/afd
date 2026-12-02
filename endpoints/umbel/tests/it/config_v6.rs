@@ -867,10 +867,19 @@ fn records_write_takes_a_default_access() {
             "plugins.notes.grants.records_write.default_access",
         );
     }
-    // The table holds nothing else, and `allow` stays required.
+    // In version 6, `writers` is refused as a version 9 key; unknown keys remain rejected, and
+    // `allow` stays required.
     let error = invalid(
-        &notes("writers = [\"space\"]"),
+        &notes("writers = \"person\""),
         "plugins.notes.grants.records_write.writers",
+    );
+    assert!(
+        error.message().contains("needs config_version = 9"),
+        "{error}"
+    );
+    let error = invalid(
+        &notes("extra = [\"space\"]"),
+        "plugins.notes.grants.records_write.extra",
     );
     assert!(error.message().contains("is not a known key"), "{error}");
     invalid(

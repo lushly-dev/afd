@@ -765,7 +765,9 @@ fn is_v9_key(key: &str) -> bool {
     let parts: Vec<&str> = key.split('.').collect();
     match parts.as_slice() {
         [top, ..] if TOP_KEYS_V9.contains(top) => true,
-        ["store", "max_freeze_minutes"] | ["spaces", _, "collections", _, "source"] => true,
+        ["store", "max_freeze_minutes"]
+        | ["spaces", _, "collections", _, "source"]
+        | ["plugins", _, "grants", "records_write", "writers"] => true,
         _ => false,
     }
 }
