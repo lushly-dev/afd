@@ -59,6 +59,16 @@ impl Question {
     }
 }
 
+/// The group a question is assigned to a split side with: its id without the suffix `_abs`. An
+/// abstention question is its base question reworded so the haystack no longer answers it, so the
+/// two share a group and land on one side (the owner's decision of 2026-12-02 on #3697).
+pub fn split_group(question_id: &str) -> &str {
+    question_id
+        .strip_suffix(ABSTENTION_SUFFIX)
+        .filter(|base| !base.is_empty())
+        .unwrap_or(question_id)
+}
+
 fn text_or_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]

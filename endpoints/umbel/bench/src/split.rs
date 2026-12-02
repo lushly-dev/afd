@@ -1,10 +1,14 @@
 //! The dev and held-out split: cut once, before any tuning, and committed under `splits/`.
 //!
-//! Each unit's key is `sha256("umbel-bench:<dataset>:v<version>:" + id)` as lowercase hex. The
-//! units are grouped by a stratum, LongMemEval's `question_type`. Dev's total is shared among the
-//! strata in proportion to their sizes by the largest-remainder method (ties to the larger
-//! stratum, then the stratum name in ascending order), and each stratum gives dev the units with
-//! the smallest keys. Every other unit is held out.
+//! Units that must stay on one side form a group, named by a group id: a LongMemEval abstention
+//! question (`<base>_abs`) and its base question share the group `<base>`, since the two are worded
+//! almost alike and tuning on one would inform the other. Each group's key is
+//! `sha256("umbel-bench:<dataset>:v<version>:" + group)` as lowercase hex. The units are grouped by
+//! a stratum, LongMemEval's `question_type`. Dev's total is shared among the strata in proportion
+//! to their sizes by the largest-remainder method (ties to the larger stratum, then the stratum
+//! name in ascending order), and each stratum gives dev its groups in ascending key order while
+//! they fit in its share; a group that would overflow the share is held out, and the next is
+//! tried. Every other unit is held out.
 //!
 //! A split file holds unit ids, the SHA-256 of the dataset file it was cut from and the method,
 //! and nothing of the dataset's text. Changing it means a new version, never an edit: a test
@@ -105,7 +109,30 @@ pub struct Method {
     pub held_out: usize,
 }
 
-/// `sha256("umbel-bench:<dataset>:v<version>:" + id)`, as lowercase hex.
+/// One unit of a split: its id, its stratum and its group, the id its key is drawn from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unit {
+    /// The unit's id, unique in the dataset.
+    pub id: String,
+    /// The value of the field the split is stratified by.
+    pub stratum: String,
+    /// The group the unit is assigned with; every unit of a group lands on one side.
+    pub group: String,
+}
+
+impl Unit {
+    /// A unit that is a group of its own.
+    pub fn alone(id: impl Into<String>, stratum: impl Into<String>) -> Self {
+        let id = id.into();
+        Self {
+            group: id.clone(),
+            id,
+            stratum: stratum.into(),
+        }
+    }
+}
+
+/// `sha256("umbel-bench:<dataset>:v<version>:" + id)`, as lowercase hex: the key of the group `id`.
 pub fn assignment_key(dataset: &str, version: u32, id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format!("umbel-bench:{dataset}:v{version}:").as_bytes());
@@ -116,7 +143,9 @@ pub fn assignment_key(dataset: &str, version: u32, id: &str) -> String {
 fn method(spec: &SplitSpec, held_out: usize) -> Method {
     Method {
         key: format!(
-            "sha256(\"umbel-bench:{}:v{}:\" + id), as lowercase hex",
+            "sha256(\"umbel-bench:{}:v{}:\" + group), as lowercase hex, where a question's group \
+             is its id without the suffix `_abs`, so an abstention question and its base question \
+             share one key",
             spec.dataset, spec.version
         ),
         stratify_by: spec.stratify_by.to_owned(),
@@ -124,52 +153,66 @@ fn method(spec: &SplitSpec, held_out: usize) -> Method {
                      largest-remainder method; ties go to the larger stratum, then to the \
                      stratum name in ascending order"
             .to_owned(),
-        selection: "in each stratum, the units with the smallest keys go to dev and the rest are \
-                    held out; ids are listed in ascending order"
+        selection: "in each stratum, groups go to dev in ascending order of key, then group id, \
+                    while they fit in its share; a group that would overflow the share is held \
+                    out and the next is tried; every other unit is held out; ids are listed in \
+                    ascending order"
             .to_owned(),
         dev: spec.dev,
         held_out,
     }
 }
 
-/// Cuts the split `spec` names from `units`, each an id and its stratum, of the dataset file
-/// whose SHA-256 is `dataset_sha256`.
+/// Cuts the split `spec` names from `units` of the dataset file whose SHA-256 is
+/// `dataset_sha256`.
+///
+/// It refuses an id that repeats, more dev units than the dataset holds, and a group whose units
+/// lie in different strata, which no stratified cut could keep on one side.
 pub fn cut(
     spec: &SplitSpec,
     dataset_sha256: &str,
-    units: &[(String, String)],
+    units: &[Unit],
 ) -> Result<SplitFile, BenchError> {
     let mut seen = HashSet::new();
-    let mut strata: BTreeMap<&str, Vec<(String, &str)>> = BTreeMap::new();
-    for (id, stratum) in units {
-        if !seen.insert(id.as_str()) {
-            return Err(BenchError::new(
-                "SPLIT_UNITS_INVALID",
-                format!("unit id `{id}` repeats"),
-                "Cut the split from the pinned dataset file",
-            ));
+    // Each stratum's groups: key, group id, member ids.
+    let mut strata: BTreeMap<&str, BTreeMap<(String, &str), Vec<&str>>> = BTreeMap::new();
+    let mut group_stratum: BTreeMap<&str, &str> = BTreeMap::new();
+    for unit in units {
+        if !seen.insert(unit.id.as_str()) {
+            return Err(units_invalid(format!("unit id `{}` repeats", unit.id)));
         }
-        let key = assignment_key(spec.dataset, spec.version, id);
+        let stratum = *group_stratum
+            .entry(unit.group.as_str())
+            .or_insert(unit.stratum.as_str());
+        if stratum != unit.stratum {
+            return Err(units_invalid(format!(
+                "group `{}` holds units of the strata `{stratum}` and `{}`",
+                unit.group, unit.stratum
+            )));
+        }
+        let key = assignment_key(spec.dataset, spec.version, &unit.group);
         strata
-            .entry(stratum.as_str())
+            .entry(unit.stratum.as_str())
             .or_default()
-            .push((key, id.as_str()));
+            .entry((key, unit.group.as_str()))
+            .or_default()
+            .push(unit.id.as_str());
     }
     let total = units.len();
     if spec.dev > total {
-        return Err(BenchError::new(
-            "SPLIT_UNITS_INVALID",
-            format!("dev takes {} units and the dataset has {total}", spec.dev),
-            "Cut the split from the pinned dataset file",
-        ));
+        return Err(units_invalid(format!(
+            "dev takes {} units and the dataset has {total}",
+            spec.dev
+        )));
     }
 
     // Largest remainder: each stratum's floor, then one more to the largest remainders.
     let mut shares: Vec<(&str, usize, usize, usize)> = strata
         .iter()
-        .map(|(name, members)| {
-            let exact = spec.dev * members.len();
-            (*name, members.len(), exact / total, exact % total)
+        .map(|(name, groups)| {
+            let size: usize = groups.values().map(Vec::len).sum();
+            let exact = spec.dev * size;
+            (*name, size, exact / total, exact % total)
         })
         .collect();
     let given: usize = shares.iter().map(|share| share.2).sum();
@@ -181,14 +224,21 @@ pub fn cut(
     let mut dev = Vec::with_capacity(spec.dev);
     let mut held_out = Vec::with_capacity(total - spec.dev);
     for (name, _, take, _) in &shares {
-        let mut members = strata.get(name).cloned().unwrap_or_default();
-        members.sort();
-        for (index, (_, id)) in members.into_iter().enumerate() {
-            if index < *take {
-                dev.push(id.to_owned());
+        let mut taken = 0;
+        for members in strata.get(name).map(BTreeMap::values).into_iter().flatten() {
+            let side = if taken + members.len() <= *take {
+                taken += members.len();
+                &mut dev
             } else {
-                held_out.push(id.to_owned());
-            }
+                &mut held_out
+            };
+            side.extend(members.iter().map(|id| (*id).to_owned()));
+        }
+        if taken != *take {
+            return Err(units_invalid(format!(
+                "stratum `{name}` gives dev {taken} units, not its share of {take}: its groups do \
+                 not fit the share"
+            )));
         }
     }
     dev.sort();
@@ -202,6 +252,14 @@ pub fn cut(
         dev,
         held_out,
     })
+}
+
+fn units_invalid(message: String) -> BenchError {
+    BenchError::new(
+        "SPLIT_UNITS_INVALID",
+        message,
+        "Cut the split from the pinned dataset file",
+    )
 }
 
 impl SplitFile {

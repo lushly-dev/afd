@@ -1,19 +1,27 @@
 //! A retrieval benchmark for Umbel on public data (issue #3697).
 //!
-//! This crate holds what every run rests on, and slice 1 of the issue builds only that:
-//!
 //! - [`pins`]: the public datasets in `datasets.toml`, each pinned by size and SHA-256, and the
 //!   checks that refuse a file whose digest differs from its pin or that lies inside a git
 //!   checkout.
 //! - [`longmemeval`]: the loader for LongMemEval's `longmemeval_s`.
 //! - [`split`]: the dev and held-out split, cut once by hash and committed under `splits/`.
+//! - [`mapping`]: how a question becomes `memory-capture` and `memory-recall` calls, and how hits
+//!   become ranked sessions.
+//! - [`driver`]: a throwaway Umbel instance per question, reached over MCP stdio.
+//! - [`score`]: recall at 1, 5 and 10, and what the host did to the text.
+//! - [`run`] and [`heldout`]: the `run` command's checks, its report and the held-out record.
 //!
 //! The benchmark is a client of Umbel's served commands. It links no `umbel` crate, and a test
-//! reads `cargo metadata` to hold that. The driver that starts a server comes in a later slice.
+//! reads `cargo metadata` to hold that.
 
+pub mod driver;
 pub mod error;
+pub mod heldout;
 pub mod longmemeval;
+pub mod mapping;
 pub mod pins;
+pub mod run;
+pub mod score;
 pub mod split;
 
 pub use error::BenchError;
