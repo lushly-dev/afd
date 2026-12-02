@@ -1,12 +1,17 @@
-"""Host validation capacity measurement and suggestedSlots updates (lushly-dev/afd#3485)."""
+"""Host validation capacity measurement, available-memory budgeting and live slot capping
+(lushly-dev/afd#3485, #3595, #3596)."""
 
 from __future__ import annotations
+
+from pathlib import PurePath
 
 import pytest
 from test_lane import entry_of, run_steps
 
 from botcore_factory.capacity import MAX_SUGGESTED_SLOTS, publish_measurement, suggest_slots
+from botcore_factory.commands import POLICIES
 from botcore_factory.fixture_parts import FixtureGit, FixtureMachine
+from botcore_factory.lane import Step
 from botcore_factory.world import WorldError
 
 HERO_UNMEASURED = {
@@ -70,6 +75,41 @@ def test_suggest_slots_sizing(cores, memory_gb, min_free_gb, peak_memory_gb, exp
     )
 
 
+@pytest.mark.parametrize(
+    ("cores", "memory_gb", "available_memory_gb", "min_free_gb", "peak_memory_gb", "expected"),
+    [
+        # HERO (63.6 GB) with ~20 GB resident (43.6 GB available): (43.6 - 8) // 12 -> 2 slots.
+        (32, 63.6, 43.6, 8.0, 10.0, 2),
+        # HERO with 45 GB available: (45 - 8) // 12 -> 3 slots; heavier peak (18 GB) -> 2 slots.
+        (32, 63.6, 45.0, 8.0, 10.0, 3),
+        (32, 63.6, 45.0, 8.0, 18.0, 2),
+        # HERO under heavier resident load (25 GB available): (25 - 8) // 12 -> 1 slot.
+        (32, 63.6, 25.0, 8.0, 4.0, 1),
+        # HERO with light resident load (56 GB available): (56 - 8) // 12 -> 4 slots.
+        (32, 63.6, 56.0, 8.0, 10.0, 4),
+        # Available memory above physical RAM is clamped to total memory_gb.
+        (32, 32.0, 50.0, 8.0, 4.0, 2),
+        # At or below min_free_gb (or negative) never drops below 1.
+        (32, 63.6, 8.0, 8.0, 4.0, 1),
+        (32, 63.6, 5.0, 8.0, 4.0, 1),
+        (32, 63.6, -4.0, 8.0, 4.0, 1),
+    ],
+)
+def test_suggest_slots_budgets_from_available_memory(
+    cores, memory_gb, available_memory_gb, min_free_gb, peak_memory_gb, expected
+):
+    assert (
+        suggest_slots(
+            cores=cores,
+            memory_gb=memory_gb,
+            min_free_gb=min_free_gb,
+            peak_memory_gb=peak_memory_gb,
+            available_memory_gb=available_memory_gb,
+        )
+        == expected
+    )
+
+
 async def test_solo_validation_measures_host_and_unlocks_lane_slots(make_run):
     run = make_run(
         "running",
@@ -92,9 +132,11 @@ async def test_solo_validation_measures_host_and_unlocks_lane_slots(make_run):
     )
     actions = run_steps(run, 1)
 
-    assert "measured host capacity: suggestedSlots=4" in actions
+    # Available memory at start was 45.0 GiB: (45.0 - 8.0) // 12.0 = 3 slots.
+    assert "measured host capacity: suggestedSlots=3" in actions
     validated = [r for r in run.store.read_records() if r["kind"] == "validated"]
     assert validated[-1]["peakMemoryGb"] == 10.0
+    assert validated[-1]["availableMemoryGb"] == 45.0
 
     # Internal memory-tracking keys are popped once validation finishes.
     entry = entry_of(run, "feat/export-csv")
@@ -105,10 +147,11 @@ async def test_solo_validation_measures_host_and_unlocks_lane_slots(make_run):
     measurement = run.state()["lane"]["hostMeasurement"]
     assert measurement["validations"] == 1
     assert measurement["peakMemoryGb"] == 10.0
-    assert measurement["suggestedSlots"] == 4
+    assert measurement["availableMemoryGb"] == 45.0
+    assert measurement["suggestedSlots"] == 3
 
     machines_list = (await run.call("lane_host_list")).data["machines"]
-    assert (machines_list[0]["measured"], machines_list[0]["suggestedSlots"]) == (True, 4)
+    assert (machines_list[0]["measured"], machines_list[0]["suggestedSlots"]) == (True, 3)
 
     # Now dial-set lane.slots 2 succeeds.
     opened = await run.call("dial_set", key="lane.slots", value=2)
@@ -167,7 +210,7 @@ async def test_heavier_second_solo_validation_tightens_republishes_and_warns_abo
         machines=[HERO_UNMEASURED],
         host={"freeMemoryGb": 45.0},
     )
-    # First solo validation: 10 GiB dip -> suggestedSlots=4.
+    # First solo validation: 45 GiB available, 10 GiB dip -> suggestedSlots=3.
     run.change_world(outcomes={"validate": {"feat/export-csv": "running"}})
     run_steps(run, 1)
     run.change_world(host={"freeMemoryGb": 35.0})
@@ -177,15 +220,15 @@ async def test_heavier_second_solo_validation_tightens_republishes_and_warns_abo
         outcomes={"validate": {"feat/export-csv": "pass", "fix/retry-backoff": "running"}},
     )
     run_steps(run, 1)
-    # Raise lane.slots to 4, then run fix/retry-backoff solo (after feat/export-csv merges).
-    assert (await run.call("dial_set", key="lane.slots", value=4)).success
+    # Raise lane.slots to 3, then run fix/retry-backoff solo (after feat/export-csv merges).
+    assert (await run.call("dial_set", key="lane.slots", value=3)).success
 
     while not any(
         e["branch"] == "fix/retry-backoff" and e.get("state") == "validating"
         for e in run.state()["queue"]
     ):
         run_steps(run, 1)
-    # Only fix/retry-backoff is validating, so this run is solo despite lane.slots=4.
+    # Only fix/retry-backoff is validating, so this run is solo despite lane.slots=3.
     run.change_world(host={"freeMemoryGb": 27.0})
     run_steps(run, 1)
     run.change_world(
@@ -193,16 +236,19 @@ async def test_heavier_second_solo_validation_tightens_republishes_and_warns_abo
     )
     actions = run_steps(run, 1)
 
-    assert "measured host capacity: suggestedSlots=3" in actions
-    assert "lane.slots (4) exceeds measured suggestedSlots (3)" in actions
+    assert "measured host capacity: suggestedSlots=2" in actions
+    assert "lane.slots (3) exceeds measured suggestedSlots (2)" in actions
     measurement = run.state()["lane"]["hostMeasurement"]
     assert (
         measurement["validations"],
         measurement["peakMemoryGb"],
+        measurement["availableMemoryGb"],
         measurement["suggestedSlots"],
-    ) == (2, 18.0, 3)
+    ) == (2, 18.0, 45.0, 2)
     machines_list = (await run.call("lane_host_list")).data["machines"]
-    assert machines_list[0]["suggestedSlots"] == 3
+    assert machines_list[0]["suggestedSlots"] == 2
+    slots = (await run.call("lane_status")).data["slots"]
+    assert slots["total"] == 2 and slots["configured"] == 3
 
 
 async def test_republishes_when_remote_record_resets_to_unmeasured(make_run):
@@ -222,9 +268,9 @@ async def test_republishes_when_remote_record_resets_to_unmeasured(make_run):
         machines=[HERO_UNMEASURED], outcomes={"validate": {"fix/retry-backoff": "pass"}}
     )
     actions = run_steps(run, 3)
-    assert "measured host capacity: suggestedSlots=4" in actions
+    assert "measured host capacity: suggestedSlots=3" in actions
     machines_list = (await run.call("lane_host_list")).data["machines"]
-    assert (machines_list[0]["measured"], machines_list[0]["suggestedSlots"]) == (True, 4)
+    assert (machines_list[0]["measured"], machines_list[0]["suggestedSlots"]) == (True, 3)
 
 
 async def test_failed_solo_validation_records_peak_without_marking_unmeasured_host(make_run):
@@ -247,6 +293,7 @@ async def test_failed_solo_validation_records_peak_without_marking_unmeasured_ho
     validated = [r for r in run.store.read_records() if r["kind"] == "validated"]
     assert validated[-1]["outcome"] == "failed"
     assert validated[-1]["peakMemoryGb"] == 6.0
+    assert validated[-1]["availableMemoryGb"] == 45.0
     assert "hostMeasurement" not in run.state()["lane"]
     machines_list = (await run.call("lane_host_list")).data["machines"]
     assert (machines_list[0]["measured"], machines_list[0]["suggestedSlots"]) == (False, 1)
@@ -280,7 +327,7 @@ async def test_concurrent_validations_do_not_corrupt_solo_host_measurement(make_
 
     assert "hostMeasurement" not in run.state()["lane"]
     validated = [r for r in run.store.read_records() if r["kind"] == "validated"]
-    assert all("peakMemoryGb" not in r for r in validated)
+    assert all("peakMemoryGb" not in r and "availableMemoryGb" not in r for r in validated)
     machines_list = (await run.call("lane_host_list")).data["machines"]
     assert machines_list[0]["suggestedSlots"] == 4
 
@@ -317,7 +364,7 @@ async def test_validation_overlapping_coverage_does_not_corrupt_solo_measurement
 
     assert "hostMeasurement" not in run.state()["lane"]
     validated = [r for r in run.store.read_records() if r["kind"] == "validated"]
-    assert all("peakMemoryGb" not in r for r in validated)
+    assert all("peakMemoryGb" not in r and "availableMemoryGb" not in r for r in validated)
     machines_list = (await run.call("lane_host_list")).data["machines"]
     assert (machines_list[0]["measured"], machines_list[0]["suggestedSlots"]) == (False, 1)
 
@@ -403,9 +450,544 @@ async def test_publish_failure_does_not_pause_lane_and_probe_applies_local_measu
     assert not run.state()["lane"]["paused"]
     assert any("host measurement not published yet: network unreachable" in a for a in actions)
     measurement = run.state()["lane"]["hostMeasurement"]
-    assert measurement["suggestedSlots"] == 4
+    assert measurement["suggestedSlots"] == 3
+    assert measurement["availableMemoryGb"] == 45.0
 
     # Once network recovers, lane-host-probe applies the local measurement.
     monkeypatch.undo()
     probed = (await run.call("lane_host_probe")).data["record"]
-    assert (probed["measured"], probed["suggestedSlots"]) == (True, 4)
+    assert (probed["measured"], probed["suggestedSlots"]) == (True, 3)
+
+
+# lushly-dev/afd#3596: slot memory budget uses available memory, not total RAM
+
+
+def _queue_branch(run, branch: str, head: str) -> None:
+    """Seed a reviewed cell and queued entry for ``branch`` into the fixture world."""
+    wt = f"wt/{branch.replace('/', '-')}"
+    with run.store.update(f"queue {branch}") as state:
+        state["cells"].append(
+            {
+                "branch": branch,
+                "issues": [],
+                "thread": f"thread-{branch}",
+                "plan": "plan-a",
+                "route": "sol/high",
+                "state": "queued",
+                "ejections": 0,
+                "worktree": wt,
+            }
+        )
+        state["queue"].append({"branch": branch, "head": head, "state": "queued", "attempt": 1})
+    run.change_world(
+        worktrees={wt: {"branch": branch, "clean": True, "head": head, "review": {"head": head}}}
+    )
+
+
+async def test_available_memory_well_below_total_caps_suggested_slots_and_recovers(
+    make_run,
+):
+    """On a 63.6 GiB host with ~20 GiB resident (43.6 GiB free), available-memory budgeting allows
+    2 slots, not the 4 total RAM would imply, lowers under heavier resident load, and recovers when
+    a later solo validation starts with more free memory."""
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[HERO_UNMEASURED],
+        host={"freeMemoryGb": 43.6},
+        queue=[{"branch": "feat/export-csv", "head": "b2c3d4e"}],
+    )
+    # Solo 1: starts at 43.6 GiB free, 10 GiB dip -> (43.6 - 8) // 12 = 2 slots.
+    run.change_world(outcomes={"validate": {"feat/export-csv": "running"}})
+    run_steps(run, 1)
+    run.change_world(host={"freeMemoryGb": 33.6})
+    run_steps(run, 1)
+    run.change_world(
+        host={"freeMemoryGb": 43.6},
+        outcomes={"validate": {"feat/export-csv": "pass"}},
+    )
+    actions = run_steps(run, 1)
+    assert "measured host capacity: suggestedSlots=2" in actions
+    assert run.state()["lane"]["hostMeasurement"]["availableMemoryGb"] == 43.6
+    assert run.state()["lane"]["hostMeasurement"]["suggestedSlots"] == 2
+
+    # Solo 2: starts under heavier resident load (26.0 GiB free), 6 GiB dip -> (26 - 8) // 12 = 1.
+    run_steps(run, 2)  # Finish merging feat/export-csv.
+    _queue_branch(run, "fix/retry-backoff", "c3d4e5f")
+    run.change_world(
+        host={"freeMemoryGb": 26.0},
+        outcomes={"validate": {"fix/retry-backoff": "running"}},
+    )
+    run_steps(run, 1)
+    assert entry_of(run, "fix/retry-backoff")["state"] == "validating"
+    run.change_world(host={"freeMemoryGb": 20.0})
+    run_steps(run, 1)
+    run.change_world(
+        host={"freeMemoryGb": 26.0}, outcomes={"validate": {"fix/retry-backoff": "pass"}}
+    )
+    actions = run_steps(run, 1)
+    assert "measured host capacity: suggestedSlots=1" in actions
+    measurement = run.state()["lane"]["hostMeasurement"]
+    assert (measurement["availableMemoryGb"], measurement["suggestedSlots"]) == (26.0, 1)
+
+    # lane-host-probe respects the recorded availableMemoryGb while host load is high.
+    probed = (await run.call("lane_host_probe")).data["record"]
+    assert (probed["measured"], probed["suggestedSlots"]) == (True, 1)
+
+    # Solo 3: starts with 52.0 GiB free; latest availableMemoryGb replaces 26.0 so
+    # (52 - 8) // 12 = 3 (peak stays 10.0; capacity recovers instead of ratcheting to 1).
+    run_steps(run, 2)  # Finish merging fix/retry-backoff.
+    _queue_branch(run, "feat/third", "d4e5f6a")
+    run.change_world(host={"freeMemoryGb": 52.0}, outcomes={"validate": {"feat/third": "pass"}})
+    run_steps(run, 2)
+    assert any(
+        r["kind"] == "validated" and r["branch"] == "feat/third" for r in run.store.read_records()
+    )
+    measurement = run.state()["lane"]["hostMeasurement"]
+    assert (
+        measurement["peakMemoryGb"],
+        measurement["availableMemoryGb"],
+        measurement["suggestedSlots"],
+    ) == (10.0, 52.0, 3)
+    assert (await run.call("lane_host_list")).data["machines"][0]["suggestedSlots"] == 3
+
+
+async def test_additional_concurrent_validation_waits_for_slot_headroom_without_blocking_slot_one(
+    make_run,
+):
+    """When one validation is already running, a second concurrent slot waits until free memory can
+    absorb another slot above host.minFreeGb (minFreeGb + max(12, peak)); slot 1 still starts so
+    resident cells cannot deadlock the lane."""
+    hero_two = {**HERO_UNMEASURED, "measured": True, "suggestedSlots": 2}
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[hero_two],
+        host={"freeMemoryGb": 6.0},
+    )
+    assert (await run.call("dial_set", key="lane.slots", value=2)).success
+    run.change_world(
+        outcomes={"validate": {"feat/export-csv": "running", "fix/retry-backoff": "running"}}
+    )
+
+    actions = run_steps(run, 1)
+    assert entry_of(run, "feat/export-csv")["state"] == "validating"
+    assert entry_of(run, "feat/export-csv")["slot"] == "1"
+    assert entry_of(run, "fix/retry-backoff")["state"] == "queued"
+    assert any("waiting for free memory before validating fix/retry-backoff" in a for a in actions)
+
+    # 15 GiB free is above host.minFreeGb (8 GiB), but still below 8 + 12 = 20 GiB for slot 2.
+    run.change_world(host={"freeMemoryGb": 15.0})
+    actions = run_steps(run, 1)
+    assert entry_of(run, "fix/retry-backoff")["state"] == "queued"
+    assert any("need 20 GB" in a for a in actions)
+
+    # Once free memory reaches >= 20 GiB, slot 2 starts.
+    run.change_world(host={"freeMemoryGb": 25.0})
+    run_steps(run, 1)
+    assert entry_of(run, "fix/retry-backoff")["state"] == "validating"
+    assert entry_of(run, "fix/retry-backoff")["slot"] == "2"
+
+
+async def test_machine_mode_skips_local_free_memory_guard_for_additional_slots(
+    make_run, monkeypatch
+):
+    """In validate_in='machine' mode, validations run on the Loam OS host rather than locally, so
+    low local lane-host free memory must not hold back additional concurrent slots."""
+    hero_two = {**HERO_UNMEASURED, "measured": True, "suggestedSlots": 2}
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[hero_two],
+        host={"freeMemoryGb": 2.0},
+    )
+    assert (await run.call("dial_set", key="lane.slots", value=2)).success
+    started: list[tuple[str, str]] = []
+
+    def fake_machine_start(self, entry, meta):
+        entry.update(state="validating", slot=meta["slot"], machineRun={"id": f"m-{meta['slot']}"})
+        started.append((entry["branch"], meta["slot"]))
+        return True
+
+    monkeypatch.setattr(Step, "_start_machine_validation", fake_machine_start)
+    run_steps(run, 1, validate_in="machine")
+    assert started == [("feat/export-csv", "1"), ("fix/retry-backoff", "2")]
+
+
+# lushly-dev/afd#3595: a lowered suggestedSlots caps a running lane
+
+
+async def test_lowered_suggested_slots_caps_lane_from_two_to_one_and_reports_status(
+    make_run,
+):
+    """Transition from lane.slots=2 to a measured suggestedSlots=1 caps new admissions to 1 and
+    reports the effective slot count in lane-status."""
+    hero_two = {**HERO_UNMEASURED, "measured": True, "suggestedSlots": 2}
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[hero_two],
+        host={"freeMemoryGb": 43.6},
+        queue=[{"branch": "feat/export-csv", "head": "b2c3d4e"}],
+    )
+    assert (await run.call("dial_set", key="lane.slots", value=2)).success
+    before = (await run.call("lane_status")).data
+    assert before["slots"] == {"total": 2, "busy": 0}
+
+    # Solo validation with a 24 GiB dip lowers suggestedSlots from 2 to 1: (43.6 - 8) // 24 = 1.
+    run.change_world(outcomes={"validate": {"feat/export-csv": "running"}})
+    run_steps(run, 1)
+    run.change_world(host={"freeMemoryGb": 19.6})
+    run_steps(run, 1)
+    run.change_world(
+        host={"freeMemoryGb": 43.6},
+        outcomes={"validate": {"feat/export-csv": "pass"}},
+    )
+    # Run until feat/export-csv finishes merging so the queue is clear for the two new branches.
+    run_steps(run, 4)
+    assert run.state()["lane"]["hostMeasurement"]["suggestedSlots"] == 1
+    assert (await run.call("lane_host_list")).data["machines"][0]["suggestedSlots"] == 1
+
+    # Queue two branches; even though lane.slots is still 2, only slot 1 is admitted.
+    _queue_branch(run, "feat/one", "111aaaa")
+    _queue_branch(run, "feat/two", "222bbbb")
+    run.change_world(outcomes={"validate": {"feat/one": "running", "feat/two": "running"}})
+    run_steps(run, 1)
+
+    assert entry_of(run, "feat/one")["state"] == "validating"
+    assert entry_of(run, "feat/one")["slot"] == "1"
+    assert entry_of(run, "feat/two")["state"] == "queued"
+
+    status = (await run.call("lane_status")).data
+    assert status["slots"] == {"total": 1, "busy": 1, "configured": 2}
+    assert status["dials"]["lane.slots"] == 2
+
+
+async def test_lowered_suggested_slots_lets_running_jobs_finish_before_admitting(make_run):
+    """When two validations are already running and suggestedSlots drops to 1, both running jobs
+    finish cleanly and no third validation starts until active validations drop below 1."""
+    hero_two = {**HERO_UNMEASURED, "measured": True, "suggestedSlots": 2}
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[hero_two],
+        host={"freeMemoryGb": 43.6},
+    )
+    _queue_branch(run, "feat/third", "d4e5f6a")
+    run.change_world(
+        outcomes={
+            "validate": {
+                "feat/export-csv": "running",
+                "fix/retry-backoff": "running",
+                "feat/third": "running",
+            }
+        }
+    )
+    assert (await run.call("dial_set", key="lane.slots", value=2)).success
+    run_steps(run, 1)
+    assert entry_of(run, "feat/export-csv")["slot"] == "1"
+    assert entry_of(run, "fix/retry-backoff")["slot"] == "2"
+    assert entry_of(run, "feat/third")["state"] == "queued"
+
+    # Host's published suggestedSlots drops to 1 while both slots are mid-validation.
+    run.change_world(machines=[{**hero_two, "suggestedSlots": 1}])
+    status = (await run.call("lane_status")).data
+    assert status["slots"] == {"total": 1, "busy": 2, "configured": 2}
+
+    # Slot 1 finishes and opens its PR (freeing slot 1) while slot 2 is still validating:
+    # feat/third must NOT take slot 1 while active_validating (1) == effective (1).
+    run.change_world(
+        outcomes={
+            "checks": {"feat/export-csv": "pending"},
+            "validate": {
+                "feat/export-csv": "pass",
+                "fix/retry-backoff": "running",
+                "feat/third": "running",
+            },
+        }
+    )
+    run_steps(run, 2)
+    assert entry_of(run, "feat/export-csv")["state"] == "merging"
+    assert entry_of(run, "fix/retry-backoff")["state"] == "validating"
+    assert entry_of(run, "fix/retry-backoff")["slot"] == "2"
+    assert entry_of(run, "feat/third")["state"] == "queued"
+
+    # Once slot 2 finishes, active validations drop to 0 and feat/third is admitted into slot 1.
+    run.change_world(
+        outcomes={
+            "checks": {"feat/export-csv": "pending"},
+            "validate": {"fix/retry-backoff": "pass", "feat/third": "running"},
+        }
+    )
+    run_steps(run, 1)
+    assert entry_of(run, "fix/retry-backoff")["state"] == "validated"
+    assert entry_of(run, "feat/third")["state"] == "validating"
+    assert entry_of(run, "feat/third")["slot"] == "1"
+
+
+async def test_local_lowered_measurement_caps_admissions_even_when_publish_fails(
+    make_run, monkeypatch
+):
+    """If republishing the lowered suggestedSlots fails, local hostMeasurement still caps
+    admissions, lane-status and dial-set immediately."""
+    hero_two = {**HERO_UNMEASURED, "measured": True, "suggestedSlots": 2}
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[hero_two],
+        host={"freeMemoryGb": 25.0},
+        queue=[{"branch": "feat/export-csv", "head": "b2c3d4e"}],
+    )
+    assert (await run.call("dial_set", key="lane.slots", value=2)).success
+
+    def fail_publish(_self, _record):
+        raise WorldError("network unreachable")
+
+    monkeypatch.setattr(FixtureGit, "publish_host_record", fail_publish)
+    run.change_world(outcomes={"validate": {"feat/export-csv": "pass"}})
+    run_steps(run, 4)
+
+    # Published record is still stale at 2, but local hostMeasurement says 1.
+    assert (await run.call("lane_host_list")).data["machines"][0]["suggestedSlots"] == 2
+    assert run.state()["lane"]["hostMeasurement"]["suggestedSlots"] == 1
+    assert (await run.call("lane_status")).data["slots"] == {
+        "total": 1,
+        "busy": 0,
+        "configured": 2,
+    }
+    refused = await run.call("dial_set", key="lane.slots", value=2)
+    assert not refused.success and refused.error.code == "DIAL_OUT_OF_RANGE"
+
+    _queue_branch(run, "feat/one", "111aaaa")
+    _queue_branch(run, "feat/two", "222bbbb")
+    run.change_world(outcomes={"validate": {"feat/one": "running", "feat/two": "running"}})
+    run_steps(run, 1)
+    assert entry_of(run, "feat/one")["state"] == "validating"
+    assert entry_of(run, "feat/two")["state"] == "queued"
+
+
+def test_lowered_suggested_slots_still_sweeps_retired_slot_builds_before_coverage(make_run):
+    """When effective slots drop below lane.slots, start_coverage still sweeps unoccupied retired
+    slots up to lane.slots so stale CARGO_TARGET_DIR builds do not pause disk_short."""
+    stale_1 = str(PurePath("slots/.build/1"))
+    stale_2 = str(PurePath("slots/.build/2"))
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[{**HERO_UNMEASURED, "measured": True, "suggestedSlots": 1}],
+        dials={"lane.slots": 2},
+        queue=[],
+        held=[],
+        lane={
+            "mergedSinceCoverage": [1, 2, 3, 4, 5],
+            "slotBuilds": {
+                "1": {"branch": "feat/old-1", "path": stale_1},
+                "2": {"branch": "feat/old-2", "path": stale_2},
+            },
+        },
+    )
+    run_steps(run, 1, coverage=["pnpm", "test:coverage"])
+    assert stale_1 in run.world_data()["removedBuilds"]
+    assert stale_2 in run.world_data()["removedBuilds"]
+
+
+async def test_host_records_error_falls_back_without_pausing_lane_or_breaking_status(
+    make_run, monkeypatch
+):
+    """Transient WorldError from host_records() must not pause the lane or break lane-status when
+    lane.slots > 1 and local suggestedSlots >= 2; dial-set stays fail-closed."""
+    hero_three = {**HERO_UNMEASURED, "measured": True, "suggestedSlots": 3}
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[hero_three],
+        host={"freeMemoryGb": 43.6},
+        dials={"lane.slots": 3},
+        lane={
+            "running": True,
+            "paused": False,
+            "runId": "run-2",
+            "hostMeasurement": {
+                "validations": 1,
+                "peakMemoryGb": 10.0,
+                "availableMemoryGb": 43.6,
+                "suggestedSlots": 2,
+                "updatedAt": "2030-01-01T00:00:00Z",
+            },
+        },
+    )
+    _queue_branch(run, "feat/third", "d4e5f6a")
+    run.change_world(
+        outcomes={
+            "validate": {
+                "feat/export-csv": "running",
+                "fix/retry-backoff": "running",
+                "feat/third": "running",
+            }
+        }
+    )
+
+    def fail_host_records(_self):
+        raise WorldError("origin unreachable")
+
+    monkeypatch.setattr(FixtureGit, "host_records", fail_host_records)
+
+    status = (await run.call("lane_status")).data
+    assert status["slots"] == {"total": 2, "busy": 0, "configured": 3}
+
+    # Lane steps cleanly without pausing, falling back to local measurement (2 slots, not 3).
+    run_steps(run, 1)
+    assert not run.state()["lane"]["paused"]
+    assert entry_of(run, "feat/export-csv")["state"] == "validating"
+    assert entry_of(run, "fix/retry-backoff")["state"] == "validating"
+    assert entry_of(run, "feat/third")["state"] == "queued"
+
+    # dial-set stays fail-closed when origin host records cannot be read.
+    refused = await run.call("dial_set", key="lane.slots", value=2)
+    assert not refused.success and refused.error.code == "READ_FAILED"
+
+
+def test_reserved_slot_eviction_stays_within_effective_slots(make_run):
+    """When effective slots drop to 1 while validated entries hold slots 1 and 2, front slot
+    eviction steals slot 1 (within 1..effective), never retired slot 2."""
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[{**HERO_UNMEASURED, "measured": True, "suggestedSlots": 1}],
+        dials={"lane.slots": 2},
+        host={"freeMemoryGb": 43.6},
+        queue=[
+            {"branch": "feat/export-csv", "head": "b2c3d4e", "state": "queued", "attempt": 1},
+            {
+                "branch": "fix/retry-backoff",
+                "head": "c3d4e5f",
+                "state": "validated",
+                "slot": "1",
+                "base": "main-0",
+                "validatedHead": "c3d4e5f+main-0",
+                "attempt": 1,
+            },
+        ],
+    )
+    _queue_branch(run, "feat/third", "d4e5f6a")
+    with run.store.update("mark third validated in slot 2") as state:
+        state["queue"][-1].update(
+            state="validated", slot="2", base="main-0", validatedHead="d4e5f6a+main-0"
+        )
+    run.change_world(
+        checkouts={
+            "1": {"branch": "fix/retry-backoff", "head": "c3d4e5f+main-0"},
+            "2": {"branch": "feat/third", "head": "d4e5f6a+main-0"},
+        },
+        outcomes={"validate": {"feat/export-csv": "running"}},
+    )
+
+    actions = run_steps(run, 1)
+    assert "released slot 1 from fix/retry-backoff; its validation is kept" in actions
+    assert entry_of(run, "feat/export-csv")["state"] == "validating"
+    assert entry_of(run, "feat/export-csv")["slot"] == "1"
+    assert entry_of(run, "feat/third")["slot"] == "2"
+
+
+def test_start_validations_skips_host_records_when_all_configured_slots_are_validating(
+    make_run, monkeypatch
+):
+    """Avoid fetching origin host records on every 5 s tick while every configured slot is already
+    validating."""
+    hero_two = {**HERO_UNMEASURED, "measured": True, "suggestedSlots": 2}
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[hero_two],
+        dials={"lane.slots": 2},
+        host={"freeMemoryGb": 43.6},
+    )
+    _queue_branch(run, "feat/third", "d4e5f6a")
+    run.change_world(
+        outcomes={
+            "validate": {
+                "feat/export-csv": "running",
+                "fix/retry-backoff": "running",
+                "feat/third": "running",
+            }
+        }
+    )
+    run_steps(run, 1)
+
+    calls = 0
+    real_host_records = FixtureGit.host_records
+
+    def spy_host_records(self):
+        nonlocal calls
+        calls += 1
+        return real_host_records(self)
+
+    monkeypatch.setattr(FixtureGit, "host_records", spy_host_records)
+    run_steps(run, 1)
+    assert calls == 0
+
+
+async def test_lowering_min_free_gb_and_probing_updates_effective_slots(make_run):
+    """Lowering host.minFreeGb and re-probing raises suggestedSlots without a stale cached
+    hostMeasurement.suggestedSlots blocking dial-set or lane-status."""
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[HERO_UNMEASURED],
+        dials={"host.minFreeGb": 16},
+        host={"freeMemoryGb": 35.0},
+        queue=[{"branch": "feat/export-csv", "head": "b2c3d4e"}],
+    )
+    run.change_world(outcomes={"validate": {"feat/export-csv": "pass"}})
+    run_steps(run, 2)
+    # (35.0 - 16.0) // 12.0 = 1 slot.
+    assert run.state()["lane"]["hostMeasurement"]["suggestedSlots"] == 1
+
+    # Lower host.minFreeGb to 8 and re-probe: (35.0 - 8.0) // 12.0 = 2 slots.
+    assert (await run.call("dial_set", key="host.minFreeGb", value=8)).success
+    probed = (await run.call("lane_host_probe")).data["record"]
+    assert probed["suggestedSlots"] == 2
+    assert (await run.call("dial_set", key="lane.slots", value=2)).success
+    assert (await run.call("lane_status")).data["slots"] == {"total": 2, "busy": 0}
+
+
+def test_lane_status_and_dial_set_declare_git_capability():
+    """lane_status and dial_set read origin host records via git when lane.slots > 1."""
+    assert "git" in POLICIES["lane_status"].capabilities
+    assert "git" in POLICIES["dial_set"].capabilities
+
+
+async def test_remote_lane_status_ignores_local_host_measurement(make_run):
+    """A remote caller's own local hostMeasurement must not override the lane host's slots."""
+    hero_three = {**HERO_UNMEASURED, "measured": True, "suggestedSlots": 3}
+    run = make_run(
+        "running",
+        thisMachine="laptop",
+        laneHost="host-5a3b5793",
+        machines=[hero_three],
+        dials={"lane.slots": 2},
+        lane={
+            "hostMeasurement": {
+                "validations": 1,
+                "peakMemoryGb": 20.0,
+                "availableMemoryGb": 16.0,
+                "suggestedSlots": 1,
+                "updatedAt": "2030-01-01T00:00:00Z",
+            }
+        },
+        queue=[],
+    )
+    status = (await run.call("lane_status")).data
+    assert status["host"]["isLaneHost"] is False
+    assert status["slots"] == {"total": 2, "busy": 0}

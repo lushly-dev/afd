@@ -20,7 +20,7 @@ from typing import Any
 
 from botcore.failures import failing_tests
 
-from botcore_factory import dials, records
+from botcore_factory import capacity, dials, records
 from botcore_factory.claims import format_time, parse_time
 from botcore_factory.events import emit
 from botcore_factory.runtime import Factory
@@ -225,6 +225,7 @@ class StepBase:
         self.at = format_time(self.now)
         self.actions: list[str] = []
         self._base: str | None = None
+        self._slots_ceiling: int | None = None
         self._blocked_on_host_lock: dict[str, Any] | None = None
         self._cleaned_slots: set[str] = set()
         for entry in [*state["queue"], *state["held"]]:  # Entries a fixture or recovery wrote.
@@ -243,6 +244,16 @@ class StepBase:
 
     def dial(self, key: str) -> Any:
         return dials.value(self.state["dials"], key)
+
+    def effective_slots(self) -> int:
+        """Effective validation slot cap: ``min(lane.slots, this host's suggestedSlots)``
+        (lushly-dev/afd#3595), cached once a step."""
+        configured = max(1, int(self.dial("lane.slots")))
+        if configured <= 1:
+            return 1
+        if self._slots_ceiling is None:
+            self._slots_ceiling = capacity.local_host_ceiling(self.factory, self.state)
+        return max(1, min(configured, self._slots_ceiling))
 
     def cell(self, branch: str) -> dict[str, Any] | None:
         return next((c for c in self.state["cells"] if c.get("branch") == branch), None)

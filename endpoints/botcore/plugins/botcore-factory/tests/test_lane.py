@@ -72,8 +72,9 @@ def test_a_queued_branch_is_validated_pushed_merged_and_landed(lane):
     )
     assert entry["logPath"] == "attempts/feat-export-csv-1.log"
     actions = run_steps(lane)
-    assert actions[:2] == [
+    assert actions[:3] == [
         "validated feat/export-csv",
+        "measured host capacity: suggestedSlots=2",
         "opened PR 600 for feat/export-csv at b2c3d4e+main-0",
     ]
     assert "validating fix/retry-backoff in slot 1" in actions

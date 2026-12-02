@@ -40,6 +40,8 @@ kind                    required fields                                     writ
                         their single retry, from the validate command's
                         ``botcore-factory-flaky:`` lines), logPath,
                         peakMemoryGb (solo validation host memory drop, GiB),
+                        availableMemoryGb (host free memory when solo validation
+                        started, GiB),
                         testChanges (authoritative,
                         run from the base's clean checkout on the folded
                         commit, lushly-dev/afd#1387)

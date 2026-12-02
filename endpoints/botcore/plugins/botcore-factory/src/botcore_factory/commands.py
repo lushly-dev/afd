@@ -26,8 +26,8 @@ GIT = ("gh", "git")
 #: GitHub writes, ``history-write`` for the lane's state, ``inspect`` for local reads.
 POLICIES: dict[str, CommandPolicy] = {
     "issue_check": CommandPolicy(("subprocess",), capabilities=GITHUB),
-    # Reads GitHub; notices a dead lane (lane-stopped), which writes the lane state.
-    "lane_status": CommandPolicy(("subprocess", "history-write"), capabilities=GITHUB),
+    # Reads GitHub and (when lane.slots > 1) host records on origin; notices a dead lane.
+    "lane_status": CommandPolicy(("subprocess", "history-write"), capabilities=GIT),
     "cell_register": CommandPolicy(("subprocess", "service", "history-write"), GITHUB),
     "dial_get": CommandPolicy(("inspect",)),
     "dial_set": CommandPolicy(
@@ -36,7 +36,7 @@ POLICIES: dict[str, CommandPolicy] = {
             if args.get("key") == "lane.slots"
             else ("history-write",)
         ),
-        capabilities=GITHUB,
+        capabilities=GIT,
         possible_effects=("subprocess", "history-write"),
         confirm=lambda args: (
             isinstance(args.get("key"), str)

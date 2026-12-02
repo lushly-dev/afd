@@ -191,16 +191,18 @@ class Step(Merging, Coverage):
                 item["minFreeMemoryGb"] = free_mem
 
     @staticmethod
-    def _finish_memory_tracking(entry: dict[str, Any]) -> float | None:
-        """Compute solo ``peakMemoryGb`` and pop transient memory-tracking keys from ``entry``."""
+    def _finish_memory_tracking(entry: dict[str, Any]) -> tuple[float, float] | None:
+        """Compute solo ``(peakMemoryGb, availableMemoryGb)`` and pop transient tracking keys."""
         concurrent = bool(entry.pop("validationConcurrent", False))
         baseline = entry.pop("baselineFreeMemoryGb", None)
         minimum = entry.pop("minFreeMemoryGb", None)
         if concurrent or baseline is None or minimum is None:
             return None
-        return round(max(0.0, float(baseline) - float(minimum)), 2)
+        available = round(max(0.0, float(baseline)), 2)
+        peak = round(max(0.0, float(baseline) - float(minimum)), 2)
+        return peak, available
 
-    def _record_host_measurement(self, peak_memory_gb: float) -> None:
+    def _record_host_measurement(self, peak_memory_gb: float, available_memory_gb: float) -> None:
         """Update local solo validation measurements and republish ``suggestedSlots`` on change."""
         try:
             cores = self.world.machine.cores()
@@ -214,8 +216,10 @@ class Step(Merging, Coverage):
             memory_gb=memory_gb,
             min_free_gb=float(self.dial("host.minFreeGb")),
             peak_memory_gb=peak_memory_gb,
+            available_memory_gb=available_memory_gb,
             at=self.at,
         )
+        self._slots_ceiling = None
         configured_slots = self.dial("lane.slots")
         if suggested < configured_slots:
             self.actions.append(
@@ -279,7 +283,9 @@ class Step(Merging, Coverage):
                 self.eject(entry, "entry-invalid", output, entry.get("logPath"))
                 continue
             passed = done.returncode == 0
-            peak_memory_gb = self._finish_memory_tracking(entry)
+            memory_sample = self._finish_memory_tracking(entry)
+            peak_memory_gb = memory_sample[0] if memory_sample is not None else None
+            available_memory_gb = memory_sample[1] if memory_sample is not None else None
             # Suites that passed only on their single retry: recorded, never a silent pass (#2997).
             flaky = list(done.flaky)
             self.record(
@@ -294,6 +300,11 @@ class Step(Merging, Coverage):
                 minutes=self.minutes(entry.get("startedAt")),
                 logPath=entry.get("logPath"),
                 **({"peakMemoryGb": peak_memory_gb} if peak_memory_gb is not None else {}),
+                **(
+                    {"availableMemoryGb": available_memory_gb}
+                    if available_memory_gb is not None
+                    else {}
+                ),
                 **({"flaky": flaky} if flaky else {}),
                 **(
                     {"testChanges": entry["testChanges"]}
@@ -323,8 +334,8 @@ class Step(Merging, Coverage):
                 if entry.get("slot"):
                     self.release_host_hold(f"slot:{entry['slot']}")
                 self.actions.append(f"validated {entry['branch']}")
-                if peak_memory_gb is not None:
-                    self._record_host_measurement(peak_memory_gb)
+                if peak_memory_gb is not None and available_memory_gb is not None:
+                    self._record_host_measurement(peak_memory_gb, available_memory_gb)
             else:
                 verify_run_id = entry.get("verifyRunId")
                 tests = list(done.failures) if done.failures is not None else failing_tests(output)
@@ -362,22 +373,41 @@ class Step(Merging, Coverage):
         self.state["held"] = remaining
 
     def start_validations(self) -> None:
+        queued = [e for e in self.state["queue"] if e.get("state") == "queued"]
+        if not queued:
+            return
+        configured = max(1, int(self.dial("lane.slots")))
+        active_validating = sum(1 for e in self.state["queue"] if e.get("state") == "validating")
         busy = {
             e.get("slot")
             for e in self.state["queue"]
             if e.get("state") in ("validating", "validated")
         }
-        free = [str(n) for n in range(1, self.dial("lane.slots") + 1) if str(n) not in busy]
-        if any(e.get("state") == "queued" for e in self.state["queue"]):
-            self.sweep_builds(free)
-        for entry in [e for e in self.state["queue"] if e.get("state") == "queued"]:
+        # Sweep all unoccupied configured slots (including retired slots above effective_slots)
+        # before reading disk_short so stale CARGO_TARGET_DIR output does not pause the lane.
+        sweep_free = [str(n) for n in range(1, configured + 1) if str(n) not in busy]
+        self.sweep_builds(sweep_free)
+        if active_validating >= configured:
+            return
+        effective = self.effective_slots()
+        if active_validating >= effective:
+            return
+        allowed = {str(n) for n in range(1, effective + 1)}
+        free = [str(n) for n in range(1, effective + 1) if str(n) not in busy]
+        for entry in queued:
+            if active_validating >= effective:
+                return
             reserved = None
             if not free:
                 # A front entry requeued after a base change (or a repaired entry) must
                 # not deadlock behind later entries reserving every completed slot.
                 later = self.state["queue"][self.state["queue"].index(entry) + 1 :]
                 reserved = next(
-                    (e for e in reversed(later) if e["state"] == "validated" and e.get("slot")),
+                    (
+                        e
+                        for e in reversed(later)
+                        if e["state"] == "validated" and e.get("slot") in allowed
+                    ),
                     None,
                 )
                 if reserved is None:
@@ -394,6 +424,21 @@ class Step(Merging, Coverage):
                     f"Validating {entry['branch']} waits: {short.message}. {short.suggestion}; "
                     "then lane-resume"
                 )
+            # Do not open an additional concurrent local validation unless host free memory can
+            # absorb another slot while staying above host.minFreeGb (lushly-dev/afd#3596);
+            # slot 1 still runs so resident cells cannot deadlock the lane.
+            if active_validating > 0 and not lane_machine.is_machine_mode(self.config):
+                min_free = float(self.dial("host.minFreeGb"))
+                slot_need = capacity.estimated_slot_memory_gb(self.state)
+                needed_free = min_free + slot_need
+                free_mem = self._sample_free_memory()
+                if free_mem is not None and free_mem < needed_free:
+                    self.actions.append(
+                        f"waiting for free memory before validating {entry['branch']} "
+                        f"({free_mem:g} GB free, need {needed_free:g} GB for another slot "
+                        f"above host.minFreeGb {min_free:g})"
+                    )
+                    return
             # Check the shared host validation lock before running review_verified or releasing
             # a kept slot, so waiting on another lane neither re-runs review checks every tick
             # nor evicts a validated branch's slot (lushly-dev/afd#1309).
@@ -420,6 +465,8 @@ class Step(Merging, Coverage):
                 free.insert(0, slot)  # Ejected before it ran (or lock/host held): keep slot free.
                 if self._blocked_on_host_lock is not None or entry.get("machineHoldSince"):
                     return
+            else:
+                active_validating += 1
 
     def release_slot(self, entry: dict[str, Any]) -> None:
         """Give a validated entry's slot to the front of the queue, keeping its validation

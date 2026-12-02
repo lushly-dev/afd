@@ -13,7 +13,7 @@ from typing import Any
 from botcore.context import current_call
 from botcore.host import is_human_confirmed
 
-from botcore_factory import dials, experience, foreman, wake
+from botcore_factory import capacity, dials, experience, foreman, wake
 from botcore_factory.cells import (
     cell_plans,
     choose_plan,
@@ -156,6 +156,19 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
         "cells": [_cell_view(cell) for cell in state["cells"] if cell.get("state") != "parked"],
         "openEvents": [view(event) for event in open_events(state)],
     }
+    configured_slots = dials.value(state["dials"], "lane.slots")
+    effective_slots = capacity.effective_slots(factory, state, lane_host=lane_host)
+    slots_view: dict[str, Any] = {
+        "total": effective_slots,
+        # A validated branch that gave its slot up keeps its validation but no slot.
+        "busy": sum(
+            1
+            for entry in state["queue"]
+            if entry.get("state") in ("validating", "validated") and entry.get("slot")
+        ),
+    }
+    if effective_slots < configured_slots:
+        slots_view["configured"] = configured_slots
     return {
         "runId": lane.get("runId"),
         "host": {"id": host_id, "isLaneHost": is_lane_host, "laneHost": lane_host},
@@ -168,15 +181,7 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
         "foremanHeld": foreman.live(lane.get("foreman"), world.clock.now()),
         "webhook": wake.summary(factory, state),
         "draining": bool(lane.get("draining")),
-        "slots": {
-            "total": dials.value(state["dials"], "lane.slots"),
-            # A validated branch that gave its slot up keeps its validation but no slot.
-            "busy": sum(
-                1
-                for entry in state["queue"]
-                if entry.get("state") in ("validating", "validated") and entry.get("slot")
-            ),
-        },
+        "slots": slots_view,
         **paginate(lists, limit, cursor),
         "waitingOnOwner": waiting_on_owner(state, backlog),
         "dials": dials.values(state["dials"]),
@@ -230,18 +235,9 @@ def find_dial(key: str) -> dials.Dial:
 
 
 def slots_ceiling(factory: Factory) -> tuple[int, str]:
-    """The most validation slots the lane host can carry: its record's suggestedSlots."""
-    world = factory.world
-    host = world.github.get_variable(LANE_HOST_VARIABLE) or world.machine.alias()
-    # This machine's record may still be under its name until its next lane-host-probe.
-    same = world.machine.names() if host in world.machine.names() else frozenset({host})
-    records = sorted(
-        (record for record in world.git.host_records() if record.id in same),
-        key=lambda record: record.id != host,
-    )
-    if records:
-        return max(1, records[0].suggested_slots), host
-    return 1, host  # Until a host has been measured, suggestedSlots is 1.
+    """The most validation slots the lane host can carry: its record's suggestedSlots,
+    capped by any lower local hostMeasurement on the lane host."""
+    return capacity.slots_ceiling(factory)
 
 
 def dial_get(factory: Factory, key: str | None) -> dict[str, Any]:

@@ -281,7 +281,8 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   waiters[]}`, `foreman {session, since, until}` (on `factory-cell`, `{held, until}` only),
   `foremanHeld` (whether that lease is live), `webhook {enabled, configured, pending, failing[],
   problem?, lastPostedAt?, lastError?, lastErrorAt?}` (the webhook wake; never its URL or
-  secret), `draining`, `slots {total, busy}`, `queue[]`,
+  secret), `draining`, `slots {total, busy, configured?}` (`total` is `min(lane.slots,
+  suggestedSlots)`; `configured` appears when capped below `lane.slots`), `queue[]`,
   `held[]`,
   `cells[] {branch, issue, issues, relatedBecause?, state, plan, route, ejections, excused,
   countedEjections, lastEjection, testChanges?}`, `openEvents[]`,
