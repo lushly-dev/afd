@@ -161,26 +161,58 @@ test definitions (`TEST_CASE`, `TEST_CASE_FIXTURE`, `TEST_CASE_TEMPLATE`, `SCENA
 (or every case in the reviewed file for a `covered` reason).
 
 The planned configure and build steps run on the reviewed state first (`could-not-replay` if the
-reviewed state does not build). In a group that builds (a build step or a command), the files the
-overlay writes, and the files a restore puts back before the next such group, are stamped in a
-later second than the last step's writes, since macOS's `/usr/bin/make` (GNU Make 3.81) compares
-whole seconds and would trust a same-second write. The wall clock is read against a monotonic clock
-each second through the proof, at each step's exit, before each stamp and after each group (a
-reading is taken again when its monotonic reads are more than 5 ms apart, and skipped after five
-such tries). Between two readings, a drop beyond what a slew can do (0.6% of the interval: macOS
-slews by at most 5 ms a second, plus room for the clocks' rate difference) adds to a running excess
-that a rise pays back; an excess over 50 ms means the clock was stepped back, and the run stops
-with an error: nothing is recorded for that tree or any later one, so run prove again. A slew at up
-to 5 ms a second passes while readings come each second; a drop of more than 50 ms across a gap of
-over 5 s between readings (a blocked event loop) also stops the run, since it could be a step back.
-Not seen: a step back within 50 ms plus 0.6% of the time between two readings (about 56 ms at one a
-second), and two clock steps between readings that net to no step back (forward, then back by
-less). Building C++ from clean outputs instead of stamps would remove both limits
-([lushly-dev/afd#3442](https://github.com/lushly-dev/afd/issues/3442)).
+reviewed state does not build). Whenever a C++ group has a single CMake configure step followed by
+build and CTest steps in one project folder targeting the same preset or binary directory, the
+prover redirects each phase into a fresh proof-keyed build folder inside that project folder
+([lushly-dev/afd#3442](https://github.com/lushly-dev/afd/issues/3442)):
 
-After the overlay, only the affected target is rebuilt (`cmake --build ... --target <target>`; a
+- `.afd-proof-base-<hash>` holds the reviewed state's pristine build (configured and built once per
+  reviewed tree, never touched by an overlay, and reused by `covered` groups and later groups on the
+  same tree);
+- `.afd-proof-overlay-<n>` holds each overlaid group's fresh configure and targeted build
+  (`--target <target>`), removed (best-effort with retries) as soon as its CTest step finishes;
+- Each proof build folder receives a `.gitignore` containing `*` so git status and Biome ignore it
+  for any later `--command` group in the same tree;
+- When no CMake file (`CMakeLists.txt`, `CMakePresets.json`, `CMakeUserPresets.json`, `*.cmake`) was overlaid, the overlay
+  configure passes `-DFETCHCONTENT_SOURCE_DIR_<UPPER_DEP>` pointing at `<baseDir>/_deps/*-src` so
+  downloaded dependency sources are reused without sharing `<dep>-build` or `<dep>-subbuild`
+  folders, and `CMAKE_BUILD_PARALLEL_LEVEL` defaults to up to 8 jobs when unset.
+
+Preset builds (`cmake --build --preset <name>`, `ctest --preset <name>`) carry `configuration` and
+`execution.noTestsAction` from `CMakePresets.json` (and `CMakeUserPresets.json` when present, with
+earlier `inherits` entries taking precedence as in CMake). If preset files use `include` or a
+resolved build/test preset sets fields that redirection would drop (`targets`, `environment`,
+`nativeToolOptions`, `filter`, or an inherited configure preset `environment`), the group falls back
+to the in-place path below.
+
+Because every isolated C++ build starts from an empty folder (including its own `_deps` build tree),
+it never reuses stale objects and does not depend on file times or the wall clock: isolated C++
+groups skip mtime stamping and the clock guard (though a clock step seen during one remains sticky
+in `clockWatch` and still stops a later non-isolated group in the same tree). Measured on
+`packages/cpp` (`dev` preset, GCC 13.3 on a loaded 20-core Linux host, load average 33.7): baseline
+configure 2.40 s, baseline build (`-j8`, cached once per tree) 153.64 s, overlay configure with
+cached sources 0.64 s, and overlay `--target afd_tests` (`-j8`) 134.09 s; `covered` groups incur no
+extra build, and defaulting `CMAKE_BUILD_PARALLEL_LEVEL` (up to 8) replaces the previous
+single-threaded (`-j1`) build that exceeded 135 s for a single pass.
+
+For non-isolated builds and opaque `--command` groups (whose internal build paths the prover cannot
+rewrite), `#3394`/`#3414`'s timestamp stamping and wall-clock guard are kept: overlaid and restored files
+are stamped in a later whole second than the last step's writes (for macOS's `/usr/bin/make`, GNU
+Make 3.81), and the wall clock is read against a monotonic clock each second through the proof, at
+each step's exit, before each stamp and after each group (a reading is taken again when its
+monotonic reads are more than 5 ms apart, and skipped after five such tries). Between two readings,
+a drop beyond what a slew can do (0.6% of the interval: macOS slews by at most 5 ms a second, plus
+room for the clocks' rate difference) adds to a running excess that a rise pays back; an excess
+over 50 ms means the clock was stepped back, and the run stops with an error: nothing is recorded
+for that tree or any later one, so run prove again. A slew at up to 5 ms a second passes while
+readings come each second; a drop of more than 50 ms across a gap of over 5 s between readings (a
+blocked event loop) also stops the run, since it could be a step back. For those opaque builds, the
+guard still cannot see a step back within 50 ms plus 0.6% of the interval (~56 ms at 1 s) or two
+canceling steps between readings (forward, then back by less).
+
+After the overlay, only the affected target is built (`cmake --build <dir> --target <target>`; a
 compile error here is `failed-otherwise`, since the reviewed state built cleanly), and `ctest` runs
-filtered to that target with `--output-on-failure`.
+against that fresh build folder filtered to that target with `--output-on-failure`.
 Failing case names are read from the framework's output (doctest, Catch2, GoogleTest, or per-case
 CTest discovery) and matched against the finding's added cases, so pre-existing failures in the same
 target do not prove a new case. When none of the added cases failed, the target's active case list
