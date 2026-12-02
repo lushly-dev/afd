@@ -20,7 +20,7 @@ import chalk from 'chalk';
 import type { Command } from 'commander';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
-import { closeDatabases, createCLI, parseSpecimenAssignment } from './cli.js';
+import { closeDatabases, collectFromDirs, createCLI, parseSpecimenAssignment } from './cli.js';
 
 // Keep CLI output assertions deterministic in TTY shells and under FORCE_COLOR (#2668).
 let previousChalkLevel: typeof chalk.level;
@@ -1726,6 +1726,9 @@ describe('CLI behaviour', () => {
 			[['-p', 'gitlab'], "Unsupported platform 'gitlab'"],
 			[['-n', 'a b: c'], "Invalid --node 'a b: c'"],
 			[['--tokens-dir', '/abs/tokens'], "Invalid --tokens-dir '/abs/tokens'"],
+			[['--tokens-dir', 'tokens,/abs/base'], "Invalid --tokens-dir '/abs/base'"],
+			[['--tokens-dir', '@acme/tokens'], "Invalid --tokens-dir '@acme/tokens'"],
+			[['--tokens-dir', ' , '], "Invalid --tokens-dir ' , '"],
 		])('exits 1 without writing files for %j', async (args, message) => {
 			const outDir = path.join(tmpDir, 'wf');
 
@@ -1843,6 +1846,220 @@ describe('CLI behaviour', () => {
 			await run('--json', 'validate');
 
 			expect(process.exitCode).toBe(1);
+		});
+	});
+	describe('--from with several directories (#3634)', () => {
+		let shared: string;
+		let project: string;
+
+		const writeJson = (file: string, content: unknown) => {
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, JSON.stringify(content));
+		};
+
+		beforeEach(() => {
+			// A shared base, as a package would install it, and a project naming it as parent
+			shared = path.join(tmpDir, 'node_modules', '@acme', 'base', 'tokens');
+			project = path.join(tmpDir, 'tokens');
+			writeJson(path.join(shared, 'base.tokens.json'), {
+				color: {
+					$type: 'color',
+					primary: { $value: '#0078D4' },
+					surface: { $value: '#FFFFFF' },
+				},
+			});
+			writeJson(path.join(project, 'brand.tokens.json'), {
+				$extensions: { 'dev.lushly.violet': { parent: 'base', type: 'theme' } },
+				color: { $type: 'color', accent: { $value: '{color.primary}' } },
+			});
+		});
+
+		it.each([
+			['repeated', (a: string, b: string) => ['--from', a, '--from', b]],
+			['as a list', (a: string, b: string) => ['--from', `${a},${b}`]],
+		])('builds one tree from directories given %s, exporting inherited values', async (_, from) => {
+			await run(...from(shared, project), 'export', 'css', 'brand');
+			const css = logs.join('\n');
+			expect(errors).toEqual([]);
+			// Inherited from the base in the other directory
+			expect(css).toContain('--color-surface: #FFFFFF');
+			// An alias in the project resolves against the base's token
+			expect(css).toContain('--color-accent: #0078D4');
+		});
+
+		it('fails a node id defined in two directories, naming both files', async () => {
+			writeJson(path.join(project, 'nested', 'base.tokens.json'), {
+				color: { $type: 'color', primary: { $value: '#000000' } },
+			});
+			await expect(
+				run('--json', '--from', shared, '--from', project, 'tokens', 'brand'),
+			).rejects.toThrow('process.exit(1)');
+			const result = JSON.parse(logs.join('\n'));
+			expect(result).toMatchObject({
+				success: false,
+				error: { code: 'NODE_ALREADY_EXISTS', suggestion: expect.any(String) },
+			});
+			expect(result.error.message).toContain(path.join(shared, 'base.tokens.json'));
+			expect(result.error.message).toContain(path.join(project, 'nested', 'base.tokens.json'));
+		});
+
+		it('names files relative to the working directory when the directories are relative', async () => {
+			writeJson(path.join(project, 'base.tokens.json'), { color: { x: { $value: '#000' } } });
+			const cwd = process.cwd();
+			process.chdir(tmpDir);
+			try {
+				await expect(
+					run('--json', '--from', 'node_modules/@acme/base/tokens,tokens', 'tokens', 'brand'),
+				).rejects.toThrow('process.exit(1)');
+			} finally {
+				process.chdir(cwd);
+			}
+			const { message } = JSON.parse(logs.join('\n')).error;
+			expect(message).toContain(
+				`'${path.join('node_modules/@acme/base/tokens', 'base.tokens.json')}'`,
+			);
+			expect(message).toContain(`'${path.join('tokens', 'base.tokens.json')}'`);
+		});
+
+		it('reads a file once when a directory is repeated or sits inside another', async () => {
+			for (const from of [
+				[shared, shared, project],
+				[path.join(tmpDir, 'node_modules'), shared, project],
+				[project, tmpDir],
+			]) {
+				logs.length = 0;
+				await run('--json', '--from', from.join(','), 'tokens', 'brand');
+				const result = JSON.parse(logs.join('\n'));
+				expect(result.success).toBe(true);
+				expect(result.data.tokens).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({ id: 'color.surface', resolvedValue: '#FFFFFF' }),
+					]),
+				);
+			}
+		});
+
+		it('fails a missing directory with a CommandResult naming it', async () => {
+			const absent = path.join(tmpDir, 'absent');
+			await expect(
+				run('--json', '--from', `${project},${absent}`, 'tokens', 'brand'),
+			).rejects.toThrow('process.exit(1)');
+			expect(JSON.parse(logs.join('\n'))).toMatchObject({
+				success: false,
+				error: {
+					code: 'VALIDATION_ERROR',
+					message: expect.stringContaining(`Failed to read --from ${absent}`),
+					suggestion: expect.stringContaining('--from'),
+				},
+			});
+		});
+
+		it.each([[''], [' , ']])(
+			'fails --from %j, which names no directory, as one compact CommandResult under --agent',
+			async (value) => {
+				await expect(run('--agent', '--from', value, 'tokens', 'brand')).rejects.toThrow(
+					'process.exit(1)',
+				);
+				expect(logs).toHaveLength(1);
+				expect(JSON.parse(logs[0])).toMatchObject({
+					success: false,
+					error: {
+						code: 'VALIDATION_ERROR',
+						message: '--from was given no directory',
+						suggestion: expect.stringContaining('--from <dir>'),
+					},
+				});
+			},
+		);
+
+		it('fails a directory without token files, and keeps human errors on stderr', async () => {
+			const empty = path.join(tmpDir, 'empty');
+			fs.mkdirSync(empty);
+			await expect(run('--from', project, '--from', empty, 'tokens', 'brand')).rejects.toThrow(
+				'process.exit(1)',
+			);
+			expect(errors.join('\n')).toContain(`No *.json token files found in ${empty}`);
+			expect(logs).toEqual([]);
+		});
+
+		it('runs a root-only command over several directories as the local root key', async () => {
+			// apikeys.create is root-only (access: 'root'); file mode reads through createContext,
+			// which must carry LOCAL_ROOT_SCOPE, or the call is refused as having no root key
+			const input = { id: 'k1', name: 'K1', scopes: ['tokens:read'] };
+			await run(
+				'--json',
+				'--from',
+				`${shared},${project}`,
+				'call',
+				'apikeys.create',
+				'-i',
+				JSON.stringify(input),
+			);
+			const result = JSON.parse(logs.join('\n'));
+			expect(result.success).toBe(true);
+			expect(result.data.seed.data).toMatchObject({ id: 'k1', scopes: ['tokens:read'] });
+		});
+
+		it('refuses a mutating command over several directories', async () => {
+			await expect(
+				run('--json', '--from', shared, '--from', project, 'node', 'create', '--name', 'x'),
+			).rejects.toThrow('process.exit(1)');
+			expect(JSON.parse(logs.join('\n')).error.code).toBe('MUTATION_REQUIRES_PERSISTENT_DATABASE');
+		});
+
+		it('keeps a single directory whose name holds a comma as one directory', () => {
+			const odd = path.join(tmpDir, 'a,b');
+			fs.mkdirSync(odd);
+			expect(collectFromDirs(odd)).toEqual([odd]);
+			expect(collectFromDirs('x, y,,z', ['w'])).toEqual(['w', 'x', 'y', 'z']);
+		});
+
+		it("runs a generated workflow's violet steps over a project and a shared base", async () => {
+			const outDir = path.join(tmpDir, 'wf');
+			await run(
+				'cicd',
+				'setup',
+				'-t',
+				'validate',
+				'-n',
+				'brand',
+				'--tokens-dir',
+				'tokens,node_modules/@acme/base/tokens',
+				'-o',
+				outDir,
+			);
+			const workflow = parseYaml(
+				fs.readFileSync(path.join(outDir, 'tokens-validate.yml'), 'utf-8'),
+			);
+			expect(workflow.env.VIOLET_TOKENS_DIR).toBe('tokens,node_modules/@acme/base/tokens');
+			expect(workflow.on.pull_request.paths).toEqual([
+				'tokens/**',
+				'package-lock.json',
+				'.github/workflows/tokens-validate.yml',
+			]);
+
+			const cwd = process.cwd();
+			process.chdir(tmpDir);
+			try {
+				for (const step of workflow.jobs.validate.steps.filter((s: { run?: string }) =>
+					s.run?.startsWith('npx --no -- violet --from'),
+				)) {
+					const argv = (step.run as string)
+						.replace('npx --no -- violet ', '')
+						.replace(/"\$(\w+)"/g, (_: string, name: string) =>
+							name === 'RUNNER_TEMP' ? tmpDir : workflow.env[name],
+						)
+						.replace(/"\$RUNNER_TEMP(\/[^"]*)"/, `${tmpDir}$1`)
+						.split(' ');
+					await createCLI(true).parseAsync(['node', 'violet', ...argv]);
+				}
+			} finally {
+				process.chdir(cwd);
+			}
+			expect(errors).toEqual([]);
+			expect(logs.join('\n')).toContain('Valid: 3/3');
+			const css = fs.readFileSync(path.join(tmpDir, 'violet-tokens', 'tokens.css'), 'utf-8');
+			expect(css).toContain('--color-accent: #0078D4');
 		});
 	});
 });

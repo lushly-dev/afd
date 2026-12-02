@@ -20,7 +20,10 @@ export type CicdTemplate = (typeof CICD_TEMPLATES)[number];
 export interface CicdTemplateOptions {
 	/** Node to validate, export or fetch */
 	node: string;
-	/** Directory holding the DTCG node files (file-driven templates) */
+	/**
+	 * Directory holding the DTCG node files (file-driven templates), or several separated
+	 * by commas, read into one tree with `--from`
+	 */
 	tokensDir: string;
 }
 
@@ -54,9 +57,37 @@ export { HOSTED_EXPORT_FORMATS };
 /** Formats `violet cicd export` writes in the release workflow */
 export const RELEASE_FORMATS = ['json', 'css', 'scss', 'typescript', 'swift', 'kotlin', 'dart'];
 
-/** Node IDs and paths are written into the YAML unquoted, so keep them to safe characters */
+/**
+ * Node IDs and paths are written into the YAML unquoted, so keep them to safe characters.
+ * A later path segment may start with '@', for a scoped package such as node_modules/@acme/base.
+ */
 export const SAFE_NODE_ID = /^[A-Za-z0-9._-]+$/;
-export const SAFE_TOKENS_DIR = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
+export const SAFE_TOKENS_DIR = /^[A-Za-z0-9._-]+(\/@?[A-Za-z0-9._-]+)*$/;
+
+/** The directories in a `tokensDir` list, without a leading `./` or a repeat */
+export function tokensDirs(tokensDir: string): string[] {
+	const dirs = tokensDir
+		.split(',')
+		.map((dir) => dir.trim().replace(/^(\.\/)+/, ''))
+		.filter(Boolean);
+	return [...new Set(dirs)];
+}
+
+/** A directory inside an installed package, which changes through the lockfile, never a commit */
+export function isInstalledDir(dir: string): boolean {
+	return dir.split('/').includes('node_modules');
+}
+
+/**
+ * Pull request paths that change the tokens: each directory, except that an installed
+ * package changes through the lockfile, since node_modules is never committed.
+ */
+function tokensPathTriggers(tokensDir: string): string {
+	const triggers = new Set(
+		tokensDirs(tokensDir).map((dir) => (isInstalledDir(dir) ? 'package-lock.json' : `${dir}/**`)),
+	);
+	return [...triggers].map((trigger) => `      - '${trigger}'`).join('\n');
+}
 
 export function isCicdTemplate(name: string): name is CicdTemplate {
 	return (CICD_TEMPLATES as readonly string[]).includes(name);
@@ -158,8 +189,10 @@ function cliHeader(description: string): string {
 # ${CLI_PREVIEW_NOTE}
 #
 # Token files: one DTCG file per node in the tokens directory, each naming its parent under
-# $extensions["dev.lushly.violet"]. Run the same steps locally with:
-#   npx --no -- violet --from <tokens dir> cicd validate --node <node>`;
+# $extensions["dev.lushly.violet"]. VIOLET_TOKENS_DIR may list several directories separated
+# by commas, such as a shared base installed as a package; they are read into one tree, so a
+# node may name a parent in another directory. Run the same steps locally with:
+#   npx --no -- violet --from <tokens dir>[,<another dir>] cicd validate --node <node>`;
 }
 
 function validateWorkflow({ node, tokensDir }: CicdTemplateOptions): string {
@@ -169,7 +202,7 @@ name: Validate Design Tokens
 on:
   pull_request:
     paths:
-      - '${tokensDir}/**'
+${tokensPathTriggers(tokensDir)}
       - '.github/workflows/tokens-validate.yml'
   workflow_dispatch:
 
@@ -177,8 +210,8 @@ permissions:
   contents: read
 
 env:
-  VIOLET_TOKENS_DIR: ${tokensDir}
-  # Node ID: a file name in the tokens directory without .tokens.json, or its $extensions node
+  VIOLET_TOKENS_DIR: ${tokensDirs(tokensDir).join(',')}
+  # Node ID: a file name in the tokens directories without .tokens.json, or its $extensions node
   VIOLET_NODE: ${node}
 
 jobs:
@@ -209,8 +242,8 @@ permissions:
   contents: write
 
 env:
-  VIOLET_TOKENS_DIR: ${tokensDir}
-  # Node ID: a file name in the tokens directory without .tokens.json, or its $extensions node
+  VIOLET_TOKENS_DIR: ${tokensDirs(tokensDir).join(',')}
+  # Node ID: a file name in the tokens directories without .tokens.json, or its $extensions node
   VIOLET_NODE: ${node}
 
 jobs:

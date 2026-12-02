@@ -28,7 +28,16 @@ A node file is DTCG JSON. The node ID defaults to the file name without `.tokens
 
 Settings: `node`, `parent`, `type`, `includes`, and `tiers: true` to read top-level `global` / `semantic` / `component` groups as token tiers (left out of IDs and aliases). Every `*.json` under the directory is read, and aliases resolve in the context of the exported node.
 
-`violet cicd setup -n <node>` writes GitHub workflows that run these steps in CI: `tokens-validate.yml` on pull requests, `tokens-release.yml` on `tokens-v*` tags, and `tokens-sync.yml`, which fetches exports from a hosted Violet API instead, daily at 04:41 UTC as well as on a manual run or a `violet_tokens_updated` repository dispatch (`--templates sync,validate,release,snapshot`, `--tokens-dir`, `--output`, `--force`; `--json` lists the next steps).
+To build on a shared base installed as a package, give `--from` more than one directory, by repeating it or as a comma-separated list. Every directory is read into one tree, so a node in one names a parent or include in another, and aliases resolve across them:
+
+```bash
+npx --no -- violet --from tokens --from node_modules/@acme/base/tokens export css brand
+npx --no -- violet --from tokens,node_modules/@acme/base/tokens export css brand
+```
+
+A node ID defined in two directories fails with `NODE_ALREADY_EXISTS` and names both files. Files are named by the directory as you gave it, so relative to the working directory for a relative one. A file reached twice, through a repeated directory or one inside another, is read once. A value that names an existing path is read as one directory even if it holds a comma. A missing directory, or one without `*.json` files, fails with `VALIDATION_ERROR` naming it (the `CommandResult` under `--json` or `--agent`).
+
+`violet cicd setup -n <node>` writes GitHub workflows that run these steps in CI: `tokens-validate.yml` on pull requests, `tokens-release.yml` on `tokens-v*` tags, and `tokens-sync.yml`, which fetches exports from a hosted Violet API instead, daily at 04:41 UTC as well as on a manual run or a `violet_tokens_updated` repository dispatch (`--templates sync,validate,release,snapshot`, `--tokens-dir`, `--output`, `--force`; `--json` lists the next steps). `--tokens-dir` takes the same comma-separated list as `--from`, such as `tokens,node_modules/@acme/base/tokens`; the validate workflow runs on changes to each directory, and on `package-lock.json` for one under `node_modules`. A workflow generated with a single directory keeps working unchanged.
 
 `--theme-map` is a JSON object mapping FenUI semantic names to color token IDs, e.g. `{ "surfacePanel": "color.bg" }`.
 
@@ -58,7 +67,7 @@ This writes `.github/workflows/tokens-snapshot.yml`. It runs `violet --db "$VIOL
 
 ### File-driven persistence
 
-`--from <dir>` builds a disposable in-memory database from DTCG files and is read-only. Any mutating command (such as `token override`, `node create`, `constraints set`, `import`, `init`, or `demo seed`, whether invoked directly or via `call` / `mcp call`) fails with `MUTATION_REQUIRES_PERSISTENT_DATABASE` without modifying the files in `<dir>`. `violet --from <dir> snapshot` and `violet --from <dir> call analyze.snapshot` fail with `SNAPSHOT_REQUIRES_PERSISTENT_DATABASE`, including when `--db` is also supplied: `--from` takes precedence and creates a disposable in-memory database. Explicit `--memory` remains for testing and is not durable.
+`--from <dir>` builds a disposable in-memory database from DTCG files and is read-only, with one directory or several. Any mutating command (such as `token override`, `node create`, `constraints set`, `import`, `init`, or `demo seed`, whether invoked directly or via `call` / `mcp call`) fails with `MUTATION_REQUIRES_PERSISTENT_DATABASE` without modifying the files in `<dir>`. `violet --from <dir> snapshot` and `violet --from <dir> call analyze.snapshot` fail with `SNAPSHOT_REQUIRES_PERSISTENT_DATABASE`, including when `--db` is also supplied: `--from` takes precedence and creates a disposable in-memory database. Explicit `--memory` remains for testing and is not durable.
 
 To seed a persistent database from files, build the `import.tree` input with one `{ name, content }` entry per DTCG file (`content` is the file's JSON text), then call it **without `--from`**. For example, in a fresh database:
 
