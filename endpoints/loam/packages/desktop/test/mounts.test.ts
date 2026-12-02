@@ -1,13 +1,14 @@
 /**
- * P6-D2 (phase 6 specification, section 19, and 10.4 as amended 2026-11-16): mounts over the Rust host. A
- * `stdio` AFD server that also writes notifications, and phase 2's `http` fixture server, each mounted from
- * `mounts.json`. The webview names instances only. `hello-mcp` on its own serves no `afd-help`, which the
- * kernel's discovery needs, so the `stdio` rows run on this fixture (the step's deviation).
+ * P6-D2 (phase 6 specification, section 19, and 10.4 as amended 2026-11-16; #3859): mounts over the Rust host.
+ * Umbel's `hello-mcp` over `stdio` (discovered through `afd-help` and `afd-detail`), a `stdio` fixture server that
+ * exercises notifications, oversized/request drops and kill/recovery, and phase 2's `http` fixture server, each
+ * mounted from `mounts.json`. The webview names instances only.
  */
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HOSTILE } from './fixtures/hostile';
@@ -24,20 +25,47 @@ import {
 } from './harness';
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
+const UMBEL = resolve(LOAM, '../umbel');
 const NOTIFY_SERVER = fileURLToPath(new URL('./fixtures/notify-server.ts', import.meta.url));
 const BEARER = 'loam-desktop-bearer-6f1d0c2a9b';
 
+function helloMcpBinary(): string {
+	const candidate =
+		process.env.LOAM_HELLO_MCP_BINARY ??
+		join(
+			resolve(UMBEL, process.env.LOAM_UMBEL_TARGET_DIR || process.env.CARGO_TARGET_DIR || 'target'),
+			'debug',
+			process.platform === 'win32' ? 'hello-mcp.exe' : 'hello-mcp'
+		);
+	if (!existsSync(candidate)) {
+		throw new Error(
+			`${candidate} is not built. Run \`cargo build --locked -p umbel-plugin-hello --features mounted --bin hello-mcp\` in endpoints/umbel, or set LOAM_HELLO_MCP_BINARY.`
+		);
+	}
+	return candidate;
+}
+
 let desktop: Desktop;
 let scope: ScopeServer;
+let helloMcp: string;
 
 /** The `[apps.*]` tables of this suite's deployment. */
 async function apps(): Promise<string[]> {
+	helloMcp = helloMcpBinary();
 	const directory = await mkdtemp(join(tmpdir(), 'loam-desktop-mounts-'));
 	const tokenFile = join(directory, 'token');
 	await writeFile(tokenFile, BEARER, { mode: 0o600 });
+	const hello = await packApp(join(LOAM, 'apps/hello'), 'manifests/mounted.toml');
 	const fixture = await packApp(fileURLToPath(new URL('./fixtures/apps/fixture', import.meta.url)));
 	const umbel = await packApp(join(LOAM, 'packages/web/test/mounted/apps/umbel'));
 	return [
+		'[apps.hello]',
+		'app = "hello"',
+		`package = ${JSON.stringify(hello)}`,
+		'transport = "stdio"',
+		`command = [${JSON.stringify(helloMcp)}]`,
+		'audience = "person"',
+		'',
 		'[apps.fixture]',
 		'app = "fixture"',
 		`package = ${JSON.stringify(fixture)}`,
@@ -67,7 +95,9 @@ beforeAll(async () => {
 			held.loamMountEvents.push((event as CustomEvent).detail)
 		);
 	});
-	for (const instance of ['fixture', 'probe']) await untilInstance(desktop, instance, 'ready');
+	for (const instance of ['hello', 'fixture', 'probe']) {
+		await untilInstance(desktop, instance, 'ready');
+	}
 }, 240_000);
 
 afterAll(async () => {
@@ -76,6 +106,12 @@ afterAll(async () => {
 });
 
 describe('P6-D2: mounts over the Rust host', () => {
+	it('P6-D2: hello-mcp, started from mounts.json over stdio, answers hello-greet (#3859)', async () => {
+		const answer = await desktop.call('hello-greet', { name: 'Ada' });
+		expect(answer.success).toBe(true);
+		expect(answer.data).toMatchObject({ greeting: 'Hello, Ada!' });
+	});
+
 	it('P6-D2: a stdio AFD server, started from mounts.json, answers its command', async () => {
 		const answer = await desktop.call('fixture-pid', {});
 		expect(answer.success).toBe(true);
@@ -125,14 +161,66 @@ describe('P6-D2: mounts over the Rust host', () => {
 	});
 
 	it('P6-D2: the command line, the URL and the bearer never reach the DOM, the store or the journal', async () => {
-		const secrets = [BEARER, scope.url, new URL(scope.url).host, NOTIFY_SERVER, PACKAGE];
-		const seen = `${await pageText(desktop.browser)}\n${await storedText(desktop.browser)}`;
-		for (const secret of secrets) expect(seen.includes(secret), secret).toBe(false);
+		const collectStrings = (value: unknown, out: string[]): void => {
+			if (typeof value === 'string') {
+				out.push(value);
+				return;
+			}
+			if (Array.isArray(value)) {
+				for (const item of value) collectStrings(item, out);
+				return;
+			}
+			if (value && typeof value === 'object') {
+				for (const [key, item] of Object.entries(value)) {
+					out.push(key);
+					collectStrings(item, out);
+				}
+			}
+		};
+		const containsSecret = (raw: string, secret: string): boolean => {
+			if (raw.includes(secret)) return true;
+			const hasInJson = (text: string): boolean => {
+				try {
+					const strings: string[] = [];
+					collectStrings(JSON.parse(text), strings);
+					return strings.some((item) => item.includes(secret));
+				} catch {
+					return false;
+				}
+			};
+			// JSON serialization doubles Windows backslashes (`D:\\...`), so decode whole JSON first
+			// (covers pretty-printed `/deployment.json`), then fall back to line-delimited JSON (`storedText`) (#3859).
+			if (hasInJson(raw)) return true;
+			for (const chunk of raw.split('\n')) {
+				const trimmed = chunk.trim();
+				if (trimmed && hasInJson(trimmed)) return true;
+			}
+			return false;
+		};
+		// Positive controls: both compact and pretty-printed JSON Windows backslash paths are caught.
+		const winProbe = ['D:', 'work', 'umbel', 'target', 'debug', 'hello-mcp.exe'].join('\\');
+		expect(containsSecret(JSON.stringify({ command: [winProbe] }), winProbe)).toBe(true);
+		expect(
+			containsSecret(
+				JSON.stringify({ cwd: winProbe, command: [winProbe, '--flag'] }, null, '\t'),
+				winProbe
+			)
+		).toBe(true);
+
+		const secrets = [BEARER, scope.url, new URL(scope.url).host, NOTIFY_SERVER, helloMcp, PACKAGE];
+		const dom = await pageText(desktop.browser);
+		const stored = await storedText(desktop.browser);
+		for (const secret of secrets) {
+			expect(containsSecret(dom, secret), `DOM: ${secret}`).toBe(false);
+			expect(containsSecret(stored, secret), `store/journal: ${secret}`).toBe(false);
+		}
 		// The served projection, too.
 		const projection = await desktop.browser.execute(async () =>
 			(await fetch('/deployment.json')).text()
 		);
-		for (const secret of secrets) expect(projection.includes(secret), secret).toBe(false);
+		for (const secret of secrets) {
+			expect(containsSecret(projection, secret), `projection: ${secret}`).toBe(false);
+		}
 	});
 
 	it('P6-D2: a killed child fails with MOUNT_UNREACHABLE, and the instance recovers', async () => {

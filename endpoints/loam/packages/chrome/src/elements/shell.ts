@@ -42,7 +42,7 @@ import {
 } from '../layout-class.js';
 import { RailBands } from '../rail/rail-bands.js';
 import type { ResizeDetail } from '../resize.js';
-import { createRouter, type RouterV1, type RouteV1 } from '../router.js';
+import { createRouter, homeOf, type RouterV1, type RouteV1 } from '../router.js';
 import type { StateProperty } from '../state-properties.js';
 import { applyAppearance } from '../theme.js';
 import type { MainStateV1, UrlSyncV1 } from '../url-sync.js';
@@ -360,28 +360,30 @@ export class LoamShell extends FASTElement {
 
 	constructor() {
 		super();
-		this.layout = createDefaultLayout();
-		const appearance = createDefaultAppearance();
-		this.appearance = { ...appearance, resolved: 'light' };
-		this.presentation = presentLayout(this.layout, 'expanded', { width: 1280, rail: 48 });
-		this.account = '';
-		this.gate = '';
-		this.notice = '';
-		this.lastSeq = 0;
-		this.route = 'home';
-		this.panelMax = LAYOUT_DEFAULTS_V0.panel.default;
-		this.failure = null;
-		this.booted = false;
-		this.landing = NO_APPS;
-		this.mainBusy = false;
-		this.workspaceName = '';
-		this.projectName = '';
-		this.announcement = '';
-		this.unread = 0;
-		this.persona = '';
+		const layout = createDefaultLayout();
 		this.mac = isMacPlatform(globalThis.navigator);
 		this.base = new URL('./', globalThis.location?.href ?? 'http://localhost/').href;
-		this.home = new URL(this.base).pathname;
+		this.home = homeOf(this.base);
+		Object.assign(this, {
+			layout,
+			appearance: { ...createDefaultAppearance(), resolved: 'light' },
+			presentation: presentLayout(layout, 'expanded', { width: 1280, rail: 48 }),
+			account: '',
+			gate: '',
+			notice: '',
+			lastSeq: 0,
+			route: 'home',
+			panelMax: LAYOUT_DEFAULTS_V0.panel.default,
+			failure: null,
+			booted: false,
+			landing: NO_APPS,
+			mainBusy: false,
+			workspaceName: '',
+			projectName: '',
+			announcement: '',
+			unread: 0,
+			persona: '',
+		} satisfies Partial<LoamShell>);
 	}
 
 	get shortcut(): string {
@@ -486,18 +488,13 @@ export class LoamShell extends FASTElement {
 		this.#listen(this, 'resize-preview', (event) => this.#onResize(event, false));
 		this.#listen(this, 'resize-commit', (event) => this.#onResize(event, true));
 
-		for (const query of [LAYOUT_CLASS_QUERIES.compact, LAYOUT_CLASS_QUERIES.expanded]) {
-			const list = view.matchMedia(query);
-			const listener = () => this.#classChanged();
-			list.addEventListener('change', listener);
-			this.#cleanup.push(() => list.removeEventListener('change', listener));
-		}
-		for (const query of Object.values(APPEARANCE_QUERIES)) {
-			const list = view.matchMedia(query);
-			const listener = () => void this.#readAppearance();
-			list.addEventListener('change', listener);
-			this.#cleanup.push(() => list.removeEventListener('change', listener));
-		}
+		const watchMedia = (queries: readonly string[], listener: () => void) => {
+			for (const query of queries) this.#listen(view.matchMedia(query), 'change', listener);
+		};
+		watchMedia([LAYOUT_CLASS_QUERIES.compact, LAYOUT_CLASS_QUERIES.expanded], () =>
+			this.#classChanged()
+		);
+		watchMedia(Object.values(APPEARANCE_QUERIES), () => void this.#readAppearance());
 		const observer = new ResizeObserver((entries) => {
 			const box = entries.at(-1)?.contentRect;
 			if (!box) return;
@@ -799,7 +796,7 @@ export class LoamShell extends FASTElement {
 				: '';
 		// Signed out: the address no longer names what the last person had open, on a shared profile (16).
 		if (was && !this.account)
-			this.ownerDocument.defaultView?.history.replaceState(null, '', this.base);
+			this.ownerDocument.defaultView?.history.replaceState(null, '', homeOf(this.base));
 	}
 
 	#onEvent(event: KernelEvent): void {
@@ -851,9 +848,7 @@ export class LoamShell extends FASTElement {
 				event.actorChanged ||
 				(event.success && (event.command === 'auth-sign-in' || event.command === 'auth-sign-out'))
 			)
-				(
-					this.shadowRoot?.querySelector('loam-copilot-panel') as { reset?(): void } | null
-				)?.reset?.();
+				(this.#q('loam-copilot-panel') as { reset?(): void } | null)?.reset?.();
 			void this.#readSession();
 			// Another person's persona: their title, and their emphasis, read before the rail's re-read (4.4, 6.1).
 			// A shell that booted signed out listed no app, so stage B loaded no surfaces: the first person to sign
@@ -891,9 +886,13 @@ export class LoamShell extends FASTElement {
 		return import('../copilot/index.js');
 	}
 
+	#q<T extends Element = HTMLElement>(selector: string): T | null {
+		return this.shadowRoot?.querySelector<T>(selector) ?? null;
+	}
+
 	/** The copilot's chunk, once, the first time the panel part opens: never in first paint (phase 5's 2). */
 	#openCopilot(): void {
-		const part = this.shadowRoot?.querySelector('loam-panel') as HTMLElement | null;
+		const part = this.#q('loam-panel');
 		if (!this.copilot || this.#copilot || !this.kernel || !part) return;
 		const { kernel, copilot } = this;
 		this.#copilot = this.#copilotChunk()
@@ -911,8 +910,8 @@ export class LoamShell extends FASTElement {
 
 	/** The panel's rendered height is capped at main's area less `panel.min`. */
 	#measurePanelMax(): void {
-		const main = this.shadowRoot?.querySelector('loam-main') as HTMLElement | null;
-		const panel = this.shadowRoot?.querySelector('loam-panel') as HTMLElement | null;
+		const main = this.#q('loam-main');
+		const panel = this.#q('loam-panel');
 		if (!main || !panel || this.presentation.panel !== 'inline') return;
 		requestAnimationFrame(() => {
 			const area = main.getBoundingClientRect().height + panel.getBoundingClientRect().height;
@@ -1012,7 +1011,7 @@ export class LoamShell extends FASTElement {
 	 */
 	async #closePart(part: 'sidebar' | 'inspector' | 'panel'): Promise<void> {
 		const mode = this.presentation[part];
-		const element = this.shadowRoot?.querySelector(`loam-${part}`) ?? null;
+		const element = this.#q(`loam-${part}`);
 		const active = deepActiveElement(this.ownerDocument);
 		const hadFocus = element !== null && active !== null && this.#contains(element, active);
 		await this.#change(() =>
@@ -1023,7 +1022,7 @@ export class LoamShell extends FASTElement {
 				: { [part]: { open: false } }
 		);
 		if (hadFocus && mode !== 'drawer') {
-			(this.shadowRoot?.querySelector('loam-titlebar') as LoamTitlebar | null)?.focusToggle(part);
+			this.#q<LoamTitlebar>('loam-titlebar')?.focusToggle(part);
 		}
 	}
 
@@ -1271,7 +1270,7 @@ export class LoamShell extends FASTElement {
 	/** Mod+Alt+P (8.4): the project switcher's press, on the rail's or the tab bar's, whichever is shown. */
 	#pressSwitcher(): boolean {
 		for (const variant of ['rail', 'tabbar']) {
-			const nav = this.shadowRoot?.querySelector<HTMLElement>(`loam-${variant}`);
+			const nav = this.#q(`loam-${variant}`);
 			const switcher = nav?.shadowRoot?.querySelector<LoamProjectSwitcher>('loam-project-switcher');
 			if (nav && switcher && !nav.closest('[hidden]') && switcher.checkVisibility()) {
 				switcher.press();
@@ -1313,31 +1312,15 @@ export class LoamShell extends FASTElement {
 			if (node === root && root instanceof ShadowRoot) node = root.host;
 		}
 		const target = nextPart(this.presentParts(), current, direction);
-		const element = target
-			? this.shadowRoot?.querySelector<HTMLElement>(`[data-part="${target}"]`)
-			: null;
+		const element = target ? this.#q(`[data-part="${target}"]`) : null;
 		if (element) focusPart(element);
 		return element !== null && element !== undefined;
 	}
 }
-observable(LoamShell.prototype, 'layout');
-observable(LoamShell.prototype, 'appearance');
-observable(LoamShell.prototype, 'presentation');
-observable(LoamShell.prototype, 'account');
-observable(LoamShell.prototype, 'gate');
-observable(LoamShell.prototype, 'notice');
-observable(LoamShell.prototype, 'lastSeq');
-observable(LoamShell.prototype, 'route');
-observable(LoamShell.prototype, 'panelMax');
-observable(LoamShell.prototype, 'failure');
-observable(LoamShell.prototype, 'booted');
-observable(LoamShell.prototype, 'landing');
-// Bound to main's `busy`, so a release clears `aria-busy` (documents specification, 6).
-observable(LoamShell.prototype, 'mainBusy');
-observable(LoamShell.prototype, 'workspaceName');
-observable(LoamShell.prototype, 'projectName');
-observable(LoamShell.prototype, 'announcement');
-observable(LoamShell.prototype, 'unread');
-observable(LoamShell.prototype, 'persona');
+// Bound properties (`mainBusy` binds to main's `busy`, so a release clears `aria-busy`, documents specification, 6).
+for (const key of 'layout appearance presentation account gate notice lastSeq route panelMax failure booted landing mainBusy workspaceName projectName announcement unread persona'.split(
+	' '
+))
+	observable(LoamShell.prototype, key);
 
 export const shellDefinition = { name: 'loam-shell', template, styles } as const;

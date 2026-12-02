@@ -6,12 +6,14 @@
  */
 import type { AppSummary, KernelEvent, LoamKernel } from '@lushly-dev/loam-kernel';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RouterV1, RouteV1 } from './router.js';
+import { createRouter, type RouterV1, type RouteV1 } from './router.js';
 import { createUrlSync, type MainStateV1, routeOf, type UrlHostV1 } from './url-sync.js';
 
-// The projects section's chunk, which state to URL loads once main shows the section (7.7): a page's own.
+// The projects and settings sections' chunks, which state to URL loads once main shows them: a page's own.
 const sections = vi.hoisted(() => ({ syncSection: vi.fn(async () => {}) }));
 vi.mock('./sections/sections.js', () => sections);
+const settingsSection = vi.hoisted(() => ({ syncSettings: vi.fn(async () => {}) }));
+vi.mock('./settings/settings.js', () => settingsSection);
 
 const BASE = 'http://127.0.0.1:4173/loam/';
 const ATLAS = { id: 'prj_atlas', slug: 'atlas' };
@@ -73,7 +75,15 @@ async function fixture(
 		...initial,
 	};
 	const origin = options.origin ?? 'http://127.0.0.1:4173';
-	const location = { origin, protocol: `${origin.split(':')[0]}:`, pathname: `/loam/${path}` };
+	const protocol = `${origin.split(':')[0]}:`;
+	const isCustom = !/^https?:$/.test(protocol);
+	const base = isCustom ? `${origin}/` : BASE;
+	const location = {
+		origin: isCustom ? 'null' : origin,
+		protocol,
+		pathname: isCustom ? (path === 'index.html' ? '/index.html' : '/') : `/loam/${path}`,
+		hash: isCustom && path && path !== 'index.html' ? `#/${path}` : '',
+	};
 	const kernel = {
 		appsReady: Promise.resolve(),
 		lateFailure: options.lateFailure ? { code: 'LATE_COMMANDS_UNAVAILABLE' } : undefined,
@@ -121,7 +131,7 @@ async function fixture(
 	};
 	const host: UrlHostV1 = {
 		kernel: kernel as unknown as LoamKernel,
-		base: BASE,
+		base,
 		ownerDocument: {
 			defaultView: {
 				location,
@@ -129,7 +139,12 @@ async function fixture(
 					navigate(url: string, given: { history: string; info: unknown }) {
 						expect(given.info).toBe('loam-state');
 						moves.push([given.history, url]);
-						location.pathname = new URL(url).pathname;
+						const parsed = new URL(
+							url,
+							`${base}${location.pathname.slice(new URL(base).pathname.length)}`
+						);
+						location.pathname = parsed.pathname;
+						location.hash = parsed.hash;
 					},
 				},
 			},
@@ -168,14 +183,131 @@ const event = (extra: Partial<KernelEvent>): KernelEvent =>
 		...extra,
 	}) as KernelEvent;
 
-describe('P6-D3: the desktop on a custom scheme', () => {
-	it('P6-D3: leaves the address where it is, since a loam: document cannot rewrite its path', async () => {
-		const { moves, sync, timers, host } = await fixture('', {}, { origin: 'loam://localhost' });
+describe('P6-D3: the desktop on a custom scheme (#3863)', () => {
+	it('P6-D3: carries the shell route in document-relative #/... fragments on loam: (preserving index.html)', async () => {
+		const { moves, sync, timers, host } = await fixture(
+			'index.html',
+			{},
+			{ origin: 'loam://localhost' }
+		);
 		await host.kernel?.call('app-open', { instance: 'hello' });
 		sync.changed(event({ command: 'app-open', mainChanged: 'push' }));
 		await timers();
-		expect(moves).toEqual([]);
+		expect(moves).toEqual([['push', '#/acme/hello']]);
+		expect(host.ownerDocument.defaultView?.location.pathname).toBe('/index.html');
 		expect(host.route).toBe('home');
+
+		// Closing main returns to `#/` in-page rather than dropping the fragment (which would reload).
+		await host.kernel?.call('app-close');
+		sync.changed(event({ command: 'app-close', mainChanged: 'push' }));
+		await timers();
+		expect(moves).toEqual([
+			['push', '#/acme/hello'],
+			['push', '#/'],
+		]);
+		expect(host.ownerDocument.defaultView?.location.pathname).toBe('/index.html');
+		expect(host.route).toBe('home');
+
+		// A settings section with a key encodes `#<key>` after the fragment route.
+		await host.kernel?.call('section-open', {
+			section: 'settings',
+			path: 'hello.general/greeting',
+		});
+		sync.changed(event({ command: 'section-open', mainChanged: 'push' }));
+		await timers();
+		expect(moves.at(-1)).toEqual(['push', '#/acme/~/settings/hello.general#greeting']);
+	});
+
+	it('P6-D3: handles hashchange links through createRouter on loam: when Navigation API is absent, preserving index.html and cleaning up on dispose', async () => {
+		const target = new EventTarget();
+		const location = {
+			origin: 'null',
+			protocol: 'loam:',
+			pathname: '/index.html',
+			hash: '',
+			get href() {
+				return `loam://localhost${this.pathname}${this.hash}`;
+			},
+		};
+		const calls: Array<[string, unknown]> = [];
+		const replaced: string[] = [];
+		let state: MainStateV1 = {
+			scope: {},
+			workspace: { id: 'acme' },
+			project: null,
+			section: null,
+			path: '',
+			active: null,
+		};
+		const kernel = {
+			appsReady: Promise.resolve(),
+			async call(name: string, input: Record<string, unknown> = {}) {
+				calls.push([name, input]);
+				if (name === 'section-open') {
+					state = {
+						...state,
+						active: null,
+						section: input.section as string,
+						path: input.path as string,
+					};
+				}
+				if (name === 'app-close') state = { ...state, active: null, section: null, path: '' };
+				return { success: true, data: {} };
+			},
+		};
+		const view = Object.assign(target, {
+			location,
+			history: {
+				replaceState(_d: unknown, _t: string, url: string) {
+					replaced.push(url);
+					const parsed = new URL(url, location.href);
+					expect(parsed.pathname).toBe('/index.html');
+					location.hash = parsed.hash;
+				},
+			},
+		}) as unknown as Window;
+		let onRoute: (route: RouteV1) => unknown = () => {};
+		const router = createRouter(view, 'loam://localhost/', (route) => onRoute(route));
+		const host: UrlHostV1 = {
+			kernel: kernel as unknown as LoamKernel,
+			base: 'loam://localhost/',
+			ownerDocument: { defaultView: view } as unknown as Document,
+			router,
+			appList: [app('hello', ['workspace', 'project'])],
+			readState: async () => structuredClone(state),
+			route: 'home',
+		};
+		const sync = createUrlSync(host);
+		onRoute = (route) => sync.navigated(route);
+		await sync.boot();
+		calls.length = 0;
+
+		// Clicking "All projects" changes location.hash and fires hashchange without reloading.
+		location.hash = '#/acme/~/projects';
+		target.dispatchEvent(new Event('hashchange'));
+		await new Promise((resolve) => setTimeout(resolve, 15));
+		expect(calls).toEqual([['section-open', { section: 'projects', path: '' }]]);
+
+		// Non-route anchor hashchange is ignored.
+		location.hash = '#local-anchor';
+		target.dispatchEvent(new Event('hashchange'));
+		await new Promise((resolve) => setTimeout(resolve, 15));
+		expect(calls).toHaveLength(1);
+
+		// Clicking "Go to the start page" (`#/`) closes main in-page.
+		location.hash = '#/';
+		target.dispatchEvent(new Event('hashchange'));
+		await new Promise((resolve) => setTimeout(resolve, 15));
+		expect(calls.at(-1)).toEqual(['app-close', {}]);
+		expect(replaced).toEqual([]);
+
+		// Disposing the router detaches the hashchange listener cleanly.
+		router.dispose();
+		const countAfterDispose = calls.length;
+		location.hash = '#/acme/~/projects';
+		target.dispatchEvent(new Event('hashchange'));
+		await new Promise((resolve) => setTimeout(resolve, 15));
+		expect(calls).toHaveLength(countAfterDispose);
 	});
 });
 

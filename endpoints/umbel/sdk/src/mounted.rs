@@ -2,9 +2,11 @@
 //!
 //! There is no host. The plugin's own manifest (`Plugin::manifest`, the compiled build's) names
 //! the commands, their schemas and the default packs; each becomes one tool of an
-//! `afd::server::McpServer` with the individual tool strategy, so the host's mounted loader sees
-//! the manifest's command names. `Cx` answers from built-in defaults: `config` is the
-//! configuration schema's defaults; `pack_read` and `pack_list` read the default packs in
+//! `afd::server::McpServer` with the individual tool strategy, alongside AFD's bootstrap commands
+//! (`afd-help`, `afd-docs`, `afd-schema`) and `McpServer`'s built-in `afd-detail` / `afd-call`, so
+//! both Umbel's mounted loader and AFD hosts that discover through `afd-help` and `afd-detail`
+//! (such as Loam) can mount the server directly. `Cx` answers from built-in defaults: `config` is
+//! the configuration schema's defaults; `pack_read` and `pack_list` read the default packs in
 //! `assets()`; `clock` and `random` come from the AFD command context; `log` writes to stderr;
 //! `events` alone answers `NotGranted`. `call().space` is the input's `space` argument as given,
 //! with no resolution.
@@ -96,6 +98,7 @@ pub fn mounted_server(plugin: impl Plugin) -> Result<McpServer, String> {
             .register_with_schema(definition, spec.schema)
             .map_err(|error| error.to_string())?;
     }
+    afd::register_bootstrap_commands(&registry).map_err(|error| error.to_string())?;
     Ok(McpServer::new(registry, title, version).with_tool_strategy(ToolStrategy::Individual))
 }
 

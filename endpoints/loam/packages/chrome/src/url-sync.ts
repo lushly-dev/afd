@@ -102,6 +102,8 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 	const router = host.router as RouterV1;
 	const { base } = host;
 	const view = host.ownerDocument.defaultView ?? window;
+	const navigation = (view as unknown as { navigation?: NavigationLike }).navigation;
+	const fragment = !/^https?:$/.test(new URL(base).protocol);
 	let queue: Promise<void> = Promise.resolve();
 	let applying = 0;
 	/** Whether the projects section has been shown, so its chunk follows every later state. */
@@ -251,21 +253,29 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 	 */
 	async function follow(history: 'push' | 'replace'): Promise<void> {
 		const state = await host.readState();
-		// Main's projects section follows the same state, from a chunk of its own, loaded once it shows: here,
-		// where every change of scope or of main is heard, so first paint holds no boundary for it (7.7, 2.4).
-		if (sections || (state.section === 'projects' && state.active === null)) {
-			sections = true;
-			void import('./sections/sections.js').then(
-				({ syncSection }) => syncSection(host as unknown as LoamShell),
-				(cause) => {
-					// Tried again at the next change, as this chunk's own load is; meanwhile main says it could not
-					// load, as for the late commands (2.2), not "Choose an app" (A11).
-					sections = false;
-					(host as unknown as LoamShell).landing = COULD_NOT_LOAD;
-					reportError(cause);
-				}
-			);
-		}
+		// Lazy section chunks loaded once shown, each resetting on load failure so the next change retries.
+		const syncChunk = (
+			active: boolean,
+			when: boolean,
+			set: (v: boolean) => void,
+			load: () => Promise<unknown>
+		) => {
+			if (!active && !when) return;
+			set(true);
+			void load().catch((cause) => {
+				set(false);
+				(host as unknown as LoamShell).landing = COULD_NOT_LOAD;
+				reportError(cause);
+			});
+		};
+		const shell = host as unknown as LoamShell;
+		// Main's projects section follows the same state, from a chunk of its own, loaded once it shows (7.7, 2.4).
+		syncChunk(
+			sections,
+			state.section === 'projects' && state.active === null,
+			(v) => (sections = v),
+			() => import('./sections/sections.js').then(({ syncSection }) => syncSection(shell))
+		);
 		// The editor area the same way, from its own chunk, loaded on the first document opened, restored or
 		// routed to (documents specification, 1 and 5.1). Awaited, so stage B's boot holds main busy until the
 		// area owns it, and a restored session shows no landing on the way (6).
@@ -273,21 +283,18 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 			editor = true;
 			const failed = (cause: unknown) => {
 				editor = false;
-				(host as unknown as LoamShell).landing = COULD_NOT_LOAD;
+				shell.landing = COULD_NOT_LOAD;
 				host.releaseMain?.(true);
 				reportError(cause);
 			};
-			await import('./editor/editor.js').then(
-				({ syncEditor }) => syncEditor(host as unknown as LoamShell),
-				failed
-			);
+			await import('./editor/editor.js').then(({ syncEditor }) => syncEditor(shell), failed);
 			// Then the section's tree and, with no tab, its list, from a chunk of their own (8). Its failure is its
 			// own: main says it could not load, the editor area and its chunk stay as they are, and the next change
 			// of scope or of main tries the chunk again.
 			void import('./sections/documents.js').then(
-				({ syncDocuments }) => syncDocuments(host as unknown as LoamShell),
+				({ syncDocuments }) => syncDocuments(shell),
 				(cause) => {
-					const root = (host as unknown as LoamShell).shadowRoot;
+					const root = shell.shadowRoot;
 					const main = root?.querySelector<HTMLElement>('loam-main');
 					if (
 						main?.querySelector<HTMLElement & { empty?: boolean }>('loam-editor-area')?.empty ===
@@ -299,66 +306,45 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 						if (empty) empty.hidden = false;
 					} else {
 						// Where the list would be: main's landing, which the editor area's next sync covers again.
-						(host as unknown as LoamShell).landing = COULD_NOT_LOAD;
+						shell.landing = COULD_NOT_LOAD;
 						if (main) delete main.dataset.section;
 					}
 					reportError(cause);
 				}
 			);
 		}
-		// The account section, from the `account` chunk, loaded once it shows (phase 3 specification, 5.1, 13).
-		if (account || (state.section === 'account' && state.active === null)) {
-			account = true;
-			void import('./identity/account.js').then(
-				({ syncAccount }) => syncAccount(host as unknown as LoamShell),
-				(cause) => {
-					account = false;
-					(host as unknown as LoamShell).landing = COULD_NOT_LOAD;
-					reportError(cause);
-				}
-			);
-		}
-		// The settings section, from the `settings` chunk, loaded once it shows (phase 4 specification, 3.5).
-		if (settings || (state.section === 'settings' && state.active === null)) {
-			settings = true;
-			void import('./settings/settings.js').then(
-				({ syncSettings }) => syncSettings(host as unknown as LoamShell),
-				(cause) => {
-					settings = false;
-					(host as unknown as LoamShell).landing = COULD_NOT_LOAD;
-					reportError(cause);
-				}
-			);
-		}
-		// The inbox, from the `inbox` chunk, loaded once it shows (phase 4 specification, 10.3).
-		if (inbox || (state.section === 'inbox' && state.active === null)) {
-			inbox = true;
-			void import('./inbox/inbox.js').then(
-				({ syncInbox }) => syncInbox(host as unknown as LoamShell),
-				(cause) => {
-					inbox = false;
-					(host as unknown as LoamShell).landing = COULD_NOT_LOAD;
-					reportError(cause);
-				}
-			);
-		}
+		// Account (phase 3, 5.1), settings (phase 4, 3.5) and inbox (phase 4, 10.3) sections.
+		syncChunk(
+			account,
+			state.section === 'account' && state.active === null,
+			(v) => (account = v),
+			() => import('./identity/account.js').then(({ syncAccount }) => syncAccount(shell))
+		);
+		syncChunk(
+			settings,
+			state.section === 'settings' && state.active === null,
+			(v) => (settings = v),
+			() => import('./settings/settings.js').then(({ syncSettings }) => syncSettings(shell))
+		);
+		syncChunk(
+			inbox,
+			state.section === 'inbox' && state.active === null,
+			(v) => (inbox = v),
+			() => import('./inbox/inbox.js').then(({ syncInbox }) => syncInbox(shell))
+		);
 		// Main held busy for a persisted documents section that the route then left shows what it shows (6).
 		if (state.active === null && state.section !== 'documents') {
 			host.releaseMain?.();
 		}
 		const wanted = routeOf(state);
-		// The settings section's with its fragment, a setting's key (phase 4 specification, 3.5).
-		const here =
-			view.location.origin +
-			view.location.pathname +
-			(wanted?.kind === 'section' && wanted.section === 'settings' ? view.location.hash : '');
 		if (!wanted) return;
-		// A document on another scheme than http(s), the desktop's on macOS and Linux, cannot have its path rewritten
-		// (HTML's rule): moving the URL would load the shell again. Its address stays where it is (phase 6, 10.2).
-		if (!/^https?:$/.test(view.location.protocol)) {
-			host.route = 'home';
-			return;
-		}
+		const hash = view.location.hash ?? '';
+		// On a custom scheme (`loam:`), the route is document-relative in the fragment; on http(s), only settings' key is (3.5).
+		const here = fragment
+			? hash
+			: view.location.origin +
+				view.location.pathname +
+				(wanted.kind === 'section' && wanted.section === 'settings' ? hash : '');
 		let url: string;
 		try {
 			url = formatRoute(wanted, base);
@@ -371,12 +357,14 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 		// from there.
 		if (
 			url === here ||
-			(wanted.kind === 'root' && [`${url}index.html`, workspace].includes(here))
+			(wanted.kind === 'root' &&
+				(fragment
+					? ['', '#/', workspace].includes(here)
+					: [base, `${base}index.html`, workspace].includes(here)))
 		) {
 			host.route = 'home';
 			return;
 		}
-		const navigation = (view as unknown as { navigation?: NavigationLike }).navigation;
 		// Without the API, only a replace: a pushed entry would need a `popstate` listener in first paint,
 		// and Back and Forward across whole documents load each URL as a deep link does.
 		if (navigation) {
@@ -416,24 +404,26 @@ export function createUrlSync(host: UrlHostV1): UrlSyncV1 {
 		booted();
 	}
 
+	async function navigated(route: RouteV1): Promise<void> {
+		await kernel.appsReady;
+		// "Could not load" stays: without the late commands, no route can be applied.
+		if (kernel.lateFailure) return;
+		await bootStarted;
+		return queued(async () => {
+			// Once this navigation has finished, so the write does not abort it: the URL follows the state.
+			if (await under(async () => apply(route, await host.readState(), true))) {
+				setTimeout(() => void queued(() => follow('replace')));
+			}
+		});
+	}
+
 	return {
 		boot() {
 			const done = queued(boot);
 			booted();
 			return done;
 		},
-		async navigated(route) {
-			await kernel.appsReady;
-			// "Could not load" stays: without the late commands, no route can be applied.
-			if (kernel.lateFailure) return;
-			await bootStarted;
-			return queued(async () => {
-				// Once this navigation has finished, so the write does not abort it: the URL follows the state.
-				if (await under(async () => apply(route, await host.readState(), true))) {
-					setTimeout(() => void queued(() => follow('replace')));
-				}
-			});
-		},
+		navigated,
 		changed(event) {
 			// A change of actor moves the scope before a call that may then fail (3.4): the URL follows it all
 			// the same, and a failed call's `mainChanged` alone moved nothing.

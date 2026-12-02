@@ -29,7 +29,11 @@ export function formatRoute(route: RouteV1, base: string): string {
 	}
 	if ([...parts, ...(key === undefined ? [] : [key])].some(unsafe))
 		throw new TypeError('A route segment may not be `.`, `..` or hold `/`');
-	// `./` first, so an empty first segment cannot make the path absolute and leave the base.
-	const url = new URL(`./${parts.map(encodeURIComponent).join('/')}`, base).href;
+	const encoded = parts.map(encodeURIComponent).join('/');
+	const root = new URL(base);
+	// On non-http(s) schemes (`loam:` on macOS and Linux), return a document-relative `#/...` fragment so
+	// links and history writes preserve the current document's pathname (e.g. `index.html`) and query (#3863).
+	// `./` on http(s) prevents an empty first segment from leaving the base.
+	const url = /^https?:$/.test(root.protocol) ? new URL(`./${encoded}`, root).href : `#/${encoded}`;
 	return key === undefined ? url : `${url}#${encodeURIComponent(key)}`;
 }

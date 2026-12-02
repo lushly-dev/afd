@@ -211,4 +211,18 @@ describe('settingsHashTarget (#2098)', () => {
 			{ name: 'section-open', input: { section: 'settings', target: 'loam.appearance.theme' } },
 		]);
 	});
+
+	it('ignores #/... fragment routes used on custom-scheme loam: documents (#3863)', async () => {
+		const readSection = vi.fn(async () => ({
+			success: true,
+			data: { section: 'settings', path: 'loam.appearance', active: null },
+		}));
+		const target = await settingsHashTarget(
+			{ pathname: '/', hash: '#/personal/~/settings/loam.appearance#density' },
+			'loam.appearance',
+			readSection
+		);
+		expect(target).toBeUndefined();
+		expect(readSection).not.toHaveBeenCalled();
+	});
 });

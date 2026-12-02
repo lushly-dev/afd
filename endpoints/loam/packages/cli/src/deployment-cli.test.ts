@@ -672,4 +672,51 @@ preview = { command = "mailfix-draft-show", input = ["draft"] }
 			await new Promise<void>((resolve) => server.close(() => resolve()));
 		}
 	});
+
+	it.each(['static', 'hosted', 'desktop'] as const)(
+		'`deployment write --host %s` refuses a mount bearer over plain http to a non-loopback host (#3862)',
+		async (kind) => {
+			const badUrl = 'http://remote.example/mcp';
+			const paths = await layout(
+				`deployment_version = 4
+
+[apps.work]
+app = "umbel"
+package = "umbel"
+prefix = "work"
+audience = "person"
+transport = "http"
+url = "${badUrl}"
+bearer_env = "LOAM_TEST_TOKEN"
+`,
+				{ umbel: mountedPackage('umbel') }
+			);
+			const mountsOut = join(paths.root, 'private/mounts.json');
+			let out = '';
+			const code = await runCli(
+				[
+					'deployment',
+					'write',
+					'--config',
+					paths.config,
+					'--dist',
+					paths.dist,
+					'--out',
+					paths.out,
+					'--host',
+					kind,
+					...(kind !== 'hosted' ? ['--mounts-out', mountsOut] : []),
+				],
+				{ stdout: (chunk) => (out += chunk) }
+			);
+			expect(code).toBe(1);
+			expect(out).not.toContain(TOKEN);
+			expect(out).not.toContain(badUrl);
+			const parsed = JSON.parse(out);
+			expect(parsed.success).toBe(false);
+			expect(parsed.error.code).toBe('DEPLOYMENT_URL_INVALID');
+			expect(existsSync(paths.out)).toBe(false);
+			expect(existsSync(mountsOut)).toBe(false);
+		}
+	);
 });

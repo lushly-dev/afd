@@ -855,6 +855,17 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 		'working-directory: endpoints/umbel',
 		'workspaces: endpoints/umbel',
 	];
+	// Loam's desktop P6-D2 suite mounts Umbel's `hello-mcp` over stdio (#3859): its filters, gate, cache and build, only.
+	const loamDesktopHelloMcp = [
+		"- 'endpoints/umbel/sdk/**'",
+		"- 'endpoints/umbel/store/**'",
+		"- 'endpoints/umbel/plugins/hello/**'",
+		"- 'endpoints/umbel/Cargo.toml'",
+		"- 'endpoints/umbel/Cargo.lock'",
+		'--path endpoints/umbel/sdk/ --path endpoints/umbel/store/ --path endpoints/umbel/plugins/hello/ --path endpoints/umbel/Cargo.toml --path endpoints/umbel/Cargo.lock ',
+		'working-directory: endpoints/umbel',
+		'            endpoints/umbel\n',
+	];
 	for (const workflow of readdirSync(join(repoRoot, '.github/workflows'))) {
 		if (workflow === 'umbel.yml') continue;
 		let text = read(`.github/workflows/${workflow}`);
@@ -867,6 +878,12 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 		if (workflow === 'loam.yml') {
 			for (const allowed of loamMounted) {
 				assert.ok(text.includes(allowed), `loam.yml has lost ${allowed}`);
+				text = text.replaceAll(allowed, '');
+			}
+		}
+		if (workflow === 'loam-desktop.yml') {
+			for (const allowed of loamDesktopHelloMcp) {
+				assert.ok(text.includes(allowed), `loam-desktop.yml has lost ${allowed}`);
 				text = text.replaceAll(allowed, '');
 			}
 		}

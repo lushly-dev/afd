@@ -21,6 +21,8 @@ export async function settingsHashTarget(
 	readSection: () => Promise<{ success: boolean; data?: SettingsSectionState } | undefined>
 ): Promise<string | undefined> {
 	const { pathname, hash } = location;
+	// On fragment-routed schemes (`loam:` on macOS/Linux), `#/...` carries the shell route and is handled by the router (#3863).
+	if (hash.startsWith('#/')) return undefined;
 	let key = '';
 	try {
 		key = decodeURIComponent(hash.slice(1));

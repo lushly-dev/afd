@@ -2,8 +2,14 @@
 //! of its own but the MCP 2026-07-28 headers an `http` request needs, which `era` derives from the message
 //! itself (phase 5 specification, 7.2). The webview names an instance; the address, the bearer and the command
 //! line stay here, read from `mounts.json`, and never cross IPC, not even in an error, which is a bare code.
+#[cfg(windows)]
+#[path = "mounts_job.rs"]
+mod job;
 #[path = "mounts_proof.rs"]
 mod proof;
+
+#[cfg(windows)]
+use job::{JobObject, assign_kill_on_close_job, resume_process_threads};
 
 #[cfg(test)]
 use proof::verify_proof_header;
@@ -123,6 +129,31 @@ pub fn read(path: &Path) -> Result<Vec<Access>, &'static str> {
     read_deployed(path).map(|deployed| deployed.mounts)
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Only `https://` URLs, or plain `http://` URLs targeting loopback (`localhost`, `127.0.0.0/8`, `[::1]`),
+/// are admitted for mounted HTTP instances, so a bearer is never transmitted in plaintext off loopback (#3862).
+fn mount_url_allowed(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => parsed.host_str().is_some_and(|host| !host.is_empty()),
+        "http" => parsed.host_str().is_some_and(is_loopback_host),
+        _ => false,
+    }
+}
+
 /// `mounts.json` whole: none at `path` mounts nothing and serves nothing inbound, and one refused serves nothing
 /// either, so the endpoint fails closed (10.8).
 pub fn read_deployed(path: &Path) -> Result<Deployed, &'static str> {
@@ -151,7 +182,7 @@ pub fn read_deployed(path: &Path) -> Result<Deployed, &'static str> {
                 proof_key,
                 ..
             }) => {
-                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                if !mount_url_allowed(url) {
                     return Err(MOUNTS_INVALID);
                 }
                 if bearer.is_some() && bearer_keychain.is_some() {
@@ -528,6 +559,12 @@ enum HttpTransport {
     },
 }
 
+struct StdioChild {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<JobObject>,
+}
+
 // Each lives in an Arc, one per open handle, so the size of the larger variant costs nothing worth boxing.
 #[allow(clippy::large_enum_variant)]
 enum Connection {
@@ -538,7 +575,7 @@ enum Connection {
         tool_headers: ToolHeaders,
     },
     Stdio {
-        child: Mutex<Child>,
+        child: Mutex<StdioChild>,
         stdin: Mutex<ChildStdin>,
         pending: Pending,
         /// Set when the reader has stopped: every call after it fails at once.
@@ -747,7 +784,8 @@ impl Mounts {
                 ..
             }) => {
                 // Defensive checks in case `Mounts::new` was constructed without `read_deployed`.
-                if (bearer.is_some() && bearer_keychain.is_some())
+                if !mount_url_allowed(url)
+                    || (bearer.is_some() && bearer_keychain.is_some())
                     || (bearer_keychain.is_some() && proof_key.is_none())
                 {
                     return Err(MOUNTS_INVALID);
@@ -982,13 +1020,31 @@ fn spawn(
     }
     #[cfg(windows)]
     {
+        use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        builder.creation_flags(CREATE_NO_WINDOW);
+        // Start suspended so no child code can spawn grandchildren before job assignment (#3860).
+        builder.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
     // A group of its own, so stopping it stops what it started too (a wrapper's server, `npx`'s child).
     #[cfg(unix)]
     builder.process_group(0);
     let mut child = builder.spawn().map_err(|_| UNREACHABLE)?;
+    // On Windows, assign the suspended child to a kill-on-close job before resuming its thread (#3860).
+    #[cfg(windows)]
+    let job = match assign_kill_on_close_job(&child) {
+        Ok(job) => {
+            if let Err(code) = resume_process_threads(child.id()) {
+                drop(job);
+                let _ = child.start_kill();
+                return Err(code);
+            }
+            Some(job)
+        }
+        Err(code) => {
+            let _ = child.start_kill();
+            return Err(code);
+        }
+    };
     let stdin = child.stdin.take().ok_or(UNREACHABLE)?;
     let stdout = child.stdout.take().ok_or(UNREACHABLE)?;
     let pending: Pending = Arc::default();
@@ -1028,7 +1084,11 @@ fn spawn(
         }
     });
     Ok(Connection::Stdio {
-        child: Mutex::new(child),
+        child: Mutex::new(StdioChild {
+            child,
+            #[cfg(windows)]
+            job,
+        }),
         stdin: Mutex::new(stdin),
         pending,
         closed,
@@ -1036,7 +1096,7 @@ fn spawn(
 }
 
 async fn send_stdio(
-    child: &Mutex<Child>,
+    child: &Mutex<StdioChild>,
     stdin: &Mutex<ChildStdin>,
     pending: &Pending,
     closed: &AtomicBool,
@@ -1049,6 +1109,7 @@ async fn send_stdio(
     if child
         .lock()
         .await
+        .child
         .try_wait()
         .map_err(|_| UNREACHABLE)?
         .is_some()
@@ -1307,19 +1368,23 @@ async fn close(connection: &Connection) -> Result<(), &'static str> {
             Ok(())
         }
         Connection::Stdio { child, .. } => {
-            let mut child = child.lock().await;
-            if child.try_wait().map_err(|_| UNREACHABLE)?.is_some() {
+            let mut stdio = child.lock().await;
+            // On Windows, closing the kill-on-close job handle terminates the child and every surviving
+            // grandchild immediately, even if the child itself already exited (#3860).
+            #[cfg(windows)]
+            drop(stdio.job.take());
+            if stdio.child.try_wait().map_err(|_| UNREACHABLE)?.is_some() {
                 return Ok(());
             }
-            // `SIGTERM` to its group, then `SIGKILL` after the grace. Windows has no such signal: there it is
-            // `TerminateProcess` at once, with no grace to wait out.
+            // `SIGTERM` to its group, then `SIGKILL` after the grace. On Windows, closing the job above
+            // already terminated the tree and `kill` reaps the child handle.
             #[cfg(unix)]
             {
                 // The group's id, kept: once `wait` reaps the leader, `child.id()` is gone, and a member that
                 // ignored `SIGTERM` must still get `SIGKILL`. POSIX reuses no id while its group exists.
-                let group = child.id().and_then(|id| i32::try_from(id).ok());
+                let group = stdio.child.id().and_then(|id| i32::try_from(id).ok());
                 signal_group(group, libc::SIGTERM);
-                let exited = tokio::time::timeout(TERMINATE_GRACE, child.wait())
+                let exited = tokio::time::timeout(TERMINATE_GRACE, stdio.child.wait())
                     .await
                     .is_ok();
                 signal_group(group, libc::SIGKILL);
@@ -1327,7 +1392,7 @@ async fn close(connection: &Connection) -> Result<(), &'static str> {
                     return Ok(());
                 }
             }
-            child.kill().await.map_err(|_| UNREACHABLE)?;
+            stdio.child.kill().await.map_err(|_| UNREACHABLE)?;
             Ok(())
         }
     }

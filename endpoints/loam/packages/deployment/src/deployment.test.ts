@@ -1623,3 +1623,62 @@ preview = { command = "mailfix-draft-show", input = ["draft"] }
 		expect(JSON.stringify(exited.instanceRefusals)).not.toContain(secretArg);
 	});
 });
+
+describe('plain http bearer refusal in deployment write (#3862)', () => {
+	it.each(['static', 'hosted', 'desktop'] as const)(
+		'refuses a mount bearer over plain http to a non-loopback host for host kind %s',
+		async (kind) => {
+			const header = `deployment_version = 4\n\n[host]\nkind = "${kind}"\n`;
+			for (const badUrl of [
+				'http://remote.example/mcp',
+				'http://192.0.2.10:7410/mcp',
+				'http://[2001:db8::1]:7410/mcp',
+				'http://[::ffff:127.0.0.1]:7410/mcp',
+				'http://0.0.0.0:7410/mcp',
+				'http://foo.localhost:7410/mcp',
+				'http://127.0.0.1.evil.example/mcp',
+			]) {
+				for (const cred of ['bearer_env = "LOAM_TEST_TOKEN"', 'bearer_file = "keys/http.token"']) {
+					const toml = `${header}\n[apps.work]\napp = "umbel"\npackage = "umbel"\nprefix = "work"\naudience = "person"\ntransport = "http"\nurl = "${badUrl}"\n${cred}\n`;
+					const made = await layout(toml, { umbel: mountedPackage('umbel') });
+					const mountsOut = join(made.root, 'private/mounts.json');
+					const written = await writeDeployment({
+						...made,
+						...(kind !== 'hosted' ? { mountsOut } : {}),
+						platform: process.platform,
+					});
+					expect(written.ok, `${kind} ${badUrl} ${cred}`).toBe(false);
+					if (!written.ok) {
+						expect(written.refusals.map((r) => [r.code, r.key])).toEqual([
+							['DEPLOYMENT_URL_INVALID', 'apps.work.url'],
+						]);
+						expect(JSON.stringify(written.refusals)).not.toContain(TOKEN);
+						expect(JSON.stringify(written.refusals)).not.toContain(badUrl);
+					}
+					expect(existsSync(made.out)).toBe(false);
+					expect(existsSync(mountsOut)).toBe(false);
+				}
+			}
+
+			for (const okUrl of [
+				'https://remote.example/mcp',
+				'http://127.0.0.1:7410/mcp',
+				'http://[::1]:7410/mcp',
+				'http://localhost:7410/mcp',
+			]) {
+				const toml = `${header}\n[apps.work]\napp = "umbel"\npackage = "umbel"\nprefix = "work"\naudience = "person"\ntransport = "http"\nurl = "${okUrl}"\nbearer_env = "LOAM_TEST_TOKEN"\n`;
+				const made = await layout(toml, { umbel: mountedPackage('umbel') });
+				const mountsOut = join(made.root, 'private/mounts.json');
+				const written = await writeDeployment({
+					...made,
+					...(kind !== 'hosted' ? { mountsOut } : {}),
+					platform: process.platform,
+				});
+				expect(written.ok, `${kind} ${okUrl}`).toBe(true);
+				if (written.ok) {
+					expect(written.mounts).toEqual([{ instance: 'work', url: okUrl, bearer: TOKEN }]);
+				}
+			}
+		}
+	);
+});

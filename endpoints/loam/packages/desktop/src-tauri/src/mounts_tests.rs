@@ -618,3 +618,189 @@ async fn modern_http_sends_mcp_param_headers_learned_from_tools_list() {
     );
     assert!(!call_headers.contains_key("mcp-param-optional"));
 }
+
+#[tokio::test]
+async fn plain_http_non_loopback_mounts_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mounts.json");
+    std::fs::write(&path, "{}").unwrap();
+    restrict(&path);
+
+    for bad_url in [
+        "http://remote.example/mcp",
+        "http://192.0.2.10:7410/mcp",
+        "http://[2001:db8::1]:7410/mcp",
+        "http://[::ffff:127.0.0.1]:7410/mcp",
+        "http://0.0.0.0:7410/mcp",
+        "http://foo.localhost:7410/mcp",
+    ] {
+        let content = json!({
+            "mounts": [{ "instance": "remote", "url": bad_url, "bearer": "secret-token" }]
+        })
+        .to_string();
+        std::fs::write(&path, &content).unwrap();
+        assert_eq!(read(&path).err(), Some(MOUNTS_INVALID), "read {bad_url}");
+
+        let entry: Access = serde_json::from_value(json!({
+            "instance": "remote",
+            "url": bad_url,
+            "bearer": "secret-token"
+        }))
+        .unwrap();
+        let mounts = Mounts::new(Ok(vec![entry]));
+        let notify: Notify = Arc::new(|_, _| {});
+        assert_eq!(
+            mounts.open("remote", notify).await.err(),
+            Some(MOUNTS_INVALID),
+            "open {bad_url}"
+        );
+    }
+
+    for ok_url in [
+        "https://remote.example/mcp",
+        "http://127.0.0.1:7410/mcp",
+        "http://[::1]:7410/mcp",
+        "http://localhost:7410/mcp",
+    ] {
+        let content = json!({
+            "mounts": [{ "instance": "ok", "url": ok_url, "bearer": "secret-token" }]
+        })
+        .to_string();
+        std::fs::write(&path, &content).unwrap();
+        assert_eq!(read(&path).unwrap().len(), 1, "read {ok_url}");
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stdio_mount_job_object_terminates_grandchildren_on_close() {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    // PowerShell script that spawns a long-lived grandchild process, replies with its PID over
+    // JSON-RPC stdio, and then sleeps until the mount's kill-on-close job terminates the tree.
+    let script = r#"
+$gc = Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile","-Command","Start-Sleep -Seconds 300" -WindowStyle Hidden -PassThru
+$line = [Console]::In.ReadLine()
+if ($line) {
+    $msg = $line | ConvertFrom-Json
+    $reply = @{ jsonrpc = "2.0"; id = $msg.id; result = @{ grandchildPid = $gc.Id } } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($reply)
+    [Console]::Out.Flush()
+}
+Start-Sleep -Seconds 300
+"#;
+    let entry: Access = serde_json::from_value(json!({
+        "instance": "jobtest",
+        "transport": "stdio",
+        "command": ["powershell.exe", "-NoProfile", "-Command", script],
+    }))
+    .unwrap();
+    let mounts = Mounts::new(Ok(vec![entry]));
+    let notify: Notify = Arc::new(|_, _| {});
+    let handle = mounts.open("jobtest", notify.clone()).await.unwrap();
+    let reply = mounts
+        .send(
+            handle,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+            notify,
+        )
+        .await
+        .unwrap();
+    let grandchild_pid = reply["result"]["grandchildPid"].as_u64().unwrap() as u32;
+
+    // Open a handle to the grandchild before closing the mount so we can observe its exit reliably.
+    // SAFETY: `grandchild_pid` is the live PID spawned above; the handle is closed below.
+    let gc_handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, grandchild_pid) };
+    assert!(
+        !gc_handle.is_null(),
+        "grandchild process {grandchild_pid} should be alive before close"
+    );
+
+    mounts.close(handle).await.unwrap();
+
+    // SAFETY: `gc_handle` is a valid process handle opened with `PROCESS_SYNCHRONIZE`.
+    let waited = unsafe { WaitForSingleObject(gc_handle, 5_000) };
+    unsafe { CloseHandle(gc_handle) };
+    assert_eq!(
+        waited, WAIT_OBJECT_0,
+        "grandchild process {grandchild_pid} must terminate when the stdio mount job closes"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stdio_mount_job_object_terminates_grandchildren_after_parent_exits() {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    // Parent spawns a long-lived grandchild, replies with both PIDs, and exits immediately.
+    // Closing the mount must still drop the kill-on-close job before `try_wait()` returns early.
+    let script = r#"
+$gc = Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile","-Command","Start-Sleep -Seconds 300" -WindowStyle Hidden -PassThru
+$line = [Console]::In.ReadLine()
+if ($line) {
+    $msg = $line | ConvertFrom-Json
+    $reply = @{ jsonrpc = "2.0"; id = $msg.id; result = @{ parentPid = $PID; grandchildPid = $gc.Id } } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($reply)
+    [Console]::Out.Flush()
+}
+"#;
+    let entry: Access = serde_json::from_value(json!({
+        "instance": "jobtest-exited",
+        "transport": "stdio",
+        "command": ["powershell.exe", "-NoProfile", "-Command", script],
+    }))
+    .unwrap();
+    let mounts = Mounts::new(Ok(vec![entry]));
+    let notify: Notify = Arc::new(|_, _| {});
+    let handle = mounts.open("jobtest-exited", notify.clone()).await.unwrap();
+    let reply = mounts
+        .send(
+            handle,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+            notify,
+        )
+        .await
+        .unwrap();
+    let parent_pid = reply["result"]["parentPid"].as_u64().unwrap() as u32;
+    let grandchild_pid = reply["result"]["grandchildPid"].as_u64().unwrap() as u32;
+
+    // SAFETY: `grandchild_pid` is the live PID spawned above; handle is closed below.
+    let gc_handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, grandchild_pid) };
+    assert!(
+        !gc_handle.is_null(),
+        "grandchild process {grandchild_pid} should be alive before parent exits"
+    );
+
+    // Wait for the direct child to exit before calling `close`.
+    // SAFETY: `parent_pid` is the direct child's PID; if already reaped, `OpenProcess` returns null.
+    let parent_handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, parent_pid) };
+    if !parent_handle.is_null() {
+        let parent_exited = unsafe { WaitForSingleObject(parent_handle, 10_000) };
+        unsafe { CloseHandle(parent_handle) };
+        assert_eq!(parent_exited, WAIT_OBJECT_0, "direct child should exit");
+    }
+
+    // Confirm the grandchild survived its parent's exit while the mount is still open.
+    // SAFETY: `gc_handle` is a valid process handle.
+    let still_alive = unsafe { WaitForSingleObject(gc_handle, 0) };
+    assert_eq!(
+        still_alive, WAIT_TIMEOUT,
+        "grandchild process {grandchild_pid} should still be running after parent exit"
+    );
+
+    mounts.close(handle).await.unwrap();
+
+    // SAFETY: `gc_handle` is a valid process handle.
+    let waited = unsafe { WaitForSingleObject(gc_handle, 5_000) };
+    unsafe { CloseHandle(gc_handle) };
+    assert_eq!(
+        waited, WAIT_OBJECT_0,
+        "grandchild process {grandchild_pid} must terminate on mount close even after parent exited"
+    );
+}

@@ -27,6 +27,11 @@ on:
       - 'endpoints/loam/plugins/mail/engine/**'
       - 'endpoints/loam/plugins/mail/mount/**'
       - 'endpoints/loam/plugins/mail/app/**'
+      - 'endpoints/umbel/sdk/**'
+      - 'endpoints/umbel/store/**'
+      - 'endpoints/umbel/plugins/hello/**'
+      - 'endpoints/umbel/Cargo.toml'
+      - 'endpoints/umbel/Cargo.lock'
       - 'foundations/violet/**'
       - 'integrations/violet-afd/**'
       - 'endpoints/violet-server/**'
@@ -57,6 +62,11 @@ on:
       - 'endpoints/loam/plugins/mail/engine/**'
       - 'endpoints/loam/plugins/mail/mount/**'
       - 'endpoints/loam/plugins/mail/app/**'
+      - 'endpoints/umbel/sdk/**'
+      - 'endpoints/umbel/store/**'
+      - 'endpoints/umbel/plugins/hello/**'
+      - 'endpoints/umbel/Cargo.toml'
+      - 'endpoints/umbel/Cargo.lock'
       - 'foundations/violet/**'
       - 'integrations/violet-afd/**'
       - 'endpoints/violet-server/**'
@@ -105,7 +115,7 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - id: run
-        run: node scripts/affected.mjs gate --package @lushly-dev/loam-desktop --package @lushly-dev/violet-server --path endpoints/loam/packages/desktop/ --path endpoints/loam/plugins/mail/engine/ --path endpoints/loam/plugins/mail/mount/ --path endpoints/loam/plugins/mail/app/ --path packages/rust/ --path .cargo/config.toml --path .github/workflows/loam-desktop.yml --path .github/actions/setup-node-pnpm/
+        run: node scripts/affected.mjs gate --package @lushly-dev/loam-desktop --package @lushly-dev/violet-server --path endpoints/loam/packages/desktop/ --path endpoints/loam/plugins/mail/engine/ --path endpoints/loam/plugins/mail/mount/ --path endpoints/loam/plugins/mail/app/ --path endpoints/umbel/sdk/ --path endpoints/umbel/store/ --path endpoints/umbel/plugins/hello/ --path endpoints/umbel/Cargo.toml --path endpoints/umbel/Cargo.lock --path packages/rust/ --path .cargo/config.toml --path .github/workflows/loam-desktop.yml --path .github/actions/setup-node-pnpm/
 
   linux:
     name: Desktop on Linux
@@ -141,6 +151,7 @@ jobs:
           workspaces: |
             endpoints/loam/packages/desktop/src-tauri
             endpoints/loam/plugins/mail/engine
+            endpoints/umbel
       - name: Install tauri-driver
         working-directory: endpoints/loam/packages/desktop/src-tauri
         run: cargo install tauri-driver --version 2.1.0 --locked
@@ -173,6 +184,12 @@ jobs:
         run: |
           cargo build --locked --features test-doubles --bin loam-mail
           echo "LOAM_MAIL_BINARY=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/loam-mail" >> "$GITHUB_ENV"
+      # P6-D2 (#3859) mounts Umbel's `hello-mcp` directly over stdio; the suite finds it by LOAM_HELLO_MCP_BINARY.
+      - name: Build hello-mcp (P6-D2)
+        working-directory: endpoints/umbel
+        run: |
+          cargo build --locked -p umbel-plugin-hello --features mounted --bin hello-mcp
+          echo "LOAM_HELLO_MCP_BINARY=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/hello-mcp" >> "$GITHUB_ENV"
       # A session bus for single instance, and a display for the webview.
       - name: Desktop suite under tauri-driver
         run: dbus-run-session -- xvfb-run -a pnpm -F @lushly-dev/loam-desktop test:desktop
@@ -269,7 +286,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: endpoints/loam/packages/desktop/src-tauri
+          workspaces: |
+            endpoints/loam/packages/desktop/src-tauri
+            endpoints/umbel
       - name: Install tauri-driver
         working-directory: endpoints/loam/packages/desktop/src-tauri
         run: cargo install tauri-driver --version 2.1.0 --locked
@@ -292,6 +311,16 @@ jobs:
         run: pnpm -F @lushly-dev/loam-desktop test:store
       - name: Build the app
         run: pnpm -F @lushly-dev/loam-desktop build:app
+      # P6-D2 (#3859) mounts Umbel's `hello-mcp` directly over stdio; the suite finds it by LOAM_HELLO_MCP_BINARY.
+      - name: Build hello-mcp (P6-D2)
+        working-directory: endpoints/umbel
+        shell: pwsh
+        run: |
+          cargo build --locked -p umbel-plugin-hello --features mounted --bin hello-mcp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
+          $bin = Join-Path $target "debug\hello-mcp.exe"
+          "LOAM_HELLO_MCP_BINARY=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       # WebView2 Runtime 150+ ignores `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (which `msedgedriver`
       # uses to pass `--remote-debugging-port`) when the host process runs elevated as Administrator.
       # `windows-latest` runs steps elevated, so drop to a Medium Integrity Level token (standard
