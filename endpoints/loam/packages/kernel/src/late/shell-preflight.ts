@@ -1,0 +1,600 @@
+/**
+ * @fileoverview Read-only shell resource validation run before autonomy enforcement (phase 5 specification, 6.1;
+ * #3577): mirrors how `scopeMiddleware` checks app commands before `enforcement.gate`, so a shell command naming an
+ * invalid, missing, restricted, out-of-scope, trashed, archived, disabled or unlisted target refuses without raising a
+ * confirmation or suggestion.
+ *
+ * Loaded lazily on the first agent/MCP call to a shell command so human sessions and stage B pay zero bytes. Imports
+ * types alone so Rolldown splits no shared module out of first paint or `late`.
+ */
+
+import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
+import type { NotificationV1 } from '@lushly-dev/loam-sdk';
+import type { DataAdapter } from '@lushly-dev/local-db';
+import type { AppsRuntime } from '../apps-runtime.js';
+import type { DocumentCheck, RegisteredTypeV1 } from '../documents/document-types.js';
+import type { AccessActorV1 } from '../scope/access.js';
+import type { DocumentKit } from '../scope/command-kit.js';
+import type { ScopeV1 } from '../scope/records.js';
+import type { ScopeRuntime } from '../scope/runtime.js';
+import type { ResourceLinkV2 } from '../types.js';
+
+/** Shape of a registered settings section needed by `setting-set` / `setting-reset` preflight. */
+export interface PreflightSettingSection {
+	fullId: string;
+	section: {
+		levels: readonly string[];
+		schema: { properties: Record<string, { levels?: readonly string[] } | undefined> };
+	};
+}
+
+/** Runtime helpers passed from `late` so this lazy chunk imports types alone. */
+export interface ShellPreflightKit {
+	docKit: Pick<
+		DocumentKit,
+		'archivedRefusal' | 'kernelFailure' | 'markOversized' | 'projectNotFound'
+	>;
+	canOpen(
+		apps: AppsRuntime,
+		scope: ScopeRuntime,
+		instance: string,
+		project: string | undefined
+	): CommandResult<never> | undefined;
+	disabledRefusal(scope: ScopeRuntime, instance: string): CommandResult<never> | undefined;
+	documentNotFound(): CommandResult<never>;
+	canOpenInboxTarget(
+		deps: { store: DataAdapter; scope: ScopeRuntime; apps: () => AppsRuntime },
+		id: string,
+		context: CommandContext,
+		options: { requireConfirmation: boolean; scope: ScopeV1 }
+	): Promise<CommandResult<never> | undefined>;
+}
+
+/** Inputs supplied lazily by `late/copilot-wiring.ts` (`late-copilot` loads this module). */
+export interface ShellPreflightEnv {
+	deps: {
+		store: DataAdapter;
+		scope: ScopeRuntime;
+		apps(): AppsRuntime;
+		state?: { activeApp(): string | null };
+		identity?: { mode?: string };
+		clock?: { now(): number };
+	};
+	documents: DocumentCheck;
+	refs?: {
+		settings?(): { sections?(): readonly PreflightSettingSection[] } | undefined;
+		editorOwner?(): Promise<string | null> | undefined;
+	};
+	kit: ShellPreflightKit;
+}
+
+/** Compact tuple form passed from `late/copilot-wiring.ts` to keep `late` within budget. */
+export type ShellPreflightArgs = readonly [
+	ShellPreflightEnv['deps'],
+	DocumentCheck,
+	ShellPreflightEnv['refs'],
+	ShellPreflightKit['docKit'],
+	ShellPreflightKit['canOpen'],
+	ShellPreflightKit['disabledRefusal'],
+	ShellPreflightKit['documentNotFound'],
+	ShellPreflightKit['canOpenInboxTarget'],
+];
+
+const NOTICE_ID = /^s?ntf_[a-z0-9]{16}$/;
+
+const PROJECT_SLUG = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const slugOf = (name: string): string =>
+	name
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '');
+
+/** Shell commands naming one project in `input.project` that refuse missing or restricted targets. */
+const PROJECT_PREFLIGHT = new Set([
+	'project-update',
+	'project-archive',
+	'project-restore',
+	'project-get',
+	'project-summary-get',
+]);
+
+/** Shell document commands whose first resource check is `documents.find(input.document, name, context)`. */
+const DOC_FIND_PREFLIGHT = new Set([
+	'document-rename',
+	'document-update',
+	'document-trash',
+	'document-restore',
+	'document-get',
+	'document-export',
+	'document-link-list',
+]);
+
+/**
+ * Run read-only resource validation for a shell command before autonomy mode enforcement (#3577).
+ * Returns a refusal identical in code and non-leakage properties to the command's own handler, or `undefined`.
+ */
+export async function runShellPreflight(
+	name: string,
+	input: unknown,
+	context: CommandContext,
+	source: ShellPreflightEnv | ShellPreflightArgs
+): Promise<CommandResult<never> | undefined> {
+	const env: ShellPreflightEnv = Array.isArray(source)
+		? {
+				deps: source[0],
+				documents: source[1],
+				refs: source[2],
+				kit: {
+					docKit: source[3],
+					canOpen: source[4],
+					disabledRefusal: source[5],
+					documentNotFound: source[6],
+					canOpenInboxTarget: source[7],
+				},
+			}
+		: (source as ShellPreflightEnv);
+	const { deps, documents, refs, kit } = env;
+	const { store, scope } = deps;
+	const apps = deps.apps();
+	const { archivedRefusal, kernelFailure, markOversized, projectNotFound } = kit.docKit;
+	const arg = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
+	const actor = context.actor as AccessActorV1;
+	const ws = scope.workspace.id;
+
+	const targetScope = (ref: unknown): ScopeV1 | CommandResult<never> => {
+		const here = (context as { scope?: ScopeV1 }).scope ?? { workspace: ws };
+		if (ref === undefined) {
+			if (here.project !== undefined) documents.order(context, 'record:project')?.read();
+			return scope.allows(actor, here) ? here : projectNotFound();
+		}
+		if (ref === null) {
+			const at = { workspace: ws };
+			return scope.allows(actor, at) ? at : projectNotFound();
+		}
+		documents.order(context, 'record:project')?.read();
+		const found = typeof ref === 'string' ? scope.project(ref) : undefined;
+		const at = { workspace: ws, project: found?.id as string };
+		return found && scope.allows(actor, at) ? at : projectNotFound();
+	};
+
+	const typeOf = (typeId: unknown): RegisteredTypeV1 | CommandResult<never> => {
+		const found = typeof typeId === 'string' ? documents.types().types.get(typeId) : undefined;
+		return (
+			found ??
+			kernelFailure(
+				'DOCUMENT_TYPE_UNAVAILABLE',
+				`No app this workspace runs provides the document type '${String(typeId)}'`,
+				'List the apps with app-list, or redeploy the app that provides it; the documents stay'
+			)
+		);
+	};
+
+	const checkTargetAndType = (
+		type: RegisteredTypeV1,
+		at: ScopeV1
+	): CommandResult<never> | undefined => {
+		const proj = at.project === undefined ? undefined : scope.projects.get(at.project);
+		if (proj?.status === 'archived') return archivedRefusal(proj);
+		const level = at.project === undefined ? 'workspace' : 'project';
+		if (!type.scopeLevels.includes(level)) {
+			return kernelFailure(
+				'DOCUMENT_SCOPE_UNSUPPORTED',
+				`A ${type.title} cannot be ${level === 'project' ? 'in a project' : 'at workspace level'}`,
+				`It supports ${type.scopeLevels.join(' and ')} level`
+			);
+		}
+		return documents.opens(type, at);
+	};
+
+	if (PROJECT_PREFLIGHT.has(name)) {
+		// Register WAR read on `record:project` for `project-get`, matching its handler and lineFour (#2117).
+		if (name === 'project-get') documents.order(context, 'record:project')?.read();
+		const found = typeof arg.project === 'string' ? scope.project(arg.project) : undefined;
+		return found && scope.allows(actor, { workspace: ws, project: found.id })
+			? undefined
+			: projectNotFound();
+	}
+
+	if (DOC_FIND_PREFLIGHT.has(name)) {
+		const rec = await documents.find(arg.document, name, context);
+		if ('success' in rec) return rec;
+		if (name === 'document-export') {
+			const type = typeOf(rec.type);
+			if ('success' in type) return type;
+			if (type.declared.export_command === undefined) {
+				return kernelFailure(
+					'DOCUMENT_EXPORT_UNAVAILABLE',
+					`The type '${type.id}' declares no export command, and the shell never reads content`,
+					`Ask the owner of '${type.instance}' to declare export_command`
+				);
+			}
+		}
+		return undefined;
+	}
+
+	if (name === 'document-create' || name === 'document-move' || name === 'document-import') {
+		if (name === 'document-import') {
+			const bound = documents.inputBytes();
+			if (new TextEncoder().encode(JSON.stringify(arg.envelope) ?? '').length > bound) {
+				markOversized(scope, context);
+				return kernelFailure(
+					'DOCUMENT_CONTENT_TOO_LARGE',
+					`The envelope is over ${bound} bytes of JSON`,
+					'Import a smaller document; a type whose documents grow past that waits for collaboration'
+				);
+			}
+			const envObj = arg.envelope as Record<string, unknown> | null | undefined;
+			if (
+				!envObj ||
+				typeof envObj !== 'object' ||
+				envObj.loam_document !== 1 ||
+				typeof envObj.content_version !== 'number' ||
+				!('content' in envObj)
+			) {
+				return kernelFailure(
+					'VALIDATION_ERROR',
+					'The envelope is not a document export: it needs loam_document 1, content_version and content',
+					'Pass what document-export answered'
+				);
+			}
+		}
+		let typeId = arg.type;
+		if (name === 'document-move') {
+			const rec = await documents.find(arg.document, name, context);
+			if ('success' in rec) return rec;
+			typeId = rec.type;
+		}
+		const at = targetScope(arg.project);
+		if ('success' in at) return at;
+		const type = typeOf(typeId);
+		if ('success' in type) return type;
+		if (name === 'document-import') {
+			const envObj = arg.envelope as Record<string, unknown>;
+			if (envObj.type !== type.id) {
+				return kernelFailure(
+					'DOCUMENT_TYPE_MISMATCH',
+					`The envelope holds a '${String(envObj.type).slice(0, 64)}', not a '${type.id}'`,
+					'Import it as the type it was exported from'
+				);
+			}
+			if ((envObj.content_version as number) > type.contentVersion) {
+				return kernelFailure(
+					'DOCUMENT_IMPORT_VERSION_NEWER',
+					`The envelope's content is version ${envObj.content_version}, newer than this app's ${type.contentVersion}`,
+					`Update the app '${type.instance}', then import it again`
+				);
+			}
+			if (type.declared.import_command === undefined) {
+				return kernelFailure(
+					'DOCUMENT_IMPORT_UNAVAILABLE',
+					`The type '${type.id}' declares no import command`,
+					`Ask the owner of '${type.instance}' to declare import_command`
+				);
+			}
+		}
+		const refused = checkTargetAndType(type, at);
+		if (refused) return refused;
+		if (
+			name === 'document-create' &&
+			arg.template !== undefined &&
+			!type.declared.templates.some((candidate) => candidate.id === arg.template)
+		) {
+			return kernelFailure(
+				'DOCUMENT_TEMPLATE_UNKNOWN',
+				`The type '${type.id}' has no template '${String(arg.template)}'`,
+				'List its templates with document-type-list'
+			);
+		}
+		return undefined;
+	}
+
+	if (name === 'document-list') {
+		const call = context as { caller?: string; scope?: ScopeV1 };
+		const here = call.scope ?? { workspace: ws };
+		const named = arg.project;
+		if (
+			call.caller !== undefined &&
+			named !== undefined &&
+			(named === 'all' ||
+				(named === null
+					? here.project !== undefined
+					: named !== here.project &&
+						(here.project === undefined || named !== scope.projects.get(here.project)?.slug)))
+		) {
+			return kernelFailure(
+				'SCOPE_NOT_GRANTED',
+				'An app lists documents only in the scope it runs in',
+				"Call document-list with no project: scope is the shell's"
+			);
+		}
+		if (named !== 'all') {
+			const at = targetScope(named);
+			return 'success' in at ? at : undefined;
+		}
+		return undefined;
+	}
+
+	if (name === 'document-link-add') {
+		const from = await documents.find(arg.from, name, context);
+		if ('success' in from) return from;
+		const to = await documents.find(arg.to, 'document-link-list', context);
+		return 'success' in to ? to : undefined;
+	}
+
+	if (name === 'document-link-remove') {
+		const link =
+			typeof arg.link === 'string'
+				? await store.get<{ workspace: string; from: string; to: string }>(
+						'document-link',
+						arg.link
+					)
+				: undefined;
+		if (!link || link.workspace !== ws) return kit.documentNotFound();
+		// Same order as `document-link-remove`'s handler: check `to` before `from` so a trashed source is only
+		// revealed once the caller may see both ends (documents specification, 4.2).
+		const to = await documents.find(link.to, 'document-link-list', context);
+		if ('success' in to) return to;
+		const from = await documents.find(link.from, name, context);
+		return 'success' in from ? from : undefined;
+	}
+
+	if (name === 'shell-open') {
+		const target = arg.target as ResourceLinkV2 | undefined;
+		if (!target) return undefined;
+		const caller = (context as { caller?: string }).caller;
+		if (
+			caller !== undefined &&
+			caller !== deps.state?.activeApp() &&
+			caller !== (await refs?.editorOwner?.())
+		) {
+			return kernelFailure(
+				'SHELL_OPEN_NOT_ACTIVE',
+				'This app is not the one the person is using',
+				'Only the active app or active document editor may call shell-open'
+			);
+		}
+		if (target.scope.workspace !== ws) {
+			return kernelFailure(
+				'SCOPE_MISMATCH',
+				'That target is in another workspace',
+				'Open targets in the active workspace'
+			);
+		}
+		const targetProject = target.kind === 'project' ? target.project : target.scope.project;
+		if (caller !== undefined) {
+			const levels: readonly string[] = apps.port(caller).manifest.app?.scope_levels ?? [
+				'workspace',
+			];
+			if (targetProject !== undefined && !levels.includes('project')) {
+				return kernelFailure(
+					'SCOPE_NOT_GRANTED',
+					'This app opens nothing in a project',
+					'Open a workspace-level target'
+				);
+			}
+			if (
+				targetProject !== undefined &&
+				(kit.canOpen(apps, scope, caller, targetProject) !== undefined ||
+					!scope.allows(actor, { ...target.scope, project: targetProject }))
+			) {
+				return projectNotFound();
+			}
+		} else if (
+			targetProject !== undefined &&
+			(scope.project(targetProject) === undefined ||
+				!scope.allows(actor, { ...target.scope, project: targetProject }))
+		) {
+			return projectNotFound();
+		}
+		switch (target.kind) {
+			case 'project':
+				return target.scope.project !== undefined && target.scope.project !== target.project
+					? kernelFailure(
+							'SCOPE_MISMATCH',
+							'The project and its scope name two projects',
+							'Give the project once, or the same in both'
+						)
+					: undefined;
+			case 'document': {
+				const rec = await documents.find(target.document, 'document-open', context);
+				return 'success' in rec ? rec : undefined;
+			}
+			case 'app':
+				return kit.canOpen(apps, scope, target.instance, target.scope.project);
+			case 'section':
+				return target.section === 'inbox' && target.path
+					? kit.canOpenInboxTarget({ store, scope, apps: () => apps }, target.path, context, {
+							requireConfirmation: false,
+							scope: target.scope,
+						})
+					: undefined;
+			case 'confirmation':
+				return kit.canOpenInboxTarget(
+					{ store, scope, apps: () => apps },
+					target.notification,
+					context,
+					{
+						requireConfirmation: true,
+						scope: target.scope,
+					}
+				);
+			case 'mounted-ui': {
+				if (!apps.mountedView) {
+					return kernelFailure(
+						'VIEW_RESOURCE_UNAVAILABLE',
+						'This shell serves no mounted view yet',
+						'Open the instance with kind app'
+					);
+				}
+				const summary = apps
+					.summaries()
+					.find((candidate) => candidate.instance === target.instance);
+				if (summary?.kind !== 'mounted' || summary.state === 'refused') {
+					return kernelFailure(
+						'APP_NOT_FOUND',
+						`There is no mounted instance '${target.instance}'`,
+						'Open a mounted instance this deployment lists'
+					);
+				}
+				const off = kit.disabledRefusal(scope, target.instance);
+				if (off) return off;
+				if (!scope.opensIn(target.instance, summary.scopeLevels, target.scope.project)) {
+					return kernelFailure(
+						'SCOPE_PROJECT_REQUIRED',
+						target.scope.project === undefined
+							? 'Open a project first'
+							: `The app '${target.instance}' is not available in this project`,
+						'Run scope-set'
+					);
+				}
+				return undefined;
+			}
+		}
+	}
+
+	if (name === 'project-create') {
+		if (typeof arg.name === 'string' && (arg.name.trim() === '' || arg.name.length > 80)) {
+			return kernelFailure(
+				'PROJECT_NAME_INVALID',
+				'A project name is 1 to 80 characters',
+				'Give the project a shorter, nonempty name'
+			);
+		}
+		const slug =
+			typeof arg.slug === 'string'
+				? arg.slug
+				: typeof arg.name === 'string'
+					? slugOf(arg.name)
+					: '';
+		if (!PROJECT_SLUG.test(slug)) {
+			return kernelFailure(
+				'PROJECT_SLUG_INVALID',
+				`'${slug.slice(0, 64)}' is not a project slug`,
+				'Use 1 to 63 lower-case letters, digits and inner hyphens, other than all'
+			);
+		}
+		if (slug === 'all' || scope.projects.all().some((project) => project.slug === slug)) {
+			return kernelFailure(
+				'PROJECT_SLUG_UNAVAILABLE',
+				"That slug can't be used. Choose another",
+				'Choose another slug; a slug cannot change once created'
+			);
+		}
+		return undefined;
+	}
+
+	const settingSections = refs?.settings?.()?.sections?.();
+	if ((name === 'setting-set' || name === 'setting-reset') && settingSections) {
+		const section = typeof arg.section === 'string' ? arg.section : undefined;
+		const key = typeof arg.key === 'string' ? arg.key : undefined;
+		if (section !== undefined) {
+			const known = settingSections.find((entry) => entry.fullId === section);
+			if (!known) {
+				return kernelFailure(
+					'SETTING_NOT_FOUND',
+					`There is no setting section '${section}'`,
+					'List the sections and their keys with setting-schema-get'
+				);
+			}
+			if (key !== undefined) {
+				const declared = Object.hasOwn(known.section.schema.properties, key)
+					? known.section.schema.properties[key]
+					: undefined;
+				if (!declared) {
+					return kernelFailure(
+						'SETTING_NOT_FOUND',
+						`There is no setting '${key}' in '${section}'`,
+						'List the sections and their keys with setting-schema-get'
+					);
+				}
+				const levels = declared.levels ?? known.section.levels;
+				if (typeof arg.level === 'string' && !levels.includes(arg.level)) {
+					return kernelFailure(
+						'SETTING_LEVEL_UNAVAILABLE',
+						`'${known.fullId}.${key}' cannot be set at ${arg.level} level`,
+						`Set it at ${levels.join(' or ')} level`,
+						{ details: { levels: [...levels] } }
+					);
+				}
+			}
+		}
+		return undefined;
+	}
+
+	if ((name === 'app-get' || name === 'app-command-list') && typeof arg.instance === 'string') {
+		const found = apps.detail(arg.instance);
+		if (!found.success) return found as CommandResult<never>;
+		return undefined;
+	}
+
+	if (name === 'app-instance-refresh' && typeof arg.instance === 'string') {
+		const off = kit.disabledRefusal(scope, arg.instance);
+		if (off) return off;
+		if (!apps.instances().some((row) => row.instance === arg.instance)) {
+			return kernelFailure(
+				'APP_NOT_FOUND',
+				`No mounted instance '${arg.instance}' is deployed`,
+				'List the mounted instances with app-instance-list'
+			);
+		}
+	}
+
+	if (name === 'notification-read' || name === 'notification-archive') {
+		const person =
+			(actor?.kind === 'human'
+				? actor.id
+				: actor?.kind === 'agent'
+					? actor.onBehalfOf
+					: undefined) ?? (deps.identity?.mode === 'provider' ? undefined : 'local');
+		if (person === undefined) {
+			return kernelFailure(
+				'HUMAN_REQUIRED',
+				'No one is signed in, so there is no inbox here',
+				'Sign in, then try again'
+			);
+		}
+		if (typeof arg.notification === 'string') {
+			documents.order(context, 'record:notification')?.read();
+			documents.order(context, 'record:confirmation')?.read();
+			const row = await store.get<NotificationV1 & { person?: string; workspace?: string }>(
+				'notification',
+				arg.notification
+			);
+			if (
+				!row ||
+				row.person !== person ||
+				row.workspace !== ws ||
+				!NOTICE_ID.test(row.id) ||
+				!scope.allows(actor, row.scope)
+			) {
+				return kernelFailure(
+					'NOTIFICATION_NOT_FOUND',
+					`You have no notice '${arg.notification}'`,
+					'List your notices with notification-list'
+				);
+			}
+			const now = context.clock?.now() ?? deps.clock?.now() ?? Date.now();
+			if (
+				row.kind === 'confirmation' &&
+				row.confirmation?.state === 'pending' &&
+				now < row.confirmation.expiresAt
+			) {
+				return kernelFailure(
+					'HUMAN_REQUIRED',
+					'A confirmation waiting for the person is read or archived only by the person',
+					'Tell the person it is in their inbox'
+				);
+			}
+			return undefined;
+		}
+		return arg.all === true
+			? undefined
+			: kernelFailure(
+					'VALIDATION_ERROR',
+					'all must be true',
+					'Pass { all: true }, or name one notice with { notification }'
+				);
+	}
+
+	return undefined;
+}

@@ -28,7 +28,8 @@ import {
 import { kernelFailure } from '../errors.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import { personOf } from '../scope/access.js';
-import { canOpen } from '../scope/main-state.js';
+import { canOpenInboxTarget } from '../scope/inbox-target.js';
+import { canOpen, disabledRefusal } from '../scope/main-state.js';
 import { sessionActor } from '../scope/middleware.js';
 import { isOwner, teamListed } from '../scope/owners.js';
 import type { ScopeV1 } from '../scope/records.js';
@@ -451,6 +452,13 @@ export interface CopilotWiringRefs {
 				refusesAgent(name: string, input: unknown): boolean;
 				copilotTurnLimits(): CopilotTurnLimitsV1;
 				copilotSessionDays?(): number;
+				sections?(): readonly {
+					fullId: string;
+					section: {
+						levels: readonly string[];
+						schema: { properties: Record<string, { levels?: readonly string[] } | undefined> };
+					};
+				}[];
 		  }
 		| undefined;
 	autonomy(): Pick<Autonomy, 'resolveFor'>;
@@ -470,6 +478,8 @@ export interface CopilotWiringRefs {
 	deferredToServer?(name: string, input: unknown, context: CommandContext): boolean;
 	/** True only on a live hosted browser with `copilotCall` (false during replay). */
 	canWithdrawServer?(): boolean;
+	/** Active document editor owner for `shell-open` preflight (#3577). */
+	editorOwner?(): Promise<string | null> | undefined;
 }
 
 async function readContent(
@@ -670,35 +680,37 @@ export function copilotPartsOf(
 	documents: DocumentCheck,
 	refs: CopilotWiringRefs
 ): CopilotParts {
+	const { apps, scope } = deps;
+	const now = () => deps.clock?.now() ?? Date.now();
 	return create({
 		providerMissing: () =>
 			refs.isDesktop?.() || deps.host === 'desktop' ? DESKTOP_PROVIDER_MISSING : undefined,
 		store: deps.store,
-		workspace: deps.scope.workspace.id,
+		workspace: scope.workspace.id,
 		options: deps.copilot,
 		kit: DOCUMENT_KIT,
 		isMutation: deps.isMutation,
-		isMounted: (name) => deps.apps().owners.get(name)?.recorded === true,
-		instanceOf: (name) => deps.apps().owners.get(name)?.instance,
+		isMounted: (name) => apps().owners.get(name)?.recorded === true,
+		instanceOf: (name) => apps().owners.get(name)?.instance,
 		// 7.3: a unit's submit names its server's tool; the shell's name for it is the instance's own.
 		commandOfTool: (instance, tool) => {
-			for (const [name, owner] of deps.apps().owners)
+			for (const [name, owner] of apps().owners)
 				if (owner.recorded && owner.instance === instance && owner.tool === tool) return name;
 			return undefined;
 		},
 		// 4.5 and 5.1: the entry's `labels`, whether it names the command, and the deployer's words for the instance.
-		mountOf: (name) => mountOf(deps.apps(), name),
+		mountOf: (name) => mountOf(apps(), name),
 		// 5.3: a native or view app whose `http` grant is served.
-		holdsHttp: (name) => holdsGrant(deps.apps(), name, 'http'),
+		holdsHttp: (name) => holdsGrant(apps(), name, 'http'),
 		instanceHoldsHttp: (instance) => {
-			const detail = deps.apps().detail(instance);
+			const detail = apps().detail(instance);
 			return (
 				detail.success === true &&
 				(detail.data?.grants ?? []).some((each) => each.name === 'http' && each.served)
 			);
 		},
 		// B1: a shell read listing a mounted catalog carries its servers' words.
-		mountWordsOf: (name, input, result) => mountWordsIn(deps.apps(), name, input, result),
+		mountWordsOf: (name, input, result) => mountWordsIn(apps(), name, input, result),
 		agentCommands: () => deps.agentCommands?.() ?? [],
 		// A kernel always gives it; a test of `late/` alone has no copilot, so its calls fail closed.
 		callAsCopilot: (name, input, trace, scope, agent) =>
@@ -715,23 +727,39 @@ export function copilotPartsOf(
 		// A write whose own handler refuses every agent with its hand-off reaches that handler (phase 4's 3.2, F2).
 		handlerRefuses: (name, input) =>
 			refs.settings()?.refusesAgent(name, input) === true ||
-			membersHandOff(name, input, (slug) => teamListed(deps.scope.workspaceApps.all(), slug)),
+			membersHandOff(name, input, (slug) => teamListed(scope.workspaceApps.all(), slug)),
 		enterable: (context) =>
-			deps.scope.allows(
+			scope.allows(
 				context.actor as AccessActorV1,
 				(context as { scope?: ScopeV1 }).scope ?? {
-					workspace: deps.scope.workspace.id,
+					workspace: scope.workspace.id,
 				}
 			),
 		internal: (name) => INTERNAL_COMMANDS.includes(name),
 		digest: async (value) => refs.digest(value),
-		now: () => deps.clock?.now() ?? Date.now(),
+		now,
 		person: () => personOf({ actor: sessionActor(deps.auth, deps.clock) }),
 		// Phase 5's enforcement (its 6.1), over phase 4's autonomy and confirmations, built below.
 		resolve: (name, context) => refs.autonomy().resolveFor(name, context),
-		heldBy: (name) => heldByOf(name, refs.definitionOf(name), deps.apps()),
+		heldBy: (name) => heldByOf(name, refs.definitionOf(name), apps()),
 		// A mounted instance that does not serve the call's project refuses before any question (6.1's order, B7).
-		preflight: (name, context) => mountPreflight(name, context, deps.apps(), deps.scope),
+		preflight: (name, context) => mountPreflight(name, context, apps(), scope),
+		// Lazy shell resource preflight (#3577), dynamically loaded from `late/` on first agent/MCP shell call.
+		shellPreflight: (name, input, context) =>
+			import('./shell-preflight.js').then(
+				(mod) =>
+					mod.runShellPreflight(name, input, context, [
+						deps,
+						documents,
+						refs,
+						DOCUMENT_KIT,
+						canOpen,
+						disabledRefusal,
+						documentNotFound,
+						canOpenInboxTarget,
+					]),
+				() => undefined
+			),
 		journaled: (name, context) => deps.journaled?.(name, context) ?? true,
 		declares: (name) => refs.confirmPromptOf(name) !== undefined,
 		personSession: refs.personSession,
@@ -743,28 +771,23 @@ export function copilotPartsOf(
 			// Serialize with the person's confirmation writes so a reshow batch and its observe swap
 			// are never observed mid-transition (#2307).
 			return refs.confirmations().chain(person, () =>
-				readerCard(deps.store, deps.scope, () => deps.clock?.now() ?? Date.now(), {
-					heldBy: (name) => heldByOf(name, refs.definitionOf(name), deps.apps()),
+				readerCard(deps.store, scope, now, {
+					heldBy: (name) => heldByOf(name, refs.definitionOf(name), apps()),
 					declares: (name) => refs.confirmPromptOf(name) !== undefined,
 				})(id, person, options)
 			);
 		},
-		allows: (actor, scope) => deps.scope.allows(actor as AccessActorV1, scope),
+		allows: (actor, target) => scope.allows(actor as AccessActorV1, target),
 		pendingAsked: (person, traceId) => {
 			if (traceId !== undefined) deps.recordOrder?.(traceId, 'record:confirmation')?.read();
-			return pendingAskedOf(
-				deps.store,
-				deps.scope.workspace.id,
-				person,
-				deps.clock?.now() ?? Date.now()
-			);
+			return pendingAskedOf(deps.store, scope.workspace.id, person, now());
 		},
 		// By the session and turn the kernel stored on each, or one id; with no call, on the kernel's clock (3.5).
 		withdraw: (context, match, person) =>
 			refs
 				.confirmations()
 				.withdraw(
-					context ?? ({ clock: { now: () => deps.clock?.now() ?? Date.now() } } as CommandContext),
+					context ?? ({ clock: { now } } as CommandContext),
 					withdrawalMatch(match),
 					person
 				),
@@ -778,36 +801,31 @@ export function copilotPartsOf(
 				context ??
 					({
 						actor: sessionActor(deps.auth, deps.clock),
-						clock: { now: () => deps.clock?.now() ?? Date.now() },
+						clock: { now },
 					} as CommandContext),
 				signal
 			),
 		turnLimits: () => refs.settings()?.copilotTurnLimits(),
 		runRetentionDays: () => refs.settings()?.copilotSessionDays?.(),
-		knownCommand: (name) => refs.definitionOf(name) !== undefined || deps.apps().owners.has(name),
-		specialists: () => [
-			...(deps.apps().specialists?.() ?? []),
-			...(refs.packs?.().specialists() ?? []),
-		],
-		canOpenApp: (instance, project) =>
-			canOpen(deps.apps(), deps.scope, instance, project) === undefined,
-		resolveProject: (ref) => deps.scope.project(ref)?.id,
-		isProjectActive: (id) => deps.scope.projects.get(id)?.status === 'active',
+		knownCommand: (name) => refs.definitionOf(name) !== undefined || apps().owners.has(name),
+		specialists: () => [...(apps().specialists?.() ?? []), ...(refs.packs?.().specialists() ?? [])],
+		canOpenApp: (instance, project) => canOpen(apps(), scope, instance, project) === undefined,
+		resolveProject: (ref) => scope.project(ref)?.id,
+		isProjectActive: (id) => scope.projects.get(id)?.status === 'active',
 		provider: deps.identity?.mode === 'provider',
 		gated: deps.gated === true,
-		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
-		agentMemberOf: (id) => deps.scope.agents?.get(id),
+		isOwner: (person, call) => isOwner(scope.membershipOf(call), person),
+		agentMemberOf: (id) => scope.agents?.get(id),
 		ownerOf: (name) => {
-			const owner = deps.apps().owners.get(name);
+			const owner = apps().owners.get(name);
 			return owner ? { instance: owner.instance, app: owner.app } : undefined;
 		},
 		isAppReady: (instance) =>
-			deps
-				.apps()
+			apps()
 				.summaries()
 				.some((app) => app.instance === instance && app.state === 'ready'),
-		projectSlugOf: (projectId) => deps.scope.projects.get(projectId)?.slug,
-		packSkills: (scope, text) => refs.packs?.().skillsFor(scope, text) ?? [],
+		projectSlugOf: (projectId) => scope.projects.get(projectId)?.slug,
+		packSkills: (target, text) => refs.packs?.().skillsFor(target, text) ?? [],
 		...(refs.deferredToServer ? { deferredToServer: refs.deferredToServer } : {}),
 		...(refs.canWithdrawServer ? { canWithdrawServer: refs.canWithdrawServer } : {}),
 	});
