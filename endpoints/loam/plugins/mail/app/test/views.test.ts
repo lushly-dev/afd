@@ -31,11 +31,13 @@ describe('routes', () => {
 			'thread/12',
 			'search',
 			'operation/4',
+			'waiting',
 		])
 			expect(pathOf(routeOf(path))).toBe(path);
 		expect(routeOf('mailbox/9/snoozed')).toEqual({ view: 'mailbox', mailbox: 9, snoozed: true });
 		expect(routeOf('thread/12')).toEqual({ view: 'thread', thread: 12 });
 		expect(routeOf('operation/4')).toEqual({ view: 'operation', operation: 4 });
+		expect(routeOf('waiting')).toEqual({ view: 'waiting' });
 		for (const other of [
 			undefined,
 			'',

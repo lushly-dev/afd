@@ -1,4 +1,4 @@
-/** The amendment's grant (5.1) as F7a to F7c build it, and what it must never hold, for the manifest's tests. */
+/** The amendment's grant (5.1) as F7a to F7e build it, and what it must never hold, for the manifest's tests. */
 
 /** The reads of the amendment's 5.1 that the engine has today (E1's and E5's join with their steps). */
 export const READS = [
@@ -25,7 +25,7 @@ export const READS = [
 	'mail-replyset-preview',
 ];
 
-/** F7c's changes of 4.1 and the operations' Undo, Resume and Cancel: for the app alone (5.2, M49). */
+/** F7c's changes of 4.1, Undo/Resume/Cancel, and F7e's dismissals/withdrawals: for the app alone (5.2, M49). */
 export const CHANGES = [
 	'mail-selection-create',
 	'mail-archive',
@@ -35,6 +35,10 @@ export const CHANGES = [
 	'mail-operation-undo',
 	'mail-operation-resume',
 	'mail-operation-cancel',
+	'mail-operation-dismiss',
+	'mail-sender-dismiss',
+	'mail-record-withdraw',
+	'mail-story-dismiss',
 ];
 
 /** F6's reply: the copilot drafts too (5.2). The send, and F7c's approval in place, are held for a person (5.3). */

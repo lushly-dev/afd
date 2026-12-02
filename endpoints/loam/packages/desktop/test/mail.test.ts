@@ -71,7 +71,7 @@ const MAIL_APP_READS = [
 	'mail-replyset-preview',
 ];
 
-/** The changes the mail app makes, each exposed to apps alone (its amendment, 5.2 and M49; step F7c). */
+/** The changes the mail app makes, each exposed to apps alone (its amendment, 5.2 and M49; steps F7c and F7e). */
 const MAIL_APP_CHANGES = [
 	'mail-selection-create',
 	'mail-archive',
@@ -81,6 +81,10 @@ const MAIL_APP_CHANGES = [
 	'mail-operation-undo',
 	'mail-operation-resume',
 	'mail-operation-cancel',
+	'mail-operation-dismiss',
+	'mail-sender-dismiss',
+	'mail-record-withdraw',
+	'mail-story-dismiss',
 ];
 
 /** The entry the mail README's step 4 gives, with this run's port and token, the mail app beside it, and the model. */
@@ -282,12 +286,13 @@ async function until<T>(
 	}
 }
 
-type MailAction = 'found' | 'ready' | 'sent' | 'type' | 'press' | 'state';
+type MailAction = 'found' | 'ready' | 'sent' | 'type' | 'press' | 'enabled' | 'text' | 'state';
 
 /**
  * Acts in the page on the mail app's main surface, `mail-reply`, found through every shadow root: whether it is there,
  * its To once a thread is ready, its notice once sent, a value typed into one of its fields as the person's input
- * event, or a press of one of its buttons. The shell's policy runs no `eval`, so each action is named here.
+ * event, a press of one of its buttons, whether a control is enabled, or its text. The shell's policy runs no `eval`,
+ * so each action is named here.
  */
 function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T | undefined> {
 	return bounded(`the mail app's ${action}`, () =>
@@ -305,14 +310,29 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 				const reply = deep(document, 'mail-reply') as
 					| (HTMLElement & { phase?: string; to?: string; noticeText?: string })
 					| null;
-				if (action === 'state')
+				if (action === 'state') {
+					const waiting = [...(reply?.shadowRoot?.querySelectorAll('.waiting') ?? [])].map(
+						(item) => ({
+							text: (item.textContent ?? '').replace(/\s+/g, ' ').trim(),
+							approve: item.querySelector('.approve')?.getAttribute('aria-label') ?? null,
+							approveDisabled: Boolean(
+								(item.querySelector('.approve') as (HTMLElement & { disabled?: boolean }) | null)
+									?.disabled || item.querySelector('.approve')?.hasAttribute('disabled')
+							),
+						})
+					);
+					const outcomes = [...(reply?.shadowRoot?.querySelectorAll('.outcomes li') ?? [])].map(
+						(item) => (item.textContent ?? '').replace(/\s+/g, ' ').trim()
+					);
 					return JSON.stringify({
 						element: reply ? reply.localName : null,
 						upgraded: reply ? reply.matches(':defined') : null,
-						shadow: reply?.shadowRoot ? reply.shadowRoot.innerHTML.slice(0, 400) : null,
 						phase: reply?.phase ?? null,
 						notice: reply?.noticeText ?? null,
+						waiting,
+						outcomes,
 					});
+				}
 				// WebDriver answers `undefined` as `null`.
 				if (!reply) return null;
 				// Found once its template has rendered: the element can be in the page before it is upgraded.
@@ -320,13 +340,19 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 				if (action === 'ready') return reply.phase === 'ready' ? (reply.to ?? '') : null;
 				if (action === 'sent') return reply.phase === 'sent' ? (reply.noticeText ?? '') : null;
 				const target = reply.shadowRoot?.querySelector(selector) as
-					| (HTMLElement & { value?: string })
+					| (HTMLElement & { value?: string; disabled?: boolean })
 					| null;
 				if (!target) return null;
+				if (action === 'enabled')
+					return !target.disabled && !target.hasAttribute('disabled') ? true : null;
+				if (action === 'text') return (target.textContent ?? '').trim();
 				if (action === 'type') {
 					target.value = value;
 					target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-				} else target.click();
+				} else {
+					if (target.disabled || target.hasAttribute('disabled')) return null;
+					target.click();
+				}
 				return true;
 			},
 			action,
@@ -644,6 +670,251 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 		expect(notice).toBe('Sent');
 		const received = await engine.received();
 		expect(received.slice(sentBefore).map((each) => each.to)).toEqual([['bea@example.com']]);
+		expect(await prompts()).toEqual([]);
+		expect(await pending()).toEqual([]);
+	});
+
+	it('A-T5: a change over a guarded account limit returns proposed, Approve confirms or declines in the slot, and its Undo follows the same path', async () => {
+		const inboxHas = async (threadId: number): Promise<boolean> => {
+			const listed = dataOf<{ threads: Array<{ thread: number }> }>(
+				await call('mail-thread-list', { mailbox: 1, limit: 100 })
+			);
+			return listed.threads.some((each) => each.thread === threadId);
+		};
+		expect(await inboxHas(1)).toBe(true);
+
+		dataOf(await call('app-open', { instance: 'mailapp' }));
+		const state = () => inMailApp<string>('state');
+		await until(() => inMailApp<boolean>('found'), 'the mail app', 30_000, state);
+		await type('.thread-id', '1');
+		await press('.open');
+		expect(await until(() => inMailApp<string>('ready'), 'thread 1', 30_000, state)).toBe(
+			'contact1@example.org'
+		);
+
+		// Account 1 is guarded (limits of 0 in `loam-desktop`), so archiving thread 1 returns `proposed`.
+		await press('.thread-changes .change-archive');
+		const declinedProposal = await until(
+			async () => {
+				const listed = dataOf<{
+					operations: Array<{
+						operation: number;
+						command: string;
+						state: string;
+						messages: number;
+					}>;
+				}>(await call('mail-operation-list', { proposed: true }));
+				return listed.operations.find((each) => each.command === 'mail-archive');
+			},
+			'the first archive proposal',
+			30_000,
+			state
+		);
+		expect(declinedProposal).toMatchObject({
+			command: 'mail-archive',
+			state: 'proposed',
+			messages: 1,
+		});
+		const approveOf = (operation: number) =>
+			`.waiting .approve[aria-label="Approve change ${operation}"]`;
+		const dismissOf = (operation: number) =>
+			`.waiting .dismiss[aria-label="Dismiss change ${operation}"]`;
+
+		await until(
+			() => inMailApp<boolean>('enabled', approveOf(declinedProposal.operation)),
+			'Approve to be ready for the archive proposal',
+			30_000,
+			state
+		);
+
+		// First press Approve -> one confirmation with `mail-operation-show`'s preview -> Cancel leaves it waiting.
+		await press(approveOf(declinedProposal.operation));
+		const declinePrompt = await until(
+			async () => (await prompts())[0],
+			'the slot asking to approve the archive',
+			30_000,
+			state
+		);
+		expect(declinePrompt.for).toMatchObject({
+			command: 'mail-operation-approve',
+			preview: {
+				command: 'mail-operation-show',
+				data: {
+					operation: declinedProposal.operation,
+					command: 'mail-archive',
+					preview: { byAccount: [{ account: 1, places: 1 }] },
+				},
+			},
+		});
+		expect(await prompts()).toHaveLength(1);
+		expect(await pending()).toEqual([]);
+
+		dataOf(await call('overlay-dismiss', { overlayId: declinePrompt.overlayId, result: 'cancel' }));
+		await until(async () => ((await prompts()).length === 0 ? true : undefined), 'cancel to clear');
+		await until(
+			async () => {
+				const note = await inMailApp<string>('text', '.waiting .meta');
+				return note === 'Not approved' ? true : undefined;
+			},
+			'the waiting row to say Not approved',
+			30_000,
+			state
+		);
+		const stillWaiting = dataOf<{ state: string }>(
+			await call('mail-operation-show', { operation: declinedProposal.operation, limit: 1 })
+		);
+		expect(stillWaiting.state).toBe('proposed');
+		expect(await inboxHas(1)).toBe(true);
+
+		// Dismiss the declined proposal (`mail-operation-dismiss`), then propose a fresh archive so Loam's R16
+		// 60-second decline window for the same `(caller, command, input)` does not hold the confirm step.
+		await until(
+			() => inMailApp<boolean>('enabled', dismissOf(declinedProposal.operation)),
+			'Dismiss to be ready for the declined archive proposal',
+			30_000,
+			state
+		);
+		await press(dismissOf(declinedProposal.operation));
+		await until(
+			async () => {
+				const shown = dataOf<{ state: string }>(
+					await call('mail-operation-show', { operation: declinedProposal.operation, limit: 1 })
+				);
+				return shown.state === 'dismissed' ? true : undefined;
+			},
+			'the declined archive proposal to be dismissed',
+			30_000,
+			state
+		);
+		await until(
+			() => inMailApp<boolean>('enabled', '.thread-changes .change-archive'),
+			'Archive to be ready after dismissal',
+			30_000,
+			state
+		);
+		await press('.thread-changes .change-archive');
+		const archiveProposal = await until(
+			async () => {
+				const listed = dataOf<{
+					operations: Array<{
+						operation: number;
+						command: string;
+						state: string;
+						messages: number;
+					}>;
+				}>(await call('mail-operation-list', { proposed: true }));
+				return listed.operations.find(
+					(each) => each.command === 'mail-archive' && each.operation !== declinedProposal.operation
+				);
+			},
+			'the second archive proposal',
+			30_000,
+			state
+		);
+		expect(archiveProposal).toMatchObject({
+			command: 'mail-archive',
+			state: 'proposed',
+			messages: 1,
+		});
+
+		// Press Approve on the new proposal -> Confirm runs the archive once and enables Undo.
+		await until(
+			() => inMailApp<boolean>('enabled', approveOf(archiveProposal.operation)),
+			'Approve to be ready for the second archive proposal',
+			30_000,
+			state
+		);
+		await press(approveOf(archiveProposal.operation));
+		const confirmPrompt = await until(
+			async () => (await prompts())[0],
+			'the slot asking again to approve the archive',
+			30_000,
+			state
+		);
+		expect(confirmPrompt.for).toMatchObject({
+			command: 'mail-operation-approve',
+			preview: {
+				command: 'mail-operation-show',
+				data: { operation: archiveProposal.operation, command: 'mail-archive' },
+			},
+		});
+		dataOf(
+			await call('overlay-dismiss', { overlayId: confirmPrompt.overlayId, result: 'confirm' })
+		);
+		await until(
+			() => inMailApp<boolean>('enabled', '.undo'),
+			'Undo to appear after the archive is approved',
+			30_000,
+			state
+		);
+		const archiveDone = dataOf<{ state: string; changed: number }>(
+			await call('mail-operation-show', { operation: archiveProposal.operation, limit: 1 })
+		);
+		expect(archiveDone).toMatchObject({ state: 'done', changed: 1 });
+		expect(await inboxHas(1)).toBe(false);
+
+		// Undo over the guarded account's limit follows the same path: returns `proposed`, then confirms once.
+		await press('.undo');
+		const undoProposal = await until(
+			async () => {
+				const listed = dataOf<{
+					operations: Array<{
+						operation: number;
+						command: string;
+						state: string;
+						undoOf?: number | null;
+					}>;
+				}>(await call('mail-operation-list', { proposed: true }));
+				return listed.operations.find(
+					(each) =>
+						each.command === 'mail-operation-undo' && each.undoOf === archiveProposal.operation
+				);
+			},
+			'the proposed undo',
+			30_000,
+			state
+		);
+		expect(undoProposal).toMatchObject({
+			command: 'mail-operation-undo',
+			state: 'proposed',
+			undoOf: archiveProposal.operation,
+		});
+		await until(
+			() => inMailApp<boolean>('enabled', approveOf(undoProposal.operation)),
+			'Approve to be ready for the proposed undo',
+			30_000,
+			state
+		);
+		await press(approveOf(undoProposal.operation));
+		const undoPrompt = await until(
+			async () => (await prompts())[0],
+			'the slot asking to approve the undo',
+			30_000,
+			state
+		);
+		expect(undoPrompt.for).toMatchObject({
+			command: 'mail-operation-approve',
+			preview: {
+				command: 'mail-operation-show',
+				data: { operation: undoProposal.operation, command: 'mail-operation-undo' },
+			},
+		});
+		expect(await prompts()).toHaveLength(1);
+		expect(await pending()).toEqual([]);
+
+		dataOf(await call('overlay-dismiss', { overlayId: undoPrompt.overlayId, result: 'confirm' }));
+		await until(
+			async () => {
+				const shown = dataOf<{ state: string; changed: number }>(
+					await call('mail-operation-show', { operation: undoProposal.operation, limit: 1 })
+				);
+				return shown.state === 'done' ? shown : undefined;
+			},
+			'the undo to finish',
+			30_000,
+			state
+		);
+		expect(await inboxHas(1)).toBe(true);
 		expect(await prompts()).toEqual([]);
 		expect(await pending()).toEqual([]);
 	});

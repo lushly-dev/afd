@@ -722,6 +722,30 @@ mod with_feature {
                 seven.contains("ada@example.com"),
                 "{seed}: thread 7 is Ada's"
             );
+            // `loam-desktop` guards account 1 (limits of 0) for A-T5; `mail-f-base` keeps defaults.
+            let policy_out = Command::new(program)
+                .args(["mail-policy-show", "{}"])
+                .env("LOAM_MAIL_HOME", &outputs.home)
+                .env(TEST_SECRETS_VAR, &outputs.secrets)
+                .env(TEST_ENDPOINTS_VAR, &outputs.endpoints)
+                .output()
+                .unwrap();
+            assert!(
+                policy_out.status.success(),
+                "{seed}: mail-policy-show failed: {}",
+                String::from_utf8_lossy(&policy_out.stderr)
+            );
+            let policy: Value = serde_json::from_slice(&policy_out.stdout).unwrap();
+            let account_policies = policy["data"]["accounts"].as_array().unwrap();
+            if stranger {
+                assert_eq!(account_policies.len(), 1, "{seed}: {policy}");
+                assert_eq!(account_policies[0]["account"], 1);
+                assert_eq!(account_policies[0]["policy"]["changePerCall"], 0);
+                assert_eq!(account_policies[0]["policy"]["trashPerCall"], 0);
+                assert_eq!(account_policies[0]["policy"]["trashPerDay"], 0);
+            } else {
+                assert!(account_policies.is_empty(), "{seed}: {policy}");
+            }
             drop(child);
         }
     }

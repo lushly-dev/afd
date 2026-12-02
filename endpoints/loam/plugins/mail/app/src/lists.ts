@@ -37,7 +37,11 @@ export interface StatusAccount {
 /** `mail-status`'s result, the parts the app reads. */
 export interface Status {
 	accounts: StatusAccount[];
-	screening?: { ready?: boolean; queue?: { senders?: number; messages?: number } };
+	screening?: {
+		ready?: boolean;
+		queue?: { senders?: number; messages?: number } | null;
+		suggestionsWaiting?: number;
+	};
 	operations?: { proposed?: number; running?: number; stopped?: number };
 	outbound?: { sending?: number; unknown?: number };
 	work?: unknown;
@@ -194,6 +198,11 @@ export function summaryOf(status: Status | null, addresses: ReadonlyMap<number, 
 	const proposed = status.operations?.proposed ?? 0;
 	if (proposed > 0)
 		lines.push(`${plural(proposed, 'change waits', 'changes wait')} for your approval`);
+	const suggestions = status.screening?.suggestionsWaiting ?? 0;
+	if (suggestions > 0)
+		lines.push(
+			`${plural(suggestions, 'sender suggestion waits', 'sender suggestions wait')} for your decision`
+		);
 	const running = status.operations?.running ?? 0;
 	if (running > 0) lines.push(`${plural(running, 'change is', 'changes are')} running`);
 	const stopped = status.operations?.stopped ?? 0;
@@ -266,6 +275,13 @@ export class Lists {
 
 	get limits(): string[] {
 		return policyOf(this.policy);
+	}
+
+	/** How many proposals and sender suggestions wait for the person in V6 (`mail-status`). */
+	get waitingCount(): number {
+		return (
+			(this.status?.operations?.proposed ?? 0) + (this.status?.screening?.suggestionsWaiting ?? 0)
+		);
 	}
 
 	/** The title of the list on screen. */

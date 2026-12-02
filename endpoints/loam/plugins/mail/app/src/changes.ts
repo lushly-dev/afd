@@ -9,7 +9,7 @@
  */
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
-import { type Explained, explain, type UndoRefusal } from './errors.js';
+import { type Explained, explain, type Offer, type UndoRefusal } from './errors.js';
 import type { MailboxItem, Status } from './lists.js';
 import type { MailClient } from './reply.js';
 import type { Route } from './routes.js';
@@ -59,12 +59,37 @@ export interface Scope {
 	query: Record<string, unknown>;
 }
 
+/** One mailbox's or destination's place count in `mail-operation-show`'s preview. */
+export interface PreviewPlace {
+	account?: number;
+	mailbox?: number;
+	provider?: string;
+	role?: string;
+	name?: { text?: string; trust?: string } | null;
+	places?: number;
+}
+
+/** A proposal's preview in `mail-operation-show`: where it acts, by account, mailbox and class, and its digest. */
+export interface ProposalPreview {
+	approvable?: boolean;
+	refused?: { code?: string; message?: string; retryable?: boolean } | null;
+	proposal?: number;
+	digest?: string;
+	byAccount?: Array<{ account: number; provider?: string; places: number }>;
+	byMailbox?: PreviewPlace[];
+	destinations?: PreviewPlace[];
+	byClass?: Record<string, number>;
+	knownSenders?: { messages?: number; senders?: number } | null;
+	unreturned?: number;
+}
+
 /** The fields of an operation (`mail-operation-show`, a change's result) the app reads. */
 export interface OperationData {
 	operation: number;
 	command: string;
 	state: string;
 	asked?: Record<string, unknown> | null;
+	query?: { trust?: string; written?: unknown } | null;
 	messages?: number;
 	places?: number;
 	changed?: number;
@@ -77,9 +102,11 @@ export interface OperationData {
 	error?: string | null;
 	proposal?: {
 		why?: string;
-		proposer?: { kind?: string; name?: string | null } | null;
+		proposedAt?: number;
+		expiresAt?: number;
+		proposer?: { kind?: string; token?: string | null; name?: string | null } | null;
 	} | null;
-	preview?: { digest?: string; approvable?: boolean } | null;
+	preview?: ProposalPreview | null;
 }
 
 /** A proposal of the person's own action, offered for approval where it was made. */
@@ -101,6 +128,7 @@ export interface Outcome {
 	operation: number | null;
 	text: string;
 	tone: 'info' | 'success' | 'danger';
+	offer?: Offer;
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -270,17 +298,21 @@ export class Changes {
 	readonly #changed: () => void;
 	/** Counts choices: a new one (or a view left) makes an action still reading the last one change nothing. */
 	#choice = 0;
+	/** Bumped on every user-initiated action or settlement so an in-flight background refresh drops stale results. */
+	#action = 0;
 	/** One read of what waits at a time; one asked meanwhile runs once after it. */
 	#refreshing: Promise<void> | null = null;
 	#refreshAgain = false;
 	/** The proposals this app has seen end here (approved, dismissed, expired): a late read never offers one again. */
 	readonly #settled = new Set<number>();
+	/** Optional predicate reporting another view (V6) is mid-action so Changes does not overlap it. */
+	#otherBusy: () => boolean = () => false;
 
 	/** The operations the last action made, for Undo (section 7): until the next action. */
 	last: number[] = [];
 	outcomes: Outcome[] = [];
 	waiting: Waiting[] = [];
-	/** True while an action, an approval or a read of what waits runs: every action is off meanwhile. */
+	/** True while an action or an approval runs: every action is off meanwhile. */
 	busy = false;
 	/** "All of these": one selection per account, with the total the person sees. */
 	selected: Part[] = [];
@@ -288,6 +320,15 @@ export class Changes {
 	constructor(client: MailClient, changed: () => void = () => {}) {
 		this.#client = client;
 		this.#changed = changed;
+	}
+
+	/** Registers a peer busy check (such as V6's `acting`) so inline changes never overlap a V6 action. */
+	guardWith(otherBusy: () => boolean): void {
+		this.#otherBusy = otherBusy;
+	}
+
+	get #locked(): boolean {
+		return this.busy || this.#otherBusy();
 	}
 
 	/** How many messages "all of these" chose. */
@@ -307,7 +348,7 @@ export class Changes {
 	 * sent as `expectedCount`. Says what failed, if anything did.
 	 */
 	async selectAll(scopes: readonly Scope[]): Promise<Explained | null> {
-		if (this.busy) return null;
+		if (this.#locked) return null;
 		const choice = ++this.#choice;
 		this.#busy(true);
 		const selected: Part[] = [];
@@ -378,7 +419,7 @@ export class Changes {
 	 * "all of these" when made, else `picks`. A choice changed while its picks were read changes nothing.
 	 */
 	async perform(change: Change, picks: readonly Chosen[]): Promise<void> {
-		if (this.busy) return;
+		if (this.#locked) return;
 		const choice = this.#choice;
 		this.#busy(true);
 		try {
@@ -399,7 +440,7 @@ export class Changes {
 
 	/** Makes `change` of `parts`, one call each, none spanning accounts. A new action: Undo then undoes this one. */
 	async apply(change: Change, parts: readonly Part[], leftOut = 0): Promise<void> {
-		if (this.busy) return;
+		if (this.#locked) return;
 		this.#busy(true);
 		try {
 			await this.#apply(change, { parts: [...parts], leftOut, cut: 0 });
@@ -457,7 +498,7 @@ export class Changes {
 
 	/** Undo: undoes every operation the last action made. The undos are not undone in turn. */
 	async undo(): Promise<void> {
-		if (this.busy || this.last.length === 0) return;
+		if (this.#locked || this.last.length === 0) return;
 		this.#busy(true);
 		const operations = this.last;
 		this.last = [];
@@ -474,7 +515,7 @@ export class Changes {
 	 * the proposals list say about the operation (section 8). An operation undone here leaves the last action's Undo.
 	 */
 	async undoOne(operation: number): Promise<Explained | null> {
-		if (this.busy) return null;
+		if (this.#locked) return null;
 		this.#busy(true);
 		this.outcomes = [];
 		try {
@@ -494,7 +535,12 @@ export class Changes {
 		const refusal =
 			result.error?.code === 'INVALID_INPUT' ? await this.refusalOf(operation) : undefined;
 		const said = explain(result, 'undo', refusal);
-		this.outcomes.push({ operation, text: `Not undone: ${said.text}`, tone: 'danger' });
+		this.outcomes.push({
+			operation,
+			text: `Not undone: ${said.text}`,
+			tone: 'danger',
+			...(said.offer === 'waiting' ? { offer: said.offer } : {}),
+		});
 		this.#changed();
 		return said;
 	}
@@ -537,13 +583,76 @@ export class Changes {
 	}
 
 	/**
+	 * Records a proposal settled from V6 (`waiting`): drops it from the inline waiting list, remembers it as settled,
+	 * and keeps an approved non-undo operation available for Undo. When the proposal came from the current action's
+	 * own waiting list (`had`), it joins `last`; otherwise approving another agent's proposal starts a new Undo set
+	 * (section 7: "until the next action").
+	 */
+	settle(operation: number, data?: OperationData): void {
+		this.#action++;
+		const had = this.#isWaiting(operation);
+		this.#drop(operation);
+		this.#settled.add(operation);
+		let updatedLast = false;
+		if (
+			data &&
+			data.state !== 'dismissed' &&
+			data.state !== 'expired' &&
+			data.state !== 'proposed' &&
+			typeof data.undoOf !== 'number'
+		) {
+			if (had) {
+				if (!this.last.includes(operation)) {
+					this.last.push(operation);
+					updatedLast = true;
+				}
+			} else {
+				this.last = [operation];
+				this.outcomes = [{ operation, text: `Approved: ${outcomeOf(data)}`, tone: 'success' }];
+				updatedLast = true;
+			}
+		}
+		if (had || updatedLast) this.#changed();
+	}
+
+	/** Dismisses an open proposal waiting here (`mail-operation-dismiss`, E4). */
+	async dismiss(operation: number): Promise<void> {
+		const waiting = this.waiting.find((each) => each.operation === operation);
+		if (!waiting || waiting.asking || this.#locked) return;
+		this.#busy(true);
+		try {
+			this.#put(operation, { asking: true, notification: null, note: 'Dismissing' });
+			const result = await this.#client.call<OperationData>('mail-operation-dismiss', {
+				operation,
+			});
+			if (result.success && result.data) {
+				this.#ended(operation, result.data);
+				return;
+			}
+			const said = explain(result, 'dismiss');
+			if (said.offer === 'reread') {
+				const shown = await this.#show(operation);
+				if (shown && shown.state !== 'proposed') {
+					this.#ended(operation, shown);
+					return;
+				}
+			}
+			this.#put(operation, { asking: false, note: said.text });
+		} finally {
+			if (this.waiting.some((each) => each.operation === operation && each.asking))
+				this.#put(operation, { asking: false });
+			this.#busy(false);
+		}
+	}
+
+	/**
 	 * Approve: reads the proposal's preview for its digest, then calls the held `mail-operation-approve`, which Loam
 	 * confirms in the slot with the same preview. Its outcome is 5.3's. It holds the busy guard until the person
 	 * answers, so no action interleaves with it.
 	 */
 	async approve(operation: number): Promise<void> {
 		const waiting = this.waiting.find((each) => each.operation === operation);
-		if (!waiting || waiting.asking || this.busy) return;
+		if (!waiting || waiting.asking || this.#locked) return;
 		this.#busy(true);
 		try {
 			this.#put(operation, { asking: true, notification: null, note: 'Reading what it would do' });
@@ -595,41 +704,41 @@ export class Changes {
 	}
 
 	async #refreshOnce(): Promise<void> {
-		if (this.busy || this.waiting.length === 0) return;
-		this.#busy(true);
-		try {
-			for (const waiting of [...this.waiting]) {
+		if (this.#locked || this.waiting.length === 0) return;
+		const action = this.#action;
+		for (const waiting of [...this.waiting]) {
+			if (action !== this.#action || this.#locked) return;
+			if (!this.#isWaiting(waiting.operation)) continue;
+			if (waiting.notification) {
+				const read = await this.#client.call<{
+					state: string;
+					result?: CommandResult<OperationData>;
+				}>('confirmation-get', { notification: waiting.notification });
+				if (action !== this.#action || this.#locked) return;
 				if (!this.#isWaiting(waiting.operation)) continue;
-				if (waiting.notification) {
-					const read = await this.#client.call<{
-						state: string;
-						result?: CommandResult<OperationData>;
-					}>('confirmation-get', { notification: waiting.notification });
-					if (read.success && read.data) {
-						const { state, result } = read.data;
-						if (state === 'confirmed' && result) {
-							await this.#answered(waiting.operation, result);
-							continue;
-						}
-						if (state === 'declined' || state === 'withdrawn') {
-							this.#put(waiting.operation, { notification: null, note: 'Not approved' });
-							continue;
-						}
-						if (state === 'expired') {
-							this.#put(waiting.operation, {
-								notification: null,
-								note: 'The question expired before you answered',
-							});
-							continue;
-						}
-						if (state === 'pending') continue;
+				if (read.success && read.data) {
+					const { state, result } = read.data;
+					if (state === 'confirmed' && result) {
+						await this.#answered(waiting.operation, result, action);
+						continue;
 					}
+					if (state === 'declined' || state === 'withdrawn') {
+						this.#put(waiting.operation, { notification: null, note: 'Not approved' });
+						continue;
+					}
+					if (state === 'expired') {
+						this.#put(waiting.operation, {
+							notification: null,
+							note: 'The question expired before you answered',
+						});
+						continue;
+					}
+					if (state === 'pending') continue;
 				}
-				const shown = await this.#show(waiting.operation, false);
-				if (shown && shown.state !== 'proposed') this.#ended(waiting.operation, shown);
 			}
-		} finally {
-			this.#busy(false);
+			const shown = await this.#show(waiting.operation, false);
+			if (action !== this.#action || this.#locked) return;
+			if (shown && shown.state !== 'proposed') this.#ended(waiting.operation, shown);
 		}
 	}
 
@@ -638,7 +747,11 @@ export class Changes {
 	 * when the proposal no longer waits here, so one outcome is never taken twice. Every settled outcome forgets the
 	 * inbox's confirmation, so it is not read again.
 	 */
-	async #answered(operation: number, result: CommandResult<OperationData>): Promise<void> {
+	async #answered(
+		operation: number,
+		result: CommandResult<OperationData>,
+		action?: number
+	): Promise<void> {
 		if (!this.#isWaiting(operation)) return;
 		if (result.success && result.data) {
 			this.#drop(operation);
@@ -677,7 +790,8 @@ export class Changes {
 		}
 		if (said.offer === 'reread') {
 			// Changed since the person looked, or already decided: read it again.
-			const shown = await this.#show(operation);
+			const shown = await this.#show(operation, action === undefined);
+			if (action !== undefined && (action !== this.#action || this.#locked)) return;
 			if (!shown || !this.#isWaiting(operation)) return;
 			if (shown.state !== 'proposed') {
 				this.#ended(operation, shown);
@@ -733,7 +847,12 @@ export class Changes {
 	): Promise<void> {
 		if (!result.success || !result.data) {
 			const said = explain(result, doing);
-			this.outcomes.push({ operation: null, text: `Not done: ${said.text}`, tone: 'danger' });
+			this.outcomes.push({
+				operation: null,
+				text: `Not done: ${said.text}`,
+				tone: 'danger',
+				...(said.offer === 'waiting' ? { offer: said.offer } : {}),
+			});
 			this.#changed();
 			return;
 		}
@@ -781,6 +900,7 @@ export class Changes {
 	}
 
 	#busy(busy: boolean): void {
+		if (busy) this.#action++;
 		this.busy = busy;
 		this.#changed();
 	}

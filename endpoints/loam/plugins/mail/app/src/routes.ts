@@ -1,8 +1,8 @@
 /**
  * @fileoverview The app's routes (the app's amendment, section 4): each view is a route kept by `context.navigate`, so
  * a reload reopens it and the copilot can open it with `shell-open`. F7a's views: V1's `inbox`, `mailbox/<id>` and
- * `mailbox/<id>/snoozed`, V2's `thread/<id>` and V3's `search`; F7c's V7, `operation/<id>`. No route, or one this app
- * does not know, is the inbox.
+ * `mailbox/<id>/snoozed`, V2's `thread/<id>` and V3's `search`; F7c's V7, `operation/<id>`; F7e's V6, `waiting`. No
+ * route, or one this app does not know, is the inbox.
  */
 
 export type Route =
@@ -10,7 +10,8 @@ export type Route =
 	| { view: 'mailbox'; mailbox: number; snoozed: boolean }
 	| { view: 'thread'; thread: number }
 	| { view: 'search' }
-	| { view: 'operation'; operation: number };
+	| { view: 'operation'; operation: number }
+	| { view: 'waiting' };
 
 const ID = '(\\d{1,15})';
 const MAILBOX = new RegExp(`^mailbox/${ID}(/snoozed)?$`);
@@ -25,6 +26,7 @@ export function routeOf(route: string | undefined | null): Route {
 	const mailbox = MAILBOX.exec(text);
 	if (mailbox) return { view: 'mailbox', mailbox: Number(mailbox[1]), snoozed: !!mailbox[2] };
 	if (text === 'search') return { view: 'search' };
+	if (text === 'waiting') return { view: 'waiting' };
 	const operation = OPERATION.exec(text);
 	if (operation) return { view: 'operation', operation: Number(operation[1]) };
 	return { view: 'inbox' };
@@ -39,6 +41,8 @@ export function pathOf(route: Route): string {
 			return `mailbox/${route.mailbox}${route.snoozed ? '/snoozed' : ''}`;
 		case 'search':
 			return 'search';
+		case 'waiting':
+			return 'waiting';
 		case 'operation':
 			return `operation/${route.operation}`;
 		default:

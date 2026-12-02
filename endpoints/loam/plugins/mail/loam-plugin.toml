@@ -155,6 +155,19 @@ expose = { apps = true }
 [engine.mount.commands."mail-operation-cancel"]
 expose = { apps = true }
 
+# Dismissing proposals, sender suggestions and proposed stories, and withdrawing records (F7e, M49).
+[engine.mount.commands."mail-operation-dismiss"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-sender-dismiss"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-record-withdraw"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-story-dismiss"]
+expose = { apps = true }
+
 # The reply the copilot drafts (phase 5's P5-A9) and the mail app writes.
 [engine.mount.commands."mail-draft-create"]
 expose = { agent = true, palette = true, apps = true }

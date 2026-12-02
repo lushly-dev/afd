@@ -9,7 +9,7 @@ afd_contract = "1.0"
 id = "mailapp"
 title = "Mail"
 version = "0.1.0"
-description = "Read your mail across accounts, search it, archive, move, mark and trash it with Undo, and reply to a thread once you confirm."
+description = "Read your mail across accounts, search it, archive, move, mark and trash it with Undo, review what waits for you, and reply to a thread once you confirm."
 kind = "native"
 domains = ["mailapp"]
 license = "MIT"
@@ -25,10 +25,11 @@ reason = "Reads, changes and sends your mail through your mail engine."
 name = "events"
 reason = "Refreshes what it shows when your mail is changed through Loam."
 
-# The amendment's grant (5.1) as far as F7c builds it: every read the engine has today, the changes of
-# 4.1 and the operations' Undo, Resume and Cancel (F7c), and F6's reply. Each later step adds its own
-# commands. `mail-draft-send` and `mail-operation-approve` are held for a person: Loam asks in the slot
-# with `mail-draft-show`'s and `mail-operation-show`'s preview.
+# The amendment's grant (5.1) as far as F7e builds it: every read the engine has today, the changes of
+# 4.1 and the operations' Undo, Resume and Cancel (F7c), dismissing proposals, suggestions and proposed
+# stories and withdrawing records (F7e), and F6's reply. Each later step adds its own commands.
+# `mail-draft-send` and `mail-operation-approve` are held for a person: Loam asks in the slot with
+# `mail-draft-show`'s and `mail-operation-show`'s preview.
 [[calls]]
 app = "mail"
 commands = [
@@ -54,7 +55,7 @@ commands = [
 	"mail-unsubscribe-show",
 	"mail-replyset-show",
 	"mail-replyset-preview",
-	# changing the mailbox, under the policy (F7c)
+	# changing the mailbox, under the policy (F7c) and removing proposals/claims (F7e)
 	"mail-selection-create",
 	"mail-archive",
 	"mail-label",
@@ -63,6 +64,10 @@ commands = [
 	"mail-operation-undo",
 	"mail-operation-resume",
 	"mail-operation-cancel",
+	"mail-operation-dismiss",
+	"mail-sender-dismiss",
+	"mail-record-withdraw",
+	"mail-story-dismiss",
 	# writing
 	"mail-draft-create",
 	"mail-draft-update",
