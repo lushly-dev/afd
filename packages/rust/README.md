@@ -604,8 +604,15 @@ A command that outlives a request declares `with_task(TaskSupport::Optional)` (o
 extension, `io.modelcontextprotocol/tasks` (`spec/tasks.md`). Only a call to
 that one command on an MCP 2026-07-28 request that declares the extension in its `_meta` becomes
 a task; otherwise `Optional` runs inline and `Required` is JSON-RPC `-32021`, and an `afd-batch` or
-`afd-pipe` step naming a `Required` command fails the whole request. A task can never ask a person:
-registration refuses `task` beside `confirm_prompt`, an approval policy or a `confirmation_mode`.
+`afd-pipe` step naming a `Required` command fails the whole request. By default, registration
+refuses `task` beside `confirm_prompt`, an approval policy or a `confirmation_mode`; opt into
+pending `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task") with
+`CommandRegistry::set_allow_task_input(true)` and `TaskOptions::with_allow_input(true)` so gated
+task commands ask through `input_required` and `tasks/update` (omitting `"tasks"` from
+`_meta["dev.afd/contract"]` until 1.1 lands across all languages). A custom `TaskStore` used with
+`allow_input(true)` must persist the new `TaskRecord` fields (including `input_snapshot`), apply
+every `TaskChange` variant as `TaskRecord::apply` does, and override `apply_update` for atomic
+answers; hosts whose store may not retain validated input leave `allow_input` off.
 The task's owner is the call's principal binding; `tasks/get`, `tasks/update` and `tasks/cancel`
 answer anyone else, an expired task and an unknown id alike with `-32602` "Task not found". The
 handler runs on a fresh context with a `CancellationSignal` (`context.cancellation()`) that fires on

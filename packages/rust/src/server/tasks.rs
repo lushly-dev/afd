@@ -96,16 +96,18 @@ use crate::{CommandContext, CommandDefinition, CommandError};
 
 pub use rmcp::model::TASKS_EXTENSION_ID;
 
+mod input_gate;
+mod input_runner;
 mod runtime;
-pub(crate) use runtime::{
-    declares_tasks, missing_capability, unidentified_callers, without_tasks, TaskRuntime,
-};
+mod wire;
+pub(crate) use runtime::{StartTaskCall, TaskRuntime};
+pub(crate) use wire::{declares_tasks, missing_capability, unidentified_callers, without_tasks};
 
 /// The `CallToolResult` an inline call returns for a command that failed with `error`, as a
 /// task's result holds it (`completed`, with `isError`): for a host's store that ends a task
 /// itself, as one whose process died. `None` only when the result cannot be serialized.
 pub fn failure_result(error: CommandError) -> Option<Map<String, Value>> {
-    runtime::call_tool_result(&crate::failure(error))
+    wire::call_tool_result(&crate::failure(error))
 }
 
 /// A task's default post-completion retention (`TaskOptions::with_ttl_ms`): one hour.
@@ -120,6 +122,10 @@ pub const DEFAULT_TASK_POLL_INTERVAL_MS: u64 = 1_000;
 /// How often a running task's deadlines, progress and the store's cancellation flag are checked
 /// by default: every second.
 pub const DEFAULT_TASK_CHECK_INTERVAL_MS: u64 = 1_000;
+
+/// How long a form question (confirmation or approval) waits in a task (`spec/tasks.md`):
+/// ten minutes.
+pub const DEFAULT_TASK_FORM_TIMEOUT_MS: u64 = 10 * 60_000;
 
 /// The largest result a task keeps by default, in bytes of its JSON: 1 MiB.
 pub const DEFAULT_MAX_TASK_RESULT_BYTES: usize = 1024 * 1024;
@@ -184,14 +190,16 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 // THE RECORD
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// A task's status (SEP-2663). AFD never asks a person in a task, so it is never
-/// `input_required`.
+/// A task's status (SEP-2663).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
     /// The command is running.
     Working,
+    /// The task is waiting for a person's answer via `tasks/update` (pending `tasks` profile 1.1;
+    /// [`TaskOptions::with_allow_input`]).
+    InputRequired,
     /// The command finished with a `CallToolResult`, `isError` included.
     Completed,
     /// The command failed with a JSON-RPC error.
@@ -203,13 +211,134 @@ pub enum TaskState {
 impl TaskState {
     /// Whether the task is finished (`completed`, `failed` or `cancelled`).
     pub fn is_terminal(self) -> bool {
-        self != Self::Working
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
     }
 }
 
-/// One task as a [`TaskStore`] keeps it. It holds no token, no credentials and no input: the
-/// owner's principal binding, the command's name, the status, and the result or error once
-/// finished. Times are milliseconds since the Unix epoch, from the server's clock.
+/// Wire `elicitation/create` entry inside a task's `inputRequests` (`spec/tasks.md`, "Asking a
+/// person in a task").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct TaskInputRequest {
+    /// Always `"elicitation/create"`.
+    pub method: String,
+    /// Elicitation parameters (`mode`, `message`, and either `requestedSchema` or
+    /// `url`/`elicitationId`).
+    pub params: Map<String, Value>,
+}
+
+impl TaskInputRequest {
+    /// Build a form-mode `elicitation/create` request.
+    pub fn form(message: impl Into<String>, requested_schema: Value) -> Self {
+        let mut params = Map::new();
+        params.insert("mode".into(), Value::String("form".into()));
+        params.insert("message".into(), Value::String(message.into()));
+        params.insert("requestedSchema".into(), requested_schema);
+        Self {
+            method: "elicitation/create".into(),
+            params,
+        }
+    }
+
+    /// Build a URL-mode `elicitation/create` request.
+    pub fn url(
+        message: impl Into<String>,
+        url: impl Into<String>,
+        elicitation_id: impl Into<String>,
+    ) -> Self {
+        let mut params = Map::new();
+        params.insert("mode".into(), Value::String("url".into()));
+        params.insert("message".into(), Value::String(message.into()));
+        params.insert("url".into(), Value::String(url.into()));
+        params.insert("elicitationId".into(), Value::String(elicitation_id.into()));
+        Self {
+            method: "elicitation/create".into(),
+            params,
+        }
+    }
+
+    /// The elicitation mode (`"form"` or `"url"`).
+    pub fn mode(&self) -> Option<&str> {
+        self.params.get("mode").and_then(Value::as_str)
+    }
+}
+
+/// A validated elicitation response recorded by `tasks/update` (`TaskChange::InputAnswered`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct TaskInputResponse {
+    /// `"accept"`, `"decline"`, or `"cancel"`.
+    pub action: String,
+    /// Normalized form content (`{"confirm": bool}` or `{"approve": bool}`), omitted for URL mode
+    /// or decline/cancel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Map<String, Value>>,
+}
+
+impl TaskInputResponse {
+    /// Create a validated elicitation response.
+    pub fn new(action: impl Into<String>, content: Option<Map<String, Value>>) -> Self {
+        Self {
+            action: action.into(),
+            content,
+        }
+    }
+}
+
+/// One question waiting for a person's answer in a task (`spec/tasks.md`). Only `request` goes on
+/// the wire under `inputRequests[key]`; `private_state` stays in the store.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct TaskPendingInput {
+    /// Gate name, hyphen, and at least 128 random bits in unpadded base64url (e.g. `confirm-...`).
+    pub key: String,
+    /// The wire `elicitation/create` request sent under `inputRequests[key]`.
+    pub request: TaskInputRequest,
+    /// Server-private state for this question (never sent on the wire).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_state: Option<Map<String, Value>>,
+    /// Epoch milliseconds when this question expires on the server's clock.
+    pub expires_at: i64,
+    /// Set once `InputAnswered` consumes the question so a second `tasks/update` cannot match it,
+    /// while a `tasks/get` just after the update can still observe the stale question until the
+    /// runner resumes `working`.
+    #[serde(default)]
+    pub answered: bool,
+}
+
+impl fmt::Debug for TaskPendingInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaskPendingInput")
+            .field("key", &self.key)
+            .field("mode", &self.request.mode())
+            .field("expires_at", &self.expires_at)
+            .field("answered", &self.answered)
+            .field("private_state", &self.private_state.as_ref().map(|_| ".."))
+            .finish_non_exhaustive()
+    }
+}
+
+/// The first valid response recorded for a task's outstanding question.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct TaskAnsweredInput {
+    /// The question key that was answered.
+    pub key: String,
+    /// The normalized elicitation response.
+    pub response: TaskInputResponse,
+    /// Epoch milliseconds when the answer was recorded.
+    pub at: i64,
+}
+
+/// One task as a [`TaskStore`] keeps it. It holds no token and no credentials: only the owner's
+/// principal binding, the command's name, the status, the result or error once finished, and
+/// (when [`TaskOptions::with_allow_input`] is enabled) the validated input snapshot and active
+/// question/answer state needed for `input_required` across processes. Times are milliseconds
+/// since the Unix epoch, from the server's clock.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -223,7 +352,7 @@ pub struct TaskRecord {
     pub command: String,
     /// Its status.
     pub status: TaskState,
-    /// The latest progress message, if any.
+    /// The latest progress or waiting message, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_message: Option<String>,
     /// When it was created.
@@ -237,12 +366,35 @@ pub struct TaskRecord {
     /// Whether `tasks/cancel` asked to cancel it.
     #[serde(default)]
     pub cancel_requested: bool,
+    /// Whether the runner atomically passed `HandlerStarted` before invoking the handler (`None`
+    /// when `allow_input` is off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handler_started: Option<bool>,
+    /// Immutable validated input snapshot for gated tasks (`allow_input`), used by `tasks/get`
+    /// and `tasks/update` input-specific scope checks on any process. Never sent on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_snapshot: Option<Value>,
+    /// Outstanding (or just-answered) question while `status == TaskState::InputRequired`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_input: Option<TaskPendingInput>,
+    /// First accepted response recorded by `InputAnswered`, waiting for the runner. Never sent on
+    /// the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_input: Option<TaskAnsweredInput>,
+    /// Whether the stored `result` is an approval-step refusal (`APPROVAL_REQUIRED`), requiring
+    /// input-specific scope checks on `tasks/get` and approver-only token delivery.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub approval_refusal: bool,
     /// The `CallToolResult` of a `completed` task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Map<String, Value>>,
     /// The JSON-RPC error of a `failed` task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<Map<String, Value>>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl TaskRecord {
@@ -266,6 +418,11 @@ impl TaskRecord {
             ttl_ms,
             poll_interval_ms,
             cancel_requested: false,
+            handler_started: None,
+            input_snapshot: None,
+            pending_input: None,
+            answered_input: None,
+            approval_refusal: false,
             result: None,
             error: None,
         }
@@ -293,25 +450,133 @@ impl TaskRecord {
                 self.status_message = Some(message.clone());
                 self.last_updated_at = *at;
             }
-            TaskChange::CancelRequested => self.cancel_requested = true,
-            TaskChange::Completed { result, at, ttl_ms } => {
+            TaskChange::InputRequested {
+                key,
+                request,
+                private_state,
+                expires_at,
+                status_message,
+                at,
+            } => {
+                if self.cancel_requested {
+                    return false;
+                }
+                self.status = TaskState::InputRequired;
+                self.status_message = Some(status_message.clone());
+                self.last_updated_at = *at;
+                self.pending_input = Some(TaskPendingInput {
+                    key: key.clone(),
+                    request: request.clone(),
+                    private_state: private_state.clone(),
+                    expires_at: *expires_at,
+                    answered: false,
+                });
+                self.answered_input = None;
+            }
+            TaskChange::InputAnswered { key, response, at } => {
+                let Some(pending) = self.pending_input.as_mut() else {
+                    return false;
+                };
+                if self.cancel_requested
+                    || pending.answered
+                    || self.answered_input.is_some()
+                    || pending.key != *key
+                    || *at >= pending.expires_at
+                {
+                    return false;
+                }
+                pending.answered = true;
+                self.answered_input = Some(TaskAnsweredInput {
+                    key: key.clone(),
+                    response: response.clone(),
+                    at: *at,
+                });
+            }
+            TaskChange::Working { at } => {
+                if self.cancel_requested {
+                    return false;
+                }
+                self.status = TaskState::Working;
+                self.status_message = None;
+                self.pending_input = None;
+                self.answered_input = None;
+                self.last_updated_at = *at;
+            }
+            TaskChange::HandlerStarted { at } => {
+                if self.cancel_requested || self.handler_started == Some(true) {
+                    return false;
+                }
+                self.handler_started = Some(true);
+                self.status = TaskState::Working;
+                self.status_message = None;
+                self.pending_input = None;
+                self.answered_input = None;
+                self.last_updated_at = *at;
+            }
+            TaskChange::CancelRequested => {
+                self.cancel_requested = true;
+                if self.status == TaskState::InputRequired {
+                    self.status = TaskState::Working;
+                    self.status_message = None;
+                    self.pending_input = None;
+                    self.answered_input = None;
+                }
+            }
+            TaskChange::Completed { result, at, ttl_ms }
+            | TaskChange::CompletedApprovalRefusal { result, at, ttl_ms } => {
+                let had_input =
+                    self.pending_input.is_some() || self.status == TaskState::InputRequired;
+                if self.cancel_requested && self.handler_started == Some(false) {
+                    self.status = TaskState::Cancelled;
+                    if had_input {
+                        self.status_message = None;
+                    }
+                    self.pending_input = None;
+                    self.answered_input = None;
+                    self.last_updated_at = *at;
+                    if let Some(ttl_ms) = ttl_ms {
+                        self.ttl_ms = self.ttl_ms.min((*ttl_ms).clamp(1, MAX_SAFE_TTL_MS));
+                    }
+                    return true;
+                }
                 self.status = TaskState::Completed;
                 self.result = Some(result.clone());
+                self.approval_refusal =
+                    matches!(change, TaskChange::CompletedApprovalRefusal { .. });
+                if had_input {
+                    self.status_message = None;
+                }
+                self.pending_input = None;
+                self.answered_input = None;
                 self.last_updated_at = *at;
                 if let Some(ttl_ms) = ttl_ms {
                     self.ttl_ms = self.ttl_ms.min((*ttl_ms).clamp(1, MAX_SAFE_TTL_MS));
                 }
             }
             TaskChange::Failed { error, at, ttl_ms } => {
+                let had_input =
+                    self.pending_input.is_some() || self.status == TaskState::InputRequired;
                 self.status = TaskState::Failed;
                 self.error = Some(error.clone());
+                if had_input {
+                    self.status_message = None;
+                }
+                self.pending_input = None;
+                self.answered_input = None;
                 self.last_updated_at = *at;
                 if let Some(ttl_ms) = ttl_ms {
                     self.ttl_ms = self.ttl_ms.min((*ttl_ms).clamp(1, MAX_SAFE_TTL_MS));
                 }
             }
             TaskChange::Cancelled { at, ttl_ms } => {
+                let had_input =
+                    self.pending_input.is_some() || self.status == TaskState::InputRequired;
                 self.status = TaskState::Cancelled;
+                if had_input {
+                    self.status_message = None;
+                }
+                self.pending_input = None;
+                self.answered_input = None;
                 self.last_updated_at = *at;
                 if let Some(ttl_ms) = ttl_ms {
                     self.ttl_ms = self.ttl_ms.min((*ttl_ms).clamp(1, MAX_SAFE_TTL_MS));
@@ -333,13 +598,16 @@ impl fmt::Debug for TaskRecord {
             .field("last_updated_at", &self.last_updated_at)
             .field("ttl_ms", &self.ttl_ms)
             .field("cancel_requested", &self.cancel_requested)
+            .field("handler_started", &self.handler_started)
+            .field("pending_input", &self.pending_input)
+            .field("approval_refusal", &self.approval_refusal)
             .field("result", &self.result.as_ref().map(|_| ".."))
             .field("error", &self.error.as_ref().map(|_| ".."))
             .finish_non_exhaustive()
     }
 }
 
-/// A change to a working task ([`TaskRecord::apply`]). Times are milliseconds since the Unix
+/// A change to a non-terminal task ([`TaskRecord::apply`]). Times are milliseconds since the Unix
 /// epoch.
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
@@ -351,10 +619,56 @@ pub enum TaskChange {
         /// When it was reported.
         at: i64,
     },
-    /// `tasks/cancel` asked to cancel it. Its status is unchanged until the runner stops it.
+    /// The task is asking a person via `input_required` (`spec/tasks.md`).
+    InputRequested {
+        /// Unique random key (`<gate>-<base64url>`).
+        key: String,
+        /// Wire `elicitation/create` request.
+        request: TaskInputRequest,
+        /// Server-private state (never sent on the wire).
+        private_state: Option<Map<String, Value>>,
+        /// Epoch milliseconds when the question expires.
+        expires_at: i64,
+        /// Short status message naming the gate and command.
+        status_message: String,
+        /// When the question was asked.
+        at: i64,
+    },
+    /// The owner answered the outstanding question via `tasks/update` (`spec/tasks.md`).
+    InputAnswered {
+        /// The question key being answered.
+        key: String,
+        /// Validated elicitation response.
+        response: TaskInputResponse,
+        /// When the answer was recorded.
+        at: i64,
+    },
+    /// Return from `input_required` to `working` after consuming an answer.
+    Working {
+        /// When the task resumed working.
+        at: i64,
+    },
+    /// Atomic barrier before starting the command handler (`spec/tasks.md`). Refused once
+    /// `CancelRequested` has been applied.
+    HandlerStarted {
+        /// When the handler started.
+        at: i64,
+    },
+    /// `tasks/cancel` asked to cancel it. Its status is unchanged until the runner stops it
+    /// (except withdrawing any pending `input_required` question).
     CancelRequested,
     /// It finished with this `CallToolResult`.
     Completed {
+        /// The result.
+        result: Map<String, Value>,
+        /// When it finished.
+        at: i64,
+        /// Updated `ttlMs` (counted from `created_at`) for post-completion retention, if any.
+        ttl_ms: Option<u64>,
+    },
+    /// It finished with an approval-step refusal (`APPROVAL_REQUIRED`), requiring input-specific
+    /// scope checks and approver-only token delivery on `tasks/get`.
+    CompletedApprovalRefusal {
         /// The result.
         result: Map<String, Value>,
         /// When it finished.
@@ -384,9 +698,34 @@ impl fmt::Debug for TaskChange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Progress { at, .. } => f.debug_struct("Progress").field("at", at).finish(),
+            Self::InputRequested {
+                key,
+                expires_at,
+                at,
+                ..
+            } => f
+                .debug_struct("InputRequested")
+                .field("key", key)
+                .field("expires_at", expires_at)
+                .field("at", at)
+                .finish_non_exhaustive(),
+            Self::InputAnswered { key, at, .. } => f
+                .debug_struct("InputAnswered")
+                .field("key", key)
+                .field("at", at)
+                .finish_non_exhaustive(),
+            Self::Working { at } => f.debug_struct("Working").field("at", at).finish(),
+            Self::HandlerStarted { at } => {
+                f.debug_struct("HandlerStarted").field("at", at).finish()
+            }
             Self::CancelRequested => f.write_str("CancelRequested"),
             Self::Completed { at, ttl_ms, .. } => f
                 .debug_struct("Completed")
+                .field("at", at)
+                .field("ttl_ms", ttl_ms)
+                .finish(),
+            Self::CompletedApprovalRefusal { at, ttl_ms, .. } => f
+                .debug_struct("CompletedApprovalRefusal")
                 .field("at", at)
                 .field("ttl_ms", ttl_ms)
                 .finish(),
@@ -502,8 +841,17 @@ impl fmt::Debug for TaskCall<'_> {
 /// - **`expire(now)` removes every task whose `ttlMs` has ended** ([`TaskRecord::is_expired`])
 ///   and returns how many it removed. The server also treats an expired record as gone, so a
 ///   store may purge lazily.
-/// - **No content beyond the record.** The record holds no token or credentials; a store must
-///   not add them.
+/// - **No credentials or tokens in the store.** The record holds no token or credentials; a store
+///   must not add them. When [`TaskOptions::with_allow_input`] is `false` (default), the record
+///   holds no command input either.
+/// - **Requirements when [`TaskOptions::with_allow_input`] is `true`.** A store serving
+///   `allow_input` tasks must persist `handler_started`, `input_snapshot` (the validated input of
+///   gated task commands, deleted with the task on expiry), `pending_input` (including server-
+///   private `private_state`, never sent on the wire), `answered_input`, and `approval_refusal`,
+///   must apply every [`TaskChange`] variant as [`TaskRecord::apply`] does, and should override
+///   [`Self::apply_update`] so `InputAnswered` and `HandlerStarted` vs `CancelRequested` are
+///   atomic. A host whose store cannot keep a task's input snapshot or persist those fields must
+///   leave `allow_input` off (`spec/tasks.md`, "Asking a person in a task").
 ///
 /// The server creates a task with [`Self::create_for`], which gives the store the call too; its
 /// default is [`Self::create`], so a store that keeps only the record implements `create` alone.
@@ -547,13 +895,29 @@ pub trait TaskStore: Send + Sync {
         self.get(id, owner).await
     }
 
-    /// Apply `change` to the task `id` when `owner` owns it and it is working.
+    /// Apply `change` to the task `id` when `owner` owns it and it is non-terminal.
     async fn update(
         &self,
         id: &str,
         owner: &TaskOwner,
         change: TaskChange,
     ) -> Result<(), TaskStoreError>;
+
+    /// Apply `change` atomically as [`TaskRecord::apply`] does and report whether the record
+    /// changed (`Some(false)` when refused, e.g. `HandlerStarted` after `CancelRequested` or
+    /// `InputAnswered` for a withdrawn/expired key).
+    ///
+    /// Returns `Ok(None)` by default for stores that only implement [`Self::update`]; the runtime
+    /// then re-reads the record to confirm the outcome.
+    async fn apply_update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<Option<bool>, TaskStoreError> {
+        self.update(id, owner, change).await?;
+        Ok(None)
+    }
 
     /// Remove every task whose `ttlMs` ended by `now`; returns how many.
     async fn expire(&self, now: i64) -> Result<u64, TaskStoreError>;
@@ -605,6 +969,15 @@ impl<T: TaskStore + ?Sized> TaskStore for std::sync::Arc<T> {
         change: TaskChange,
     ) -> Result<(), TaskStoreError> {
         (**self).update(id, owner, change).await
+    }
+
+    async fn apply_update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<Option<bool>, TaskStoreError> {
+        (**self).apply_update(id, owner, change).await
     }
 
     async fn expire(&self, now: i64) -> Result<u64, TaskStoreError> {
@@ -738,14 +1111,21 @@ impl TaskStore for InMemoryTaskStore {
         owner: &TaskOwner,
         change: TaskChange,
     ) -> Result<(), TaskStoreError> {
-        if let Some(record) = self
+        self.apply_update(id, owner, change).await.map(|_| ())
+    }
+
+    async fn apply_update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<Option<bool>, TaskStoreError> {
+        let applied = self
             .records()
             .get_mut(id)
             .filter(|record| record.owner.matches(owner))
-        {
-            record.apply(&change);
-        }
-        Ok(())
+            .is_some_and(|record| record.apply(&change));
+        Ok(Some(applied))
     }
 
     async fn expire(&self, now: i64) -> Result<u64, TaskStoreError> {
@@ -805,6 +1185,7 @@ pub struct TaskOptions {
     max_running: usize,
     token_expiry_grace_ms: Option<u64>,
     callers_identified_by_hook: bool,
+    allow_input: bool,
 }
 
 impl Default for TaskOptions {
@@ -818,6 +1199,7 @@ impl Default for TaskOptions {
             max_running: DEFAULT_MAX_RUNNING_TASKS,
             token_expiry_grace_ms: None,
             callers_identified_by_hook: false,
+            allow_input: false,
         }
     }
 }
@@ -904,6 +1286,25 @@ impl TaskOptions {
     /// Whether [`Self::with_callers_identified_by_hook`] was declared.
     pub fn callers_identified_by_hook(&self) -> bool {
         self.callers_identified_by_hook
+    }
+
+    /// Pending `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"; #2507):
+    /// allow gated commands (`confirm_prompt`, an approval policy, or
+    /// `CommandConfirmationMode::HostVerified`) to run as MCP tasks and ask a person through
+    /// `input_required` and `tasks/update`. Off by default until all languages implement 1.1; a
+    /// server that turns this on leaves `tasks` out of `_meta["dev.afd/contract"]` until 1.1
+    /// lands.
+    ///
+    /// Also call [`CommandRegistry::set_allow_task_input`](crate::CommandRegistry::set_allow_task_input)
+    /// before registering gated task commands on the registry.
+    pub fn with_allow_input(mut self, allow: bool) -> Self {
+        self.allow_input = allow;
+        self
+    }
+
+    /// Whether [`Self::with_allow_input`] is enabled.
+    pub fn allow_input(&self) -> bool {
+        self.allow_input
     }
 
     /// Post-completion retention in milliseconds, before any cap at the token's expiry.

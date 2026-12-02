@@ -130,6 +130,56 @@ pub(crate) fn task_refusal(
     None
 }
 
+/// Inline `INSUFFICIENT_SCOPE` refusal for a gated task's creating call on its validated input
+/// snapshot (`spec/tasks.md`; `ScopeDecision::Defer` counts as failure).
+#[cfg(feature = "server-auth")]
+pub(crate) fn task_input_command_error(
+    server: &McpServer,
+    command: &str,
+    input: &Value,
+    credentials: Option<&Credentials>,
+) -> Option<CommandError> {
+    let (Some(auth), Some(credentials)) = (&server.inner.auth, credentials) else {
+        return None;
+    };
+    super::auth::task_input_command_error(server, auth, command, input, credentials)
+}
+
+#[cfg(not(feature = "server-auth"))]
+pub(crate) fn task_input_command_error(
+    _server: &McpServer,
+    _command: &str,
+    _input: &Value,
+    _credentials: Option<&Credentials>,
+) -> Option<CommandError> {
+    None
+}
+
+/// JSON-RPC `-32600` (`INSUFFICIENT_SCOPE`) refusal for `tasks/get` or `tasks/update` on the
+/// task's stored input snapshot (`spec/tasks.md`; `ScopeDecision::Defer` counts as failure).
+#[cfg(feature = "server-auth")]
+pub(crate) fn task_input_refusal(
+    server: &McpServer,
+    command: &str,
+    input: &Value,
+    credentials: Option<&Credentials>,
+) -> Option<ErrorData> {
+    let (Some(auth), Some(credentials)) = (&server.inner.auth, credentials) else {
+        return None;
+    };
+    super::auth::task_input_refusal(server, auth, command, input, credentials)
+}
+
+#[cfg(not(feature = "server-auth"))]
+pub(crate) fn task_input_refusal(
+    _server: &McpServer,
+    _command: &str,
+    _input: &Value,
+    _credentials: Option<&Credentials>,
+) -> Option<ErrorData> {
+    None
+}
+
 /// Whether a task's `command` still exists for its owner with `credentials` (M6, "Hidden
 /// commands"); always without authorization or credentials.
 #[cfg(feature = "server-auth")]

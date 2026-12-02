@@ -169,6 +169,12 @@ fn meta_key_pattern() -> &'static Regex {
 /// Check declarations before a registry takes them.
 ///
 /// # Errors
+/// Whether `name` is reserved and cannot be used as a declared context field or host-relay extra.
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+pub(crate) fn is_reserved_name(name: &str) -> bool {
+    RESERVED_NAMES.contains(&name)
+}
+
 /// A message naming the field for an empty, reserved or repeated name, a `meta` key without a
 /// reverse-DNS prefix or with a reserved one, a repeated `meta` key, or a schema this
 /// implementation cannot validate.

@@ -38,6 +38,7 @@ use super::relay::{
     ApprovalHold, ApprovalQuestion, RelayAnswer, RelayEvidence, RELAY_DECISION_TTL_MS,
 };
 
+mod task_step;
 mod up_front;
 use super::token::{
     actor_json, base64url_decode, base64url_encode, canonical_json, digest, hmac_sha256, safe_equal,
@@ -235,6 +236,21 @@ fn same_policy(a: &ApprovalPolicy, b: &ApprovalPolicy) -> bool {
 /// no approval can be bound to it, so nobody is asked and nothing runs.
 fn input_not_canonical(name: &str) -> CommandError {
     super::relay::input_not_canonical(name)
+}
+
+/// `APPROVAL_UNAVAILABLE` (`reason: "input-changed"`) when middleware before the approval step
+/// altered a task's input away from its validated snapshot (`spec/tasks.md`, "Asking").
+fn task_input_changed(name: &str) -> CommandError {
+    CommandError::new(
+        error_codes::APPROVAL_UNAVAILABLE,
+        format!("{name} needs a person's approval, and middleware changed its input before the approval step"),
+    )
+    .with_suggestion(
+        "Do not retry: the input changed before the approval step, so the task cannot ask about it. Move middleware that modifies input before validation.",
+    )
+    .with_retryable(false)
+    .with_recovery(Recovery::external())
+    .with_details(HashMap::from([("reason".to_owned(), json!("input-changed"))]))
 }
 
 /// Options for [`create_approval_middleware`].
@@ -485,12 +501,19 @@ pub fn create_approval_middleware(
                 .into(),
         ));
     }
+    let listed_gated_commands = options
+        .commands
+        .iter()
+        .filter(|(_, cmd)| super::admission::gates(cmd.approval.as_ref()))
+        .map(|(name, _)| name.clone())
+        .collect();
     let process_state = crate::middleware::process_state::ApprovalProcessState {
         installed: true,
         relay: options.relay == ApprovalRelay::McpElicitation,
         per_process_nonces: options.replay == ApprovalReplay::SingleUse
             && options.nonce_store.is_none(),
         per_process_relay_nonces: options.nonce_store.is_none(),
+        listed_gated_commands,
     };
     // Numbers each approval step, so an admission record can tell two apart.
     static STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -598,7 +621,7 @@ impl Gate {
     }
 
     async fn run(
-        &self,
+        self: &Arc<Self>,
         name: String,
         input: Arc<Value>,
         context: CommandContext,
@@ -661,6 +684,24 @@ impl Gate {
             return self
                 .run_up_front(&up_front, name, input, context, next)
                 .await;
+        }
+        // In an `allow_input` task run, a gated command's input must match the immutable snapshot
+        // taken before task creation (`spec/tasks.md`, "Asking"): reject before conditional
+        // policies, `summarize`, approver paths or elicitation if middleware altered the input.
+        if may_gate {
+            if let Some(snapshot) = context
+                .server()
+                .task_input_snapshot
+                .as_ref()
+                .filter(|entry| entry.0 == name)
+            {
+                let Some(Ok(input_binding)) = &verified else {
+                    return failure(input_not_canonical(&name));
+                };
+                if snapshot.1.as_deref() != Some(input_binding.as_str()) {
+                    return failure(task_input_changed(&name));
+                }
+            }
         }
         if !self.requires_approval(&name, &input, &context).await {
             return next(context).await;
@@ -749,6 +790,21 @@ impl Gate {
         let summary = self.summary(&name, &input, &context);
 
         if let (Some(relay), None) = (relay, &context.server().relay_evidence) {
+            if let Some(task_runner) = relay.task_runner() {
+                return self
+                    .run_task_approval(
+                        task_runner,
+                        task_step::TaskApprovalCall {
+                            name,
+                            input_binding,
+                            actor_binding,
+                            summary,
+                        },
+                        context,
+                        next,
+                    )
+                    .await;
+            }
             return match self
                 .ask_over_mcp(relay, &name, &input_binding, &actor_binding, &summary, now)
                 .await

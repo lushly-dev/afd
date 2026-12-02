@@ -118,6 +118,9 @@ pub struct CommandRegistry {
     /// The idempotency step ([`CommandRegistry::set_idempotency`]).
     pub(super) idempotency: RwLock<Option<Arc<crate::idempotency::step::IdempotencyStep>>>,
     limits: RwLock<ExecutionLimits>,
+    /// Pending `tasks` profile 1.1 (#2507): when `true`, registration accepts commands combining
+    /// `task: Optional | Required` with `confirm_prompt`, an approval policy, or `confirmation_mode`.
+    allow_task_input: std::sync::atomic::AtomicBool,
 }
 
 /// A host's grant check for app-to-app calls ([`CommandRegistry::set_call_grant`]): whether the
@@ -293,6 +296,23 @@ impl CommandRegistry {
         read_lock(&self.limits).max_validation_issues
     }
 
+    /// Pending `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"; #2507):
+    /// allow registering commands that combine `task: Optional | Required` with `confirm_prompt`,
+    /// an approval policy other than `NotRequired`, or `confirmation_mode`. Off by default.
+    ///
+    /// An `McpServer` still refuses to serve gated task commands unless
+    /// `TaskOptions::with_allow_input(true)` is also set.
+    pub fn set_allow_task_input(&self, allow: bool) {
+        self.allow_task_input
+            .store(allow, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether registration accepts gated task commands (see [`Self::set_allow_task_input`]).
+    pub fn allow_task_input(&self) -> bool {
+        self.allow_task_input
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Check batch size and parallelism against the registry's configured limits
     /// (`spec/execution-controls.md`).
     pub(crate) fn check_batch_limits(
@@ -317,7 +337,7 @@ impl CommandRegistry {
         validate_tool_meta(&command)?;
         validate_output_budget(&command)?;
         validate_scopes(&command)?;
-        validate_person_gates(&command)?;
+        validate_person_gates(&command, self.allow_task_input())?;
         let schema = crate::schema_validation::parameters_to_schema(&command.parameters)
             .map_err(RegistryError::InvalidSchema)?;
         let validator = Arc::new(
@@ -376,7 +396,7 @@ impl CommandRegistry {
         validate_tool_meta(&command)?;
         validate_output_budget(&command)?;
         validate_scopes(&command)?;
-        validate_person_gates(&command)?;
+        validate_person_gates(&command, self.allow_task_input())?;
         let mut commands = write_lock(&self.commands);
         if commands.by_name.contains_key(&command.name) {
             return Err(RegistryError::DuplicateCommand(format!(
@@ -523,7 +543,7 @@ impl CommandRegistry {
         let mut guard = write_lock(&self.middleware);
         let snapshot = Arc::make_mut(&mut guard);
         if let Some(state) = state {
-            snapshot.approval_state.merge(state);
+            snapshot.approval_state.merge(&state);
         }
         snapshot.layers.push(middleware);
     }
@@ -534,7 +554,7 @@ impl CommandRegistry {
     pub(crate) fn approval_process_state(
         &self,
     ) -> crate::middleware::process_state::ApprovalProcessState {
-        read_lock(&self.middleware).approval_state
+        read_lock(&self.middleware).approval_state.clone()
     }
 
     /// Record every accepted call to a journal (`spec/journal.md`), replacing any recorder set
@@ -658,6 +678,17 @@ impl CommandRegistry {
         read_lock(&self.context_fields).0.clone()
     }
 
+    /// Validate and apply declared context fields to `context` for `command`.
+    #[cfg(feature = "server")]
+    pub(crate) fn validate_context_fields(
+        &self,
+        command: &str,
+        context: &mut CommandContext,
+    ) -> Result<(), Box<CommandError>> {
+        let fields = Arc::clone(&read_lock(&self.context_fields));
+        apply_context_fields(&fields.0, &fields.1, command, context)
+    }
+
     /// Get a command by name.
     pub fn get(&self, name: &str) -> Option<Arc<CommandDefinition>> {
         read_lock(&self.commands).by_name.get(name).cloned()
@@ -726,10 +757,17 @@ fn validate_scopes(command: &CommandDefinition) -> Result<(), RegistryError> {
 /// The registration check of the settings that make a call ask a person: `confirm_prompt`, an
 /// approval policy other than `not-required`, and `confirmation_mode`.
 ///
-/// A command that may run as a task (`task: optional` or `required`) is refused beside any of
-/// the three, naming the command and the setting (`spec/tasks.md`: a task
-/// never asks a person, so no AFD task is ever `input_required`).
-fn validate_person_gates(command: &CommandDefinition) -> Result<(), RegistryError> {
+/// Unless `allow_task_input` is set (pending `tasks` profile 1.1; #2507), a command that may run
+/// as a task (`task: optional` or `required`) is refused beside any of the three, naming the
+/// command and the setting (`spec/tasks.md`: a 1.0 task never asks a person, so no 1.0 AFD task is
+/// ever `input_required`).
+pub(crate) fn validate_person_gates(
+    command: &CommandDefinition,
+    allow_task_input: bool,
+) -> Result<(), RegistryError> {
+    if allow_task_input {
+        return Ok(());
+    }
     let task = command.task_support();
     if !task.allows_task() {
         return Ok(());

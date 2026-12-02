@@ -1,148 +1,53 @@
 //! Creating, running and answering for tasks (see the [parent module](super)).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::{select, Either};
 use futures_util::FutureExt;
 use rmcp::model::{
-    CallToolResponse, CancelTaskMethod, CancelTaskParams, ClientCapabilities, ConstString,
-    CreateTaskResult, DetailedTask, GetTaskMethod, GetTaskParams, GetTaskResult,
-    ServerCapabilities, Task, TaskPayload, TaskStatus, UpdateTaskMethod, UpdateTaskParams,
-    TASKS_EXTENSION_ID,
+    CallToolRequestParams, CallToolResponse, CancelTaskMethod, CancelTaskParams, ConstString,
+    CreateTaskResult, GetTaskMethod, GetTaskParams, GetTaskResult, UpdateTaskMethod,
+    UpdateTaskParams,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
+use tokio::sync::Notify;
 
+use super::input_gate::{
+    allows_form_elicitation, allows_request_elicitation_mode, confirm_declined_error,
+    confirm_required_error, confirm_unanswered_error, has_approval_token_in_result,
+    missing_elicitation_capability, strip_approval_token_from_result, validate_task_input_response,
+    PreparedRelayApproval,
+};
+use super::input_runner::{
+    ask_confirm_in_task, create_task_approval_relay, mark_handler_started, precheck_host_verified,
+    rebind_relay_gate, run_relay_gate, JobShared, PrecheckRelay, TaskRelayJob,
+};
+use super::wire::{
+    completion, declares_tasks, detailed, hook_refusal, internal, internal_error_object,
+    is_task_id, missing_capability, new_task_id, run_timeout, task_limit, task_not_found,
+    token_expired, wire_task,
+};
 use super::{
     InMemoryTaskStore, TaskChange, TaskOptions, TaskOwner, TaskRecord, TaskState, TaskStore,
-    TaskStoreError,
+    TaskStoreError, DEFAULT_TASK_FORM_TIMEOUT_MS,
 };
+use crate::approval::relay::RoundAnswers;
 use crate::cancellation::{CancellationSignal, TaskProgress};
-use crate::server::{authz, confirmations, context_hook, router, McpServer};
+use crate::commands::BeforeTaskHandler;
+use crate::server::confirmations::{
+    self, Acknowledgement, ConfirmationMode, Round, Step, AFD_CONFIRM_META_KEY, CONFIRM_INPUT_KEY,
+};
+use crate::server::{authz, context_hook, router, McpServer};
 use crate::{
     error_codes, failure, Clock, CommandContext, CommandDefinition, CommandError, CommandRegistry,
     CommandResult, Credentials, SYSTEM_CLOCK,
 };
-
-/// The answer to a task that is not the caller's, has expired, or does not exist: one answer
-/// for all, so an id reveals nothing (SEP-2663: `-32602` for an invalid or unknown task id).
-fn task_not_found() -> ErrorData {
-    ErrorData::invalid_params("Task not found", None)
-}
-
-/// A generic internal error that names no one and nothing.
-fn internal() -> ErrorData {
-    ErrorData::internal_error("Internal error", None)
-}
-
-/// The JSON-RPC error object of a task that failed inside the server.
-fn internal_error_object() -> Map<String, Value> {
-    let mut error = Map::new();
-    error.insert("code".into(), json!(-32603));
-    error.insert("message".into(), json!("Internal error"));
-    error
-}
-
-/// JSON-RPC `-32021`, naming the Tasks extension (SEP-2663).
-pub(crate) fn missing_capability() -> ErrorData {
-    ErrorData::missing_required_client_capability(
-        ClientCapabilities::builder().enable_tasks().build(),
-    )
-}
-
-/// Whether this request may get a task: an MCP 2026-07-28 request whose own `_meta` client
-/// capabilities declare the extension. A 2025 request never does, whatever its session declared
-/// (SEP-2663, "Backward Compatibility").
-pub(crate) fn declares_tasks(context: &RequestContext<RoleServer>) -> bool {
-    confirmations::is_modern(context)
-        && context
-            .meta
-            .client_capabilities()
-            .is_some_and(|capabilities| capabilities.supports_tasks())
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// IDS AND THE WIRE
-// ═══════════════════════════════════════════════════════════════════════════════
-
-const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-/// 128 bits in unpadded base32.
-const ID_LENGTH: usize = 26;
-
-/// A task id: 128 bits from the OS random source, unpadded lowercase base32 (RFC 4648).
-fn new_task_id() -> Result<String, getrandom::Error> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)?;
-    let mut id = String::with_capacity(ID_LENGTH);
-    let mut buffer: u32 = 0;
-    let mut bits = 0;
-    for byte in bytes {
-        buffer = (buffer << 8) | u32::from(byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            id.push(BASE32[((buffer >> bits) & 31) as usize] as char);
-        }
-    }
-    if bits > 0 {
-        id.push(BASE32[((buffer << (5 - bits)) & 31) as usize] as char);
-    }
-    Ok(id)
-}
-
-/// Whether `id` could be a task id this server issued; anything else is unknown without asking
-/// the store.
-fn is_task_id(id: &str) -> bool {
-    id.len() == ID_LENGTH && id.bytes().all(|byte| BASE32.contains(&byte))
-}
-
-/// Milliseconds since the epoch as ISO 8601 with milliseconds, in UTC.
-fn iso(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .unwrap_or_default()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-/// The extension's `Task` of a record.
-fn wire_task(record: &TaskRecord) -> Task {
-    let status = match record.status {
-        TaskState::Working => TaskStatus::Working,
-        TaskState::Completed => TaskStatus::Completed,
-        TaskState::Failed => TaskStatus::Failed,
-        TaskState::Cancelled => TaskStatus::Cancelled,
-    };
-    let mut task = Task::new(
-        record.id.clone(),
-        status,
-        iso(record.created_at),
-        iso(record.last_updated_at),
-    )
-    .with_ttl_ms(record.ttl_ms)
-    .with_poll_interval_ms(record.poll_interval_ms);
-    if let Some(message) = &record.status_message {
-        task = task.with_status_message(message.clone());
-    }
-    task
-}
-
-/// The extension's `DetailedTask` of a record.
-fn detailed(record: &TaskRecord) -> DetailedTask {
-    let payload = match record.status {
-        TaskState::Working => TaskPayload::Working,
-        TaskState::Completed => TaskPayload::Completed {
-            result: record.result.clone().unwrap_or_default(),
-        },
-        TaskState::Failed => TaskPayload::Failed {
-            error: record.error.clone().unwrap_or_else(internal_error_object),
-        },
-        TaskState::Cancelled => TaskPayload::Cancelled,
-    };
-    DetailedTask::new(wire_task(record), payload)
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // THE RUNTIME
@@ -150,7 +55,7 @@ fn detailed(record: &TaskRecord) -> DetailedTask {
 
 /// Why a running task was stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
+pub(super) enum Stop {
     /// `tasks/cancel`.
     Cancelled,
     /// The token that started it expired.
@@ -165,14 +70,15 @@ enum Stop {
 }
 
 /// A task running in this process.
-struct Running {
-    signal: CancellationSignal,
+pub(super) struct Running {
+    pub(super) signal: CancellationSignal,
     reason: Mutex<Option<Stop>>,
+    pub(super) input_notify: Notify,
 }
 
 impl Running {
-    /// Stop it for `reason` (the first reason wins) and fire its signal.
-    fn stop(&self, reason: Stop) {
+    /// Stop it for `reason` (the first reason wins), fire its signal, and wake any question wait.
+    pub(super) fn stop(&self, reason: Stop) {
         {
             let mut current = lock(&self.reason);
             if current.is_none() {
@@ -180,14 +86,19 @@ impl Running {
             }
         }
         self.signal.cancel();
+        self.input_notify.notify_waiters();
     }
 
-    fn reason(&self) -> Option<Stop> {
+    pub(super) fn reason(&self) -> Option<Stop> {
         *lock(&self.reason)
+    }
+
+    pub(super) fn notify_input(&self) {
+        self.input_notify.notify_waiters();
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -225,6 +136,7 @@ impl TaskRuntime {
         let task = Arc::new(Running {
             signal: CancellationSignal::new(),
             reason: Mutex::new(None),
+            input_notify: Notify::new(),
         });
         running.insert(id.to_owned(), Arc::clone(&task));
         Some(task)
@@ -243,31 +155,9 @@ impl TaskRuntime {
 struct Caller {
     owner: TaskOwner,
     credentials: Option<Arc<Credentials>>,
-    /// The context the caller's request runs with, which the store's `get_for` receives.
+    /// The context the caller's request runs with, which the store's `get_for` and `approver`
+    /// receive.
     context: CommandContext,
-}
-
-/// A context hook's refusal of a `tasks/*` request, as a JSON-RPC error: only the fields a
-/// client can act on (the hook's refusal already has no `details`).
-fn hook_refusal(error: CommandError) -> ErrorData {
-    let mut data = Map::new();
-    data.insert("code".into(), json!(error.code));
-    if let Some(suggestion) = &error.suggestion {
-        data.insert("suggestion".into(), json!(suggestion));
-    }
-    ErrorData::invalid_request(error.message, Some(Value::Object(data)))
-}
-
-/// One answer for every limit (the owner's, the store's, the process's running tasks), so the
-/// answer says no more than that a limit was reached.
-fn task_limit() -> CommandError {
-    CommandError::new(
-        error_codes::RATE_LIMITED,
-        "The task could not start: a task limit was reached, so nothing ran",
-    )
-    .with_suggestion("Wait for one of your tasks to finish or expire, then call again.")
-    .with_retryable(true)
-    .with_recovery(crate::errors::Recovery::engine_retry(None))
 }
 
 /// Unregisters a task from the running set however its runner ends.
@@ -279,31 +169,16 @@ impl Drop for Registered {
     }
 }
 
-/// The refusal of a `required` command on a server that cannot tell its HTTP callers apart: it
-/// cannot run inline, and no task is created without an owner that tells callers apart.
-pub(crate) fn unidentified_callers(command: &str) -> CommandError {
-    CommandError::new(
-        error_codes::UNAUTHORIZED,
-        format!(
-            "Command '{}' runs only as a task, and this server cannot tell its callers apart, so it starts no task",
-            crate::commands::truncate_name(command)
-        ),
-    )
-    .with_suggestion(
-        "Nothing ran. The server's operator must configure authorization, or declare that the server's context hook identifies every caller; calling again will not help until then.",
-    )
-    .with_retryable(false)
-    .with_recovery(crate::errors::Recovery::external())
-}
-
-/// Remove the Tasks extension from `capabilities`.
-pub(crate) fn without_tasks(capabilities: &mut ServerCapabilities) {
-    if let Some(extensions) = capabilities.extensions.as_mut() {
-        extensions.remove(TASKS_EXTENSION_ID);
-        if extensions.is_empty() {
-            capabilities.extensions = None;
-        }
-    }
+/// Parameters for starting a task from a routed single-command `tools/call`.
+pub(crate) struct StartTaskCall<'a> {
+    pub(crate) command: &'a CommandDefinition,
+    pub(crate) raw_input: Value,
+    pub(crate) context: CommandContext,
+    pub(crate) request: &'a CallToolRequestParams,
+    pub(crate) req_context: &'a RequestContext<RoleServer>,
+    pub(crate) acknowledged: Acknowledgement,
+    pub(crate) how_to_acknowledge: &'a str,
+    pub(crate) round: Arc<Round>,
 }
 
 impl McpServer {
@@ -314,6 +189,23 @@ impl McpServer {
             .list()
             .iter()
             .any(|command| command.expose.mcp && command.task_support().allows_task())
+    }
+
+    /// Whether `command` is gated by confirmation, approval, or host-verified relay.
+    pub(crate) fn is_gated_task_command(&self, command: &CommandDefinition) -> bool {
+        command.is_host_verified()
+            || (self.inner.confirmations.mode != ConfirmationMode::Off
+                && command.confirm_prompt.is_some())
+            || !matches!(
+                command.approval,
+                None | Some(crate::ApprovalPolicy::NotRequired)
+            )
+            || self
+                .inner
+                .registry
+                .approval_process_state()
+                .listed_gated_commands
+                .contains(&command.name)
     }
 
     /// Whether the configuration identifies every HTTP caller: authorization, or the declaration
@@ -358,19 +250,27 @@ impl McpServer {
     }
 
     /// Create a task for a call routed to `command`, after every check an inline call meets
-    /// before dispatch, and start it. `context` is the context the inline call would run with.
+    /// before dispatch, and start it. `call.context` is the context the task will run with.
     pub(crate) async fn start_task(
         &self,
-        command: &CommandDefinition,
-        input: Value,
-        mut context: CommandContext,
+        call: StartTaskCall<'_>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // Validated as the inline call would be, before anything is recorded: an input the
+        let StartTaskCall {
+            command,
+            raw_input,
+            mut context,
+            request,
+            req_context,
+            acknowledged,
+            how_to_acknowledge,
+            round,
+        } = call;
+
+        // Validated once, as the inline call would be, before anything is recorded: an input the
         // command refuses is answered inline and gets no task. The store sees the input as
         // validated, its schema's defaults filled in, and the runner hands the registry that same
-        // value to run on in place of validating it again (`spec/tasks.md`): a second pass is not
-        // idempotent, since a default filled in on the first can have defaults of its own.
-        let input = match self.inner.registry.validate(command, input) {
+        // value to run on in place of validating it again (`spec/tasks.md`).
+        let input = match self.inner.registry.validate(command, raw_input.clone()) {
             Ok(validated) => validated,
             Err(error) => return refused(*error),
         };
@@ -381,19 +281,126 @@ impl McpServer {
             return Err(internal());
         };
         let owner = TaskOwner::from_binding(binding);
+        let runtime = Arc::clone(&self.inner.tasks);
+        let options = runtime.options.clone();
+        let allow_input = options.allow_input();
+        let clock = self.task_clock();
+
+        let gated_command = self.is_gated_task_command(command);
+        let mut needs_confirm = false;
+        let mut confirm_valid_until: Option<i64> = None;
+        let mut pre_approved_relay: Option<PreparedRelayApproval> = None;
+        let mut relay_gate: Option<TaskRelayJob> = None;
+        let mut initial_approval_answers: Option<Arc<RoundAnswers>> = None;
+        let creating_approver = allow_input && context.server().approver.is_some();
+        let can_elicit_form = allows_form_elicitation(req_context.client_capabilities().as_ref());
+
+        if allow_input {
+            let is_host_verified = command.is_host_verified();
+            let is_confirm_gated = !is_host_verified
+                && self.inner.confirmations.mode != ConfirmationMode::Off
+                && command.confirm_prompt.is_some();
+
+            // Refusals the inline gates make first: canonical JSON for confirmation before snapshot.
+            if is_confirm_gated {
+                let step = [Step::new(&command.name, raw_input.clone())];
+                if round.is_inexact_input()
+                    || confirmations::confirm_question(&step).is_err()
+                    || crate::canonical::exact(&input).is_err()
+                {
+                    return refused(confirmations::input_not_canonical(std::slice::from_ref(
+                        &command.name,
+                    )));
+                }
+            }
+
+            // Before any gate is worked out, check the caller's input-specific scopes on the
+            // validated snapshot (a resolver's `Defer` counts as a failure; `spec/tasks.md`).
+            if gated_command {
+                if let Some(error) = authz::task_input_command_error(
+                    self,
+                    &command.name,
+                    &input,
+                    context.credentials.as_deref(),
+                ) {
+                    return refused(error);
+                }
+            }
+
+            if is_host_verified {
+                match precheck_host_verified(
+                    self.inner.human_relay.as_ref(),
+                    &self.inner.registry,
+                    command,
+                    &input,
+                    request,
+                    req_context,
+                    &context,
+                )
+                .await?
+                {
+                    PrecheckRelay::Error(error) => return refused(error),
+                    PrecheckRelay::Approved(approval) => pre_approved_relay = Some(approval),
+                    PrecheckRelay::Ask(gate) => relay_gate = Some(*gate),
+                }
+            } else if is_confirm_gated {
+                let Some(answers) = round.answers() else {
+                    return Err(internal());
+                };
+                let step = [Step::new(&command.name, raw_input.clone())];
+                let Ok(question) = confirmations::confirm_question(&step) else {
+                    return refused(confirmations::input_not_canonical(std::slice::from_ref(
+                        &command.name,
+                    )));
+                };
+                let asks = |item: &crate::approval::relay::Asked| {
+                    item.k == CONFIRM_INPUT_KEY && item.b == question
+                };
+                if answers.declined.iter().any(asks) {
+                    return refused(confirm_declined_error(&command.name));
+                }
+                if let Some(accepted) = answers.accepted.iter().rev().find(|item| asks(item)) {
+                    let remaining = (accepted.t.saturating_sub(confirmations::now_ms()))
+                        .clamp(0, DEFAULT_TASK_FORM_TIMEOUT_MS as i64);
+                    confirm_valid_until = Some(clock.now().saturating_add(remaining));
+                } else {
+                    let covered = self.inner.confirmations.mode == ConfirmationMode::Enforce
+                        && (req_context.meta.get(AFD_CONFIRM_META_KEY) == Some(&Value::Bool(true))
+                            || match &acknowledged {
+                                Acknowledgement::None => false,
+                                Acknowledgement::All => true,
+                                Acknowledgement::Names(names) => names.contains(&command.name),
+                            });
+                    if !covered {
+                        if can_elicit_form {
+                            needs_confirm = true;
+                        } else {
+                            return refused(confirm_required_error(
+                                command,
+                                self.inner.confirmations.mode,
+                                how_to_acknowledge,
+                            ));
+                        }
+                    }
+                }
+            }
+
+            // Carry any inline approval answer/decline from the creating call into the task run.
+            if !is_host_verified {
+                initial_approval_answers = round.answers();
+            }
+        }
+
         let Ok(id) = new_task_id() else {
             return Err(internal());
         };
-        let runtime = Arc::clone(&self.inner.tasks);
-        let clock = self.task_clock();
         let now = clock.now();
         let _ = runtime.store.expire(now).await;
-        let options = runtime.options.clone();
         let expires_at = context
             .credentials
             .as_ref()
             .map(|credentials| credentials.expires_at);
-        let record = TaskRecord::new(
+        let mut record = TaskRecord::new(
             id.clone(),
             owner.clone(),
             command.name.clone(),
@@ -401,6 +408,12 @@ impl McpServer {
             options.ttl_for(now, expires_at),
             options.poll_interval_ms(),
         );
+        if allow_input {
+            record.handler_started = Some(false);
+            if gated_command {
+                record.input_snapshot = Some(input.clone());
+            }
+        }
         let task = wire_task(&record);
         let created_at = record.created_at;
         let ttl_deadline = record.expires_at();
@@ -412,8 +425,10 @@ impl McpServer {
         };
         let registered = Registered(Arc::clone(&runtime), id.clone());
         // Durable before the server answers; a store that cannot record it fails the call.
-        let call = super::TaskCall::new(command, &input, &context);
-        match runtime.store.create_for(record, call).await {
+        // Give the store its own clone of the validated input so nothing it does alters the run.
+        let store_input = input.clone();
+        let task_call = super::TaskCall::new(command, &store_input, &context);
+        match runtime.store.create_for(record, task_call).await {
             Ok(()) => {}
             Err(TaskStoreError::OwnerLimit { .. } | TaskStoreError::TotalLimit { .. }) => {
                 return refused(task_limit());
@@ -431,29 +446,79 @@ impl McpServer {
                 );
             }
         }
+
         let progress = Arc::new(TaskProgress::default());
         context.cancellation = Some(running.signal.clone());
         context.server_mut().task_progress = Some(Arc::clone(&progress));
         context.server_mut().task_input = Some(Arc::new((command.name.clone(), input.clone())));
         let token_deadline = expires_at.map(|exp| exp.saturating_mul(1000));
-        let job = Job {
-            registered,
-            runtime,
-            registry: Arc::clone(&self.inner.registry),
-            clock,
-            id,
-            owner,
+
+        let shared = Arc::new(JobShared {
+            id: id.clone(),
+            owner: owner.clone(),
             command: command.name.clone(),
-            mutation: command.is_mutation(),
-            input,
-            context,
-            running,
-            progress,
-            created_at,
-            expires_at,
+            confirm_prompt: command.confirm_prompt.clone(),
+            store: Arc::clone(&runtime.store),
+            options: options.clone(),
+            clock: Arc::clone(&clock),
+            running: Arc::clone(&running),
             token_deadline,
             ttl_deadline,
             run_deadline,
+            handler_started: AtomicBool::new(false),
+            waiting_for_input: AtomicBool::new(false),
+            relay_pending_wait: AtomicBool::new(false),
+            active_question: Mutex::new(None),
+            early_outcome: Mutex::new(None),
+            confirm_valid_until: Mutex::new(confirm_valid_until),
+            used_keys: Mutex::new(HashSet::new()),
+        });
+
+        if let Some(gate) = relay_gate.as_mut() {
+            rebind_relay_gate(gate, &self.inner.registry, &context);
+        }
+
+        if allow_input {
+            let shared_for_barrier = Arc::clone(&shared);
+            context.server_mut().before_task_handler =
+                Some(BeforeTaskHandler(Arc::new(move || {
+                    let shared = Arc::clone(&shared_for_barrier);
+                    Box::pin(async move { mark_handler_started(&shared).await })
+                })));
+            context.server_mut().task_input_snapshot = Some(Arc::new((
+                command.name.clone(),
+                crate::canonical::exact(&input).ok(),
+            )));
+        }
+
+        if let Some(prepared) = pre_approved_relay {
+            context.server_mut().approval_relay = None;
+            context.server_mut().relay_evidence = Some(Arc::new(prepared.evidence));
+            context.extra.extend(prepared.extra);
+        } else if allow_input
+            && can_elicit_form
+            && !creating_approver
+            && !command.is_host_verified()
+        {
+            context.server_mut().approval_relay = Some(create_task_approval_relay(
+                Arc::clone(&shared),
+                initial_approval_answers,
+            ));
+        }
+
+        let job = Job {
+            registered,
+            shared,
+            registry: Arc::clone(&self.inner.registry),
+            mutation: command.is_mutation(),
+            allow_input,
+            input,
+            context,
+            progress,
+            created_at,
+            expires_at,
+            needs_confirm,
+            relay_gate,
         };
         tokio::spawn(run(job));
         Ok(CallToolResponse::Task(CreateTaskResult::new(task)))
@@ -547,12 +612,17 @@ impl McpServer {
         // its caller is not returned.
         let now = self.task_clock().now();
         // The owner check again, whatever the store did, and the TTL, whether or not the store
-        // purged.
+        // purged. Also confirm this serving process knows the command (`spec/tasks.md`).
         let record = match found {
             Some(record)
                 if record.id == id
                     && record.owner.matches(&caller.owner)
-                    && !record.is_expired(now) =>
+                    && !record.is_expired(now)
+                    && self
+                        .inner
+                        .registry
+                        .get(&record.command)
+                        .is_some_and(|command| command.expose.mcp) =>
             {
                 record
             }
@@ -580,19 +650,123 @@ impl McpServer {
         context: &RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, ErrorData> {
         let caller = self.task_caller::<GetTaskMethod>(context).await?;
-        let record = self.find_task(&caller, &params.task_id, true).await?;
+        let mut record = self.find_task(&caller, &params.task_id, true).await?;
+
+        if record.status == TaskState::InputRequired {
+            if let Some(pending) = &record.pending_input {
+                let snapshot = record.input_snapshot.as_ref().unwrap_or(&Value::Null);
+                if let Some(refusal) = authz::task_input_refusal(
+                    self,
+                    &record.command,
+                    snapshot,
+                    caller.credentials.as_deref(),
+                ) {
+                    return Err(refusal);
+                }
+                if !allows_request_elicitation_mode(
+                    &pending.request,
+                    context.client_capabilities().as_ref(),
+                ) {
+                    return Err(missing_elicitation_capability(
+                        pending.request.mode().unwrap_or("form"),
+                    ));
+                }
+                return Ok(GetTaskResult::new(detailed(&record)));
+            }
+        }
+
+        if record.status == TaskState::Completed
+            && (record.approval_refusal || has_approval_token_in_result(record.result.as_ref()))
+        {
+            if record.approval_refusal {
+                if let Some(snapshot) = &record.input_snapshot {
+                    if let Some(refusal) = authz::task_input_refusal(
+                        self,
+                        &record.command,
+                        snapshot,
+                        caller.credentials.as_deref(),
+                    ) {
+                        return Err(refusal);
+                    }
+                }
+            }
+            let is_approver = match &self.inner.approver {
+                Some(predicate) => {
+                    let check =
+                        std::panic::catch_unwind(AssertUnwindSafe(|| predicate(&caller.context)));
+                    match check {
+                        Ok(flag) => flag,
+                        Err(_) => return Err(internal()),
+                    }
+                }
+                None => false,
+            };
+            if !is_approver {
+                if let Some(result) = &record.result {
+                    record.result = Some(strip_approval_token_from_result(result));
+                }
+            }
+        }
+
         Ok(GetTaskResult::new(detailed(&record)))
     }
 
-    /// No AFD task waits for input, so every `inputResponses` key is one that is not
-    /// outstanding, which the extension says to ignore: the answer is the acknowledgement.
+    /// Answer an outstanding `input_required` question when `allow_input` is enabled, or ignore
+    /// every non-outstanding key and acknowledge with an empty result (`spec/tasks.md`).
     pub(crate) async fn serve_update_task(
         &self,
         params: UpdateTaskParams,
         context: &RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
         let caller = self.task_caller::<UpdateTaskMethod>(context).await?;
-        self.find_task(&caller, &params.task_id, true).await?;
+        let record = self.find_task(&caller, &params.task_id, true).await?;
+        let runtime = &self.inner.tasks;
+        if !runtime.options.allow_input() || record.status.is_terminal() || record.cancel_requested
+        {
+            return Ok(());
+        }
+        let Some(pending) = &record.pending_input else {
+            return Ok(());
+        };
+        if pending.answered || record.answered_input.is_some() {
+            return Ok(());
+        }
+        let Some(raw) = params.input_responses.get(&pending.key) else {
+            return Ok(());
+        };
+        // Any update carrying a response under the outstanding key must pass the input-specific
+        // scope check before validating or recording (`spec/tasks.md`, "Who may answer").
+        let snapshot = record.input_snapshot.as_ref().unwrap_or(&Value::Null);
+        if let Some(refusal) = authz::task_input_refusal(
+            self,
+            &record.command,
+            snapshot,
+            caller.credentials.as_deref(),
+        ) {
+            return Err(refusal);
+        }
+        let Some(validated) = validate_task_input_response(&pending.request, raw) else {
+            return Ok(());
+        };
+        let now = self.task_clock().now();
+        let applied = runtime
+            .store
+            .apply_update(
+                &record.id,
+                &caller.owner,
+                TaskChange::InputAnswered {
+                    key: pending.key.clone(),
+                    response: validated,
+                    at: now,
+                },
+            )
+            .await
+            .map_err(|_| internal())?;
+        if applied != Some(false) {
+            if let Some(running) = runtime.running(&record.id) {
+                running.notify_input();
+            }
+        }
         Ok(())
     }
 
@@ -616,7 +790,7 @@ impl McpServer {
         }
         runtime
             .store
-            .update(&record.id, &caller.owner, TaskChange::CancelRequested)
+            .apply_update(&record.id, &caller.owner, TaskChange::CancelRequested)
             .await
             .map_err(|_| internal())?;
         if let Some(running) = runtime.running(&record.id) {
@@ -637,33 +811,25 @@ fn refused(error: CommandError) -> Result<CallToolResponse, ErrorData> {
 struct Job {
     /// Keeps the task in the running set until the runner ends, however it ends.
     registered: Registered,
-    runtime: Arc<TaskRuntime>,
+    shared: Arc<JobShared>,
     registry: Arc<CommandRegistry>,
-    clock: Arc<dyn Clock>,
-    id: String,
-    owner: TaskOwner,
-    command: String,
     /// Whether the command changes state, so a stopped run may have changed it.
     mutation: bool,
+    allow_input: bool,
     input: Value,
     context: CommandContext,
-    running: Arc<Running>,
     progress: Arc<TaskProgress>,
     /// When the task was created, in milliseconds.
     created_at: i64,
     /// The credentials' `expiresAt`, in seconds.
     expires_at: Option<i64>,
-    /// The credentials' `expiresAt`, in milliseconds.
-    token_deadline: Option<i64>,
-    /// When the task's `ttlMs` ends.
-    ttl_deadline: i64,
-    /// When the task's `maxRunMs` execution budget ends.
-    run_deadline: i64,
+    needs_confirm: bool,
+    relay_gate: Option<TaskRelayJob>,
 }
 
 /// How far the handler got when a task was stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stage {
+pub(super) enum Stage {
     /// It never started.
     NotStarted,
     /// It was stopped at an `.await`.
@@ -672,7 +838,7 @@ enum Stage {
     Finished,
 }
 
-enum Outcome {
+pub(super) enum Outcome {
     Finished(Box<CommandResult<Value>>),
     Stopped(Stop, Stage),
     /// The runner itself failed.
@@ -680,7 +846,7 @@ enum Outcome {
 }
 
 /// What is due at `now`: the token's expiry first, then the TTL, then the execution run budget.
-fn due(
+pub(super) fn due(
     token_deadline: Option<i64>,
     ttl_deadline: i64,
     run_deadline: Option<i64>,
@@ -710,15 +876,16 @@ fn finished(due: Option<Stop>, result: CommandResult<Value>) -> Outcome {
 }
 
 async fn run(job: Job) {
-    let runtime = Arc::clone(&job.runtime);
-    let store = Arc::clone(&runtime.store);
-    let clock = Arc::clone(&job.clock);
-    let id = job.id.clone();
-    let owner = job.owner.clone();
+    let shared = Arc::clone(&job.shared);
+    let store = Arc::clone(&shared.store);
+    let clock = Arc::clone(&shared.clock);
+    let id = shared.id.clone();
+    let owner = shared.owner.clone();
     let mutation = job.mutation;
+    let allow_input = job.allow_input;
     let created_at = job.created_at;
     let expires_at = job.expires_at;
-    let options = runtime.options.clone();
+    let options = shared.options.clone();
     let outcome = AssertUnwindSafe(drive(job))
         .catch_unwind()
         .await
@@ -727,7 +894,22 @@ async fn run(job: Job) {
     let final_ttl = options.finished_ttl_for(created_at, now, expires_at);
     let change = match outcome {
         Outcome::Finished(result) => {
-            completion(&result, options.max_result_bytes(), now, Some(final_ttl))
+            let approval_refusal = allow_input
+                && !result.success
+                && result.error.as_ref().is_some_and(|err| {
+                    err.code == error_codes::APPROVAL_REQUIRED
+                        || err
+                            .details
+                            .as_ref()
+                            .is_some_and(|details| details.contains_key("approvalToken"))
+                });
+            completion(
+                &result,
+                options.max_result_bytes(),
+                now,
+                Some(final_ttl),
+                approval_refusal,
+            )
         }
         Outcome::Stopped(Stop::Cancelled, _) => TaskChange::Cancelled {
             at: now,
@@ -738,12 +920,14 @@ async fn run(job: Job) {
             usize::MAX,
             now,
             Some(final_ttl),
+            false,
         ),
         Outcome::Stopped(Stop::RunTimeout, stage) => completion(
             &failure(run_timeout(stage, mutation)),
             usize::MAX,
             now,
             Some(final_ttl),
+            false,
         ),
         Outcome::Stopped(Stop::TtlEnded, _) => {
             // Gone: its record goes with its TTL.
@@ -771,29 +955,32 @@ async fn run(job: Job) {
     }
 }
 
-/// Run the command until it finishes or the task is stopped.
+/// Run pre-executor gates and then the command until it finishes or the task is stopped.
 async fn drive(job: Job) -> Outcome {
     let Job {
         registered: _registered,
-        runtime,
+        shared,
         registry,
-        clock,
-        id,
-        owner,
-        command,
         mutation: _,
+        allow_input,
         input,
-        context,
-        running,
+        mut context,
         progress,
         created_at: _,
         expires_at: _,
-        token_deadline,
-        ttl_deadline,
-        run_deadline,
+        needs_confirm,
+        relay_gate,
     } = job;
-    let store = Arc::clone(&runtime.store);
-    let check = runtime.options.check_interval_ms();
+    let store = Arc::clone(&shared.store);
+    let clock = Arc::clone(&shared.clock);
+    let running = Arc::clone(&shared.running);
+    let id = shared.id.clone();
+    let owner = shared.owner.clone();
+    let token_deadline = shared.token_deadline;
+    let ttl_deadline = shared.ttl_deadline;
+    let run_deadline = shared.run_deadline;
+    let check = shared.options.check_interval_ms();
+
     // A token that expired before the task could start, or a cancel that came first: the
     // handler never runs.
     if let Some(stop) = due(
@@ -806,49 +993,148 @@ async fn drive(job: Job) -> Outcome {
     {
         return Outcome::Stopped(stop, Stage::NotStarted);
     }
-    let mut execution = Box::pin(registry.execute(&command, input, Some(context)));
+
+    let exec_shared = Arc::clone(&shared);
+    let mut execution = Box::pin(async move {
+        if let Some(gate) = relay_gate {
+            if let Err(outcome) = run_relay_gate(&exec_shared, gate, &mut context).await {
+                return outcome;
+            }
+        } else if needs_confirm {
+            if let Err(outcome) = ask_confirm_in_task(&exec_shared).await {
+                return outcome;
+            }
+        }
+        let pre_exec = exec_shared.running.reason().or_else(|| {
+            due(
+                exec_shared.token_deadline,
+                exec_shared.ttl_deadline,
+                Some(exec_shared.run_deadline),
+                exec_shared.clock.now(),
+            )
+        });
+        if let Some(stop) = pre_exec {
+            exec_shared.running.stop(stop);
+            return Outcome::Stopped(stop, Stage::NotStarted);
+        }
+        if !allow_input {
+            exec_shared.handler_started.store(true, Ordering::SeqCst);
+        }
+        let result = registry
+            .execute(&exec_shared.command, input, Some(context))
+            .await;
+        Outcome::Finished(Box::new(result))
+    });
+
     let mut started = false;
+    let mut stalled_question_key: Option<String> = None;
+    let mut stalled_waiting_no_question = false;
     loop {
+        if let Some(early) = shared.take_early_outcome() {
+            return early;
+        }
         let now = clock.now();
-        if let Some(stop) = due(token_deadline, ttl_deadline, Some(run_deadline), now) {
-            running.stop(stop);
-        }
-        if running.reason().is_none() {
-            if let Some(message) = progress.take() {
-                let _ = store
-                    .update(&id, &owner, TaskChange::Progress { message, at: now })
-                    .await;
+        let waiting = shared.waiting_for_input.load(Ordering::SeqCst);
+        if waiting {
+            // While an active question owns `waiting_for_input`, it enforces question expiry
+            // (`unanswered`), token expiry, TTL, heartbeats and cancellation directly.
+            // Still enforce hard stops and catch a stalled store past question or run expiry here.
+            if let Some(stop) = due(token_deadline, ttl_deadline, None, now) {
+                running.stop(stop);
             }
-            // The runner is alive: a host's shared store renews its lease.
-            let _ = store.heartbeat(&id, &owner, now).await;
-            // A cancellation recorded by another process, a record another process finished,
-            // or a record that is gone.
-            match store.get(&id, &owner).await {
-                Ok(Some(record)) if record.status.is_terminal() => running.stop(Stop::Lost),
-                Ok(Some(record)) if record.cancel_requested => running.stop(Stop::Cancelled),
-                Ok(Some(record)) if record.is_expired(now) => running.stop(Stop::TtlEnded),
-                Ok(None) => running.stop(Stop::TtlEnded),
-                _ => {}
+            if let Some(stop) = running.reason() {
+                return Outcome::Stopped(stop, shared.current_stage());
             }
-        }
-        // Recheck deadlines after awaited store I/O so an expired run budget or token never
-        // polls an unstarted handler (e.g. a mutation) with a stale clock reading.
-        let after_io = clock.now();
-        if let Some(stop) = due(token_deadline, ttl_deadline, Some(run_deadline), after_io) {
-            running.stop(stop);
-        }
-        if let Some(stop) = running.reason() {
-            let stage = if started {
-                Stage::Running
+            let active = lock(&shared.active_question).clone();
+            if let Some(question) = active {
+                stalled_waiting_no_question = false;
+                if now >= question.expires_at {
+                    if stalled_question_key.as_deref() == Some(question.key.as_str()) {
+                        return Outcome::Finished(Box::new(
+                            shared.unanswered_result_for(&question),
+                        ));
+                    }
+                    stalled_question_key = Some(question.key);
+                } else {
+                    stalled_question_key = None;
+                }
             } else {
-                Stage::NotStarted
-            };
-            // Dropping the execution stops the handler at its next `.await` (or never polls it).
-            return Outcome::Stopped(stop, stage);
+                stalled_question_key = None;
+                // Waiting window without an active question (store I/O on `InputRequested` or
+                // `Working`, or same-URL `HumanRelay` `Pending` wait): enforce `run_deadline` on
+                // the second tick so stalled store I/O never outlives `maxRunMs`.
+                if now >= run_deadline {
+                    if stalled_waiting_no_question {
+                        if shared.relay_pending_wait.load(Ordering::SeqCst)
+                            && !shared.handler_started.load(Ordering::SeqCst)
+                        {
+                            return Outcome::Finished(Box::new(failure(confirm_unanswered_error(
+                                &shared.command,
+                            ))));
+                        }
+                        running.stop(Stop::RunTimeout);
+                        return Outcome::Stopped(Stop::RunTimeout, shared.current_stage());
+                    }
+                    stalled_waiting_no_question = true;
+                } else {
+                    stalled_waiting_no_question = false;
+                }
+            }
+        } else {
+            stalled_question_key = None;
+            stalled_waiting_no_question = false;
+            if let Some(stop) = due(token_deadline, ttl_deadline, Some(run_deadline), now) {
+                running.stop(stop);
+            }
+            if running.reason().is_none() {
+                if let Some(message) = progress.take() {
+                    let _ = store
+                        .update(&id, &owner, TaskChange::Progress { message, at: now })
+                        .await;
+                }
+                // The runner is alive: a host's shared store renews its lease.
+                let _ = store.heartbeat(&id, &owner, now).await;
+                // A cancellation recorded by another process, a record another process finished,
+                // or a record that is gone.
+                match store.get(&id, &owner).await {
+                    Ok(Some(record)) if record.status.is_terminal() => running.stop(Stop::Lost),
+                    Ok(Some(record)) if record.cancel_requested => running.stop(Stop::Cancelled),
+                    Ok(Some(record)) if record.is_expired(now) => running.stop(Stop::TtlEnded),
+                    Ok(None) => running.stop(Stop::TtlEnded),
+                    _ => {}
+                }
+            }
+            // Recheck deadlines after awaited store I/O so an expired run budget or token never
+            // polls an unstarted handler (e.g. a mutation) with a stale clock reading.
+            let after_io = clock.now();
+            if let Some(stop) = due(token_deadline, ttl_deadline, Some(run_deadline), after_io) {
+                running.stop(stop);
+            }
+            if let Some(stop) = running.reason() {
+                if stop == Stop::RunTimeout
+                    && shared.relay_pending_wait.load(Ordering::SeqCst)
+                    && !shared.handler_started.load(Ordering::SeqCst)
+                {
+                    return Outcome::Finished(Box::new(failure(confirm_unanswered_error(
+                        &shared.command,
+                    ))));
+                }
+                let stage = if allow_input {
+                    shared.current_stage()
+                } else if started {
+                    Stage::Running
+                } else {
+                    Stage::NotStarted
+                };
+                // Dropping the execution stops the handler at its next `.await` (or never polls it).
+                return Outcome::Stopped(stop, stage);
+            }
         }
+
+        let after_now = clock.now();
         let budget = ttl_deadline.min(run_deadline);
         let nearest = token_deadline.map_or(budget, |token| token.min(budget));
-        let until = u64::try_from(nearest.saturating_sub(after_io))
+        let until = u64::try_from(nearest.saturating_sub(after_now))
             .unwrap_or(0)
             .max(1);
         let wait = Duration::from_millis(check.min(until));
@@ -856,154 +1142,39 @@ async fn drive(job: Job) -> Outcome {
         let tick = Box::pin(tokio::time::sleep(wait));
         started = true;
         match select(execution.as_mut(), select(stopped, tick)).await {
-            Either::Left((result, _)) => {
-                return finished(due(token_deadline, ttl_deadline, None, clock.now()), result);
+            Either::Left((outcome, _)) => {
+                if let Some(early) = shared.take_early_outcome() {
+                    return early;
+                }
+                match outcome {
+                    Outcome::Finished(result) => {
+                        let handler_ran =
+                            !allow_input || shared.handler_started.load(Ordering::SeqCst);
+                        if !handler_ran {
+                            if let Some(stop) = running.reason() {
+                                return Outcome::Stopped(stop, Stage::NotStarted);
+                            }
+                        }
+                        let stop_due = due(token_deadline, ttl_deadline, None, clock.now());
+                        if handler_ran {
+                            return finished(stop_due, *result);
+                        }
+                        if let Some(stop) = stop_due {
+                            return Outcome::Stopped(stop, Stage::NotStarted);
+                        }
+                        return Outcome::Finished(result);
+                    }
+                    other => return other,
+                }
             }
             Either::Right(_) => continue,
         }
     }
 }
 
-/// `TIMEOUT` when a task's `maxRunMs` execution run budget elapses while it is working. Retryable
-/// unless the command is a mutation whose handler started: it may then have made part of its
-/// change.
-fn run_timeout(stage: Stage, mutation: bool) -> CommandError {
-    let (message, suggestion) = match (stage, mutation) {
-        (Stage::NotStarted, _) => (
-            "The task did not start: its execution run budget elapsed",
-            "Nothing ran. Start the task again.",
-        ),
-        (Stage::Running | Stage::Finished, false) => (
-            "The task stopped because its execution run budget elapsed",
-            "Start the task again, or increase the server's maxRunMs for longer jobs.",
-        ),
-        (Stage::Running | Stage::Finished, true) => (
-            "The task stopped because its execution run budget elapsed",
-            "The command may have made part of its change before it stopped: check its effect, then start it again if it is still needed.",
-        ),
-    };
-    let recovery = if stage == Stage::NotStarted {
-        crate::errors::Recovery::retry(None).expect("a retry without a delay is valid")
-    } else {
-        crate::errors::Recovery::external()
-    };
-    CommandError::new(error_codes::TIMEOUT, message)
-        .with_suggestion(suggestion)
-        .with_retryable(stage == Stage::NotStarted || !mutation)
-        .with_recovery(recovery)
-}
-
-/// `TASK_TOKEN_EXPIRED` (`spec/error-codes.md`). Retryable as it is unless the command is a
-/// mutation whose handler started: it may then have made its change, in part or in full.
-fn token_expired(stage: Stage, mutation: bool) -> CommandError {
-    let (message, suggestion) = match (stage, mutation) {
-        (Stage::NotStarted, _) => (
-            "The task did not start: the access token that started it had expired",
-            "Nothing ran. Obtain a new access token and start the task again.",
-        ),
-        (Stage::Running, false) => (
-            "The task stopped because the access token that started it expired",
-            "Obtain a new access token and start the task again.",
-        ),
-        (Stage::Running, true) => (
-            "The task stopped because the access token that started it expired",
-            "The command may have made part of its change before it stopped: check its effect, then start it again with a new access token if it is still needed.",
-        ),
-        (Stage::Finished, false) => (
-            "The task finished after the access token that started it expired, so its result is not delivered",
-            "Obtain a new access token and start the task again.",
-        ),
-        (Stage::Finished, true) => (
-            "The task finished after the access token that started it expired, so its result is not delivered",
-            "The command ran to the end and made its change: check its effect before starting it again with a new access token.",
-        ),
-    };
-    CommandError::new(error_codes::TASK_TOKEN_EXPIRED, message)
-        .with_suggestion(suggestion)
-        .with_retryable(stage == Stage::NotStarted || !mutation)
-        .with_recovery(crate::errors::Recovery::external())
-}
-
-/// The change that completes a task with `result`, as an inline call would return it: a result
-/// larger than `limit` bytes is replaced by a failure that says the command ran.
-fn completion(
-    result: &CommandResult<Value>,
-    limit: usize,
-    at: i64,
-    ttl_ms: Option<u64>,
-) -> TaskChange {
-    let Some(kept) = call_tool_result(result) else {
-        return TaskChange::Failed {
-            error: internal_error_object(),
-            at,
-            ttl_ms,
-        };
-    };
-    let size = serde_json::to_vec(&kept).map_or(usize::MAX, |bytes| bytes.len());
-    if size <= limit {
-        return TaskChange::Completed {
-            result: kept,
-            at,
-            ttl_ms,
-        };
-    }
-    let too_large = CommandError::new(
-        error_codes::INTERNAL_ERROR,
-        "The command ran, but its result is larger than this server keeps for a task",
-    )
-    .with_suggestion(
-        "The command ran: check its effect before running it again. For a read, ask for less (narrow the request or set an output budget).",
-    )
-    .with_details(HashMap::from([
-        ("limitBytes".to_owned(), json!(limit)),
-        ("actualBytes".to_owned(), json!(size)),
-    ]))
-    .with_retryable(false);
-    match call_tool_result(&failure(too_large)) {
-        Some(result) => TaskChange::Completed { result, at, ttl_ms },
-        None => TaskChange::Failed {
-            error: internal_error_object(),
-            at,
-            ttl_ms,
-        },
-    }
-}
-
-/// The `CallToolResult` an inline call returns for `result`, as a JSON object.
-pub(super) fn call_tool_result(result: &CommandResult<Value>) -> Option<Map<String, Value>> {
-    match router::tool_result(result, !result.success) {
-        Ok(CallToolResponse::Complete(call)) => match serde_json::to_value(call) {
-            Ok(Value::Object(object)) => Some(object),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ids_are_128_random_bits_in_base32() {
-        let first = new_task_id().unwrap();
-        let second = new_task_id().unwrap();
-        assert_eq!(first.len(), ID_LENGTH);
-        assert!(is_task_id(&first));
-        assert_ne!(first, second);
-        // The last character carries 3 bits: 128 = 25 × 5 + 3.
-        let last = first.as_bytes()[ID_LENGTH - 1];
-        let value = BASE32.iter().position(|&c| c == last).unwrap();
-        assert_eq!(value & 0b11, 0);
-    }
-
-    #[test]
-    fn malformed_ids_are_not_task_ids() {
-        assert!(!is_task_id(""));
-        assert!(!is_task_id("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
-        assert!(!is_task_id("abcdefghijklmnopqrstuvwxy1"));
-        assert!(!is_task_id(&"a".repeat(27)));
-    }
 
     #[test]
     fn the_token_is_due_before_the_ttl_and_run_timeout() {
@@ -1013,22 +1184,6 @@ mod tests {
         assert_eq!(due(None, 20, None, 10), None);
         assert_eq!(due(None, 10, Some(15), 9), None);
         assert_eq!(due(Some(10), 20, Some(15), 9), None);
-    }
-
-    #[test]
-    fn run_timeout_is_retryable_unless_a_mutation_may_have_run() {
-        for (stage, mutation, retryable) in [
-            (Stage::NotStarted, true, true),
-            (Stage::NotStarted, false, true),
-            (Stage::Running, false, true),
-            (Stage::Running, true, false),
-            (Stage::Finished, false, true),
-            (Stage::Finished, true, false),
-        ] {
-            let error = run_timeout(stage, mutation);
-            assert_eq!(error.code, error_codes::TIMEOUT);
-            assert_eq!(error.retryable, Some(retryable), "{stage:?} {mutation}");
-        }
     }
 
     #[test]
@@ -1043,26 +1198,5 @@ mod tests {
             finished(Some(Stop::TtlEnded), result()),
             Outcome::Stopped(Stop::TtlEnded, Stage::Finished)
         ));
-    }
-
-    #[test]
-    fn token_expiry_is_retryable_unless_a_mutation_may_have_run() {
-        for (stage, mutation, retryable) in [
-            (Stage::NotStarted, true, true),
-            (Stage::NotStarted, false, true),
-            (Stage::Running, false, true),
-            (Stage::Running, true, false),
-            (Stage::Finished, false, true),
-            (Stage::Finished, true, false),
-        ] {
-            let error = token_expired(stage, mutation);
-            assert_eq!(error.code, error_codes::TASK_TOKEN_EXPIRED);
-            assert_eq!(error.retryable, Some(retryable), "{stage:?} {mutation}");
-        }
-    }
-
-    #[test]
-    fn iso_timestamps_have_milliseconds() {
-        assert_eq!(iso(1_793_016_000_123), "2026-10-26T12:00:00.123Z");
     }
 }

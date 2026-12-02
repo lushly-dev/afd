@@ -145,6 +145,40 @@ pub(crate) enum RelayAnswer {
     Missing,
 }
 
+/// Builds a fresh approval hold (nonce + prompt message) and returns it alongside the approval
+/// middleware's current clock reading (`hold_now`) so the task runtime can project remaining TTL
+/// onto its own task clock (`spec/tasks.md`).
+pub(crate) type TaskHoldBuilder =
+    Arc<dyn Fn(Option<&str>) -> Result<(ApprovalHold, i64), Box<CommandError>> + Send + Sync>;
+
+/// Checks and spends a single-use approval nonce for a task approval step.
+pub(crate) type TaskApprovalAdmit =
+    Arc<dyn Fn(AcceptedApproval) -> crate::commands::BoxFuture<'static, bool> + Send + Sync>;
+
+/// Continues the middleware chain once a task approval step has been admitted.
+pub(crate) type TaskApprovalNext = Box<
+    dyn FnOnce(String, i64) -> crate::commands::BoxFuture<'static, crate::CommandResult<Value>>
+        + Send,
+>;
+
+/// What the approval middleware hands a task-aware relay (`spec/tasks.md`, "Asking a person in a
+/// task") so the task runtime drives `input_required`, re-confirmation and nonce admission without
+/// coupling `approval` to `server::tasks`.
+pub(crate) struct TaskApprovalStep {
+    pub(crate) summary: String,
+    pub(crate) bindings: Vec<String>,
+    pub(crate) make_hold: TaskHoldBuilder,
+    pub(crate) admit: TaskApprovalAdmit,
+    pub(crate) next: TaskApprovalNext,
+}
+
+/// Drives an approval step inside a running MCP task.
+pub(crate) type TaskApprovalRunner = Arc<
+    dyn Fn(TaskApprovalStep) -> crate::commands::BoxFuture<'static, crate::CommandResult<Value>>
+        + Send
+        + Sync,
+>;
+
 /// Reads the answers a request carries, once; `None` when the call's principal cannot be bound
 /// (`spec/authorization.md`, M8), so no state may be read or minted for it.
 pub(crate) type ReadAnswers = Box<dyn Fn() -> Option<Arc<RoundAnswers>> + Send + Sync>;
@@ -159,6 +193,7 @@ pub(crate) struct ApprovalRelayChannel {
     answers: ReadAnswers,
     held: Mutex<Option<ApprovalHold>>,
     unbindable: AtomicBool,
+    task_runner: Option<TaskApprovalRunner>,
 }
 
 impl ApprovalRelayChannel {
@@ -170,7 +205,26 @@ impl ApprovalRelayChannel {
             answers,
             held: Mutex::new(None),
             unbindable: AtomicBool::new(false),
+            task_runner: None,
         }
+    }
+
+    /// A channel for a task run with `allow_input`: `routed` may claim it once, and the approval
+    /// step delegates asking and admission to `runner`.
+    pub(crate) fn for_task(routed: impl Into<String>, runner: TaskApprovalRunner) -> Self {
+        Self {
+            routed: Some(routed.into()),
+            claimed: AtomicBool::new(false),
+            answers: Box::new(|| Some(Arc::new(RoundAnswers::default()))),
+            held: Mutex::new(None),
+            unbindable: AtomicBool::new(false),
+            task_runner: Some(runner),
+        }
+    }
+
+    /// The task approval runner when this channel belongs to an `allow_input` task run.
+    pub(crate) fn task_runner(&self) -> Option<TaskApprovalRunner> {
+        self.task_runner.clone()
     }
 
     /// A channel nothing can claim: the middleware then tells the agent to call the command on its
@@ -188,6 +242,7 @@ impl ApprovalRelayChannel {
             answers,
             held: Mutex::new(None),
             unbindable: AtomicBool::new(false),
+            task_runner: None,
         }
     }
 

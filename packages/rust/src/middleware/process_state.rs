@@ -21,8 +21,9 @@ type MiddlewareDyn = dyn Fn(
     + Sync;
 
 /// Whether an approval middleware asks over MCP (so the server's confirmation key signs its
-/// `requestState`), and whether its nonce store lives only in this process's memory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// `requestState`), whether its nonce store lives only in this process's memory, and which
+/// commands its `commands` list gates.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct ApprovalProcessState {
     /// At least one approval middleware is installed (regardless of relay or nonce store).
     pub(crate) installed: bool,
@@ -33,15 +34,22 @@ pub(crate) struct ApprovalProcessState {
     /// No shared `nonce_store` at all (matters when `HumanRelay` spends `relay:<decisionId>`
     /// regardless of `ApprovalReplay`).
     pub(crate) per_process_relay_nonces: bool,
+    /// Commands gated via `ApprovalMiddlewareOptions::new`'s `commands` list.
+    pub(crate) listed_gated_commands: Vec<String>,
 }
 
 impl ApprovalProcessState {
     /// Combine another middleware's per-process state into this aggregated summary.
-    pub(crate) fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: &Self) {
         self.installed |= other.installed;
         self.relay |= other.relay;
         self.per_process_nonces |= other.per_process_nonces;
         self.per_process_relay_nonces |= other.per_process_relay_nonces;
+        for name in &other.listed_gated_commands {
+            if !self.listed_gated_commands.contains(name) {
+                self.listed_gated_commands.push(name.clone());
+            }
+        }
     }
 }
 
@@ -69,7 +77,7 @@ pub(crate) fn approval_process_state(
     let table = STATES.lock().unwrap_or_else(PoisonError::into_inner);
     table
         .iter()
-        .find_map(|(weak, state)| Weak::ptr_eq(weak, &target).then_some(*state))
+        .find_map(|(weak, state)| Weak::ptr_eq(weak, &target).then(|| state.clone()))
 }
 
 /// Propagate any part's [`ApprovalProcessState`] onto `composed`.
@@ -82,7 +90,7 @@ pub(crate) fn carry_approval_process_state(
     for part in parts {
         if let Some(state) = approval_process_state(part) {
             any = true;
-            combined.merge(state);
+            combined.merge(&state);
         }
     }
     if any {

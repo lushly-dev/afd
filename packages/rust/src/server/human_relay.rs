@@ -366,13 +366,13 @@ pub(crate) struct RelayGate<'a> {
     pub(crate) execution: &'a CommandContext,
 }
 
-fn supports_url(capabilities: Option<&ClientCapabilities>) -> bool {
+pub(crate) fn supports_url(capabilities: Option<&ClientCapabilities>) -> bool {
     capabilities
         .and_then(|capabilities| capabilities.elicitation.as_ref())
         .is_some_and(|elicitation| elicitation.url.is_some())
 }
 
-fn required(names: &[String], suggestion: String) -> CommandError {
+pub(crate) fn required(names: &[String], suggestion: String) -> CommandError {
     CommandError::new(
         error_codes::CONFIRMATION_REQUIRED,
         match names {
@@ -409,7 +409,7 @@ pub(crate) fn unrelayable(names: &[String], has_relay: bool) -> CommandError {
 /// Whether `url` is an absolute `https` URL with a valid host (DNS labels of ASCII letters,
 /// digits and `-`, or a bracketed IPv6 address), an optional port from 1 to 65535, no user
 /// information and no whitespace or control character.
-fn is_relay_url(url: &str) -> bool {
+pub(crate) fn is_relay_url(url: &str) -> bool {
     let Some(rest) = url
         .get(..8)
         .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
@@ -472,23 +472,23 @@ fn is_relay_url(url: &str) -> bool {
 
 /// Whether `id` is a decision id the refusal may name: 1 to 128 ASCII letters, digits, `_` and
 /// `-`, so it carries no sentence, markup or link into the suggestion.
-fn is_decision_id(id: &str) -> bool {
+pub(crate) fn is_decision_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-/// The pending-list refusal (`CONFIRMATION_REQUIRED`, `details.reason` `pending-list`), or an
-/// internal error for an address the relay should not have given.
-fn pending_refusal(name: &str, pending: RelayPending) -> RelayDecision {
+/// The pending-list refusal (`CONFIRMATION_REQUIRED`, `details.reason` `pending-list`), or `None`
+/// for an address the relay should not have given.
+pub(crate) fn pending_refusal_error(name: &str, pending: RelayPending) -> Option<CommandError> {
     let RelayPending {
         decision,
         url,
         list,
     } = pending;
     if !is_decision_id(&decision) || !is_relay_url(&url) || !is_relay_url(&list) {
-        return RelayDecision::Internal;
+        return None;
     }
     let suggestion = format!(
         "Ask the person to open their pending decisions at {list} (or this one at {url}), check that it is decision {decision} for '{name}', and decide there; then send this same call again."
@@ -502,7 +502,16 @@ fn pending_refusal(name: &str, pending: RelayPending) -> RelayDecision {
             ("url".to_owned(), json!(url)),
             ("list".to_owned(), json!(list)),
         ]));
-    RelayDecision::Refuse(error)
+    Some(error)
+}
+
+/// The pending-list refusal (`CONFIRMATION_REQUIRED`, `details.reason` `pending-list`), or an
+/// internal error for an address the relay should not have given.
+fn pending_refusal(name: &str, pending: RelayPending) -> RelayDecision {
+    match pending_refusal_error(name, pending) {
+        Some(error) => RelayDecision::Refuse(error),
+        None => RelayDecision::Internal,
+    }
 }
 
 /// The `input_required` result for a relay's prompt, or why it cannot be sent.

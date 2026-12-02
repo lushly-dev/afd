@@ -409,8 +409,9 @@ impl Call<'_> {
             && (confirmations::is_modern(self.context) || self.server.inner.legacy_back_channel)
     }
 
-    /// Run a call that routes to the one command `command` with `input` as sent: the host's relay
-    /// for a host-verified command, else the confirmation gate and the form-mode approval relay.
+    /// Run a call that routes to the one command `command` with `input` as sent: as an MCP task
+    /// when eligible (`spec/tasks.md`), else the host's relay for a host-verified command, else
+    /// the confirmation gate and the form-mode approval relay.
     async fn single(
         &self,
         command: &CommandDefinition,
@@ -423,6 +424,38 @@ impl Call<'_> {
         // refused before any confirmation or relay (`spec/idempotency.md`, S3).
         if let Some(error) = self.unidentified_keyed_call(command) {
             return refused(error);
+        }
+        let support = command.task_support();
+        if support.allows_task() {
+            // No task without an owner that tells callers apart: an `optional` command runs
+            // inline, and a `required` one, which cannot, is refused before anything runs.
+            if !self
+                .server
+                .identifies_caller(self.context, self.base.credentials.as_deref())
+            {
+                if support == TaskSupport::Required {
+                    return refused(tasks::unidentified_callers(&command.name));
+                }
+            } else if tasks::declares_tasks(self.context) {
+                let principal = self.principal();
+                let steps = [Step::new(name, input.clone())];
+                let round = self.round(&steps, principal.as_deref());
+                return self
+                    .server
+                    .start_task(tasks::StartTaskCall {
+                        command,
+                        raw_input: input,
+                        context: self.task_execution_context(),
+                        request: self.request,
+                        req_context: self.context,
+                        acknowledged,
+                        how_to_acknowledge,
+                        round,
+                    })
+                    .await;
+            } else if support == TaskSupport::Required {
+                return Err(tasks::missing_capability());
+            }
         }
         if command.is_host_verified() {
             let execution = self.execution_context();
@@ -468,48 +501,11 @@ impl Call<'_> {
             )
             .await
         {
-            Decision::Proceed => self.dispatch(command, input, round).await,
+            Decision::Proceed => self.execute_asking(&command.name, input, round).await,
             Decision::Refuse(error) => refused(error),
             Decision::Ask(response) => Ok(response),
             Decision::Internal => Err(confirmation_internal()),
         }
-    }
-
-    /// Run the one command this call routes to, once every check before dispatch passed: as a
-    /// task when it may be one, the server can tell the caller apart, and the request declares
-    /// the Tasks extension (`spec/tasks.md`); for a `required` command,
-    /// `UNAUTHORIZED` when the server cannot tell the caller apart and JSON-RPC `-32021` when the
-    /// request does not declare the extension; inline otherwise.
-    async fn dispatch(
-        &self,
-        command: &CommandDefinition,
-        input: Value,
-        round: Arc<Round>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        let support = command.task_support();
-        if support.allows_task() {
-            // No task without an owner that tells callers apart: an `optional` command runs
-            // inline, and a `required` one, which cannot, is refused before anything runs.
-            if !self
-                .server
-                .identifies_caller(self.context, self.base.credentials.as_deref())
-            {
-                if support == TaskSupport::Required {
-                    return refused(tasks::unidentified_callers(&command.name));
-                }
-                return self.execute_asking(&command.name, input, round).await;
-            }
-            if tasks::declares_tasks(self.context) {
-                return self
-                    .server
-                    .start_task(command, input, self.task_execution_context())
-                    .await;
-            }
-            if support == TaskSupport::Required {
-                return Err(tasks::missing_capability());
-            }
-        }
-        self.execute_asking(&command.name, input, round).await
     }
 
     /// The refusal of a batch or pipeline with a step naming a command that runs only as a task:
