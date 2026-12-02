@@ -716,3 +716,67 @@ fn every_readme_command_parses_as_written() {
     assert!(page["data"].get("next").is_none(), "{page}");
     assert!(page["data"]["manifest"].is_object(), "{page}");
 }
+
+/// The plugin part of the README's local instance agrees with what `init --plugins` writes
+/// (#3700): `init <dir> --plugins memory,ideas --dry-run` enables the same plugins in the same
+/// order, from the same sources, with the same write grants allowed, the README naming its own
+/// space `garden` where init names `main`. And the `[plugins.context]` table the README says to add
+/// for capture is the one `init --plugins context` writes.
+#[test]
+fn the_readme_plugin_tables_are_what_init_writes() {
+    let bin = env!("CARGO_BIN_EXE_umbel-first-party");
+    let home = tempfile::tempdir().unwrap();
+    let dry_run = |plugins: &str| -> toml::Table {
+        let output = std::process::Command::new(bin)
+            .arg("init")
+            .arg(home.path().join("ideas"))
+            .args(["--plugins", plugins, "--dry-run"])
+            .env_remove("UMBEL_WORKSPACE")
+            .env_remove("UMBEL_LOG")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["success"], true, "{result}");
+        result["data"]["toml"].as_str().unwrap().parse().unwrap()
+    };
+    let readme: toml::Table = readme_instance().parse().unwrap();
+    let written = dry_run("memory,ideas");
+    assert!(!home.path().join("ideas").exists(), "--dry-run wrote");
+    let plugins = |config: &toml::Table| config["plugins"].as_table().unwrap().clone();
+    let (readme_plugins, written_plugins) = (plugins(&readme), plugins(&written));
+    assert_eq!(readme_plugins["enabled"], written_plugins["enabled"]);
+    for id in ["memory", "ideas"] {
+        let (ours, theirs) = (&readme_plugins[id], &written_plugins[id]);
+        assert_eq!(ours["source"], theirs["source"], "{id}");
+        let grants = |table: &toml::Value| -> Vec<(String, toml::Value)> {
+            table["grants"]
+                .as_table()
+                .unwrap()
+                .iter()
+                .map(|(grant, entry)| (grant.clone(), entry["allow"].clone()))
+                .collect()
+        };
+        let readme_grants: Vec<(String, toml::Value)> = grants(ours)
+            .into_iter()
+            .map(|(grant, allow)| {
+                assert_eq!(allow, toml::Value::Array(vec!["garden".into()]), "{id}");
+                (grant, toml::Value::Array(vec!["main".into()]))
+            })
+            .collect();
+        assert_eq!(readme_grants, grants(theirs), "{id}");
+    }
+
+    let context = dry_run("context");
+    let table = &context["plugins"]["context"];
+    assert_eq!(
+        table.as_table().unwrap().keys().collect::<Vec<_>>(),
+        ["source"]
+    );
+    assert_eq!(table["source"].as_str(), Some("compiled:context"));
+    let prose = README.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        prose.contains("a `[plugins.context]` table whose `source` is `\"compiled:context\"`"),
+        "the README's capture paragraph names another context table"
+    );
+}

@@ -160,6 +160,10 @@ impl HostBuilder {
     /// host's or sets options by what the workspace enables (the Loam OS host keeps its records
     /// of machines and runs under [`Workspace::state_dir`], and sets journal policies only when
     /// its plugin is enabled).
+    ///
+    /// Under `init --plugins` the CLI's `configure` gets a builder whose workspace exists only in
+    /// memory, to read the compiled plugins (see [`cli::run`](crate::cli::run)): compute paths from
+    /// it, and open or create nothing there until the host is sealed.
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
     }

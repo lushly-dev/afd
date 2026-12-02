@@ -78,6 +78,11 @@ impl CompiledCatalog {
     pub fn manifest(&self, id: &str) -> Option<&str> {
         self.manifests.get(id).map(String::as_str)
     }
+
+    /// The ids of the compiled plugins, sorted.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.manifests.keys().map(String::as_str)
+    }
 }
 
 /// Where an instance's manifest was found.

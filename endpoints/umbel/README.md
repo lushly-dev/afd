@@ -352,31 +352,42 @@ cargo install --locked --path endpoints/umbel/adapters/hook
 ```
 
 The workspace needs two plugins: `memory`, with its `memory_write` grant allowed for the space, to
-store what is captured, and `context`, to build the session-start bundle. `umbel-first-party init
-~/umbel-ws` writes the version and `[principal]`; make `~/umbel-ws/umbel.toml`:
+store what is captured, and `context`, to build the session-start bundle. `init --plugins` writes
+that workspace. Run it with `--dry-run` first: it prints the `umbel.toml` it would write, grants
+included, and writes nothing. Then run it again without `--dry-run`:
+
+```sh
+umbel-first-party init ~/umbel-ws --plugins memory,context --dry-run
+umbel-first-party init ~/umbel-ws --plugins memory,context
+```
+
+It writes `~/umbel-ws/umbel.toml`:
 
 ```toml
 config_version = 9
-default_space = "main"
 
-# The person at this machine's command line is human:ada; their agents are agent:ada.
 [principal]
-local_id = "ada"
-on_behalf_of = "ada"
-
-[spaces.main]
+on_behalf_of = "local"
 
 [plugins]
 enabled = ["memory", "context"]
 
 [plugins.memory]
 source = "compiled:memory"
+
 [plugins.memory.grants.memory_write]
 allow = ["main"]
 
 [plugins.context]
 source = "compiled:context"
 ```
+
+The workspace is for one person on one machine, so each plugin's write grants are allowed for the
+default space, `main`, and `on_behalf_of` makes a local agent's records the person's own. A name
+the binary doesn't compile in is refused with `PLUGIN_NOT_FOUND`, and the suggestion lists the
+plugins it has. `init` never changes an existing `umbel.toml`, hosted or local: on a directory that
+already holds one, it refuses with `ALREADY_EXISTS` and leaves the file as it is. To enable these
+plugins in a workspace you already have, add the two tables above to its `[plugins]` by hand.
 
 Without `context`, capture still works, and each session start fails open: the session starts with
 no added context, and `umbel-hook status` reports the event `session-start` with the code

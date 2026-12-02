@@ -1,0 +1,53 @@
+# Set up a local instance (issue #3700), slice 1: `init --plugins`. The data is invented.
+#
+# What a scenario cannot express: the setup step itself. `init` is a CLI verb that runs before a
+# workspace exists (RESERVED_VERBS), not a registry command, so no scenario can call it. The
+# workspace these steps run against is the one
+#
+#   umbel-first-party init ~/umbel-ws --plugins memory,context
+#
+# writes. `first-party/tests/it/hook_readme.rs` runs that line from Umbel's README and checks
+# the doctor and the plugin list on what it wrote. The refusals are proved there and in
+# `tests/it/cli.rs` for the same reason: an unknown plugin or one this build does not compile in
+# (PLUGIN_NOT_FOUND, its suggestion naming the compiled plugins), a name given twice
+# (INVALID_INPUT), an existing umbel.toml (ALREADY_EXISTS, never overwritten or merged) and
+# `--dry-run`, which prints the configuration and writes nothing.
+
+name: Start a local capture instance in one step
+description: >-
+  When I set up Umbel on my own machine to capture my agent's sessions, I want one command to
+  write a workspace with the memory and context plugins enabled and memory's write grant allowed,
+  so that the first call works without my writing configuration by hand.
+job: start-a-capture-instance
+tags: [setup, slice-1]
+
+steps:
+  - description: The workspace the command wrote opens cleanly
+    command: workspace-doctor
+    input: {}
+    expect:
+      success: true
+      data:
+        healthy: true
+
+  - description: Both plugins are enabled from the binary and loaded
+    command: plugin-list
+    input: {}
+    expect:
+      success: true
+      data:
+        plugins:
+          length: 2
+          containsAll:
+            - { id: memory, source: "compiled:memory", status: loaded }
+            - { id: context, source: "compiled:context", status: loaded }
+
+  - description: Memory's write grant is allowed (without it, memory is refused PLUGIN_GRANT_DENIED)
+    command: plugin-show
+    input: { plugin: memory }
+    expect:
+      success: true
+      data:
+        grants:
+          items:
+            containsMatch: { name: memory_write, status: granted }
