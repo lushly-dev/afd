@@ -15,8 +15,26 @@ export interface CalleeV1 {
 	apps?: true;
 }
 
+/** Shell document lifecycle actions an app may drive under `[[calls]].documents` (#882). */
+export type DocumentActionV1 = 'create' | 'rename' | 'update' | 'move' | 'trash' | 'restore';
+
+/** Callee opt-in on `ui.documents[].expose.apps` (#882). */
+export type DocumentExposeAppsV1 = boolean | readonly DocumentActionV1[];
+
+/** One entry of `[[calls]].documents` (#882). */
+export interface CallDocumentV1 {
+	type: string;
+	actions: readonly DocumentActionV1[];
+}
+
 /** A caller's `[[calls]]`, as its manifest holds them. */
-export type CallsV1 = ReadonlyArray<{ app: string; commands: readonly string[] }> | undefined;
+export type CallsV1 =
+	| ReadonlyArray<{
+			app: string;
+			commands?: readonly string[];
+			documents?: readonly CallDocumentV1[];
+	  }>
+	| undefined;
 
 /**
  * Set on an app call's fields by the port, and on its context by the kernel: the `apps` registry's grant check marks it
@@ -43,7 +61,9 @@ export function appCallGranted(
 		callee.apps === true &&
 		callee.instance !== caller &&
 		granted.has('calls') &&
-		(calls ?? []).some((call) => call.app === callee.app && call.commands.includes(command))
+		(calls ?? []).some(
+			(call) => call.app === callee.app && call.commands?.includes(command) === true
+		)
 	);
 }
 
@@ -71,7 +91,7 @@ export function grantedInstances(
 	const found = new Set<string>();
 	if (!granted.has('calls')) return found;
 	for (const call of calls ?? [])
-		for (const command of call.commands) {
+		for (const command of call.commands ?? []) {
 			const callee = owners.get(command);
 			if (callee && appCallGranted(callee, command, caller, granted, calls))
 				found.add(callee.instance);

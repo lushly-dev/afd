@@ -105,12 +105,15 @@ export const VERSION_TWO_KEYS: readonly VersionKey[] = [
 export const VERSION_THREE_KEYS: readonly VersionKey[] = [{ pointer: '/commands/*/expose/apps' }];
 
 /**
- * The keys only a version 4 manifest may hold (phase 5 specification, 9.5; #3586): top-level `agents` and
- * `ui.route_reader`. `manifest-version-keys` refuses each under `manifest_version` 1, 2 or 3.
+ * The keys only a version 4 manifest may hold (phase 5 specification, 9.5; #3586; #882): top-level `agents`,
+ * `ui.route_reader`, `calls[].documents`, and `ui.documents[].expose`. `manifest-version-keys` refuses each under
+ * `manifest_version` 1, 2 or 3.
  */
 export const VERSION_FOUR_KEYS: readonly VersionKey[] = [
 	{ pointer: '/agents' },
 	{ pointer: '/ui/route_reader' },
+	{ pointer: '/calls/*/documents' },
+	{ pointer: '/ui/documents/*/expose' },
 ];
 
 /** The concrete pointers of `key` a document holds: one at most, or one per item where the key has a `*`. */
@@ -321,6 +324,34 @@ function grantRules(manifest: ManifestV4, found: Findings): void {
 				'Name another app in `[[calls]]`, or remove the entry.'
 			);
 		}
+		if (call.commands === undefined && call.documents === undefined) {
+			found.refuse(
+				'MANIFEST_INVALID',
+				`/calls/${index}`,
+				'`[[calls]]` must declare `commands`, `documents`, or both.',
+				'Add `commands`, `documents`, or remove the entry.'
+			);
+		}
+		const seenTypes = new Set<string>();
+		(call.documents ?? []).forEach((doc, docIndex) => {
+			const pointer = `/calls/${index}/documents/${docIndex}/type`;
+			if (doc.type !== call.app && !doc.type.startsWith(`${call.app}-`)) {
+				found.refuse(
+					'DOCUMENT_TYPE_ID_INVALID',
+					pointer,
+					`\`${doc.type}\` is not a document type id owned by \`${call.app}\`.`,
+					`Use \`${call.app}\` or \`${call.app}-<name>\`.`
+				);
+			} else if (seenTypes.has(doc.type)) {
+				found.refuse(
+					'MANIFEST_DUPLICATE',
+					pointer,
+					`The document type \`${doc.type}\` is repeated in this \`[[calls]]\` entry.`,
+					'Combine its actions into a single entry for that type.'
+				);
+			}
+			seenTypes.add(doc.type);
+		});
 	});
 	(manifest.commands ?? []).forEach((command, index) => {
 		const needs = (effect: string, grant: string): void => {

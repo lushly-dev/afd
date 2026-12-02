@@ -306,10 +306,11 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		actor: unknown,
 		command: string,
 		caller: string | undefined,
-		scope: ScopeV1
+		scope: ScopeV1,
+		input?: unknown
 	): boolean =>
 		!deps.allows(actor as AccessActorV1, scope) ||
-		deps.served(command, caller, scope) !== undefined ||
+		deps.served(command, caller, scope, input) !== undefined ||
 		// Line 6 again: a project archived while it waited takes no mutation (step 6's second round, 4).
 		deps.archived(command, scope);
 
@@ -336,7 +337,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			);
 		}
 		if (
-			refusedAccess(actor, command, caller, scope) ||
+			refusedAccess(actor, command, caller, scope, input) ||
 			(caller !== undefined && deps.inputOver(input ?? {}))
 		)
 			return declined(command, { reason: 'access' });
@@ -1013,7 +1014,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			// Phase 5's enforcement (its 6.1) asks whatever the command declares, and says why on the record (6.2).
 			const enforced = (call as Record<symbol, unknown>)[ENFORCED] as EnforcedV1 | undefined;
 			const declared =
-				deps.askedFor(name) ?? (enforced?.ask ? deps.genericAsked?.(name, enforced) : undefined);
+				deps.askedFor(name) ??
+				(enforced?.ask ? deps.genericAsked?.(name, enforced) : undefined) ??
+				(await deps.appAsk?.(name, call));
 			const asked = declared && enforced ? { ...declared, enforced } : declared;
 			if (asked) {
 				result = await ask(name, input, context, next, asked);
@@ -1200,9 +1203,10 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				// On a principal-gated server, `row.cactor` was deserialized from JSON (not in the live `principals` WeakMap),
 				// so live standing + principal access are checked via `deps.runConfirmed` and `confirmedRun` after claim (10.1.5).
 				const caller = row.ciface === 'palette' || row.ciface === 'apps' ? row.source : undefined;
+				const { command, input: cinput } = row.confirmation;
 				if (
-					(!deps.gated && refusedAccess(row.cactor, row.confirmation.command, caller, row.scope)) ||
-					(caller !== undefined && deps.inputOver(row.confirmation.input ?? {}))
+					(!deps.gated && refusedAccess(row.cactor, command, caller, row.scope, cinput)) ||
+					(caller !== undefined && deps.inputOver(cinput ?? {}))
 				) {
 					await putBack(marked({ state: 'declined', reason: 'access', answeredAt: now }), context);
 					await observed(context, 'declined', row);

@@ -25,6 +25,7 @@ import type { AppKeybinding } from '../keybindings.js';
 import { createKernelLimits } from '../limits.js';
 import type { AppPort, CommandSummary, KernelPorts } from '../types.js';
 import { defineAppCommand, type ManifestCommand } from './definitions.js';
+import { createDocumentCallController } from './document-calls.js';
 import {
 	baseRecord,
 	DomainHolders,
@@ -154,8 +155,10 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			host,
 			ports,
 			granted,
-			admits: (command, scope) =>
-				callGrant(command, { caller: record.instance, scope } as unknown as CommandContext),
+			admits: (command, scope, input) =>
+				docCalls.isDocumentActionCommand(command)
+					? docCalls.admitsCall(record.instance, command, scope, input)
+					: callGrant(command, { caller: record.instance, scope } as unknown as CommandContext),
 			load(): Promise<AppDefinitionV1> {
 				if (native) return native.load();
 				return Promise.reject(
@@ -480,15 +483,27 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		}
 	});
 
+	const docCalls = createDocumentCallController({ records, host });
+
 	/**
-	 * `createAppCallRegistry`'s grant check (phase 5 specification, 9.1's step 2), read live: the caller a loaded app,
+	 * `createAppCallRegistry`'s grant check (phase 5 specification, 9.1's step 2; #882), read live: the caller a loaded app,
 	 * enabled, holding the grant; the callee another loaded instance, enabled; `[[calls]]` naming the command by its
-	 * app; the command's `expose.apps`, which AFD checks too. An admitted call marks its `ADMISSION` holder, so the port
+	 * app (or `[[calls]].documents` naming a live, opted-in document type for one of the six shell document mutations);
+	 * the command's `expose.apps`, which AFD checks too. An admitted call marks its `ADMISSION` holder, so the port
 	 * journals only a denial (step 3).
 	 */
 	function callGrant(command: string, context: CommandContext): boolean {
 		const caller = (context as KernelFieldContext).caller;
 		if (typeof caller !== 'string') return false;
+		const project = (context as { scope?: { project?: unknown } }).scope?.project;
+		const projectId = typeof project === 'string' ? project : undefined;
+		const docAction = docCalls.actionOf(command);
+		if (docAction !== undefined) {
+			if (!docCalls.hasAnyGrant(caller, docAction, projectId)) return false;
+			const holder = (context as unknown as Record<symbol, AdmissionV1 | undefined>)[ADMISSION];
+			if (holder) holder.admitted = true;
+			return true;
+		}
 		const from = records.get(caller);
 		const callee = owners.get(command);
 		if (from?.manifest === undefined || from.state !== 'ready' || callee === undefined)
@@ -500,15 +515,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			host.gate?.gated(instance) === true;
 		if (disabled(caller) || disabled(callee.instance)) return false;
 		// Enabled in the call's scope (9.1's step 2): the callee opens there, by its levels and its project list.
-		const project = (context as { scope?: { project?: unknown } }).scope?.project;
-		if (
-			!host.scope.opensIn(
-				callee.instance,
-				target.scopeLevels,
-				typeof project === 'string' ? project : undefined
-			)
-		)
-			return false;
+		if (!host.scope.opensIn(callee.instance, target.scopeLevels, projectId)) return false;
 		const granted = new Set(
 			from.detail.grants.filter((grant) => grant.served).map((grant) => grant.name)
 		);
@@ -533,7 +540,11 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		commands,
 		owners,
 		keybindings,
-		appCallRegistry: (given, options) => createAppCallRegistry(given, { ...options, callGrant }),
+		appCallRegistry: (given, options) =>
+			createAppCallRegistry(docCalls.wrapCommands(given), { ...options, callGrant }),
+		documentAppsGate: docCalls.gate,
+		documentCallAllowed: docCalls.allowed,
+		documentAppAsk: docCalls.inactivePrompt,
 		// `shell-open`'s mounted view (phase 5 specification, 9.3): a connected instance enabled here, read by its host.
 		async mountedView(instance, uri, scope) {
 			const record = records.get(instance);

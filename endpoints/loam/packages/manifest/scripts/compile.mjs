@@ -302,7 +302,9 @@ export async function generateTypes() {
 			withoutRefused(flatten(document, document, core))
 		);
 		const compileOptions =
-			name === 'PackManifestV1' || name === 'ProjectionV5' ? { ...options, maxItems: -1 } : options;
+			name === 'PackManifestV1' || name === 'ProjectionV5' || name === 'ManifestV4'
+				? { ...options, maxItems: -1 }
+				: options;
 		parts.push(await compile(flat, name, compileOptions));
 	}
 	// Every schema's types in one module, which grows with each version: generated, never edited.

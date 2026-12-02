@@ -68,7 +68,12 @@ export interface ConfirmationDeps {
 	 * The re-check on confirm (7.2) past access: why the command's app, or the calling app, can no longer run it here, or
 	 * undefined when both still can: enabled for the project, loaded, and the caller's grants.
 	 */
-	served(command: string, caller: string | undefined, scope: ScopeV1): string | undefined;
+	served(
+		command: string,
+		caller: string | undefined,
+		scope: ScopeV1,
+		input?: unknown
+	): string | undefined;
 	/** An app's owner line title (6.6), never one that says "Loam". */
 	appTitle(instance: string): string;
 	/** A project's name, for the header. */
@@ -88,6 +93,13 @@ export interface ConfirmationDeps {
 	gated?: boolean;
 	/** Whether `name` is a mutation command (for server confirmation live `loam:write` standing check). */
 	isMutation?(name: string): boolean;
+	/** Inactive-caller confirmation prompt for shell document mutations on `apps` (#882). */
+	appAsk?(
+		name: string,
+		context: CommandContext
+	):
+		| Promise<{ title: string; prompt: string; danger: boolean; instance: string } | undefined>
+		| undefined;
 	/** Server-only hook for confirmed MCP calls: verifies live standing and mints/retires a fresh principal. */
 	runConfirmed?: import('../kernel.js').RunConfirmedHook;
 	/** Boot's own: `prompt-settle`, journaled before the answer it waits for. */
