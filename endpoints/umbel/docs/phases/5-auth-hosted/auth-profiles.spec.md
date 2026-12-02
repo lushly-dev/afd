@@ -558,6 +558,23 @@ version 4 and principal version 1 are unchanged: their new members stay additive
 | 11 | `.github/workflows/umbel.yml:377-399` | `:595-617`, the step "Plugins and host code are not in one pull request" | Lines moved |
 | 12 | "Configuration version 7, additively"; envelope version 4 is "H1's, which nothing writes yet"; "the renumbering follow-up between configuration version 7 and phase 6" | Configuration version 9, additively, by D236. Envelope version 4 now also admits a `local` assurance (H3), and still nothing writes it: events are written at version 3 at most and memory envelopes at version 3. The renumbering was settled: phase 6 took version 9 (D142, amended by its step 1) | D236; H3; phase 6's step 1 |
 
+**Corrected 2026-12-01.** The 6.3 memory row and the follow-up row have phase 6's PostgreSQL memory step (4e,
+[#3310](https://github.com/lushly-dev/afd/issues/3310)) accept a `declared` confirmation later. That step had already
+merged ([#3677](https://github.com/lushly-dev/afd/pull/3677)) when S0 merged, so U3 changes it with the rest. The
+6.3 row also named the shared memory write check (`store/src/memory/checks.rs:243`), which needs no change: a
+memory write never holds a confirmation (`:253`). What U3 changes for D237, each to admit a `declared` assurance at
+version 4 and nothing else there:
+- the envelope's own rule, which holds version 4 for `local` only (`store/src/envelope.rs:585-594`), and the shared
+  conformance case that pins it (`a_local_assurance_needs_version_4`, `store/src/conformance/envelope.rs:159-166`),
+  which gains a `declared` twin so both stores are held to it;
+- in each store, the confirmation's assurance check and the version its confirmed envelope is written at: SQLite at
+  `store-embedded/src/memory/change.rs:142` and `:169`, PostgreSQL at `store-postgres/src/memory/mutate.rs:265`
+  and `:292`;
+- the journal event, which reads a confirmation at envelope version 3 at most and drops one it cannot hold
+  (`src/provenance.rs:442`, `:548`, `:612-618`), so a `declared` confirmation would reach `event-list` as `null`.
+  U3 keeps it in the event, the strictest reading of D237, which needs the event to carry a version 4
+  confirmation (`schemas/event.v4.json`, `schemas/event-view.v1.json`).
+
 Unchanged on recheck: the TypeScript citations of "What this specification serves", `resource.rs:93-102`, `src/person/oidc.rs` (every line cited),
 `src/auth/mod.rs:56-110`, `:75` and `:106`, `src/workspace/hosted.rs:78-89`, `:321-348` and `:353-368`,
 `src/auth/verifier.rs:82-101` and `:114`, `testkit-idp/src/token.rs:530-559`,
