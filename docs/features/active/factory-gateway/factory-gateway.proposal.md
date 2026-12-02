@@ -455,7 +455,7 @@ must pass, the process it changes and its exit.
   runbook, `docs/operations/factory-gateway.md`.
 - **Settles:** squash-merge attribution for App merges; each permission with a test write,
   workflows included; the App's rate limit against a replay of a fleet day's reads.
-- **Process:** the runbook and `SETUP.md` in both repositories (operators only; nothing changes for
+- **Process:** AFD's runbook, and `SETUP.md` in both repositories (operators only; nothing changes for
   agents yet).
 - **Exit:** `gateway-status` answers on each route from each of the owner's machines over the
   tailnet, names the App and both repositories, and survives a restart of the gateway host.
