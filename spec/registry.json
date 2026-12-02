@@ -466,7 +466,8 @@
 			"hts.handoff",
 			"hts.telemetry-types",
 			"hts.telemetry-middleware",
-			"hts.similarity"
+			"hts.similarity",
+			"mcp.auth.claim-profiles"
 		]
 	}
 }

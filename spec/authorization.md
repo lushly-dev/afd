@@ -28,7 +28,7 @@ OAuth Client ID Metadata Document (MCP 2026-07-28 profile).
 
 | Term | Meaning |
 | --- | --- |
-| Resource | The server's canonical resource URI: the MCP endpoint's absolute `https` URL, with no query or fragment. It is the token audience (RFC 8707 2) and the metadata's `resource` (RFC 9728 2) |
+| Resource | The server's canonical resource URI: the MCP endpoint's absolute `https` URL, with no query or fragment. It is the default token audience (RFC 8707 2; an issuer's claim profile may specify a separate exact audience, [M3 rule 6](#m3-token-verification)) and the metadata's `resource` (RFC 9728 2) |
 | Issuer | An authorization server whose tokens the server accepts, named by its exact `iss` string |
 | Credentials | The verified claims of one request's token ([M4](#m4-credentials)) |
 | Rule code | The name of the rule a refused token broke ([M2](#m2-the-bearer-token), [M3](#m3-token-verification)). Logged, never sent |
@@ -93,7 +93,9 @@ library whose defaults are weaker (for example, `jsonwebtoken` 11.1 does not che
    never read as its last value).
 2. **Header** (RFC 9068 2.1, RFC 7515 4.1, RFC 8725 3.11), in this order (a header that is not one
    JSON object with unique member names fails the first):
-   - `typ` is `at+jwt` or `application/at+jwt`, compared ignoring ASCII case: else `typ`.
+   - `typ` is admitted by the issuer's [claim profile](#m33-the-claim-profile) `tokenTypes`
+     (default `["at+jwt"]`): `at+jwt` admits `at+jwt` or `application/at+jwt`; `JWT` admits `JWT`;
+     both compare ignoring ASCII case. An absent `typ` is never admitted: else `typ`.
    - `alg` is in the issuer's algorithm list. `none` and every `HS*` algorithm are always refused,
      whatever the list says: else `alg`.
    - `kid` is a non-empty string: else `kid`.
@@ -111,18 +113,33 @@ library whose defaults are weaker (for example, `jsonwebtoken` 11.1 does not che
    refuses with `unavailable`.
 4. **Signature** under that key: else `signature`.
 5. **Issuer.** `iss` equals the issuer's configured string exactly: else `issuer`.
-6. **Audience** ([M3.1](#m31-the-audience)): else `audience`.
-7. **Required claims** (RFC 9068 2.2). `exp`, `iat`, `jti`, `sub` and `client_id` are present.
-   `jti`, `sub` and `client_id` are non-empty strings of at most 255 Unicode code points with no
-   control character (general category `Cc`); `exp`, `iat`, `nbf` and `auth_time` are finite JSON
-   numbers; `acr`, when present, is a string under the same limits as `sub`. Else `claims`.
+6. **Audience** ([M3.1](#m31-the-audience)): when the issuer's [claim profile](#m33-the-claim-profile)
+   sets an `audience`, `aud` is a string, or an array of exactly one string, byte-equal to it (no
+   URL comparison); without one, M3.1 applies against the resource. Else `audience`. Either way,
+   `credentials.resource` stays the configured resource.
+7. **Required claims** (RFC 9068 2.2). `exp`, `iat`, `sub`, the issuer's token id claim
+   (`tokenIdClaim`, default `jti`) and the issuer's client id claim (`clientIdClaim`, default
+   `client_id`) are present. The token id claim, `sub` and the client id claim are non-empty
+   strings of at most 255 Unicode code points with no control character (general category `Cc`);
+   `exp`, `iat`, `nbf` and `auth_time` are finite JSON numbers; `acr`, when present, is a string
+   under the same limits as `sub`. When the issuer's `tokenTypes` admits `JWT`, two further rules
+   hold to reject common OpenID Connect ID-token shapes: at least one claim named in the issuer's
+   `scopeClaims` is present as a member (even if empty); and none of `nonce`, `at_hash` or `c_hash`
+   is present as a member. Under the default profile (`["at+jwt"]`), those three claims are ignored.
+   Because `nonce` depends on the login request and `at_hash`/`c_hash` are optional, rule 7 is not
+   a standalone barrier against every ID token: full separation also relies on audience isolation
+   (configuring an API audience distinct from every interactive login client ID) and keeping the
+   API registration separate from interactive sign-in clients. Else `claims`.
 8. **Time**, with the configured clock skew `s` (default 60 seconds, at most 300) and the current
    time `now`, all in seconds:
    - `now < exp + s`: else `expired`;
    - `iat ≤ now + s`, and `nbf ≤ now + s` when present: else `not-yet-valid`;
    - `exp − iat` at least 0 and at most the configured maximum lifetime (default 3600 seconds):
      else `lifetime`. A token that expires before it was issued has no lifetime.
-9. **Scopes** ([M3.2](#m32-the-scope-claim)): `scope-malformed` or `scopes-too-many`.
+9. **Scopes** ([M3.2](#m32-the-scope-claim)): each claim in the issuer's `scopeClaims` (default
+   `["scope"]`) is read in profile order and joined, the optional `scopeQualifier` is stripped,
+   repeats are removed keeping their first place, and the prefix and limit apply: `scope-malformed`
+   or `scopes-too-many`.
 10. **Binding.**
     - `cnf.jkt` (DPoP, RFC 9449 6.1) is refused with `dpop-unsupported` and never treated as a
       bearer token.
@@ -132,13 +149,14 @@ library whose defaults are weaker (for example, `jsonwebtoken` 11.1 does not che
       (and `jkt`, refused above), is refused with `binding`: the server could prove no other.
     - Without one, a server configured to require bound tokens refuses the token with `binding`.
 
-**Introspection** (RFC 7662), for the one issuer configured for it, replaces rules 2 to 4. The
-response must say `active: true` (else `inactive`) and carry `exp`, `iat`, `iss`, `aud`, `sub` and
-`client_id`, all optional in RFC 7662 2.2 and all required here (else `claims`). Rules 5 to 10 then
-apply to the response. An introspection endpoint that cannot answer refuses with
-`unavailable`. A response may be cached by the token's SHA-256 until the earlier of its `exp` and
-60 seconds. Introspection needs an HTTP client, so the host implements it as a `TokenVerifier`;
-AFD's own verifier handles JWTs.
+**Introspection** (RFC 7662), for the one issuer configured for it, replaces rules 2 to 4 and takes
+no claim profile (RFC 7662 fixes its member names; the verifier's `scopeQualifier`, when set, still
+applies under M3.2). The response must say `active: true` (else `inactive`) and carry `exp`, `iat`,
+`iss`, `aud`, `sub` and `client_id`, all optional in RFC 7662 2.2 and all required here (else
+`claims`). Rules 5 to 10 then apply to the response under the default claim profile. An
+introspection endpoint that cannot answer refuses with `unavailable`. A response may be cached by
+the token's SHA-256 until the earlier of its `exp` and 60 seconds. Introspection needs an HTTP
+client, so the host implements it as a `TokenVerifier`; AFD's own verifier handles JWTs.
 
 ### M3.1. The audience
 
@@ -152,19 +170,53 @@ replay it here. Equality:
 
 ### M3.2. The scope claim
 
-`scope`, when present, is a string of scope tokens separated by single spaces (RFC 9068 2.2.3,
-RFC 6749 3.3): each token is one or more of `%x21 / %x23-5B / %x5D-7E`. An empty string or an
-absent claim grants no scope. Leading, trailing or repeated spaces, a forbidden character, or a
-`scope` that is not a string is `scope-malformed`. A repeated scope counts once; the first
-occurrence keeps its place.
+Under the default profile, `scope` is the only scope claim. With a
+[claim profile](#m33-the-claim-profile), each claim listed in `scopeClaims` is read in profile
+order:
+
+- `scope` and `scp`, when present, are strings of scope tokens separated by single spaces (RFC 9068
+  2.2.3, RFC 6749 3.3): each token is one or more of `%x21 / %x23-5B / %x5D-7E`. An empty string
+  grants no scope. Leading, trailing or repeated spaces, a forbidden character, or a non-string
+  value is `scope-malformed`.
+- `roles`, when present, is an array of strings, each one valid scope token under the same grammar.
+  An empty array grants no scope. A non-array value, a non-string element, or an element that is
+  not a valid scope token is `scope-malformed`.
+- Absent claims grant no scope (subject to rule 7's requirement when `tokenTypes` admits `JWT`).
+
+The tokens from all present claims join in profile order. When a **scope qualifier** is configured
+(a string of 1 to 255 characters, each `%x21 / %x23-5B / %x5D-7E`; default none), each token that
+starts with it is read as the remainder, and a token equal to the qualifier alone is dropped; bare
+tokens stay unchanged, so both qualified and bare tokens verify. A repeated scope then counts once,
+keeping its first place.
 
 Parsing is exact: case-sensitive, with no wildcard and no hierarchy. A host that orders its scopes
 does so in its resolver ([M6](#m6-scopes)), as Umbel does (phase 5, section 5.1: every verb on a
 space implies `read` there).
 
-A verifier has a scope limit, default 64. With a scope prefix configured, only scopes starting
-with `<prefix>:` count; otherwise all do. A token over the limit is `scopes-too-many`, a 401 and
-never a 403, since asking for more scopes cannot fix it.
+A verifier has a scope limit, default 64, checked after the qualifier is stripped and repeats are
+removed. With a scope prefix configured, only scopes starting with `<prefix>:` count against the
+limit (other scopes remain in `credentials.scopes`); otherwise all do. A token over the limit is
+`scopes-too-many`, a 401 and never a 403, since asking for more scopes cannot fix it.
+
+### M3.3. The claim profile
+
+A JWT issuer may carry an optional **claim profile** (Umbel D184, proposal decision A8) so a server
+can verify tokens from an authorization server that does not use RFC 9068's member names or
+`at+jwt` header. Every setting defaults to the standard RFC 9068 rule, and an issuer without a
+profile behaves identically to the defaults:
+
+| Setting | Values | Default | Replaces |
+| --- | --- | --- | --- |
+| `tokenTypes` | Non-empty set (no repeats) of `at+jwt` and `JWT` | `["at+jwt"]` | Rule 2 (`typ`) |
+| `audience` | String of 1 to 255 characters in `%x21-7E` | None (M3.1 against `resource`) | Rule 6 (`aud`) |
+| `tokenIdClaim` | `jti` or `uti` | `"jti"` | Rule 7 |
+| `clientIdClaim` | `client_id`, `azp` or `appid` | `"client_id"` | Rule 7, M4 `clientId` |
+| `scopeClaims` | Non-empty ordered set (no repeats) of `scope`, `scp` and `roles` | `["scope"]` | Rule 9, M3.2 |
+
+Construction refuses (naming the setting; Rust `AuthConfigError`, TypeScript `Error`, Python
+`ValueError`) an empty set, an unlisted value, a duplicate entry, an `audience` outside 1 to 255
+characters in `%x21-7E`, or a `scopeQualifier` outside 1 to 255 characters in
+`%x21 / %x23-5B / %x5D-7E`.
 
 ## M4. Credentials
 
@@ -176,9 +228,9 @@ Rust and TypeScript, `context.credentials` in Python. `context.auth` stays with
 | --- | --- | --- |
 | `issuer` | string | `iss` |
 | `subject` | string | `sub` |
-| `clientId` | string | `client_id` |
-| `scopes` | string[] | `scope`, parsed by [M3.2](#m32-the-scope-claim), in token order |
-| `resource` | string | The configured resource, as configured (not the token's spelling) |
+| `clientId` | string | The issuer's `clientIdClaim` (`client_id`, `azp` or `appid`; default `client_id`) |
+| `scopes` | string[] | The issuer's `scopeClaims` (default `["scope"]`), joined, qualifier stripped and deduplicated by [M3.2](#m32-the-scope-claim), in order |
+| `resource` | string | The configured resource, as configured (not the token's spelling of `aud`, even when a claim profile sets `audience`) |
 | `expiresAt` | integer | `exp`, in whole seconds since the epoch, rounded down |
 | `issuedAt` | integer | `iat`, the same way |
 | `authTime` | integer, optional | `auth_time`, when present |
@@ -211,14 +263,16 @@ implementations agree byte for byte. `<metadata>` is the path-inserted metadata 
 | A token was sent and refused | 401 | `Bearer resource_metadata="<metadata>", scope="<scopes>", error="invalid_token"` |
 | Missing scopes ([M6](#m6-scopes)) | 403 | `Bearer error="insufficient_scope", scope="<missing>", resource_metadata="<metadata>"` |
 
-- In a 401, `<scopes>` is the metadata's `scopes_supported` joined by single spaces. With none
-  configured, `scope=` is left out.
+- In a 401, `<scopes>` is the metadata's `scopes_supported` joined by single spaces (already
+  prefixed with `scopeQualifier` under [M7](#m7-protected-resource-metadata) when configured). With
+  none configured, `scope=` is left out.
 - In a 403, `<missing>` is every missing scope of the whole request, joined by single spaces, in
-  the order [M6](#m6-scopes) gives. One challenge lets the client step up in one round (MCP:
-  insufficient scope "SHOULD" be a 403 naming the needed scopes). Only scope tokens are named:
-  when a resolver refused without naming one, `scope=` is left out (never sent empty) and the
-  403 body's suggestion reads "Obtain a token for `<resource>` that grants the scopes this call
-  needs, then retry."
+  the order [M6](#m6-scopes) gives (each prefixed with `scopeQualifier` when configured, in both
+  the `scope=` parameter and the 403 body's suggestion). One challenge lets the client step up in
+  one round (MCP: insufficient scope "SHOULD" be a 403 naming the needed scopes). Only scope tokens
+  are named: when a resolver refused without naming one, `scope=` is left out (never sent empty)
+  and the 403 body's suggestion reads "Obtain a token for `<resource>` that grants the scopes this
+  call needs, then retry."
 - No `error_description` is sent: the rule code is logged at `warn` with the issuer, never the
   token or a claim value.
 
@@ -374,10 +428,12 @@ After routing and at execution, the decisions below stay as they are.
 After the context hook and before the confirmation gate, the server repeats the decision for every
 call that carries credentials. `Missing` fails the call with `INSUFFICIENT_SCOPE`
 ([error codes](./error-codes.md#authorization)), `retryable: false`,
-`details.scopes` holding the missing scopes, and a suggestion to obtain a token that grants them.
-A batch or pipeline fails as a whole before its first step, as a confirmation does. `Defer`
-proceeds. So a missing scope never reaches a handler, whichever lane carried the call, and no
-person is asked to confirm a call that cannot run.
+`details.scopes` holding the missing scopes (each prefixed with `scopeQualifier` when configured,
+so a client requests exactly what it names), and a suggestion to obtain a token that grants them
+(qualified the same way). Scope decisions inside the server (static `scopes`, `requiredScopes` and
+`ScopeResolver`) stay bare. A batch or pipeline fails as a whole before its first step, as a
+confirmation does. `Defer` proceeds. So a missing scope never reaches a handler, whichever lane
+carried the call, and no person is asked to confirm a call that cannot run.
 
 ### At execution: the resolver again
 
@@ -500,8 +556,9 @@ the second. For `https://todo.example.com/mcp` they are
 - `resource` is the resource exactly (RFC 9728 3.3: clients compare it with the URL they used).
 - `authorization_servers` lists the issuers that issue access tokens, in configuration order (MCP:
   at least one).
-- `scopes_supported` is what the server chooses to publish, and may be minimal: further scopes
-  arrive by step-up through 403 challenges. With none configured it is left out.
+- `scopes_supported` is what the server chooses to publish (each prefixed with `scopeQualifier`
+  when configured), and may be minimal: further scopes arrive by step-up through 403 challenges.
+  With none configured it is left out.
 - `bearer_methods_supported` is always `["header"]`.
 - `resource_name` is present only when configured.
 - `tls_client_certificate_bound_access_tokens` is `true` only when bound tokens are required
@@ -719,8 +776,9 @@ Two registration modes are supported; Dynamic Client Registration (RFC 7591) is 
 | --- | --- | --- |
 | `resource` | The resource ([Terms](#terms)) | Required |
 | `authorizationServers` | The metadata's `authorization_servers` | Required, at least one |
-| Verifier | A `TokenVerifier` (Rust: AFD's `JwtVerifier`, or the host's) with its issuers, their algorithm lists and key source, the clock skew, the maximum lifetime, the scope prefix and limit, and whether bound tokens are required | Required |
+| Verifier | A `TokenVerifier` (Rust: AFD's `JwtVerifier`, or the host's) with its issuers, their algorithm lists, optional [claim profiles](#m33-the-claim-profile) and key source, the clock skew, the maximum lifetime, the scope prefix, optional `scopeQualifier` and limit, and whether bound tokens are required | Required |
 | `scopesSupported` | The metadata's `scopes_supported`, and the 401's `scope` | `[]` |
+| `scopeQualifier` | Optional qualifier prefixed to every published scope ([M5](#m5-401-and-403), [M6](#after-routing-insufficient_scope), [M7](#m7-protected-resource-metadata)) and stripped on verification ([M3.2](#m32-the-scope-claim)) | None |
 | `requiredScopes` | Scopes every request needs | `[]` |
 | `resolver` | A `ScopeResolver` | None: the static rule |
 | `filterToolsByScope` | List filtering ([M6](#listing)) | `false` |
@@ -752,20 +810,22 @@ The file's sections and what a loader checks:
 - **`bearer`:** for the `authorization` header values (in order; `[]` for none), the request's
   `query` and a form-encoded `formBody` (each empty when missing), the result is `{ "token": … }` or
   `{ "refused": <rule code> }`.
-- **`challenges`:** for the case, the `WWW-Authenticate` value is `header` and the body is `body`
-  (compared as JSON).
+- **`challenges`:** for the case (with optional `scopeQualifier`), the `WWW-Authenticate` value is
+  `header` and the body is `body` (compared as JSON).
 - **`metadataUrls`:** the resource gives the URLs `urls`, the first being `resource_metadata`.
-- **`metadataDocuments`:** the options give the document `expected` (compared as JSON).
+- **`metadataDocuments`:** the options (with optional `scopeQualifier`) give the document `expected`
+  (compared as JSON).
 - **`audience`:** with the resource, the `aud` claim value is accepted when `accepted` is `true`.
-- **`scopeClaims`:** the `scope` claim (absent when the member is missing), with the limit and
-  prefix, parses to `scopes` or is refused with `refused`.
-- **`jwtHeaders`:** the decoded header, against the issuer's algorithm list, passes rule 2 or is
-  refused with the first broken rule's code.
+- **`scopeClaims`:** the `scope` claim (absent when the member is missing), with the limit, prefix
+  and optional `qualifier`, parses to `scopes` or is refused with `refused`.
+- **`jwtHeaders`:** the decoded header, against the issuer's algorithm list and optional `profile`,
+  passes rule 2 or is refused with the first broken rule's code.
 - **`keys`:** the decoded header and the issuer's key with that `kid` (`null` for none) pass
   rule 3 or are refused with `key`.
 - **`claims`:** after rule 4, the decoded claims at `now`, with the top-level `config` and the
-  case's `config` over it, become `credentials` or are refused with the first broken rule's code.
-  `certificate` is the TLS client certificate's SHA-256 thumbprint (`null` for none).
+  case's `config` (which may carry `profile` and `scopeQualifier`) over it, become `credentials` or
+  are refused with the first broken rule's code. `certificate` is the TLS client certificate's
+  SHA-256 thumbprint (`null` for none).
 - **`staticScopes`:** `requiredScopes`, the command's `scopes` and the token's scopes give the
   decision.
 - **`batches`:** the steps' decisions give one 403 with `scope`, or `proceed`.
@@ -942,6 +1002,7 @@ server with a zero-leak secret canary. Rust and C++ have no CLI.
 | [A host's own layer](#before-dispatch-the-403) running the decision before dispatch (M6) | Yes (step 0c; `handler.admit`, `handler.preDispatchCheck`, `ScopeChallenge`; `mcp-auth-host.test.ts`) | Yes ([#2155](https://github.com/lushly-dev/afd/issues/2155); `server.admit`, `server.pre_dispatch_check`, `PreDispatchCheck`, `ScopeChallenge`; `test_mcp_auth_scopes.py`) | Yes (`McpServer::pre_dispatch_check`, `PreDispatchCheck`, `ScopeChallenge`; `tests/server_auth_pre_dispatch.rs`) | N/A |
 | [Hidden commands](#hidden-commands) (M6): unknown on every route before validation, `resolve` never asked about them, decided once per request, `requires` filtered, `tasks/*` | Yes (step 0c + #1971; `ScopeResolver.known`, including `tasks/*`; `mcp-auth-scopes.test.ts`, `tasks.test.ts`) | Yes ([#2155](https://github.com/lushly-dev/afd/issues/2155); `ScopeResolver.known`, `tasks/*` included; `test_mcp_auth_scopes.py`) | Yes (`ScopeResolver::known`; `tests/server_auth_hidden.rs`) | N/A |
 | Protected-resource metadata (M7) | Yes (step 0a; `createProtectedResource`) | Yes ([#2154](https://github.com/lushly-dev/afd/issues/2154); `create_protected_resource`, `ProtectedResource`) | Yes (step 0b; `ProtectedResource`) | N/A |
+| Issuer claim profiles and scope qualifier ([M3.2](#m32-the-scope-claim), [M3.3](#m33-the-claim-profile), M5 to M7) | Planned ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3) | Planned ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A4) | Planned ([#3623](https://github.com/lushly-dev/afd/issues/3623), step A2) | N/A: no HTTP server |
 | The principal binding in confirmation state ([#532](https://github.com/lushly-dev/afd/issues/532), M8) | Yes (step 0c; `principalBinding`, with `createContext`'s `actor` and `credentials`; loads `principalBindings`) | Yes (step 0c, [#800](https://github.com/lushly-dev/afd/issues/800), [#2154](https://github.com/lushly-dev/afd/issues/2154); `afd.server.principal_binding`, with AFD's verified credentials or the SDK token; loads `principalBindings`) | Yes (step 0c; `afd::principal_binding` in the gate's associated data; step 0d: the approval-relay state, `RelayCall::principal_binding` and relay evidence too) | Partial: `afd::mcp_stdio` binds `requestState` to command, input and actor; stdio carries no HTTP credentials |
 | `tasks/*` and task owners ([M6, other methods](#other-methods); M8; [tasks](./tasks.md)) | Yes ([#1971](https://github.com/lushly-dev/afd/issues/1971)): `tasks/get`, `tasks/update` and `tasks/cancel` fail closed, bind verified credentials as owner, enforce M6 command scopes and hidden commands, preserve verified credentials inside running tasks, and stop at `credentials.expiresAt` (`TASK_TOKEN_EXPIRED`); `tasks.test.ts` | Yes ([#1972](https://github.com/lushly-dev/afd/issues/1972), [#2154](https://github.com/lushly-dev/afd/issues/2154), [#2155](https://github.com/lushly-dev/afd/issues/2155)): `tasks/*` fail closed, require `required_scopes`, bind AFD verified credentials as owner, stop at `credentials.expires_at`, preserve cloned verified credentials and `ScopeView`, enforce command scopes and hidden commands on `tasks/get` and `tasks/update` (not `tasks/cancel`) | Yes (Umbel phase 5 step 0e): `tasks/get`, `tasks/update` and `tasks/cancel` fail closed, need required scopes and run the context hook; owner is principal binding, checked by `TaskStore` and server; owner must still hold command `scopes` (`visible`/`known`); stops at `credentials.expiresAt` | N/A: not planned for C++ |
 | CLI OAuth 2.1 client ([M9](#m9-the-oauth-client-cli)): PKCE S256 loopback flow, RFC 9728/8414 discovery, CIMD and pre-registration, separate owner-only token store with expiry refresh, and URL/header redaction ([#912](https://github.com/lushly-dev/afd/issues/912)) | Yes ([#912](https://github.com/lushly-dev/afd/issues/912)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json` | Yes ([#2491](https://github.com/lushly-dev/afd/issues/2491)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json` | N/A: no Rust CLI | N/A: no C++ CLI |

@@ -217,6 +217,33 @@
 				"error": "INSUFFICIENT_SCOPE",
 				"suggestion": "Obtain a token for https://todo.example.com/mcp that also grants todo:write todo:admin, then retry."
 			}
+		},
+		{
+			"description": "401, no token, with scopeQualifier",
+			"resource": "https://todo.example.com/mcp",
+			"resourceMetadata": "https://todo.example.com/.well-known/oauth-protected-resource/mcp",
+			"status": 401,
+			"tokenSent": false,
+			"scopesSupported": ["todo:read"],
+			"scopeQualifier": "https://todo.example.com/mcp/",
+			"header": "Bearer resource_metadata=\"https://todo.example.com/.well-known/oauth-protected-resource/mcp\", scope=\"https://todo.example.com/mcp/todo:read\"",
+			"body": {
+				"error": "UNAUTHORIZED",
+				"suggestion": "Obtain a token for https://todo.example.com/mcp from an authorization server named in https://todo.example.com/.well-known/oauth-protected-resource/mcp."
+			}
+		},
+		{
+			"description": "403, two missing scopes, with scopeQualifier",
+			"resource": "https://todo.example.com/mcp",
+			"resourceMetadata": "https://todo.example.com/.well-known/oauth-protected-resource/mcp",
+			"status": 403,
+			"missing": ["todo:write", "todo:admin"],
+			"scopeQualifier": "https://todo.example.com/mcp/",
+			"header": "Bearer error=\"insufficient_scope\", scope=\"https://todo.example.com/mcp/todo:write https://todo.example.com/mcp/todo:admin\", resource_metadata=\"https://todo.example.com/.well-known/oauth-protected-resource/mcp\"",
+			"body": {
+				"error": "INSUFFICIENT_SCOPE",
+				"suggestion": "Obtain a token for https://todo.example.com/mcp that also grants https://todo.example.com/mcp/todo:write https://todo.example.com/mcp/todo:admin, then retry."
+			}
 		}
 	],
 	"metadataUrls": [
@@ -289,6 +316,26 @@
 			"expected": {
 				"resource": "https://todo.example.com/mcp",
 				"authorization_servers": ["https://auth.example.com"],
+				"bearer_methods_supported": ["header"],
+				"tls_client_certificate_bound_access_tokens": false
+			}
+		},
+		{
+			"description": "qualified scopes_supported",
+			"options": {
+				"resource": "https://todo.example.com/mcp",
+				"authorizationServers": ["https://auth.example.com"],
+				"scopesSupported": ["todo:read", "todo:write"],
+				"scopeQualifier": "https://todo.example.com/mcp/",
+				"requireBoundTokens": false
+			},
+			"expected": {
+				"resource": "https://todo.example.com/mcp",
+				"authorization_servers": ["https://auth.example.com"],
+				"scopes_supported": [
+					"https://todo.example.com/mcp/todo:read",
+					"https://todo.example.com/mcp/todo:write"
+				],
 				"bearer_methods_supported": ["header"],
 				"tls_client_certificate_bound_access_tokens": false
 			}
@@ -839,6 +886,54 @@
 				"todo:s63",
 				"todo:s64"
 			]
+		},
+		{
+			"description": "with qualifier, qualified scopes are read as bare",
+			"scope": "https://todo.example.com/mcp/todo:read https://todo.example.com/mcp/todo:write",
+			"limit": 64,
+			"prefix": null,
+			"qualifier": "https://todo.example.com/mcp/",
+			"scopes": ["todo:read", "todo:write"]
+		},
+		{
+			"description": "with qualifier, bare scopes are read as bare",
+			"scope": "todo:read todo:write",
+			"limit": 64,
+			"prefix": null,
+			"qualifier": "https://todo.example.com/mcp/",
+			"scopes": ["todo:read", "todo:write"]
+		},
+		{
+			"description": "with qualifier, qualified and bare duplicate counts once at first place",
+			"scope": "https://todo.example.com/mcp/todo:read todo:write todo:read",
+			"limit": 64,
+			"prefix": null,
+			"qualifier": "https://todo.example.com/mcp/",
+			"scopes": ["todo:read", "todo:write"]
+		},
+		{
+			"description": "with qualifier, a token equal to the qualifier alone is dropped",
+			"scope": "https://todo.example.com/mcp/ https://todo.example.com/mcp/todo:read",
+			"limit": 64,
+			"prefix": null,
+			"qualifier": "https://todo.example.com/mcp/",
+			"scopes": ["todo:read"]
+		},
+		{
+			"description": "with qualifier and prefix todo, qualified scope outside the prefix is not counted",
+			"scope": "https://todo.example.com/mcp/todo:read https://todo.example.com/mcp/todo:write https://todo.example.com/mcp/other:admin",
+			"limit": 2,
+			"prefix": "todo",
+			"qualifier": "https://todo.example.com/mcp/",
+			"scopes": ["todo:read", "todo:write", "other:admin"]
+		},
+		{
+			"description": "with qualifier and prefix todo, limit is counted after stripping the qualifier",
+			"scope": "https://todo.example.com/mcp/todo:read https://todo.example.com/mcp/todo:write https://todo.example.com/mcp/todo:admin",
+			"limit": 2,
+			"prefix": "todo",
+			"qualifier": "https://todo.example.com/mcp/",
+			"refused": "scopes-too-many"
 		}
 	],
 	"jwtHeaders": [
@@ -1122,6 +1217,87 @@
 			"algorithms": ["RS256", "PS256", "ES256", "EdDSA"],
 			"expected": {
 				"refused": "kid"
+			}
+		},
+		{
+			"description": "typ JWT admitted by a JWT profile",
+			"header": {
+				"alg": "RS256",
+				"typ": "JWT",
+				"kid": "k1"
+			},
+			"algorithms": ["RS256", "PS256", "ES256", "EdDSA"],
+			"profile": {
+				"tokenTypes": ["JWT"]
+			},
+			"expected": "accepted"
+		},
+		{
+			"description": "typ jwt in lower case admitted by a JWT profile",
+			"header": {
+				"alg": "RS256",
+				"typ": "jwt",
+				"kid": "k1"
+			},
+			"algorithms": ["RS256", "PS256", "ES256", "EdDSA"],
+			"profile": {
+				"tokenTypes": ["JWT"]
+			},
+			"expected": "accepted"
+		},
+		{
+			"description": "typ at+jwt refused by a JWT-only profile",
+			"header": {
+				"alg": "RS256",
+				"typ": "at+jwt",
+				"kid": "k1"
+			},
+			"algorithms": ["RS256", "PS256", "ES256", "EdDSA"],
+			"profile": {
+				"tokenTypes": ["JWT"]
+			},
+			"expected": {
+				"refused": "typ"
+			}
+		},
+		{
+			"description": "typ application/at+jwt admitted by a profile listing at+jwt and JWT",
+			"header": {
+				"alg": "RS256",
+				"typ": "application/at+jwt",
+				"kid": "k1"
+			},
+			"algorithms": ["RS256", "PS256", "ES256", "EdDSA"],
+			"profile": {
+				"tokenTypes": ["at+jwt", "JWT"]
+			},
+			"expected": "accepted"
+		},
+		{
+			"description": "typ JWT admitted by a profile listing at+jwt and JWT",
+			"header": {
+				"alg": "RS256",
+				"typ": "JWT",
+				"kid": "k1"
+			},
+			"algorithms": ["RS256", "PS256", "ES256", "EdDSA"],
+			"profile": {
+				"tokenTypes": ["at+jwt", "JWT"]
+			},
+			"expected": "accepted"
+		},
+		{
+			"description": "no typ refused under a JWT profile",
+			"header": {
+				"alg": "RS256",
+				"kid": "k1"
+			},
+			"algorithms": ["RS256", "PS256", "ES256", "EdDSA"],
+			"profile": {
+				"tokenTypes": ["JWT"]
+			},
+			"expected": {
+				"refused": "typ"
 			}
 		}
 	],
@@ -2255,6 +2431,485 @@
 			"certificate": null,
 			"expected": {
 				"refused": "expired"
+			}
+		},
+		{
+			"description": "profile audience: GUID accepted byte-equal, credentials.resource stays the resource",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scope": "todo:read todo:write"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"audience": "66666666-7777-8888-9999-aaaaaaaaaaaa"
+				}
+			},
+			"expected": {
+				"credentials": {
+					"issuer": "https://auth.example.com",
+					"subject": "user-1",
+					"clientId": "todo-agent",
+					"scopes": ["todo:read", "todo:write"],
+					"resource": "https://todo.example.com/mcp",
+					"expiresAt": 1793019540,
+					"issuedAt": 1793015940
+				}
+			}
+		},
+		{
+			"description": "profile audience: GUID in another case refused",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "66666666-7777-8888-9999-AAAAAAAAAAAA",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scope": "todo:read todo:write"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"audience": "66666666-7777-8888-9999-aaaaaaaaaaaa"
+				}
+			},
+			"expected": {
+				"refused": "audience"
+			}
+		},
+		{
+			"description": "profile audience: array of one matching string accepted",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": ["66666666-7777-8888-9999-aaaaaaaaaaaa"],
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scope": "todo:read todo:write"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"audience": "66666666-7777-8888-9999-aaaaaaaaaaaa"
+				}
+			},
+			"expected": {
+				"credentials": {
+					"issuer": "https://auth.example.com",
+					"subject": "user-1",
+					"clientId": "todo-agent",
+					"scopes": ["todo:read", "todo:write"],
+					"resource": "https://todo.example.com/mcp",
+					"expiresAt": 1793019540,
+					"issuedAt": 1793015940
+				}
+			}
+		},
+		{
+			"description": "profile audience: array of two strings refused",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": ["66666666-7777-8888-9999-aaaaaaaaaaaa", "other-audience"],
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scope": "todo:read todo:write"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"audience": "66666666-7777-8888-9999-aaaaaaaaaaaa"
+				}
+			},
+			"expected": {
+				"refused": "audience"
+			}
+		},
+		{
+			"description": "profile tokenIdClaim uti and clientIdClaim azp read",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"uti": "u-1",
+				"azp": "entra-client",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scope": "todo:read todo:write"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"tokenIdClaim": "uti",
+					"clientIdClaim": "azp"
+				}
+			},
+			"expected": {
+				"credentials": {
+					"issuer": "https://auth.example.com",
+					"subject": "user-1",
+					"clientId": "entra-client",
+					"scopes": ["todo:read", "todo:write"],
+					"resource": "https://todo.example.com/mcp",
+					"expiresAt": 1793019540,
+					"issuedAt": 1793015940
+				}
+			}
+		},
+		{
+			"description": "profile clientIdClaim appid read",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"jti": "j-1",
+				"appid": "legacy-app",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scope": "todo:read todo:write"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"clientIdClaim": "appid"
+				}
+			},
+			"expected": {
+				"credentials": {
+					"issuer": "https://auth.example.com",
+					"subject": "user-1",
+					"clientId": "legacy-app",
+					"scopes": ["todo:read", "todo:write"],
+					"resource": "https://todo.example.com/mcp",
+					"expiresAt": 1793019540,
+					"issuedAt": 1793015940
+				}
+			}
+		},
+		{
+			"description": "profile tokenIdClaim uti: missing jti accepted",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"uti": "u-2",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scope": "todo:read todo:write"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"tokenIdClaim": "uti"
+				}
+			},
+			"expected": {
+				"credentials": {
+					"issuer": "https://auth.example.com",
+					"subject": "user-1",
+					"clientId": "todo-agent",
+					"scopes": ["todo:read", "todo:write"],
+					"resource": "https://todo.example.com/mcp",
+					"expiresAt": 1793019540,
+					"issuedAt": 1793015940
+				}
+			}
+		},
+		{
+			"description": "profile tokenIdClaim uti: missing uti refused with claims even when jti is present",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scope": "todo:read todo:write"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"tokenIdClaim": "uti"
+				}
+			},
+			"expected": {
+				"refused": "claims"
+			}
+		},
+		{
+			"description": "profile scopeClaims scp and roles joined in order with repeats counted once",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scp": "todo:read todo:write",
+				"roles": ["todo:write", "todo:admin"]
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"scopeClaims": ["scp", "roles"]
+				}
+			},
+			"expected": {
+				"credentials": {
+					"issuer": "https://auth.example.com",
+					"subject": "user-1",
+					"clientId": "todo-agent",
+					"scopes": ["todo:read", "todo:write", "todo:admin"],
+					"resource": "https://todo.example.com/mcp",
+					"expiresAt": 1793019540,
+					"issuedAt": 1793015940
+				}
+			}
+		},
+		{
+			"description": "profile scopeClaims roles: non-array is scope-malformed",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"roles": "todo:read"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"scopeClaims": ["roles"]
+				}
+			},
+			"expected": {
+				"refused": "scope-malformed"
+			}
+		},
+		{
+			"description": "profile scopeClaims roles: bad scope token element is scope-malformed",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"roles": ["todo:read", "bad scope"]
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"scopeClaims": ["roles"]
+				}
+			},
+			"expected": {
+				"refused": "scope-malformed"
+			}
+		},
+		{
+			"description": "JWT profile: no scope claim present is refused with claims",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"tokenTypes": ["JWT"],
+					"scopeClaims": ["scp", "roles"]
+				}
+			},
+			"expected": {
+				"refused": "claims"
+			}
+		},
+		{
+			"description": "JWT profile: roles with nonce is refused with claims",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"roles": ["todo:read"],
+				"nonce": "n-1"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"tokenTypes": ["JWT"],
+					"scopeClaims": ["scp", "roles"]
+				}
+			},
+			"expected": {
+				"refused": "claims"
+			}
+		},
+		{
+			"description": "JWT profile: roles with at_hash is refused with claims",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"roles": ["todo:read"],
+				"at_hash": "h-1"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"tokenTypes": ["JWT"],
+					"scopeClaims": ["scp", "roles"]
+				}
+			},
+			"expected": {
+				"refused": "claims"
+			}
+		},
+		{
+			"description": "JWT profile: roles with c_hash is refused with claims",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"roles": ["todo:read"],
+				"c_hash": "c-1"
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"tokenTypes": ["JWT"],
+					"scopeClaims": ["scp", "roles"]
+				}
+			},
+			"expected": {
+				"refused": "claims"
+			}
+		},
+		{
+			"description": "default profile ignores nonce",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scope": "todo:read todo:write",
+				"nonce": "n-1"
+			},
+			"certificate": null,
+			"expected": {
+				"credentials": {
+					"issuer": "https://auth.example.com",
+					"subject": "user-1",
+					"clientId": "todo-agent",
+					"scopes": ["todo:read", "todo:write"],
+					"resource": "https://todo.example.com/mcp",
+					"expiresAt": 1793019540,
+					"issuedAt": 1793015940
+				}
+			}
+		},
+		{
+			"description": "JWT profile: empty scp passes with no scopes",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "https://todo.example.com/mcp",
+				"sub": "user-1",
+				"client_id": "todo-agent",
+				"jti": "j-1",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scp": ""
+			},
+			"certificate": null,
+			"config": {
+				"profile": {
+					"tokenTypes": ["JWT"],
+					"scopeClaims": ["scp", "roles"]
+				}
+			},
+			"expected": {
+				"credentials": {
+					"issuer": "https://auth.example.com",
+					"subject": "user-1",
+					"clientId": "todo-agent",
+					"scopes": [],
+					"resource": "https://todo.example.com/mcp",
+					"expiresAt": 1793019540,
+					"issuedAt": 1793015940
+				}
+			}
+		},
+		{
+			"description": "Entra-shaped profile with scopeQualifier strips and deduplicates across scp and roles",
+			"claims": {
+				"iss": "https://auth.example.com",
+				"aud": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+				"sub": "user-1",
+				"uti": "u-entra",
+				"azp": "entra-client",
+				"iat": 1793015940,
+				"exp": 1793019540,
+				"scp": "https://todo.example.com/mcp/todo:read todo:write",
+				"roles": ["todo:write", "https://todo.example.com/mcp/todo:admin"]
+			},
+			"certificate": null,
+			"config": {
+				"scopeQualifier": "https://todo.example.com/mcp/",
+				"profile": {
+					"tokenTypes": ["JWT"],
+					"audience": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+					"tokenIdClaim": "uti",
+					"clientIdClaim": "azp",
+					"scopeClaims": ["scp", "roles"]
+				}
+			},
+			"expected": {
+				"credentials": {
+					"issuer": "https://auth.example.com",
+					"subject": "user-1",
+					"clientId": "entra-client",
+					"scopes": ["todo:read", "todo:write", "todo:admin"],
+					"resource": "https://todo.example.com/mcp",
+					"expiresAt": 1793019540,
+					"issuedAt": 1793015940
+				}
 			}
 		}
 	],

@@ -28,7 +28,7 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
   them among its other steps and adds S0, a recheck of this document against `main` before any of them:
   - S0, this specification rechecked: merged in [#3703](https://github.com/lushly-dev/afd/pull/3703) ([#3624](https://github.com/lushly-dev/afd/issues/3624)); see the [amendments from step S0](#amendments-from-step-s0).
 
-  - A1, the AFD spec: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
+  - A1, the AFD spec: merged in [#3732](https://github.com/lushly-dev/afd/pull/3732) ([#3623](https://github.com/lushly-dev/afd/issues/3623)); see the [amendments from step A1](#amendments-from-step-a1).
 
   - A2, AFD Rust: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
 
@@ -583,6 +583,15 @@ TypeScript citations (`mcp-auth-rules.ts:102`, `:235`, `:345`; `mcp-auth-resourc
 section 10 names in `packages/` exists. Nothing of sections 2 to 7 is implemented at `51f70e1ba`: no source file under
 `packages/rust/src`, `packages/server/src`, `python/src/afd/server` or `endpoints/umbel/src` names a claim profile, a
 scope qualifier or a preset.
+
+## Amendments from step A1
+
+Step A1 ([#3623](https://github.com/lushly-dev/afd/issues/3623)) wrote section 2 into `spec/authorization.md` and `spec/authorization.json` on 2026-12-01 and clarified two points against the existing AFD contract:
+
+| Section | Said | Now | Why |
+| --- | --- | --- | --- |
+| 2.4 | `scopeClaims`: "a qualified scope outside the prefix dropped" | A qualified scope whose bare form does not start with `<prefix>:` is stripped and **not counted against `limit`** (remaining in `credentials.scopes`), matching `spec/authorization.md` M3.2 and the pre-existing `with prefix todo, 64 counted and 10 others` case; only a token equal to `scopeQualifier` alone is dropped (2.2) | Section 2.1 rule 9 applies the existing M3.2 prefix-and-limit rule after stripping `scopeQualifier` rather than filtering non-prefixed scopes out of `credentials.scopes` |
+| 11 | `docs/language-parity.md` rows | Capability `mcp.auth.claim-profiles` is recorded as `planned` for TypeScript, Python and Rust (`na` for C++) in `spec/capabilities/` and held in `spec/registry.json` `outsideContract.capabilities` until steps A2 to A4 land and promote `authorization` to 1.1, keeping existing `authorization` 1.0 advertisement tests green | Adding a `planned` capability directly to `authorization` 1.0 demotes the advertised 1.0 profile to `Partial` across all three languages |
 
 ## Follow-ups
 

@@ -53,6 +53,76 @@ const SECTIONS: [&str; 13] = [
     "inputDigests",
 ];
 
+/// Claim-profile and scope-qualifier cases added by step A1 (#3623) and skipped by name until
+/// step A2 implements them in Rust. Each test asserts that every listed name is present in
+/// `spec/authorization.json` so a stale skip fails loudly.
+const PENDING_A2_CHALLENGES: [&str; 2] = [
+    "401, no token, with scopeQualifier",
+    "403, two missing scopes, with scopeQualifier",
+];
+const PENDING_A2_METADATA_DOCUMENTS: [&str; 1] = ["qualified scopes_supported"];
+const PENDING_A2_SCOPE_CLAIMS: [&str; 6] = [
+    "with qualifier, qualified scopes are read as bare",
+    "with qualifier, bare scopes are read as bare",
+    "with qualifier, qualified and bare duplicate counts once at first place",
+    "with qualifier, a token equal to the qualifier alone is dropped",
+    "with qualifier and prefix todo, qualified scope outside the prefix is not counted",
+    "with qualifier and prefix todo, limit is counted after stripping the qualifier",
+];
+const PENDING_A2_JWT_HEADERS: [&str; 6] = [
+    "typ JWT admitted by a JWT profile",
+    "typ jwt in lower case admitted by a JWT profile",
+    "typ at+jwt refused by a JWT-only profile",
+    "typ application/at+jwt admitted by a profile listing at+jwt and JWT",
+    "typ JWT admitted by a profile listing at+jwt and JWT",
+    "no typ refused under a JWT profile",
+];
+const PENDING_A2_CLAIMS: [&str; 17] = [
+    "profile audience: GUID accepted byte-equal, credentials.resource stays the resource",
+    "profile audience: GUID in another case refused",
+    "profile audience: array of one matching string accepted",
+    "profile audience: array of two strings refused",
+    "profile tokenIdClaim uti and clientIdClaim azp read",
+    "profile clientIdClaim appid read",
+    "profile tokenIdClaim uti: missing jti accepted",
+    "profile tokenIdClaim uti: missing uti refused with claims even when jti is present",
+    "profile scopeClaims scp and roles joined in order with repeats counted once",
+    "profile scopeClaims roles: non-array is scope-malformed",
+    "profile scopeClaims roles: bad scope token element is scope-malformed",
+    "JWT profile: no scope claim present is refused with claims",
+    "JWT profile: roles with nonce is refused with claims",
+    "JWT profile: roles with at_hash is refused with claims",
+    "JWT profile: roles with c_hash is refused with claims",
+    "JWT profile: empty scp passes with no scopes",
+    "Entra-shaped profile with scopeQualifier strips and deduplicates across scp and roles",
+];
+
+fn uses_a1_fields(section_name: &str, case: &Value) -> bool {
+    match section_name {
+        "challenges" => case.get("scopeQualifier").is_some(),
+        "metadataDocuments" => case["options"].get("scopeQualifier").is_some(),
+        "scopeClaims" => case.get("qualifier").is_some(),
+        "jwtHeaders" => case.get("profile").is_some(),
+        "claims" => case
+            .get("config")
+            .and_then(Value::as_object)
+            .is_some_and(|cfg| cfg.contains_key("profile") || cfg.contains_key("scopeQualifier")),
+        _ => false,
+    }
+}
+
+fn assert_pending_matches(section_name: &str, items: &[Value], skipped: &[&str]) {
+    let derived: Vec<&str> = items
+        .iter()
+        .filter(|case| uses_a1_fields(section_name, case))
+        .map(|case| case["description"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        derived, skipped,
+        "pending A2 skip list in {section_name} no longer matches cases carrying profile/qualifier/scopeQualifier"
+    );
+}
+
 #[test]
 fn every_section_is_loaded() {
     let cases = cases();
@@ -60,7 +130,7 @@ fn every_section_is_loaded() {
         .iter()
         .map(|name| section(&cases, name).len())
         .sum();
-    assert_eq!(total, 184);
+    assert_eq!(total, 217);
     let listed: Vec<&str> = cases
         .as_object()
         .unwrap()
@@ -105,7 +175,13 @@ fn bearer() {
 
 #[test]
 fn challenges() {
-    for case in section(&cases(), "challenges") {
+    let cases = cases();
+    let items = section(&cases, "challenges");
+    assert_pending_matches("challenges", items, &PENDING_A2_CHALLENGES);
+    for case in items {
+        if PENDING_A2_CHALLENGES.contains(&case["description"].as_str().unwrap()) {
+            continue;
+        }
         let metadata = ProtectedResource::new(
             case["resource"].as_str().unwrap(),
             ["https://auth.example.com"],
@@ -165,7 +241,13 @@ fn metadata_urls() {
 
 #[test]
 fn metadata_documents() {
-    for case in section(&cases(), "metadataDocuments") {
+    let cases = cases();
+    let items = section(&cases, "metadataDocuments");
+    assert_pending_matches("metadataDocuments", items, &PENDING_A2_METADATA_DOCUMENTS);
+    for case in items {
+        if PENDING_A2_METADATA_DOCUMENTS.contains(&case["description"].as_str().unwrap()) {
+            continue;
+        }
         let options = &case["options"];
         let mut metadata = ProtectedResource::new(
             options["resource"].as_str().unwrap(),
@@ -201,7 +283,13 @@ fn audience() {
 
 #[test]
 fn scope_claims() {
-    for case in section(&cases(), "scopeClaims") {
+    let cases = cases();
+    let items = section(&cases, "scopeClaims");
+    assert_pending_matches("scopeClaims", items, &PENDING_A2_SCOPE_CLAIMS);
+    for case in items {
+        if PENDING_A2_SCOPE_CLAIMS.contains(&case["description"].as_str().unwrap()) {
+            continue;
+        }
         let got = parse_scope_claim(
             case.get("scope"),
             case["prefix"].as_str(),
@@ -216,7 +304,13 @@ fn scope_claims() {
 
 #[test]
 fn jwt_headers() {
-    for case in section(&cases(), "jwtHeaders") {
+    let cases = cases();
+    let items = section(&cases, "jwtHeaders");
+    assert_pending_matches("jwtHeaders", items, &PENDING_A2_JWT_HEADERS);
+    for case in items {
+        if PENDING_A2_JWT_HEADERS.contains(&case["description"].as_str().unwrap()) {
+            continue;
+        }
         let algorithms = strings(&case["algorithms"]);
         let algorithms: Vec<&str> = algorithms.iter().map(String::as_str).collect();
         let got = check_jws_header(&case["header"], &algorithms);
@@ -267,7 +361,12 @@ fn rules_for(cases: &Value, case: &Value) -> (String, TokenRules) {
 fn claims() {
     let cases = cases();
     let now = cases["now"].as_i64().unwrap();
-    for case in section(&cases, "claims") {
+    let items = section(&cases, "claims");
+    assert_pending_matches("claims", items, &PENDING_A2_CLAIMS);
+    for case in items {
+        if PENDING_A2_CLAIMS.contains(&case["description"].as_str().unwrap()) {
+            continue;
+        }
         let (issuer, rules) = rules_for(&cases, case);
         let got = check_claims(
             case["claims"].as_object().unwrap(),

@@ -355,20 +355,37 @@ describe('P3-E9: M6, a host admits the callers it vouches for', () => {
 });
 
 interface ChallengeCase {
+	description: string;
 	status: number;
 	resource: string;
 	missing?: string[];
+	scopeQualifier?: string;
 	header: string;
 	body: unknown;
 }
 
-const challengeCases = (
+/** Skipped by name until TypeScript step A3 (#3623) implements `scopeQualifier`. */
+const PENDING_A3_HOST_CHALLENGES = ['403, two missing scopes, with scopeQualifier'] as const;
+
+const allForbiddenChallengeCases = (
 	JSON.parse(
 		readFileSync(new URL('../../../spec/authorization.json', import.meta.url), 'utf8')
 	) as { challenges: ChallengeCase[] }
 ).challenges.filter((entry) => entry.status === 403);
 
+const challengeCases = allForbiddenChallengeCases.filter(
+	(entry) => !(PENDING_A3_HOST_CHALLENGES as readonly string[]).includes(entry.description)
+);
+
 describe('P3-E9: M6, the decision before dispatch of a host’s own layer', () => {
+	it('tracks the pending A3 scopeQualifier 403 challenge case by name', () => {
+		expect(
+			allForbiddenChallengeCases
+				.filter((entry) => entry.scopeQualifier !== undefined)
+				.map((entry) => entry.description)
+		).toEqual([...PENDING_A3_HOST_CHALLENGES]);
+	});
+
 	it.each(challengeCases)(
 		'gives spec/authorization.json’s 403 when $missing are missing',
 		async (entry) => {
