@@ -477,6 +477,35 @@ how to record a decision with `event-resolve` and its `note` argument.
 
 The lane host, its slots, Node and the other toolchains.
 
+#### Live slot-capacity cap and available-memory slot budgeting, 2026-12-01
+
+Pull request [#3734](https://github.com/lushly-dev/afd/pull/3734), for
+[#3595](https://github.com/lushly-dev/afd/issues/3595) and
+[#3596](https://github.com/lushly-dev/afd/issues/3596) (sub-issues of
+[#1549](https://github.com/lushly-dev/afd/issues/1549), addressing the two follow-ups from
+[#3509](https://github.com/lushly-dev/afd/pull/3509)):
+
+- **Live `suggestedSlots` cap (`#3595`):** Added `capacity.effective_slots`,
+  `capacity.local_host_ceiling`, `capacity.slots_ceiling` and `StepBase.effective_slots`, capping
+  admissions in `Step.start_validations` at `min(lane.slots, suggestedSlots)` (respecting both the
+  published host record and any lower dynamically recomputed local `hostMeasurement` on the lane
+  host, falling back to local measurement instead of pausing on transient `host_records()` errors,
+  and restricting `reserved` slot stealing to slots within the effective cap). Running jobs finish
+  cleanly while new admissions wait until active validations drop below the effective cap;
+  `start_validations` and `start_coverage` continue sweeping unoccupied slots up to `lane.slots`
+  so retired slots' build directories do not leak disk; `lane-status` reports the effective count
+  in `slots.total` and includes `slots.configured` when capped below `lane.slots`.
+- **Available-memory slot budgeting (`#3596`):** `Step._finish_memory_tracking` now returns both
+  `peakMemoryGb` and starting `availableMemoryGb`, attached to `validated` records and stored in
+  `lane.hostMeasurement` (keeping the running maximum `peakMemoryGb` and the latest solo start's
+  `availableMemoryGb` so capacity recovers naturally when resident load drops).
+  `capacity.suggest_slots` and `capacity.local_measurement` budget memory slots from
+  `min(memory_gb, available_memory_gb) - host.minFreeGb` rather than total physical RAM, and
+  `Step.start_validations` waits before opening an additional concurrent local slot when live free
+  memory is below `host.minFreeGb + max(12 GiB, peakMemoryGb)` (without blocking slot 1 or
+  remote `validate_in = "machine"` slots). Covered by unit and fixture-world tests in
+  `test_capacity.py`.
+
 #### Host roles: a dedicated Linux lane host, cells on Linux agent runners, 2026-11-30
 
 The owner's decisions of 2026-11-30, made while the always-on Mac's lane drained its last

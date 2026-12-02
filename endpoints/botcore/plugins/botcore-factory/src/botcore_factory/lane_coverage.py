@@ -191,6 +191,9 @@ class Coverage(StepBase):
             for e in self.state["queue"]
             if e.get("state") in ("validating", "validated")
         }
+        # Coverage runs in its own "coverage" slot (never admitting numeric validation slots);
+        # sweep unoccupied slots up to lane.slots so retired slots above effective_slots() do
+        # not leak build output on disk before disk_short() checks free space.
         free = [str(n) for n in range(1, self.dial("lane.slots") + 1) if str(n) not in busy]
         self.sweep_builds(free)
         # Check free disk before starting coverage (lushly-dev/afd#1660), as validations do:

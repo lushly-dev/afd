@@ -2,10 +2,11 @@
 
 Until a host has measured a solo validation, ``suggestedSlots`` stays 1. Once a solo validation
 passes, the lane computes how many concurrent validation slots the machine can carry from its
-logical cores, total memory, ``host.minFreeGb`` headroom and the highest observed solo peak memory
-drop (with conservative per-slot floors so a lightweight validation never over-promises slots for
-heavier builds), persists that reading in local lane state, and republishes the host readiness
-record when ``measured`` or ``suggestedSlots`` changes.
+logical cores, available memory when the solo validation started (clamped to total RAM),
+``host.minFreeGb`` headroom and the highest observed solo peak memory drop (with conservative
+per-slot floors so a lightweight validation never over-promises slots for heavier builds),
+persists that reading in local lane state, and republishes the host readiness record when
+``measured`` or ``suggestedSlots`` changes.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import Any
 from botcore_factory import dials
 from botcore_factory.claims import format_time
 from botcore_factory.runtime import Factory
-from botcore_factory.world import HostRecord
+from botcore_factory.world import LANE_HOST_VARIABLE, HostRecord, WorldError
 
 #: Conservative minimum memory footprint assumed per validation slot (GiB), so a short or
 #: lightweight validation never over-promises slots for heavier builds.
@@ -32,15 +33,146 @@ def suggest_slots(
     memory_gb: float,
     min_free_gb: float,
     peak_memory_gb: float,
+    available_memory_gb: float | None = None,
 ) -> int:
-    """How many validation slots this host can carry, from its hardware and measured solo peak."""
-    usable_memory = memory_gb - min_free_gb
+    """How many validation slots this host can carry, from its hardware and measured solo peak.
+
+    When ``available_memory_gb`` (host free memory when the solo validation started) is known,
+    memory slots are budgeted from ``min(memory_gb, available_memory_gb) - min_free_gb`` so
+    resident OS, session and cell memory is not double-counted as available for validation slots.
+    """
+    budget_memory = (
+        min(memory_gb, max(0.0, available_memory_gb))
+        if available_memory_gb is not None
+        else memory_gb
+    )
+    usable_memory = budget_memory - min_free_gb
     if cores <= 0 or usable_memory <= 0:
         return 1
     slot_memory = max(MIN_SLOT_MEMORY_GB, max(0.0, peak_memory_gb))
     by_memory = int(usable_memory // slot_memory)
     by_cores = cores // MIN_CORES_PER_SLOT
     return max(1, min(by_memory, by_cores, MAX_SUGGESTED_SLOTS))
+
+
+def _non_negative_number(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return float(value)
+    return None
+
+
+def estimated_slot_memory_gb(state: dict[str, Any]) -> float:
+    """Memory budgeted for one validation slot: ``max(MIN_SLOT_MEMORY_GB, recorded peak)``."""
+    measurement = state.get("lane", {}).get("hostMeasurement")
+    peak = (
+        _non_negative_number(measurement.get("peakMemoryGb"))
+        if isinstance(measurement, dict)
+        else None
+    )
+    return max(MIN_SLOT_MEMORY_GB, peak or 0.0)
+
+
+def measured_suggested_slots(factory: Factory, state: dict[str, Any]) -> int | None:
+    """Local ``suggestedSlots`` computed from ``lane.hostMeasurement`` and current host hardware
+    and ``host.minFreeGb``, if at least one solo validation has been recorded."""
+    measurement = state.get("lane", {}).get("hostMeasurement")
+    if not isinstance(measurement, dict):
+        return None
+    validations = measurement.get("validations")
+    if not isinstance(validations, int) or isinstance(validations, bool) or validations <= 0:
+        return None
+    peak_gb = _non_negative_number(measurement.get("peakMemoryGb")) or 0.0
+    available_gb = _non_negative_number(measurement.get("availableMemoryGb"))
+    min_free = float(dials.value(state.get("dials") or {}, "host.minFreeGb"))
+    try:
+        cores = factory.world.machine.cores()
+        memory_gb = round(float(factory.world.machine.memory_gb()), 1)
+    except (WorldError, OSError, ValueError, KeyError, IndexError):
+        cores, memory_gb = 0, 0.0
+    if cores > 0 and memory_gb > 0:
+        return suggest_slots(
+            cores=cores,
+            memory_gb=memory_gb,
+            min_free_gb=min_free,
+            peak_memory_gb=peak_gb,
+            available_memory_gb=available_gb,
+        )
+    suggested = measurement.get("suggestedSlots")
+    if isinstance(suggested, int) and not isinstance(suggested, bool) and suggested >= 1:
+        return suggested
+    return None
+
+
+def local_host_ceiling(factory: Factory, state: dict[str, Any]) -> int:
+    """This machine's current ``suggestedSlots`` from its published host record, capped by any
+    lower local ``hostMeasurement`` (falling back to local/1 on origin fetch failure)."""
+    ceiling, _ = slots_ceiling(
+        factory,
+        state,
+        lane_host=factory.world.machine.alias(),
+        fallback_on_error=True,
+    )
+    return ceiling
+
+
+def slots_ceiling(
+    factory: Factory,
+    state: dict[str, Any] | None = None,
+    *,
+    lane_host: str | None = None,
+    fallback_on_error: bool = False,
+    remote_fallback: int = 1,
+) -> tuple[int, str]:
+    """The most validation slots the lane host can carry: its published ``suggestedSlots``,
+    capped by any lower local ``hostMeasurement`` when queried on the lane host."""
+    world = factory.world
+    host = (
+        lane_host if lane_host is not None else world.github.get_variable(LANE_HOST_VARIABLE)
+    ) or world.machine.alias()
+    # This machine's record may still be under its name until its next lane-host-probe.
+    is_me = host in world.machine.names()
+    local: int | None = None
+    if is_me:
+        local_state = factory.store.read() if state is None else state
+        local = measured_suggested_slots(factory, local_state)
+        if local is not None and local <= 1:
+            return 1, host
+    same = world.machine.names() if is_me else frozenset({host})
+    try:
+        all_records = world.git.host_records()
+    except WorldError:
+        if not fallback_on_error:
+            raise
+        if is_me:
+            return (local if local is not None else 1), host
+        return max(1, remote_fallback), host
+    records = sorted(
+        (record for record in all_records if record.id in same),
+        key=lambda record: record.id != host,
+    )
+    published = max(1, records[0].suggested_slots) if records else 1
+    ceiling = min(published, local) if local is not None else published
+    return ceiling, host
+
+
+def effective_slots(
+    factory: Factory,
+    state: dict[str, Any],
+    *,
+    lane_host: str | None = None,
+) -> int:
+    """Effective validation slot cap: ``min(lane.slots, host suggestedSlots)``."""
+    configured = max(1, int(dials.value(state["dials"], "lane.slots")))
+    if configured <= 1:
+        return 1
+    ceiling, _ = slots_ceiling(
+        factory,
+        state,
+        lane_host=lane_host,
+        fallback_on_error=True,
+        remote_fallback=configured,
+    )
+    return max(1, min(configured, ceiling))
 
 
 def local_measurement(factory: Factory, cores: int, memory_gb: float) -> tuple[bool, int] | None:
@@ -52,11 +184,15 @@ def local_measurement(factory: Factory, cores: int, memory_gb: float) -> tuple[b
     validations = measurement.get("validations")
     if not isinstance(validations, int) or isinstance(validations, bool) or validations <= 0:
         return None
-    peak = measurement.get("peakMemoryGb", 0.0)
-    peak_gb = float(peak) if isinstance(peak, (int, float)) and not isinstance(peak, bool) else 0.0
+    peak_gb = _non_negative_number(measurement.get("peakMemoryGb")) or 0.0
+    available_gb = _non_negative_number(measurement.get("availableMemoryGb"))
     min_free = float(dials.value(state.get("dials") or {}, "host.minFreeGb"))
     return True, suggest_slots(
-        cores=cores, memory_gb=memory_gb, min_free_gb=min_free, peak_memory_gb=peak_gb
+        cores=cores,
+        memory_gb=memory_gb,
+        min_free_gb=min_free,
+        peak_memory_gb=peak_gb,
+        available_memory_gb=available_gb,
     )
 
 
@@ -109,10 +245,11 @@ def update_measurement(
     memory_gb: float,
     min_free_gb: float,
     peak_memory_gb: float,
+    available_memory_gb: float | None = None,
     at: str,
 ) -> int:
-    """Fold one solo validation's peak memory into ``lane_state['hostMeasurement']`` and return
-    the resulting ``suggestedSlots``."""
+    """Fold one solo validation's peak and starting available memory into
+    ``lane_state['hostMeasurement']`` and return the resulting ``suggestedSlots``."""
     prev = lane_state.get("hostMeasurement")
     prev_dict = prev if isinstance(prev, dict) else {}
     prev_count = prev_dict.get("validations", 0)
@@ -121,23 +258,29 @@ def update_measurement(
         if isinstance(prev_count, int) and not isinstance(prev_count, bool) and prev_count > 0
         else 1
     )
-    prev_peak = prev_dict.get("peakMemoryGb", 0.0)
-    prior_peak = (
-        float(prev_peak)
-        if isinstance(prev_peak, (int, float)) and not isinstance(prev_peak, bool)
-        else 0.0
-    )
+    prior_peak = _non_negative_number(prev_dict.get("peakMemoryGb")) or 0.0
     max_peak = round(max(prior_peak, max(0.0, peak_memory_gb)), 2)
+    prior_avail = _non_negative_number(prev_dict.get("availableMemoryGb"))
+    current_avail = (
+        round(max(0.0, available_memory_gb), 2) if available_memory_gb is not None else None
+    )
+    # Record the latest solo start's available memory (not a one-way minimum ratchet), so
+    # capacity recovers naturally when resident cells or sessions release memory.
+    latest_avail = current_avail if current_avail is not None else prior_avail
     suggested = suggest_slots(
         cores=cores,
         memory_gb=memory_gb,
         min_free_gb=min_free_gb,
         peak_memory_gb=max_peak,
+        available_memory_gb=latest_avail,
     )
-    lane_state["hostMeasurement"] = {
+    measurement: dict[str, Any] = {
         "validations": validations,
         "peakMemoryGb": max_peak,
         "suggestedSlots": suggested,
         "updatedAt": at,
     }
+    if latest_avail is not None:
+        measurement["availableMemoryGb"] = latest_avail
+    lane_state["hostMeasurement"] = measurement
     return suggested

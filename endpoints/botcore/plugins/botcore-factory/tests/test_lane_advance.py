@@ -85,7 +85,8 @@ def test_a_move_before_the_push_advances_too(make_run):
     run_steps(run, **ADAPTER)  # Validating on main-0.
     run.change_world(main={"head": "main-human", "changes": {"main-human": ["docs/a.md"]}})
     actions = run_steps(run, **ADAPTER)
-    assert actions[1:3] == [
+    assert actions[1:4] == [
+        "measured host capacity: suggestedSlots=2",
         "advanced feat/export-csv to main-human",
         f"opened PR 600 for feat/export-csv at {HEAD}",
     ]
