@@ -1,6 +1,6 @@
 # Controls: status
 
-Epic: [#1385](https://github.com/lushly-dev/afd/issues/1385). File new work for this area as a
+Epic: [#3741](https://github.com/lushly-dev/afd/issues/3741). File new work for this area as a
 sub-issue of the epic.
 
 Read this before the [proposal](controls.proposal.md). It records exactly what is done and what
@@ -47,8 +47,9 @@ is not, so an agent never has to scan the code to learn what is current.
   `/controls/commands`, with the fourteen scenarios moved beside the code and passing in the
   package's tests through a `controls` fixture adapter.
 
-- **Phase B, the binder** ([#2488](https://github.com/lushly-dev/afd/issues/2488)). Not
-  started; waits on phase A.
+- **Phase B, the binder** ([#2488](https://github.com/lushly-dev/afd/issues/2488)). Open; queued
+  for the factory on 2026-12-01 as `status:planned` (`execution:integrative`, `risk:medium`)
+  under epic [#3741](https://github.com/lushly-dev/afd/issues/3741).
 
 - **Phase C, the state contract in Specimen and the library**
   ([#2489](https://github.com/lushly-dev/afd/issues/2489)). Not started; waits on phase B.
@@ -225,6 +226,17 @@ is not, so an agent never has to scan the code to learn what is current.
   false one is. It also found a list with a gap taken as a list of text. The words now say
   what the code does, a gap is refused, and the two tests for it failed with `every` alone.
 
+### Epic split and phase B scheduling, 2026-12-01, on a branch from `main` at `6366eaae`
+
+- **GitHub state read-back:** `gh api graphql` confirmed epic `#3741` (`issueType: Epic`,
+  `parent: null`, sub-issues `#2488`–`#2490` open), `#1385` (only `#3710` still open; `#2487`
+  closed), `#2277`/`#3271`/`#3273` detached (`parent: null`), and `#2488` unassigned with
+  `status:planned`, `execution:integrative` and `risk:medium`. `node scripts/issue-labels.mjs
+  check 1385 3741 2488 2489 2490 2277 3271 3273 3710 --json` reported 0 violations, and `node
+  scripts/issue-labels.mjs dispatch --json` listed `#2488`.
+- **Doc checks and gates:** `pnpm verify` passed all 28 `check (ci.yml)` steps including
+  `doc-lines` and `doc-links` (no packages affected, no path-filtered workflow triggered).
+
 ## Follow-ups not yet issues
 
 | Date | Raised by | Follow-up | Status |
@@ -239,5 +251,6 @@ is not, so an agent never has to scan the code to learn what is current.
 | Date | Session | What changed |
 | --- | --- | --- |
 | 2026-11-24 | The proposal | After the comparison with UI SDK, the owner said AFD should have a designed path for an agent to change the controls on a screen, in place of a command that sets values and code in the interface that applies them. Three surveys read how view state is used, how `violet-elements`' components hold state and how Specimen checks a component. The jobs were written as scenarios, and a reader walked them three times. The walks replaced an optional guard with a `rev` on each control, made the undo a command of its own that carries no values, and added three jobs. Nothing was built |
-| 2026-11-24 | The approval and phase A's specification | The owner agreed with all six recommendations and said to proceed with phase A. The proposal moved to `active/`. Its phases were filed as #2487 to #2490 under the epic, the later three deferred on the one before, and #2275 was closed as replaced. Phase A's specification pins each command's input, result, checks in order and the words of every refusal, and settles what the proposal left to it: one screen for a registry, a fifth code for a handler that throws, and the five reasons a restore skips. Nothing was built |
+| 2026-11-24 | The approval and phase A's specification | The owner agreed with all six recommendations and said to proceed with phase A. The proposal moved to `active/`. Its phases were filed as #2487 to #2490 under the epic (then #1385), the later three deferred on the one before, and #2275 was closed as replaced. Phase A's specification pins each command's input, result, checks in order and the words of every refusal, and settles what the proposal left to it: one screen for a registry, a fifth code for a handler that throws, and the five reasons a restore skips. Nothing was built |
 | 2026-11-24 | Phase A | Built `ControlRegistry` and the four `control-*` commands to the specification, in two new entries of `@lushly-dev/afd-view-state`, with no DOM. The scenarios moved to `packages/view-state/scenarios/controls/`, and all fourteen pass in the package's tests through a fixture adapter written there; unit tests cover each line of the specification's exit list. The binder is still phase B's |
+| 2026-12-01 | Epic split and phase B scheduling | By owner decision, split Controls phases B–D ([#2488](https://github.com/lushly-dev/afd/issues/2488)–[#2490](https://github.com/lushly-dev/afd/issues/2490)) out of [#1385](https://github.com/lushly-dev/afd/issues/1385) into dedicated Controls epic [#3741](https://github.com/lushly-dev/afd/issues/3741), detached [#2277](https://github.com/lushly-dev/afd/issues/2277), [#3271](https://github.com/lushly-dev/afd/issues/3271) and [#3273](https://github.com/lushly-dev/afd/issues/3273) as standalone issues, and moved phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)) to `status:planned` (`execution:integrative`, `risk:medium`) in the factory queue; verified via `gh api graphql`, `issue-labels.mjs check`/`dispatch`, and `pnpm verify` |

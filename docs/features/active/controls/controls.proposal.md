@@ -15,17 +15,20 @@ happens before one is called: the draft a person and an agent fill in together.
 - **Verified:** the claims in [What exists today](#2-what-exists-today) that carry no mark were
   read first-hand on 2026-11-24 at `8347a597`.
 - **Not verified:**
-  - Everything in [Design direction](#4-design-direction). Nothing was built or run.
+  - The unbuilt phases of [Design direction](#4-design-direction) (phases B–D: the binder, the
+    component state contract and the application measure; phase A's registry and commands are
+    built and tested, see [STATUS.md](STATUS.md)).
   - The lines marked *surveyed* in section 2. Three reader agents read them the same day and
     cited each line; a sample was then checked first-hand, and the sample is what carries no
     mark.
   - That an agent with these commands fills a real form well. No model has used them.
-- **Next:** phase A ([#2487](https://github.com/lushly-dev/afd/issues/2487)), built to
-  [spec.md](spec.md).
+- **Next:** phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)), queued under epic
+  [#3741](https://github.com/lushly-dev/afd/issues/3741) after phase A
+  ([#2487](https://github.com/lushly-dev/afd/issues/2487)) merged in #2529 to [spec.md](spec.md).
 
 | Field | Value |
 | --- | --- |
-| Epic | [#1385](https://github.com/lushly-dev/afd/issues/1385), step 8. One issue for each phase: [#2487](https://github.com/lushly-dev/afd/issues/2487) (A), [#2488](https://github.com/lushly-dev/afd/issues/2488) (B), [#2489](https://github.com/lushly-dev/afd/issues/2489) (C), [#2490](https://github.com/lushly-dev/afd/issues/2490) (D). They replace #2275, whose approach this proposal was |
+| Epic | [#3741](https://github.com/lushly-dev/afd/issues/3741) (split from [#1385](https://github.com/lushly-dev/afd/issues/1385) step 8 on 2026-12-01 after phase A shipped). One issue for each phase: [#2487](https://github.com/lushly-dev/afd/issues/2487) (A, closed under #1385), [#2488](https://github.com/lushly-dev/afd/issues/2488) (B), [#2489](https://github.com/lushly-dev/afd/issues/2489) (C), [#2490](https://github.com/lushly-dev/afd/issues/2490) (D). They replace #2275, whose approach this proposal was |
 | Units likely touched | `packages/view-state`; `packages/testing` (a fixture adapter); `foundations/specimen` and `integrations/specimen-fast-af` (the state contract); `foundations/fast-af/packages/violet-elements` (components held to it); one example application |
 | Related | [Agent-First Design](../../complete/agent-first-design/agent-first-design.proposal.md#510-where-the-parts-live), section 5.10 and question 13; [`afd-view-state`](../../../../packages/view-state/README.md) |
 
