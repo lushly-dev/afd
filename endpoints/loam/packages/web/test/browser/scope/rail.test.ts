@@ -351,10 +351,13 @@ describe('P2-E3: two projects, and an app at each level', () => {
 		await expect.poll(async () => (await stateOf(page)).section).toBe('projects');
 		expect((await stateOf(page)).active).toBeNull();
 		await expect.poll(() => new URL(page.url()).pathname).toBe('/personal/~/projects');
-		await expect.poll(async () => (await focused(page)).tag).toBe('h1');
-		// The section's heading, in its own shadow root, not main's hidden landing.
+		// Focus can pass main's landing heading on its way, as the section arrives after the switcher's focus under
+		// load (#3797): wait for the section's own heading, in its shadow root, not main's landing.
+		await expect
+			.poll(() => focused(page))
+			.toMatchObject({ tag: 'h1', hosts: expect.arrayContaining(['loam-projects-section']) });
+		expect(await focused(page)).toMatchObject({ tag: 'h1', label: 'Projects' });
 		expect((await focused(page)).hosts).toContain('loam-projects-section');
-		expect((await focused(page)).label).toBe('Projects');
 		expect(await switcher.getAttribute('aria-expanded')).toBe('false');
 		await opened.context.close();
 	});

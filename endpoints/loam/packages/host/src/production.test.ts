@@ -34,7 +34,7 @@ import { doctorReport } from './doctor.js';
 import { gate } from './gate.js';
 import { checkHealth } from './health.js';
 import { createLoamHost, type LoamHost } from './host.js';
-import { HOST_INTERNALS } from './internal.js';
+import { bindServer, createHostServer, HOST_INTERNALS } from './internal.js';
 import { classifyRoute, logRequest, type RequestLogEntry } from './log.js';
 import { createSmtpMailer, validateSmtpUrl } from './mail.js';
 import type { HostModule } from './module.js';
@@ -147,12 +147,21 @@ async function createTestCa(root: string): Promise<TestCa> {
 	};
 }
 
-async function freePort(): Promise<number> {
-	const srv = createHttpServer();
-	await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
-	const { port } = srv.address() as AddressInfo;
-	await new Promise<void>((resolve) => srv.close(() => resolve()));
-	return port;
+/**
+ * Binds the host's HTTPS socket on port 0 and keeps it bound, for `HOST_INTERNALS.servers`. Closing a probe
+ * socket and binding its port again later raced other listeners for that port (`EADDRINUSE`, #3707).
+ */
+async function boundShell(
+	certFile: string,
+	keyFile: string
+): Promise<{ shell: Server; port: number }> {
+	const shell = createHostServer({ cert: await readFile(certFile), key: await readFile(keyFile) });
+	await bindServer(shell, '127.0.0.1', 0);
+	cleanups.push(
+		() =>
+			new Promise<void>((resolve) => (shell.listening ? shell.close(() => resolve()) : resolve()))
+	);
+	return { shell, port: (shell.address() as AddressInfo).port };
 }
 
 describe('SMTP mail (section 9 and 3.7)', () => {
@@ -455,7 +464,6 @@ describe('TLS reload, graceful drain, health, and complete read-only doctor (3.8
 		const authSecretPath = join(root, 'auth.secret');
 		await writeFile(authSecretPath, SECRET, { mode: 0o600 });
 		const ca = await createTestCa(root);
-		const port = await freePort();
 		const hostname = 'loam.example.test';
 		const leafA = await ca.issueLeaf(root, 'leaf-a', hostname);
 		const leafB = await ca.issueLeaf(root, 'leaf-b', hostname);
@@ -463,6 +471,7 @@ describe('TLS reload, graceful drain, health, and complete read-only doctor (3.8
 		const liveKey = join(root, 'live-key.pem');
 		await writeFile(liveCert, await readFile(leafA.fullchainPath));
 		await writeFile(liveKey, await readFile(leafA.keyPath), { mode: 0o600 });
+		const { shell, port } = await boundShell(liveCert, liveKey);
 
 		// Start a tiny mock mounted MCP server to verify doctor reachability + bearer non-leakage.
 		const bearerSecret = 'DOCTOR_BEARER_SECRET_VALUE_98765';
@@ -622,7 +631,12 @@ describe('TLS reload, graceful drain, health, and complete read-only doctor (3.8
 			deployment,
 			dist,
 			modules: [slowModule],
-			[HOST_INTERNALS]: { start: true, log: (line) => logs.push(line), drainMs: 5_000 },
+			[HOST_INTERNALS]: {
+				start: true,
+				log: (line) => logs.push(line),
+				drainMs: 5_000,
+				servers: { shell },
+			},
 		});
 		cleanups.push(async () => host.close());
 		await host.listen();
@@ -1258,9 +1272,9 @@ describe('TLS reload, graceful drain, health, and complete read-only doctor (3.8
 		const data = join(root, 'data');
 		const dist = await fixtureDist(root);
 		const ca = await createTestCa(root);
-		const port = await freePort();
 		const hostname = 'localhost';
 		const leaf = await ca.issueLeaf(root, 'renew', hostname);
+		const { shell, port } = await boundShell(leaf.fullchainPath, leaf.keyPath);
 		const authSecretPath = join(root, 'auth.secret');
 		await writeFile(authSecretPath, SECRET, { mode: 0o600 });
 		const deployment = join(root, 'loam.deployment.toml');
@@ -1320,7 +1334,7 @@ describe('TLS reload, graceful drain, health, and complete read-only doctor (3.8
 			server: serverConfig,
 			deployment,
 			dist,
-			[HOST_INTERNALS]: { start: true, log: (line) => logs.push(line) },
+			[HOST_INTERNALS]: { start: true, log: (line) => logs.push(line), servers: { shell } },
 		});
 		cleanups.push(async () => host.close());
 		await host.listen();

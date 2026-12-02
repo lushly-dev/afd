@@ -166,6 +166,31 @@ test('verifies scoped a>b overrides against snapshots when b is truncated and co
 	);
 });
 
+const repoPin = JSON.parse(
+	readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+).packageManager;
+const repoPnpm = repoPin.replace(/^pnpm@/, '').replace(/\+.*$/, '');
+
+/**
+ * How to run the repository's pinned pnpm in `cwd` under `env`, or why it cannot be run. With
+ * `COREPACK_ENABLE_PROJECT_SPEC=0`, a corepack shim runs corepack's own default pnpm, which follows
+ * the host (pnpm 10 on one, which ignores `pnpm_config_registry`), so the pin is named to corepack
+ * explicitly when that default differs (#3478).
+ */
+function pinnedPnpm(cwd, env) {
+	const read = (command, prefix) => {
+		const probe = spawnTool(command, [...prefix, '--version'], { cwd, env, encoding: 'utf8' });
+		return probe.status === 0 ? probe.stdout?.trim() : undefined;
+	};
+	if (read('pnpm', []) === repoPnpm) return { command: 'pnpm', prefix: [] };
+	const prefix = [`pnpm@${repoPnpm}`];
+	if (read('corepack', prefix) === repoPnpm) return { command: 'corepack', prefix };
+	const reason = `neither pnpm nor corepack runs the pinned pnpm ${repoPnpm} offline here`;
+	// CI asks for every tool it installs to be there (#3260): a missing runner fails, never skips.
+	if (process.env.AFD_REQUIRE_TOOLS === '1') assert.fail(reason);
+	return { skip: reason };
+}
+
 /**
  * Builds an isolated offline pnpm environment (cold store/cache/state/home and unreachable proxy).
  * Disables pnpm's `manage-package-manager-versions` so a cold `PNPM_HOME` does not ask the local
@@ -174,7 +199,8 @@ test('verifies scoped a>b overrides against snapshots when b is truncated and co
  * deliberate mismatch. Sets `COREPACK_ENABLE_PROJECT_SPEC=0` so that, where `pnpm` is corepack's
  * shim, corepack runs its own pnpm rather than the consumer's `packageManager` pin in both installs
  * that use this env; otherwise the pinned pnpm runs instead of the ambient one and can ask the
- * fixture registry for `/pnpm`, or corepack fails to fetch an uncached pin (#3478).
+ * fixture registry for `/pnpm`, or corepack fails to fetch an uncached pin (#3478). Sets
+ * `COREPACK_ENABLE_NETWORK=0` so corepack never downloads a pnpm into the host's cache.
  */
 function coldOfflineEnv(registry, coldPnpm) {
 	return registry.env({
@@ -187,6 +213,8 @@ function coldOfflineEnv(registry, coldPnpm) {
 		pnpm_config_package_manager_strict: 'false',
 		npm_config_package_manager_strict: 'false',
 		COREPACK_ENABLE_PROJECT_SPEC: '0',
+		// Corepack fetches a pnpm it lacks without heeding the dead proxy below: offline means offline.
+		COREPACK_ENABLE_NETWORK: '0',
 		HTTP_PROXY: 'http://127.0.0.1:1',
 		HTTPS_PROXY: 'http://127.0.0.1:1',
 		http_proxy: 'http://127.0.0.1:1',
@@ -321,9 +349,6 @@ test('startOfflineRegistry serves installed packages and platform stubs and inst
 
 	// Install into a fresh consumer using a cold pnpm store/cache and unreachable proxy.
 	const ambientVersion = spawnTool('pnpm', ['--version'], { cwd: consumer, encoding: 'utf8' });
-	const repoPin = JSON.parse(
-		readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
-	).packageManager;
 	await writeConsumer(consumer, {
 		name: 'offline-consumer',
 		private: true,
@@ -339,11 +364,16 @@ test('startOfflineRegistry serves installed packages and platform stubs and inst
 	}
 
 	const env = coldOfflineEnv(registry, coldPnpm);
-	const result = spawnTool('pnpm', ['install', '--ignore-scripts', '--prefer-offline'], {
-		cwd: consumer,
-		encoding: 'utf8',
-		env,
-	});
+	const pnpm = pinnedPnpm(consumer, env);
+	if (pnpm.skip) {
+		t.skip(pnpm.skip);
+		return;
+	}
+	const result = spawnTool(
+		pnpm.command,
+		[...pnpm.prefix, 'install', '--ignore-scripts', '--prefer-offline'],
+		{ cwd: consumer, encoding: 'utf8', env }
+	);
 	assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 
 	const imported = execFileSync(
@@ -410,9 +440,13 @@ test('coldOfflineEnv lets startOfflineRegistry install offline when packageManag
 	const registry = await startOfflineRegistry(workspace);
 	t.after(() => registry.close());
 
-	const ambient = spawnTool('pnpm', ['--version'], { cwd: consumer, encoding: 'utf8' });
-	assert.equal(ambient.status, 0, `failed to read ambient pnpm version:\n${ambient.stderr}`);
-	const mismatchedPin = ambient.stdout.trim() === '12.0.0' ? 'pnpm@12.0.1' : 'pnpm@12.0.0';
+	const env = coldOfflineEnv(registry, coldPnpm);
+	const pnpm = pinnedPnpm(consumer, env);
+	if (pnpm.skip) {
+		t.skip(pnpm.skip);
+		return;
+	}
+	const mismatchedPin = repoPnpm === '12.0.0' ? 'pnpm@12.0.1' : 'pnpm@12.0.0';
 	writeFileSync(
 		join(consumer, 'package.json'),
 		`${JSON.stringify(
@@ -428,11 +462,11 @@ test('coldOfflineEnv lets startOfflineRegistry install offline when packageManag
 		)}\n`
 	);
 
-	const result = spawnTool('pnpm', ['install', '--ignore-scripts', '--prefer-offline'], {
-		cwd: consumer,
-		encoding: 'utf8',
-		env: coldOfflineEnv(registry, coldPnpm),
-	});
+	const result = spawnTool(
+		pnpm.command,
+		[...pnpm.prefix, 'install', '--ignore-scripts', '--prefer-offline'],
+		{ cwd: consumer, encoding: 'utf8', env }
+	);
 	assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 
 	const imported = execFileSync(
