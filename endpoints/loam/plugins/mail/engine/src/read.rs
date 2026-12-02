@@ -594,13 +594,13 @@ impl Opened {
     }
 }
 
-/// A part read from the log, or `None` when it is not held.
-fn held_part(
+/// A message's header block read from the log (or synthesized from Gmail
+/// metadata headers), or `None` when neither is held.
+fn held_header(
     store: &crate::store::Store,
     message: MessageId,
-    part: &str,
 ) -> Result<Option<Vec<u8>>, StoreError> {
-    match store.read_part(message, part) {
+    match store.read_header_block(message) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(StoreError::NotFound(_)) => Ok(None),
         Err(error) => Err(error),
@@ -653,7 +653,7 @@ impl CommandHandler for MessageOpen {
             let listed = store
                 .message_listed(message)?
                 .ok_or(StoreError::NotFound("message"))?;
-            let header = held_part(store, message, "header")?;
+            let header = held_header(store, message)?;
             // The whole message, or the one written from its parts held.
             let whole = store.body_bytes(message)?;
             Ok((

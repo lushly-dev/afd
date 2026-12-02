@@ -274,7 +274,7 @@ fn input_that_cannot_be_added_is_refused_without_asking() {
     let (status, out, _) = fixture.run(
         &[
             "mail-account-add",
-            r#"{"provider": "gmail", "address": "a@example.com"}"#,
+            r#"{"provider": "fastmail", "address": "a@example.com"}"#,
         ],
         Some(&mut person),
     );

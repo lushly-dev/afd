@@ -542,7 +542,7 @@ fn derive_unsubscribe(
             if !store.message_exists(msg_id)? {
                 return Ok(None);
             }
-            let headers = store.read_part(msg_id, "header")?;
+            let headers = store.read_header_block(msg_id)?;
             let accounts = store.message_accounts(msg_id)?;
             Ok(Some((headers, accounts)))
         })
@@ -1287,7 +1287,9 @@ fn mail_provider_failure(error: &ProviderError) -> CommandError {
         ProviderError::TooDeep => CommandError::new("PROVIDER_UNAVAILABLE", error.to_string())
             .with_suggestion("The provider's reply could not be read.")
             .with_retryable(false),
-        ProviderError::Unavailable(_) | ProviderError::Protocol(_) => {
+        ProviderError::Unavailable(_)
+        | ProviderError::RateLimitExhausted(_)
+        | ProviderError::Protocol(_) => {
             CommandError::new("PROVIDER_UNAVAILABLE", error.to_string())
                 .with_suggestion(
                     "Nothing was sent. Check the network, then run mail-unsubscribe again.",

@@ -376,6 +376,8 @@ impl Maker {
                 internal_date: Some(seconds * 1000),
                 flags: vec!["\\Seen".to_string()],
                 header_block,
+                metadata_only: false,
+                whole: None,
             },
             whole: whole.into_bytes(),
             text_bytes,

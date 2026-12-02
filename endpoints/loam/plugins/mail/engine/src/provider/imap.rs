@@ -776,14 +776,13 @@ impl Provider for Imap {
                     && wanted.contains(&uid)
                     && seen.insert(uid)
                 {
-                    headers.push(HeaderSeen {
-                        provider_id: uid.to_string(),
-                        provider_thread: None,
-                        reported_size: u64::from(size),
-                        internal_date: date,
+                    headers.push(HeaderSeen::from_imap(
+                        uid.to_string(),
+                        u64::from(size),
+                        date,
                         flags,
-                        header_block: block,
-                    });
+                        block,
+                    ));
                 }
             },
         )

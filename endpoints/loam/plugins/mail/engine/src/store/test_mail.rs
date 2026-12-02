@@ -278,6 +278,8 @@ pub(super) fn header(number: u32, from: &str, fields: &[&str]) -> HeaderSeen {
         internal_date: Some(BASE + i64::from(number) * DAY),
         flags: Vec::new(),
         header_block: block.into_bytes(),
+        metadata_only: false,
+        whole: None,
     }
 }
 

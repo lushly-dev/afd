@@ -1,0 +1,1071 @@
+//! A scripted Gmail REST API + OAuth 2.0 token server on loopback (the
+//! specification's sections 5.5 and 14).
+//!
+//! Supports:
+//! - OAuth 2.0 token endpoint (`POST /oauth2/token`) with PKCE S256
+//!   verification, refresh token exchange, and scripted error injection
+//!   (`invalid_grant`, `invalid_client`, `unauthorized_client`, `429`, `5xx`,
+//!   malformed JSON, HTML proxy errors).
+//! - Gmail API (`GET /gmail/v1/users/me/...`): `profile`, `labels`, paginated
+//!   `messages` listing (newest-first, `labelIds`, `includeSpamTrash`),
+//!   `messages/{id}` (`raw`, `metadata`, `minimal`), and paginated `history`
+//!   listing with history expiry (`404 NOT_FOUND`).
+//! - Fault injection: `429`, `403 rateLimitExceeded` / `userRateLimitExceeded`,
+//!   sustained rate-limit refusals, `401` expired access token mid-pass,
+//!   unreturned messages (`404` on `messages.get`), and multi-label / custom
+//!   metadata header scenarios.
+
+#![allow(dead_code, missing_docs, clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+
+#[cfg(feature = "test-doubles")]
+use crate::derive_metadata::{MetadataHeader, extract_header_block};
+#[cfg(feature = "test-doubles")]
+use crate::provider::gmail::{GMAIL_READONLY_SCOPE, base64url_encode};
+#[cfg(not(feature = "test-doubles"))]
+use loam_mail::derive_metadata::{MetadataHeader, extract_header_block};
+#[cfg(not(feature = "test-doubles"))]
+use loam_mail::provider::gmail::{GMAIL_READONLY_SCOPE, base64url_encode};
+
+pub const CLIENT_ID: &str = "test-gmail-client-id.apps.googleusercontent.com";
+pub const CLIENT_SECRET: &str = "test-gmail-client-secret";
+pub const REFRESH_TOKEN: &str = "1//test-gmail-refresh-token";
+pub const USER_EMAIL: &str = "owner@gmail.com";
+
+/// One HTTP request recorded by the scripted Gmail server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedRequest {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+}
+
+/// Scripted fault for `POST /oauth2/token`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenFault {
+    InvalidGrant,
+    InvalidClient,
+    UnauthorizedClient,
+    RateLimit429,
+    ServerError(u16),
+    MalformedJson,
+    HtmlErrorPage(u16),
+    WrongScope(String),
+    NoRefreshToken,
+}
+
+/// Scripted fault for `GET /gmail/v1/users/me/...`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiFault {
+    RateLimit429,
+    RateLimit403(&'static str),
+    Unauthorized401,
+    ServerError(u16),
+    MalformedJson,
+}
+
+/// A label in the scripted Gmail account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GmailLabel {
+    pub id: String,
+    pub name: String,
+    pub label_type: String,
+}
+
+/// A message in the scripted Gmail account.
+#[derive(Debug, Clone)]
+pub struct GmailMessage {
+    pub id: String,
+    pub thread_id: String,
+    pub label_ids: Vec<String>,
+    pub internal_date_ms: i64,
+    pub raw: Vec<u8>,
+    pub size_estimate: u64,
+    /// Optional explicit metadata headers (if `None`, parsed from `raw`).
+    pub metadata_headers: Option<Vec<MetadataHeader>>,
+    /// Sequence number for newest-first ordering.
+    pub order: u64,
+}
+
+/// One history event recorded when the scripted account mutates.
+#[derive(Debug, Clone)]
+pub enum HistoryEvent {
+    MessageAdded {
+        message_id: String,
+        thread_id: String,
+        label_ids: Vec<String>,
+    },
+    MessageDeleted {
+        message_id: String,
+        thread_id: String,
+        removed_from: Vec<String>,
+    },
+    LabelsAdded {
+        message_id: String,
+        thread_id: String,
+        added: Vec<String>,
+        current_labels: Vec<String>,
+    },
+    LabelsRemoved {
+        message_id: String,
+        thread_id: String,
+        removed: Vec<String>,
+        current_labels: Vec<String>,
+    },
+}
+
+/// One history record at a monotonic `history_id`.
+#[derive(Debug, Clone)]
+pub struct HistoryEntry {
+    pub history_id: u64,
+    pub event: HistoryEvent,
+}
+
+/// Registered OAuth authorization code for PKCE testing.
+#[derive(Clone)]
+pub struct PendingAuthCode {
+    pub code: String,
+    pub code_challenge: String,
+    pub redirect_uri: String,
+    pub scope: String,
+    pub refresh_token: String,
+}
+
+impl std::fmt::Debug for PendingAuthCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingAuthCode")
+            .field("code", &"<redacted>")
+            .field("code_challenge", &"<redacted>")
+            .field("redirect_uri", &self.redirect_uri)
+            .field("scope", &self.scope)
+            .field("refresh_token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Shared mutable state of the scripted Gmail API server.
+pub struct GmailWorld {
+    pub email: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub valid_refresh_tokens: HashSet<String>,
+    pub active_access_tokens: HashSet<String>,
+    pub next_token_seq: u64,
+    pub auth_codes: HashMap<String, PendingAuthCode>,
+    pub labels: Vec<GmailLabel>,
+    pub messages: BTreeMap<String, GmailMessage>,
+    pub unreturned: HashSet<String>,
+    pub history_id: u64,
+    pub min_history_id: u64,
+    pub history: Vec<HistoryEntry>,
+    pub next_order: u64,
+    /// Max messages per `messages.list` page (`None` = honor `maxResults`).
+    pub list_page_size: Option<usize>,
+    /// Max history entries per `history.list` page (`None` = all).
+    pub history_page_size: Option<usize>,
+    /// Optional forced `nextPageToken` returned on every `messages.list` / `history.list` page (for pagination loop tests).
+    pub force_next_page_token: Option<String>,
+    pub token_faults: VecDeque<TokenFault>,
+    pub api_faults: VecDeque<ApiFault>,
+    /// When true, every Gmail API request returns `429` (for sustained backoff exhaustion).
+    pub always_rate_limit: bool,
+    /// Recorded HTTP requests (method, path, query).
+    pub log: Vec<RecordedRequest>,
+}
+
+impl std::fmt::Debug for GmailWorld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GmailWorld")
+            .field("email", &self.email)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field(
+                "valid_refresh_tokens_count",
+                &self.valid_refresh_tokens.len(),
+            )
+            .field(
+                "active_access_tokens_count",
+                &self.active_access_tokens.len(),
+            )
+            .field("auth_codes_count", &self.auth_codes.len())
+            .field("labels_count", &self.labels.len())
+            .field("messages_count", &self.messages.len())
+            .field("history_id", &self.history_id)
+            .finish()
+    }
+}
+
+impl Default for GmailWorld {
+    fn default() -> Self {
+        let mut valid_refresh_tokens = HashSet::new();
+        valid_refresh_tokens.insert(REFRESH_TOKEN.to_string());
+        Self {
+            email: USER_EMAIL.to_string(),
+            client_id: CLIENT_ID.to_string(),
+            client_secret: CLIENT_SECRET.to_string(),
+            valid_refresh_tokens,
+            active_access_tokens: HashSet::new(),
+            next_token_seq: 1,
+            auth_codes: HashMap::new(),
+            labels: default_system_labels(),
+            messages: BTreeMap::new(),
+            unreturned: HashSet::new(),
+            history_id: 100,
+            min_history_id: 100,
+            history: Vec::new(),
+            next_order: 1,
+            list_page_size: None,
+            history_page_size: None,
+            force_next_page_token: None,
+            token_faults: VecDeque::new(),
+            api_faults: VecDeque::new(),
+            always_rate_limit: false,
+            log: Vec::new(),
+        }
+    }
+}
+
+fn default_system_labels() -> Vec<GmailLabel> {
+    [
+        "INBOX",
+        "SENT",
+        "TRASH",
+        "SPAM",
+        "DRAFT",
+        "STARRED",
+        "IMPORTANT",
+        "UNREAD",
+        "CHAT",
+        "CATEGORY_PERSONAL",
+        "CATEGORY_SOCIAL",
+        "CATEGORY_PROMOTIONS",
+        "CATEGORY_UPDATES",
+        "CATEGORY_FORUMS",
+    ]
+    .into_iter()
+    .map(|id| GmailLabel {
+        id: id.to_string(),
+        name: id.to_string(),
+        label_type: "system".to_string(),
+    })
+    .collect()
+}
+
+impl GmailWorld {
+    /// Adds a user label (e.g. `Label_1`, `"Work"`).
+    pub fn add_user_label(&mut self, id: &str, name: &str) {
+        self.labels.push(GmailLabel {
+            id: id.to_string(),
+            name: name.to_string(),
+            label_type: "user".to_string(),
+        });
+    }
+
+    /// Adds a message, advances `history_id`, and appends a `MessageAdded`
+    /// history record.
+    pub fn add_message(
+        &mut self,
+        id: &str,
+        thread_id: &str,
+        labels: &[&str],
+        internal_date_ms: i64,
+        raw: Vec<u8>,
+    ) {
+        self.history_id += 1;
+        let order = self.next_order;
+        self.next_order += 1;
+        let label_ids: Vec<String> = labels.iter().map(|s| (*s).to_string()).collect();
+        let size_estimate = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+        self.messages.insert(
+            id.to_string(),
+            GmailMessage {
+                id: id.to_string(),
+                thread_id: thread_id.to_string(),
+                label_ids: label_ids.clone(),
+                internal_date_ms,
+                raw,
+                size_estimate,
+                metadata_headers: None,
+                order,
+            },
+        );
+        self.history.push(HistoryEntry {
+            history_id: self.history_id,
+            event: HistoryEvent::MessageAdded {
+                message_id: id.to_string(),
+                thread_id: thread_id.to_string(),
+                label_ids,
+            },
+        });
+    }
+
+    /// Sets explicit metadata headers on an existing message (to simulate
+    /// Gmail's decoded/normalized metadata headers).
+    pub fn set_metadata_headers(&mut self, id: &str, headers: Vec<MetadataHeader>) {
+        if let Some(msg) = self.messages.get_mut(id) {
+            msg.metadata_headers = Some(headers);
+        }
+    }
+
+    /// Adds `labels` to an existing message and records `LabelsAdded` history.
+    pub fn add_labels(&mut self, id: &str, labels: &[&str]) {
+        if let Some(msg) = self.messages.get_mut(id) {
+            let mut added = Vec::new();
+            for label in labels {
+                if !msg.label_ids.iter().any(|l| l == label) {
+                    msg.label_ids.push((*label).to_string());
+                    added.push((*label).to_string());
+                }
+            }
+            if !added.is_empty() {
+                self.history_id += 1;
+                self.history.push(HistoryEntry {
+                    history_id: self.history_id,
+                    event: HistoryEvent::LabelsAdded {
+                        message_id: msg.id.clone(),
+                        thread_id: msg.thread_id.clone(),
+                        added,
+                        current_labels: msg.label_ids.clone(),
+                    },
+                });
+            }
+        }
+    }
+
+    /// Removes `labels` from an existing message and records `LabelsRemoved`
+    /// history.
+    pub fn remove_labels(&mut self, id: &str, labels: &[&str]) {
+        if let Some(msg) = self.messages.get_mut(id) {
+            let mut removed = Vec::new();
+            for label in labels {
+                if let Some(pos) = msg.label_ids.iter().position(|l| l == label) {
+                    msg.label_ids.remove(pos);
+                    removed.push((*label).to_string());
+                }
+            }
+            if !removed.is_empty() {
+                self.history_id += 1;
+                self.history.push(HistoryEntry {
+                    history_id: self.history_id,
+                    event: HistoryEvent::LabelsRemoved {
+                        message_id: msg.id.clone(),
+                        thread_id: msg.thread_id.clone(),
+                        removed,
+                        current_labels: msg.label_ids.clone(),
+                    },
+                });
+            }
+        }
+    }
+
+    /// Deletes a message and records `MessageDeleted` history.
+    pub fn delete_message(&mut self, id: &str) {
+        if let Some(msg) = self.messages.remove(id) {
+            self.history_id += 1;
+            self.history.push(HistoryEntry {
+                history_id: self.history_id,
+                event: HistoryEvent::MessageDeleted {
+                    message_id: msg.id,
+                    thread_id: msg.thread_id,
+                    removed_from: msg.label_ids,
+                },
+            });
+        }
+    }
+
+    /// Expires all history older than the current `history_id` so any older
+    /// `startHistoryId` returns `404 NOT_FOUND`.
+    pub fn expire_history(&mut self) {
+        self.history_id += 1;
+        self.min_history_id = self.history_id;
+        self.history.clear();
+    }
+
+    /// Marks `id` as listed in `messages.list` but returning `404` on
+    /// `messages.get` (section 5.4).
+    pub fn mark_unreturned(&mut self, id: &str) {
+        self.unreturned.insert(id.to_string());
+    }
+
+    /// Clears `id` from the unreturned set so subsequent fetches succeed.
+    pub fn clear_unreturned(&mut self, id: &str) {
+        self.unreturned.remove(id);
+    }
+
+    /// Registers an authorization code for PKCE sign-in testing.
+    pub fn register_auth_code(
+        &mut self,
+        code: &str,
+        code_challenge: &str,
+        redirect_uri: &str,
+        scope: &str,
+        refresh_token: &str,
+    ) {
+        self.auth_codes.insert(
+            code.to_string(),
+            PendingAuthCode {
+                code: code.to_string(),
+                code_challenge: code_challenge.to_string(),
+                redirect_uri: redirect_uri.to_string(),
+                scope: scope.to_string(),
+                refresh_token: refresh_token.to_string(),
+            },
+        );
+    }
+}
+
+/// Running scripted Gmail API + OAuth token server on `127.0.0.1:0`.
+pub struct GmailServer {
+    pub address: SocketAddr,
+    pub world: Arc<Mutex<GmailWorld>>,
+}
+
+impl GmailServer {
+    /// Starts a new scripted Gmail API server on an ephemeral loopback port.
+    pub fn start() -> Self {
+        let world = Arc::new(Mutex::new(GmailWorld::default()));
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        std_listener.set_nonblocking(true).expect("non-blocking");
+        let address = std_listener.local_addr().expect("an address");
+        let shared = Arc::clone(&world);
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            runtime.block_on(async move {
+                let listener = TcpListener::from_std(std_listener).expect("a listener");
+                let app = Router::new()
+                    .route("/oauth2/token", post(handle_token))
+                    .route("/gmail/v1/users/me/profile", get(handle_profile))
+                    .route("/gmail/v1/users/me/labels", get(handle_labels))
+                    .route("/gmail/v1/users/me/messages", get(handle_messages_list))
+                    .route("/gmail/v1/users/me/messages/{id}", get(handle_message_get))
+                    .route("/gmail/v1/users/me/history", get(handle_history_list))
+                    .with_state(shared);
+                let _ = axum::serve(listener, app).await;
+            });
+        });
+        Self { address, world }
+    }
+
+    pub fn world(&self) -> std::sync::MutexGuard<'_, GmailWorld> {
+        self.world.lock().unwrap()
+    }
+
+    pub fn take_log(&self) -> Vec<RecordedRequest> {
+        std::mem::take(&mut self.world().log)
+    }
+}
+
+fn record(world: &mut GmailWorld, method: &Method, uri: &Uri) {
+    world.log.push(RecordedRequest {
+        method: method.as_str().to_string(),
+        path: uri.path().to_string(),
+        query: uri.query().unwrap_or_default().to_string(),
+    });
+}
+
+fn json_response(status: StatusCode, value: Value) -> Response {
+    (
+        status,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        value.to_string(),
+    )
+        .into_response()
+}
+
+fn check_auth_and_fault(world: &mut GmailWorld, headers: &HeaderMap) -> Option<Response> {
+    if world.always_rate_limit {
+        return Some(json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "error": { "code": 429, "message": "Rate limit exceeded" } }),
+        ));
+    }
+    if let Some(fault) = world.api_faults.pop_front() {
+        return Some(match fault {
+            ApiFault::RateLimit429 => json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "error": { "code": 429, "message": "Rate limit exceeded" } }),
+            ),
+            ApiFault::RateLimit403(reason) => json_response(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "error": {
+                        "code": 403,
+                        "errors": [{ "domain": "usageLimits", "reason": reason }]
+                    }
+                }),
+            ),
+            ApiFault::Unauthorized401 => json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": { "code": 401, "message": "Invalid Credentials" } }),
+            ),
+            ApiFault::ServerError(code) => json_response(
+                StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                json!({ "error": { "code": code, "message": "Backend Error" } }),
+            ),
+            ApiFault::MalformedJson => (
+                StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                "{not-json",
+            )
+                .into_response(),
+        });
+    }
+    let auth = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    match auth {
+        Some(token) if world.active_access_tokens.contains(token) => None,
+        _ => Some(json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": { "code": 401, "message": "Invalid Credentials" } }),
+        )),
+    }
+}
+
+async fn handle_token(
+    State(shared): State<Arc<Mutex<GmailWorld>>>,
+    method: Method,
+    uri: Uri,
+    body: String,
+) -> Response {
+    let mut world = shared.lock().unwrap();
+    record(&mut world, &method, &uri);
+    if let Some(fault) = world.token_faults.pop_front() {
+        return match fault {
+            TokenFault::InvalidGrant => json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_grant", "error_description": "Token has been expired or revoked." }),
+            ),
+            TokenFault::InvalidClient => json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": "invalid_client" }),
+            ),
+            TokenFault::UnauthorizedClient => json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "unauthorized_client" }),
+            ),
+            TokenFault::RateLimit429 => json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "error": "rate_limit_exceeded" }),
+            ),
+            TokenFault::ServerError(code) => (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                "upstream error",
+            )
+                .into_response(),
+            TokenFault::MalformedJson => (StatusCode::OK, "{broken").into_response(),
+            TokenFault::HtmlErrorPage(code) => (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),
+                [(axum::http::header::CONTENT_TYPE, "text/html")],
+                "<html><body>Gateway Error</body></html>",
+            )
+                .into_response(),
+            TokenFault::WrongScope(scope) => {
+                let seq = world.next_token_seq;
+                world.next_token_seq += 1;
+                let access = format!("ya29.test-access-{seq}");
+                world.active_access_tokens.insert(access.clone());
+                json_response(
+                    StatusCode::OK,
+                    json!({
+                        "access_token": access,
+                        "refresh_token": REFRESH_TOKEN,
+                        "scope": scope,
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }),
+                )
+            }
+            TokenFault::NoRefreshToken => {
+                let seq = world.next_token_seq;
+                world.next_token_seq += 1;
+                let access = format!("ya29.test-access-{seq}");
+                world.active_access_tokens.insert(access.clone());
+                json_response(
+                    StatusCode::OK,
+                    json!({
+                        "access_token": access,
+                        "scope": GMAIL_READONLY_SCOPE,
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }),
+                )
+            }
+        };
+    }
+
+    let params: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+        .into_owned()
+        .collect();
+    if params.get("client_id").map(String::as_str) != Some(world.client_id.as_str())
+        || params.get("client_secret").map(String::as_str) != Some(world.client_secret.as_str())
+    {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "invalid_client" }),
+        );
+    }
+
+    match params.get("grant_type").map(String::as_str) {
+        Some("refresh_token") => {
+            let Some(refresh) = params.get("refresh_token") else {
+                return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
+            };
+            if !world.valid_refresh_tokens.contains(refresh) {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": "invalid_grant", "error_description": "Token has been expired or revoked." }),
+                );
+            }
+            let seq = world.next_token_seq;
+            world.next_token_seq += 1;
+            let access = format!("ya29.test-access-{seq}");
+            world.active_access_tokens.insert(access.clone());
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "access_token": access,
+                    "scope": GMAIL_READONLY_SCOPE,
+                    "token_type": "Bearer",
+                    "expires_in": 3600
+                }),
+            )
+        }
+        Some("authorization_code") => {
+            let Some(code) = params.get("code") else {
+                return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
+            };
+            let Some(pending) = world.auth_codes.remove(code) else {
+                return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
+            };
+            let Some(verifier) = params.get("code_verifier") else {
+                return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
+            };
+            let expected_challenge = base64url_encode(&Sha256::digest(verifier.as_bytes()));
+            if expected_challenge != pending.code_challenge {
+                return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
+            }
+            if params.get("redirect_uri").map(String::as_str) != Some(pending.redirect_uri.as_str())
+            {
+                return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant" }));
+            }
+            world
+                .valid_refresh_tokens
+                .insert(pending.refresh_token.clone());
+            let seq = world.next_token_seq;
+            world.next_token_seq += 1;
+            let access = format!("ya29.test-access-{seq}");
+            world.active_access_tokens.insert(access.clone());
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "access_token": access,
+                    "refresh_token": pending.refresh_token,
+                    "scope": pending.scope,
+                    "token_type": "Bearer",
+                    "expires_in": 3600
+                }),
+            )
+        }
+        _ => json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "unsupported_grant_type" }),
+        ),
+    }
+}
+
+async fn handle_profile(
+    State(shared): State<Arc<Mutex<GmailWorld>>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let mut world = shared.lock().unwrap();
+    record(&mut world, &method, &uri);
+    if let Some(resp) = check_auth_and_fault(&mut world, &headers) {
+        return resp;
+    }
+    json_response(
+        StatusCode::OK,
+        json!({
+            "emailAddress": world.email,
+            "messagesTotal": world.messages.len(),
+            "historyId": world.history_id.to_string(),
+        }),
+    )
+}
+
+async fn handle_labels(
+    State(shared): State<Arc<Mutex<GmailWorld>>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let mut world = shared.lock().unwrap();
+    record(&mut world, &method, &uri);
+    if let Some(resp) = check_auth_and_fault(&mut world, &headers) {
+        return resp;
+    }
+    let labels: Vec<Value> = world
+        .labels
+        .iter()
+        .map(|l| {
+            json!({
+                "id": l.id,
+                "name": l.name,
+                "type": l.label_type,
+            })
+        })
+        .collect();
+    json_response(StatusCode::OK, json!({ "labels": labels }))
+}
+
+fn parse_query(uri: &Uri) -> HashMap<String, String> {
+    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .into_owned()
+        .collect()
+}
+
+async fn handle_messages_list(
+    State(shared): State<Arc<Mutex<GmailWorld>>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let params = parse_query(&uri);
+    let mut world = shared.lock().unwrap();
+    record(&mut world, &method, &uri);
+    if let Some(resp) = check_auth_and_fault(&mut world, &headers) {
+        return resp;
+    }
+    let filter_label = params.get("labelIds").map(String::as_str);
+    let include_spam_trash = params
+        .get("includeSpamTrash")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let max_results = params
+        .get("maxResults")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(500);
+    let page_size = world
+        .list_page_size
+        .map_or(max_results, |cap| cap.min(max_results))
+        .max(1);
+    let offset = params
+        .get("pageToken")
+        .and_then(|t| t.parse::<usize>().ok())
+        .unwrap_or(0);
+
+    let mut matching: Vec<&GmailMessage> = world
+        .messages
+        .values()
+        .filter(|msg| {
+            if !include_spam_trash && msg.label_ids.iter().any(|l| l == "SPAM" || l == "TRASH") {
+                return false;
+            }
+            match filter_label {
+                Some(label) => msg.label_ids.iter().any(|l| l == label),
+                None => true,
+            }
+        })
+        .collect();
+    // Newest first.
+    matching.sort_by_key(|a| std::cmp::Reverse(a.order));
+
+    let slice = if offset >= matching.len() {
+        &[][..]
+    } else {
+        let end = (offset + page_size).min(matching.len());
+        &matching[offset..end]
+    };
+    let next_page_token = world.force_next_page_token.clone().or_else(|| {
+        (offset + page_size < matching.len()).then(|| (offset + page_size).to_string())
+    });
+    let items: Vec<Value> = slice
+        .iter()
+        .map(|m| json!({ "id": m.id, "threadId": m.thread_id }))
+        .collect();
+    let mut body = json!({
+        "messages": items,
+        "resultSizeEstimate": matching.len(),
+    });
+    if let Some(token) = next_page_token {
+        body["nextPageToken"] = json!(token);
+    }
+    json_response(StatusCode::OK, body)
+}
+
+async fn handle_message_get(
+    State(shared): State<Arc<Mutex<GmailWorld>>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let params = parse_query(&uri);
+    let mut world = shared.lock().unwrap();
+    record(&mut world, &method, &uri);
+    if let Some(resp) = check_auth_and_fault(&mut world, &headers) {
+        return resp;
+    }
+    if world.unreturned.contains(&id) {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            json!({ "error": { "code": 404, "status": "NOT_FOUND", "errors": [{ "reason": "notFound" }] } }),
+        );
+    }
+    let Some(msg) = world.messages.get(&id).cloned() else {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            json!({ "error": { "code": 404, "status": "NOT_FOUND", "errors": [{ "reason": "notFound" }] } }),
+        );
+    };
+    let format = params.get("format").map_or("full", String::as_str);
+    match format {
+        "raw" => json_response(
+            StatusCode::OK,
+            json!({
+                "id": msg.id,
+                "threadId": msg.thread_id,
+                "labelIds": msg.label_ids,
+                "sizeEstimate": msg.size_estimate,
+                "internalDate": msg.internal_date_ms.to_string(),
+                "historyId": world.history_id.to_string(),
+                "raw": base64url_encode(&msg.raw),
+            }),
+        ),
+        "metadata" => {
+            let hdrs = msg
+                .metadata_headers
+                .unwrap_or_else(|| parse_metadata_headers_from_raw(&msg.raw));
+            json_response(
+                StatusCode::OK,
+                json!({
+                    "id": msg.id,
+                    "threadId": msg.thread_id,
+                    "labelIds": msg.label_ids,
+                    "sizeEstimate": msg.size_estimate,
+                    "internalDate": msg.internal_date_ms.to_string(),
+                    "historyId": world.history_id.to_string(),
+                    "payload": { "headers": hdrs },
+                }),
+            )
+        }
+        "minimal" => json_response(
+            StatusCode::OK,
+            json!({
+                "id": msg.id,
+                "threadId": msg.thread_id,
+                "labelIds": msg.label_ids,
+                "sizeEstimate": msg.size_estimate,
+                "internalDate": msg.internal_date_ms.to_string(),
+                "historyId": world.history_id.to_string(),
+            }),
+        ),
+        _ => json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "code": 400, "message": "unsupported format" } }),
+        ),
+    }
+}
+
+async fn handle_history_list(
+    State(shared): State<Arc<Mutex<GmailWorld>>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let params = parse_query(&uri);
+    let mut world = shared.lock().unwrap();
+    record(&mut world, &method, &uri);
+    if let Some(resp) = check_auth_and_fault(&mut world, &headers) {
+        return resp;
+    }
+    let Some(start) = params
+        .get("startHistoryId")
+        .and_then(|v| v.parse::<u64>().ok())
+    else {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            json!({ "error": { "code": 404, "status": "NOT_FOUND", "errors": [{ "reason": "notFound" }] } }),
+        );
+    };
+    if start < world.min_history_id {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            json!({ "error": { "code": 404, "status": "NOT_FOUND", "errors": [{ "reason": "notFound" }] } }),
+        );
+    }
+    let filter_label = params.get("labelId").map(String::as_str);
+    let matching: Vec<Value> = world
+        .history
+        .iter()
+        .filter(|entry| entry.history_id > start)
+        .filter_map(|entry| {
+            let record_json = match &entry.event {
+                HistoryEvent::MessageAdded {
+                    message_id,
+                    thread_id,
+                    label_ids,
+                } => {
+                    if let Some(label) = filter_label
+                        && !label_ids.iter().any(|l| l == label)
+                    {
+                        return None;
+                    }
+                    json!({
+                        "id": entry.history_id.to_string(),
+                        "messagesAdded": [{
+                            "message": {
+                                "id": message_id,
+                                "threadId": thread_id,
+                                "labelIds": label_ids,
+                            }
+                        }]
+                    })
+                }
+                HistoryEvent::MessageDeleted {
+                    message_id,
+                    thread_id,
+                    removed_from,
+                } => {
+                    if let Some(label) = filter_label
+                        && !removed_from.iter().any(|l| l == label)
+                    {
+                        return None;
+                    }
+                    json!({
+                        "id": entry.history_id.to_string(),
+                        "messagesDeleted": [{
+                            "message": {
+                                "id": message_id,
+                                "threadId": thread_id,
+                            }
+                        }]
+                    })
+                }
+                HistoryEvent::LabelsAdded {
+                    message_id,
+                    thread_id,
+                    added,
+                    current_labels,
+                } => {
+                    if let Some(label) = filter_label
+                        && !added.iter().any(|l| l == label)
+                        && !current_labels.iter().any(|l| l == label)
+                    {
+                        return None;
+                    }
+                    json!({
+                        "id": entry.history_id.to_string(),
+                        "labelsAdded": [{
+                            "message": {
+                                "id": message_id,
+                                "threadId": thread_id,
+                                "labelIds": current_labels,
+                            },
+                            "labelIds": added,
+                        }]
+                    })
+                }
+                HistoryEvent::LabelsRemoved {
+                    message_id,
+                    thread_id,
+                    removed,
+                    current_labels,
+                } => {
+                    if let Some(label) = filter_label
+                        && !removed.iter().any(|l| l == label)
+                        && !current_labels.iter().any(|l| l == label)
+                    {
+                        return None;
+                    }
+                    json!({
+                        "id": entry.history_id.to_string(),
+                        "labelsRemoved": [{
+                            "message": {
+                                "id": message_id,
+                                "threadId": thread_id,
+                                "labelIds": current_labels,
+                            },
+                            "labelIds": removed,
+                        }]
+                    })
+                }
+            };
+            Some(record_json)
+        })
+        .collect();
+
+    let offset = params
+        .get("pageToken")
+        .and_then(|t| t.parse::<usize>().ok())
+        .unwrap_or(0);
+    let page_size = world
+        .history_page_size
+        .unwrap_or(matching.len().max(1))
+        .max(1);
+    let slice = if offset >= matching.len() {
+        &[][..]
+    } else {
+        let end = (offset + page_size).min(matching.len());
+        &matching[offset..end]
+    };
+    let next_page_token = world.force_next_page_token.clone().or_else(|| {
+        (offset + page_size < matching.len()).then(|| (offset + page_size).to_string())
+    });
+    let mut body = json!({
+        "history": slice,
+        "historyId": world.history_id.to_string(),
+    });
+    if let Some(token) = next_page_token {
+        body["nextPageToken"] = json!(token);
+    }
+    json_response(StatusCode::OK, body)
+}
+
+/// Extracts `MetadataHeader` name/value pairs from a raw RFC 5322 message
+/// (unfolding continuation lines, matching Gmail's `format=metadata` output).
+fn parse_metadata_headers_from_raw(raw: &[u8]) -> Vec<MetadataHeader> {
+    let header_block = extract_header_block(raw);
+    let text = String::from_utf8_lossy(header_block);
+    let mut unfolded: Vec<String> = Vec::new();
+    for line in text.replace("\r\n", "\n").split('\n') {
+        if line.is_empty() {
+            break;
+        }
+        if (line.starts_with(' ') || line.starts_with('\t'))
+            && let Some(prev) = unfolded.last_mut()
+        {
+            prev.push(' ');
+            prev.push_str(line.trim());
+        } else {
+            unfolded.push(line.to_string());
+        }
+    }
+    unfolded
+        .into_iter()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            Some(MetadataHeader {
+                name: name.trim().to_string(),
+                value: value.trim().to_string(),
+            })
+        })
+        .collect()
+}

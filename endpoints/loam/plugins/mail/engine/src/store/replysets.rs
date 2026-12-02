@@ -991,7 +991,7 @@ impl Store {
             // Read the original `From` header from the held header blob so the
             // local part's case is preserved (RFC 5321); `envelope.sender_address`
             // is lowercased in full for sender grouping.
-            let raw_from = match self.read_part(MessageId(msg_id), "header") {
+            let raw_from = match self.read_header_block(MessageId(msg_id)) {
                 Ok(raw) if raw.len() <= derive::HEADER_LIMIT => mail_parser::MessageParser::new()
                     .parse_headers(&raw)
                     .and_then(|parsed| {

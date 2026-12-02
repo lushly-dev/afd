@@ -528,6 +528,8 @@ mod tests {
             header_block:
                 b"From: a@example.com\r\nMessage-ID: <m1@example.com>\r\nSubject: First\r\n\r\n"
                     .to_vec(),
+            metadata_only: false,
+            whole: None,
         };
         let h2 = HeaderSeen {
             provider_id: "2".to_string(),
@@ -538,6 +540,8 @@ mod tests {
             header_block:
                 b"From: b@example.com\r\nMessage-ID: <m2@example.com>\r\nSubject: Second\r\n\r\n"
                     .to_vec(),
+            metadata_only: false,
+            whole: None,
         };
         store
             .record_headers(inbox, "", &[h1.clone(), h2.clone()], 2)

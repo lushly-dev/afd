@@ -28,7 +28,7 @@ use async_trait::async_trait;
 const PERSON_BUDGET: u64 = 1 << 40;
 
 use crate::PROGRAM;
-use crate::commands::credential_for;
+use crate::commands::{CredentialKind, credential_for};
 use crate::secrets::Secrets;
 
 /// Exit status of a run that did what was asked.
@@ -61,6 +61,16 @@ pub trait Person {
     /// When the terminal cannot be read or written.
     fn type_text(&mut self, _prompt: &str) -> std::io::Result<String> {
         Ok(String::new())
+    }
+
+    /// Signs in to Gmail and returns the serialized
+    /// [`crate::provider::gmail::GmailCredential`] JSON, or `Ok(None)` to run
+    /// the default Desktop app loopback browser flow.
+    ///
+    /// # Errors
+    /// When the sign-in flow cannot run or fails.
+    fn gmail_sign_in(&mut self, _address: &str) -> std::io::Result<Option<String>> {
+        Ok(None)
     }
 }
 
@@ -179,6 +189,37 @@ pub fn run_on(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> std::io::Result<u8> {
+    run_on_with_gmail(
+        args,
+        registry,
+        runner,
+        caller,
+        secrets,
+        Some(&crate::provider::gmail::GmailEndpoint::Google),
+        out,
+        err,
+    )
+}
+
+/// [`run_on`], with the configured Gmail sign-in endpoint (`None` refuses
+/// browser OAuth when `test-doubles` omits `gmail`).
+///
+/// # Errors
+/// Returns an error only when writing to `out` or `err` fails.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches run_on with the optional Gmail endpoint transport"
+)]
+pub fn run_on_with_gmail(
+    args: &[String],
+    registry: &CommandRegistry,
+    runner: &(dyn Runner + Sync),
+    caller: Caller<'_>,
+    secrets: &dyn Secrets,
+    gmail_endpoint: Option<&crate::provider::gmail::GmailEndpoint>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> std::io::Result<u8> {
     match args.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {
             write_help(registry, out)?;
@@ -197,9 +238,16 @@ pub fn run_on(
             }
             Ok(EXIT_OK)
         }
-        Some(name) if exposed(registry, name) => {
-            run_command(name, &args[1..], runner, caller, secrets, out, err)
-        }
+        Some(name) if exposed(registry, name) => run_command(
+            name,
+            &args[1..],
+            runner,
+            caller,
+            secrets,
+            gmail_endpoint,
+            out,
+            err,
+        ),
         Some(other) => {
             // The argument is echoed with control characters removed, so that
             // text pasted from a message cannot rewrite the terminal.
@@ -346,12 +394,17 @@ fn finish_token_out_file(file: &mut std::fs::File, secret: &str) -> std::io::Res
 }
 
 /// Runs one command through the registry and prints its result as JSON.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "CLI command execution threads runner, caller, secrets, optional Gmail endpoint, and stdio"
+)]
 fn run_command(
     name: &str,
     rest: &[String],
     runner: &(dyn Runner + Sync),
     caller: Caller<'_>,
     secrets: &dyn Secrets,
+    gmail_endpoint: Option<&crate::provider::gmail::GmailEndpoint>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> std::io::Result<u8> {
@@ -500,7 +553,7 @@ fn run_command(
                 let mut kept = None;
                 if let Some(ask) = credential_for(name, &input) {
                     // The keychain is asked first, so that a locked one is
-                    // known before a password is typed.
+                    // known before a password is typed or a browser opens.
                     let before = match secrets.get(&ask.key) {
                         Ok(before) => before,
                         Err(error) => {
@@ -508,13 +561,31 @@ fn run_command(
                             return Ok(EXIT_FAILED);
                         }
                     };
-                    let secret = person.secret(&ask.prompt)?;
-                    if secret.is_empty() {
-                        writeln!(err, "No password was given. Nothing was done.")?;
-                        return Ok(EXIT_FAILED);
-                    }
-                    // Making the password may have taken a while: a fresh
-                    // hold gives a fresh token.
+                    let secret = match ask.kind {
+                        CredentialKind::Password => {
+                            let secret = person.secret(&ask.prompt)?;
+                            if secret.is_empty() {
+                                writeln!(err, "No password was given. Nothing was done.")?;
+                                return Ok(EXIT_FAILED);
+                            }
+                            secret
+                        }
+                        CredentialKind::GmailOAuth { address } => {
+                            let Some(secret) = crate::cli_gmail::obtain_gmail_secret(
+                                person,
+                                &address,
+                                gmail_endpoint,
+                                &runtime,
+                                err,
+                            )?
+                            else {
+                                return Ok(EXIT_FAILED);
+                            };
+                            secret
+                        }
+                    };
+                    // Making the password or finishing browser sign-in may have
+                    // taken a while: a fresh hold gives a fresh token.
                     let again = runtime.block_on(runner.run(name, input.clone(), terminal, None));
                     if let Some((_, fresh)) = held(&again) {
                         token = fresh;
@@ -579,7 +650,7 @@ fn run_command(
                     if let Err(error) = restored {
                         writeln!(
                             err,
-                            "{PROGRAM}: {error}; the password just typed is still kept."
+                            "{PROGRAM}: {error}; the sign-in just stored is still kept."
                         )?;
                     }
                 }
@@ -1833,79 +1904,7 @@ fn prepare_replyset_send(
     Ok(DraftSendPrep::Ready(lines))
 }
 
-/// Reads a line from standard input with the terminal's echo off, and puts
-/// the echo back on every path the program itself takes. A signal that ends
-/// the process while it reads (Ctrl-C) leaves the echo off; an interactive
-/// shell turns it back on when the program ends.
-#[cfg(unix)]
-fn read_without_echo() -> std::io::Result<String> {
-    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
-    let stdin = std::io::stdin();
-    let before = tcgetattr(&stdin)?;
-    let mut quiet = before.clone();
-    quiet.local_modes.remove(LocalModes::ECHO);
-    tcsetattr(&stdin, OptionalActions::Now, &quiet)?;
-    let mut line = String::new();
-    let read = stdin.read_line(&mut line);
-    tcsetattr(&stdin, OptionalActions::Now, &before)?;
-    read?;
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
-}
-
-/// Without a way to turn the echo off, no secret is read.
-#[cfg(not(unix))]
-fn read_without_echo() -> std::io::Result<String> {
-    Err(std::io::Error::other(
-        "this platform's terminal cannot hide a password yet",
-    ))
-}
-
-/// Writes the help text: what the program is, how to call it, and the commands
-/// the registry exposes to the command line.
-fn write_help(registry: &CommandRegistry, out: &mut dyn Write) -> std::io::Result<()> {
-    writeln!(
-        out,
-        "{PROGRAM}: your mail on this machine, as AFD commands."
-    )?;
-    writeln!(out)?;
-    writeln!(out, "Usage:")?;
-    writeln!(out, "  {PROGRAM} help                 Show this text")?;
-    writeln!(out, "  {PROGRAM} version              Show the version")?;
-    writeln!(
-        out,
-        "  {PROGRAM} <command> [input]    Run a command; the input is a JSON object"
-    )?;
-    writeln!(
-        out,
-        "  {PROGRAM} serve [--port N]     Serve on 127.0.0.1: MCP for agents, and the commands run here"
-    )?;
-    writeln!(
-        out,
-        "  {PROGRAM} mcp                  Serve MCP on standard input and output"
-    )?;
-    #[cfg(feature = "test-doubles")]
-    writeln!(
-        out,
-        "  {PROGRAM} test-world --seed <name> --home <dir> --out <dir>  Run scripted servers for tests"
-    )?;
-    writeln!(out)?;
-    let mut commands: Vec<_> = registry
-        .list()
-        .into_iter()
-        .filter(|command| command.expose.cli)
-        .collect();
-    commands.sort_by(|a, b| a.name.cmp(&b.name));
-    if commands.is_empty() {
-        writeln!(out, "Commands: none.")?;
-    } else {
-        writeln!(out, "Commands:")?;
-        let width = commands.iter().map(|c| c.name.len()).max().unwrap_or(0);
-        for command in commands {
-            writeln!(out, "  {:width$}  {}", command.name, command.description)?;
-        }
-    }
-    Ok(())
-}
+use crate::cli_gmail::{read_without_echo, write_help};
 
 #[cfg(test)]
 mod tests {

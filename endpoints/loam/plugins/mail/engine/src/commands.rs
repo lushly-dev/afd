@@ -599,23 +599,37 @@ pub fn status(engine: Arc<Engine>) -> CommandDefinition {
 }
 
 /// The providers an account can be added for in this build.
-const PROVIDERS: &[&str] = &["icloud"];
+const PROVIDERS: &[&str] = &["icloud", "gmail"];
 
 /// The longest address an account may have (RFC 5321's path limit).
 const MOST_ADDRESS: usize = 254;
 
-/// A secret the command line asks the person for, without echo, and keeps in
-/// the keychain before it runs a command: never in the command's input
-/// (the specification's section 3.5).
+/// How the command line gathers a provider's sign-in before running
+/// `mail-account-add` (never passed in command input, section 3.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CredentialKind {
+    /// Prompt the person for a secret without echo (iCloud app-specific password).
+    Password,
+    /// Run the Desktop app OAuth 2.0 loopback browser sign-in flow for Gmail.
+    GmailOAuth {
+        /// The Gmail address being added (passed as `login_hint`).
+        address: String,
+    },
+}
+
+/// A secret the command line gathers and keeps in the keychain before it runs
+/// a command: never in the command's input (the specification's section 3.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialAsk {
     /// Where the secret is kept.
     pub key: String,
-    /// What the command line asks.
+    /// What the command line asks (used for password prompts).
     pub prompt: String,
+    /// How the secret is gathered.
+    pub kind: CredentialKind,
 }
 
-/// The secret the command line must ask for before running `command` with
+/// The secret the command line must gather before running `command` with
 /// `input`, if any.
 #[must_use]
 pub fn credential_for(command: &str, input: &serde_json::Value) -> Option<CredentialAsk> {
@@ -623,10 +637,19 @@ pub fn credential_for(command: &str, input: &serde_json::Value) -> Option<Creden
         return None;
     }
     let (provider, address) = account_fields(input).ok()?;
-    Some(CredentialAsk {
-        key: account_key(provider, &address),
-        prompt: format!("App-specific password for {address} (not shown): "),
-    })
+    let key = account_key(provider, &address);
+    match provider {
+        "gmail" => Some(CredentialAsk {
+            key,
+            prompt: String::new(),
+            kind: CredentialKind::GmailOAuth { address },
+        }),
+        _ => Some(CredentialAsk {
+            key,
+            prompt: format!("App-specific password for {address} (not shown): "),
+            kind: CredentialKind::Password,
+        }),
+    }
 }
 
 /// What the person is asked to approve for a person's command, in the
@@ -706,7 +729,7 @@ fn account_fields(input: &serde_json::Value) -> Result<(&str, String), Box<Comma
     if !PROVIDERS.contains(&provider) {
         return Err(Box::new(
             CommandError::new("INVALID_INPUT", "`provider` is not one this build can add")
-                .with_suggestion("Use `icloud`. Gmail arrives with a later step."),
+                .with_suggestion("Use `icloud` or `gmail`."),
         ));
     }
     let address = input
@@ -750,10 +773,11 @@ impl CommandHandler for AccountAdd {
             Ok(Some(_)) => {}
             Ok(None) => {
                 return failure(
-                    CommandError::new("SIGN_IN_REQUIRED", "there is no stored sign-in for the account")
-                        .with_suggestion(
-                            "Run `loam-mail mail-account-add` at a terminal; it asks for the app-specific password.",
-                        ),
+                    CommandError::new(
+                        "SIGN_IN_REQUIRED",
+                        "there is no stored sign-in for the account",
+                    )
+                    .with_suggestion("Run `loam-mail mail-account-add` at a terminal to sign in."),
                 );
             }
             Err(error) => {
@@ -811,7 +835,7 @@ pub fn account_add(engine: Arc<Engine>) -> CommandDefinition {
             CommandParameter {
                 name: "provider".to_string(),
                 param_type: JsonSchemaType::String,
-                description: "The account's provider: icloud".to_string(),
+                description: "The account's provider: icloud or gmail".to_string(),
                 required: true,
                 default: None,
                 enum_values: Some(PROVIDERS.iter().map(|provider| json!(provider)).collect()),

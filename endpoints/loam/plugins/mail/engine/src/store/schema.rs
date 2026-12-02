@@ -1150,6 +1150,22 @@ pub(super) const MIGRATIONS: &[&str] = &[
         created_at INTEGER NOT NULL
     ) STRICT;
     ",
+    // 26: allow damaged `metadata` blobs (header-only Gmail SPAM/TRASH messages,
+    // section 5.5) in the `refetch` repair queue (section 5.4).
+    "
+    CREATE TABLE refetch_metadata (
+        message_id INTEGER NOT NULL REFERENCES message (id),
+        part TEXT NOT NULL CHECK (part IN ('header', 'metadata', 'whole')
+            OR (part GLOB '[0-9]*' AND part NOT GLOB '*[^0-9.]*')),
+        tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
+        noted_at INTEGER NOT NULL,
+        PRIMARY KEY (message_id, part)
+    ) STRICT, WITHOUT ROWID;
+    INSERT INTO refetch_metadata (message_id, part, tries, noted_at)
+        SELECT message_id, part, tries, noted_at FROM refetch;
+    DROP TABLE refetch;
+    ALTER TABLE refetch_metadata RENAME TO refetch;
+    ",
 ];
 
 /// Brings `connection` to the newest schema, one migration and one

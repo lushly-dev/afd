@@ -469,6 +469,7 @@ pub async fn start_world(
                 host: http.address.ip().to_string(),
                 port: http.address.port(),
             }),
+            gmail: None,
         };
         let endpoints_json =
             serde_json::to_string_pretty(&endpoints).map_err(|error| error.to_string())?;

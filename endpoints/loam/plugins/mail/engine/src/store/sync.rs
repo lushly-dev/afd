@@ -434,7 +434,7 @@ impl Store {
             && part
                 .split('.')
                 .all(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
-        if part != "header" && part != "whole" && !place {
+        if part != "header" && part != "metadata" && part != "whole" && !place {
             return Ok(());
         }
         self.connection.execute(
@@ -542,4 +542,261 @@ impl Store {
             bodies_unreturned: count(bodies_unreturned),
         })
     }
+
+    /// Returns the subset of `ids` that already hold `part = 'whole'` for the
+    /// Gmail account owning `mailbox`. Returns an empty set for non-Gmail
+    /// accounts so IMAP continues its normal path.
+    ///
+    /// # Errors
+    /// When the database refuses.
+    pub fn gmail_held_whole_ids(
+        &self,
+        mailbox: MailboxId,
+        ids: &[String],
+    ) -> Result<std::collections::HashSet<String>, StoreError> {
+        let mut held = std::collections::HashSet::new();
+        if ids.is_empty() {
+            return Ok(held);
+        }
+        let Some((account_id, provider)): Option<(i64, String)> = self
+            .connection
+            .query_row(
+                "SELECT account.id, account.provider
+                 FROM mailbox JOIN account ON account.id = mailbox.account_id
+                 WHERE mailbox.id = ?1",
+                [mailbox.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(held);
+        };
+        if provider != "gmail" {
+            return Ok(held);
+        }
+        let mut stmt = self.connection.prepare_cached(
+            "SELECT 1 FROM observation
+             JOIN mailbox ON mailbox.id = observation.mailbox_id
+             JOIN held ON held.message_id = observation.message_id AND held.part = 'whole'
+             WHERE mailbox.account_id = ?1 AND observation.provider_id = ?2
+             LIMIT 1",
+        )?;
+        for id in ids {
+            let found: Option<i64> = stmt
+                .query_row(params![account_id, id], |r| r.get(0))
+                .optional()?;
+            if found.is_some() {
+                held.insert(id.clone());
+            }
+        }
+        Ok(held)
+    }
+}
+
+/// Computes the account-scoped `message.header_hash` identity for a Gmail
+/// message so two distinct Gmail IDs never collapse onto the same `message`
+/// row even when their metadata headers and reported sizes match (section 5.5).
+fn gmail_message_identity(account_id: i64, provider_id: &str) -> crate::log::BlobId {
+    let mut input = Vec::with_capacity(24 + provider_id.len());
+    input.extend_from_slice(b"gmail-message-v1\0");
+    input.extend_from_slice(&account_id.to_be_bytes());
+    input.push(0);
+    input.extend_from_slice(provider_id.as_bytes());
+    crate::log::BlobId::of(&input)
+}
+
+/// Records one header of a batch inside the batch's transaction.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site; a struct would only rename the batch"
+)]
+pub(super) fn record_header(
+    transaction: &rusqlite::Transaction<'_>,
+    mailbox: MailboxId,
+    account_id: i64,
+    provider: &str,
+    validity: &str,
+    seen: &super::HeaderSeen,
+    blob: Option<crate::log::BlobId>,
+    whole_blob: Option<crate::log::BlobId>,
+    now: i64,
+    outcome: &mut super::BatchOutcome,
+    touched: &mut super::derived::Touched,
+) -> Result<(), StoreError> {
+    let is_gmail = provider == "gmail";
+    let gmail_thread = is_gmail
+        .then(|| seen.provider_thread.as_deref().map(|tid| (account_id, tid)))
+        .flatten();
+    let existing_gmail_message: Option<i64> = if is_gmail {
+        transaction
+            .one(
+                "SELECT observation.message_id FROM observation
+                 JOIN mailbox ON mailbox.id = observation.mailbox_id
+                 WHERE mailbox.account_id = ?1 AND observation.provider_id = ?2
+                 ORDER BY observation.id DESC LIMIT 1",
+                params![account_id, seen.provider_id],
+                |row| row.get(0),
+            )
+            .optional()?
+    } else {
+        None
+    };
+
+    let (message, created, upgraded_header) = if let Some(message) = existing_gmail_message {
+        let upgraded = if !seen.metadata_only
+            && let Some(b) = blob
+        {
+            transaction.run(
+                "INSERT INTO held (message_id, part, kind, blob, size)
+                 VALUES (?1, 'header', 'header', ?2, ?3)
+                 ON CONFLICT (message_id, part) DO NOTHING",
+                params![
+                    message,
+                    b.as_bytes().as_slice(),
+                    super::size_of(&seen.header_block)
+                ],
+            )? > 0
+        } else {
+            false
+        };
+        (message, false, upgraded)
+    } else {
+        let b = blob.ok_or(StoreError::NotFound("header"))?;
+        let identity = if is_gmail {
+            gmail_message_identity(account_id, &seen.provider_id)
+        } else {
+            b
+        };
+        let identity_hash = identity.as_bytes().as_slice();
+        let created = transaction.run(
+            "INSERT INTO message (header_hash, reported_size, first_seen_at, received_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (header_hash, reported_size) DO NOTHING",
+            params![
+                identity_hash,
+                super::sql_size(seen.reported_size),
+                now,
+                seen.internal_date
+            ],
+        )? > 0;
+        let message: i64 = transaction.one(
+            "SELECT id FROM message WHERE header_hash = ?1 AND reported_size = ?2",
+            params![identity_hash, super::sql_size(seen.reported_size)],
+            |row| row.get(0),
+        )?;
+        if created {
+            outcome.new_messages += 1;
+            let part = if seen.metadata_only {
+                "metadata"
+            } else {
+                "header"
+            };
+            transaction.run(
+                "INSERT INTO held (message_id, part, kind, blob, size)
+                 VALUES (?1, ?2, 'header', ?3, ?4)",
+                params![
+                    message,
+                    part,
+                    b.as_bytes().as_slice(),
+                    super::size_of(&seen.header_block)
+                ],
+            )?;
+        }
+        (message, created, false)
+    };
+
+    let mut stored_whole = false;
+    if let (Some(whole_bytes), Some(wblob)) = (seen.whole.as_deref(), whole_blob) {
+        let existing_whole: Option<Vec<u8>> = transaction
+            .one(
+                "SELECT blob FROM held WHERE message_id = ?1 AND part = 'whole'",
+                [message],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match existing_whole {
+            Some(existing) if existing.as_slice() != wblob.as_bytes().as_slice() => {
+                return Err(StoreError::Conflict);
+            }
+            Some(_) => {}
+            None => {
+                transaction.run(
+                    "INSERT INTO held (message_id, part, kind, blob, size)
+                     VALUES (?1, 'whole', 'whole', ?2, ?3)",
+                    params![
+                        message,
+                        wblob.as_bytes().as_slice(),
+                        super::size_of(whole_bytes)
+                    ],
+                )?;
+                transaction.run("DELETE FROM body_missing WHERE message_id = ?1", [message])?;
+                stored_whole = true;
+                outcome.bodies_stored += 1;
+            }
+        }
+    }
+
+    if (created || upgraded_header || (is_gmail && gmail_thread.is_some()))
+        && !seen.header_block.is_empty()
+        && !touched.awaits_rebuild(message)
+    {
+        let fields = if seen.metadata_only {
+            crate::derive_metadata::metadata_header_fields(&seen.header_block)
+        } else {
+            crate::derive::header_fields(&seen.header_block)
+        };
+        super::derived::derive_header(transaction, message, &fields, gmail_thread, touched)?;
+    }
+    if stored_whole
+        && let Some(whole_bytes) = seen.whole.as_deref()
+        && !touched.awaits_rebuild(message)
+    {
+        super::derived::derive_body(
+            transaction,
+            message,
+            crate::derive::body_fields(whole_bytes),
+            touched,
+        )?;
+    }
+
+    let flags = super::flags_json(&seen.flags);
+    let current: Option<(i64, i64, String, Option<String>)> = transaction
+        .one(
+            "SELECT id, message_id, flags, provider_thread FROM observation
+             WHERE mailbox_id = ?1 AND validity = ?2 AND provider_id = ?3 AND ended_at IS NULL",
+            params![mailbox.0, validity, seen.provider_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    match current {
+        Some((_, same, ref had, ref thread))
+            if same == message && *had == flags && *thread == seen.provider_thread =>
+        {
+            outcome.unchanged += 1;
+        }
+        Some((previous, shown, ..)) => {
+            transaction.run(
+                "UPDATE observation SET ended_at = ?2, ended_by = 'superseded' WHERE id = ?1",
+                params![previous, now],
+            )?;
+            super::observe(transaction, mailbox, validity, seen, message, &flags, now)?;
+            super::senders::observed(transaction, mailbox.0, message, touched)?;
+            outcome.changed += 1;
+            if shown != message {
+                super::derived::touch_place(transaction, mailbox.0, shown, touched)?;
+            }
+            super::derived::touch_place(transaction, mailbox.0, message, touched)?;
+        }
+        None => {
+            super::observe(transaction, mailbox, validity, seen, message, &flags, now)?;
+            super::senders::observed(transaction, mailbox.0, message, touched)?;
+            outcome.added += 1;
+            super::derived::touch_place(transaction, mailbox.0, message, touched)?;
+        }
+    }
+    transaction.run(
+        "DELETE FROM unreturned WHERE mailbox_id = ?1 AND validity = ?2 AND provider_id = ?3",
+        params![mailbox.0, validity, seen.provider_id],
+    )?;
+    Ok(())
 }

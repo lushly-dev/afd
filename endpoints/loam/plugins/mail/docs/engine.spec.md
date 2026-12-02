@@ -895,9 +895,10 @@ The design:
 - **First sync.** List message ids, newest first, then fetch each in raw form. The rate is
   Gmail's to set, not the engine's: a request Gmail refuses for its rate (`429`, or `403` with
   `rateLimitExceeded` or `userRateLimitExceeded`) is retried with backoff and does not count
-  toward giving up the pass, up to a bound: the backoff doubles to a ceiling, and refusals for
-  the rate with no request answered in between end the pass with `PROVIDER_UNAVAILABLE` after a
-  time. Step B6 sets the ceiling and the time. At the first run's rate, one request at a time,
+  toward giving up the pass, up to a bound: the backoff starts at 1 second and doubles to a
+  **60-second ceiling**, and sustained refusals for the rate with no request answered in between
+  end the pass with `PROVIDER_UNAVAILABLE` after **5 minutes** of cumulative backoff wait (set by
+  step B6; resets on any non-rate-limit reply). At the first run's rate, one request at a time,
   a first sync of the owner's account takes about two hours: 18 247 raw requests at 0.23
   seconds is 71 minutes, and the backoff added about half to the time in requests. The inbox and the
   sent mailbox go first ([5.3](#53-order-and-fairness)).
@@ -906,9 +907,16 @@ The design:
   M20 applies to IMAP alone. The census found 143 Gmail messages over 1 MiB.
 - **Header-only mailboxes.** Gmail's spam and trash are header-only ([5.3](#53-order-and-fairness))
   and cannot have a header block without the whole message. Their messages are held from the
-  metadata form, as headers by name and value with no header block, and fetched whole when
-  someone opens one. What reads a header block (the evidence of [6.1](#61-what-is-read))
-  reads those headers instead for these messages; step B6 says what that changes. A message
+  metadata form, stored in the log under `part = 'metadata'` as a canonical JSON array of
+  `{name, value}` pairs with no `part = 'header'` raw header block, and fetched whole (`format=raw`,
+  regardless of size) when someone opens one. As step B6 built it, what reads a header block (the
+  evidence of [6.1](#61-what-is-read): sender, subject, date, recipients, `Reply-To`, list and bulk
+  headers, `Authentication-Results` with `Received` ordering, and `template_head`) reads those
+  name/value pairs instead (unfolding embedded newlines so a value cannot inject a second header),
+  while body-derived evidence (`snippet`, hidden text, links, attachments, `template_key`,
+  `body_shape`) waits until the message is fetched whole; fetching whole stores both the real
+  `part = 'header'` and `part = 'whole'` on the same message row and re-derives full evidence.
+  Within a Gmail account, observations share a message row by Gmail's message id. A message
   that also carries a label of a mailbox that is not header-only is held whole.
 - **Later syncs.** The history from the stored history id. If Gmail answers `404` for it, the
   id is too old: the engine lists ids again and compares, fetching only what it lacks.

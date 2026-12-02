@@ -1,8 +1,13 @@
 //! Test doubles shared by the integration tests.
 
 #[cfg(feature = "test-doubles")]
+#[allow(unreachable_pub, unused_imports)]
+pub use loam_mail::doubles::{gmail, http, imap, smtp};
+
+#[cfg(not(feature = "test-doubles"))]
 #[allow(unreachable_pub)]
-pub use loam_mail::doubles::{http, imap, smtp};
+#[path = "../../src/doubles/gmail.rs"]
+pub mod gmail;
 
 #[cfg(not(feature = "test-doubles"))]
 #[allow(unreachable_pub)]
