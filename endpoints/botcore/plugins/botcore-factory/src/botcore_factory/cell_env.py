@@ -17,7 +17,7 @@ import stat
 from collections.abc import Mapping
 from pathlib import Path
 
-from botcore_factory.gateway.github_app import read_private_key_with_mtime
+from botcore_factory.private_files import read_private_key_with_mtime
 
 #: Marks a shell/agent process as running inside a factory cell.
 CELL_FLAG_ENV = "FACTORY_CELL"

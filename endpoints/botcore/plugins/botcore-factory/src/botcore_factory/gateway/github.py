@@ -433,7 +433,7 @@ class FakeGitHub:
         if "readOnlyToken" not in val:
             mtime = self._read_only_token_mtime
             if self._read_only_token_path is not None:
-                from botcore_factory.gateway.github_app import read_private_file_mtime
+                from botcore_factory.private_files import read_private_file_mtime
 
                 try:
                     mtime = read_private_file_mtime(self._read_only_token_path)

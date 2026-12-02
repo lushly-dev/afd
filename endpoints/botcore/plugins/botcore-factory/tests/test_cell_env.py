@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -252,3 +254,60 @@ def test_build_cell_env_strips_heartbeat_credentials(tmp_path):
     assert "FACTORY_GATEWAY_HEARTBEAT_TOKEN" not in env
     assert "FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE" not in env
     assert "FACTORY_GATEWAY_HEARTBEAT_HOST" not in env
+
+
+def test_base_install_imports_cells_and_runs_cell_env_without_gateway_extras(tmp_path):
+    """Regression test for #3605: base installs lack the gateway/dev extras (httpx, pyjwt,
+    starlette, uvicorn, mcp), so importing botcore_factory.cells and reading a private token
+    via cell_env must not pull in botcore_factory.gateway.github_app or any extra-only dep."""
+    token_file = tmp_path / "read-only.token"
+    secret = "github_pat_base_install_test"
+    token_file.write_text(f"{secret}\n", encoding="utf-8")
+    if os.name != "nt":
+        os.chmod(token_file, stat.S_IRUSR | stat.S_IWUSR)
+
+    probe = """
+import importlib
+import sys
+from pathlib import Path
+
+BLOCKED = frozenset({"httpx", "jwt", "starlette", "uvicorn", "mcp", "cryptography"})
+
+class _BlockExtras:
+    def find_spec(self, fullname, path, target=None):
+        if fullname.split(".", 1)[0] in BLOCKED:
+            raise ModuleNotFoundError(f"No module named {fullname!r}", name=fullname)
+        return None
+
+sys.meta_path.insert(0, _BlockExtras())
+
+try:
+    importlib.import_module("httpx")
+except ModuleNotFoundError:
+    pass
+else:
+    raise AssertionError("extra blocker did not block httpx")
+
+for mod_name in (
+    "botcore_factory",
+    "botcore_factory.cells",
+    "botcore_factory.cell_env",
+    "botcore_factory.cli",
+    "botcore_factory.lane",
+    "botcore_factory.real_world",
+):
+    importlib.import_module(mod_name)
+
+from botcore_factory.cell_env import build_cell_env
+
+env = build_cell_env("fix/issue-3605", base_env={}, token_file=Path(sys.argv[1]))
+assert env["GH_TOKEN"] == sys.argv[2]
+assert env["GITHUB_TOKEN"] == sys.argv[2]
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", probe, str(token_file), secret],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
