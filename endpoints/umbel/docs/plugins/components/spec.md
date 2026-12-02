@@ -474,8 +474,8 @@ attributes `minimum_basis` serves (5.5); a weaker attribute still counts as decl
 }
 ```
 
-- **`read`, `rendered` and `note`** are fixed: the same values and the same English sentence on every answer, and
-  the reasoning begins "Read the source as text and rendered nothing" and ends by naming Specimen's story checks.
+- **`read`, `rendered` and `note`** are fixed: the same values and the same English sentence on every answer
+  (one with `copies` has a second fixed `note`, A31.7), and the reasoning begins "Read the source as text and rendered nothing" and ends by naming Specimen's story checks.
 - **`checked`** counts what the pass compared: `elements`, the start tags of a touched prefix, known or not;
   `attributes`, the names compared; `skipped`, the names steps 1, 3, 6 and 7 left uncompared and the unknown tags
   the scan dropped; `unclosed`, the known
@@ -703,7 +703,20 @@ component manifests (`umbel-plugin.toml`, `manifests/component.toml`) declare bo
 - **Provenance markers in `source` (`content.copies`, Slice 2, D153):**
   - One linear forward pass over `source` (no regex over source, bounded by 262 144 B cap) extracts both
     `data-pattern-copy="<library>/<pattern>/<name> <revision>"` attributes (on any HTML or custom element start tag)
-    and `<!-- pattern-copy: <library>/<pattern>/<name> <revision> -->` comments.
+    and `<!-- pattern-copy: <library>/<pattern>/<name> <revision> -->` comments. It finds a marker by its own text and
+    tokenizes nothing around it:
+    - An attribute is the name, in any case, at the start of the source or after whitespace, `/`, a quote, a backtick
+      or `}`, then `=` and a value in quotes or backticks, which may be escaped (`\"`) or inside `{…}` or `${…}`.
+      So a region inside a start tag's expression (a JSX prop, a lit property's template) is read, and a stray quote or
+      tag-like code (`a <b`) does not hide the regions after it.
+    - One quoted in the page's text or a script string, or on a commented-out region, is read too. That is deliberate:
+      an entry too many is seen, and a missed region is not. Each occurrence is its own marker.
+    - A comment is a marker when it holds nothing else, wherever it is. One that starts with `pattern-copy:` and does
+      not close before the next `<` or `>`, or holds anything else, is malformed, and reading goes on inside it. Any
+      other comment is not skipped: its content is read like the rest of the page, since a `<!--` in a string, a value
+      or a regular expression would otherwise hide the regions after it.
+    - The name with no `=` is not a marker. One with `=` and no quoted value is malformed.
+    - `line` is the line of the attribute's first byte, or of the comment's `<`.
   - Every parsed identifier (`library`, `pattern`, `copyName`, `digest`) is checked against `PACK_PATTERNS` and
     `umbel-scan` (separators read as spaces); malformed or flagged markers are dropped (matching A8).
   - Capped at **128 markers** served per call (matching `MAX_TAGS = 128`); if more appear in `source`, the first 128 are
@@ -740,7 +753,7 @@ rule ("`minimum_basis = "observed"` serves no authored text at all") holds for p
 In Slice 2, when any touched library is format 2, `components-check` runs the unchanged A30 element/attribute pass and
 a separate linear forward provenance pass over `source` inspecting `<!-- pattern-copy: ... -->` comments and
 `data-pattern-copy="..."` attributes on **all** start tags (including standard HTML, SVG, JSX, and nested expression
-tags). `components-check` also accepts optional `includeProposed` (boolean, default `false`) so Step 10c recovery
+tags), read as A31.5 has it. `components-check` also accepts optional `includeProposed` (boolean, default `false`) so Step 10c recovery
 matches `components-brief`:
 
 - **Identifier & scan gate (D153):** Every marker identifier—including `unknown`-state markers from third-party
@@ -750,6 +763,7 @@ matches `components-brief`:
 - **Shape, cap, and budget:** When one or more valid markers are found, the answer includes `copies`: array of
   `{ library, pattern, implementation, line, revision, currentRevision?, state }` (checked identifiers and integers
   only), capped at **128 entries** and truncated alongside `findings` under the 16 000 B output budget (`truncated: true`).
+  `note` then has a second fixed wording, which adds that marked revisions were compared and the regions' markup was not.
 - If any valid marker in `source` (including past the 128 served cap) has `state: "differs"` or `"unknown"`, the
   answer carries warning `OUTDATED_COPIES` (`details: { differs, unknown }`).
 - Pages with no provenance markers produce answers byte-for-byte identical to A30.

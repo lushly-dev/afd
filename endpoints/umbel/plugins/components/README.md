@@ -68,10 +68,11 @@ carries saved-copy provenance markers (`data-pattern-copy="..."` or `<!-- patter
 `components-check` also reports `copies[]` (`current`, `differs`, or `unknown`; pass
 `includeProposed: true` to include proposed copies) and emits `OUTDATED_COPIES` when any marker
 differs or is unknown—reopen with `components-pattern-open` and `sections: ["keep", "source"]` to
-inspect the current copy revision (`components-brief` reports the same in `content.copies`). A clean
-answer does not mean the page works: Specimen's story checks (`pnpm test:stories`) render the
-components and are the real check. The rules are amendments A30 and A31 of the
-[plugin specification](../../docs/plugins/components/spec.md).
+inspect the current copy revision (`components-brief` reports the same in `content.copies`). A
+marker is found by its own text, so one quoted in a page's prose or in a script string, or on a
+commented-out region, is listed as well. A clean answer does not mean the page works: Specimen's
+story checks (`pnpm test:stories`) render the components and are the real check. The rules are
+amendments A30 and A31 of the [plugin specification](../../docs/plugins/components/spec.md).
 
 ## A deployment's pack
 

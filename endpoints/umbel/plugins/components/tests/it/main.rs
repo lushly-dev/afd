@@ -13,6 +13,7 @@ mod component_manifest;
 mod conformance;
 mod consumers;
 mod content_stays_content;
+mod copied_regions;
 mod default_pack;
 mod facts;
 mod fast_af;
