@@ -1994,3 +1994,359 @@ fn concurrent_writer_children_serialize_softhsm_open_and_write_densely() {
         },
     );
 }
+
+#[test]
+fn pg_streaming_archive_multi_chunk_round_trip_and_abort_rollback() {
+    use umbel_store::memory::{Forget, ForgetSelector, MemoryStore};
+
+    let content_cluster = PgCluster::start().expect("content cluster");
+    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
+    let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+
+    migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
+    migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
+
+    let ks = Arc::new(TestKeyService::new());
+    let pg_kr = Arc::new(
+        PostgresKeyring::open_verified(&content_pool, keyring_pool, ks).expect("open keyring"),
+    );
+    let keyring = Arc::new(Keyring::new(Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>));
+
+    let mk_space = |tag: &str| -> (SchemaName, PgSpaceContext) {
+        let naming_key: [u8; 32] =
+            std::array::from_fn(|_| getrandom::u32().expect("naming key").to_le_bytes()[0]);
+        let schema = SchemaName::for_space(&naming_key, tag);
+        migrate_space(
+            &content_admin,
+            &schema,
+            content_cluster.runtime().user(),
+            &format!("st-{tag}"),
+        )
+        .expect("migrate_space");
+        let ctx = PgSpaceContext::new(
+            content_pool.clone(),
+            Arc::clone(&keyring),
+            "main",
+            "pg-extras",
+            schema.clone(),
+            DEFAULT_ROTATE_HOURS,
+        );
+        ctx.key_admin().initialize_epoch().expect("init epoch");
+        (schema, ctx)
+    };
+
+    let (_src_schema, src_ctx) = mk_space("stream-src");
+    let docs = PgDocumentStore::new(src_ctx.clone());
+    let graph = PgGraphStore::new(src_ctx.clone());
+    let memory = PgMemoryStore::new(src_ctx.clone());
+    let src_admin = PgSpaceAdmin::new(src_ctx.clone());
+
+    // Populate > EXPORT_BATCH_SIZE (64) items across documents, records, changes, and memories
+    // so every cursor scan and `ANY($1)` fetch crosses multiple batch boundaries.
+    const DOC_COUNT: usize = 75;
+    const REC_COUNT: usize = 70;
+    const MEM_COUNT: usize = 70;
+
+    for i in 0..DOC_COUNT {
+        let id = format!("notes/doc-{i:03}");
+        let ts = format!("2026-12-01T10:{:02}:{:02}Z", i / 60, i % 60);
+        docs.put_document(
+            test_doc(&id, &["space"], &format!("stream doc body {i}"), &ts),
+            Expect::Absent,
+        )
+        .expect("put doc");
+    }
+    for i in 0..REC_COUNT {
+        let id = format!("rec-{i:03}");
+        let ts = format!("2026-12-01T11:{:02}:{:02}Z", i / 60, i % 60);
+        docs.put_record(
+            "app",
+            "item",
+            &id,
+            json!({ "index": i, "label": format!("record-{i}") }),
+            test_envelope(&["space"], &ts),
+            Expect::Absent,
+        )
+        .expect("put record");
+    }
+    let graph_entries: Vec<(String, Option<DocGraph>)> = (0..5)
+        .map(|i| {
+            let origin = format!("notes/doc-{i:03}");
+            let g = DocGraph {
+                nodes: vec![Node {
+                    id: format!("node-{i}"),
+                    kind: "topic".to_owned(),
+                    label: format!("Topic {i}"),
+                }],
+                edges: vec![Edge {
+                    from: format!("node-{i}"),
+                    to: format!("node-{}", (i + 1) % 5),
+                    kind: "links".to_owned(),
+                    weight: 1,
+                }],
+            };
+            (origin, Some(g))
+        })
+        .collect();
+    let doc_head_before_graph = docs.head().expect("doc head");
+    graph
+        .apply(
+            GraphBatch {
+                entries: graph_entries,
+            },
+            doc_head_before_graph,
+        )
+        .expect("apply graph");
+
+    let mut mem_ids = Vec::with_capacity(MEM_COUNT);
+    for i in 0..MEM_COUNT {
+        let mut entry = samples::memory_entry(
+            u64::try_from(i + 1).expect("u64"),
+            "human:ada",
+            &["space"],
+            &format!("stream memory subject {i:03}"),
+            &format!("stream memory content payload number {i:03}"),
+        );
+        entry.scope.space = "pg-extras".to_owned();
+        entry.envelope.space = "pg-extras".to_owned();
+        samples::agree(&mut entry);
+        let id = entry.id.clone();
+        let batch = samples::memory_batch(
+            samples::MEMORY_AT + i64::try_from(i).expect("i64") * 1000,
+            vec![entry],
+        );
+        memory.write(batch).expect("write memory");
+        mem_ids.push(id);
+    }
+    // Create 5 tombstones interleaved with live memory records to exercise merge-streaming.
+    for (idx, id) in mem_ids.iter().step_by(14).take(5).enumerate() {
+        memory
+            .forget(Forget {
+                owner: "human:ada".to_owned(),
+                equivalents: Vec::new(),
+                selector: ForgetSelector::Ids(vec![id.clone()]),
+                trace_id: Some(format!("tr-stream-forget-{idx}")),
+                at: samples::MEMORY_AT + 1_000_000 + i64::try_from(idx).expect("i64"),
+            })
+            .expect("forget");
+    }
+
+    // Take an MVCC snapshot, then mutate the live space concurrently to verify snapshot isolation.
+    let snap = src_admin.snapshot().expect("snapshot");
+    let snap_heads = snap.heads();
+    let snap_arch_1 = snap.archive_digest().expect("archive_digest #1");
+    let snap_cont_1 = snap.content_digest().expect("content_digest #1");
+
+    docs.put_document(
+        test_doc(
+            "notes/post-snapshot",
+            &["space"],
+            "written after snapshot",
+            "2026-12-01T13:00:00Z",
+        ),
+        Expect::Absent,
+    )
+    .expect("concurrent write after snapshot must not block");
+
+    let mut exported = Vec::new();
+    snap.export(&mut |item| {
+        exported.push(item);
+        Ok(())
+    })
+    .expect("streaming export");
+    // Exported stream must be strictly increasing in canonical `ArchiveItem::sort_key()` order.
+    for pair in exported.windows(2) {
+        assert!(
+            pair[0].sort_key() < pair[1].sort_key(),
+            "out-of-order archive items: {:?} >= {:?}",
+            pair[0].sort_key(),
+            pair[1].sort_key()
+        );
+    }
+    assert!(
+        !exported.iter().any(
+            |it| matches!(it, ArchiveItem::Document { id, .. } if id == "notes/post-snapshot")
+        ),
+        "post-snapshot write must not leak into pinned REPEATABLE READ snapshot"
+    );
+    // Repeated digest calls on the same snapshot must agree and clean up cursors cleanly.
+    assert_eq!(
+        snap.archive_digest().expect("archive_digest #2"),
+        snap_arch_1
+    );
+    assert_eq!(
+        snap.content_digest().expect("content_digest #2"),
+        snap_cont_1
+    );
+
+    // Re-entrant digest call from inside an active `export` callback must return `Busy` (no deadlock).
+    let mut saw_busy = false;
+    snap.export(&mut |_| {
+        if !saw_busy {
+            let err = snap
+                .archive_digest()
+                .expect_err("re-entrant archive_digest inside export must not deadlock");
+            assert!(
+                matches!(err, StoreError::Busy),
+                "expected Busy, got {err:?}"
+            );
+            saw_busy = true;
+        }
+        Ok(())
+    })
+    .expect("export with re-entrant Busy probe");
+    assert!(saw_busy);
+
+    // A panicking export sink must abort its bridge cleanly without stranding the snapshot connection.
+    let panic_export = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = snap.export(&mut |_| panic!("simulated export sink panic"));
+    }));
+    assert!(panic_export.is_err());
+    assert_eq!(
+        snap.archive_digest()
+            .expect("snapshot must remain usable after export sink panic"),
+        snap_arch_1
+    );
+
+    // A panicking import iterator must abort the bridge and roll back without holding `head FOR UPDATE`.
+    let (_panic_schema, panic_ctx) = mk_space("stream-panic");
+    let panic_admin = PgSpaceAdmin::new(panic_ctx.clone());
+    let panic_items: Vec<ArchiveItem> = exported.iter().take(70).cloned().collect();
+    let panic_import = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut idx = 0usize;
+        let mut iter = std::iter::from_fn(|| {
+            if idx < panic_items.len() {
+                let it = panic_items[idx].clone();
+                idx += 1;
+                Some(Ok(it))
+            } else {
+                panic!("simulated import iterator panic");
+            }
+        });
+        let _ = panic_admin.import(&mut iter);
+    }));
+    assert!(panic_import.is_err());
+    let after_panic_snap = panic_admin
+        .snapshot()
+        .expect("space must be unlocked and empty after import iterator panic");
+    assert_eq!(after_panic_snap.heads().documents, 0);
+    assert_eq!(after_panic_snap.heads().memory, 0);
+
+    // Direct `import` must reject orphan `MemoryKey` and mixed Live+Tombstone for one id.
+    let (_bad_schema, bad_ctx) = mk_space("stream-bad");
+    let bad_admin = PgSpaceAdmin::new(bad_ctx.clone());
+    let orphan_key = ArchiveItem::MemoryKey {
+        id: "mem_orphan".to_owned(),
+        key: umbel_store::archive::ArchiveMemoryKey::Keyfile {
+            store_id: "st-orphan".to_owned(),
+        },
+    };
+    let mut orphan_iter = std::iter::once(Ok(orphan_key));
+    assert!(
+        bad_admin.import(&mut orphan_iter).is_err(),
+        "orphan MemoryKey must be rejected on direct PG import"
+    );
+
+    // Out-of-order `MemoryChange` before `Memory` with omitted `access`/`owner` must still
+    // inherit the record's private access rather than widening to `["space"]`.
+    let (_ooo_schema, ooo_ctx) = mk_space("stream-ooo");
+    let ooo_src_mem = PgMemoryStore::new(ooo_ctx.clone());
+    let mut priv_entry = samples::memory_entry(
+        1,
+        "human:ada",
+        &["principal:human:ada"],
+        "Private OOO Subject",
+        "Private OOO Body",
+    );
+    priv_entry.scope.space = "pg-extras".to_owned();
+    priv_entry.envelope.space = "pg-extras".to_owned();
+    samples::agree(&mut priv_entry);
+    ooo_src_mem
+        .write(samples::memory_batch(samples::MEMORY_AT, vec![priv_entry]))
+        .expect("write private memory");
+    let ooo_snap = PgSpaceAdmin::new(ooo_ctx.clone())
+        .snapshot()
+        .expect("ooo snap");
+    let mut ooo_items = Vec::new();
+    ooo_snap
+        .export(&mut |mut it| {
+            if let ArchiveItem::MemoryChange {
+                ref mut access,
+                ref mut owner,
+                ..
+            } = it
+            {
+                *access = None;
+                *owner = None;
+            }
+            ooo_items.push(it);
+            Ok(())
+        })
+        .expect("export ooo");
+    // Reverse so `MemoryChange` arrives before `Memory`.
+    ooo_items.reverse();
+    let (_ooo_dst_schema, ooo_dst_ctx) = mk_space("stream-ooo-dst");
+    let ooo_dst_admin = PgSpaceAdmin::new(ooo_dst_ctx.clone());
+    let mut ooo_iter = ooo_items.into_iter().map(Ok);
+    ooo_dst_admin
+        .import(&mut ooo_iter)
+        .expect("out-of-order memory change import");
+    let ooo_dst_mem = PgMemoryStore::new(ooo_dst_ctx.clone());
+    let ben = ReaderFilter::tokens(vec!["principal:human:ben".to_owned()]).expect("ben");
+    let ada = ReaderFilter::tokens(vec!["principal:human:ada".to_owned()]).expect("ada");
+    assert!(
+        ooo_dst_mem
+            .changes(0, 10, &ben, None)
+            .expect("ben changes")
+            .is_empty(),
+        "private memory change must not leak to another principal when imported out of order"
+    );
+    assert_eq!(
+        ooo_dst_mem
+            .changes(0, 10, &ada, None)
+            .expect("ada changes")
+            .len(),
+        1
+    );
+
+    // Mid-stream producer error after >EXPORT_BATCH_SIZE items must roll back completely.
+    let (_abort_schema, abort_ctx) = mk_space("stream-abort");
+    let abort_admin = PgSpaceAdmin::new(abort_ctx.clone());
+    let mut failing_iter = exported
+        .iter()
+        .take(100)
+        .cloned()
+        .map(Ok)
+        .chain(std::iter::once(Err(StoreError::Io(
+            "simulated mid-stream read error".to_owned(),
+        ))));
+    let abort_err = abort_admin
+        .import(&mut failing_iter)
+        .expect_err("mid-stream error must abort import");
+    assert!(
+        matches!(abort_err, StoreError::Io(_)),
+        "expected Io error, got {abort_err:?}"
+    );
+    let abort_snap = abort_admin.snapshot().expect("snapshot after abort");
+    assert_eq!(abort_snap.heads().documents, 0);
+    assert_eq!(abort_snap.heads().memory, 0);
+
+    // Full multi-chunk streaming import into an empty space + key carry must preserve exact digests.
+    let (_dst_schema, dst_ctx) = mk_space("stream-dst");
+    let dst_admin = PgSpaceAdmin::new(dst_ctx.clone());
+    let mut ok_iter = exported.into_iter().map(Ok);
+    dst_admin.import(&mut ok_iter).expect("streaming import");
+    carry_memory_keys_after_import(&pg_kr, &src_ctx, &dst_ctx).expect("carry keys");
+
+    let dst_snap = dst_admin.snapshot().expect("dst snapshot");
+    assert_eq!(dst_snap.heads(), snap_heads);
+    assert_eq!(
+        dst_snap.archive_digest().expect("dst archive_digest"),
+        snap_arch_1
+    );
+    assert_eq!(
+        dst_snap.content_digest().expect("dst content_digest"),
+        snap_cont_1
+    );
+}

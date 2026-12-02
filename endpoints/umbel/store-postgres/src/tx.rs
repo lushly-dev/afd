@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
-use tokio_postgres::{Client, IsolationLevel, Transaction};
+use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 use umbel_store::{Rev, StoreError};
 
 use crate::error::map_pg_error;
@@ -276,8 +276,8 @@ pub async fn lock_head(tx: &Transaction<'_>, schema: &SchemaName) -> Result<Head
 ///
 /// # Errors
 /// [`StoreError::Corrupt`] if `head` is missing or malformed, or database errors.
-pub(crate) async fn read_head_raw(
-    tx: &Transaction<'_>,
+pub(crate) async fn read_head_raw<C: GenericClient>(
+    tx: &C,
     schema: &SchemaName,
 ) -> Result<HeadRow, StoreError> {
     let sql = format!(
@@ -297,8 +297,8 @@ pub(crate) async fn read_head_raw(
 ///
 /// # Errors
 /// [`StoreError::Retired`], [`StoreError::Corrupt`], or database errors.
-pub async fn check_readable_head(
-    tx: &Transaction<'_>,
+pub async fn check_readable_head<C: GenericClient>(
+    tx: &C,
     schema: &SchemaName,
 ) -> Result<HeadRow, StoreError> {
     let head = read_head_raw(tx, schema).await?;

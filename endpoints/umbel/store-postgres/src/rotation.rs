@@ -165,6 +165,19 @@ impl SharedExportLease {
             Ok(())
         })
     }
+
+    /// Async variant of [`Self::verify_alive`] for callers already executing inside `PgRuntime`.
+    pub(crate) async fn verify_alive_async(&self) -> Result<(), StoreError> {
+        let client = self.conn.client().lock().await;
+        if client.is_closed() {
+            return Err(StoreError::Unavailable { retryable: true });
+        }
+        client
+            .simple_query("SELECT 1")
+            .await
+            .map_err(|_| StoreError::Unavailable { retryable: true })?;
+        Ok(())
+    }
 }
 
 impl Drop for SharedExportLease {

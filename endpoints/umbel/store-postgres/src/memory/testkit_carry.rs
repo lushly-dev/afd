@@ -44,7 +44,7 @@ use crate::seal::{
 use crate::space::{EpochKeyMap, PgSpaceContext};
 use crate::tx::{TxMode, begin_space_write_tx};
 
-use super::archive::bind_pending_memory_rows;
+use super::archive_bind::bind_pending_memory_rows;
 use super::codec::{
     CHANGE_SELECT, MARKER_SELECT, OUTBOX_SELECT, epoch_to_i64, open_marker_row,
     open_memory_change_row, open_outbox_row, seal_marker_row, seal_memory_change_row,

@@ -3,8 +3,6 @@
 //! as `umbel-store-embedded` (`store-embedded/src/archive/lane.rs`) so `archive_digest` and
 //! `content_digest` match byte-for-byte across backends.
 
-use std::collections::HashMap;
-
 use serde_json::{Value, json};
 use tokio_postgres::Transaction;
 use umbel_store::archive::{base64url_decode, base64url_encode};
@@ -13,10 +11,8 @@ use umbel_store::{Assurance, MemoryFlag, Rev, StoreError};
 
 use crate::error::map_pg_error;
 use crate::lane::codec::{
-    RECORD_DECISION_SELECT, RECORD_EVIDENCE_SELECT, RECORD_LANE_SELECT, RECORD_VECTOR_SELECT,
-    StoredRecordDecision, StoredRecordEvidence, insert_record_decision, open_record_decision_row,
-    open_record_evidence_row, open_record_lane_row, open_record_vector_row, write_lane_evidence,
-    write_lane_vector,
+    RECORD_DECISION_SELECT, StoredRecordDecision, StoredRecordEvidence, insert_record_decision,
+    open_record_decision_row, write_lane_evidence, write_lane_vector,
 };
 use crate::lane::write::import_lane_row;
 use crate::schema::SchemaName;
@@ -43,12 +39,6 @@ fn member_i64(object: &Value, name: &str) -> Result<i64, StoreError> {
 
 fn optional_str<'a>(object: &'a Value, name: &str) -> Option<&'a str> {
     object.get(name).and_then(Value::as_str)
-}
-
-/// Captured record-lane archive state for one snapshot.
-pub(crate) struct CapturedLaneStandings {
-    pub(crate) standings: HashMap<(String, String, String), Value>,
-    pub(crate) kinds: HashMap<(String, String), (Value, bool)>,
 }
 
 /// Normalize a legacy v1 `records.sealed_meta.standing` object for snapshot export so every
@@ -118,176 +108,6 @@ pub(crate) fn unindexed_standing_json(
         "evidence": Value::Null,
         "vectors": [],
         "decisions": decisions,
-    })
-}
-
-/// Capture all record-lane state inside `PgSpaceSnapshot::capture`'s single `REPEATABLE READ`
-/// snapshot, returning a map `(ns, kind, id) -> standing JSON` (covering both indexed lanes and
-/// unindexed records with retained `record_decisions`) plus the set of currently stale kinds.
-pub(crate) async fn capture_lane_standings(
-    tx: &Transaction<'_>,
-    schema: &SchemaName,
-    space_id: &str,
-    keys: &EpochKeyMap,
-) -> Result<CapturedLaneStandings, StoreError> {
-    let s = schema.as_str();
-
-    let kind_rows = tx
-        .query(
-            &format!("SELECT ns, kind, decl_json, stale FROM {s}.record_kinds"),
-            &[],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-    let mut kinds: HashMap<(String, String), (Value, bool)> = HashMap::new();
-    for row in kind_rows {
-        let ns: String = row.get(0);
-        let kind: String = row.get(1);
-        let decl_json: String = row.get(2);
-        let stale: bool = row.get(3);
-        if decl_json.is_empty() {
-            continue;
-        }
-        let decl_val: Value = serde_json::from_str(&decl_json)
-            .map_err(|e| StoreError::Corrupt(format!("record_kinds decl_json: {e}")))?;
-        kinds.insert((ns, kind), (decl_val, stale));
-    }
-
-    let lane_rows = tx
-        .query(
-            &format!("SELECT {RECORD_LANE_SELECT} FROM {s}.record_lane"),
-            &[],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-
-    let ev_rows = tx
-        .query(
-            &format!("SELECT {RECORD_EVIDENCE_SELECT} FROM {s}.record_evidence"),
-            &[],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-    let mut ev_by_lane = HashMap::with_capacity(ev_rows.len());
-    for row in ev_rows {
-        let opened = open_record_evidence_row(&row, space_id, keys)?;
-        ev_by_lane.insert(opened.mirror.lane, opened.payload);
-    }
-
-    let vec_rows = tx
-        .query(
-            &format!(
-                "SELECT {RECORD_VECTOR_SELECT} FROM {s}.record_vectors \
-                 ORDER BY lane ASC, model COLLATE \"C\" ASC"
-            ),
-            &[],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-    let mut vecs_by_lane: HashMap<i64, Vec<Value>> = HashMap::new();
-    for row in vec_rows {
-        let opened = open_record_vector_row(&row, space_id, keys)?;
-        vecs_by_lane
-            .entry(opened.mirror.lane)
-            .or_default()
-            .push(json!({
-                "model": opened.mirror.model,
-                "vector": base64url_encode(&opened.vector_bytes),
-            }));
-    }
-
-    let dec_rows = tx
-        .query(
-            &format!("SELECT {RECORD_DECISION_SELECT} FROM {s}.record_decisions ORDER BY seq ASC"),
-            &[],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-    let mut decs_by_rec: HashMap<(String, String, String), Vec<Value>> = HashMap::new();
-    for row in dec_rows {
-        let opened = open_record_decision_row(&row, space_id, keys)?;
-        let assurance_val = serde_json::to_value(&opened.payload.assurance)
-            .map_err(|e| StoreError::Corrupt(format!("decision assurance json: {e}")))?;
-        decs_by_rec
-            .entry((
-                opened.mirror.ns.clone(),
-                opened.mirror.kind.clone(),
-                opened.mirror.id.clone(),
-            ))
-            .or_default()
-            .push(json!({
-                "seq": opened.mirror.seq,
-                "decision": opened.payload.decision,
-                "wordingHash": opened.payload.wording_hash,
-                "by": opened.payload.by,
-                "at": opened.payload.at,
-                "assurance": assurance_val,
-                "traceId": opened.payload.trace_id,
-            }));
-    }
-
-    let mut out = HashMap::with_capacity(lane_rows.len() + decs_by_rec.len());
-    for row in lane_rows {
-        let opened = open_record_lane_row(&row, space_id, keys)?;
-        let Some((decl_val, stale)) =
-            kinds.get(&(opened.mirror.ns.clone(), opened.mirror.kind.clone()))
-        else {
-            continue;
-        };
-        let evidence = ev_by_lane.remove(&opened.mirror.lane).map(|ev| {
-            json!({
-                "doc": ev.doc,
-                "docHash": ev.doc_hash,
-                "units": ev.units,
-                "rule": ev.rule,
-                "speaker": ev.speaker,
-                "verbatim": ev.verbatim,
-            })
-        });
-        let vectors = vecs_by_lane.remove(&opened.mirror.lane).unwrap_or_default();
-        let rec_key = (
-            opened.mirror.ns.clone(),
-            opened.mirror.kind.clone(),
-            opened.mirror.id.clone(),
-        );
-        let decisions = decs_by_rec.remove(&rec_key).unwrap_or_default();
-        let flags_val = json!(opened.payload.flags);
-
-        let standing_obj = json!({
-            "decl": decl_val,
-            "kindStale": stale,
-            "createdRev": opened.mirror.created_rev,
-            "createdAt": opened.payload.created_at,
-            "flags": flags_val,
-            "affirmedSeq": opened.mirror.affirmed_seq,
-            "evidence": evidence,
-            "vectors": vectors,
-            "decisions": decisions,
-            "laneWordingHash": opened.payload.wording_hash,
-            "laneMatchDigest": opened.mirror.match_digest.as_ref().map(|d| base64url_encode(d)),
-        });
-
-        out.insert(rec_key, standing_obj);
-    }
-
-    // Preserve decision history for unindexed records (no `record_lane` row) so backup/restore
-    // never silently drops `record_decisions` for records whose body temporarily failed extraction.
-    for (rec_key, decisions) in decs_by_rec {
-        if decisions.is_empty() {
-            continue;
-        }
-        let Some((decl_val, stale)) = kinds.get(&(rec_key.0.clone(), rec_key.1.clone())) else {
-            continue;
-        };
-        out.insert(
-            rec_key,
-            unindexed_standing_json(decl_val, *stale, decisions),
-        );
-    }
-
-    Ok(CapturedLaneStandings {
-        standings: out,
-        kinds,
     })
 }
 

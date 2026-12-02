@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
-use umbel_store::archive::{ArchiveHeads, archive_digest, base64url_decode, content_digest};
+use tokio_postgres::Transaction;
+use umbel_store::archive::{ArchiveHeads, base64url_decode};
 use umbel_store::memory::MemoryChangeKind;
 use umbel_store::{ContentHash, StoreError};
 
@@ -18,22 +19,23 @@ use crate::archive_keys::DestroyedMemoryKey;
 use crate::error::{map_pg_error, map_pool_error};
 use crate::mirrors::{MemoryKeyMirror, MemoryRecordMirror, MemoryVersionMirror};
 use crate::seal::{
-    AAD_VERSION_V1, AAD_VERSION_V2, DataKey, LookupDomain, MemoryAad, MemorySealPart,
-    access_lookups, canonical_access_tokens, derive_partition_lookup_key, lookup_value,
-    open_memory_part, open_mirror, partition_id_lookup, seal_mirror, wrap_data_key,
+    AAD_VERSION_V1, AAD_VERSION_V2, DataKey, EpochKey, LookupDomain, LookupKey, MemoryAad,
+    MemorySealPart, access_lookups, canonical_access_tokens, derive_partition_lookup_key,
+    lookup_value, open_memory_part, open_mirror, partition_id_lookup, seal_mirror, unwrap_data_key,
+    wrap_data_key,
 };
-use crate::space::{MAX_EPOCH_RETRIES, PgSpaceContext, sorted_epochs};
+use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, sorted_epochs};
 use crate::tx::{TxMode, begin_space_write_tx, read_head_raw};
 
 use super::archive_import::{verify_archived_record_mirror, verify_archived_version_mirror};
 use super::codec::{
-    MARKER_CAPTURE_ERASURE, MARKER_TOMBSTONE_RECOVERED, MemoryChangePayload, MemoryMarkerPayload,
-    MemoryVersionExtra, RECORD_SELECT_ALIASED, VERSION_SELECT_ALIASED, capture_erasure_marker_id,
-    delete_erase_target_marker, epoch_to_i64, is_pending_mirror, lookup_epoch,
-    merge_version_sealed, mirror_requires_v1_envelope, open_pending_record_row,
-    open_pending_version_row, parse_version_i64, seal_memory_change_row, seal_memory_record_row,
-    seal_memory_version_row, tokenize_body_columns, unwrap_v1_blob_pending,
-    upsert_marker_across_epochs, wrap_v1_blob_keyed,
+    KEY_SELECT, MARKER_CAPTURE_ERASURE, MARKER_TOMBSTONE_RECOVERED, MemoryChangePayload,
+    MemoryMarkerPayload, MemoryVersionExtra, PendingKeyMirror, RECORD_SELECT_ALIASED,
+    VERSION_SELECT_ALIASED, capture_erasure_marker_id, delete_erase_target_marker, epoch_to_i64,
+    is_pending_mirror, lookup_epoch, merge_version_sealed, mirror_requires_v1_envelope,
+    open_pending_mirror, open_pending_record_row, open_pending_version_row, parse_version_i64,
+    seal_memory_change_row, seal_memory_record_row, seal_memory_version_row, tokenize_body_columns,
+    unwrap_v1_blob_pending, upsert_marker_across_epochs, wrap_v1_blob_keyed,
 };
 use super::erase::append_outbox_notices;
 use super::write::{
@@ -690,29 +692,29 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                     memory: head_after.memory_rev,
                 };
                 let (actual_arch, actual_cont) = if bound > 0 || erased > 0 {
-                    let (_, _, snap_items, mem_hashes) =
-                        crate::archive::capture_in_tx(&tx, &schema_c, &space_c, &keys_c, &head_after)
-                            .await?;
-                    let arch = archive_digest(&snap_items)?;
-                    let cont = if still_pending == 0 {
-                        let actual = content_digest(&snap_items, |id, ver| {
-                            Ok(mem_hashes.get(&(id.to_owned(), ver)).cloned())
-                        })?;
-                        if erased == 0
-                            && let Some(exp) = &expected_cont_c
-                            && &actual != exp
-                        {
-                            return Err(StoreError::invalid(format!(
-                                "restored content digest mismatch before commit (expected {}, got {})",
-                                exp.as_str(),
-                                actual.as_str()
-                            )));
-                        }
-                        Some(actual)
-                    } else {
-                        None
-                    };
-                    (Some(arch), cont)
+                    let want_content = still_pending == 0;
+                    let (arch_opt, cont_opt) = crate::archive_stream::stream_digests_in_tx(
+                        &tx,
+                        &schema_c,
+                        &space_c,
+                        &keys_c,
+                        &head_after,
+                        true,
+                        want_content,
+                        None,
+                    )
+                    .await?;
+                    if erased == 0
+                        && let (Some(actual), Some(exp)) = (&cont_opt, &expected_cont_c)
+                        && actual != exp
+                    {
+                        return Err(StoreError::invalid(format!(
+                            "restored content digest mismatch before commit (expected {}, got {})",
+                            exp.as_str(),
+                            actual.as_str()
+                        )));
+                    }
+                    (arch_opt, cont_opt)
                 } else {
                     (None, None)
                 };
@@ -742,4 +744,511 @@ pub(crate) fn bind_pending_memory_keys_in_space(
         }
     }
     Err(StoreError::Busy)
+}
+
+/// Bind pending imported memory rows after keys have been carried into `ctx`'s keyring (e.g.
+/// `pg_carry_keys` in conformance tests or `store-restore --keys`), preserving exact wrapped keys
+/// and sealed body/version ciphertexts while sealing mirrors under each record's `DataKey` and
+/// rebuilding `memory_terms`. Any pending row whose source epoch is still absent/destroyed is
+/// re-sealed onto `(new_cur_ep, new_ek, new_lk)` so the target space stays consistent.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn bind_pending_memory_rows(
+    tx: &Transaction<'_>,
+    s: &str,
+    space_id: &str,
+    old_keys: &EpochKeyMap,
+    old_epoch: u64,
+    new_cur_ep: u64,
+    new_ek: &EpochKey,
+    new_lk: &LookupKey,
+    keys: &EpochKeyMap,
+) -> Result<(), StoreError> {
+    let (old_ek, _) = lookup_epoch(old_keys, old_epoch)?;
+    let key_rows = tx
+        .query(&format!("SELECT {KEY_SELECT} FROM {s}.memory_keys"), &[])
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+
+    for kr in key_rows {
+        let old_lookup: Vec<u8> = kr.get(0);
+        let wrapped_key: Vec<u8> = kr.get(4);
+        let mirror_blob: Vec<u8> = kr.get(5);
+        if !is_pending_mirror(&mirror_blob) {
+            continue;
+        }
+
+        let (pending_key, _) = open_pending_mirror::<PendingKeyMirror>(
+            old_ek,
+            space_id,
+            old_epoch,
+            "memory_keys",
+            AAD_VERSION_V2,
+            &mirror_blob,
+        )?;
+        let source_epoch = pending_key.source_epoch;
+        let canonical_access = canonical_access_tokens(&pending_key.access);
+
+        let Some((ek_row, lk_row)) = keys.get(&source_epoch) else {
+            // Source epoch is still destroyed/unavailable: move the pending key/record/versions
+            // onto `(new_cur_ep, new_ek, new_lk)` so rotation and `check()` remain healthy.
+            super::archive::reseal_pending_record_unit(
+                tx,
+                s,
+                space_id,
+                old_keys,
+                new_cur_ep,
+                new_ek,
+                new_lk,
+                &old_lookup,
+                Some(&pending_key),
+            )
+            .await?;
+            continue;
+        };
+
+        let new_lookup = lookup_value(
+            lk_row,
+            LookupDomain::MemoryRecord,
+            pending_key.record_id.as_bytes(),
+        );
+        let rk = unwrap_data_key(
+            ek_row,
+            space_id,
+            source_epoch,
+            "memory_keys",
+            &new_lookup,
+            &wrapped_key,
+        )
+        .map_err(|_| StoreError::SealInvalid {
+            id: pending_key.record_id.clone(),
+        })?;
+
+        let new_pid = partition_id_lookup(lk_row, &canonical_access);
+        let new_access = access_lookups(lk_row, &canonical_access);
+        let ep_i64 = epoch_to_i64(source_epoch)?;
+
+        upsert_partition(
+            tx,
+            s,
+            space_id,
+            source_epoch,
+            ek_row,
+            lk_row,
+            &canonical_access,
+        )
+        .await?;
+
+        // Update `memory_keys` preserving exact `wrapped_key` and `source_epoch`.
+        let key_mirror = MemoryKeyMirror {
+            record_id: pending_key.record_id.clone(),
+            access: canonical_access.clone(),
+        };
+        let (key_sm, _) = seal_mirror(&rk, space_id, "memory_keys", AAD_VERSION_V2, &key_mirror)?;
+        tx.execute(
+            &format!(
+                "UPDATE {s}.memory_keys \
+                 SET record_lookup = $1, partition_id = $2, epoch = $3, access = $4, sealed_mirror = $5 \
+                 WHERE record_lookup OPERATOR(pg_catalog.=) $6"
+            ),
+            &[&new_lookup, &new_pid, &ep_i64, &new_access, &key_sm, &old_lookup],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+
+        // Bind `memory_records` row.
+        let rec_row_opt = tx
+            .query_opt(
+                &format!(
+                    "SELECT {RECORD_SELECT_ALIASED} FROM {s}.memory_records r \
+                     WHERE r.record_lookup OPERATOR(pg_catalog.=) $1"
+                ),
+                &[&old_lookup],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        let Some(rec_row) = rec_row_opt else {
+            continue;
+        };
+        let rec_aad: i16 = rec_row.get(18);
+        let sealed_record: Vec<u8> = rec_row.get(20);
+        let rec_sm_blob: Vec<u8> = rec_row.get(21);
+        let (mut rec_mirror, _) = open_pending_mirror::<MemoryRecordMirror>(
+            old_ek,
+            space_id,
+            old_epoch,
+            "memory_records",
+            rec_aad,
+            &rec_sm_blob,
+        )?;
+
+        // Extract any archived AD v2 `recordMirror` saved inside the pending mirror's meta.
+        let archived_rec_sm: Option<Vec<u8>> = rec_mirror
+            .meta
+            .as_mut()
+            .and_then(Value::as_object_mut)
+            .and_then(|m| m.remove("_archivedRecordMirror"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .map(|b64| base64url_decode(&b64))
+            .transpose()?;
+
+        let (effective_rec_mirror, exact_rec_sm, body_plain, stored_body_blob) =
+            if rec_aad == AAD_VERSION_V2 {
+                let arch_sm = archived_rec_sm.ok_or_else(|| StoreError::SealInvalid {
+                    id: rec_mirror.record_id.clone(),
+                })?;
+                let (opened_m, sha) = open_mirror::<MemoryRecordMirror>(
+                    &rk,
+                    space_id,
+                    "memory_records",
+                    AAD_VERSION_V2,
+                    &arch_sm,
+                )?;
+                super::archive_import::verify_archived_record_mirror(
+                    &rec_mirror.record_id,
+                    &opened_m,
+                    &rec_mirror,
+                )?;
+                let plain = open_memory_part(
+                    &rk,
+                    &MemoryAad {
+                        aad_version: AAD_VERSION_V2,
+                        space_id,
+                        record_id: &opened_m.record_id,
+                        owner: &opened_m.owner,
+                        part: MemorySealPart::Body,
+                        mirror_sha256: Some(&sha),
+                    },
+                    &sealed_record,
+                )
+                .map_err(|_| StoreError::SealInvalid {
+                    id: opened_m.record_id.clone(),
+                })?;
+                (opened_m, Some(arch_sm), plain, sealed_record)
+            } else {
+                let rec_req_env = mirror_requires_v1_envelope(rec_mirror.meta.as_ref());
+                let raw_v1 = unwrap_v1_blob_pending(
+                    old_ek,
+                    space_id,
+                    old_epoch,
+                    "memory_records",
+                    &rec_mirror.record_id,
+                    0,
+                    &sealed_record,
+                    rec_req_env,
+                )?;
+                let plain = open_memory_part(
+                    &rk,
+                    &MemoryAad {
+                        aad_version: AAD_VERSION_V1,
+                        space_id,
+                        record_id: &rec_mirror.record_id,
+                        owner: &rec_mirror.owner,
+                        part: MemorySealPart::Body,
+                        mirror_sha256: None,
+                    },
+                    &raw_v1,
+                )
+                .map_err(|_| StoreError::SealInvalid {
+                    id: rec_mirror.record_id.clone(),
+                })?;
+                let wrapped_v1 = wrap_v1_blob_keyed(
+                    &rk,
+                    space_id,
+                    "memory_records",
+                    &rec_mirror.record_id,
+                    0,
+                    &raw_v1,
+                )?;
+                (rec_mirror, None, plain, wrapped_v1)
+            };
+        let mut rec_mirror = effective_rec_mirror;
+
+        let parsed = super::codec::parse_body_plain(&rec_mirror.record_id, &body_plain)?;
+        if rec_aad == AAD_VERSION_V1 {
+            rec_mirror.content_hash = Some(parsed.content_hash.as_str().to_owned());
+            rec_mirror.tags = canonical_access_tokens(&parsed.tags);
+            rec_mirror.stored_bytes = i64::try_from(stored_body_blob.len())
+                .map_err(|_| StoreError::TooLarge("stored_bytes overflow".to_owned()))?;
+        }
+        let cols = tokenize_body_columns(&parsed.subject, &parsed.tags, &parsed.text);
+        let tok_counts = [
+            i32::try_from(cols[0].len()).unwrap_or(i32::MAX),
+            i32::try_from(cols[1].len()).unwrap_or(i32::MAX),
+            i32::try_from(cols[2].len()).unwrap_or(i32::MAX),
+        ];
+
+        let mut sealed_rec = seal_memory_record_row(
+            space_id,
+            source_epoch,
+            lk_row,
+            &rk,
+            &rec_mirror,
+            None,
+            Some(stored_body_blob),
+        )?;
+        if let Some(exact_sm) = exact_rec_sm {
+            sealed_rec.sealed_mirror = exact_sm;
+        }
+        tx.execute(
+            &format!(
+                "UPDATE {s}.memory_records \
+                 SET record_lookup = $1, partition_id = $2, epoch = $3, owner_lookup = $4, \
+                     project_lookup = $5, agent_id_lookup = $6, agent_lookup = $7, \
+                     session_lookup = $8, capture_key_lookup = $9, content_hash_lookup = $10, \
+                     tags = $11, stored_bytes = $12, access = $13, sealed_record = $14, \
+                     sealed_mirror = $15 \
+                 WHERE record_lookup OPERATOR(pg_catalog.=) $16"
+            ),
+            &[
+                &sealed_rec.record_lookup,
+                &sealed_rec.partition_id,
+                &sealed_rec.epoch_i64,
+                &sealed_rec.owner_lookup,
+                &sealed_rec.project_lookup,
+                &sealed_rec.agent_id_lookup,
+                &sealed_rec.agent_lookup,
+                &sealed_rec.session_lookup,
+                &sealed_rec.capture_key_lookup,
+                &sealed_rec.content_hash_lookup,
+                &sealed_rec.tags,
+                &sealed_rec.stored_bytes,
+                &sealed_rec.access,
+                &sealed_rec.sealed_record,
+                &sealed_rec.sealed_mirror,
+                &old_lookup,
+            ],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+
+        // Bind all `memory_versions` rows for this record in bounded keyset pages and insert `memory_terms`.
+        let new_pk = derive_partition_lookup_key(lk_row, &canonical_access);
+        let page_limit = i64::try_from(crate::archive_stream::EXPORT_BATCH_SIZE).unwrap_or(64);
+        let mut after_ver: i64 = 0;
+        loop {
+            let ver_rows = tx
+                .query(
+                    &format!(
+                        "SELECT {VERSION_SELECT_ALIASED} FROM {s}.memory_versions v \
+                         WHERE v.record_lookup OPERATOR(pg_catalog.=) $1 \
+                           AND v.record_version OPERATOR(pg_catalog.>) $2 \
+                         ORDER BY v.record_version ASC \
+                         LIMIT $3"
+                    ),
+                    &[&old_lookup, &after_ver, &page_limit],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            if ver_rows.is_empty() {
+                break;
+            }
+            for vrow in ver_rows {
+                let ver_num: i64 = vrow.get(1);
+                after_ver = ver_num;
+                let ver_aad: i16 = vrow.get(13);
+                let ver_blob: Vec<u8> = vrow.get(15);
+                let ver_sm_blob: Vec<u8> = vrow.get(16);
+                let (mut ver_mirror, _) = open_pending_mirror::<MemoryVersionMirror>(
+                    old_ek,
+                    space_id,
+                    old_epoch,
+                    "memory_versions",
+                    ver_aad,
+                    &ver_sm_blob,
+                )?;
+                let archived_ver_sm: Option<Vec<u8>> = ver_mirror
+                    .meta
+                    .as_mut()
+                    .and_then(Value::as_object_mut)
+                    .and_then(|m| m.remove("_archivedVersionMirror"))
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .map(|b64| base64url_decode(&b64))
+                    .transpose()?;
+                ver_mirror.subject_tokens = tok_counts[0];
+                ver_mirror.tags_tokens = tok_counts[1];
+                ver_mirror.text_tokens = tok_counts[2];
+                let (effective_vm, exact_vsm, ver_sha) = if ver_aad == AAD_VERSION_V2 {
+                    let arch_vsm = archived_ver_sm.ok_or_else(|| StoreError::SealInvalid {
+                        id: rec_mirror.record_id.clone(),
+                    })?;
+                    let (opened_vm, sha) = open_mirror::<MemoryVersionMirror>(
+                        &rk,
+                        space_id,
+                        "memory_versions",
+                        AAD_VERSION_V2,
+                        &arch_vsm,
+                    )?;
+                    super::archive_import::verify_archived_version_mirror(
+                        &rec_mirror.record_id,
+                        &opened_vm,
+                        &ver_mirror,
+                    )?;
+                    (opened_vm, Some(arch_vsm), Some(sha))
+                } else {
+                    (ver_mirror, None, None)
+                };
+
+                // Authenticate version ciphertext before committing.
+                let ver_u32 = parse_version_i64(ver_num)?;
+                let raw_ver_blob = if effective_vm.aad_version == AAD_VERSION_V1 {
+                    let ver_req_env = mirror_requires_v1_envelope(effective_vm.meta.as_ref())
+                        || mirror_requires_v1_envelope(rec_mirror.meta.as_ref());
+                    unwrap_v1_blob_pending(
+                        old_ek,
+                        space_id,
+                        old_epoch,
+                        "memory_versions",
+                        &effective_vm.record_id,
+                        u64::from(ver_u32),
+                        &ver_blob,
+                        ver_req_env,
+                    )?
+                } else {
+                    ver_blob
+                };
+                if effective_vm.aad_version >= AAD_VERSION_V2 && raw_ver_blob.is_empty() {
+                    return Err(StoreError::SealInvalid {
+                        id: rec_mirror.record_id.clone(),
+                    });
+                }
+                let ver_plain_opt = if raw_ver_blob.is_empty() {
+                    None
+                } else {
+                    let plain = open_memory_part(
+                        &rk,
+                        &MemoryAad {
+                            aad_version: effective_vm.aad_version,
+                            space_id,
+                            record_id: &effective_vm.record_id,
+                            owner: &rec_mirror.owner,
+                            part: MemorySealPart::Version(ver_u32),
+                            mirror_sha256: ver_sha.as_ref(),
+                        },
+                        &raw_ver_blob,
+                    )
+                    .map_err(|_| StoreError::SealInvalid {
+                        id: rec_mirror.record_id.clone(),
+                    })?;
+                    Some(plain)
+                };
+                let effective_ver_extra: MemoryVersionExtra = effective_vm
+                    .meta
+                    .as_ref()
+                    .ok_or_else(|| StoreError::SealInvalid {
+                        id: rec_mirror.record_id.clone(),
+                    })
+                    .and_then(|v| {
+                        serde_json::from_value(v.clone()).map_err(|_| StoreError::SealInvalid {
+                            id: rec_mirror.record_id.clone(),
+                        })
+                    })?;
+                merge_version_sealed(
+                    &effective_vm.record_id,
+                    &effective_ver_extra,
+                    &effective_vm,
+                    ver_plain_opt.as_deref(),
+                )?;
+
+                let stored_ver_blob = if effective_vm.aad_version == AAD_VERSION_V1 {
+                    wrap_v1_blob_keyed(
+                        &rk,
+                        space_id,
+                        "memory_versions",
+                        &effective_vm.record_id,
+                        u64::from(ver_u32),
+                        &raw_ver_blob,
+                    )?
+                } else {
+                    raw_ver_blob
+                };
+
+                let mut sealed_v = seal_memory_version_row(
+                    space_id,
+                    source_epoch,
+                    lk_row,
+                    &rk,
+                    &rec_mirror.owner,
+                    &effective_vm,
+                    None,
+                    Some(stored_ver_blob),
+                )?;
+                if let Some(vsm) = exact_vsm {
+                    sealed_v.sealed_mirror = vsm;
+                }
+                tx.execute(
+                    &format!(
+                        "UPDATE {s}.memory_versions \
+                     SET record_lookup = $1, partition_id = $2, epoch = $3, \
+                         subject_tokens = $4, tags_tokens = $5, text_tokens = $6, \
+                         access = $7, sealed_version = $8, sealed_mirror = $9 \
+                     WHERE record_lookup OPERATOR(pg_catalog.=) $10 \
+                       AND record_version OPERATOR(pg_catalog.=) $11"
+                    ),
+                    &[
+                        &sealed_v.record_lookup,
+                        &sealed_v.partition_id,
+                        &sealed_v.epoch_i64,
+                        &sealed_v.subject_tokens,
+                        &sealed_v.tags_tokens,
+                        &sealed_v.text_tokens,
+                        &sealed_v.access,
+                        &sealed_v.sealed_version,
+                        &sealed_v.sealed_mirror,
+                        &old_lookup,
+                        &ver_num,
+                    ],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+
+                insert_memory_terms_for_columns(
+                    tx,
+                    s,
+                    &sealed_v.record_lookup,
+                    ver_num,
+                    &sealed_v.partition_id,
+                    sealed_v.epoch_i64,
+                    &sealed_v.access,
+                    &new_pk,
+                    &cols,
+                )
+                .await?;
+            }
+        }
+    }
+
+    // Re-seal any remaining pending `memory_records` without a `memory_keys` row (Keyfile/None).
+    let orphan_recs = tx
+        .query(
+            &format!(
+                "SELECT r.record_lookup, r.sealed_mirror FROM {s}.memory_records r \
+                 WHERE NOT EXISTS ( \
+                     SELECT 1 FROM {s}.memory_keys k \
+                     WHERE k.record_lookup OPERATOR(pg_catalog.=) r.record_lookup \
+                 )"
+            ),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    for row in orphan_recs {
+        let old_lookup: Vec<u8> = row.get(0);
+        let rec_sm: Vec<u8> = row.get(1);
+        if is_pending_mirror(&rec_sm) {
+            super::archive::reseal_pending_record_unit(
+                tx,
+                s,
+                space_id,
+                old_keys,
+                new_cur_ep,
+                new_ek,
+                new_lk,
+                &old_lookup,
+                None,
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
 }

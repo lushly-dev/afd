@@ -886,6 +886,11 @@ impl PgDedicatedConnection {
         let client = Arc::clone(&self.client);
         self.runtime.block_on(async move { f(client).await })
     }
+
+    /// Access the underlying mutex-guarded `Client` for dedicated streaming sessions.
+    pub(crate) fn client(&self) -> &Arc<tokio::sync::Mutex<Client>> {
+        &self.client
+    }
 }
 
 /// Dedicated **admin**-role connection used only by schema-changing CLI commands (`store-init`,
