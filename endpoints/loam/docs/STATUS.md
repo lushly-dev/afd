@@ -283,7 +283,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - 11e, the move from IndexedDB ([10.5](phases/6-hosts/spec.md#105-the-store-and-d52s-measurement), [#1928](https://github.com/lushly-dev/afd/issues/1928)): merged in [#3548](https://github.com/lushly-dev/afd/pull/3548), 2026-11-30: a profile on IndexedDB moves to the store file at its next start, checked before IndexedDB is dropped; D52 on the file; [the guide](guides/desktop-store.md) ([its record](phases/6-hosts/spec.md#status)).
 
-  - 13, the exit: not started.
+  - 13, the exit ([#3843](https://github.com/lushly-dev/afd/issues/3843)): in progress — part 1 (`--phase 6` wired with placeholder `exit` minimums) merged in [#3853](https://github.com/lushly-dev/afd/pull/3853); part 2 runs manual workflows on `main` and records the exit.
 - **Follow-ups:** in the [specification](phases/6-hosts/spec.md#follow-ups).
 
 Phases 7 and 8 have no detail yet; add a heading in this shape when one
