@@ -952,27 +952,29 @@ CommandResult CommandRegistry::run_chain(const RegisteredCommand& command, const
         // The idempotency step sits here, between the admission check and the handler (S1). It
         // settles the reservation from the handler's own result before this link returns, so a
         // call that then gets TIMEOUT has its result stored already (S7).
-        CommandResult result =
-            idempotency_step
-                ? detail::run_idempotency_step(
-                      step_call ? std::optional<detail::PreparedIdempotencyCall>(*step_call)
-                                : std::nullopt,
-                      detail::IdempotencyRun{
-                          .step = *idempotency_step,
-                          .clock = *options_.clock,
-                          .context = context,
-                          .default_actor = options_.actor,
-                          .started_at = chain_started_at,
-                          .handler = [&]() { return definition.handler(input, context); },
-                          .on_reserved =
-                              [note]() {
-                                  if (note != nullptr) {
-                                      note->step_acted.store(true);
-                                  }
-                              },
-                          .report_error =
-                              [this](std::string_view message) { report_error(message); }})
-                : definition.handler(input, context);
+        CommandResult result;
+        if (idempotency_step) {
+            // Construct IdempotencyRun as a named local outside a ternary (?:) expression: Clang
+            // 16-18 emits a duplicate EH cleanup for non-trivial aggregate subobjects initialized
+            // inside a conditional branch when the call throws (#3637).
+            const detail::IdempotencyRun run{
+                .step = *idempotency_step,
+                .clock = *options_.clock,
+                .context = context,
+                .default_actor = options_.actor,
+                .started_at = chain_started_at,
+                .handler = [&]() { return definition.handler(input, context); },
+                .on_reserved =
+                    [note]() {
+                        if (note != nullptr) {
+                            note->step_acted.store(true);
+                        }
+                    },
+                .report_error = [this](std::string_view message) { report_error(message); }};
+            result = detail::run_idempotency_step(step_call, run);
+        } else {
+            result = definition.handler(input, context);
+        }
         const double elapsed = clock->steady_ms() - start;
         if (check_output_budget && effective_budget) {
             result =

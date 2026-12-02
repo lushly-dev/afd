@@ -737,6 +737,53 @@ TEST_CASE("a store that throws from reserve fails the call before its handler, a
     CHECK(repeat.success);
     CHECK(runs == 1);
 }
+
+TEST_CASE("a throwing handler unwinds cleanly when the idempotency step is enabled (#3637)") {
+    const auto throwing_handler = [](const Json&, afd::CommandContext&) -> afd::CommandResult {
+        throw std::runtime_error("handler boom");
+    };
+    const auto passthrough = [](std::string_view, const Json&, afd::CommandContext&,
+                                const afd::Next& next) { return next(); };
+
+    for (const bool with_middleware : {false, true}) {
+        CAPTURE(with_middleware);
+        std::vector<std::string> reported;
+        afd::CommandRegistryOptions options{
+            .on_error = [&](std::string_view message) { reported.emplace_back(message); },
+            .idempotency = afd::IdempotencyOptions{}};
+        if (with_middleware) {
+            options.middleware.push_back(passthrough);
+        }
+        afd::CommandRegistry registry(std::move(options));
+        REQUIRE_FALSE(registry.register_command({.name = "order-throw",
+                                                 .description = "Throws on keyed execution",
+                                                 .handler = throwing_handler,
+                                                 .mutation = true,
+                                                 .idempotency = afd::IdempotencySupport::keyed}));
+        REQUIRE_FALSE(registry.register_command({.name = "note-throw",
+                                                 .description = "Throws without idempotency key",
+                                                 .handler = throwing_handler}));
+
+        // Keyed call: exception unwinds out of run_idempotency_step and leaves outcome unknown.
+        const auto keyed = registry.execute("order-throw", Json::object(), keyed_context("k1"));
+        REQUIRE(keyed.error);
+        CHECK(keyed.error->code == afd::error_codes::COMMAND_EXECUTION_ERROR);
+        CHECK(reported == std::vector<std::string>{"handler boom"});
+
+        const auto repeat = registry.execute("order-throw", Json::object(), keyed_context("k1"));
+        REQUIRE(repeat.error);
+        CHECK(repeat.error->code == afd::error_codes::OUTCOME_UNKNOWN);
+
+        // Unkeyed call on an idempotency-enabled registry also unwinds through
+        // run_idempotency_step.
+        reported.clear();
+        const auto unkeyed =
+            registry.execute("note-throw", Json::object(), keyed_context(std::nullopt));
+        REQUIRE(unkeyed.error);
+        CHECK(unkeyed.error->code == afd::error_codes::COMMAND_EXECUTION_ERROR);
+        CHECK(reported == std::vector<std::string>{"handler boom"});
+    }
+}
 #endif
 
 // ═══════════════════════════════════════════════════════════════════════════════
