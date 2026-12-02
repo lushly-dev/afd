@@ -52,6 +52,15 @@ pub struct CollectionInfo {
     pub strict: bool,
     /// The largest file read, in bytes.
     pub max_file_bytes: u64,
+    /// Where the collection's documents are read from (phase 6 section 5.8, D146): `files`, under
+    /// its root, or `store`, the document store itself, whose root only `sources-import` and
+    /// `sources-export` read and write, at the operator's command line. `files` when absent.
+    #[serde(default = "files_source")]
+    pub source: String,
+}
+
+fn files_source() -> String {
+    "files".to_owned()
 }
 
 /// One collection of a space as a reader of its documents sees it (phase 4 step 4, amendment 1):

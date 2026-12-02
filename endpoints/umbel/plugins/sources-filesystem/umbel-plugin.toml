@@ -14,6 +14,11 @@ name = "content"
 reason = "Lists and reads the files under the space's collection roots, and learns each collection's settings."
 
 [[grants]]
+name = "content_write"
+required = false
+reason = "sources-import and sources-export write a store-held collection's sidecar, and sources-export its documents, to its folder at the operator's command line. Without it, a store-held collection cannot be imported or exported; sync is unaffected."
+
+[[grants]]
 name = "documents"
 reason = "Tells which of the documents it wrote the caller may read, so a result names only those."
 
@@ -53,6 +58,28 @@ input_schema = "schemas/sources-status.input.json"
 category = "sources"
 tags = ["knowledge", "ingest"]
 version = "1.0.0"
+
+[[commands]]
+name = "sources-import"
+description = "Read a store-held collection's folder into the document store: each changed file is written as its document under compare-and-set. A document changed in the store since the folder's last import or export is left as it is unless force names its file. Operator only, at the command line."
+effects = ["store-write", "workspace-write"]
+input_schema = "schemas/sources-import.input.json"
+category = "sources"
+tags = ["knowledge", "ingest"]
+version = "1.0.0"
+expose = { mcp = false, agent = false, cli = true }
+examples = [{ title = "Import a store-held collection", input = { collection = "handbook" } }]
+
+[[commands]]
+name = "sources-export"
+description = "Write a store-held collection's documents to its folder, with a .umbel-export.json sidecar recording each one's revision, so the folder can be kept in git or reviewed. Operator only, at the command line."
+effects = ["workspace-write"]
+input_schema = "schemas/sources-export.input.json"
+category = "sources"
+tags = ["knowledge", "ingest"]
+version = "1.0.0"
+expose = { mcp = false, agent = false, cli = true }
+examples = [{ title = "Export a store-held collection", input = { collection = "handbook" } }]
 
 [[packs]]
 id = "frontmatter"

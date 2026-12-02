@@ -47,6 +47,22 @@ pub(crate) struct Report {
     /// The same counts over the documents the caller can read, for a caller whose positions are
     /// sealed.
     pub(crate) readable: ReadableCounts,
+    /// An import's files left unwritten because their document changed in the store since the
+    /// folder's last import or export, and `force` did not name them (phase 6 section 5.8).
+    pub(crate) refused: Vec<String>,
+    /// An import's files now agreeing with their document: path, then id, revision and hash, for
+    /// the folder's sidecar.
+    pub(crate) recorded: BTreeMap<String, (String, u64, String)>,
+}
+
+/// What `sources-import` adds to a sync's walk of a store-held collection (phase 6 section 5.8,
+/// D146): the revision each file's document had when the folder was last imported or exported,
+/// from its sidecar, the paths the person names to overwrite anyway, and the path an earlier call
+/// stopped after, which this one continues from (an import keeps no per-file state to skip by).
+pub(crate) struct Import {
+    pub(crate) recorded: BTreeMap<String, u64>,
+    pub(crate) force: BTreeSet<String>,
+    pub(crate) after: Option<String>,
 }
 
 /// A run's counts over the documents the caller can read (phase 5 section 9.3).
@@ -79,12 +95,29 @@ pub(crate) fn collections(
     space: &str,
     wanted: Option<&str>,
 ) -> Result<Vec<Collection>, Outcome> {
+    collections_of(cx, space, wanted, false)
+}
+
+/// The collections to work on: of those read from their files (`store_held` false) or of those
+/// held in the store (true). A collection named of the other kind is refused; with none named,
+/// the other kind is left out, and a space with no collection read from its files gives none.
+pub(crate) fn collections_of(
+    cx: &Cx,
+    space: &str,
+    wanted: Option<&str>,
+    store_held: bool,
+) -> Result<Vec<Collection>, Outcome> {
     let declared = cx
         .content_collections(space)
         .map_err(|error| fail::host(&error))?;
     let mut chosen = Vec::new();
+    let mut other = None;
     for info in declared {
         if wanted.is_some_and(|name| name != info.id) {
+            continue;
+        }
+        if (info.source == "store") != store_held {
+            other.get_or_insert_with(|| info.id.clone());
             continue;
         }
         chosen.push(Collection::new(info).map_err(|message| {
@@ -94,6 +127,26 @@ pub(crate) fn collections(
                 "Fix the collection's include, exclude or sensitivity in umbel.toml.",
             )
         })?);
+    }
+    // A whole space with none of this kind: a sync has nothing to do (a space whose collections
+    // are all held in the store still runs `knowledge-refresh`, whose first step is a sync).
+    if chosen.is_empty() && wanted.is_none() && !store_held {
+        return Ok(chosen);
+    }
+    if chosen.is_empty()
+        && let Some(name) = other
+    {
+        return Err(if store_held {
+            failure(
+                "SOURCES_NOT_STORE_HELD",
+                &format!(
+                    "the collection `{name}` of `{space}` is read from its files, not held in the store"
+                ),
+                "Call sources-sync for a collection read from its files; sources-import and sources-export are for one whose source is \"store\".",
+            )
+        } else {
+            crate::store_held::refused(space, &name)
+        });
     }
     if let Some(name) = wanted
         && chosen.is_empty()
@@ -127,7 +180,9 @@ pub(crate) fn candidates(
     let mut ids = HashSet::new();
     for entry in entries {
         let name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
-        if name == access::FILE_NAME || !collection.selects(&entry.path) {
+        // A store-held collection's sidecar, at its root, is the import's and never a document.
+        let sidecar = collection.info.source == "store" && entry.path == crate::store_held::SIDECAR;
+        if name == access::FILE_NAME || sidecar || !collection.selects(&entry.path) {
             continue;
         }
         selected += 1;
@@ -202,6 +257,7 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
             dry_run,
             sealed.as_deref(),
             &mut budget,
+            None,
         );
         reports.push((collection.info.id.clone(), report));
     }
@@ -246,6 +302,8 @@ struct Sync<'a> {
     dry_run: bool,
     /// The caller's reader tokens when its positions are sealed (phase 5 section 9.3).
     sealed: Option<&'a [String]>,
+    /// An import's rules; none for a sync.
+    import: Option<&'a Import>,
 }
 
 impl Sync<'_> {
@@ -270,7 +328,7 @@ struct Work {
 
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::too_many_arguments)]
-fn sync_collection(
+pub(crate) fn sync_collection(
     cx: &Cx,
     space: &str,
     collection: &Collection,
@@ -279,6 +337,7 @@ fn sync_collection(
     dry_run: bool,
     sealed: Option<&[String]>,
     budget: &mut Budget,
+    import: Option<&Import>,
 ) -> Result<Report, HostError> {
     let mut report = Report::default();
     let id = collection.info.id.as_str();
@@ -293,7 +352,14 @@ fn sync_collection(
         report.skips = Skips::default();
         return Ok(report);
     }
-    let state = State::load(cx, space, id)?;
+    // An import keeps no per-file state: the store moves on its own and an export rewrites the
+    // folder, so a file is compared with its document every time, never with a remembered stat or
+    // hash, which would hide a file put back on purpose.
+    let state = if import.is_some() {
+        State::default()
+    } else {
+        State::load(cx, space, id)?
+    };
     let directories = Directories::load(cx, space, id, &entries, &mut budget.bytes);
     let run = Sync {
         cx,
@@ -305,12 +371,17 @@ fn sync_collection(
         digest: collection.digest(&schema.bytes),
         dry_run,
         sealed,
+        import,
     };
     let mut work = Work { report, state };
     let mut previous: Option<&str> = None;
     let mut walked = true;
 
+    let resume = import.and_then(|import| import.after.as_deref());
     for candidate in &candidates {
+        if resume.is_some_and(|after| candidate.path.as_str() <= after) {
+            continue;
+        }
         let inherit = directories.inherit(&candidate.path, collection);
         let key = inherit
             .as_ref()
@@ -357,8 +428,13 @@ fn sync_collection(
         previous = Some(&candidate.path);
     }
 
-    if walked {
-        // Only a walk that finished knows which files are gone.
+    if !walked {
+        work.report.remaining = true;
+        work.report.stopped_after = previous.map(str::to_owned);
+    } else if import.is_none() {
+        // Only a walk that finished knows which files are gone. An import removes nothing: a
+        // store-held collection's documents are the source, and a file missing from the folder
+        // says nothing of its document.
         let live: HashSet<&str> = candidates.iter().map(|c| c.path.as_str()).collect();
         let gone: Vec<(String, Entry)> = work
             .state
@@ -369,11 +445,8 @@ fn sync_collection(
         for (path, entry) in gone {
             run.remove(&path, &entry, &mut work)?;
         }
-    } else {
-        work.report.remaining = true;
-        work.report.stopped_after = previous.map(str::to_owned);
     }
-    if !dry_run {
+    if !dry_run && import.is_none() {
         let revs = work.state.save(
             cx,
             space,
@@ -420,9 +493,11 @@ impl Sync<'_> {
         work: &mut Work,
     ) -> Result<Step, HostError> {
         work.report.skips.add(code, &candidate.path);
-        // A file that stopped being a document takes its document with it.
+        // A file that stopped being a document takes its document with it, in a sync. An import
+        // removes nothing: the document is the source.
         if let Some(seen) = seen
             && seen.stored.is_some()
+            && self.import.is_none()
         {
             self.remove(&candidate.path, seen, work)?;
         }
@@ -680,6 +755,18 @@ impl Sync<'_> {
             access: &access,
             sensitivity,
         });
+        if let Some(import) = self.import {
+            return self.import_one(
+                import,
+                candidate,
+                document,
+                (&hash, &hash_text),
+                (&access, sensitivity),
+                readable_document,
+                key,
+                work,
+            );
+        }
         let stored_before = seen.is_some_and(|seen| seen.stored.is_some());
         let change = if stored_before { "updated" } else { "added" };
         let remember = |work: &mut Work| {
@@ -763,6 +850,93 @@ impl Sync<'_> {
                     .note_readable("OKF_VERSION_UNKNOWN", &candidate.id);
             }
         }
+        Ok(Step::Go)
+    }
+}
+
+impl Sync<'_> {
+    /// One file of an import (phase 6 section 5.8): written as its document under compare-and-set
+    /// on what the store holds now, unless that document changed since the folder's last import
+    /// or export and `force` does not name the file. A lost race is not retried: the document is
+    /// the source, so the person decides.
+    #[allow(clippy::too_many_arguments)]
+    fn import_one(
+        &self,
+        import: &Import,
+        candidate: &Candidate,
+        document: umbel_store::DocumentWrite,
+        (hash, hash_text): (&ContentHash, &str),
+        (access, sensitivity): (&AccessSet, Sensitivity),
+        readable_document: bool,
+        key: &str,
+        work: &mut Work,
+    ) -> Result<Step, HostError> {
+        let (cx, space) = (self.cx, self.space);
+        let stored = cx.doc_get(space, &candidate.id)?;
+        let remember = |work: &mut Work, rev: u64| {
+            work.report.recorded.insert(
+                candidate.path.clone(),
+                (candidate.id.clone(), rev, hash_text.to_owned()),
+            );
+            if !self.dry_run {
+                work.state.set(
+                    &candidate.path,
+                    Entry {
+                        hash: Some(hash_text.to_owned()),
+                        stored: Some((access.tokens().to_vec(), sensitivity)),
+                        ..self.entry(candidate, key)
+                    },
+                );
+            }
+        };
+        // Unchanged only if the file decides the same access and sensitivity too: an operator who
+        // tightens a rule and imports again changes the document.
+        if let Some(stored) = &stored
+            && stored.write.content_hash == *hash
+            && stored.write.access == *access
+            && stored.write.sensitivity == sensitivity
+        {
+            work.report.unchanged += 1;
+            work.report.readable.unchanged += usize::from(readable_document);
+            remember(work, stored.rev);
+            return Ok(Step::Go);
+        }
+        // Changed since the folder last agreed with it: moved to another revision, or deleted
+        // (the sidecar records it, the store no longer has it). The person decides, by `force`.
+        let recorded = import.recorded.get(&candidate.path);
+        let moved = match &stored {
+            Some(stored) => recorded != Some(&stored.rev),
+            None => recorded.is_some(),
+        };
+        if moved && !import.force.contains(&candidate.path) {
+            work.report.refused.push(candidate.path.clone());
+            return Ok(Step::Go);
+        }
+        let change = if stored.is_some() { "updated" } else { "added" };
+        if !self.dry_run {
+            let expect = stored.as_ref().map_or(Expect::Absent, |stored| {
+                Expect::Hash(stored.write.content_hash.clone())
+            });
+            match cx.doc_put(space, document, expect) {
+                Ok(meta) => {
+                    work.report.revs.push(meta.rev);
+                    remember(work, meta.rev);
+                }
+                Err(HostError::Conflict { .. }) => {
+                    work.report.skips.add("SOURCE_CONFLICT", &candidate.path);
+                    return Ok(Step::Go);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if change == "added" {
+            work.report.added += 1;
+            work.report.readable.added += usize::from(readable_document);
+        } else {
+            work.report.updated += 1;
+            work.report.readable.updated += usize::from(readable_document);
+        }
+        work.report.changes.add(&candidate.id, change);
         Ok(Step::Go)
     }
 }

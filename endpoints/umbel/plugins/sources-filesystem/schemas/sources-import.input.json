@@ -1,0 +1,45 @@
+{
+	"type": "object",
+	"properties": {
+		"space": {
+			"type": "string",
+			"description": "The space; default: the workspace's default space"
+		},
+		"collection": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 63,
+			"description": "The store-held collection"
+		},
+		"force": {
+			"type": "array",
+			"items": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 1024
+			},
+			"maxItems": 1000,
+			"description": "Paths whose file overwrites its document even though the document changed in the store since the folder's last import or export"
+		},
+		"after": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 1024,
+			"description": "Continue after this path: the stoppedAfter of an import that stopped at its limit"
+		},
+		"dry_run": {
+			"type": "boolean",
+			"default": false,
+			"description": "Report what would change and write nothing"
+		},
+		"limit": {
+			"type": "integer",
+			"minimum": 1,
+			"maximum": 100000,
+			"default": 5000,
+			"description": "The most files to read in this call; a larger import takes several calls"
+		}
+	},
+	"required": ["collection"],
+	"additionalProperties": false
+}

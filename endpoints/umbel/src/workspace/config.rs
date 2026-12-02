@@ -721,6 +721,7 @@ impl ConfigFile {
         rest.check_hosted(&http)?;
         let record_quota = self.record_quota(rest.auth.mode.is_hosted())?;
         let backends = self.backends(&spaces, rest.auth.mode)?;
+        super::backends::check_store_held_roots(&spaces, &backends.store_held, root)?;
         Ok(Config {
             version: self.version,
             name: general.0,

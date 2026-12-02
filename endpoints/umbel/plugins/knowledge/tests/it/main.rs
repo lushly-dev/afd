@@ -31,6 +31,7 @@ mod search;
 mod security;
 mod smoke;
 mod spaces;
+mod store_held_apply;
 mod tasks;
 mod verification;
 mod verify_drafts;

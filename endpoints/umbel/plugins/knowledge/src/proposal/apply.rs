@@ -587,11 +587,23 @@ fn apply(
     let space = &caller.space;
     let (collection, file) = file_path(&proposal.change.doc)?;
     let info = propose::collection_info(cx, space, &collection);
-    let current: Option<Vec<u8>> = match cx.content_read(space, &collection, &file) {
-        Ok(bytes) => Some(bytes),
-        Err(HostError::NotFound(_)) => None,
-        Err(HostError::NotGranted(_)) => return Err(unavailable()),
-        Err(error) => return Err(host(&error)),
+    // A store-held collection's document is its source (phase 6 section 5.8, D146): the proposal is
+    // checked against the document and applied to it alone; no file is read or written.
+    let store_held = info.as_ref().is_some_and(|info| info.source == "store");
+    let current: Option<Vec<u8>> = if store_held {
+        cx.doc_get(space, &proposal.change.doc)
+            .map_err(|error| match error {
+                HostError::NotGranted(_) => unavailable(),
+                other => host(&other),
+            })?
+            .map(|document| document.write.bytes)
+    } else {
+        match cx.content_read(space, &collection, &file) {
+            Ok(bytes) => Some(bytes),
+            Err(HostError::NotFound(_)) => None,
+            Err(HostError::NotGranted(_)) => return Err(unavailable()),
+            Err(error) => return Err(host(&error)),
+        }
     };
     let current_hash = current
         .as_ref()
@@ -670,8 +682,8 @@ fn apply(
         (meta_hash, last_rev) = (meta.content_hash.to_string(), meta.rev);
     }
 
-    // Step 2: the file.
-    if !already {
+    // Step 2: the file, for a collection read from its files.
+    if !already && !store_held {
         let expect = match change.op {
             Op::Create => Expect::Absent,
             _ => Expect::Hash(
@@ -713,7 +725,10 @@ fn apply(
         Origin::AgentInferred
     };
     let mut written = None;
-    for _ in 0..2 {
+    // A file collection's document follows its file, so a lost race is retried against what is
+    // stored; a store-held collection's document is the source, so it is written once, under
+    // compare-and-set on the hash checked above, and a change since then fails the apply.
+    for _ in 0..if store_held { 1 } else { 2 } {
         let stored = cx
             .doc_get(space, &proposal.change.doc)
             .map_err(|e| host(&e))?;
@@ -755,6 +770,14 @@ fn apply(
         })?;
         let access = write.access.tokens().to_vec();
         let sensitivity = write.sensitivity;
+        if store_held
+            && stored
+                .as_ref()
+                .map(|stored| stored.write.content_hash.to_string())
+                != current_hash
+        {
+            break;
+        }
         let expect = stored.as_ref().map_or(Expect::Absent, |stored| {
             Expect::Hash(stored.write.content_hash.clone())
         });
@@ -773,7 +796,11 @@ fn apply(
             caller,
             &mut proposal,
             &meta_hash,
-            "the document store changed while the proposal was applied",
+            if store_held {
+                "the document changed while the proposal was applied"
+            } else {
+                "the document store changed while the proposal was applied"
+            },
         ));
     };
 

@@ -1313,3 +1313,60 @@ writers = { main = ["human:ada-legacy", "group:editors", "group:claimed", "group
         "{refused_omitted:?}"
     );
 }
+
+// Phase 6 section 5.8 (D146) and the amendments from step 10: a store-held collection's files
+// answer `PLUGIN_GRANT_UNAVAILABLE` through `content` and `content_write` to anyone but the
+// operator at the command line; a collection read from its files is unchanged.
+#[tokio::test]
+async fn a_store_held_collections_files_answer_no_caller_but_the_operator() {
+    let text = config("", "", ALLOW_ALL)
+        .replace("config_version = 3", "config_version = 9")
+        .replacen(
+            "root = \"spaces/main/notes\"",
+            "root = \"spaces/main/notes\"\nsource = \"store\"",
+            1,
+        );
+    let (dir, host) = make(&text, StoreProbe::new());
+    for space in ["main", "beta"] {
+        let root = dir.path().join(format!("spaces/{space}/notes"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.md"), "alpha").unwrap();
+    }
+    for (op, args) in [
+        ("content-list", json!({"collection": "notes"})),
+        (
+            "content-read",
+            json!({"collection": "notes", "path": "a.md"}),
+        ),
+    ] {
+        let held = run(&host, "sp-read", "main", op, args.clone()).await;
+        assert_eq!(code(&held), "NOT_GRANTED", "{op}");
+        assert!(
+            message(&held).contains("PLUGIN_GRANT_UNAVAILABLE"),
+            "{op}: {held:?}"
+        );
+        assert!(message(&held).contains("store-held"), "{op}: {held:?}");
+        let files = run(&host, "sp-read", "beta", op, args).await;
+        assert!(
+            files.success,
+            "{op} on a collection read from its files: {files:?}"
+        );
+    }
+    for space in ["main", "beta"] {
+        let replaced = run(
+            &host,
+            "sp-files",
+            space,
+            "content-replace",
+            json!({"collection": "notes", "path": "b.md", "text": "bravo"}),
+        )
+        .await;
+        if space == "main" {
+            assert_eq!(code(&replaced), "NOT_GRANTED", "{replaced:?}");
+            assert!(message(&replaced).contains("PLUGIN_GRANT_UNAVAILABLE"));
+        } else {
+            assert!(replaced.success, "{replaced:?}");
+        }
+    }
+    assert!(!dir.path().join("spaces/main/notes/b.md").exists());
+}
