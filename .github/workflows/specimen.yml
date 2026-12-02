@@ -52,6 +52,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Match loam-plugins.yml / loam.yml so Swatinem/rust-cache hashes the same CARGO_* env for
+  # shared-key entries like specimen-host-release (#1683).
+  CARGO_TERM_COLOR: always
+
 # A newer push to a pull request supersedes the checks still running on it; pushes to main all run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}

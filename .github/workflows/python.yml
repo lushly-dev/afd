@@ -74,6 +74,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: python/uv.lock
 
       - name: Check lockfile is up to date
@@ -146,6 +147,7 @@ jobs:
         with:
           python-version: '3.14'
           enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: python/uv.lock
 
       - name: Install dependencies

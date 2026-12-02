@@ -17,6 +17,7 @@ import {
 	readWorkflow,
 	readWorkflows,
 	SAVE_IF,
+	UV_SAVE_CACHE,
 } from './merge-group-contract.mjs';
 
 const root = join(import.meta.dirname, '..');
@@ -1020,6 +1021,229 @@ describe('rust-cache saves only from main (#1683)', () => {
 		}
 		// The population has not emptied: 17 steps in 7 workflows when #1683 landed.
 		assert.ok(caches >= 17, `${caches} rust-cache steps read`);
+		assert.deepEqual(mergeGroupProblems(workflows), []);
+	});
+});
+
+describe('setup-uv saves only from main (#1683)', () => {
+	const told = (text) =>
+		problems(text).filter((problem) =>
+			/can tell a pull request from its merge group/.test(problem)
+		);
+	const unsaved = (text) => problems(text).filter((problem) => /setup-uv step/.test(problem));
+	const step = '      - run: make test';
+	const uvStep = (inputs) =>
+		`      - name: Set up uv\n        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0\n        with:\n${inputs}\n${step}`;
+	const cached = (inputs = `          enable-cache: true\n          ${UV_SAVE_CACHE}`) =>
+		edit(filtered(), step, uvStep(inputs));
+
+	it('holds for a setup-uv step that saves only from main or disables caching', () => {
+		assert.deepEqual(problems(cached()), []);
+		assert.deepEqual(
+			problems(cached(`          ${UV_SAVE_CACHE}\n          enable-cache: true`)),
+			[]
+		);
+		assert.deepEqual(problems(cached('          enable-cache: false')), []);
+		assert.deepEqual(problems(cached("          enable-cache: 'false'")), []);
+		assert.deepEqual(problems(cached('          enable-cache: "false" # no cache')), []);
+	});
+
+	it('names a setup-uv step that would save from a pull request', () => {
+		const missing = `unit.yml: job suite has a setup-uv step without \`${UV_SAVE_CACHE}\` or \`enable-cache: false\` under its \`with:\`: "uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0". A pull request would save a cache only it can restore`;
+		assert.deepEqual(problems(cached('          enable-cache: true')), [missing]);
+		assert.deepEqual(
+			problems(
+				edit(
+					filtered(),
+					step,
+					`      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d\n${step}`
+				)
+			),
+			[missing.replace(' # v10.4.0', '')]
+		);
+		for (const other of [
+			"save-cache: ${{ github.ref != 'refs/heads/main' }}",
+			"save-cache: ${{ github.event_name == 'push' }}",
+			'save-cache: auto',
+			'save-cache: true',
+			`# ${UV_SAVE_CACHE}`,
+		])
+			assert.ok(
+				unsaved(cached(`          enable-cache: true\n          ${other}`)).length === 1,
+				other
+			);
+		// UV_SAVE_CACHE or enable-cache: false outside `with:` does not count.
+		const outside = cached(
+			`          enable-cache: true\n        env:\n          ${UV_SAVE_CACHE}`
+		);
+		assert.equal(unsaved(outside).length, 1);
+		assert.equal(told(outside).length, 1);
+		const disabledInEnv = cached(
+			'          enable-cache: true\n        env:\n          enable-cache: false'
+		);
+		assert.equal(unsaved(disabledInEnv).length, 1);
+		// A second unprotected setup-uv step in the same job is still reported.
+		const twoSteps = edit(
+			cached(),
+			step,
+			`      - name: Second uv\n        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0\n        with:\n          enable-cache: true\n${step}`
+		);
+		assert.equal(unsaved(twoSteps).length, 1);
+	});
+
+	it('still names every other read of the ref in a job that uses setup-uv', () => {
+		assert.equal(
+			told(
+				edit(cached(), step, `      - if: github.ref == 'refs/heads/main'\n        run: make test`)
+			).length,
+			1
+		);
+		// UV_SAVE_CACHE under another action's `with:` is not exempt.
+		const elsewhere = edit(
+			filtered(),
+			step,
+			`      - uses: actions/cache@v4\n        with:\n          ${UV_SAVE_CACHE}\n          path: .venv\n${step}`
+		);
+		assert.deepEqual(told(elsewhere), [
+			`unit.yml: job suite can tell a pull request from its merge group: "${UV_SAVE_CACHE}". Drop that, or list the job in PULL_REQUEST_ONLY with its reason`,
+		]);
+		// Nor does embedding astral-sh/setup-uv@ in another step's payload spoof the exemption.
+		const spoofed = edit(
+			filtered(),
+			step,
+			`      - uses: ./custom-action\n        with:\n          ${UV_SAVE_CACHE}\n          payload: |\n            uses: astral-sh/setup-uv@v10\n${step}`
+		);
+		assert.equal(told(spoofed).length, 1, problems(spoofed).join('\n'));
+		// Disabling cache does not exempt an unrelated ref read in save-cache.
+		const bogus = cached(
+			"          enable-cache: false\n          save-cache: ${{ github.ref != 'refs/heads/main' }}"
+		);
+		assert.equal(told(bogus).length, 1);
+	});
+
+	it('detects case-varied setup-uv and rust-cache action references', () => {
+		const mixedUv = edit(
+			filtered(),
+			step,
+			`      - name: Set up uv\n        uses: Astral-Sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d\n        with:\n          enable-cache: true\n${step}`
+		);
+		assert.equal(unsaved(mixedUv).length, 1, problems(mixedUv).join('\n'));
+		const mixedRust = edit(
+			filtered(),
+			step,
+			`      - name: Cache cargo\n        uses: swatinem/Rust-Cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0\n        with:\n          workspaces: unit\n${step}`
+		);
+		assert.equal(
+			problems(mixedRust).filter((problem) => /rust-cache step/.test(problem)).length,
+			1,
+			problems(mixedRust).join('\n')
+		);
+	});
+
+	it('rejects block-scalar enable-cache false inside another setup-uv input', () => {
+		const smuggled = edit(
+			filtered(),
+			step,
+			`      - name: Set up uv\n        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0\n        with:\n         enable-cache: true\n         cache-dependency-glob: |\n          enable-cache: false\n${step}`
+		);
+		assert.equal(unsaved(smuggled).length, 1, problems(smuggled).join('\n'));
+	});
+
+	it('rejects block-scalar save-cache inside another setup-uv input and flags its ref read', () => {
+		const smuggled = edit(
+			filtered(),
+			step,
+			`      - name: Set up uv\n        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0\n        with:\n         cache-suffix: |\n          ${UV_SAVE_CACHE}\n${step}`
+		);
+		assert.equal(unsaved(smuggled).length, 1, problems(smuggled).join('\n'));
+		assert.equal(told(smuggled).length, 1, problems(smuggled).join('\n'));
+	});
+
+	it('detects setup-uv steps referenced via YAML alias or mixed case', () => {
+		const aliased = edit(
+			`x-uv: &uv astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d\n${filtered()}`,
+			step,
+			`      - name: Set up uv\n        uses: *uv\n        with:\n          enable-cache: true\n${step}`
+		);
+		assert.equal(unsaved(aliased).length, 1, problems(aliased).join('\n'));
+		const mixed = edit(
+			filtered(),
+			step,
+			`      - name: Set up uv\n        uses: astral-sh/Setup-UV@1db35dd8eee11c5894872e0b383ae6c406cf738d\n        with:\n          enable-cache: true\n${step}`
+		);
+		assert.equal(unsaved(mixed).length, 1, problems(mixed).join('\n'));
+	});
+
+	it('accepts a trailing comment on with in a setup-uv step', () => {
+		const commented = edit(
+			filtered(),
+			step,
+			`      - name: Set up uv\n        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0\n        with: # Cache options\n          enable-cache: false\n${step}`
+		);
+		assert.deepEqual(problems(commented), []);
+	});
+
+	it('does not exempt ref reads reached through or exported by YAML anchors or aliases', () => {
+		// Another step's `env: &evil` aliased into `setup-uv`'s `with: *evil` must still trip settingApart.
+		const envToWith = edit(
+			filtered(),
+			step,
+			`      - run: make test\n        env: &evil\n          ${UV_SAVE_CACHE}\n      - name: Set up uv\n        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0\n        with: *evil`
+		);
+		assert.equal(told(envToWith).length, 1, problems(envToWith).join('\n'));
+		// Same for `Swatinem/rust-cache` with `env: &evil` / `with: *evil`.
+		const rustEnvToWith = edit(
+			filtered(),
+			step,
+			`      - run: make test\n        env: &evil\n          ${SAVE_IF}\n      - name: Cache cargo\n        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3\n        with: *evil`
+		);
+		assert.equal(told(rustEnvToWith).length, 1, problems(rustEnvToWith).join('\n'));
+		// Anchoring `with: &uv_with` on `setup-uv` and reusing it in another step's `env: *uv_with` must trip settingApart.
+		const withToEnv = edit(
+			filtered(),
+			step,
+			`      - name: Set up uv\n        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0\n        with: &uv_with\n          enable-cache: true\n          ${UV_SAVE_CACHE}\n      - run: make test\n        env: *uv_with`
+		);
+		assert.equal(told(withToEnv).length, 1, problems(withToEnv).join('\n'));
+		// Anchoring the scalar value `save-cache: &sc ...` and reusing `*sc` in `env:` must also trip settingApart.
+		const scalarAnchor = edit(
+			filtered(),
+			step,
+			`      - name: Set up uv\n        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0\n        with:\n          enable-cache: true\n          save-cache: &sc \${{ github.ref == 'refs/heads/main' }}\n      - run: make test\n        env:\n          LEAK: *sc`
+		);
+		assert.equal(told(scalarAnchor).length, 1, problems(scalarAnchor).join('\n'));
+	});
+
+	it('names a setup-uv step it cannot place instead of passing it', () => {
+		const unplaced = (text) =>
+			problems(text).filter((problem) =>
+				/outside a step's own `uses:`, where this check cannot read it/.test(problem)
+			);
+		for (const to of [
+			`${step}\n      - { uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d }`,
+			`${step}\n      - name: uv\n        uses: >-\n          astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d`,
+		])
+			assert.equal(unplaced(edit(filtered(), step, to)).length, 1, to);
+		assert.deepEqual(
+			problems(
+				edit(
+					filtered(),
+					step,
+					`      # astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d\n${step}`
+				)
+			),
+			[]
+		);
+	});
+
+	it("holds in this repository's workflows, every queued setup-uv step counted", () => {
+		const workflows = readWorkflows(root);
+		let uvSteps = 0;
+		for (const [, text] of Object.entries(workflows)) {
+			if (!readWorkflow(text).triggers.has('merge_group')) continue;
+			uvSteps += text.split(/^(?: {6}- | {8})uses:\s*['"]?astral-sh\/setup-uv@/m).length - 1;
+		}
+		assert.ok(uvSteps >= 10, `${uvSteps} queued setup-uv steps read`);
 		assert.deepEqual(mergeGroupProblems(workflows), []);
 	});
 });

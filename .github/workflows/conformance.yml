@@ -136,6 +136,7 @@ jobs:
         with:
           python-version: '3.12'
           enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-dependency-glob: packages/examples/todo/backends/python/uv.lock
 
       - name: Build
