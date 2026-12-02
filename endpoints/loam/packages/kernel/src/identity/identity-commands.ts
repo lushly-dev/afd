@@ -18,6 +18,9 @@ import {
 	type LoamAuthAdapter,
 	MEMBER_PROVIDER_COMMANDS,
 	OWNER_COMMANDS,
+	PROVIDER_RETRY,
+	providerFailure,
+	REAUTH_SUGGESTION,
 } from './member-commands.js';
 
 /**
@@ -33,6 +36,8 @@ export const HUMAN_COMMANDS: readonly string[] = Object.freeze([
 	'storage-persistence-get',
 	'workspace-export',
 	'account-update',
+	'account-delete',
+	'account-export',
 	'account-passkey-list',
 	'account-passkey-add',
 	'account-passkey-rename',
@@ -129,8 +134,7 @@ const KEPT: ReadonlySet<string> = new Set([
 ]);
 
 const SUGGESTIONS: Readonly<Record<string, string>> = {
-	REAUTH_REQUIRED:
-		'Sign in with a passkey again, then retry within five minutes: this needs a fresh session made by a passkey',
+	REAUTH_REQUIRED: REAUTH_SUGGESTION,
 	SESSION_NOT_FOUND: 'List your sessions with session-list and name one of them',
 	PASSKEY_NOT_FOUND: 'List your passkeys with account-passkey-list and name one of them',
 	PASSKEY_CANCELLED: 'Try again, and complete the passkey prompt',
@@ -179,50 +183,14 @@ export function createIdentityCommands(deps: IdentityCommandsDeps) {
 		withMockCapabilities(auth as MockAuthAdapter);
 	}
 	const fail = (code: string, message: string, retryable = false): CommandResult<never> =>
-		kit.kernelFailure(
-			code as LoamKernelErrorCode,
-			message,
-			SUGGESTIONS[code] ?? 'Try again in a moment; the sign-in provider did not answer',
-			{ retryable }
-		);
-	/** A provider's or an adapter's failure as the kernel answers it: its own code where it has one (15). */
-	/**
-	 * A provider's answer the kernel does not map (the review of step 4's N1): a definite refusal, a 4xx, is not
-	 * retryable; an outage (a 5xx, or no answer at all), a timeout (408) or a rate limit (429) is.
-	 */
-	const providerFailure = (cause: unknown, text: string): CommandResult<never> => {
-		const { status, retryAfter } = (cause ?? {}) as { status?: unknown; retryAfter?: unknown };
-		// A timeout (408) or a rate limit (429) is worth trying again, after `X-Retry-After` where it says (IMPROVEMENT 2).
-		if (status === 408 || status === 429) {
-			return kit.kernelFailure(
-				'IDENTITY_PROVIDER_UNAVAILABLE',
-				text,
-				typeof retryAfter === 'number' && Number.isFinite(retryAfter)
-					? `The sign-in provider asked for a pause; try again in ${retryAfter} seconds`
-					: 'The sign-in provider asked for a pause; try again in a moment',
-				{
-					retryable: true,
-					...(typeof retryAfter === 'number' && Number.isFinite(retryAfter)
-						? { details: { retryAfter } }
-						: {}),
-				}
-			);
-		}
-		const refused = typeof status === 'number' && status >= 400 && status < 500;
-		return refused
-			? kit.kernelFailure(
-					'IDENTITY_PROVIDER_UNAVAILABLE',
-					text,
-					'The sign-in provider refused this request; read its message, then change the request',
-					{ retryable: false }
-				)
-			: fail('IDENTITY_PROVIDER_UNAVAILABLE', text, true);
-	};
+		kit.kernelFailure(code as LoamKernelErrorCode, message, SUGGESTIONS[code] ?? PROVIDER_RETRY, {
+			retryable,
+		});
 	const refusal = (cause: unknown): CommandResult<never> => {
 		const { code, message } = (cause ?? {}) as { code?: unknown; message?: unknown };
 		const text = typeof message === 'string' ? message : 'The sign-in provider refused the request';
 		if (typeof code === 'string' && KEPT.has(code)) return fail(code, text);
-		return providerFailure(cause, text);
+		return providerFailure(kit.kernelFailure, cause, text);
 	};
 	const unsupported = (): CommandResult<never> =>
 		fail(

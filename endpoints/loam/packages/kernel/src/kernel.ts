@@ -281,6 +281,8 @@ export interface KernelParts extends InboundParts {
 	) => Promise<CommandResult>;
 	/** A gated kernel's: `agent-member-settle` with `PROVIDER_HOOK_FIELDS`, journaled as `actor` (phase 3's A4, A8). */
 	readonly runProviderHook?: (input: unknown, actor?: Actor) => Promise<CommandResult>;
+	/** A gated kernel's: reload cached `project` rows from `store` after an out-of-band server purge (D184, #2771). */
+	readonly reloadProjects?: () => Promise<void>;
 }
 
 /**
@@ -1219,9 +1221,10 @@ export async function createKernelParts(
 	 * a change is journaled in stage B, by `scope-set`.
 	 */
 	function chooseScope(slug?: string | null): void {
+		const ws = { workspace: workspace.id };
 		// The server sets the workspace without reading the adapter (9.5): it holds no active scope of anyone's.
 		if (gated) {
-			scope.setActive({ workspace: workspace.id });
+			scope.setActive(ws);
 			return;
 		}
 		const actor = sessionActor(options.auth, clock);
@@ -1230,8 +1233,8 @@ export async function createKernelParts(
 		// `null`: the URL names the workspace itself, so the persisted project is not entered (6.3).
 		const project = (
 			slug === null ? [] : [slug && scope.project(slug)?.id, state.scopeProject()]
-		).find((id) => id && scope.allows(actor, { workspace: workspace.id, project: id }));
-		scope.setActive(project ? { workspace: workspace.id, project } : { workspace: workspace.id });
+		).find((id) => id && scope.allows(actor, { ...ws, project: id }));
+		scope.setActive(project ? { ...ws, project } : ws);
 	}
 
 	setAppCommands([]);
@@ -1265,17 +1268,14 @@ export async function createKernelParts(
 	// has no stage A person: it reads neither a persona nor an appearance (9.5).
 	const who = gated ? undefined : personOf({ actor: sessionActor(options.auth, clock) });
 	if (who !== undefined) {
-		const active = (
-			await options.store
-				.get<{ value?: { active?: unknown } }>('settings', `loam.persona~${who}`)
-				.catch(() => null)
-		)?.value?.active;
+		const read = async (id: string) =>
+			(await options.store.get<{ value?: unknown }>('settings', id).catch(() => null))?.value;
+		const active = ((await read(`loam.persona~${who}`)) as { active?: unknown } | undefined)
+			?.active;
 		if (typeof active === 'string' && active !== 'default') personas.set(who, active);
 		// Phase 4's settings (its 3.6): stage A paints from the person's `loam.settings`, and in `provider` mode, signed
 		// out, from `loam.appearance.last`. Read as the persona is, from the view-state store's table; a read that fails is
 		// none.
-		const read = async (id: string) =>
-			(await options.store.get<{ value?: unknown }>('settings', id).catch(() => null))?.value;
 		const signedIn = person();
 		if (!provider || signedIn !== undefined) {
 			const id = provider ? personalRecordId('loam.settings', signedIn) : 'loam.settings';
@@ -1356,7 +1356,9 @@ export async function createKernelParts(
 		},
 		runBoot,
 		...(server && principals
-			? server.serverCalls(principals, execute as never, PROVIDER_HOOK_FIELDS)
+			? server.serverCalls(principals, execute as never, PROVIDER_HOOK_FIELDS, () =>
+					scope.projects.load(options.store)
+				)
 			: {}),
 		// Phase 6's, so `late/` builds it: before stage B has rebuilt `current`, nothing is served. A server's call
 		// reaches this page's listeners as a call made here does (documents specification, 5.4).

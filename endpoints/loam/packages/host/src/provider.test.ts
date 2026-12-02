@@ -197,6 +197,8 @@ const SERVED: Record<string, string> = {
 	'/loam/recover/oidc/start': "5.7: single sign-on's ceremony",
 	'/loam/recover/oidc/complete': "5.7: single sign-on's ceremony",
 	'/loam/account': "5.1: the person's own account",
+	'/loam/account/export': "D184: the person's own export; fresh passkey session, no secrets",
+	'/loam/account/delete': 'D184: self-deletion; fresh passkey session, refuses sole owner',
 	'/loam/members': '7.2: emails to an owner only',
 	'/loam/invitations': "5.3: the person's own",
 	'/organization/create': '7.5: refused',

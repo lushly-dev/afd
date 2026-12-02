@@ -242,9 +242,38 @@ describe('the journal', () => {
 		expect(signIn?.command).toBe('auth-sign-in');
 		expect(signIn?.input).toEqual({ method: 'credentials', email: 'person@example.com' });
 		expect(JSON.stringify(signIn)).not.toContain('hunter2');
-		expect(next?.actor).toMatchObject({ kind: 'human', label: 'person' });
+		// D184: human journal entries carry an opaque id, never a mutable display name.
+		expect(next?.actor).toMatchObject({ kind: 'human' });
+		expect(typeof next?.actor?.id).toBe('string');
+		expect(next?.actor && 'label' in next.actor).toBe(false);
 		expect((await k.call('auth-session-get')).data).toMatchObject({ status: 'authenticated' });
 		expect((await k.call('auth-sign-out')).success).toBe(true);
+	});
+
+	it('D184: strips human actor.label from journal records while preserving agent actor.label', () => {
+		const base = {
+			timestamp: '2026-01-01T00:00:00.000Z',
+			contextDigest: { hash: 'sha256:0' },
+			command: 'layout-get',
+			input: {},
+			result: { success: true },
+			durationMs: 0,
+		};
+		const human = {
+			...base,
+			actor: { kind: 'human' as const, id: 'usr_abc', label: 'Alice Smith' },
+		};
+		const redactedHuman = redactJournalRecord(human);
+		expect(redactedHuman.actor).toEqual({ kind: 'human', id: 'usr_abc' });
+		expect(JSON.stringify(redactedHuman)).not.toContain('Alice Smith');
+		// Original record is untouched.
+		expect(human.actor.label).toBe('Alice Smith');
+
+		const agent = {
+			...base,
+			actor: { kind: 'agent' as const, id: 'agt_123', label: 'Reviewer' },
+		};
+		expect(redactJournalRecord(agent)).toBe(agent);
 	});
 
 	it('runs every shell command signed out', async () => {

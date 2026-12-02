@@ -53,6 +53,8 @@ export const SIGNED_OUT_COMMANDS = [
 export const MEMBER_EXEMPT_COMMANDS = [
 	'account-get',
 	'account-update',
+	'account-export',
+	'account-delete',
 	'account-passkey-list',
 	'account-passkey-add',
 	'account-passkey-rename',

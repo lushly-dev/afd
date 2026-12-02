@@ -303,6 +303,10 @@ export async function createLateParts(
 			presentationOf: (person) => persona.presentationOf(person),
 			activeOf: async (person) => (await persona.recordOf(person))?.id ?? 'default',
 		},
+		lifecycle: {
+			deps,
+			clearStagedSaves: pagehideSaves.purge,
+		},
 	});
 	/** `appearance-set`'s handler, once the commands are built: `persona-set` applies a persona's through it (6.2). */
 	let appearance: ZodCommandDefinition | undefined;

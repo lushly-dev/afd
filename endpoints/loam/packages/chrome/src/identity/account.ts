@@ -372,7 +372,25 @@ export class LoamAccountSection extends AccountElement {
 				)
 			);
 		}
+		const runProfile = (op: 'exportProfileData' | 'deleteProfileAccount') => async () => {
+			const mod = await import('./profile-lifecycle.js');
+			await mod[op]({
+				kernel,
+				root: this.shadowRoot as ShadowRoot,
+				confirm: confirmIn,
+				fresh: (k, cmd, input) => this.#fresh(k, cmd, input),
+				say: (text) => this.#say(text),
+				failed: (answer) => this.#failed(answer),
+			});
+		};
+		const actions = [
+			button('Export my data', runProfile('exportProfileData')),
+			...(this.provider
+				? [button('Delete account', runProfile('deleteProfileAccount'), { class: 'action danger' })]
+				: []),
+		];
 		nodes.push(
+			el('div', { class: 'row' }, ...actions),
 			el(
 				'p',
 				{ class: 'note' },

@@ -300,15 +300,12 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		await editorIdle(page);
 		const [olu] = await tabsOf(page);
 		expect([olu?.id, olu?.document, olu?.dirty]).toEqual([bea?.id, alpha, false]);
+		const beaId = site.authHost?.people['bea@example.com'] as string;
 		const saves = async () =>
 			(await journal(page))
 				.slice(from)
 				.filter((entry) => entry.command === 'notes-content-set')
-				.map((entry) => [
-					entry.actor?.label,
-					entry.success,
-					(entry.input as { text?: string }).text,
-				]);
+				.map((entry) => [entry.actor?.id, entry.success, (entry.input as { text?: string }).text]);
 		expect(await saves()).toEqual([]);
 		// The editor Olu sees is his, of the saved note: Bea's draft is off the page.
 		await expect
@@ -320,7 +317,7 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		await signIn(page, 'bea@example.com');
 		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
-		expect(await saves()).toEqual([['Bea', true, 'Draft']]);
+		expect(await saves()).toEqual([[beaId, true, 'Draft']]);
 		expect((await tabsOf(page)).map((tab) => [tab.id, tab.document, tab.dirty])).toEqual([
 			[bea?.id, alpha, false],
 		]);
@@ -401,16 +398,13 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 				(parking?.size ?? 0) === 0
 			);
 		});
+		const beaId = site.authHost?.people['bea@example.com'] as string;
 		const saves = async () =>
 			(await journal(page))
 				.slice(from)
 				.filter((entry) => entry.command === 'notes-content-set')
-				.map((entry) => [
-					entry.actor?.label,
-					entry.success,
-					(entry.input as { text?: string }).text,
-				]);
-		await expect.poll(saves).toEqual([['Bea', true, 'Draft']]);
+				.map((entry) => [entry.actor?.id, entry.success, (entry.input as { text?: string }).text]);
+		await expect.poll(saves).toEqual([[beaId, true, 'Draft']]);
 		// Release `#render`: `#showFrame` misses `#parking` and creates a fresh frame while `tab.dirty` is still true.
 		await page.evaluate(() =>
 			(window as unknown as { releaseTypes?: () => void }).releaseTypes?.()
@@ -469,15 +463,12 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		await signIn(page, 'olu@example.com');
 		await releaseSaves(page);
 		await editorIdle(page);
+		const beaId = site.authHost?.people['bea@example.com'] as string;
 		const saves = async () =>
 			(await journal(page))
 				.slice(from)
 				.filter((entry) => entry.command === 'notes-content-set')
-				.map((entry) => [
-					entry.actor?.label,
-					entry.success,
-					(entry.input as { text?: string }).text,
-				]);
+				.map((entry) => [entry.actor?.id, entry.success, (entry.input as { text?: string }).text]);
 		expect(await saves()).toEqual([]);
 		// Refused as SESSION_CHANGED, Bea's draft raises no "not saved" toast to Olu (#3280).
 		expect(await page.evaluate(() => (window as HeldSaves).refused)).toBe('SESSION_CHANGED');
@@ -486,7 +477,7 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		await signIn(page, 'bea@example.com');
 		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
-		expect(await saves()).toEqual([['Bea', true, 'Draft']]);
+		expect(await saves()).toEqual([[beaId, true, 'Draft']]);
 		expect(await notSavedToasts(page, from)).toBe(0);
 		const trash = (await agentCall(page, 'document-trash', { document: alpha })) as {
 			success: boolean;
@@ -625,18 +616,19 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
 		expect(await lifecycleSize(page, 11)).toBe(1);
+		const beaId = site.authHost?.people['bea@example.com'] as string;
 		const saves = async () =>
 			(await journal(page))
 				.slice(from)
 				.filter((entry) => entry.command === 'notes-content-set' && entry.success)
-				.map((entry) => [entry.actor?.label, (entry.input as { text?: string }).text]);
+				.map((entry) => [entry.actor?.id, (entry.input as { text?: string }).text]);
 		expect(await saves()).toEqual([]);
 		await signOut(page);
 		await signIn(page, 'bea@example.com');
 		await expect.poll(() => lifecycleSize(page, 11)).toBe(0);
 		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
-		expect(await saves()).toEqual([['Bea', 'Draft']]);
+		expect(await saves()).toEqual([[beaId, 'Draft']]);
 		await mustCall(page, 'scope-set', { project: null });
 		await editorIdle(page);
 		const trash = (await agentCall(page, 'document-trash', { document: alpha })) as {
@@ -687,15 +679,12 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 				)
 			)
 			.toMatchObject({ success: false, error: { code: 'SESSION_CHANGED' } });
+		const beaId = site.authHost?.people['bea@example.com'] as string;
 		const writes = async () =>
 			(await journal(page))
 				.slice(from)
 				.filter((entry) => entry.command === 'sheet-write')
-				.map((entry) => [
-					entry.actor?.label,
-					entry.success,
-					(entry.input as { text?: string }).text,
-				]);
+				.map((entry) => [entry.actor?.id, entry.success, (entry.input as { text?: string }).text]);
 		expect(await writes()).toEqual([]);
 		await editorIdle(page);
 		// Its refusal reaches the chrome as a channel error with no string code, and raises no "not saved" toast to Olu (#3280).
@@ -704,7 +693,7 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		await signIn(page, 'bea@example.com');
 		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
-		await expect.poll(writes).toEqual([['Bea', true, 'Bea draft']]);
+		await expect.poll(writes).toEqual([[beaId, true, 'Bea draft']]);
 		expect(await notSavedToasts(page, from)).toBe(0);
 		const trash = (await agentCall(page, 'document-trash', { document: sheet })) as {
 			success: boolean;
@@ -782,11 +771,12 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		await mustCall(page, 'scope-set', { project: 'elsewhere' });
 		await editorIdle(page);
 		expect(await lifecycleSize(page, 10)).toBe(1);
+		const beaId = site.authHost?.people['bea@example.com'] as string;
 		const saves = async () =>
 			(await journal(page))
 				.slice(from)
 				.filter((entry) => entry.command === 'notes-content-set' && entry.success)
-				.map((entry) => [entry.actor?.label, (entry.input as { text?: string }).text]);
+				.map((entry) => [entry.actor?.id, (entry.input as { text?: string }).text]);
 		expect(await saves()).toEqual([]);
 		// Bea returns while `hello` still shows: the `#here` guard skips the second `#whenShown` and saves at once.
 		await signOut(page);
@@ -801,7 +791,7 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 		await expect.poll(() => lifecycleSize(page, 10)).toBe(0);
 		await expect.poll(() => lifecycleSize(page, 3)).toBe(0);
 		await editorIdle(page);
-		expect(await saves()).toEqual([['Bea', 'Draft']]);
+		expect(await saves()).toEqual([[beaId, 'Draft']]);
 		await mustCall(page, 'scope-set', { project: null });
 		await editorIdle(page);
 		const trash = (await agentCall(page, 'document-trash', { document: alpha })) as {

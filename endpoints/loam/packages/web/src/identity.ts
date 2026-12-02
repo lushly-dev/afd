@@ -71,6 +71,8 @@ const ACCOUNT_METHODS: Readonly<Record<keyof LoamAccountAccessV1, true>> = {
 	disconnectAgent: true,
 	updateAgent: true,
 	removeAgent: true,
+	deleteAccount: true,
+	exportAccount: true,
 };
 
 /**

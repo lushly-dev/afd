@@ -61,6 +61,8 @@ beforeAll(async () => {
 				{ email: 'eve@example.com', name: 'Eve', role: null, password: PASSWORD },
 				// Signed in by E11's keyboard revocation alone, on two devices, so its other session is known.
 				{ email: 'fay@example.com', name: 'Fay', role: 'member', password: PASSWORD },
+				// Used by D184's account export and self-deletion test alone.
+				{ email: 'gus@example.com', name: 'Gus', role: 'member', password: PASSWORD },
 			],
 			// For the OAuth login page's single sign-on (E20).
 			clients: [{ name: 'Claude Code', redirect: 'http://127.0.0.1:9/callback' }],
@@ -550,6 +552,81 @@ async function tabTo(
 	throw new Error(`${what} was not reached in ${max} presses of Tab`);
 }
 const named = (label: string) => (at: { label: string }) => at.label === label;
+
+describe('D184 (#2771): account export and self-deletion from the profile tab', () => {
+	it('exports account data as JSON without secrets, refuses sole owner deletion, and deletes a member account after confirmation', async () => {
+		// 1. Sole owner Olu sees the confirmation modal and gets refused MEMBER_LAST_OWNER without signing out.
+		const owner = await open();
+		await signIn(owner.page, 'olu@example.com');
+		await kernelCall(owner.page, 'section-open', { section: 'account' });
+		const ownerSection = shadow(owner.page, 'loam-main loam-account-section');
+		await expect
+			.poll(() => ownerSection.getByRole('button', { name: 'Delete account' }).isVisible())
+			.toBe(true);
+		await ownerSection.getByRole('button', { name: 'Delete account' }).click();
+		const ownerModal = ownerSection.locator('dialog[open]');
+		await expect.poll(() => ownerModal.isVisible()).toBe(true);
+		expect(await ownerModal.textContent()).toContain('Deleted user');
+		await ownerModal.getByRole('button', { name: 'Delete account' }).click();
+		await expect
+			.poll(() => ownerSection.locator('.status').textContent())
+			.toContain('Make another member an owner first');
+		expect(await accountOf(owner.page)).not.toBe('');
+
+		// 2. Regular member Gus adds a passkey, exports data (re-authenticating via passkey), and deletes their account.
+		const member = await open();
+		await addVirtualAuthenticator(member.page, { userVerified: true });
+		await signIn(member.page, 'gus@example.com');
+		await kernelCall(member.page, 'section-open', { section: 'account' });
+		const section = shadow(member.page, 'loam-main loam-account-section');
+		await expect
+			.poll(() => section.getByRole('button', { name: 'Export my data' }).isVisible())
+			.toBe(true);
+		expect(await axe(member.page)).toEqual([]);
+
+		// Add a passkey so Gus's password session must step up via passkey on export and delete.
+		expect(
+			(await kernelCall(member.page, 'account-passkey-add', { name: 'Gus Key' })) as {
+				success: boolean;
+			}
+		).toMatchObject({ success: true });
+
+		const downloadPromise = member.page.waitForEvent('download');
+		await section.getByRole('button', { name: 'Export my data' }).click();
+		const download = await downloadPromise;
+		expect(download.suggestedFilename()).toBe('loam-account-export.json');
+		const stream = await download.createReadStream();
+		const chunks: Buffer[] = [];
+		for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+		const exportedText = Buffer.concat(chunks).toString('utf8');
+		const exported = JSON.parse(exportedText) as {
+			format: string;
+			version: number;
+			provider: { account: { email: string }; passkeys: Array<{ name: string | null }> };
+		};
+		expect(exported.format).toBe('loam-account-export');
+		expect(exported.version).toBe(1);
+		expect(exported.provider.account.email).toBe('gus@example.com');
+		expect(exported.provider.passkeys.some((p) => p.name === 'Gus Key')).toBe(true);
+		expect(exportedText).not.toContain(PASSWORD);
+		await expect
+			.poll(() => section.locator('.status').textContent())
+			.toBe('Your account data has been exported.');
+
+		// Delete Gus's account through the confirmation modal.
+		await section.getByRole('button', { name: 'Delete account' }).click();
+		const modal = section.locator('dialog[open]');
+		await expect.poll(() => modal.isVisible()).toBe(true);
+		await modal.getByRole('button', { name: 'Delete account' }).click();
+		await expect.poll(() => accountOf(member.page)).toBe('');
+		const remaining = host()
+			.db()
+			.prepare('SELECT count(*) AS n FROM user WHERE email = ?')
+			.get('gus@example.com') as { n: number };
+		expect(remaining.n).toBe(0);
+		expect(member.violations).toEqual([]);
+	});
+});
 
 describe('P3-E11: the account section by keyboard and under axe', () => {
 	it('P3-E11: signs in by keyboard: the dialog from main, the email and password typed, Enter', async () => {

@@ -11,12 +11,9 @@ import type { JournalRecord } from '@lushly-dev/afd-core';
 /** `replayJournal`'s mark (afd-server's `JOURNAL_REPLAY`, a registered symbol): the journal rewinds the tape there. */
 export const JOURNAL_REPLAY = Symbol.for('@lushly-dev/afd-server/journal-replay');
 
-/** The `call` of a unit's submit's trace ends with this (the `late-copilot` chunk's `UNIT_TRACE_SUFFIX`). */
-const UNIT_SUBMIT = '~unit';
-
 const unitSubmit = (record: JournalRecord): boolean => {
 	const call = (record.context?.trace as { call?: unknown } | undefined)?.call;
-	return typeof call === 'string' && call.endsWith(UNIT_SUBMIT);
+	return typeof call === 'string' && call.endsWith('~unit');
 };
 
 const marked = (value: unknown): boolean =>
@@ -38,6 +35,7 @@ export const UNJOURNALED_COMMANDS: readonly string[] = Object.freeze([
 	'shell-save',
 	'shell-project-switcher',
 	'workspace-export',
+	'account-export',
 	'storage-persistence-get',
 	'palette-search',
 	'scope-get',
@@ -71,30 +69,13 @@ export function journalsCommand(
 	context?: JournalFilterContext,
 	unjournaled: readonly string[] = UNJOURNALED_COMMANDS
 ): boolean {
-	if (command === 'notification-list') {
-		return (
-			context?.interface === 'agent' ||
-			context?.interface === 'mcp' ||
-			context?.actor?.kind === 'agent' ||
-			typeof context?.caller === 'string'
-		);
-	}
-	return !unjournaled.includes(command);
+	return command === 'notification-list'
+		? context?.interface === 'agent' ||
+				context?.interface === 'mcp' ||
+				context?.actor?.kind === 'agent' ||
+				typeof context?.caller === 'string'
+		: !unjournaled.includes(command);
 }
-
-/** Whether a `notification-list` result carries a unit marker inside any listed confirmation outcome (#2105). */
-const listedUnit = (data: unknown): boolean => {
-	const notices = (data as { notifications?: unknown } | undefined)?.notifications;
-	return (
-		Array.isArray(notices) &&
-		notices.some((notice) =>
-			marked(
-				(notice as { confirmation?: { result?: { data?: unknown } } } | null | undefined)
-					?.confirmation?.result?.data
-			)
-		)
-	);
-};
 
 /**
  * A copilot call whose result carries a unit's marker, whatever then became of it: in its own data (the port's call, or
@@ -103,11 +84,20 @@ const listedUnit = (data: unknown): boolean => {
  */
 const unitResult = (record: JournalRecord): boolean => {
 	if (record.context?.trace === undefined) return false;
-	const data = (record.result as { data?: { result?: { data?: unknown } } } | undefined)?.data;
+	const data = (
+		record.result as { data?: { result?: { data?: unknown }; notifications?: unknown } } | undefined
+	)?.data;
 	return (
 		marked(data) ||
 		marked(data?.result?.data) ||
-		(record.command === 'notification-list' && listedUnit(data))
+		(record.command === 'notification-list' &&
+			Array.isArray(data?.notifications) &&
+			data.notifications.some((notice) =>
+				marked(
+					(notice as { confirmation?: { result?: { data?: unknown } } } | null | undefined)
+						?.confirmation?.result?.data
+				)
+			))
 	);
 };
 
@@ -126,22 +116,16 @@ function withoutAuthorizeQuery(record: JournalRecord): JournalRecord {
 		const details = shaped?.details;
 		if (shaped?.code !== 'SIGN_IN_REDIRECT' || typeof details?.url !== 'string') return warning;
 		changed = true;
-		return { ...(warning as object), details: { ...details, url: authorizeBase(details.url) } };
+		let url = 'withheld';
+		try {
+			const p = new URL(details.url);
+			if (p.protocol === 'https:' || p.protocol === 'http:') url = p.origin + p.pathname;
+		} catch {}
+		return { ...(warning as object), details: { ...details, url } };
 	});
 	return changed
 		? ({ ...record, result: { ...record.result, warnings: cut } } as JournalRecord)
 		: record;
-}
-
-/** An `http:` or `https:` URL less its query and fragment; any other, or one that does not parse, withheld whole. */
-function authorizeBase(url: string): string {
-	try {
-		const parsed = new URL(url);
-		if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'withheld';
-		return `${parsed.origin}${parsed.pathname}`;
-	} catch {
-		return 'withheld';
-	}
 }
 
 /**
@@ -156,58 +140,50 @@ export function redactJournalRecord(
 	threw = false,
 	secret: boolean | undefined = false
 ): JournalRecord {
-	// A command that declares `secret` with no rule here for its secret (only `auth-sign-in`'s password has one) keeps
-	// its entry, but neither its input nor its result.
-	if (secret !== false && record.command !== 'auth-sign-in') {
-		return {
-			...record,
-			input: {},
-			result: { success: record.result.success },
-			...LOSSY,
-		} as unknown as JournalRecord;
+	// D184 (#2771): human journal entries keep the opaque person id and never store mutable display names in `actor.label`.
+	let clean = record;
+	const cmd = clean.command;
+	const { result } = clean;
+	if (clean.actor?.kind === 'human' && 'label' in clean.actor) {
+		const { label: _label, ...actor } = clean.actor;
+		clean = { ...clean, actor };
 	}
-	if (unitSubmit(record)) {
-		const { result } = record;
-		return {
-			...record,
+	const lossy = (patch?: object) => ({ ...clean, ...patch, ...LOSSY }) as unknown as JournalRecord;
+	// A command that declares `secret` with no rule here for its secret (only `auth-sign-in`'s password has one) keeps
+	// its entry, but neither its input nor its result. `account-export` also withholds its archive if forwarded by a wrapper.
+	if ((secret && cmd !== 'auth-sign-in') || cmd === 'account-export') {
+		return lossy({ input: {}, result: { success: result.success } });
+	}
+	if (unitSubmit(clean)) {
+		return lossy({
 			input: {},
 			// A server's own code could carry the text: a failure keeps the kernel's code alone.
 			result: {
 				success: result.success,
 				...(result.success ? {} : { error: { code: 'UNIT_SUBMIT_FAILED', message: '' } }),
 			},
-			...LOSSY,
-		} as unknown as JournalRecord;
+		});
 	}
-	if (unitResult(record)) {
-		return {
-			...record,
-			result: { success: record.result.success, data: { 'dev.loam/unit': 'withheld' } },
-			...LOSSY,
-		} as unknown as JournalRecord;
+	if (unitResult(clean)) {
+		return lossy({ result: { success: result.success, data: { 'dev.loam/unit': 'withheld' } } });
 	}
-	let clean = record;
-	if (record.command === 'auth-sign-in') {
-		const input = record.input;
+	if (cmd === 'auth-sign-in') {
+		const input = clean.input;
 		if (typeof input === 'object' && input !== null && 'password' in input) {
 			const { password: _password, ...rest } = input as Record<string, unknown>;
-			clean = { ...record, input: rest };
+			clean = { ...clean, input: rest };
 		}
 		clean = withoutAuthorizeQuery(clean);
 	}
 	// A handler or store throw caught by the journal as `COMMAND_EXECUTION_ERROR` cannot be reproduced by a healthy
 	// replay store, while a deterministic refusal explicitly returned by a handler stays replayable (#2300).
-	if (
-		threw &&
-		clean.result?.success === false &&
-		clean.result.error?.code === 'COMMAND_EXECUTION_ERROR'
-	) {
-		return { ...clean, ...LOSSY } as unknown as JournalRecord;
-	}
 	// A taint list over the journal's 4 KB context limit is omitted into `contextOmitted`; replay cannot reconstruct the
 	// gate's taint decision without it, so mark the entry unreplayable (#2325).
-	if (clean.contextOmitted?.includes('taint')) {
-		return { ...clean, ...LOSSY } as unknown as JournalRecord;
+	if (
+		(threw && result?.success === false && result.error?.code === 'COMMAND_EXECUTION_ERROR') ||
+		clean.contextOmitted?.includes('taint')
+	) {
+		return lossy();
 	}
 	return clean;
 }

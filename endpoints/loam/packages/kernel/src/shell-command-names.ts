@@ -87,6 +87,8 @@ export const SHELL_COMMAND_NAMES = [
 	// Step 4 (5.1, 5.3, 5.4, 7.2): the person's account and invitations, and the workspace's members.
 	'account-get',
 	'account-update',
+	'account-export',
+	'account-delete',
 	'account-invitation-list',
 	'account-invitation-accept',
 	'account-invitation-reject',

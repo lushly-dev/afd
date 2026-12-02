@@ -124,6 +124,8 @@ export type LateCommandDeps = ShellCommandDeps &
 		suspendOrder?(traceId: string): void;
 		/** Emit a kernel event to subscribers (cross-tab sync, #2108). */
 		emit?(event: KernelEvent): void;
+		/** The kernel's journal sink, optional for unit fixtures that omit it (D184, #2771). */
+		journal?: KernelOptions['journal'] | undefined;
 	} & Pick<ProjectSummaryDeps, 'summaries' | 'run' | 'deadlineMs'> &
 	/** What stage B reads of the apps, from the kernel's options (phase 2 specification, 2.2). */
 	Pick<KernelOptions, 'boot' | 'appsLoader' | 'deployment' | 'identityPorts' | 'overlayAnchors'>;

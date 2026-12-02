@@ -12,11 +12,14 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { oauthProviderAuthServerMetadata } from '@better-auth/oauth-provider';
 import {
+	type AccountDeletedV1,
 	createLoamAuthOptions,
+	drainPendingAccountCleanups,
 	type LoamOAuthConfig,
 	type LoamOidcProviderV1,
 	type MemberRemovedV1,
 	readBinding,
+	type ServerAccountExportSliceV1,
 } from '@lushly-dev/loam-identity';
 import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import type { ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
@@ -100,6 +103,14 @@ export interface HostProvider {
 	 * the kernel is open. Before that, or with none, a removal's settle is logged as failed and line 2 stays in force.
 	 */
 	hearRemovals(hook: ((event: MemberRemovedV1) => Promise<void>) | undefined): void;
+	/** The server kernel's account-deletion hook (D184, #2771): purges personal records, strips restricted project access, and settles sponsored agents. */
+	hearAccountDeleted(hook: ((event: AccountDeletedV1) => Promise<void>) | undefined): void;
+	/** The server kernel's account-export hook (D184, #2771): reads personal server records and own redacted journal entries. */
+	hearAccountExport(
+		hook: ((userId: string) => Promise<ServerAccountExportSliceV1>) | undefined
+	): void;
+	/** Drain any pending `loam_account_cleanup` rows left by an interrupted deletion (D184, #2771). */
+	drainAccountCleanups(): Promise<{ drained: number; failed: number }>;
 	close(): void;
 }
 
@@ -208,6 +219,8 @@ export async function openProvider(options: {
 		const shell = `${server.origin}${basePath}`;
 		const oidc = oidcProviders(server, secrets);
 		let removals: ((event: MemberRemovedV1) => Promise<void>) | undefined;
+		let accountDeleted: ((event: AccountDeletedV1) => Promise<void>) | undefined;
+		let accountExport: ((userId: string) => Promise<ServerAccountExportSliceV1>) | undefined;
 		const oauth = testOAuthConfig(options.testOAuth);
 		const authOptions = createLoamAuthOptions({
 			// Once per removal (A4): the server kernel's `agent-member-settle`, once it is open.
@@ -215,6 +228,16 @@ export async function openProvider(options: {
 				if (!removals)
 					throw new Error('The server kernel is not open: no agent member was settled');
 				await removals(event);
+			},
+			onAccountDeleted: async (event) => {
+				if (!accountDeleted)
+					throw new Error('The server kernel is not open: account cleanup did not run');
+				await accountDeleted(event);
+			},
+			onAccountExport: async (userId) => {
+				if (!accountExport)
+					throw new Error('The server kernel is not open: account export is unavailable');
+				return accountExport(userId);
 			},
 			baseURL: `${shell}${identity.path}`,
 			secret: secrets.auth,
@@ -238,6 +261,22 @@ export async function openProvider(options: {
 			auth,
 			hearRemovals(hook) {
 				removals = hook;
+			},
+			hearAccountDeleted(hook) {
+				accountDeleted = hook;
+			},
+			hearAccountExport(hook) {
+				accountExport = hook;
+			},
+			drainAccountCleanups() {
+				return drainPendingAccountCleanups(
+					adapter as never,
+					{
+						...(accountDeleted ? { onAccountDeleted: accountDeleted } : {}),
+						...(removals ? { onMemberRemoved: removals } : {}),
+					},
+					context.logger
+				);
 			},
 			path: `${basePath}${identity.path}`,
 			issuer: `${shell}${identity.path}`,

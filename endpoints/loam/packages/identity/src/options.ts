@@ -14,6 +14,7 @@ import type { BetterAuthOptions } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { genericOAuth } from 'better-auth/plugins/generic-oauth';
 import { organization } from 'better-auth/plugins/organization';
+import type { AccountDeletedV1, ServerAccountExportSliceV1 } from './account-lifecycle.js';
 import { membershipOf } from './binding.js';
 import { invitationMailer, JOIN_INVITATION_MS } from './enrolment.js';
 import { createOrganizationHooks, type MemberRemovedV1 } from './hooks.js';
@@ -86,6 +87,10 @@ export interface LoamAuthConfig {
 	 * The hosted server runs its kernel's `agent-member-settle` from it. A failure is logged and changes nothing else.
 	 */
 	onMemberRemoved?: (event: MemberRemovedV1) => Promise<void> | void;
+	/** The host's account-deletion hook (D184, #2771): runs after provider deletion commits. */
+	onAccountDeleted?: (event: AccountDeletedV1) => Promise<void> | void;
+	/** The host's account-export hook (D184, #2771): supplies personal server store + redacted journal entries. */
+	onAccountExport?: (userId: string) => Promise<ServerAccountExportSliceV1>;
 }
 
 /**
@@ -277,6 +282,8 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 		password,
 		oidc: oidc.map((provider) => provider.id),
 		...(config.onMemberRemoved ? { onMemberRemoved: config.onMemberRemoved } : {}),
+		...(config.onAccountDeleted ? { onAccountDeleted: config.onAccountDeleted } : {}),
+		...(config.onAccountExport ? { onAccountExport: config.onAccountExport } : {}),
 	};
 
 	return {

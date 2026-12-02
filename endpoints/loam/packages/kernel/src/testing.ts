@@ -731,7 +731,8 @@ export async function replayKernel(
 		// A `shell-open` or pack `palette-run` entry's result: answers offline replay when remote/pack assets are absent.
 		recordedResult(traceId) {
 			const entry = traceId === undefined ? undefined : byTrace.get(traceId);
-			if (entry?.command === 'shell-open') return entry.result;
+			if (entry?.command === 'shell-open' || entry?.command === 'account-delete')
+				return entry.result;
 			if (
 				entry?.command === 'palette-run' &&
 				typeof (entry.input as { command?: unknown } | undefined)?.command === 'string' &&
@@ -995,14 +996,16 @@ export async function replayKernel(
 						(context as Record<string, unknown>).principal = replayPrincipal;
 					}
 				} else if (
-					entry?.command === 'notification-act' &&
-					(entry as JournalEntry & { gateRefusal?: unknown }).gateRefusal !== undefined &&
+					((entry?.command === 'notification-act' &&
+						(entry as JournalEntry & { gateRefusal?: unknown }).gateRefusal !== undefined) ||
+						entry?.command === 'account-delete') &&
 					entry.actor?.kind === 'human' &&
 					typeof entry.actor.id === 'string'
 				) {
-					// A concurrent `session-settle` may have finished before `notification-act`, signing out the replay's
-					// `MockAuthAdapter` before `notification-act` replays (#2253). Restore `entry.actor.id` for the outer
-					// act so its handler runs and `nestedReplay` answers its nested action with the recorded gate refusal.
+					// A concurrent `session-settle` may have finished before `notification-act` (#2253) or
+					// `account-delete` (#2771, whose provider call signs out and triggers `session-settle` before the
+					// command returns), signing out the replay's `MockAuthAdapter` first. Restore `entry.actor.id`
+					// for this call so its handler replays its local effects cleanly.
 					const current = auth.getSession();
 					const currentId = current.status === 'authenticated' ? current.user.id : null;
 					if (currentId !== entry.actor.id) {

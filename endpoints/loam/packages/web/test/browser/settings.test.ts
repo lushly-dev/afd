@@ -789,4 +789,190 @@ describe('P4-E1: oversized settings section key-by-key fallback (#2099)', () => 
 			await rm(dir, { recursive: true, force: true });
 		}
 	});
+
+	it('paginates member-list past 200 members for Deleted user attribution and caches per session (#9)', async () => {
+		const { page } = await openShell(browser, site.origin);
+		await kernelCall(page, 'setting-set', {
+			section: 'hello.general',
+			key: 'signoff',
+			value: 'Cheers',
+			level: 'workspace',
+		});
+
+		const result = await page.evaluate(async () => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				shadowRoot: ShadowRoot;
+				kernel: {
+					call(
+						name: string,
+						input?: unknown,
+						options?: unknown
+					): Promise<{ success: boolean; data?: unknown }>;
+				};
+			};
+			const orig = shell.kernel.call.bind(shell.kernel);
+			const memberOffsets: number[] = [];
+			shell.kernel.call = async (name: string, input?: unknown, options?: unknown) => {
+				if (name === 'member-list') {
+					const offset = (input as { offset?: number } | undefined)?.offset ?? 0;
+					memberOffsets.push(offset);
+					const total = 205;
+					const count = offset === 0 ? 200 : Math.max(0, total - offset);
+					return {
+						success: true,
+						data: {
+							people: Array.from({ length: count }, (_, i) => ({
+								id: `u_${offset + i}`,
+								name: `Member ${offset + i}`,
+							})),
+							agents: [],
+							total,
+						},
+					};
+				}
+				const ans = await orig(name, input, options);
+				if (name === 'setting-list' && ans.success && ans.data) {
+					const data = ans.data as { values?: Array<{ key?: string; updatedBy?: string }> };
+					for (const row of data.values ?? []) {
+						if (row.key === 'signoff') row.updatedBy = 'deleted_person_id';
+					}
+				}
+				return ans;
+			};
+			try {
+				await orig('section-open', { section: 'settings', target: 'hello.general' });
+				await new Promise((r) => setTimeout(r, 150));
+				const fromText =
+					shell.shadowRoot
+						.querySelector('loam-settings-section')
+						?.shadowRoot?.querySelector('#from-signoff')?.textContent ?? '';
+				const callsAfterFirst = memberOffsets.length;
+				await orig('section-open', { section: 'settings', target: 'loam.appearance' });
+				await new Promise((r) => setTimeout(r, 100));
+				return {
+					fromText,
+					memberOffsets,
+					callsAfterFirst,
+					callsAfterSecond: memberOffsets.length,
+				};
+			} finally {
+				shell.kernel.call = orig;
+			}
+		});
+
+		expect(result.memberOffsets).toEqual([0, 200]);
+		expect(result.callsAfterSecond).toBe(result.callsAfterFirst);
+		expect(result.fromText).toContain('Deleted user');
+		expect(result.fromText).not.toContain('deleted_person_id');
+		await page.close();
+	});
+
+	it('discards in-flight member-list after actorChanged (#27)', async () => {
+		const { page } = await openShell(browser, site.origin);
+		await kernelCall(page, 'setting-set', {
+			section: 'hello.general',
+			key: 'signoff',
+			value: 'Cheers',
+			level: 'workspace',
+		});
+
+		const result = await page.evaluate(async () => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				shadowRoot: ShadowRoot;
+				kernel: {
+					call(
+						name: string,
+						input?: unknown,
+						options?: unknown
+					): Promise<{ success: boolean; data?: unknown }>;
+					subscribe(listener: (event: unknown) => void): () => void;
+				};
+			};
+			const origCall = shell.kernel.call.bind(shell.kernel);
+			const origSub = shell.kernel.subscribe.bind(shell.kernel);
+			const sectionListeners: Array<(event: unknown) => void> = [];
+			shell.kernel.subscribe = (listener: (event: unknown) => void) => {
+				sectionListeners.push(listener);
+				return origSub(listener);
+			};
+			let memberCalls = 0;
+			let firstStarted!: () => void;
+			const firstStartedPromise = new Promise<void>((r) => {
+				firstStarted = r;
+			});
+			let resolveFirst!: (ans: { success: boolean; data?: unknown }) => void;
+			const firstResponse = new Promise<{ success: boolean; data?: unknown }>((r) => {
+				resolveFirst = r;
+			});
+			shell.kernel.call = async (name: string, input?: unknown, options?: unknown) => {
+				if (name === 'member-list') {
+					memberCalls++;
+					if (memberCalls === 1) {
+						firstStarted();
+						return firstResponse;
+					}
+					return {
+						success: true,
+						data: {
+							people: [{ id: 'new_person', name: 'New Member' }],
+							agents: [],
+							total: 1,
+						},
+					};
+				}
+				const ans = await origCall(name, input, options);
+				if (name === 'setting-list' && ans.success && ans.data) {
+					const data = ans.data as { values?: Array<{ key?: string; updatedBy?: string }> };
+					for (const row of data.values ?? []) {
+						if (row.key === 'signoff') row.updatedBy = 'stale_person';
+					}
+				}
+				return ans;
+			};
+			try {
+				const openPromise = origCall('section-open', {
+					section: 'settings',
+					target: 'hello.general',
+				});
+				await firstStartedPromise;
+				// Actor changes while the first member-list call is still in flight.
+				for (const listener of [...sectionListeners]) {
+					listener({
+						actorChanged: true,
+						success: true,
+						mutation: true,
+						command: 'auth-sign-out',
+					});
+				}
+				// Allow any fresh show() triggered by actorChanged to finish before the stale response lands.
+				await new Promise((r) => setTimeout(r, 150));
+				resolveFirst({
+					success: true,
+					data: {
+						people: [{ id: 'stale_person', name: 'Stale Name' }],
+						agents: [],
+						total: 1,
+					},
+				});
+				await openPromise;
+				await new Promise((r) => setTimeout(r, 150));
+				// Re-open settings; if the stale member-list poisoned #members, stale_person renders as 'Stale Name' instead of 'Deleted user'.
+				await origCall('section-open', { section: 'settings', target: 'hello.general' });
+				await new Promise((r) => setTimeout(r, 150));
+				const fromText =
+					shell.shadowRoot
+						.querySelector('loam-settings-section')
+						?.shadowRoot?.querySelector('#from-signoff')?.textContent ?? '';
+				return { fromText, memberCalls };
+			} finally {
+				shell.kernel.call = origCall;
+				shell.kernel.subscribe = origSub;
+			}
+		});
+
+		expect(result.memberCalls).toBeGreaterThanOrEqual(2);
+		expect(result.fromText).toContain('Deleted user');
+		expect(result.fromText).not.toContain('Stale Name');
+		await page.close();
+	});
 });

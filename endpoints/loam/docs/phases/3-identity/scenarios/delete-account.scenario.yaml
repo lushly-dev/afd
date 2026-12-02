@@ -1,0 +1,45 @@
+# JTBD scenario for #2771 / D184 (phase 3 specification, 5.4 and 11).
+# Not tagged `loam-runner`: sole-owner refusal (`MEMBER_LAST_OWNER`), fresh-session enforcement
+# (`REAUTH_REQUIRED`), provider row deletion, shared-record preservation and append-only journal
+# checks require a multi-person provider deployment. `identity/src/account-lifecycle.test.ts` and
+# `host/src/account-lifecycle.test.ts` execute these steps against a real Better Auth provider and hosted
+# server kernel. The data is invented.
+name: Delete my account without breaking shared workspace records
+description: >-
+  When I want to permanently delete my account, I want the system to refuse if I am the sole
+  workspace owner, require a fresh sign-in, delete my provider rows and personal records, remove me
+  from restricted projects, suspend agent members I sponsor, retain shared records with an opaque ID
+  rendered as Deleted user and an append-only journal, and sign me out, so that my identity is
+  severed cleanly without disrupting teammates.
+job: delete-account
+steps:
+  - description: "[agent] An agent cannot delete a person's account; deletion is human-only"
+    command: account-delete
+    input: {}
+    expect:
+      success: false
+      error:
+        code: HUMAN_REQUIRED
+  - description: "[stale-session] A stale or non-passkey session is refused before any deletion runs"
+    command: account-delete
+    input: {}
+    expect:
+      success: false
+      error:
+        code: REAUTH_REQUIRED
+        suggestion: { contains: passkey }
+  - description: "[sole-owner] The sole workspace owner cannot self-delete until another member is made an owner"
+    command: account-delete
+    input: {}
+    expect:
+      success: false
+      error:
+        code: MEMBER_LAST_OWNER
+        suggestion: { contains: owner }
+  - description: "[member] A non-sole-owner with a fresh session deletes their account cleanly"
+    command: account-delete
+    input: {}
+    expect:
+      success: true
+      data:
+        deleted: true

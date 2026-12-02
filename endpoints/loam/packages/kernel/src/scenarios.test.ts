@@ -72,6 +72,10 @@ const RUNS_4: Readonly<Record<string, string>> = Object.freeze({
 const RUNS_3: Readonly<Record<string, string>> = Object.freeze({
 	'sponsor-withdraws-agent': 'now',
 	'narrow-connected-agent': 'P3-E8, identity/src/mcp-identity.test.ts',
+	'export-account':
+		'D184, identity/src/account-lifecycle.test.ts & host/src/account-lifecycle.test.ts',
+	'delete-account':
+		'D184, identity/src/account-lifecycle.test.ts & host/src/account-lifecycle.test.ts',
 });
 
 /**

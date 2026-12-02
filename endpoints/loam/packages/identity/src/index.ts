@@ -4,6 +4,14 @@
  */
 
 export {
+	type AccountDeletedV1,
+	type AccountExportProviderResponseV1,
+	type AccountExportProviderV1,
+	CLEANUP_MODEL,
+	drainPendingAccountCleanups,
+	type ServerAccountExportSliceV1,
+} from './account-lifecycle.js';
+export {
 	BINDING_MODEL,
 	type BindingAdapter,
 	type BindingStatusV1,

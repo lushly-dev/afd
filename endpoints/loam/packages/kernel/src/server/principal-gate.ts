@@ -227,10 +227,16 @@ type Execute = (
  * provider's removal hook (phase 3's A4, A8), `agent-member-settle` with `hook`'s fields, journaled as the removing
  * person when known, else as the hook itself.
  */
-export function serverCalls(principals: PrincipalRegistry, execute: Execute, hook: object) {
+export function serverCalls(
+	principals: PrincipalRegistry,
+	execute: Execute,
+	hook: object,
+	reloadProjects?: () => Promise<void>
+) {
 	return {
 		admitPrincipal: principals.admit,
 		retirePrincipal: principals.retire,
+		...(reloadProjects ? { reloadProjects } : {}),
 		/**
 		 * The copilot's principal always runs on `interface: 'agent'`, under the server's enforcement, with its session and
 		 * the main frame's taint as the call's own fields (10.2.4); every other principal on the palette's.

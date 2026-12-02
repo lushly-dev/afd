@@ -902,7 +902,13 @@ describe('P6-E3: in every other deployment kind and mode, each server command ru
 			).toEqual([...pinned.map((run) => run.name), ...SINCE_PINNED]);
 			for (const [at, run] of runs.slice(0, pinned.length).entries()) {
 				expect(run.result, `${label}: ${run.name}'s result`).toBe(pinned[at]?.result);
-				expect(run.journal, `${label}: ${run.name}'s journal`).toBe(pinned[at]?.journal);
+				// D184 (#2771) stopped writing mutable human `actor.label` into the append-only journal;
+				// strip only human `actor.label` from the pre-D184 pinned baseline so every other byte stays pinned.
+				const expectedJournal = pinned[at]?.journal.replace(
+					/("actor":\{"kind":"human","id":"[^"]+"),"label":"[^"]*"\}/g,
+					'$1}'
+				);
+				expect(run.journal, `${label}: ${run.name}'s journal`).toBe(expectedJournal);
 			}
 			// Hosted-without-transport refuses `autonomy-set` (`SHARED_RECORD_UNAVAILABLE`, P4-E17); all other
 			// `SINCE_PINNED` commands (including `agent-member-withdraw`) must match identically.

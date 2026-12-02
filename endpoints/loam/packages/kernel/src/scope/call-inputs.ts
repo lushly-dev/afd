@@ -99,6 +99,8 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	// Step 4 (5.1, 5.3, 7.2): at the provider, which a local workspace has none of.
 	'account-get': {},
 	'account-update': { name: 'Bea' },
+	'account-export': {},
+	'account-delete': {},
 	'account-invitation-list': {},
 	'account-invitation-accept': { invitation: 'none' },
 	'account-invitation-reject': { invitation: 'none' },

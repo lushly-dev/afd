@@ -1,0 +1,41 @@
+# JTBD scenario for #2771 / D184 (phase 3 specification, 5.4 and 11).
+# Not tagged `loam-runner`: fresh-session enforcement (`REAUTH_REQUIRED`), provider metadata
+# (passkeys, sessions, connected agents) and cross-person isolation require a provider deployment.
+# `identity/src/account-lifecycle.test.ts` and `host/src/account-lifecycle.test.ts` run these steps
+# against a real Better Auth provider and hosted server kernel. The data is invented.
+name: Export my account data
+description: >-
+  When I want a portable copy of my account data before leaving or for my own records, I want to
+  export my account metadata, personal store records, and my own redacted command journal entries
+  with a fresh sign-in and no secrets, tokens, or other people's data, so that I can inspect or
+  keep my data safely.
+job: export-account
+steps:
+  - description: "[agent] An agent cannot export a person's account data; exporting is human-only"
+    command: account-export
+    input: {}
+    expect:
+      success: false
+      error:
+        code: HUMAN_REQUIRED
+  - description: "[stale-session] A stale or non-passkey session is refused until the person re-authenticates"
+    command: account-export
+    input: {}
+    expect:
+      success: false
+      error:
+        code: REAUTH_REQUIRED
+        suggestion: { contains: passkey }
+  - description: With a fresh session, I export my account metadata, personal records, and own redacted journal entries
+    command: account-export
+    input: {}
+    expect:
+      success: true
+      data:
+        format: loam-account-export
+        version: 1
+        provider:
+          account:
+            email: bea@example.com
+        personal:
+          personas: { length: 1 }
