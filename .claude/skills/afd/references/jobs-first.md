@@ -119,8 +119,7 @@ console.log('not drafted:', data.commandCoverage.map((entry) => entry.command)
 - `not drafted`: commands a scenario calls that the proposal does not draft, usually a
   misspelling or a command the proposal forgot. Coverage counts them as tested without comment.
 
-Paste what the checks print into the pull request's test plan. No CI job reads scenario files
-under `docs/`, and a reviewer reads them and does not run them.
+Paste what the checks print into the pull request's test plan. `ci.yml` (`scripts/check-doc-scenarios.mjs`) validates scenario files under `docs/` and `endpoints/**/docs/` for YAML syntax, schema, matchers and step references, but does not check command coverage or execute commands, and a reviewer reads them without running them.
 
 ## Walking the paths
 

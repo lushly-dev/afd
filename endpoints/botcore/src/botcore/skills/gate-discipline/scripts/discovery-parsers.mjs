@@ -296,10 +296,10 @@ function extractObjectProperties(raw, masked) {
 		}
 		const colon = findTopLevelColon(segMasked);
 		if (colon === -1) continue;
-		const key = segRaw
-			.slice(0, colon)
-			.trim()
-			.replace(/^['"]|['"]$/g, '');
+		const keyMasked = segMasked.slice(0, colon);
+		const keyStart = keyMasked.search(/\S/);
+		if (keyStart === -1) continue;
+		const key = segRaw.slice(keyStart, keyMasked.trimEnd().length).replace(/^['"]|['"]$/g, '');
 		props.set(key, { raw: segRaw.slice(colon + 1), masked: segMasked.slice(colon + 1) });
 	}
 	return { props, spreads };

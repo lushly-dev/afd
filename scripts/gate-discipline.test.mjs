@@ -968,6 +968,22 @@ test('test discovery: parses arrow-function vitest configs, arrow properties ins
 	assert.equal(withProjects.projects.length, 1);
 	assert.deepEqual(withProjects.projects[0].include, ['tests/**/*.spec.ts']);
 
+	// Comments immediately preceding unquoted or quoted property keys must not drop the key.
+	const withCommentedKeys = parseVitestConfig(`
+		export default defineConfig({
+			test: {
+				// Primary browser specs
+				'include': ['test/browser/**/*.test.ts'],
+				// Walk tests run in their own job
+				exclude: ['test/browser/documents/walk.test.ts'],
+				/* Optional setup files */
+				root: '.',
+			},
+		});
+	`);
+	assert.deepEqual(withCommentedKeys.include, ['test/browser/**/*.test.ts']);
+	assert.deepEqual(withCommentedKeys.exclude, ['test/browser/documents/walk.test.ts']);
+
 	assert.ok(globToRegExp('src/**/*.test.?(c|m)[jt]s').test('src/a/b.test.mts'));
 	assert.ok(!globToRegExp('src/**/*.test.ts').test('src/a/b.spec.ts'));
 });

@@ -81,7 +81,13 @@ const MATCHER_KEYS = new Set([
 	'exists',
 	'notExists',
 	'length',
+	'minLength',
+	'maxLength',
 	'includes',
+	'containsMatch',
+	'containsAll',
+	'notContainsMatch',
+	'every',
 	'gte',
 	'lte',
 	'between',
@@ -162,7 +168,11 @@ function matcherValueProblem(key, value) {
 		case 'notExists':
 			return typeof value === 'boolean' ? undefined : 'expects true or false';
 		case 'length':
+		case 'minLength':
+		case 'maxLength':
 			return Number.isInteger(value) && value >= 0 ? undefined : 'expects a non-negative integer';
+		case 'containsAll':
+			return Array.isArray(value) ? undefined : 'expects an array of expectations';
 		case 'gte':
 		case 'lte':
 			return isFiniteNumber(value) ? undefined : 'expects a number';
@@ -196,7 +206,15 @@ function collectValueProblems(value, path, problems) {
 	if (matcher) {
 		for (const [k, v] of Object.entries(value)) {
 			const problem = matcherValueProblem(k, v);
-			if (problem) problems.push(`Invalid assertion at ${path}: '${k}' ${problem}`);
+			if (problem) {
+				problems.push(`Invalid assertion at ${path}: '${k}' ${problem}`);
+			} else if (k === 'containsMatch' || k === 'notContainsMatch' || k === 'every') {
+				collectValueProblems(v, `${path}.${k}`, problems);
+			} else if (k === 'containsAll' && Array.isArray(v)) {
+				v.forEach((item, index) => {
+					collectValueProblems(item, `${path}.containsAll[${index}]`, problems);
+				});
+			}
 		}
 	} else if (Array.isArray(value)) {
 		for (const [idx, item] of value.entries()) {
@@ -353,6 +371,7 @@ function validateScope(step, stepNum) {
 function validateStepReferences(step, stepIndex) {
 	const serialized = JSON.stringify([
 		step.input,
+		step.actor,
 		step.scope,
 		step.meta,
 		step.expect,

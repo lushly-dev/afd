@@ -286,6 +286,9 @@ test("a step's scope is checked like the runner checks it, and its references to
 	);
 	for (const bad of [
 		'    scope: ""\n',
+		'    scope: "   "\n',
+		'    scope: true\n',
+		'    scope: false\n',
 		'    scope: 3\n',
 		'    scope: [read]\n',
 		'    scope: null\n',
@@ -303,5 +306,128 @@ test("a step's scope is checked like the runner checks it, and its references to
 	assert.match(
 		validateScenarioYaml(scenario(second('    scopes: workspace:personal\n'))).error,
 		/Unknown field 'scopes' in step 2/
+	);
+});
+
+test('list matchers and actor step references are checked like the runner checks them (#3647)', () => {
+	const scenario = (steps) =>
+		`name: Matchers and actor refs\ndescription: Parity with runner\njob: matchers-actor-refs\nsteps:\n${steps}`;
+
+	// Valid combinations of all six list matchers with other matchers and nested matchers
+	assert.deepEqual(
+		validateScenarioYaml(
+			scenario(`  - command: items-list
+    expect:
+      success: true
+      data:
+        items:
+          length: 2
+          minLength: 1
+          maxLength: 5
+          containsAll:
+            - { id: { exists: true } }
+            - { name: { contains: "alpha" } }
+          containsMatch: { status: "active" }
+          notContainsMatch: { status: "deleted" }
+          every: { score: { gte: 0 } }
+`)
+		),
+		{ valid: true, stepCount: 1 }
+	);
+
+	// Invalid minLength / maxLength values are refused
+	assert.match(
+		validateScenarioYaml(
+			scenario(`  - command: items-list
+    expect:
+      success: true
+      data:
+        items: { minLength: -1, maxLength: two }
+`)
+		).error,
+		/'minLength' expects a non-negative integer.*'maxLength' expects a non-negative integer/
+	);
+
+	// Non-array containsAll is refused
+	assert.match(
+		validateScenarioYaml(
+			scenario(`  - command: items-list
+    expect:
+      success: true
+      data:
+        items: { containsAll: "not-an-array" }
+`)
+		).error,
+		/'containsAll' expects an array of expectations/
+	);
+
+	// Misspelt list matcher beside a valid list matcher is refused
+	assert.match(
+		validateScenarioYaml(
+			scenario(`  - command: items-list
+    expect:
+      success: true
+      data:
+        items: { minLength: 2, containsAl: [a] }
+`)
+		).error,
+		/'minLength' is a matcher key but 'containsAl' is not/
+	);
+
+	// Nested malformed matchers inside containsMatch, notContainsMatch, every, containsAll are refused
+	for (const [label, body, pattern] of [
+		[
+			'containsMatch',
+			'containsMatch: { count: { gte: "nope" } }',
+			/data\.items\.containsMatch\.count: 'gte' expects a number/,
+		],
+		[
+			'notContainsMatch',
+			'notContainsMatch: { id: { exists: "yes" } }',
+			/data\.items\.notContainsMatch\.id: 'exists' expects true or false/,
+		],
+		[
+			'every',
+			'every: { name: { matches: "[" } }',
+			/data\.items\.every\.name: 'matches' is not a valid regular expression/,
+		],
+		[
+			'containsAll',
+			'containsAll: [{ count: { minLength: -2 } }]',
+			/data\.items\.containsAll\[0\]\.count: 'minLength' expects a non-negative integer/,
+		],
+	]) {
+		const res = validateScenarioYaml(
+			scenario(`  - command: items-list
+    expect:
+      success: true
+      data:
+        items: { ${body} }
+`)
+		);
+		assert.equal(res.valid, false, `expected ${label} nested bad matcher to fail`);
+		assert.match(res.error, pattern);
+	}
+
+	// Forward step reference in actor is refused; backward reference is accepted
+	assert.match(
+		validateScenarioYaml(
+			scenario(`  - command: note-create
+    actor: { kind: agent, id: "\${{ steps[3].data.id }}" }
+    expect: { success: true }
+`)
+		).error,
+		/Step 1: Invalid reference to step 3 \(can only reference earlier steps\)/
+	);
+	assert.deepEqual(
+		validateScenarioYaml(
+			scenario(`  - command: user-create
+    expect: { success: true }
+  - command: note-create
+    actor: { kind: agent, id: "\${{ steps[0].data.id }}" }
+    expect: { success: true }
+`)
+		),
+		{ valid: true, stepCount: 2 }
 	);
 });
