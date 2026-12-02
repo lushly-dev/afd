@@ -113,7 +113,7 @@ def _github(
         raise click.UsageError("Pass --fake-github or --app-key, not both")
     read_only_token_mtime: float | None = None
     if read_only_token is not None:
-        from botcore_factory.gateway.github_app import read_private_file_mtime
+        from botcore_factory.private_files import read_private_file_mtime
 
         try:
             read_only_token_mtime = read_private_file_mtime(read_only_token)
