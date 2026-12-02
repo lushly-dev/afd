@@ -81,9 +81,9 @@
       "path": "endpoints/violet-cli/README.md",
       "upstream_path": "packages/cli/README.md",
       "upstream_sha256": "c85c13ab0fe986b57d54edae8d1088efea5f6546840413df7552f51f2a93771e",
-      "current_import_sha256": "b58ca6f17122d0bed3f4483b8089bf2290af1f5c69d0d87545baa5078f6f61ce",
+      "current_import_sha256": "27ec506d301e2fa4e4320fd10419c98df18bbf536439fb11bf58f59e3ca900be",
       "classification": "adapted",
-      "reason": "Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; #500: compare.nodes deprecated in favour of tokens.compare; Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699); #3717: published as a preview, install @preview; the sync workflow's daily schedule",
+      "reason": "Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; #500: compare.nodes deprecated in favour of tokens.compare; Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699); #3717: published as a preview, install @preview; the sync workflow's daily schedule; #3634: --from and --tokens-dir read several directories into one tree (repeated or comma-separated), --from read failures return a CommandResult",
       "candidate": {
         "path": "packages/cli/README.md",
         "sha256": "c85c13ab0fe986b57d54edae8d1088efea5f6546840413df7552f51f2a93771e",
@@ -107,9 +107,9 @@
       "path": "endpoints/violet-cli/src/cicd-templates.test.ts",
       "upstream_path": "packages/cli/src/cicd-templates.test.ts",
       "upstream_sha256": "f5ca49d8467884bfab66fbcea5bdffd1249c2ab69f0d05b53eed3e040206213d",
-      "current_import_sha256": "71c98445b44b8de63959276d8d6a4517657ef84b93a75e0536a7598c43314e02",
+      "current_import_sha256": "95361d97c9a8bf11ac44f974de5d9f5fafa264c6eec053741daebf8114eab0c0",
       "classification": "adapted",
-      "reason": "Read the frozen fixture copy of Violet's CI workflow; package specifier @lushly-dev/violet-afd; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; #1437: skip the bash-run snapshot cases on Windows, which runs them under no Linux shell; #3717: @preview install hint and the sync branch and pull request behaviour run under bash",
+      "reason": "Read the frozen fixture copy of Violet's CI workflow; package specifier @lushly-dev/violet-afd; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; #1437: skip the bash-run snapshot cases on Windows, which runs them under no Linux shell; #3717: @preview install hint and the sync branch and pull request behaviour run under bash; #3634: --from and --tokens-dir read several directories into one tree (repeated or comma-separated), --from read failures return a CommandResult",
       "candidate": {
         "path": "packages/cli/src/cicd-templates.test.ts",
         "sha256": "306cf6665772c62af847b55f984adb6dc813372733ccab1dffe90275312df606",
@@ -117,12 +117,38 @@
       }
     },
     {
+      "path": "endpoints/violet-cli/src/cicd-setup-next-steps.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "5139f81d947c0412929dbd3f51f93266095842a6e19b42efd7c203eea5b3163e",
+      "classification": "afd-authored",
+      "reason": "#3634: checks what cicd setup says about where to keep node files across several tokens directories",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-cli/src/cicd-setup-suggestions.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "2433b5471da11a4720cff01aba42b6f25b0659bf829143adec6f3c766f41e2c6",
+      "classification": "afd-authored",
+      "reason": "#3634: checks that every cicd setup refusal carries a suggestion",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "endpoints/violet-cli/src/cicd-templates.ts",
       "upstream_path": "packages/cli/src/cicd-templates.ts",
       "upstream_sha256": "2a506814c822e816d28a945a4929a6acadc3a189c3e76120f1441cffea3dc9c2",
-      "current_import_sha256": "b9b645d99fe3ef4f64a94fc45e169a17e9beaf4ba99c95b55b26cbb4458c126f",
+      "current_import_sha256": "270a3da68d044ef4377a9e8c5ee5ccb740daac1603767d53b02431be32d79c83",
       "classification": "adapted",
-      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; code otherwise unchanged; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; #3717: tokens-sync.yml runs daily, pushes its branch only for new tokens and still opens a missing pull request; install hints say @preview (CLI_PREVIEW_NOTE, CLI_INSTALL_SPEC)",
+      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; code otherwise unchanged; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; #3717: tokens-sync.yml runs daily, pushes its branch only for new tokens and still opens a missing pull request; install hints say @preview (CLI_PREVIEW_NOTE, CLI_INSTALL_SPEC); #3634: --from and --tokens-dir read several directories into one tree (repeated or comma-separated), --from read failures return a CommandResult",
       "candidate": {
         "path": "packages/cli/src/cicd-templates.ts",
         "sha256": "b67b611bde6b3b807b7dc277f8cf0e0c470606f08f7c362d5d94f119f1217da8",
@@ -133,9 +159,9 @@
       "path": "endpoints/violet-cli/src/cli.test.ts",
       "upstream_path": "packages/cli/src/cli.test.ts",
       "upstream_sha256": "64e2b5a8d70acf9b42f5c0c0325d48675a6da9bd35f753d45dfde7cfce4e75c4",
-      "current_import_sha256": "48fb83a46621f17c55f83f1a9f7bc281a8fc493d32235d8a22c8dee8b333abf7",
+      "current_import_sha256": "5965a595c2caae403751c44fbf7b64f4d2eadd16d6dd00ed3c61bf841805a6b9",
       "classification": "adapted",
-      "reason": "Package specifier @lushly-dev/violet-afd; header comment names where command logic is tested Make trend test query clocks later than fixture writes so exclusive upper bounds cannot omit same-millisecond events or snapshots. Close the databases a failed command left open before removing the temporary directory, which Windows refuses while the file is open.; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The registry holds 49 commands with export.tree, interface.check and token.remove (lushly-dev/afd#1322, #1323, #1328); the realistic demo tests get 180 s and the seeding hook 60 s, since a loaded lane host took 64 s (lushly-dev/afd#2866); Disable chalk color level in beforeAll/afterAll so CLI output assertions stay deterministic in TTY shells and under FORCE_COLOR (#2668); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699); #3717: the generated sync workflow's schedule trigger and the @preview next steps",
+      "reason": "Package specifier @lushly-dev/violet-afd; header comment names where command logic is tested Make trend test query clocks later than fixture writes so exclusive upper bounds cannot omit same-millisecond events or snapshots. Close the databases a failed command left open before removing the temporary directory, which Windows refuses while the file is open.; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The registry holds 49 commands with export.tree, interface.check and token.remove (lushly-dev/afd#1322, #1323, #1328); the realistic demo tests get 180 s and the seeding hook 60 s, since a loaded lane host took 64 s (lushly-dev/afd#2866); Disable chalk color level in beforeAll/afterAll so CLI output assertions stay deterministic in TTY shells and under FORCE_COLOR (#2668); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699); #3717: the generated sync workflow's schedule trigger and the @preview next steps; #3634: --from and --tokens-dir read several directories into one tree (repeated or comma-separated), --from read failures return a CommandResult; #3634: a root-only command runs over several --from directories as the local root key",
       "candidate": {
         "path": "packages/cli/src/cli.test.ts",
         "sha256": "feb861d9a2f27a4c24b51ab38c5ea032e8f4440cbbecc27a8a10f592ff12c15e",
@@ -146,9 +172,9 @@
       "path": "endpoints/violet-cli/src/cli.ts",
       "upstream_path": "packages/cli/src/cli.ts",
       "upstream_sha256": "09ec3df6132767797ab6af062ca0f60d0f52ae34f4ba51aa999c928d494d8e76",
-      "current_import_sha256": "de3a0978155f6c37ac847d2fb7c7f1ebbd119def2568bbdf6fc7f11fea034a16",
+      "current_import_sha256": "88c1e0ba01490d81202ee19c4c94bfa64853431e74097a28cf10a96ea04bb86a",
       "classification": "adapted",
-      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; reports its package version (src/version.ts) instead of the hard-coded upstream 0.1.0; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); closes the SQLite databases a command opened once its action finishes (exported closeDatabases, run from a postAction hook) so Windows can delete the file; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The specimen command lists the new component specimens (#498); Generate violet-cli subcommands and flags from violet-afd command schemas (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; reports its package version (src/version.ts) instead of the hard-coded upstream 0.1.0; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); closes the SQLite databases a command opened once its action finishes (exported closeDatabases, run from a postAction hook) so Windows can delete the file; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The specimen command lists the new component specimens (#498); Generate violet-cli subcommands and flags from violet-afd command schemas (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3634: --from and --tokens-dir read several directories into one tree (repeated or comma-separated), --from read failures return a CommandResult",
       "candidate": {
         "path": "packages/cli/src/cli.ts",
         "sha256": "475f80decc27712ff654f3c981d96f6d2e374793846f48a4dd0ccebf85ab3c5b",
@@ -159,9 +185,9 @@
       "path": "endpoints/violet-cli/src/host-commands.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "0a78d7873739793dbbd770d638491e063dc2f0d98b2ad4b8434ad8df16e8bdf1",
+      "current_import_sha256": "88f341d879b708242085b34453a42192d5223f5aafa8cf8568f20c2262bdbd50",
       "classification": "afd-authored",
-      "reason": "CLI-only host, transport, and scaffolding commands (mcp, api, cicd, demo, commands, init, call) extracted during schema-driven CLI generation (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699); #3717: next steps name the sync schedule and install @preview",
+      "reason": "CLI-only host, transport, and scaffolding commands (mcp, api, cicd, demo, commands, init, call) extracted during schema-driven CLI generation (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699); #3717: next steps name the sync schedule and install @preview; #3634: --from and --tokens-dir read several directories into one tree (repeated or comma-separated), --from read failures return a CommandResult",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -211,9 +237,9 @@
       "path": "endpoints/violet-cli/src/schema-cli.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "8562448a18e98e3ad79a95ea05dde4ebd77ddde7ef5841fb898a53c3686bf51f",
+      "current_import_sha256": "815ae912693c681cf2cc484f6c4bb03b057a5fa2c8ccc44e6dc8ef916da4039c",
       "classification": "afd-authored",
-      "reason": "Schema-driven Commander subcommand and flag generator over violet-afd CommandRegistry JSON Schemas (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699)",
+      "reason": "Schema-driven Commander subcommand and flag generator over violet-afd CommandRegistry JSON Schemas (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699); #3634: --from and --tokens-dir read several directories into one tree (repeated or comma-separated), --from read failures return a CommandResult",
       "candidate": {
         "path": null,
         "sha256": null,

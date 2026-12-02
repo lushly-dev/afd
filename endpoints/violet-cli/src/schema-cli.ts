@@ -20,7 +20,8 @@ import type { Command } from 'commander';
 export interface GlobalCliOptions {
 	db?: string;
 	memory?: boolean;
-	from?: string;
+	/** Directories of DTCG node files, read into one tree (`--from`, repeated or comma-separated) */
+	from?: string[];
 	json?: boolean;
 	agent?: boolean;
 }

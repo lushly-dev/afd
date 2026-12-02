@@ -11,6 +11,7 @@ import {
 	failure,
 	initializeCore,
 	registry,
+	success,
 } from '@lushly-dev/violet-afd';
 import { Command } from 'commander';
 import { nanoid } from 'nanoid';
@@ -545,8 +546,9 @@ export function createCLI(skipInit = false): Command {
 		.option('--db <path>', 'Database file path', getDefaultDbPath())
 		.option('--memory', 'Use in-memory database (for testing)')
 		.option(
-			'--from <dir>',
-			'Build an in-memory node tree from DTCG token files in <dir> (one node per file; no database)',
+			'--from <dirs>',
+			'Build an in-memory node tree from DTCG token files in <dirs> (one node per file; no database). Repeat it or separate directories with commas to read several into one tree',
+			collectFromDirs,
 		)
 		.option('--json', 'Output as JSON')
 		.option('--agent', 'Agent-optimized output (JSON, no colors)');
@@ -908,7 +910,7 @@ async function getDatabase(
 			rejectFileMutation(request.commandName, options);
 			return undefined;
 		}
-		return loadTreeFromFiles(options.from);
+		return loadTreeFromFiles(options.from, options);
 	}
 	if (options.memory) return createMemoryDatabase();
 
@@ -931,33 +933,93 @@ export function closeDatabases(): void {
 	openDatabases.clear();
 }
 
-async function loadTreeFromFiles(dir: string): Promise<Database> {
-	let files: Array<{ name: string; content: string }>;
-	try {
-		files = fs
-			.readdirSync(dir, { recursive: true, encoding: 'utf-8' })
-			.filter((name) => name.endsWith('.json'))
-			.sort()
-			.map((name) => ({ name, content: fs.readFileSync(path.join(dir, name), 'utf-8') }));
-	} catch (err) {
-		console.error(
-			formatError(
-				`Failed to read --from ${dir}: ${err instanceof Error ? err.message : String(err)}`,
-			),
-		);
-		process.exit(1);
+/**
+ * Commander collector for `--from`: each use adds its directories, so the option may be
+ * repeated or take a comma-separated list. A value that names an existing path is one
+ * directory even if it contains a comma, so a single `--from <dir>` reads as it always has.
+ */
+export function collectFromDirs(value: string, previous: string[] = []): string[] {
+	const dirs = fs.existsSync(value)
+		? [value]
+		: value
+				.split(',')
+				.map((dir) => dir.trim())
+				.filter(Boolean);
+	return [...previous, ...dirs];
+}
+
+/**
+ * The DTCG files under every `--from` directory, as `import.tree` input. Each file is named
+ * by the directory as it was given joined with its path inside it, so an error names it
+ * relative to the working directory (or absolutely, for an absolute directory). A file
+ * reached twice, through a repeated directory or one inside another, is read once, under
+ * the first directory that reaches it.
+ */
+export function readFromDirs(
+	dirs: string[],
+): CommandResult<Array<{ name: string; content: string }>> {
+	if (dirs.length === 0) {
+		return failure({
+			code: 'VALIDATION_ERROR',
+			message: '--from was given no directory',
+			suggestion:
+				'Pass a directory of DTCG node files: --from <dir>, repeated or comma-separated for several.',
+		});
 	}
-	if (files.length === 0) {
-		console.error(formatError(`No *.json token files found in ${dir}`));
-		process.exit(1);
+	const files: Array<{ name: string; content: string }> = [];
+	const seen = new Set<string>();
+	for (const dir of dirs) {
+		let found = 0;
+		try {
+			const names = fs
+				.readdirSync(dir, { recursive: true, encoding: 'utf-8' })
+				.filter((name) => name.endsWith('.json'))
+				.sort();
+			for (const name of names) {
+				const file = path.join(dir, name);
+				found++;
+				const real = fs.realpathSync(file);
+				if (seen.has(real)) continue;
+				seen.add(real);
+				files.push({ name: file, content: fs.readFileSync(file, 'utf-8') });
+			}
+		} catch (err) {
+			return failure({
+				code: 'VALIDATION_ERROR',
+				message: `Failed to read --from ${dir}: ${err instanceof Error ? err.message : String(err)}`,
+				suggestion:
+					'Check that each --from directory exists and is readable; separate several with commas or repeat --from.',
+			});
+		}
+		if (found === 0) {
+			return failure({
+				code: 'VALIDATION_ERROR',
+				message: `No *.json token files found in ${dir}`,
+				suggestion:
+					'Point --from at a directory holding one DTCG *.tokens.json file per node, or drop that directory from the list.',
+			});
+		}
 	}
+	return success(files);
+}
+
+async function loadTreeFromFiles(dirs: string[], options: GlobalCliOptions): Promise<Database> {
+	const read = readFromDirs(dirs);
+	if (!read.success || !read.data) return failFromFiles(read, options);
 	const db = createMemoryDatabase();
-	const result = await registry.execute('import.tree', { files }, createContext(db));
-	if (!result.success) {
-		console.error(formatOutput(result));
-		process.exit(1);
-	}
+	const result = await registry.execute('import.tree', { files: read.data }, createContext(db));
+	if (!result.success) return failFromFiles(result, options);
 	return db;
+}
+
+/** Report a `--from` read or build failure: the CommandResult under --json or --agent, else the formatted error on stderr. */
+function failFromFiles(result: CommandResult<unknown>, options: GlobalCliOptions): never {
+	if (options.json || options.agent) {
+		console.log(JSON.stringify(result, null, options.agent ? 0 : 2));
+	} else {
+		console.error(formatOutput(result));
+	}
+	process.exit(1);
 }
 
 function getDefaultDbPath(): string {

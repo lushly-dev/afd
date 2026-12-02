@@ -72,6 +72,40 @@ describe('cicd setup workflow templates', () => {
 		expect(workflows.validate).toContain("- 'design/tokens/**'");
 	});
 
+	it('validate runs on the lockfile for a tokens directory inside any node_modules', () => {
+		const tokensDir = './design/tokens,packages/app/node_modules/@acme/base/tokens';
+		const workflow = parseYaml(getWorkflowTemplate('validate', { ...options, tokensDir }));
+		expect(workflow.env.VIOLET_TOKENS_DIR).toBe(
+			'design/tokens,packages/app/node_modules/@acme/base/tokens',
+		);
+		expect(workflow.on.pull_request.paths).toEqual([
+			'design/tokens/**',
+			'package-lock.json',
+			'.github/workflows/tokens-validate.yml',
+		]);
+	});
+
+	it.each(['validate', 'release'] as const)(
+		'%s reads several tokens directories as one --from list (#3634)',
+		(template) => {
+			const tokensDir = 'design/tokens, node_modules/@acme/base/tokens,node_modules/@acme/more';
+			const content = getWorkflowTemplate(template, { ...options, tokensDir });
+			const workflow = parseYaml(content);
+			expect(workflow.env.VIOLET_TOKENS_DIR).toBe(
+				'design/tokens,node_modules/@acme/base/tokens,node_modules/@acme/more',
+			);
+			expect(content).toContain('npx --no -- violet --from "$VIOLET_TOKENS_DIR" cicd validate');
+			if (template === 'validate') {
+				// An installed package changes through the lockfile, listed once
+				expect(workflow.on.pull_request.paths).toEqual([
+					'design/tokens/**',
+					'package-lock.json',
+					'.github/workflows/tokens-validate.yml',
+				]);
+			}
+		},
+	);
+
 	it('snapshot runs daily and manually against a persistent runner database', () => {
 		const workflow = parseYaml(workflows.snapshot);
 		expect(workflow.on).toEqual({

@@ -29,6 +29,8 @@ import {
 	SYNC_SCHEDULE_UTC,
 	getWorkflowTemplate,
 	isCicdTemplate,
+	isInstalledDir,
+	tokensDirs,
 	workflowFilename,
 } from './cicd-templates.js';
 import { formatError, formatSuccess } from './output.js';
@@ -275,7 +277,11 @@ function addCicdCommands(program: Command, deps: HostCommandDeps): void {
 			'Node the workflows validate, export, fetch or snapshot',
 			'global-base',
 		)
-		.option('--tokens-dir <dir>', 'Directory of DTCG node files for --from', 'tokens')
+		.option(
+			'--tokens-dir <dirs>',
+			'Directory of DTCG node files for --from, or several separated by commas',
+			'tokens',
+		)
 		.option('-o, --output <dir>', 'Output directory for workflows', '.github/workflows')
 		.option('--force', 'Overwrite existing files')
 		.action((options) => runCicdSetup(options, program.opts<GlobalCliOptions>(), deps));
@@ -317,11 +323,17 @@ function runCicdSetup(
 	globalOpts: GlobalCliOptions,
 	deps: HostCommandDeps,
 ): void {
-	const fail = (message: string) =>
-		deps.outputResult({ success: false, error: { code: 'VALIDATION_ERROR', message } }, globalOpts);
+	const fail = (message: string, suggestion: string) =>
+		deps.outputResult(
+			{ success: false, error: { code: 'VALIDATION_ERROR', message, suggestion } },
+			globalOpts,
+		);
 
 	if (options.platform !== 'github') {
-		fail(`Unsupported platform '${options.platform}'. Only github is supported.`);
+		fail(
+			`Unsupported platform '${options.platform}'. Only github is supported.`,
+			'Run violet cicd setup with --platform github, or leave --platform out.',
+		);
 		return;
 	}
 
@@ -333,22 +345,29 @@ function runCicdSetup(
 	if (templates.length === 0 || unknown.length > 0) {
 		fail(
 			`Unknown template(s): ${unknown.join(', ') || '(none)'}. Available: ${CICD_TEMPLATES.join(', ')}`,
+			`Pass --templates as a comma-separated list of ${CICD_TEMPLATES.join(', ')}, such as --templates sync,validate.`,
 		);
 		return;
 	}
 	if (!SAFE_NODE_ID.test(options.node)) {
-		fail(`Invalid --node '${options.node}': use letters, digits, '.', '_' and '-'`);
+		fail(
+			`Invalid --node '${options.node}': use letters, digits, '.', '_' and '-'`,
+			'Pass the node ID as its file name without .tokens.json, or its $extensions node, such as --node brand-dark.',
+		);
 		return;
 	}
-	if (!SAFE_TOKENS_DIR.test(options.tokensDir)) {
+	const dirs = tokensDirs(options.tokensDir);
+	const unsafeDir = dirs.find((dir) => !SAFE_TOKENS_DIR.test(dir));
+	if (dirs.length === 0 || unsafeDir !== undefined) {
 		fail(
-			`Invalid --tokens-dir '${options.tokensDir}': use a relative path of letters, digits, '.', '_', '-' and '/'`,
+			`Invalid --tokens-dir '${unsafeDir ?? options.tokensDir}': use relative paths of letters, digits, '.', '_', '-' and '/' (a later segment may start with '@'), separated by commas`,
+			'Name each tokens directory relative to the repository root, for example --tokens-dir tokens,node_modules/@acme/base/tokens',
 		);
 		return;
 	}
 
 	const outputDir = options.output;
-	const templateOptions = { node: options.node, tokensDir: options.tokensDir };
+	const templateOptions = { node: options.node, tokensDir: dirs.join(',') };
 	fs.mkdirSync(outputDir, { recursive: true });
 
 	const createdFiles: string[] = [];
@@ -670,13 +689,20 @@ function addUtilityCommands(program: Command, deps: HostCommandDeps): void {
 		});
 }
 
+/** Where the project keeps its own node files: the tokens directories outside an installed package */
+function keptDirs(dirs: string[]): string {
+	const own = dirs.filter((dir) => !isInstalledDir(dir));
+	return (own.length > 0 ? own : dirs).map((dir) => `${dir}/`).join(', ');
+}
+
 function cicdNextSteps(templates: CicdTemplate[], options: CicdTemplateOptions): string[] {
 	const steps: string[] = [];
+	const dirs = tokensDirs(options.tokensDir);
 	if (templates.includes('validate') || templates.includes('release')) {
 		steps.push(
 			`Install the CLI: npm install --save-dev ${CLI_INSTALL_SPEC}. ${CLI_PREVIEW_NOTE}`,
-			`Keep one DTCG file per node in ${options.tokensDir}/, each naming its parent under $extensions["dev.lushly.violet"], including node '${options.node}'`,
-			`Try it locally: npx --no -- violet --from ${options.tokensDir} cicd validate --node ${options.node}`,
+			`Keep one DTCG file per node in ${keptDirs(dirs)}, each naming its parent under $extensions["dev.lushly.violet"]${dirs.length > 1 ? ' (a parent may be in any of the tokens directories)' : ''}, including node '${options.node}'`,
+			`Try it locally: npx --no -- violet --from ${dirs.join(',')} cicd validate --node ${options.node}`,
 		);
 	}
 	if (templates.includes('sync')) {
