@@ -433,6 +433,20 @@ const SUITE_CONFIG = [
 		},
 	},
 	{
+		workflow: 'umbel-release-build.yml',
+		tools: ['cargo'],
+		remote:
+			'the Ubuntu 24.04 release binary, tarball, OCI image build, and clean-container smoke job',
+		extract(wf) {
+			const build = findStep(wf, 'build', (s) =>
+				s.run.startsWith('cargo build --locked --release -p umbel-first-party')
+			);
+			requireStepRun(wf, 'build', 'pack-umbel-release.py');
+			requireStepRun(wf, 'smoke', 'workspace doctor');
+			return [local(build, { tools: ['cargo'], cwd: build.workingDirectory })];
+		},
+	},
+	{
 		workflow: 'umbel.yml',
 		tools: ['cargo', 'initdb', 'postgres', 'psql', 'softhsm2-util'],
 		remote:

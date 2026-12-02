@@ -18,9 +18,9 @@ Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for 
 - **Steps** (one line each, so parallel pull requests touch different lines; a step edits its own line and no
   other). Track A's lines are in the
   [auth profiles specification's status](phases/5-auth-hosted/auth-profiles.spec.md#status), which owns those steps:
-  - R1, the release specification: written 2026-12-01 in [first-hosted-release.spec.md](first-hosted-release.spec.md) ([#3725](https://github.com/lushly-dev/afd/pull/3725), [#3625](https://github.com/lushly-dev/afd/issues/3625)); awaiting owner approval before R2 starts.
+  - R1, the release specification: merged 2026-12-01 in [#3725](https://github.com/lushly-dev/afd/pull/3725) ([first-hosted-release.spec.md](first-hosted-release.spec.md), [#3625](https://github.com/lushly-dev/afd/issues/3625)); owner approved R1-1 (`0.1.0-preview.0`) and R1-2 (`umbel-release` environment + `umbel-v*` tag rulesets) on 2026-12-01.
 
-  - R2, the build route: not started ([#3625](https://github.com/lushly-dev/afd/issues/3625)).
+  - R2, the build route: implemented 2026-12-02 in [#3789](https://github.com/lushly-dev/afd/pull/3789) (`umbel-first-party` `0.1.0-preview.0` `--version` wiring, `Containerfile`, `scripts/pack-umbel-release.py`, `inventory.json` admission on `github-release-oci`, `control.mjs`, `release-native.py`, `umbel.yml` `workflow_call:`, `.github/workflows/umbel-release-build.yml` and `.github/workflows/publish-umbel.yml`; [#3625](https://github.com/lushly-dev/afd/issues/3625)).
 
   - R3, the first release: not started ([#3625](https://github.com/lushly-dev/afd/issues/3625)); the owner's step.
 

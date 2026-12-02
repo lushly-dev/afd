@@ -43,6 +43,33 @@ export const WORKFLOW_UNITS = {
 			'tests/consumers/specimen',
 		],
 	},
+	'umbel-release-build.yml': {
+		dirs: [
+			'endpoints/umbel/first-party',
+			'endpoints/umbel/src',
+			'endpoints/umbel/sdk',
+			'endpoints/umbel/store',
+			'endpoints/umbel/store-embedded',
+			'endpoints/umbel/store-lexical',
+			'endpoints/umbel/scan',
+			'endpoints/umbel/okf',
+			'endpoints/umbel/windows',
+			'endpoints/umbel/plugins/components',
+			'endpoints/umbel/plugins/context',
+			'endpoints/umbel/plugins/curator',
+			'endpoints/umbel/plugins/ideas',
+			'endpoints/umbel/plugins/knowledge',
+			'endpoints/umbel/plugins/memory',
+			'endpoints/umbel/plugins/sources-filesystem',
+			'endpoints/umbel/plugins/todo',
+		],
+		excludeDirs: [
+			'endpoints/umbel/plugins/components/tests',
+			'endpoints/umbel/plugins/ideas/tests',
+			'endpoints/umbel/scan/tests',
+			'endpoints/umbel/src/versions/tests.rs',
+		],
+	},
 	'umbel.yml': { dirs: ['endpoints/umbel'] },
 	'violet.yml': {
 		dirs: [

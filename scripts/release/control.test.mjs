@@ -480,3 +480,103 @@ test('a prerelease route requires its own npm tag, and no other route takes one'
 	assert.throws(() => releaseChannel(inventory, ['a', 'b']), /different routes or npm tags/);
 	assert.throws(() => releaseChannel(inventory, ['missing']), /not admitted: missing/);
 });
+
+test('github-release-oci Rust distribution requires publish = false and is discovered as admitted', () => {
+	const root = tempDir('afd-release-oci-');
+	const inventory = {
+		schemaVersion: 1,
+		units: [
+			{
+				id: 'umbel-first-party',
+				family: 'umbel',
+				protocol: 'language-tag-v1',
+				sourceRevision: 'fixture-revision',
+				authority: 'github: lushly-dev/afd',
+				state: 'admitted',
+				maturity: 'preview',
+				routes: ['github-release-oci'],
+				gates: ['umbel.yml', 'artifact-contents', 'isolated-install', 'release-approval'],
+				fixed: false,
+				distributions: [
+					{
+						name: 'umbel-first-party',
+						registry: 'github-release-oci',
+						manifest: 'endpoints/umbel/first-party/Cargo.toml',
+						format: 'rust',
+						initialVersion: '0.1.0-preview.0',
+						private: false,
+					},
+				],
+			},
+		],
+	};
+	write(root, 'scripts/release/inventory.json', JSON.stringify(inventory));
+	write(
+		root,
+		'endpoints/umbel/first-party/Cargo.toml',
+		'[package]\nname = "umbel-first-party"\nversion = "0.1.0-preview.0"\npublish = false\n'
+	);
+	const loaded = loadInventory(root);
+	const discovered = discoverDistributions(root, loaded);
+	assert.equal(discovered.length, 1);
+	assert.equal(discovered[0].unit, 'umbel-first-party');
+	assert.equal(discovered[0].registry, 'github-release-oci');
+	assert.equal(discovered[0].private, false);
+	assert.equal(
+		assertAdmission({
+			root,
+			inventory: loaded,
+			unit: 'umbel-first-party',
+			route: 'github-release-oci',
+		}).length,
+		1
+	);
+
+	// Dropping `publish = false` (or setting publish = true) must fail closed so crates.io cannot receive it.
+	for (const badManifest of [
+		'[package]\nname = "umbel-first-party"\nversion = "0.1.0-preview.0"\n',
+		'[package]\nname = "umbel-first-party"\nversion = "0.1.0-preview.0"\npublish = true\n',
+		'[package]\nname = "umbel-first-party"\nversion = "0.1.0-preview.0"\npublish = ["crates-io"]\n',
+	]) {
+		write(root, 'endpoints/umbel/first-party/Cargo.toml', badManifest);
+		assert.throws(() => discoverDistributions(root, loaded), /publish = false/, badManifest);
+	}
+});
+
+test('loadInventory enforces github-release-oci route-to-registry and non-private rust pairing', () => {
+	const root = tempDir('afd-release-oci-pair-');
+	const inventory = {
+		schemaVersion: 1,
+		units: [
+			{
+				id: 'umbel-first-party',
+				family: 'umbel',
+				protocol: 'language-tag-v1',
+				sourceRevision: 'fixture-revision',
+				authority: 'github: lushly-dev/afd',
+				state: 'admitted',
+				maturity: 'preview',
+				routes: ['crates-tag'],
+				gates: ['umbel.yml', 'artifact-contents', 'isolated-install', 'release-approval'],
+				fixed: false,
+				distributions: [
+					{
+						name: 'umbel-first-party',
+						registry: 'github-release-oci',
+						manifest: 'endpoints/umbel/first-party/Cargo.toml',
+						format: 'rust',
+						initialVersion: '0.1.0-preview.0',
+						private: false,
+					},
+				],
+			},
+		],
+	};
+	write(root, 'scripts/release/inventory.json', JSON.stringify(inventory));
+	assert.throws(() => loadInventory(root), /route and distribution registry must match/);
+
+	inventory.units[0].routes = ['github-release-oci'];
+	inventory.units[0].distributions[0].private = true;
+	write(root, 'scripts/release/inventory.json', JSON.stringify(inventory));
+	assert.throws(() => loadInventory(root), /non-private rust binary/);
+});

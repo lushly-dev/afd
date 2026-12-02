@@ -139,11 +139,11 @@ pub(crate) fn split_flags(words: &[String]) -> (Vec<String>, Flags) {
 }
 
 /// The command a `<domain> <action>` projection names, and its remaining words.
-pub(crate) fn project(words: &[String]) -> Result<(String, Vec<String>), String> {
+pub(crate) fn project(bin_name: &str, words: &[String]) -> Result<(String, Vec<String>), String> {
     match words {
         [domain, action, rest @ ..] => Ok((format!("{domain}-{action}"), rest.to_vec())),
         [only] => Err(format!(
-            "'{only}' needs an action: umbel {only} <action>, or umbel call <command>"
+            "'{only}' needs an action: {bin_name} {only} <action>, or {bin_name} call <command>"
         )),
         [] => Err("Missing command".to_owned()),
     }
@@ -172,10 +172,14 @@ mod tests {
 
     #[test]
     fn a_projection_splits_at_the_first_dash() {
-        let (name, rest) = project(&words(&["a", "b-c", "x=1"])).unwrap();
+        let (name, rest) = project("umbel", &words(&["a", "b-c", "x=1"])).unwrap();
         assert_eq!(name, "a-b-c");
         assert_eq!(rest, words(&["x=1"]));
-        assert!(project(&words(&["workspace"])).is_err());
+        let err = project("umbel-first-party", &words(&["workspace"])).unwrap_err();
+        assert!(
+            err.contains("umbel-first-party workspace <action>"),
+            "{err}"
+        );
     }
 
     #[test]

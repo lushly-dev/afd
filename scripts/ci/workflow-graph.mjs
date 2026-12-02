@@ -348,6 +348,18 @@ export const WORKFLOW_GRAPH = {
 			'scripts/release/exec-tool.mjs',
 		],
 	},
+	'umbel-release-build.yml': {
+		usesSetupAction: false,
+		groups: ['umbel', 'rust', 'cargoConfig'],
+		extra: [
+			// endpoints/umbel/Cargo.toml includes plugins/todo, which resolves todo-backend-rust during --locked builds.
+			'packages/examples/todo/backends/rust/**',
+			'LICENSE',
+			'scripts/pack-umbel-release.py',
+			'scripts/release-native.py',
+			'scripts/release/inventory.json',
+		],
+	},
 	'umbel.yml': {
 		usesSetupAction: true,
 		groups: [

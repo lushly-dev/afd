@@ -229,6 +229,45 @@ describe('checkInventory', () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	it('enforces -preview.N and names GitHub Releases and GHCR for github-release-oci preview units', () => {
+		const root = fixture({
+			'ok/Cargo.toml': '[package]\nname = "ok"\nversion = "0.1.0-preview.0"\npublish = false\n',
+			'bad/Cargo.toml': '[package]\nname = "bad"\nversion = "0.1.0"\npublish = false\n',
+		});
+		try {
+			const oci = (dir) => [
+				{
+					name: dir,
+					registry: 'github-release-oci',
+					format: 'rust',
+					manifest: `${dir}/Cargo.toml`,
+				},
+			];
+			const okUnit = unit('ok-oci', {
+				maturity: 'preview',
+				routes: ['github-release-oci'],
+				distributions: oci('ok'),
+			});
+			const badUnit = unit('bad-oci', {
+				maturity: 'preview',
+				routes: ['github-release-oci'],
+				distributions: oci('bad'),
+			});
+			const errors = checkInventory(root, { units: [okUnit, badUnit] });
+			assert.ok(!errors.some((error) => error.startsWith('ok/')), errors.join('\n'));
+			assert.ok(
+				errors.some((error) => error.startsWith('bad/Cargo.toml') && /-preview\.N/.test(error)),
+				errors.join('\n')
+			);
+			const map = resolveMap(
+				inventory([okUnit], [{ id: 'umbel', name: 'Umbel', units: ['ok-oci'] }])
+			);
+			assert.equal(statusText(map.parts[0]), 'Preview, on GitHub Releases and GHCR');
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 });
 
 describe('generated blocks', () => {
@@ -563,6 +602,31 @@ describe('checkRegistries', () => {
 			preview: '1.0.0-preview.1',
 		});
 		assert.match(notAVersion.errors[0], /latest is 0\.0\.0-not a version;/);
+	});
+
+	it('reports github-release-oci as GitHub Releases and GHCR rather than a git tag', async () => {
+		const result = await checkRegistries(
+			{
+				units: [
+					unit('umbel-first-party', {
+						maturity: 'preview',
+						routes: ['github-release-oci'],
+						distributions: [
+							{
+								name: 'umbel-first-party',
+								registry: 'github-release-oci',
+								format: 'rust',
+								manifest: 'endpoints/umbel/first-party/Cargo.toml',
+							},
+						],
+					}),
+				],
+			},
+			{ releaseLag: {} }
+		);
+		assert.deepEqual(result.errors, []);
+		assert.match(result.unchecked[0], /GitHub Releases and GHCR/);
+		assert.doesNotMatch(result.unchecked[0], /a git tag/);
 	});
 });
 
