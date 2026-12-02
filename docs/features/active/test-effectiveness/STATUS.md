@@ -250,8 +250,9 @@ The proposal lists six under "For the owner to decide". Each has its own line he
   what the server's docs tool returns, from the same function; `botcore docs` lists the topics.
 
 - The Botcore release that carries the commands, installed on each machine (the maintainer's):
-  `lushly-botcore` 0.10.0 published 2026-11-26 (#2615). Installed on two of the three machines;
-  one machine's settings name a checkout for the hourly collection.
+  `lushly-botcore` 0.10.0 published 2026-11-26 (#2615); on that day one machine's settings named a
+  checkout for the hourly collection. As of 2026-11-30, 0.15.0 is installed on Hero, random, the
+  MacBook Air, shadow-1 and shadow-3; Ghostwheel and shadow-2 are not yet verified.
 
 - Naming the verdict in this repository's `botcore.toml` (the maintainer's): not started; follows
   the release. Once that Botcore is installed on every machine, add `[gate_outcome]
@@ -360,7 +361,10 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
 
 - The Botcore release that carries #3182, #3183 and #3188, installed on each machine, so the
   hourly collection reads findings, proofs and decisions, and raising botcore-factory's Botcore
-  floor to it (the maintainer's): not started; after #3188.
+  floor to it (the maintainer's): released in 0.15.0 (tag `botcore-v0.15.0`; the code first
+  shipped in 0.14.0, so that is the lowest floor that carries it) and, as of 2026-11-30, installed
+  on Hero, random, the MacBook Air, shadow-1 and shadow-3; Ghostwheel and shadow-2 are not yet
+  verified. Raising botcore-factory's Botcore floor is still open.
 
 - The exit walk: the `valid` findings of pull requests merged after the block lands, walked to the
   end in order, at least ten and until one is `check-added` with a `recorded`
