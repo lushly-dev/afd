@@ -23,6 +23,7 @@
 			"!!integrations/violet-afd",
 			"!!endpoints/violet-cli",
 			"!!endpoints/violet-server",
+			"!!endpoints/violet-service",
 			"!endpoints/botcore/provenance/*.json",
 			"!endpoints/health/provenance/*.json",
 			"!endpoints/health-dashboard/fixtures",

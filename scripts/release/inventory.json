@@ -708,6 +708,28 @@
 			]
 		},
 		{
+			"id": "violet-service",
+			"family": "violet",
+			"protocol": "npm-changesets",
+			"sourceRevision": "59b4bfa64a8cf423322b857c5c697e110201e0f2",
+			"authority": "github: lushly-dev/afd (imported from lushly-dev/violet packages/api under MIT by owner decision 2026-12-01; quarantined until Phase D proves a live deployment end to end, then eligible for admission on npm-prerelease)",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["pnpm check", "violet.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "@lushly-dev/violet-api",
+					"registry": "npm",
+					"manifest": "endpoints/violet-service/package.json",
+					"format": "npm",
+					"initialVersion": "0.1.0",
+					"private": true
+				}
+			]
+		},
+		{
 			"id": "health",
 			"family": "health",
 			"protocol": "language-tag-v1",

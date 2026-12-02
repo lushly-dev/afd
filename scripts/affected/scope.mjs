@@ -183,6 +183,13 @@ export const EXTRA_INPUTS = [
 		packages: ['@lushly-dev/violet-afd'],
 		ownTests: true,
 	},
+	// violet-core's audit-sequence.test.ts and violet-afd's lens-follow-ups-upgrade.test.ts apply
+	// endpoints/violet-service/migrations/*.sql directly by path.
+	{
+		prefix: 'endpoints/violet-service/migrations/',
+		packages: ['@lushly-dev/violet-core', '@lushly-dev/violet-afd'],
+		ownTests: true,
+	},
 	// specimen-afd-runner's slice3.browser.test.ts reads the canonical Job 11 scenario YAML by path.
 	{
 		prefix:

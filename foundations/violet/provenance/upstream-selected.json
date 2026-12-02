@@ -12,13 +12,14 @@
     "tsconfig.json",
     "biome.json",
     ".github/workflows/ci.yml",
-    ".claude/skills/violet-usage/references/workflows.md"
+    ".claude/skills/violet-usage/references/workflows.md",
+    "packages/api"
   ],
   "excluded": {
-    "packages/api, packages/web, packages/figma, tests, vendor": "Phase 4: private UNLICENSED applications, the test workspace and the patched FAST archives",
     ".changeset": "Upstream release intent; three pending fragments stay with the Violet publisher",
     "root package.json, pnpm-lock.yaml, pnpm-workspace.yaml, turbo.json, vercel.json, lefthook.yml": "Replaced by the AFD workspace; deployment configuration belongs to Phase 4",
-    "docs, AGENTS.md, INIT.md, .claude (except one fixture), .codex, .github (except one fixture)": "Upstream repository instructions and operations; not package source"
+    "docs, AGENTS.md, INIT.md, .claude (except one fixture), .codex, .github (except one fixture)": "Upstream repository instructions and operations; not package source",
+    "packages/web, packages/figma, tests, vendor": "Owner decision 2026-12-01 (lushly-dev/violet#140, lushly-dev/afd#3629): web UI, unbuilt Figma transforms, test workspace and patched FAST archives stay in lushly-dev/violet"
   },
   "files": [
     {
@@ -40,6 +41,222 @@
       "git_mode": "100644"
     },
     {
+      "path": "packages/api/migrations/0001_core_schema.sql",
+      "sha256": "647221fdb6c117cbdf98b08c2a6de2a5aaf89fe04e5dabe57362e883cd2eb744",
+      "git_blob": "36833d7e50765690064e7c95cfbd5e1a9a421707",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/migrations/0002_api_auth_and_rate_limits.sql",
+      "sha256": "f20d891e0c0c9f6a232bfdc6cde028962f28b8d3dec882665e4f5690b722d8df",
+      "git_blob": "772755d8d4194f6699de55145e6db597e5eebbc5",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/migrations/0003_audit_event_sequence.sql",
+      "sha256": "b1d4324fbe306b91b2842514eade4bbed602fe0f97553eea719c335d5be82e9e",
+      "git_blob": "af357f6eb458e269d06597f2031d325b4bc6f9da",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/migrations/0004_deprecation_plans_check_snapshots_specimen_maps.sql",
+      "sha256": "ee4f26baa6c13bc4186d1b0c2d094d9ea5b53fcd8c1581c850eb7b5a1e1c05d1",
+      "git_blob": "c0d79767219264933b30be3e1ca1a36ac4a4593b",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/package.json",
+      "sha256": "a76582b13a7e90d18e0637208591037d58e76e69fbe8a92137a31c6f0390799a",
+      "git_blob": "73aa4aec5850bedea456a08556e7f11626212840",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/scripts/migrate.ts",
+      "sha256": "01c5832deb00ceed42c4db19e7476968ade717e7b5be3b84d9347a878565dab6",
+      "git_blob": "daf6586c457d6a68f56c3843424a3c882995095a",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/scripts/smoke.ts",
+      "sha256": "ba1c7d93356cb7b80c4d59189b0355d674c985c4f2de70283d1f7c9bac16c9ae",
+      "git_blob": "8d98c1cc756a7f0c2cb89035af20e15f1bfeeb1b",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/api-keys.ts",
+      "sha256": "69b52e72584af5f6d5d87ba8798ba6d9f72941318ed8548431510c89575e7801",
+      "git_blob": "0c582d31d08581b6d21cd2be6ed13f380d413649",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/app.ts",
+      "sha256": "7d4c48547553ac24595c39200c1d202bfbc8feadebc5f773427afd7d9cd3267f",
+      "git_blob": "66974735efaca88f079eea3f158687d1d6bb3bd2",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/config.ts",
+      "sha256": "55f3c2285f627693cb127b1b3a990d450ba394641b41a7f5d2cc640e4a529777",
+      "git_blob": "f871af97630fb036e24a14c25b1eed04e5e62d2e",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/core.ts",
+      "sha256": "724c56f91fb24dc12f394bbeb75f0ab813cd76e678335fbd13c07fb4155fbe8e",
+      "git_blob": "2a685790b7c224f7ca3c346fdfe2d5ea7d814018",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/env.ts",
+      "sha256": "787b7afaace240448339f1860b9a1f57432d51a8f71ba8d283b491c6a838aad5",
+      "git_blob": "b833d06717c714e234f8c1ae1e9a874fc046e41f",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/middleware/auth.ts",
+      "sha256": "a84d58103646a1fdb2074e83d38ec658057a1b6840d9b205ae1a10ec6bb65f08",
+      "git_blob": "e9e42ab05151e8778be9bd1bdfc56b8382619017",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/middleware/context.ts",
+      "sha256": "841e95ecd631c8cff9934b9fff6e177a5888ef87e1165d72bd3a5e89fd2d0ddb",
+      "git_blob": "0874777b2d623a8e9f7d792d08125ddd7ffceacf",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/middleware/index.ts",
+      "sha256": "375e0900581d9a670e9e272d170e2cbe6532a123d17e43c989e71a8acfe59ed2",
+      "git_blob": "e3853cff704a06ce801ead297ddbf05a011a3b99",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/middleware/rate-limit.ts",
+      "sha256": "0f5aa334f70a306093ed502edfd1cf961b471e7e74c2a0f16df9d54df8185ab8",
+      "git_blob": "616b9fb17cc4ee975038bb9828d40a5e4476b717",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/respond.ts",
+      "sha256": "9f6e23672303d4345bb68e27799e89d8ede162257290a35ce65be27881e9d5e7",
+      "git_blob": "fe90188eb72237155f79238ff45a4e87365c6c3d",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/routes/analyze.ts",
+      "sha256": "365e9e3fdbef47e25d3717ec98d536f6b325f1d2b78888408e54ec6f74e7b38d",
+      "git_blob": "d1cd5712a7407b13dca4202e88f530c6d81c1647",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/routes/audit.ts",
+      "sha256": "b45c97060b5ec31e766898f25af6b047014ca34ec8a1649613a1a88fb8aab540",
+      "git_blob": "299caeb7588c6a145c2cfe732344f425157aebed",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/routes/export.ts",
+      "sha256": "9485c12fb40931119000d870a72d3a537a6e9d569b5fe0b1f9db125f5738f9f5",
+      "git_blob": "4d35dc3773ea0af3cdf81fe095fd0ee177227fec",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/routes/health.ts",
+      "sha256": "1ccd3b566e22f7986cb9c723fea4ee97e79e40635e229cba719976228e2d07a6",
+      "git_blob": "7317bee97898a941c49a07488560d24eca211ed2",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/routes/index.ts",
+      "sha256": "e38f289407495ddf7fbf6daedf2a72afb9811d0b9382c0b089a17733e6886352",
+      "git_blob": "015ee939da1e136092640edd46b1f2c1002f7928",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/routes/nodes.ts",
+      "sha256": "bb9f2e20e7b5aeea6b8913a15464df0b7277176ef11661f97219ea265a2f8939",
+      "git_blob": "3a72128311713f2aa690864bb90205a85ee9908e",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/routes/openapi.ts",
+      "sha256": "a601625f9393d0b7206c50801910030470c8a5ad16df23e13d65f573f4dcfff1",
+      "git_blob": "e3fce72d8621243588bcd5035271c908b6c41f04",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/routes/tokens.ts",
+      "sha256": "7bb8d79fb209a687b2b7c9a8e8b55dca02fe73c54ce549d539e1e448cc6c627f",
+      "git_blob": "e559d789ee9aa0db38d4ae70a7385ce29a234691",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/smoke.ts",
+      "sha256": "08523a3875f439a1d31692e5528e6a4047533d87d0c0d990362e89b07094fbf9",
+      "git_blob": "8f2e636d52369cf4b1bf25b4ae8fd246bddd89c8",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/storage/migrations.ts",
+      "sha256": "2affaa094eb2d5840c8a1c83ec7ba1474a63b2839ac93db33e14d34a24449b57",
+      "git_blob": "971c98aaba02dce4c9e730c98537a7e63aa8c220",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/storage/neon.ts",
+      "sha256": "c8333258860b61ad3b3e187cf49d1d254fc142671e43f4d2d1c261ae39ab852a",
+      "git_blob": "1d756ec90617d1f11e592e164521fe2e261a812d",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/types.ts",
+      "sha256": "10a4035eddef46105da721e5072f8787387ca0a5710434dfe5b1ab580c81e07f",
+      "git_blob": "f5ac246fa977e5f1df3783f9021b8ab97a9e5e03",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/src/vercel.ts",
+      "sha256": "43c5824411de4f2dc911675be01a29448576d6985ca7b5450c6018ad1c8e2251",
+      "git_blob": "47d687922371ea86524e27f82036dbc4565116e4",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/test/api-key-seeds.test.ts",
+      "sha256": "c6c93fa035de2f5b94df07bc70dc0147a835822d000271d602171abba4cbeeca",
+      "git_blob": "4375e4ff4d40ed4a6c8c4b569ae32e87abea35ae",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/test/api.test.ts",
+      "sha256": "2ae2a480feb42fd594af908b932f728be7c781f06046fda59e16eee7e1f83068",
+      "git_blob": "d64ee72c65138ead5efa1ad281114c8ccccb0a6f",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/test/hosted-config.test.ts",
+      "sha256": "8654c64d4737073b295091d9cd3c93980d1344e967e48382a0786a535471df33",
+      "git_blob": "a9095f8b2336543a76703a767508442988c67daf",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/test/openapi-routes.test.ts",
+      "sha256": "b6e149b38e1e05615d33f62fd45705b4590240e645c08f4e822aecae35a95731",
+      "git_blob": "ffbe00c1c7be065578ef12c332ca8552b42716aa",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/test/routes.test.ts",
+      "sha256": "0e049fa109dd2d1728a3ff9936f638885b73dcd86dd4d63f6f41774f7810845e",
+      "git_blob": "931cb02511186e4ae7fad5585278310a8f893834",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/api/tsconfig.json",
+      "sha256": "7f1fcd57faa632eaa401e60b0ca20ec298ad283e3c92891656c2c82377dbb2a0",
+      "git_blob": "2dcf03cd5b9246ac1d185fe74260203374d11c8e",
+      "git_mode": "100644"
+    },
+    {
       "path": "packages/cli/CHANGELOG.md",
       "sha256": "af96cf9123f8695870483c98e7ab1e73e52c57151173fa8533c6f21b62169d2f",
       "git_blob": "fec599affdc7d202d289b1c70d79bfa0c22957d8",
@@ -52,15 +269,15 @@
       "git_mode": "100644"
     },
     {
-      "path": "packages/cli/README.md",
-      "sha256": "c85c13ab0fe986b57d54edae8d1088efea5f6546840413df7552f51f2a93771e",
-      "git_blob": "c03deee63858eb232783d47346a3563020339114",
-      "git_mode": "100644"
-    },
-    {
       "path": "packages/cli/package.json",
       "sha256": "0c4b5cbc44d8ed4c4fe8239b51428c7c96de18f7eac8fd1a1b006fda51a96f91",
       "git_blob": "763caa9b66f8cbaf6e1fab825eae0bfe59129fa4",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/cli/README.md",
+      "sha256": "c85c13ab0fe986b57d54edae8d1088efea5f6546840413df7552f51f2a93771e",
+      "git_blob": "c03deee63858eb232783d47346a3563020339114",
       "git_mode": "100644"
     },
     {
@@ -130,15 +347,15 @@
       "git_mode": "100644"
     },
     {
-      "path": "packages/core/README.md",
-      "sha256": "df71c1ac465fd2dfa21b3afb536f8af6b31b58688498df9fb8a54868404fb5a1",
-      "git_blob": "5ec31b6df7fd89dbd4aa9b28cab7ade125fc924e",
-      "git_mode": "100644"
-    },
-    {
       "path": "packages/core/package.json",
       "sha256": "1966100f0c58be7e00832c9962d9ce6fd50c6ebb17b3a3c876bfaf84043e94ce",
       "git_blob": "e1e1a8c96abe60563c0c4373ff60db6741ae40ff",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/core/README.md",
+      "sha256": "df71c1ac465fd2dfa21b3afb536f8af6b31b58688498df9fb8a54868404fb5a1",
+      "git_blob": "5ec31b6df7fd89dbd4aa9b28cab7ade125fc924e",
       "git_mode": "100644"
     },
     {
@@ -1264,15 +1481,15 @@
       "git_mode": "100644"
     },
     {
-      "path": "packages/runtime/README.md",
-      "sha256": "85a4432484d3dde68ce3f7a416e08fae963add1bc8bd3b1b57fe9e8d0a05e05b",
-      "git_blob": "5e5f8c00bee28359d40dafa6865d810d6a39dda4",
-      "git_mode": "100644"
-    },
-    {
       "path": "packages/runtime/package.json",
       "sha256": "53464ac59e55d40f06e2a2988dec06ced6d776156a114d479d08d12f0bec7e9c",
       "git_blob": "85e5ca8f889900403a1ef4887bbab89adcd7d050",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/runtime/README.md",
+      "sha256": "85a4432484d3dde68ce3f7a416e08fae963add1bc8bd3b1b57fe9e8d0a05e05b",
+      "git_blob": "5e5f8c00bee28359d40dafa6865d810d6a39dda4",
       "git_mode": "100644"
     },
     {
@@ -1360,15 +1577,15 @@
       "git_mode": "100644"
     },
     {
-      "path": "packages/server/README.md",
-      "sha256": "e32bc33eb3551f0a07f5f5a85dc8049bd5b266d4a3156dbfbaeaad4d5cdc0802",
-      "git_blob": "bb6c4f2edf67768a57f57068da4509d7665e5fd2",
-      "git_mode": "100644"
-    },
-    {
       "path": "packages/server/package.json",
       "sha256": "5f34f53cbff0550a001eb43a3b9540352aa49984e4ce3f11c4f2a633bd72912e",
       "git_blob": "6cc4dc19825b9a548405c63f3bca7509127ca293",
+      "git_mode": "100644"
+    },
+    {
+      "path": "packages/server/README.md",
+      "sha256": "e32bc33eb3551f0a07f5f5a85dc8049bd5b266d4a3156dbfbaeaad4d5cdc0802",
+      "git_blob": "bb6c4f2edf67768a57f57068da4509d7665e5fd2",
       "git_mode": "100644"
     },
     {

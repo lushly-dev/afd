@@ -50,6 +50,7 @@ export const WORKFLOW_UNITS = {
 			'integrations/violet-afd',
 			'endpoints/violet-cli',
 			'endpoints/violet-server',
+			'endpoints/violet-service',
 			'tests/consumers/violet',
 		],
 	},

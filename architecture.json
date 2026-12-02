@@ -188,6 +188,11 @@
 			"layer": "endpoint"
 		},
 		{
+			"manifest": "endpoints/violet-service/package.json",
+			"family": "violet",
+			"layer": "endpoint"
+		},
+		{
 			"manifest": "alfred/pyproject.toml",
 			"family": "alfred",
 			"layer": "endpoint",

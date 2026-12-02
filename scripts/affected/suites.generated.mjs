@@ -34,7 +34,7 @@ export const SUITES = [
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/violet-core -F @lushly-dev/violet-runtime -F @lushly-dev/violet-afd -F @lushly-dev/violet-cli -F @lushly-dev/violet-server lint",
+				"run": "pnpm -F @lushly-dev/violet-core -F @lushly-dev/violet-runtime -F @lushly-dev/violet-afd -F @lushly-dev/violet-cli -F @lushly-dev/violet-server -F @lushly-dev/violet-api lint",
 				"origin": {
 					"job": "Violet full suites, upstream lint and packed consumers",
 					"leg": "Violet full suites, upstream lint and packed consumers",
@@ -43,11 +43,11 @@ export const SUITES = [
 			},
 			{
 				"gate": "run",
-				"run": "pnpm --no-bail -F @lushly-dev/violet-runtime -F @lushly-dev/violet-cli -F @lushly-dev/violet-server test",
+				"run": "pnpm --no-bail -F @lushly-dev/violet-runtime -F @lushly-dev/violet-cli -F @lushly-dev/violet-server -F @lushly-dev/violet-api test",
 				"origin": {
 					"job": "Violet full suites, upstream lint and packed consumers",
 					"leg": "Violet full suites, upstream lint and packed consumers",
-					"step": "Runtime, CLI and server suites"
+					"step": "Runtime, CLI, server and service suites"
 				}
 			}
 		]

@@ -44,6 +44,7 @@ export const GROUPS = {
 		'integrations/violet-afd/**',
 		'endpoints/violet-cli/**',
 		'endpoints/violet-server/**',
+		'endpoints/violet-service/**',
 	],
 	specimenCore: [
 		'foundations/specimen/**',
