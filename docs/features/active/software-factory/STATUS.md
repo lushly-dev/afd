@@ -1018,7 +1018,7 @@ for the real output and re-check the fixes before shipping the branch.
 | 1. The plugin, one slot | In progress | One line per piece under [Phase 1](#phase-1-the-plugin-one-slot) |
 | 2. Concurrency | Not started | After Phase 1's measured run |
 | 3. Cells on other machines | In progress | One line per piece under [Phase 3](#phase-3-cells-on-other-machines) |
-| 4. Lushly moves on | Not started | A Lushly adapter at parity with Lushly's `scripts/merge-lane.mjs` |
+| 4. Lushly moves on | Not started | A Lushly adapter at parity with Lushly's `scripts/merge-lane.mjs`. Held by the owner's decision of 2026-12-02 until Lushly's new queue runner has a week of baseline, so that its numbers are measured with nothing else changed ([Local Trunk](../local-trunk/STATUS.md#owner-decisions)) |
 | 5. The improvement loop | In progress (guardrail prerequisite) | One line per piece under [Phase 5](#phase-5-the-improvement-loop); loop itself starts after Phase 2 |
 
 The plugin lives in `endpoints/botcore/plugins/botcore-factory/`, and its jobs run from this

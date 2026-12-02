@@ -14,8 +14,10 @@ same day to build it from the start ([Phases](#phases)).
 
 ## Status
 
-- **State:** proposed 2026-11-30. Nothing is built. Written against `main` at `40ad07696` (AFD)
-  and `b45317b0` (Lushly).
+- **State:** active from 2026-12-02 by the owner's direction, after it was proposed on
+  2026-11-30. [STATUS.md](STATUS.md) records progress, and the epic is
+  [#3847](https://github.com/lushly-dev/afd/issues/3847). Written against `main` at `40ad07696`
+  (AFD) and `b45317b0` (Lushly).
 - **Origin:** a conversation with the owner on 2026-11-30 about whether git and GitHub fit the
   volume agents produce. He named a queue that changes wait in for hours, agents blocked on the
   merge process, and the projected cost of hosted runners for a private repository at that
@@ -28,9 +30,10 @@ same day to build it from the start ([Phases](#phases)).
   the gateway stays the only writer to GitHub and becomes the only writer of the trunk host's
   queue refs. This proposal removes most of the lane's GitHub writes (`pr-open`, `pr-merge`, the
   checks it polls) and adds three, `mirror-push`, `issue-close` and `pr-close`. It needs every
-  factory ref to be written through the gateway first:
-  [#3608](https://github.com/lushly-dev/afd/issues/3608) for the hand-off's refs and
-  [#3467](https://github.com/lushly-dev/afd/issues/3467) for the host records.
+  factory ref to be written through the gateway first. The hand-off's refs are, since
+  [#3608](https://github.com/lushly-dev/afd/issues/3608) landed on 2026-11-30. The host records
+  are not: [#3467](https://github.com/lushly-dev/afd/issues/3467) closed without moving them,
+  and [#3851](https://github.com/lushly-dev/afd/issues/3851) now tracks that.
 - **Relation to Lushly's
   [queue-final-speed plan](https://github.com/lushly-dev/lushly/blob/main/Docs/features/active/queue-final-speed.plan.md):**
   that plan is this proposal's phase T0, unchanged. It makes the new machine Lushly's queue runner
@@ -63,12 +66,14 @@ same day to build it from the start ([Phases](#phases)).
     factory's [capacity](../../active/software-factory/software-factory.proposal.md#capacity).
 - **Jobs:** twenty-two, written as scenarios, checked ([Checks](#checks)) and walked by three
   readers who did not write them, then read once more after the revision and reviewed by two
-  more before publishing ([Walking the paths](#walking-the-paths)). The owner ranks them next
+  more before publishing ([Walking the paths](#walking-the-paths)). The owner accepted T1's
+  fourteen in the proposed order on 2026-12-02, and can still cut or reorder those not yet
+  filed. The jobs of T2 to T4 are his to cut, add and rank
   ([For the owner](#for-the-owner)).
 
 ## Decisions
 
-The owner's answers of 2026-11-30.
+The owner's answers of 2026-11-30, and of 2026-12-02 where a row gives that date.
 
 | Question | Decision | What it changes |
 |---|---|---|
@@ -85,11 +90,16 @@ The owner's answers of 2026-11-30.
 | When the trunk is built | Alongside T0, with no trigger to wait for | T1 starts at once. Cutting Lushly over stays a separate step of the owner's, taken with T0's baseline in hand ([Phases](#phases)) |
 | The 12-hour review | One review covers Lushly and AFD and improves them together where it can | Three rules keep that sound ([Reading it and acting on it](#reading-it-and-acting-on-it)) |
 | The standby | The main agent runner | The App's key and the copies sit on a machine that also runs cells, under users of their own ([Security](#security)) |
+| Build order (2026-12-02) | T1's fourteen jobs, in the order of the [Jobs](#jobs) table; he can still cut or reorder those not yet filed | The proposal is active, and the first three jobs are issues under its epic ([STATUS.md](STATUS.md)) |
+| Lushly onto the plugin (2026-12-02) | It waits until the new queue runner has a week of baseline | T0's numbers are measured with nothing else changed on Lushly's lane ([Phases](#phases)) |
 
-The last three rows began as this proposal's recommendations. The first two answered questions
-he asked that day: whether there was a reason not to build the trunk from the start, and
-whether the 12-hour review should cover both repositories and improve them together. He agreed
-to all three the same day, after the proposal had merged.
+The rows on when the trunk is built, the 12-hour review and the standby began as this
+proposal's recommendations. The first two answered questions he asked on 2026-11-30: whether
+there was a reason not to build the trunk from the start, and whether the 12-hour review should
+cover both repositories and improve them together. He agreed to all three the same day, after
+the proposal had merged. The two rows of 2026-12-02 are his answers to the two recommendations
+made that day, when he asked whether the work was worth starting before the trunk host was set
+up.
 
 ## The problem
 
@@ -182,11 +192,12 @@ Read on `main` at `40ad07696`.
   [#3645](https://github.com/lushly-dev/afd/pull/3645) the plugin's pushes, pull requests,
   merges, claims and variables are gateway commands on the caller's route, and they fail closed
   (`GATEWAY_UNAVAILABLE`). The lane still opens a pull request, polls `ci-ok`, enters GitHub's
-  queue and polls for the merge. Some refs still go straight to `origin`: the hand-off's inbox
-  and handoff refs and the deletion of queue refs
-  ([#3608](https://github.com/lushly-dev/afd/issues/3608)), and the host-record refs
-  ([#3467](https://github.com/lushly-dev/afd/issues/3467)). The gateway's G0 has landed and G1
-  is in progress ([STATUS](../../active/factory-gateway/STATUS.md)).
+  queue and polls for the merge. The hand-off's inbox and handoff refs and the deletion of
+  queue refs joined the gateway on 2026-11-30
+  ([#3608](https://github.com/lushly-dev/afd/issues/3608)). The host-record refs still go
+  straight to `origin` ([#3851](https://github.com/lushly-dev/afd/issues/3851)). Those two
+  facts were read again on 2026-12-02, after the commit this section names. The gateway's
+  G0 has landed and G1 is in progress ([STATUS](../../active/factory-gateway/STATUS.md)).
 - **Host roles are decided.** The owner's decisions of 2026-11-30
   ([STATUS](../../active/software-factory/STATUS.md)) give one dedicated Linux lane host both
   lanes, put cells on Linux agent runners (a main runner and two smaller ones), keep the
@@ -230,12 +241,15 @@ Cells keep working in worktrees on their own disks; nothing mounts a repository 
   machine's git configuration names it through one alias, which the plugin writes from the
   recorded lane host: `lane-host-probe` updates it, so a move of the lane moves every machine's
   `origin`.
-- **Writing.** Cells and sessions write only `refs/factory/*`, through the gateway's
-  `branch-push`, which gains the trunk host as its target for those refs. It keeps the checks it
-  makes today: a cell or a session pushes only under `refs/factory/queue/`, under a lease on
-  the head it expects, and a commit the owner did not author is refused. The hand-off's inbox
-  and handoff refs join it when #3608 lands, and a machine's host record is written through
-  `lane-heartbeat` when #3467 does. T1 needs both.
+- **Writing.** Cells and sessions write only `refs/factory/*`, through the gateway. A branch
+  goes through `branch-push`, which gains the trunk host as its target for those refs. It keeps
+  the checks it makes today: a cell or a session pushes only under `refs/factory/queue/`, under
+  a lease on the head it expects, and a commit the owner did not author is refused. Since #3608
+  the hand-off's other refs go through the gateway too: its requests and status
+  (`refs/factory/inbox/*`, `refs/factory/handoff/status`, `refs/factory/handoff/ejected/*`)
+  through `ref-publish`, its branches (`refs/factory/handoff/branches/*`) through
+  `branch-push`, and deletions through `ref-delete`. A machine's host record follows with
+  #3851. T1 needs both.
 - **Who the host is.** The lane host's record (the machine and its epoch) and the machines'
   readiness records live in `refs/factory/*` on the trunk host and, from T3, on the standby. The
   alias lists both, so a machine reads the record from whichever answers. `lane-host-set` also
@@ -890,10 +904,11 @@ T1 keeps two limits that T2 lifts. Every change keeps arrival order behind all c
 flight, as if they shared a unit, and a stored result is reused only for the change it was run
 for (its repairs, and moves of `main`). Shared paths stay whole-workspace.
 
-It needs four things first: Lushly on the plugin, which is the Software Factory's Phase 4 and
-not yet started; the gateway's G1, with every factory ref written through it (#3608 and
-#3467); the gateway on the trunk host; and an operating-system user for check runs on the trunk host, set
-up here without waiting for the gateway's G4. The cut-over of a repository:
+It needs four things first: Lushly on the plugin, which is the Software Factory's Phase 4, not
+yet started and held by the owner's decision of 2026-12-02 until the new queue runner has a
+week of baseline; the gateway's G1, with every factory ref written through it (#3608, done, and
+#3851); the gateway on the trunk host; and an operating-system user for check runs on the trunk
+host, set up here without waiting for the gateway's G4. The cut-over of a repository:
 
 1. Stop the fleet and let GitHub's queue drain. A fleet pull request still open is closed and its
    branch handed over again after the cut-over.
@@ -1232,7 +1247,8 @@ commands no scenario calls: the gateway's four and the three that change only wh
 
 ## Not in this proposal
 
-These have no issue yet; each is filed when this proposal is accepted.
+These have no issue. [STATUS.md](STATUS.md#follow-ups-that-are-not-yet-issues) lists them, and
+each is filed under the epic when someone takes it up.
 
 - A replacement for GitHub Issues, or any change to epics and triage.
 - Scheduling cells so that two do not work in one unit, and stacking the sub-issues of an epic.
@@ -1272,7 +1288,8 @@ Thresholds marked proposed are for the owner to set.
 
 ## For the owner
 
-1. **Jobs.** Cut, add and rank the twenty-two. The order above is the proposed build order.
+1. **The jobs.** You accepted T1's fourteen in the order above on 2026-12-02, and can still
+   cut or reorder those not yet filed. Cut, add and rank the jobs of T2 to T4.
 2. **A figure for 2027.** [Capacity](#capacity) plans for seven times the target as a figure of
    its own. Replace it with yours.
 3. **The ruleset and the cut-over.** T1 needs Lushly's `main` to drop its merge-queue rule and

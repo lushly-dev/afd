@@ -1,6 +1,7 @@
 {
 	"limit": 1500,
 	"files": [
+		"docs/features/active/local-trunk/STATUS.md",
 		"docs/features/active/mail/STATUS.md",
 		"docs/features/active/software-factory/STATUS.md",
 		"docs/language-parity.md",
