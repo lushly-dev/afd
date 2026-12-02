@@ -1,0 +1,554 @@
+//! Store-held collections (phase 6 section 5.8, D146, and the amendments from step 10):
+//! `sources-sync` refuses one; `sources-import` reads its folder into the store under
+//! compare-and-set and refuses a document changed since the folder's last import or export
+//! unless `force` names it; `sources-export` writes its documents and a sidecar to its root. Both
+//! run at the operator's command line alone.
+use crate::support;
+use serde_json::{Value, json};
+use support::*;
+
+/// `CONFIG` at version 9 with `handbook` held in the store, and `content_write` allowed for it.
+fn store_config() -> String {
+    CONFIG
+        .replace("config_version = 3", "config_version = 9")
+        .replacen(
+            "root = \"spaces/main/handbook\"",
+            "root = \"spaces/main/handbook\"\nsource = \"store\"",
+            1,
+        )
+        + "[plugins.sources.grants.content_write]\nallow = [\"main/handbook\"]\n"
+}
+
+fn ok(result: &afd::CommandResult<Value>) -> Value {
+    assert!(result.success, "{result:?}");
+    result.data.clone().unwrap()
+}
+
+fn sidecar(fx: &Fx) -> Value {
+    let text = std::fs::read_to_string(fx.path("spaces/main/handbook/.umbel-export.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+#[tokio::test]
+async fn sync_refuses_a_store_held_collection_and_leaves_it_out_of_a_whole_space() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n");
+    fx.write("spaces/main/code/lib.rs", b"fn main() {}\n");
+    let named = fx
+        .cli("sources-sync", json!({ "collection": "handbook" }))
+        .await;
+    assert_eq!(failure_code(&named), "SOURCES_STORE_HELD");
+    let suggestion = named.error.as_ref().unwrap().suggestion.clone().unwrap();
+    assert!(suggestion.contains("sources-import"), "{suggestion}");
+    let whole = fx.sync(json!({})).await;
+    assert!(
+        data(&whole)["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["collection"] != "handbook"),
+        "{whole}"
+    );
+    assert!(fx.ids("main").iter().all(|id| !id.starts_with("handbook/")));
+    // sources-status leaves it out the same way.
+    let status = fx
+        .cli("sources-status", json!({ "collection": "handbook" }))
+        .await;
+    assert_eq!(failure_code(&status), "SOURCES_STORE_HELD");
+}
+
+#[tokio::test]
+async fn an_import_writes_new_and_changed_files_and_records_them_in_the_sidecar() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n\nfirst\n");
+    fx.handbook("b.md", "# B\n");
+    let first = ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(first["added"], 2, "{first}");
+    assert_eq!(first["refused"], json!([]));
+    assert_eq!(first["remaining"], false, "{first}");
+    assert_eq!(fx.ids("main"), ["handbook/a", "handbook/b"]);
+    let recorded = sidecar(&fx);
+    assert_eq!(recorded["version"], 1);
+    assert_eq!(recorded["space"], "main");
+    assert_eq!(recorded["collection"], "handbook");
+    assert_eq!(recorded["documents"]["a.md"]["id"], "handbook/a");
+    assert!(recorded["documents"]["a.md"]["rev"].as_u64().unwrap() > 0);
+    // The sidecar is never read as a document.
+    assert!(!fx.ids("main").iter().any(|id| id.contains("umbel-export")));
+
+    let again = ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(again["added"], 0);
+    assert_eq!(again["updated"], 0);
+    assert_eq!(again["unchanged"], 2, "{again}");
+
+    fx.handbook("a.md", "# A\n\nsecond\n");
+    fx.touch("spaces/main/handbook/a.md", 1_700_000_000);
+    let changed = ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(changed["updated"], 1, "{changed}");
+    assert_eq!(
+        sidecar(&fx)["documents"]["a.md"]["contentHash"],
+        fx.record("main", "handbook/a")["contentHash"]
+    );
+}
+
+#[tokio::test]
+async fn an_import_refuses_a_document_changed_since_the_folder_last_agreed_unless_forced() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n\nfirst\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    // As if the document moved on in the store since the folder last agreed with it: the sidecar
+    // records an older revision.
+    let mut recorded = sidecar(&fx);
+    recorded["documents"]["a.md"]["rev"] = json!(0);
+    fx.write(
+        "spaces/main/handbook/.umbel-export.json",
+        recorded.to_string().as_bytes(),
+    );
+    fx.handbook("a.md", "# A\n\nmine\n");
+    fx.touch("spaces/main/handbook/a.md", 1_700_000_000);
+    let before = fx.record("main", "handbook/a")["contentHash"].clone();
+
+    let refused = fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await;
+    let data = ok(&refused);
+    assert_eq!(data["refused"], json!(["a.md"]), "{data}");
+    assert_eq!(data["updated"], 0);
+    let result = serde_json::to_value(&refused).unwrap();
+    let warned = warning(&result, "SOURCES_IMPORT_CHANGED").unwrap();
+    assert_eq!(warned["details"]["paths"], json!(["a.md"]), "{warned}");
+    assert_eq!(fx.record("main", "handbook/a")["contentHash"], before);
+
+    let forced = ok(&fx
+        .cli(
+            "sources-import",
+            json!({ "collection": "handbook", "force": ["a.md"] }),
+        )
+        .await);
+    assert_eq!(forced["updated"], 1, "{forced}");
+    assert_eq!(forced["refused"], json!([]));
+    assert_ne!(fx.record("main", "handbook/a")["contentHash"], before);
+}
+
+#[tokio::test]
+async fn an_export_writes_the_documents_and_their_sidecar_to_the_root() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n\nfirst\n");
+    fx.handbook("sub/b.md", "# B\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    fx.remove("spaces/main/handbook/a.md");
+    fx.remove("spaces/main/handbook/.umbel-export.json");
+
+    let exported = ok(&fx
+        .cli("sources-export", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(exported["exported"], 2, "{exported}");
+    assert_eq!(
+        std::fs::read_to_string(fx.path("spaces/main/handbook/a.md")).unwrap(),
+        "# A\n\nfirst\n"
+    );
+    let recorded = sidecar(&fx);
+    assert_eq!(recorded["documents"]["sub/b.md"]["id"], "handbook/sub/b");
+    assert!(recorded["documents"]["a.md"]["rev"].as_u64().unwrap() > 0);
+    assert_eq!(
+        recorded["documents"]["a.md"]["contentHash"],
+        fx.record("main", "handbook/a")["contentHash"]
+    );
+
+    // A round trip: what was exported imports as unchanged.
+    let back = ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(back["added"], 0);
+    assert_eq!(back["updated"], 0);
+    assert_eq!(back["refused"], json!([]), "{back}");
+}
+
+#[tokio::test]
+async fn import_and_export_are_the_operators_at_the_command_line_and_for_store_held_collections() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n");
+    for command in ["sources-import", "sources-export"] {
+        let over_mcp = fx.agent(command, json!({ "collection": "handbook" })).await;
+        assert!(!over_mcp.success, "{command} over MCP: {over_mcp:?}");
+        let files = fx.cli(command, json!({ "collection": "code" })).await;
+        assert_eq!(failure_code(&files), "SOURCES_NOT_STORE_HELD", "{command}");
+    }
+    assert!(fx.ids("main").is_empty());
+}
+
+/// Add to the folder's sidecar an entry for `path`, as if its document existed when the folder
+/// last agreed with the store and was deleted since.
+fn record_gone(fx: &Fx, path: &str, id: &str) {
+    let mut recorded = sidecar(fx);
+    recorded["documents"][path] = json!({ "id": id, "rev": 7, "contentHash": "sha256:00" });
+    fx.write(
+        "spaces/main/handbook/.umbel-export.json",
+        recorded.to_string().as_bytes(),
+    );
+}
+
+#[tokio::test]
+async fn an_import_removes_no_document_whatever_becomes_of_its_file() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n");
+    fx.handbook("sub/b.md", "# B\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    // a.md stops reading as text, and sub's access rule stops reading: in a sync, each would
+    // take its documents with it.
+    fx.write("spaces/main/handbook/a.md", b"\xff\xfe\xfd\n");
+    fx.handbook("sub/.umbel-access.toml", "access = [\n");
+    let again = ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(fx.ids("main"), ["handbook/a", "handbook/sub/b"], "{again}");
+    assert_eq!(again["skipped"]["SOURCE_UNREADABLE"], 1, "{again}");
+}
+
+#[tokio::test]
+async fn an_import_refuses_a_file_whose_document_was_deleted_unless_forced() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    record_gone(&fx, "c.md", "handbook/c");
+    fx.handbook("c.md", "# C\n");
+    let refused = ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(refused["refused"], json!(["c.md"]), "{refused}");
+    assert_eq!(fx.ids("main"), ["handbook/a"]);
+
+    let forced = ok(&fx
+        .cli(
+            "sources-import",
+            json!({ "collection": "handbook", "force": ["c.md"] }),
+        )
+        .await);
+    assert_eq!(forced["added"], 1, "{forced}");
+    assert_eq!(fx.ids("main"), ["handbook/a", "handbook/c"]);
+}
+
+#[tokio::test]
+async fn an_import_reads_a_file_changed_with_its_size_and_time_kept() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n\nfirst\n");
+    fx.touch("spaces/main/handbook/a.md", 1_700_000_000);
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    let before = fx.record("main", "handbook/a")["contentHash"].clone();
+    // Put back as a person might from version control: other bytes, the same size and time.
+    fx.handbook("a.md", "# A\n\nFIRST\n");
+    fx.touch("spaces/main/handbook/a.md", 1_700_000_000);
+    let again = ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(again["updated"], 1, "{again}");
+    assert_ne!(fx.record("main", "handbook/a")["contentHash"], before);
+}
+
+#[tokio::test]
+async fn an_export_keeps_a_file_edited_in_the_folder_unless_forced() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n\nfirst\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    fx.handbook("a.md", "# A\n\nmine, not imported\n");
+    let refused = fx
+        .cli("sources-export", json!({ "collection": "handbook" }))
+        .await;
+    let data = ok(&refused);
+    assert_eq!(data["refused"], json!(["a.md"]), "{data}");
+    assert_eq!(data["exported"], 0);
+    let result = serde_json::to_value(&refused).unwrap();
+    assert!(
+        warning(&result, "SOURCES_EXPORT_CHANGED").is_some(),
+        "{result}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.path("spaces/main/handbook/a.md")).unwrap(),
+        "# A\n\nmine, not imported\n"
+    );
+    // The edit still imports: the sidecar still records the revision it was made against.
+    let forced = ok(&fx
+        .cli(
+            "sources-export",
+            json!({ "collection": "handbook", "force": ["a.md"] }),
+        )
+        .await);
+    assert_eq!(forced["exported"], 1, "{forced}");
+    assert_eq!(
+        std::fs::read_to_string(fx.path("spaces/main/handbook/a.md")).unwrap(),
+        "# A\n\nfirst\n"
+    );
+}
+
+#[tokio::test]
+async fn an_export_leaves_the_file_of_a_deleted_document_and_says_so() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    record_gone(&fx, "c.md", "handbook/c");
+    fx.handbook("c.md", "# C\n");
+    let exported = fx
+        .cli("sources-export", json!({ "collection": "handbook" }))
+        .await;
+    let data = ok(&exported);
+    assert_eq!(data["gone"], json!(["c.md"]), "{data}");
+    let result = serde_json::to_value(&exported).unwrap();
+    assert!(
+        warning(&result, "SOURCES_EXPORT_GONE").is_some(),
+        "{result}"
+    );
+    assert!(fx.path("spaces/main/handbook/c.md").exists());
+    assert_eq!(sidecar(&fx)["documents"]["c.md"]["rev"], 7);
+    // So an import still refuses to bring it back.
+    let back = ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(back["refused"], json!(["c.md"]), "{back}");
+}
+
+#[tokio::test]
+async fn a_whole_space_sync_with_every_collection_store_held_has_nothing_to_do() {
+    let config = store_config().replacen(
+        "root = \"spaces/beta/notes\"",
+        "root = \"spaces/beta/notes\"\nsource = \"store\"",
+        1,
+    );
+    let fx = Fx::with(&config);
+    fx.write("spaces/beta/notes/n.md", b"# N\n");
+    let whole = fx.sync(json!({ "space": "beta" })).await;
+    assert_eq!(data(&whole)["collections"], json!([]), "{whole}");
+    assert!(fx.ids("beta").is_empty());
+}
+
+#[tokio::test]
+async fn an_import_past_its_limit_continues_after_where_it_stopped() {
+    let fx = Fx::with(&store_config());
+    for name in ["a", "b", "c"] {
+        fx.handbook(&format!("{name}.md"), &format!("# {name}\n"));
+    }
+    let mut after: Option<String> = None;
+    let mut calls = 0;
+    loop {
+        calls += 1;
+        assert!(calls <= 4, "the import never finished");
+        let mut input = json!({ "collection": "handbook", "limit": 1 });
+        if let Some(after) = &after {
+            input["after"] = json!(after);
+        }
+        let result = fx.cli("sources-import", input).await;
+        let data = ok(&result);
+        if data["remaining"] == false {
+            break;
+        }
+        let result = serde_json::to_value(&result).unwrap();
+        assert!(warning(&result, "SOURCES_REMAINING").is_some(), "{result}");
+        after = Some(data["stoppedAfter"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(fx.ids("main"), ["handbook/a", "handbook/b", "handbook/c"]);
+    let recorded = sidecar(&fx);
+    for path in ["a.md", "b.md", "c.md"] {
+        assert!(
+            recorded["documents"][path]["rev"].as_u64().is_some(),
+            "{recorded}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_import_applies_a_tightened_access_rule_to_an_unchanged_file() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(fx.access("main", "handbook/a"), ["space"]);
+    fx.handbook(".umbel-access.toml", "access = [\"principal:human:ada\"]\n");
+    let again = ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(again["updated"], 1, "{again}");
+    assert_eq!(fx.access("main", "handbook/a"), ["principal:human:ada"]);
+}
+
+#[tokio::test]
+async fn an_export_overwrites_a_file_unchanged_since_the_folder_last_agreed() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n\nfirst\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    let first = sidecar(&fx)["documents"]["a.md"]["contentHash"].clone();
+    // The document moves on to `second`; the folder is put back as the last export left it,
+    // `first`, with the sidecar recording that.
+    fx.handbook("a.md", "# A\n\nsecond\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    fx.handbook("a.md", "# A\n\nfirst\n");
+    let mut recorded = sidecar(&fx);
+    recorded["documents"]["a.md"]["contentHash"] = first;
+    fx.write(
+        "spaces/main/handbook/.umbel-export.json",
+        recorded.to_string().as_bytes(),
+    );
+    let exported = ok(&fx
+        .cli("sources-export", json!({ "collection": "handbook" }))
+        .await);
+    assert_eq!(exported["exported"], 1, "{exported}");
+    assert_eq!(exported["refused"], json!([]));
+    assert_eq!(
+        std::fs::read_to_string(fx.path("spaces/main/handbook/a.md")).unwrap(),
+        "# A\n\nsecond\n"
+    );
+}
+
+#[tokio::test]
+async fn an_export_skips_a_reserved_name_and_does_not_call_it_gone() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("index.md", "# Index\n");
+    fx.handbook("a.md", "# A\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    assert!(fx.ids("main").contains(&"handbook/index".to_owned()));
+    let exported = fx
+        .cli("sources-export", json!({ "collection": "handbook" }))
+        .await;
+    let data = ok(&exported);
+    assert_eq!(data["gone"], json!([]), "{data}");
+    assert_eq!(data["skipped"][0]["path"], "index.md", "{data}");
+    assert_eq!(data["skipped"][0]["code"], "SOURCES_PATH_RESERVED");
+}
+
+#[tokio::test]
+async fn an_export_over_a_sidecar_that_does_not_read_writes_it_anew_and_says_so() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    fx.write("spaces/main/handbook/.umbel-export.json", b"not json");
+    let exported = fx
+        .cli("sources-export", json!({ "collection": "handbook" }))
+        .await;
+    let data = ok(&exported);
+    // The file equals its document, so nothing is lost.
+    assert_eq!(data["exported"], 1, "{data}");
+    let result = serde_json::to_value(&exported).unwrap();
+    assert!(
+        warning(&result, "SOURCES_SIDECAR_REPLACED").is_some(),
+        "{result}"
+    );
+    assert_eq!(sidecar(&fx)["documents"]["a.md"]["id"], "handbook/a");
+}
+
+#[tokio::test]
+async fn a_sidecar_may_hold_more_than_a_files_max_file_bytes() {
+    let config = store_config().replacen(
+        "source = \"store\"",
+        "source = \"store\"\nmax_file_bytes = 1024",
+        1,
+    );
+    let fx = Fx::with(&config);
+    for n in 0..20 {
+        fx.handbook(&format!("doc-{n:02}.md"), &format!("# Doc {n}\n"));
+    }
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    let text = std::fs::read(fx.path("spaces/main/handbook/.umbel-export.json")).unwrap();
+    assert!(text.len() > 1024, "{} bytes", text.len());
+    assert_eq!(sidecar(&fx)["documents"].as_object().unwrap().len(), 20);
+    ok(&fx
+        .cli("sources-export", json!({ "collection": "handbook" }))
+        .await);
+}
+
+#[tokio::test]
+async fn an_export_skips_a_file_it_cannot_read_and_writes_the_rest() {
+    let fx = Fx::with(&store_config());
+    fx.handbook("a.md", "# A\n");
+    fx.handbook("b.md", "# B\n");
+    ok(&fx
+        .cli("sources-import", json!({ "collection": "handbook" }))
+        .await);
+    // a.md grows past the collection's max_file_bytes (1 MiB) in the folder.
+    fx.handbook("a.md", &format!("# A\n\n{}\n", "x".repeat(2 * 1024 * 1024)));
+    fx.remove("spaces/main/handbook/b.md");
+    let exported = fx
+        .cli("sources-export", json!({ "collection": "handbook" }))
+        .await;
+    let data = ok(&exported);
+    assert_eq!(data["skipped"][0]["path"], "a.md", "{data}");
+    assert_eq!(data["skipped"][0]["code"], "SOURCES_PATH_UNWRITABLE");
+    assert_eq!(data["exported"], 1);
+    assert!(fx.path("spaces/main/handbook/b.md").exists());
+}
+
+#[tokio::test]
+async fn an_export_past_the_calls_bytes_continues_after_where_it_stopped() {
+    let fx = Fx::with(&store_config());
+    // 70 files of about a million bytes: more than the 64 MiB one call reads.
+    let body = "y".repeat(999_000);
+    for n in 0..70 {
+        fx.handbook(&format!("big-{n:02}.md"), &format!("# Big {n}\n\n{body}\n"));
+    }
+    let mut after: Option<String> = None;
+    for _ in 0..6 {
+        let mut input = json!({ "collection": "handbook" });
+        if let Some(after) = &after {
+            input["after"] = json!(after);
+        }
+        let data = ok(&fx.cli("sources-import", input).await);
+        if data["remaining"] == false {
+            break;
+        }
+        after = Some(data["stoppedAfter"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(fx.ids("main").len(), 70);
+
+    let first = fx
+        .cli("sources-export", json!({ "collection": "handbook" }))
+        .await;
+    let data = ok(&first);
+    assert_eq!(data["remaining"], true, "{data}");
+    let result = serde_json::to_value(&first).unwrap();
+    assert!(warning(&result, "SOURCES_REMAINING").is_some());
+    let mut total = data["exported"].as_u64().unwrap();
+    let mut after = data["stoppedAfter"].as_str().unwrap().to_owned();
+    for _ in 0..4 {
+        let data = ok(&fx
+            .cli(
+                "sources-export",
+                json!({ "collection": "handbook", "after": after }),
+            )
+            .await);
+        total += data["exported"].as_u64().unwrap();
+        if data["remaining"] == false {
+            break;
+        }
+        after = data["stoppedAfter"].as_str().unwrap().to_owned();
+    }
+    assert_eq!(total, 70);
+    assert_eq!(sidecar(&fx)["documents"].as_object().unwrap().len(), 70);
+}

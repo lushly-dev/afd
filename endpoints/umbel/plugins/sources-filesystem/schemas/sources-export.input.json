@@ -1,0 +1,33 @@
+{
+	"type": "object",
+	"properties": {
+		"space": {
+			"type": "string",
+			"description": "The space; default: the workspace's default space"
+		},
+		"collection": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 63,
+			"description": "The store-held collection"
+		},
+		"after": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 1024,
+			"description": "Continue after this document id: the stoppedAfter of an export that stopped at the call's bytes"
+		},
+		"force": {
+			"type": "array",
+			"items": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 1024
+			},
+			"maxItems": 1000,
+			"description": "Paths whose document overwrites its file even though the file changed in the folder since its last import or export"
+		}
+	},
+	"required": ["collection"],
+	"additionalProperties": false
+}

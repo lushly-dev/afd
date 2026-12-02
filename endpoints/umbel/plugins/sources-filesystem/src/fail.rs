@@ -12,6 +12,11 @@ pub(crate) fn host(error: &HostError) -> Outcome {
             &message,
             "Add the collection to the instance's `allow` list for the write grants in umbel.toml.",
         ),
+        HostError::NotGranted(text) if text.contains("PLUGIN_GRANT_UNAVAILABLE") => failure(
+            "PLUGIN_GRANT_UNAVAILABLE",
+            &message,
+            "The collection is store-held: its folder is read and written only by sources-import and sources-export at the operator's command line.",
+        ),
         HostError::NotGranted(text) if text.contains("SPACE_NOT_READABLE") => failure(
             "SPACE_NOT_READABLE",
             &message,

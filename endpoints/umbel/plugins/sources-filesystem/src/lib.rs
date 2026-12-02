@@ -25,6 +25,7 @@ mod fail;
 mod report;
 mod state;
 mod status;
+mod store_held;
 mod sync;
 
 use serde_json::Value;
@@ -55,10 +56,12 @@ impl Plugin for SourcesFilesystem {
         match name {
             "sources-sync" => sync::run(&input, cx),
             "sources-status" => status::run(&input, cx),
+            "sources-import" => store_held::import(&input, cx),
+            "sources-export" => store_held::export(&input, cx),
             other => failure(
                 "COMMAND_NOT_FOUND",
                 &format!("the sources-filesystem plugin has no command `{other}`"),
-                "Call sources-sync or sources-status.",
+                "Call sources-sync, sources-status, sources-import or sources-export.",
             ),
         }
     }

@@ -1320,6 +1320,7 @@ fn eval_collections_for(space: &str) -> Vec<CollectionInfo> {
         default_type: if kind == "code" { "code" } else { "note" }.to_owned(),
         strict: false,
         max_file_bytes: 1_048_576,
+        source: "files".to_owned(),
     };
     match space {
         "alpha" => vec![

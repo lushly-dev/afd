@@ -17,9 +17,16 @@ use umbel_sdk::{CollectionInfo, ContentEntry, HostError as ServiceError};
 use umbel_store::{ContentHash, Expect, Page, RelativePathProblem, check_relative_path};
 
 use super::grants::CallServices;
-use crate::workspace::{CollectionConfig, CollectionKind, resolve_root};
+use crate::workspace::{CollectionConfig, CollectionKind, CollectionSource, SpaceId, resolve_root};
 
 type Result<T> = std::result::Result<T, ServiceError>;
+
+/// A store-held collection's export sidecar, at its root (phase 6 section 5.8).
+const EXPORT_SIDECAR: &str = ".umbel-export.json";
+/// The export sidecar's own bound, apart from the collection's `max_file_bytes`: it holds an
+/// entry for every file, its path and id and about 90 bytes more (phase 6, the amendments from
+/// step 10, say how many fit).
+const EXPORT_SIDECAR_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The most file bytes one call reads.
 const MAX_CONTENT_READ_BYTES: u64 = 64 * 1024 * 1024;
@@ -88,6 +95,44 @@ pub(crate) fn file_hash(
 }
 
 impl CallServices {
+    /// Whether the files of `collection` in `space` may be read or written in this call (phase 6
+    /// section 5.8, D146, and the amendments from step 10): always for a collection read from its
+    /// files; for a store-held one, whose document store is the source, only by the operator at
+    /// the command line, where `sources-import` and `sources-export` reach its folder. Anyone else
+    /// is answered `PLUGIN_GRANT_UNAVAILABLE`, and a missing space or collection is left to the
+    /// call's own checks.
+    fn files_of(&self, space: &str, collection: &str) -> Result<()> {
+        if self.store_held(space, collection) && !crate::access::is_operator(&self.context) {
+            return Err(ServiceError::NotGranted(format!(
+                "{}: the collection `{collection}` of `{space}` is store-held (D146): its documents are the source, and its folder is read and written only by sources-import and sources-export at the operator's command line",
+                crate::plugins::error::codes::PLUGIN_GRANT_UNAVAILABLE
+            )));
+        }
+        Ok(())
+    }
+
+    /// The most bytes one file of `collection` may hold: its `max_file_bytes`, or the export
+    /// sidecar's own bound for the sidecar at a store-held collection's root.
+    fn file_cap(&self, space: &str, collection: &str, path: &str, max_file_bytes: u64) -> u64 {
+        if path == EXPORT_SIDECAR && self.store_held(space, collection) {
+            EXPORT_SIDECAR_MAX_BYTES
+        } else {
+            max_file_bytes
+        }
+    }
+
+    /// Whether `collection` of `space` is held in the store (phase 6 section 5.8).
+    fn store_held(&self, space: &str, collection: &str) -> bool {
+        SpaceId::parse(space).is_ok_and(|id| {
+            self.shared
+                .workspace
+                .config()
+                .backends
+                .source_of(&id, collection)
+                == CollectionSource::Store
+        })
+    }
+
     /// The collection `collection` of `space`, and its canonical root.
     fn collection(&self, space: &str, collection: &str) -> Result<(&CollectionConfig, PathBuf)> {
         let config = self.shared.workspace.config();
@@ -118,6 +163,11 @@ impl CallServices {
         path: &str,
         size: u64,
     ) -> Option<ContentHash> {
+        // A store-held collection's folder is not the document's source, and no caller but the
+        // operator reads it (phase 6, the amendments from step 10): never equal.
+        if self.store_held(space, collection) {
+            return None;
+        }
         file_hash(&self.shared.workspace, space, collection, path, size)
     }
 
@@ -129,6 +179,7 @@ impl CallServices {
         limit: u32,
     ) -> Result<Page<ContentEntry>> {
         self.content_scope("content", space)?;
+        self.files_of(space, collection)?;
         if !(1..=MAX_LIST).contains(&limit) {
             return Err(ServiceError::Invalid(format!(
                 "limit must be from 1 to {MAX_LIST}"
@@ -177,6 +228,11 @@ impl CallServices {
                 default_type: collection.default_type.clone(),
                 strict: collection.strict,
                 max_file_bytes: collection.max_file_bytes,
+                source: match config.backends.source_of(&declared.id, &collection.id) {
+                    CollectionSource::Store => "store",
+                    CollectionSource::Files => "files",
+                }
+                .to_owned(),
             })
             .collect())
     }
@@ -188,6 +244,7 @@ impl CallServices {
         path: &str,
     ) -> Result<Vec<u8>> {
         self.content_scope("content", space)?;
+        self.files_of(space, collection)?;
         let (config, root) = self.collection(space, collection)?;
         if let Some(problem) = path_problem(path) {
             return Err(ServiceError::Invalid(format!(
@@ -206,11 +263,11 @@ impl CallServices {
                 "`{path}` is not a regular file of `{collection}`"
             )));
         }
-        if meta.len() > config.max_file_bytes {
+        let cap = self.file_cap(space, collection, path, config.max_file_bytes);
+        if meta.len() > cap {
             return Err(ServiceError::TooLarge(format!(
-                "`{path}` is {} bytes; the collection's max_file_bytes is {}",
+                "`{path}` is {} bytes; the collection's max_file_bytes is {cap}",
                 meta.len(),
-                config.max_file_bytes
             )));
         }
         let total = self.content_bytes.fetch_add(meta.len(), Ordering::Relaxed) + meta.len();
@@ -235,6 +292,7 @@ impl CallServices {
         expect: Expect,
     ) -> Result<ContentHash> {
         self.content_write_scope(space, collection)?;
+        self.files_of(space, collection)?;
         let (config, root) = self.collection(space, collection)?;
         if let Some(problem) = path_problem(path) {
             return Err(ServiceError::Invalid(format!(
@@ -247,16 +305,19 @@ impl CallServices {
                 "`{name}` is reserved by the container format and is never written"
             )));
         }
-        if config.kind == CollectionKind::Markdown && !name.ends_with(".md") {
+        // The one file a markdown collection holds that is not markdown: a store-held collection's
+        // export sidecar at its root (phase 6 section 5.8), which no import reads as a document.
+        let sidecar = path == EXPORT_SIDECAR && self.store_held(space, collection);
+        if config.kind == CollectionKind::Markdown && !name.ends_with(".md") && !sidecar {
             return Err(ServiceError::Invalid(
                 "a markdown collection holds only .md files".to_owned(),
             ));
         }
-        if bytes.len() as u64 > config.max_file_bytes {
+        let cap = self.file_cap(space, collection, path, config.max_file_bytes);
+        if bytes.len() as u64 > cap {
             return Err(ServiceError::TooLarge(format!(
-                "{} bytes exceed the collection's max_file_bytes of {}",
+                "{} bytes exceed the collection's max_file_bytes of {cap}",
                 bytes.len(),
-                config.max_file_bytes
             )));
         }
         let target = confined(&root, path, false)?;

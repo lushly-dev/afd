@@ -439,6 +439,93 @@ fn a_collection_reads_from_files_or_from_the_store() {
     );
 }
 
+// A store-held collection's folder is the operator's alone, and the host gates it by collection:
+// a collection of another space whose root reaches the same files is refused, either way round.
+#[test]
+fn no_collection_of_another_space_may_overlap_a_store_held_root() {
+    let held = "default_space = \"alpha\"\n[spaces.alpha.collections.guides]\nroot = \"content/guides\"\nsource = \"store\"\n";
+    for root in ["content", "content/guides", "content/guides/old"] {
+        invalid(
+            &v9(&format!(
+                "{held}[spaces.beta.collections.all]\nroot = \"{root}\"\n"
+            )),
+            "spaces.beta.collections.all.root",
+        );
+    }
+    // A sibling folder is not the same files.
+    read(&v9(&format!(
+        "{held}[spaces.beta.collections.other]\nroot = \"content/other\"\n"
+    )))
+    .unwrap();
+    // Two collections read from their files may still share a folder across spaces.
+    read(&v9(
+        "default_space = \"alpha\"\n[spaces.alpha.collections.a]\nroot = \"content\"\n[spaces.beta.collections.b]\nroot = \"content\"\n",
+    ))
+    .unwrap();
+}
+
+// The same as resolved: another space's root that is a link to the folder a store-held root will
+// be made in, before that root exists.
+#[cfg(unix)]
+#[test]
+fn a_link_to_where_a_store_held_root_will_be_is_an_overlap() {
+    let text = v9(
+        "default_space = \"alpha\"\n[spaces.alpha.collections.guides]\nroot = \"content/guides\"\nsource = \"store\"\n[spaces.beta.collections.mirror]\nroot = \"mirror\"\n",
+    );
+    let root = workspace_root(&text);
+    fs::create_dir_all(root.join("content")).unwrap();
+    std::os::unix::fs::symlink("content", root.join("mirror")).unwrap();
+    let error = ConfigFile::parse(&text)
+        .unwrap()
+        .into_config(&root)
+        .expect_err("the link reaches the store-held folder");
+    assert_eq!(
+        error.key(),
+        Some("spaces.beta.collections.mirror.root"),
+        "{error}"
+    );
+}
+
+// Within its own space too, before the held root exists; and plugins' pack overrides; and a
+// collection named as the person's own, whose file is the source, cannot be store-held.
+#[cfg(unix)]
+#[test]
+fn a_store_held_root_is_apart_from_every_other_root_and_from_packs() {
+    let held = "[spaces.alpha.collections.guides]\nroot = \"content/guides\"\nsource = \"store\"\n";
+    let text = v9(&format!(
+        "{held}[spaces.alpha.collections.mirror]\nroot = \"mirror\"\n"
+    ));
+    let root = workspace_root(&text);
+    fs::create_dir_all(root.join("content")).unwrap();
+    std::os::unix::fs::symlink("content", root.join("mirror")).unwrap();
+    let error = ConfigFile::parse(&text)
+        .unwrap()
+        .into_config(&root)
+        .expect_err("the link reaches the store-held folder");
+    assert_eq!(
+        error.key(),
+        Some("spaces.alpha.collections.mirror.root"),
+        "{error}"
+    );
+
+    invalid(
+        &v9(
+            "[spaces.alpha.collections.guides]\nroot = \"spaces/alpha/packs/p\"\nsource = \"store\"\n",
+        ),
+        "spaces.alpha.collections.guides.root",
+    );
+    invalid(
+        &v9("[spaces.alpha.collections.guides]\nroot = \"spaces\"\nsource = \"store\"\n"),
+        "spaces.alpha.collections.guides.root",
+    );
+    invalid(
+        &v9(
+            "[spaces.alpha]\nperson = \"human:ada\"\n[spaces.alpha.collections.guides]\nroot = \"content/guides\"\nsource = \"store\"\nown = true\n",
+        ),
+        "spaces.alpha.collections.guides.own",
+    );
+}
+
 #[test]
 fn the_doctor_refuses_what_opening_refuses_naming_the_same_key() {
     for (text, key) in [

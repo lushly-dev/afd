@@ -246,6 +246,70 @@ impl BackendsConfig {
     }
 }
 
+/// A store-held collection's folder is the operator's alone (phase 6, the amendments from step
+/// 10), and the host gates it by collection. So no other collection, of any space, may have a root
+/// that overlaps it, and no plugin's pack directory (`spaces/<space>/packs`) may either, as written
+/// or as resolved through symbolic links, made yet or not: their grants would reach the same files.
+/// And it cannot be the person's own (`own = true`), whose file is a document's source.
+pub(super) fn check_store_held_roots(
+    spaces: &[SpaceConfig],
+    store_held: &[(SpaceId, String)],
+    workspace: &std::path::Path,
+) -> Result<(), WorkspaceError> {
+    let overlap = |a: &std::path::Path, b: &std::path::Path| a.starts_with(b) || b.starts_with(a);
+    for (held_space, held_id) in store_held {
+        let Some(held) = spaces
+            .iter()
+            .filter(|space| &space.id == held_space)
+            .flat_map(|space| space.collections.iter())
+            .find(|collection| &collection.id == held_id)
+        else {
+            continue;
+        };
+        let key = format!("spaces.{held_space}.collections.{held_id}");
+        if held.own {
+            return Err(WorkspaceError::config_invalid(
+                &format!("{key}.own"),
+                "a store-held collection's documents are the source, so it cannot be the person's own, whose files are",
+            ));
+        }
+        // Where its files are or will be: a root not made yet still lands under a link.
+        let held_resolved = super::effective_root(workspace, &held.root);
+        for space in spaces {
+            let packs = format!("spaces/{}/packs", space.id);
+            if super::config::roots_overlap(&held.root, &packs)
+                || overlap(&held_resolved, &super::effective_root(workspace, &packs))
+            {
+                return Err(WorkspaceError::config_invalid(
+                    &format!("{key}.root"),
+                    format!(
+                        "`{}` overlaps `{packs}`, where plugins' pack overrides are read; a store-held collection's folder must be apart",
+                        held.root
+                    ),
+                ));
+            }
+            for collection in &space.collections {
+                if &space.id == held_space && &collection.id == held_id {
+                    continue;
+                }
+                let resolved = super::effective_root(workspace, &collection.root);
+                if super::config::roots_overlap(&held.root, &collection.root)
+                    || overlap(&held_resolved, &resolved)
+                {
+                    return Err(WorkspaceError::config_invalid(
+                        &format!("spaces.{}.collections.{}.root", space.id, collection.id),
+                        format!(
+                            "`{}` overlaps the root of `{held_space}/{held_id}`, which is held in the store; no other collection may reach a store-held collection's folder",
+                            collection.root
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn invalid(key: &str, problem: impl std::fmt::Display) -> WorkspaceError {
     WorkspaceError::config_invalid(key, problem)
 }

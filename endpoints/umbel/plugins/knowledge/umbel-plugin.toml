@@ -310,7 +310,7 @@ journal = { mode = "digest", keep = ["space", "proposal"] }
 
 [[commands]]
 name = "knowledge-approve"
-description = "Approve and apply a proposal. Only a person who is one of the area's approvers and can read the target may: at a terminal, where the command line shows knowledge-proposal-preview before asking, or, in a hosted workspace whose area sets approve_over_mcp, on the person page an MCP client links to, after a fresh login with user verification. Writes the file and the document; the index catches up at the next knowledge-refresh."
+description = "Approve and apply a proposal. Only a person who is one of the area's approvers and can read the target may: at a terminal, where the command line shows knowledge-proposal-preview before asking, or, in a hosted workspace whose area sets approve_over_mcp, on the person page an MCP client links to, after a fresh login with user verification. Writes the file and the document (the document alone in a store-held collection); the index catches up at the next knowledge-refresh."
 effects = ["store-write", "workspace-write"]
 input_schema = "schemas/knowledge-approve.input.json"
 category = "knowledge"

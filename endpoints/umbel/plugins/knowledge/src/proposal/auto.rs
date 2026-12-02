@@ -328,12 +328,17 @@ fn deprecate_declared(
     let Ok((collection, file)) = file_path(&proposal.change.doc) else {
         return skip("target-missing");
     };
-    match cx.content_read(space, &collection, &file) {
-        Ok(bytes) if ContentHash::of(&bytes).as_str() == hash => {}
-        Ok(_) => return skip("bytes-changed"),
-        Err(HostError::NotFound(_)) => return skip("target-missing"),
-        Err(HostError::NotGranted(_)) => return Err(Refusal::Fail(unavailable())),
-        Err(error) => return Err(error.into()),
+    // A store-held collection has no file to agree with: its document is the source (D146).
+    let store_held = super::propose::collection_info(cx, space, &collection)
+        .is_some_and(|info| info.source == "store");
+    if !store_held {
+        match cx.content_read(space, &collection, &file) {
+            Ok(bytes) if ContentHash::of(&bytes).as_str() == hash => {}
+            Ok(_) => return skip("bytes-changed"),
+            Err(HostError::NotFound(_)) => return skip("target-missing"),
+            Err(HostError::NotGranted(_)) => return Err(Refusal::Fail(unavailable())),
+            Err(error) => return Err(error.into()),
+        }
     }
     if target.write.superseded_by.as_deref() != Some(declared) {
         return skip("declaration-differs");

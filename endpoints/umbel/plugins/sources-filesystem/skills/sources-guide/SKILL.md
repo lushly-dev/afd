@@ -10,6 +10,14 @@ files changed, or let `knowledge-refresh` run it for you. `sources-status` says 
 changed since the last sync without reading them; run it when you only need to know whether a
 sync is due.
 
+A collection whose `source` is `store` is held in the store: its documents are the source, and
+`sources-sync` refuses it (`SOURCES_STORE_HELD`). Only the operator, at the command line, moves its
+documents to and from its folder: `sources-import` reads the folder into the store, leaving any
+document changed since the folder's last import or export as it is, and not bringing back one
+deleted since then, unless `force` names its file. `sources-export` writes the documents and a
+`.umbel-export.json` sidecar to the folder, leaving any file edited since then unless `force` names
+it. Neither deletes anything.
+
 A sync can stop early: a large first sync takes several calls. When the result says
 `remaining: true`, run it again; it continues after the file it stopped at. Removed files are
 only detected by a run that finishes the walk.
