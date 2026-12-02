@@ -75,6 +75,25 @@ test('Violet provenance records are bound by hash and every unit is admitted for
 		const classified = architecture.units.find((item) => item.manifest === manifestPath);
 		assert.deepEqual([classified?.family, classified?.layer], ['violet', unit.layer], unit.name);
 	}
+	for (const unit of provenance.quarantined_units ?? []) {
+		const manifestPath = `${unit.path}/package.json`;
+		const owner = inventory.units.find((item) =>
+			item.distributions.some((distribution) => distribution.name === unit.name)
+		);
+		assert.equal(owner?.id, unit.release_unit, unit.name);
+		assert.equal(owner.state, 'quarantined', unit.name);
+		assert.deepEqual(owner.routes, [], unit.name);
+		assert.equal(owner.family, 'violet', unit.name);
+		assert.equal(owner.sourceRevision, provenance.source_revision, unit.name);
+		const declared = owner.distributions.find((distribution) => distribution.name === unit.name);
+		assert.equal(declared.manifest, manifestPath);
+		const manifest = json(manifestPath);
+		assert.equal(manifest.name, unit.name);
+		assert.equal(manifest.license, 'MIT', unit.name);
+		assert.equal(manifest.private, true, unit.name);
+		const classified = architecture.units.find((item) => item.manifest === manifestPath);
+		assert.deepEqual([classified?.family, classified?.layer], ['violet', unit.layer], unit.name);
+	}
 });
 
 test('the native core has no AFD edge and the integration uses the workspace AFD core', () => {
@@ -116,7 +135,11 @@ test('the native core has no AFD edge and the integration uses the workspace AFD
 			semver.satisfies(semver.inc(core.version, 'minor'), peer),
 			`a pending violet-core minor needs the integration peer (${peer}) to accept it`
 		);
-	for (const endpoint of ['endpoints/violet-cli', 'endpoints/violet-server'])
+	for (const endpoint of [
+		'endpoints/violet-cli',
+		'endpoints/violet-server',
+		'endpoints/violet-service',
+	])
 		assert.equal(
 			json(`${endpoint}/package.json`).dependencies['@lushly-dev/violet-afd'],
 			'workspace:*'
@@ -131,6 +154,7 @@ test('upstream licenses are imported verbatim', () => {
 		'integrations/violet-afd/LICENSE',
 		'endpoints/violet-cli/LICENSE',
 		'endpoints/violet-server/LICENSE',
+		'endpoints/violet-service/LICENSE',
 	])
 		assert.equal(sha(readFileSync(join(root, path))), core.sha256, `${path} must stay verbatim`);
 });
@@ -148,6 +172,7 @@ test('every imported Violet file is present, recorded and unchanged since review
 		'integrations/violet-afd',
 		'endpoints/violet-cli',
 		'endpoints/violet-server',
+		'endpoints/violet-service',
 		'tests/consumers/violet',
 		'docs/features/complete/platform-monorepo/violet-transition.md',
 	])

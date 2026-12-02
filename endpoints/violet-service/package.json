@@ -1,0 +1,77 @@
+{
+	"name": "@lushly-dev/violet-api",
+	"version": "0.1.0",
+	"license": "MIT",
+	"author": "Falkicon",
+	"private": true,
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/lushly-dev/afd.git",
+		"directory": "endpoints/violet-service"
+	},
+	"homepage": "https://github.com/lushly-dev/afd#readme",
+	"bugs": {
+		"url": "https://github.com/lushly-dev/afd/issues"
+	},
+	"engines": {
+		"node": ">=24"
+	},
+	"description": "Violet Design Hosted API - Hono REST service over Neon Postgres and violet-afd",
+	"type": "module",
+	"main": "./dist/vercel.js",
+	"types": "./dist/vercel.d.ts",
+	"exports": {
+		".": {
+			"import": "./dist/vercel.js",
+			"types": "./dist/vercel.d.ts"
+		},
+		"./app": {
+			"import": "./dist/app.js",
+			"types": "./dist/app.d.ts"
+		},
+		"./migrations": {
+			"import": "./dist/storage/migrations.js",
+			"types": "./dist/storage/migrations.d.ts"
+		},
+		"./smoke": {
+			"import": "./dist/smoke.js",
+			"types": "./dist/smoke.d.ts"
+		}
+	},
+	"scripts": {
+		"build": "tsc",
+		"dev": "tsc --watch",
+		"migrate": "tsx scripts/migrate.ts",
+		"migrate:check": "tsx scripts/migrate.ts --check",
+		"smoke": "tsx scripts/smoke.ts",
+		"lint": "biome check src test scripts package.json",
+		"test": "vitest run",
+		"test:coverage": "vitest run --coverage",
+		"test:watch": "vitest",
+		"clean": "rm -rf dist *.tsbuildinfo"
+	},
+	"dependencies": {
+		"@hono/zod-validator": "^0.9.1",
+		"@lushly-dev/violet-afd": "workspace:*",
+		"@lushly-dev/violet-core": "workspace:*",
+		"@neondatabase/serverless": "^1.2.2",
+		"hono": "^4.13.17",
+		"ws": "^8.23.0",
+		"zod": "^4.6.7"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.9",
+		"@types/node": "^26.6.11",
+		"@types/ws": "^8.18.2",
+		"@vitest/coverage-v8": "^5.1.2",
+		"tsx": "^4.23.15",
+		"typescript": "^7.0.2",
+		"vitest": "^5.1.2"
+	},
+	"files": [
+		"dist",
+		"migrations",
+		"README.md",
+		"LICENSE"
+	]
+}

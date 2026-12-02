@@ -547,6 +547,579 @@
       }
     },
     {
+      "path": "endpoints/violet-service/biome.json",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "01253f481c8f4583bf147388be79a16af90dd15f52a114f61517bd24eca81689",
+      "classification": "afd-authored",
+      "reason": "Extends foundations/violet/biome.json with local $schema matching endpoints/violet-cli and endpoints/violet-server (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/LICENSE",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "e5b8c0ee6b3a97163e390d5a20dc01a351d62540609cc213d9ed64634aa07754",
+      "classification": "afd-authored",
+      "reason": "Verbatim copy of foundations/violet/packages/core/LICENSE (MIT); packages/api imported under MIT by owner decision 2026-12-01 (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/migrations/0001_core_schema.sql",
+      "upstream_path": "packages/api/migrations/0001_core_schema.sql",
+      "upstream_sha256": "647221fdb6c117cbdf98b08c2a6de2a5aaf89fe04e5dabe57362e883cd2eb744",
+      "current_import_sha256": "647221fdb6c117cbdf98b08c2a6de2a5aaf89fe04e5dabe57362e883cd2eb744",
+      "classification": "unchanged",
+      "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/migrations/0002_api_auth_and_rate_limits.sql",
+      "upstream_path": "packages/api/migrations/0002_api_auth_and_rate_limits.sql",
+      "upstream_sha256": "f20d891e0c0c9f6a232bfdc6cde028962f28b8d3dec882665e4f5690b722d8df",
+      "current_import_sha256": "e92054af66c0b29a9fab96fb0207316d2619606cd9131a4eefa2c15c7989f0eb",
+      "classification": "adapted",
+      "reason": "Derive fallback legacy key_id and name from SHA-256 hash instead of copying raw bearer tokens, and drop ON CONFLICT DO NOTHING so duplicate legacy ids abort the transaction (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/migrations/0003_audit_event_sequence.sql",
+      "upstream_path": "packages/api/migrations/0003_audit_event_sequence.sql",
+      "upstream_sha256": "b1d4324fbe306b91b2842514eade4bbed602fe0f97553eea719c335d5be82e9e",
+      "current_import_sha256": "b1d4324fbe306b91b2842514eade4bbed602fe0f97553eea719c335d5be82e9e",
+      "classification": "unchanged",
+      "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/migrations/0004_deprecation_plans_check_snapshots_specimen_maps.sql",
+      "upstream_path": "packages/api/migrations/0004_deprecation_plans_check_snapshots_specimen_maps.sql",
+      "upstream_sha256": "ee4f26baa6c13bc4186d1b0c2d094d9ea5b53fcd8c1581c850eb7b5a1e1c05d1",
+      "current_import_sha256": "ee4f26baa6c13bc4186d1b0c2d094d9ea5b53fcd8c1581c850eb7b5a1e1c05d1",
+      "classification": "unchanged",
+      "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/migrations/0005_constraint_disabled_reason.sql",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "5f244893fe53d84437d57dafa48a0c440cc071ca9e90fb271e7abd99ebd11679",
+      "classification": "afd-authored",
+      "reason": "Add constraints.disabled_reason column matching violet-core PostgresDatabase.addConstraint schema (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/package.json",
+      "upstream_path": "packages/api/package.json",
+      "upstream_sha256": "a76582b13a7e90d18e0637208591037d58e76e69fbe8a92137a31c6f0390799a",
+      "current_import_sha256": "cd63ef6fd9007240d9af3e6aee806b9b6988d0f6ae4ab6e4fad375c01d171bc7",
+      "manifest_shape_sha256": "3877adbf7776961e7bcbf722901c73210aafb03ac3f4baab599c9d89047d8dfb",
+      "classification": "adapted",
+      "reason": "Imported under MIT (private: true while quarantined in scripts/release/inventory.json); point repository/homepage/bugs at lushly-dev/afd endpoints/violet-service; add @lushly-dev/violet-afd, @neondatabase/serverless and ws; align @hono/zod-validator (^0.9.1), hono (^4.13.17), zod (^4.6.7), Biome 2, Vitest 5, TypeScript 7 and @types/node; export ./app, ./migrations and ./smoke; drop upstream root vercel wrapper scripts (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/README.md",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "f6d322d03785be108be5c051fb65049f6b121d2ed8c5091c316983b0078bd570",
+      "classification": "afd-authored",
+      "reason": "AFD-authored package documentation for endpoints/violet-service (@lushly-dev/violet-api), local/Postgres test setup, and smoke cleanup (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/scripts/migrate.ts",
+      "upstream_path": "packages/api/scripts/migrate.ts",
+      "upstream_sha256": "01c5832deb00ceed42c4db19e7476968ade717e7b5be3b84d9347a878565dab6",
+      "current_import_sha256": "3a36168954cbdd5ce4758f2380d1f4a4ec3e0286d1ffb50484cfff9bfc32c895",
+      "classification": "adapted",
+      "reason": "Update usage hints from packages/api to pnpm -F @lushly-dev/violet-api migrate (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/scripts/smoke.ts",
+      "upstream_path": "packages/api/scripts/smoke.ts",
+      "upstream_sha256": "ba1c7d93356cb7b80c4d59189b0355d674c985c4f2de70283d1f7c9bac16c9ae",
+      "current_import_sha256": "f366fa45631bd69e0255015937bdc87948e2fcb61965342b5c52b62e6205e64c",
+      "classification": "adapted",
+      "reason": "Update usage hints from packages/api to pnpm -F @lushly-dev/violet-api smoke (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/api-keys.ts",
+      "upstream_path": "packages/api/src/api-keys.ts",
+      "upstream_sha256": "69b52e72584af5f6d5d87ba8798ba6d9f72941318ed8548431510c89575e7801",
+      "current_import_sha256": "d8b4ecb8902770b9ca0edde109446bc196a912f8c5c5aeb2e5d934efd874edff",
+      "classification": "adapted",
+      "reason": "Import API_KEY_SCOPES, DEV_API_KEY_TOKEN and hashApiKeyToken from @lushly-dev/violet-afd after Phase 3 core/integration split (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/app.ts",
+      "upstream_path": "packages/api/src/app.ts",
+      "upstream_sha256": "7d4c48547553ac24595c39200c1d202bfbc8feadebc5f773427afd7d9cd3267f",
+      "current_import_sha256": "3c2cc2285c21959dc2e405b3cdf6b5a2249f6a8060d336ee3d501f5008fca6e7",
+      "classification": "adapted",
+      "reason": "Biome 2 organizeImports formatting and call idempotent initializeApiCore() inside createApp() so @lushly-dev/violet-api/app works in a fresh process (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/config.ts",
+      "upstream_path": "packages/api/src/config.ts",
+      "upstream_sha256": "55f3c2285f627693cb127b1b3a990d450ba394641b41a7f5d2cc640e4a529777",
+      "current_import_sha256": "55f3c2285f627693cb127b1b3a990d450ba394641b41a7f5d2cc640e4a529777",
+      "classification": "unchanged",
+      "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/core.ts",
+      "upstream_path": "packages/api/src/core.ts",
+      "upstream_sha256": "724c56f91fb24dc12f394bbeb75f0ab813cd76e678335fbd13c07fb4155fbe8e",
+      "current_import_sha256": "ca427d364a43fd82c9bd9d30c89e62b0d8139518e18d71f30657d81d01b8e6e4",
+      "classification": "adapted",
+      "reason": "Import initializeWorkerCore from @lushly-dev/violet-afd/worker after Phase 3 split (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/env.ts",
+      "upstream_path": "packages/api/src/env.ts",
+      "upstream_sha256": "787b7afaace240448339f1860b9a1f57432d51a8f71ba8d283b491c6a838aad5",
+      "current_import_sha256": "ed1ede27545820ec51c96fef1d4674ecb235887436c4ce5ca5dc08e113b08c03",
+      "classification": "adapted",
+      "reason": "Import SeedIssue and selectApiKeySeeds from @lushly-dev/violet-afd after Phase 3 split; add isPreviewEnvironment with VERCEL_ENV production veto (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/middleware/auth.ts",
+      "upstream_path": "packages/api/src/middleware/auth.ts",
+      "upstream_sha256": "a84d58103646a1fdb2074e83d38ec658057a1b6840d9b205ae1a10ec6bb65f08",
+      "current_import_sha256": "5a6beff25ee7c762ff8d8da04e807060a83471912260567892de036229ab4d25",
+      "classification": "adapted",
+      "reason": "Restrict ALLOW_DEV_API_KEY built-in dev fallback to explicit preview environments via isPreviewEnvironment (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/middleware/context.ts",
+      "upstream_path": "packages/api/src/middleware/context.ts",
+      "upstream_sha256": "841e95ecd631c8cff9934b9fff6e177a5888ef87e1165d72bd3a5e89fd2d0ddb",
+      "current_import_sha256": "841e95ecd631c8cff9934b9fff6e177a5888ef87e1165d72bd3a5e89fd2d0ddb",
+      "classification": "unchanged",
+      "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/middleware/index.ts",
+      "upstream_path": "packages/api/src/middleware/index.ts",
+      "upstream_sha256": "375e0900581d9a670e9e272d170e2cbe6532a123d17e43c989e71a8acfe59ed2",
+      "current_import_sha256": "375e0900581d9a670e9e272d170e2cbe6532a123d17e43c989e71a8acfe59ed2",
+      "classification": "unchanged",
+      "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/middleware/rate-limit.ts",
+      "upstream_path": "packages/api/src/middleware/rate-limit.ts",
+      "upstream_sha256": "0f5aa334f70a306093ed502edfd1cf961b471e7e74c2a0f16df9d54df8185ab8",
+      "current_import_sha256": "9bcfbd0dc12003f201d34d4e4b65e5106bbcb8b7ce02ebd37091a8f94b87a76b",
+      "classification": "adapted",
+      "reason": "Delegate Neon rate-limit store caching to createNeonRateLimitStore so resetNeonDatabases() does not leave a stale closed pool reference (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/respond.ts",
+      "upstream_path": "packages/api/src/respond.ts",
+      "upstream_sha256": "9f6e23672303d4345bb68e27799e89d8ede162257290a35ce65be27881e9d5e7",
+      "current_import_sha256": "e821295d2daae231440637558a22b8290152de68ab5278bd7130a12c3b82c573",
+      "classification": "adapted",
+      "reason": "Add shared validationErrorHook returning VALIDATION_ERROR envelope with suggestion and requestId (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/routes/analyze.ts",
+      "upstream_path": "packages/api/src/routes/analyze.ts",
+      "upstream_sha256": "365e9e3fdbef47e25d3717ec98d536f6b325f1d2b78888408e54ec6f74e7b38d",
+      "current_import_sha256": "369db4edab7b8571b46d0fa69c6a97819216a0117ac26dcf98a55c28529edbe3",
+      "classification": "adapted",
+      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/routes/audit.ts",
+      "upstream_path": "packages/api/src/routes/audit.ts",
+      "upstream_sha256": "b45c97060b5ec31e766898f25af6b047014ca34ec8a1649613a1a88fb8aab540",
+      "current_import_sha256": "d07c1f422d611e52830e32309bb929355f3435b57ded1088a22104bec2f32556",
+      "classification": "adapted",
+      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/routes/export.ts",
+      "upstream_path": "packages/api/src/routes/export.ts",
+      "upstream_sha256": "9485c12fb40931119000d870a72d3a537a6e9d569b5fe0b1f9db125f5738f9f5",
+      "current_import_sha256": "b47db9a8a1e11a62f21cf71672ada9bc48239de2108c91af966ad3feba7cdb76",
+      "classification": "adapted",
+      "reason": "Import CommandContext, HOSTED_EXPORT_FORMATS, HostedExportFormat and registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/routes/health.ts",
+      "upstream_path": "packages/api/src/routes/health.ts",
+      "upstream_sha256": "1ccd3b566e22f7986cb9c723fea4ee97e79e40635e229cba719976228e2d07a6",
+      "current_import_sha256": "7dedf83b22b373e3cfadac8ec1f87d8a65cf808fc53fdc1f4dcff20533bb4605",
+      "classification": "adapted",
+      "reason": "Import registry from @lushly-dev/violet-afd/worker after Phase 3 split (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/routes/index.ts",
+      "upstream_path": "packages/api/src/routes/index.ts",
+      "upstream_sha256": "e38f289407495ddf7fbf6daedf2a72afb9811d0b9382c0b089a17733e6886352",
+      "current_import_sha256": "e38f289407495ddf7fbf6daedf2a72afb9811d0b9382c0b089a17733e6886352",
+      "classification": "unchanged",
+      "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/routes/nodes.ts",
+      "upstream_path": "packages/api/src/routes/nodes.ts",
+      "upstream_sha256": "bb9f2e20e7b5aeea6b8913a15464df0b7277176ef11661f97219ea265a2f8939",
+      "current_import_sha256": "153bd34ec432243f94ef3d94595175dc1331fdf062482756144ccc8f570345f5",
+      "classification": "adapted",
+      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker; use z.record(z.string(), z.unknown()) for Zod 4 and validationErrorHook for structured 400 envelopes (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/routes/openapi.ts",
+      "upstream_path": "packages/api/src/routes/openapi.ts",
+      "upstream_sha256": "a601625f9393d0b7206c50801910030470c8a5ad16df23e13d65f573f4dcfff1",
+      "current_import_sha256": "a601625f9393d0b7206c50801910030470c8a5ad16df23e13d65f573f4dcfff1",
+      "classification": "unchanged",
+      "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/routes/tokens.ts",
+      "upstream_path": "packages/api/src/routes/tokens.ts",
+      "upstream_sha256": "7bb8d79fb209a687b2b7c9a8e8b55dca02fe73c54ce549d539e1e448cc6c627f",
+      "current_import_sha256": "e8342ecee48e10ad48667dd2e253ee7dcd25f61905c1cc7261d0c4fdab8ddfcb",
+      "classification": "adapted",
+      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker and wire validationErrorHook for structured 400 envelopes (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/smoke.ts",
+      "upstream_path": "packages/api/src/smoke.ts",
+      "upstream_sha256": "08523a3875f439a1d31692e5528e6a4047533d87d0c0d990362e89b07094fbf9",
+      "current_import_sha256": "9e6d1706e44730e1a84c160fab2632fb0b6c23aae82fb23ce321cade81ae04e5",
+      "classification": "adapted",
+      "reason": "Point smoke cleanup guidance at endpoints/violet-service/README.md and strip trailing slashes in linear time instead of /\\/+$/ (CodeQL #342) (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/storage/migrations.ts",
+      "upstream_path": "packages/api/src/storage/migrations.ts",
+      "upstream_sha256": "2affaa094eb2d5840c8a1c83ec7ba1474a63b2839ac93db33e14d34a24449b57",
+      "current_import_sha256": "851dd2ce881d77b4ca0f4c1e449b4c6755914c2f2b1191f325ba4127134e648d",
+      "classification": "adapted",
+      "reason": "Import createNeonPostgresClient from @lushly-dev/violet-core/neon after Phase 3 split (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/storage/neon.ts",
+      "upstream_path": "packages/api/src/storage/neon.ts",
+      "upstream_sha256": "c8333258860b61ad3b3e187cf49d1d254fc142671e43f4d2d1c261ae39ab852a",
+      "current_import_sha256": "f20b3fe9cbf5e7a43a24c55c0b0b9b33c64ffeed7e11d2b86a0fd735e7db4b90",
+      "classification": "adapted",
+      "reason": "Import createNeonPostgresClient from @lushly-dev/violet-core/neon after Phase 3 split and Biome 2 import formatting (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/types.ts",
+      "upstream_path": "packages/api/src/types.ts",
+      "upstream_sha256": "10a4035eddef46105da721e5072f8787387ca0a5710434dfe5b1ab580c81e07f",
+      "current_import_sha256": "488797e1d4935db322e6cf2f5b9e5fc370c1f7a088930fec72b8597fbb7d260e",
+      "classification": "adapted",
+      "reason": "Import SeedIssue from @lushly-dev/violet-afd after Phase 3 split (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/vercel.ts",
+      "upstream_path": "packages/api/src/vercel.ts",
+      "upstream_sha256": "43c5824411de4f2dc911675be01a29448576d6985ca7b5450c6018ad1c8e2251",
+      "current_import_sha256": "43c5824411de4f2dc911675be01a29448576d6985ca7b5450c6018ad1c8e2251",
+      "classification": "unchanged",
+      "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/api-key-seeds.test.ts",
+      "upstream_path": "packages/api/test/api-key-seeds.test.ts",
+      "upstream_sha256": "c6c93fa035de2f5b94df07bc70dc0147a835822d000271d602171abba4cbeeca",
+      "current_import_sha256": "b981f7ae84e006e30c28612b35fe164fb12f643b1b35ba3651faee6354eb13ac",
+      "classification": "adapted",
+      "reason": "Mock @lushly-dev/violet-core/neon instead of @lushly-dev/violet-core after Phase 3 split (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/api.test.ts",
+      "upstream_path": "packages/api/test/api.test.ts",
+      "upstream_sha256": "2ae2a480feb42fd594af908b932f728be7c781f06046fda59e16eee7e1f83068",
+      "current_import_sha256": "4b0712396c5439132ce0eb549e3487f1cee10cea776e9133e2dac79b3ec0e2cc",
+      "classification": "adapted",
+      "reason": "Target dedicated VIOLET_TEST_NEON_DATABASE_URL with disposable per-run Postgres DB, fail closed on VIOLET_TEST_POSTGRES=required, test ALLOW_DEV_API_KEY production/unset/VERCEL_ENV veto, assert healthy live HTTP server without echoing raw error text (CodeQL #343) (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/app-export.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "367c0d5244554b655dbaec94bf055c3ad5efb4dd93e31193e7eed9248a69b0c3",
+      "classification": "afd-authored",
+      "reason": "Fresh-process test importing built @lushly-dev/violet-api/app to verify createApp() initializes commands (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/hosted-config.test.ts",
+      "upstream_path": "packages/api/test/hosted-config.test.ts",
+      "upstream_sha256": "8654c64d4737073b295091d9cd3c93980d1344e967e48382a0786a535471df33",
+      "current_import_sha256": "ba373ebbab512839f8ce880d9d334663676cef7c02bb8ced30c645ec3be8f4fb",
+      "classification": "adapted",
+      "reason": "Import from @lushly-dev/violet-afd, isolate memory-backed apikeys.create test from ambient Neon env vars, and assert AFD workspace script hints (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/migrations-postgres.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "6a16485989b07d8690d55d9caee2d66035569088534fefaa4b7c17aa9aaa2c2b",
+      "classification": "afd-authored",
+      "reason": "Disposable-Postgres tests covering 0005 constraints.disabled_reason and 0002 legacy api_keys hash fallback and duplicate-id transaction rollback (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/neon-local.test-support.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "0b6466d2de9b4fa33b15c5d70da553e77c1fba38aa03125e76183edad26f12e1",
+      "classification": "afd-authored",
+      "reason": "In-process Neon WebSocket proxy setup targeting dedicated VIOLET_TEST_NEON_DATABASE_URL so violet.yml stores job exercises @neondatabase/serverless against postgres:17 (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/openapi-routes.test.ts",
+      "upstream_path": "packages/api/test/openapi-routes.test.ts",
+      "upstream_sha256": "b6e149b38e1e05615d33f62fd45705b4590240e645c08f4e822aecae35a95731",
+      "current_import_sha256": "b6e149b38e1e05615d33f62fd45705b4590240e645c08f4e822aecae35a95731",
+      "classification": "unchanged",
+      "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/routes.test.ts",
+      "upstream_path": "packages/api/test/routes.test.ts",
+      "upstream_sha256": "0e049fa109dd2d1728a3ff9936f638885b73dcd86dd4d63f6f41774f7810845e",
+      "current_import_sha256": "0b70b2034f665a4990aaf7ad51aa05498e1a85f8d8b6a7cea2887c26fcdba993",
+      "classification": "adapted",
+      "reason": "Import registry from @lushly-dev/violet-afd/worker and assert VALIDATION_ERROR envelope with suggestion and requestId on invalid JSON bodies (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/tsconfig.json",
+      "upstream_path": "packages/api/tsconfig.json",
+      "upstream_sha256": "7f1fcd57faa632eaa401e60b0ca20ec298ad283e3c92891656c2c82377dbb2a0",
+      "current_import_sha256": "0376411a09874d20ee30a90406d590ad5055e3561e9fd20111f5a953c1fb965e",
+      "classification": "adapted",
+      "reason": "Extend ../../foundations/violet/tsconfig.json for the AFD workspace layout (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/vitest.config.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "68e20d69b26be09c7ef596c188d70419fc8e3dbbdf74e11b1c0f59b066e3f40b",
+      "classification": "afd-authored",
+      "reason": "AFD-authored Vitest config loading test/neon-local.test-support.ts so violet.yml stores job runs Neon runtime path tests against postgres:17 (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "foundations/violet/biome.json",
       "upstream_path": "biome.json",
       "upstream_sha256": "c7ada5e309b806660281697e33dc10624560801fad43e134fee65756ed0932fb",
@@ -772,9 +1345,9 @@
       "path": "foundations/violet/packages/core/src/db/audit-sequence.test.ts",
       "upstream_path": "packages/core/src/db/audit-sequence.test.ts",
       "upstream_sha256": "47c479fea10a2613d8e881a836ed968082aa18a70a3fba663ba4853ea4663d04",
-      "current_import_sha256": "d558038ddf80b7e04b1c81ab05d72f62ae197b21d4a9339809f1c8fe67f8e1a2",
+      "current_import_sha256": "478b71f7cb0572f1281c26d3cfb774a6fc229021bfd9f8453285d26734b87b81",
       "classification": "adapted",
-      "reason": "The Database type is imported from the native storage module instead of the command registry. The hosted-migration case skips while packages/api/migrations (the Violet API app, not imported) is absent",
+      "reason": "The Database type is imported from the native storage module instead of the command registry. The hosted-migration case skips while packages/api/migrations (the Violet API app, not imported) is absent; Point hostedMigrations to endpoints/violet-service/migrations and remove skipIf so the hosted-migration upgrade case runs unconditionally on Postgres (#3630)",
       "candidate": {
         "path": "packages/core/src/db/audit-sequence.test.ts",
         "sha256": "e5665061d590870f0e51f163d48faca91644a6b77b1fb90e89125bc1c91a314a",
@@ -1878,9 +2451,9 @@
       "path": "foundations/violet/README.md",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "757a33e23ff5c9a8f1dfdeacc6e857fd48b2823d4e70a4a0f98b093b578d7ae0",
+      "current_import_sha256": "4a341a301022a1d0a4db360d62e722e089d78f55f2efdef3557dc0ae9de14829",
       "classification": "afd-authored",
-      "reason": "Describe the imported units, configuration, gates and quarantine in the AFD tree; gates list the Postgres and Neon driver store legs; the runtime row names its adaptation for Loam D50 and phase 0 spec section 3 (step 0b); Configuration reflects the toolchain majors (#599): Biome 2 with its own configuration, Zod 4, runtime types; 2026-11-14 feature closeout: links follow the platform monorepo plan to complete/; Release section: admitted on npm-prerelease under preview with the publisher handoff to AFD (#1192); Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628)",
+      "reason": "Describe the imported units, configuration, gates and quarantine in the AFD tree; gates list the Postgres and Neon driver store legs; the runtime row names its adaptation for Loam D50 and phase 0 spec section 3 (step 0b); Configuration reflects the toolchain majors (#599): Biome 2 with its own configuration, Zod 4, runtime types; 2026-11-14 feature closeout: links follow the platform monorepo plan to complete/; Release section: admitted on npm-prerelease under preview with the publisher handoff to AFD (#1192); Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628); Document imported quarantined @lushly-dev/violet-api endpoint (endpoints/violet-service), un-skipped hosted-migration tests, and 2026-12-01 owner decision leaving web/figma/vendor in lushly-dev/violet (#3630)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -3946,9 +4519,9 @@
       "path": "integrations/violet-afd/src/db/lens-follow-ups-upgrade.test.ts",
       "upstream_path": "packages/core/src/db/lens-follow-ups-upgrade.test.ts",
       "upstream_sha256": "b040d798e3cac28d2032552240855c7eb3ace6e9aec6082ee99372b097e2598e",
-      "current_import_sha256": "d9da4e86a48a5ac86187c557f3ffe56ee5f77909d4e02e582ea1a7243dff1925",
+      "current_import_sha256": "7a91ded364c75d6abdd33b67ea0c2824e53100387524db027661138512bdbe6a",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9. The hosted-migration case skips while packages/api/migrations (the Violet API app, not imported) is absent",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9. The hosted-migration case skips while packages/api/migrations (the Violet API app, not imported) is absent; Point hostedMigrations to endpoints/violet-service/migrations and remove skipIf so the hosted-migration upgrade case runs unconditionally on Postgres (#3630)",
       "candidate": {
         "path": null,
         "sha256": null,

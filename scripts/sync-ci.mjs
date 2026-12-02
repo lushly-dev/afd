@@ -36,12 +36,8 @@ const SUITE_CONFIG = [
 			requireStepRun(wf, 'suites-and-consumers', 'lint');
 			requireStepRun(wf, 'suites-and-consumers', 'test:db');
 			requireStepRun(wf, 'suites-and-consumers', 'verify-artifacts.mjs');
-			const lintStep = findStep(wf, 'suites-and-consumers', (s) =>
-				/violet-server lint$/.test(s.run)
-			);
-			const testStep = findStep(wf, 'suites-and-consumers', (s) =>
-				/violet-server test$/.test(s.run)
-			);
+			const lintStep = findStep(wf, 'suites-and-consumers', (s) => /violet-api lint$/.test(s.run));
+			const testStep = findStep(wf, 'suites-and-consumers', (s) => /violet-api test$/.test(s.run));
 			return [
 				// A root script that runs more than one workflow step, so a check of its own
 				{ gate: 'run', run: 'pnpm test:violet' },

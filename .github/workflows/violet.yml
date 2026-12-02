@@ -8,6 +8,7 @@ on:
       - 'integrations/violet-afd/**'
       - 'endpoints/violet-cli/**'
       - 'endpoints/violet-server/**'
+      - 'endpoints/violet-service/**'
       - 'packages/core/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -30,6 +31,7 @@ on:
       - 'integrations/violet-afd/**'
       - 'endpoints/violet-cli/**'
       - 'endpoints/violet-server/**'
+      - 'endpoints/violet-service/**'
       - 'packages/core/**'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -79,7 +81,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
       - id: run
-        run: node scripts/affected.mjs gate --package @lushly-dev/violet-core --package @lushly-dev/violet-runtime --package @lushly-dev/violet-afd --package @lushly-dev/violet-cli --package @lushly-dev/violet-server --path tests/consumers/violet/ --path tests/consumers/pnpm.mjs --path scripts/release/exec-tool.mjs --path foundations/fast-af/packages/violet-elements/tokens/interface.json --path foundations/fast-af/packages/violet-elements/src/theme/violet-theme-css.ts --path foundations/fast-af/packages/violet-elements/src/theme/generated/violet-token-property.generated.ts --path .github/workflows/violet.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
+        run: node scripts/affected.mjs gate --package @lushly-dev/violet-core --package @lushly-dev/violet-runtime --package @lushly-dev/violet-afd --package @lushly-dev/violet-cli --package @lushly-dev/violet-server --package @lushly-dev/violet-api --path tests/consumers/violet/ --path tests/consumers/pnpm.mjs --path scripts/release/exec-tool.mjs --path foundations/fast-af/packages/violet-elements/tokens/interface.json --path foundations/fast-af/packages/violet-elements/src/theme/violet-theme-css.ts --path foundations/fast-af/packages/violet-elements/src/theme/generated/violet-token-property.generated.ts --path .github/workflows/violet.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
 
   suites-and-consumers:
     name: Violet full suites, upstream lint and packed consumers
@@ -92,21 +94,22 @@ jobs:
       VIOLET_TEST_POSTGRES: ''
       VIOLET_TEST_POSTGRES_URL: ''
       VIOLET_NEON_DATABASE_URL: ''
+      VIOLET_TEST_NEON_DATABASE_URL: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node-pnpm
       - name: Build (AFD core is packed for the AFD 2.x consumer case)
-        run: pnpm -F "@lushly-dev/violet-cli..." -F @lushly-dev/violet-runtime -F @lushly-dev/afd-core build
+        run: pnpm -F "@lushly-dev/violet-cli..." -F @lushly-dev/violet-runtime -F @lushly-dev/violet-api -F @lushly-dev/afd-core build
       - name: Build leaves tracked files unchanged
         run: |
-          git diff --exit-code -- foundations/violet integrations/violet-afd endpoints/violet-cli endpoints/violet-server
-          test -z "$(git status --porcelain -- foundations/violet integrations/violet-afd endpoints/violet-cli endpoints/violet-server)"
+          git diff --exit-code -- foundations/violet integrations/violet-afd endpoints/violet-cli endpoints/violet-server endpoints/violet-service
+          test -z "$(git status --porcelain -- foundations/violet integrations/violet-afd endpoints/violet-cli endpoints/violet-server endpoints/violet-service)"
       - name: Violet Biome 2 lint (own configuration)
-        run: pnpm -F @lushly-dev/violet-core -F @lushly-dev/violet-runtime -F @lushly-dev/violet-afd -F @lushly-dev/violet-cli -F @lushly-dev/violet-server lint
+        run: pnpm -F @lushly-dev/violet-core -F @lushly-dev/violet-runtime -F @lushly-dev/violet-afd -F @lushly-dev/violet-cli -F @lushly-dev/violet-server -F @lushly-dev/violet-api lint
       - name: Full core and integration suites, including the SQLite store legs
         run: pnpm -F @lushly-dev/violet-core -F @lushly-dev/violet-afd test:db
-      - name: Runtime, CLI and server suites
-        run: pnpm -F @lushly-dev/violet-runtime -F @lushly-dev/violet-cli -F @lushly-dev/violet-server test
+      - name: Runtime, CLI, server and service suites
+        run: pnpm -F @lushly-dev/violet-runtime -F @lushly-dev/violet-cli -F @lushly-dev/violet-server -F @lushly-dev/violet-api test
       # Under a minute as a rule; apt held this step for 50 when a runner could not resolve Ubuntu's mirrors.
       - uses: ./.github/actions/playwright-install
         with:
@@ -150,6 +153,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node-pnpm
-      - run: pnpm -F "@lushly-dev/violet-afd..." build
+      - run: pnpm -F "@lushly-dev/violet-api..." build
       - name: Core and integration suites on Postgres and the Neon driver
         run: pnpm -F @lushly-dev/violet-core -F @lushly-dev/violet-afd test:db
+      - name: Hosted service migrations and Neon runtime path on Postgres
+        run: pnpm -F @lushly-dev/violet-api test
