@@ -631,7 +631,8 @@ describe('P2-E13: E2: what a hostile view can reach', () => {
 			connection.close();
 			return made.type;
 		});
-		// This pins a known gap. If it fails, a browser closed it: amend section 12 and 9.7.
+		// This pins a known gap, accepted while views are first-party (D185). If it fails, a browser closed it: amend
+		// section 12, 9.7 and D185, and add `webrtc 'block'` to both policies if that engine honours it.
 		expect(offer).toBe('offer');
 		expect(opened.violations).toEqual([]);
 		await opened.context.close();
