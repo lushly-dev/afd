@@ -2974,6 +2974,111 @@ test('test changes proof: handles Python multiline decorators, pytestmark and tr
 	);
 });
 
+test('test changes proof: scans Python quotes, prefixes and comments lexically (#3866)', () => {
+	const py = LANGUAGES.find((entry) => entry.name === 'Python');
+	const src = [
+		'def test_one_line_docstring_with_hash():',
+		'    """Finding #1: hash inside one-line double-quoted docstring."""',
+		'    assert True',
+		'',
+		'def test_after_double_docstring_hash():',
+		"    '''Finding #2: hash inside one-line single-quoted docstring.'''",
+		'    assert True',
+		'',
+		'# Comment containing """ and \'\'\' must not open a multiline string',
+		'def test_after_comment_triple_quotes():',
+		'    delim = \'"""\'',
+		"    other = \"'''\"",
+		'    empty = """"""',
+		'    assert delim and other and empty == ""',
+		'',
+		'def test_escaped_and_raw_strings():',
+		'    """Escaped \\"\\"\\" and # inside docstring."""',
+		'    a = r"""Raw # docstring with \\""" inside"""',
+		'    b = r"""Ends with escaped quote\\""""',
+		'    c = r"trailing backslash\\\\"  # comment with """',
+		"    d = rb'''bytes # with \\''' inside'''",
+		'    e = f"""nested {d["""#"""]:#x} and \\N{SNOWMAN}"""',
+		'    f = rf"\\{x} # raw f-string"',
+		'    g = f"multiline expr {',
+		'        1 + 2  # comment with """',
+		'    }"',
+		'    assert a and b and c and d and e and f and g',
+		'',
+		'FIXTURE = "color #fff" + """',
+		'def test_inside_multiline_after_hash_string():',
+		'    assert False',
+		'"""',
+		'',
+		'@pytest.mark.skip(',
+		'    reason="""Bug #42: ) unbalanced paren inside docstring"""',
+		')',
+		'def test_skipped_after_docstring_in_decorator():',
+		'    assert True',
+		'',
+		'def test_final_active():',
+		'    assert True',
+	].join('\n');
+	assert.deepEqual(
+		extractTestCases(py, src).map(({ name, skipped }) => [name, skipped]),
+		[
+			['test_one_line_docstring_with_hash', false],
+			['test_after_double_docstring_hash', false],
+			['test_after_comment_triple_quotes', false],
+			['test_escaped_and_raw_strings', false],
+			['test_skipped_after_docstring_in_decorator', true],
+			['test_final_active', false],
+		]
+	);
+
+	// CRLF line endings with one-line docstring containing `#` and backslash continuation.
+	const crlf = [
+		'def test_crlf_first():',
+		'    """Finding #9: CRLF docstring."""',
+		'    s = "line \\',
+		'continued # not a comment"',
+		'    assert s',
+		'def test_crlf_second():',
+		'    assert True',
+	].join('\r\n');
+	assert.deepEqual(
+		extractTestCases(py, crlf).map(({ name, line }) => [name, line]),
+		[
+			['test_crlf_first', 1],
+			['test_crlf_second', 6],
+		]
+	);
+});
+
+test('test changes proof: handles backslash line continuations inside Python f-string format specs (#3866)', () => {
+	const py = LANGUAGES.find((entry) => entry.name === 'Python');
+	const src = [
+		'def test_before_format_continuation():',
+		'    t = f"{1:\\',
+		'>5}" + """',
+		'def test_inside_after_format_continuation():',
+		'    assert False',
+		'"""',
+		'    assert t',
+		'def test_after_format_continuation():',
+		'    assert True',
+	].join('\n');
+	assert.deepEqual(
+		extractTestCases(py, src).map(({ name, line }) => [name, line]),
+		[
+			['test_before_format_continuation', 1],
+			['test_after_format_continuation', 8],
+		]
+	);
+	assert.deepEqual(
+		extractTestCases(py, src.replaceAll('\n', '\r\n')).map(({ name, line }) => [name, line]),
+		[
+			['test_before_format_continuation', 1],
+			['test_after_format_continuation', 8],
+		]
+	);
+});
+
 test('test changes proof: handles Rust raw strings, nested comments, emojis and C++ concat/templates/TEST_P', () => {
 	const rs = LANGUAGES.find((entry) => entry.name === 'Rust');
 	const rsSrc = [

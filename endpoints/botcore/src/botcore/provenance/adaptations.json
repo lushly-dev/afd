@@ -6476,10 +6476,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "9e6c2a91aed4ae6cb5d8e432ddd91f172333308fb8cb48508e848a9f046bd281",
+      "current_import_sha256": "8dd38740a14d6d0e02644fb72f93c6c83b6123815eb86c9fbfca29fbd4e8489d",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Add opt-in --prove-added mode and proof helper module to report-test-changes.mjs, plus reviewer guidance for passed-without-the-change cases (lushly-dev/afd#3494); lushly-dev/afd#3665: read a proof's timed-out result, a check stopped at prove's step time limit"
+      "import_reason": "Add opt-in --prove-added mode and proof helper module to report-test-changes.mjs, plus reviewer guidance for passed-without-the-change cases (lushly-dev/afd#3494); lushly-dev/afd#3665: read a proof's timed-out result, a check stopped at prove's step time limit; Lexically scan Python strings and comments in report-test-changes-proof.mjs (#3866)"
     },
     {
       "path": "src/botcore/skills/gate-discipline/scripts/report-test-changes.mjs",
