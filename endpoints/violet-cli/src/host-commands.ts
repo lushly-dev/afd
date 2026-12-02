@@ -20,12 +20,13 @@ import type { Command } from 'commander';
 import { stringify as stringifyYaml } from 'yaml';
 import {
 	CICD_TEMPLATES,
-	CLI_NOT_PUBLISHED_NOTE,
-	CLI_PACKAGE,
+	CLI_INSTALL_SPEC,
+	CLI_PREVIEW_NOTE,
 	type CicdTemplate,
 	type CicdTemplateOptions,
 	SAFE_NODE_ID,
 	SAFE_TOKENS_DIR,
+	SYNC_SCHEDULE_UTC,
 	getWorkflowTemplate,
 	isCicdTemplate,
 	workflowFilename,
@@ -673,7 +674,7 @@ function cicdNextSteps(templates: CicdTemplate[], options: CicdTemplateOptions):
 	const steps: string[] = [];
 	if (templates.includes('validate') || templates.includes('release')) {
 		steps.push(
-			`Install the CLI: npm install --save-dev ${CLI_PACKAGE}. ${CLI_NOT_PUBLISHED_NOTE}`,
+			`Install the CLI: npm install --save-dev ${CLI_INSTALL_SPEC}. ${CLI_PREVIEW_NOTE}`,
 			`Keep one DTCG file per node in ${options.tokensDir}/, each naming its parent under $extensions["dev.lushly.violet"], including node '${options.node}'`,
 			`Try it locally: npx --no -- violet --from ${options.tokensDir} cicd validate --node ${options.node}`,
 		);
@@ -683,11 +684,12 @@ function cicdNextSteps(templates: CicdTemplate[], options: CicdTemplateOptions):
 			'Set the VIOLET_API_URL repository variable to your Violet deployment URL (there is no default)',
 			'Add the VIOLET_API_KEY repository secret: a hosted API key with the export:read scope (violet apikeys create)',
 			'Allow GitHub Actions to create pull requests (Settings > Actions > General)',
+			`After committing the workflow to the default branch it syncs node '${options.node}' daily at ${SYNC_SCHEDULE_UTC}; run Sync Design Tokens manually in Actions to sync sooner`,
 		);
 	}
 	if (templates.includes('snapshot')) {
 		steps.push(
-			`Provision a dedicated self-hosted Linux runner labelled violet with Node >=24, ${CLI_PACKAGE} and better-sqlite3; put violet on the runner service's PATH`,
+			`Provision a dedicated self-hosted Linux runner labelled violet with Node >=24, ${CLI_INSTALL_SPEC} and better-sqlite3; put violet on the runner service's PATH`,
 			'Set the VIOLET_DB_PATH repository variable to the absolute path of the existing live SQLite database on that runner, outside its workspace; --from is not supported',
 			`After committing the workflow to the default branch, run Snapshot Design Token Rules manually in Actions, then check violet --db <path> trends --root ${options.node} --since 7d; it also runs daily at 03:17 UTC`,
 			'Snapshots are kept indefinitely in the database; back it up and monitor its size',

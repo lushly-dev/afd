@@ -29,7 +29,7 @@ Changesets writes these changelogs when it versions the packages.
 
 ## The rest of the family
 
-Specimen and `@lushly-dev/fast-element` are published to npm under the `preview` tag and Botcore to PyPI; the Violet packages are versioned here but not published from this repository yet. Umbel, Loam and Health have no release, so their status files are the record ([Umbel](endpoints/umbel/docs/STATUS.md), [Loam](endpoints/loam/docs/STATUS.md)).
+Specimen, `@lushly-dev/fast-element` and the Violet packages are published to npm under the `preview` tag (Violet since 2026-11-16), and Botcore to PyPI. Umbel, Loam and Health have no release, so their status files are the record ([Umbel](endpoints/umbel/docs/STATUS.md), [Loam](endpoints/loam/docs/STATUS.md)).
 
 | Project | Package | Changelog |
 |---|---|---|
