@@ -68,12 +68,13 @@ export class TokenCache {
 	/**
 	 * Store tokens in cache.
 	 */
-	async set(nodeId: string, tokens: Token[], ttl: number): Promise<void> {
+	async set(nodeId: string, tokens: Token[], ttl: number, etag?: string): Promise<void> {
 		const entry: CacheEntry = {
 			tokens,
 			cachedAt: Date.now(),
 			ttl,
 			nodeId,
+			...(etag !== undefined ? { etag } : {}),
 		};
 
 		if (this.useIndexedDB && this.db) {

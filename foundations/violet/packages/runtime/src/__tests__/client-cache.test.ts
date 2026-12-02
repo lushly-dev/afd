@@ -339,4 +339,258 @@ describe('VioletRuntime caching and document application', () => {
 			await expect(runtime.init()).resolves.toBeUndefined();
 		});
 	});
+
+	describe('ETag and If-None-Match revalidation', () => {
+		function etagResponse(tokens: Token[], etag: string, cacheControl = 'private, no-cache') {
+			return {
+				ok: true,
+				status: 200,
+				headers: new Headers({ ETag: etag, 'Cache-Control': cacheControl }),
+				json: () =>
+					Promise.resolve({
+						success: true,
+						data: { tokens, nodeId: 'x', ancestry: [], tokenCount: tokens.length },
+					}),
+			};
+		}
+
+		function notModifiedResponse(etag?: string, cacheControl = 'private, no-cache') {
+			const headers = new Headers({ 'Cache-Control': cacheControl });
+			if (etag) headers.set('ETag', etag);
+			return {
+				ok: false,
+				status: 304,
+				statusText: 'Not Modified',
+				headers,
+				json: () => Promise.reject(new Error('304 has no body')),
+			};
+		}
+
+		it('stores ETag on load() and revalidates with If-None-Match, reusing cached tokens on 304', async () => {
+			const runtime = make();
+			mockFetch
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#107C10')], '"v1"'))
+				.mockResolvedValueOnce(notModifiedResponse('"v1"'));
+
+			await runtime.load();
+
+			const events: string[] = [];
+			for (const type of ['load', 'cache:hit', 'cache:miss', 'cache:update'] as const) {
+				runtime.on(type, (event) => events.push(event.type));
+			}
+
+			const tokens = await runtime.load();
+
+			expect(mockFetch).toHaveBeenCalledTimes(2);
+			expect(mockFetch.mock.calls[0][1].headers).not.toHaveProperty('If-None-Match');
+			expect(mockFetch.mock.calls[1][1].headers['If-None-Match']).toBe('"v1"');
+			expect(tokens).toEqual([tok('color.primary', '#107C10')]);
+			expect(events).toEqual(['cache:hit']);
+			expect(cssVar('--color-primary')).toBe('#107C10');
+		});
+
+		it('applies updated values and stores the new ETag when revalidation answers 200', async () => {
+			const runtime = make();
+			mockFetch
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#107C10')], '"v1"'))
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#0078D4')], '"v2"'))
+				.mockResolvedValueOnce(notModifiedResponse('"v2"'));
+
+			await runtime.load();
+			expect(cssVar('--color-primary')).toBe('#107C10');
+
+			const events: string[] = [];
+			for (const type of ['load', 'cache:hit', 'cache:miss', 'cache:update'] as const) {
+				runtime.on(type, (event) => events.push(event.type));
+			}
+
+			const updated = await runtime.load();
+			expect(mockFetch.mock.calls[1][1].headers['If-None-Match']).toBe('"v1"');
+			expect(updated).toEqual([tok('color.primary', '#0078D4')]);
+			expect(cssVar('--color-primary')).toBe('#0078D4');
+			expect(events).toEqual(['cache:miss', 'cache:update', 'load']);
+
+			// Subsequent load sends the updated ETag and gets 304
+			await runtime.load();
+			expect(mockFetch.mock.calls[2][1].headers['If-None-Match']).toBe('"v2"');
+			expect(runtime.getValue('color.primary')).toBe('#0078D4');
+		});
+
+		it('revalidates cached nodes with If-None-Match on switchNode()', async () => {
+			const runtime = make();
+			mockFetch
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#111')], '"light-1"'))
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#222')], '"dark-1"'))
+				.mockResolvedValueOnce(notModifiedResponse('"light-1"'))
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#333')], '"dark-2"'));
+
+			await runtime.load();
+			await runtime.switchNode('dark');
+			expect(cssVar('--color-primary')).toBe('#222');
+
+			// Switch back to 'brand': unchanged -> 304
+			await runtime.switchNode('brand');
+			expect(mockFetch.mock.calls[2][1].headers['If-None-Match']).toBe('"light-1"');
+			expect(cssVar('--color-primary')).toBe('#111');
+
+			// Switch back to 'dark': changed -> 200 with updated value
+			await runtime.switchNode('dark');
+			expect(mockFetch.mock.calls[3][1].headers['If-None-Match']).toBe('"dark-1"');
+			expect(cssVar('--color-primary')).toBe('#333');
+		});
+
+		it('stores ETag from preload() and revalidates on switchNode()', async () => {
+			const runtime = make();
+			mockFetch
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#aaa')], '"p1"'))
+				.mockResolvedValueOnce(notModifiedResponse('"p1"'));
+
+			await runtime.preload('brand-dark');
+			await runtime.switchNode('brand-dark');
+
+			expect(mockFetch).toHaveBeenCalledTimes(2);
+			expect(mockFetch.mock.calls[1][1].headers['If-None-Match']).toBe('"p1"');
+			expect(cssVar('--color-primary')).toBe('#aaa');
+		});
+
+		it('does not cache responses with Cache-Control: no-store and drops prior cache entries', async () => {
+			const runtime = make();
+			mockFetch
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#111')], '"v1"'))
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#222')], '"v2"', 'no-store'))
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#333')], '"v3"'));
+
+			await runtime.load();
+			await runtime.load();
+			await runtime.load();
+
+			expect(mockFetch.mock.calls[1][1].headers['If-None-Match']).toBe('"v1"');
+			expect(mockFetch.mock.calls[2][1].headers).not.toHaveProperty('If-None-Match');
+			expect(runtime.getValue('color.primary')).toBe('#333');
+		});
+
+		it('propagates errors during revalidation and rejects unexpected 304 without If-None-Match', async () => {
+			const runtime = make();
+			mockFetch
+				.mockResolvedValueOnce(notModifiedResponse('"unexpected"'))
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#111')], '"v1"'))
+				.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+			await expect(runtime.load()).rejects.toThrow('HTTP 304');
+
+			await runtime.load();
+			await expect(runtime.load()).rejects.toThrow('Failed to fetch');
+		});
+
+		it('still revalidates an expired ETag entry with If-None-Match and reuses tokens on 304', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			const runtime = make({ cacheTtl: 60 });
+			mockFetch
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#107C10')], '"v1"'))
+				.mockResolvedValueOnce(notModifiedResponse('"v1"'));
+
+			await runtime.load();
+			vi.setSystemTime(Date.now() + 120_000);
+
+			const hits = vi.fn();
+			runtime.on('cache:hit', hits);
+			const tokens = await runtime.load();
+
+			expect(mockFetch).toHaveBeenCalledTimes(2);
+			expect(mockFetch.mock.calls[1][1].headers['If-None-Match']).toBe('"v1"');
+			expect(tokens).toEqual([tok('color.primary', '#107C10')]);
+			expect(hits).toHaveBeenCalledOnce();
+		});
+
+		it('evicts the cached entry when a 304 response carries Cache-Control: no-store', async () => {
+			const runtime = make();
+			mockFetch
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#111')], '"v1"'))
+				.mockResolvedValueOnce(notModifiedResponse('"v1"', 'no-store'))
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#222')], '"v2"'));
+
+			await runtime.load();
+			await runtime.load();
+			await runtime.load();
+
+			expect(mockFetch.mock.calls[1][1].headers['If-None-Match']).toBe('"v1"');
+			expect(mockFetch.mock.calls[2][1].headers).not.toHaveProperty('If-None-Match');
+			expect(runtime.getValue('color.primary')).toBe('#222');
+		});
+
+		it('does not let a delayed same-node 304 overwrite a newer cached 200 value and ETag', async () => {
+			const runtime = make();
+			mockFetch.mockResolvedValueOnce(etagResponse([tok('color.primary', '#111')], '"v1"'));
+			await runtime.load();
+
+			let resolveSlow!: (value: unknown) => void;
+			const slowPromise = new Promise((resolve) => {
+				resolveSlow = resolve;
+			});
+
+			mockFetch
+				.mockImplementationOnce(() => slowPromise)
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#222')], '"v2"'))
+				.mockResolvedValueOnce(notModifiedResponse('"v2"'));
+
+			const firstRevalidation = runtime.load();
+			// Let firstRevalidation advance past readCache and start fetch
+			await Promise.resolve();
+			await Promise.resolve();
+
+			const newerLoad = runtime.load();
+			await newerLoad;
+			expect(runtime.getValue('color.primary')).toBe('#222');
+
+			// Delayed 304 for v1 resolves after v2 was already cached
+			resolveSlow(notModifiedResponse('"v1"'));
+			await firstRevalidation;
+
+			// Next load must still hold v2 in cache and send If-None-Match: "v2"
+			await runtime.load();
+			expect(mockFetch.mock.calls[3][1].headers['If-None-Match']).toBe('"v2"');
+			expect(runtime.getValue('color.primary')).toBe('#222');
+		});
+
+		it('preserves call order when an earlier async readCache resolves after a newer load starts', async () => {
+			const runtime = make();
+			mockFetch.mockResolvedValueOnce(etagResponse([tok('color.primary', '#111')], '"v1"'));
+			await runtime.load();
+
+			// Delay only the first cache read so a second load starts and finishes first
+			const cache = (runtime as unknown as { cache: { get: (k: string) => Promise<unknown> } })
+				.cache;
+			const realGet = cache.get.bind(cache);
+			let releaseFirstRead!: () => void;
+			const firstReadGate = new Promise<void>((resolve) => {
+				releaseFirstRead = resolve;
+			});
+			let intercepted = false;
+			vi.spyOn(cache, 'get').mockImplementation(async (key: string) => {
+				if (!intercepted) {
+					intercepted = true;
+					await firstReadGate;
+				}
+				return realGet(key);
+			});
+
+			mockFetch
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#222')], '"v2"'))
+				.mockResolvedValueOnce(etagResponse([tok('color.primary', '#111')], '"v1"'))
+				.mockResolvedValueOnce(notModifiedResponse('"v2"'));
+
+			const olderLoad = runtime.load();
+			const newerLoad = runtime.load();
+			await newerLoad;
+			expect(runtime.getValue('color.primary')).toBe('#222');
+
+			releaseFirstRead();
+			await olderLoad;
+
+			// Cache must retain v2 even though olderLoad's readCache finished after newerLoad
+			await runtime.load();
+			expect(mockFetch.mock.calls[3][1].headers['If-None-Match']).toBe('"v2"');
+			expect(runtime.getValue('color.primary')).toBe('#222');
+		});
+	});
 });

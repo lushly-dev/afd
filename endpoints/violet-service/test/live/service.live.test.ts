@@ -1,11 +1,12 @@
 /**
  * The live gate (#3714): the real clients against the service `serve.ts` started.
  *
- * Nothing here stubs `fetch` or builds a request by hand. violet-runtime makes its own
- * requests, and the sync case runs the "Fetch tokens from Violet" step of the
- * tokens-sync.yml that `violet cicd setup` writes, in bash with curl and jq, as GitHub
- * Actions would. Each case fails when the service is not running: violet.yml's stores
- * job runs this file a second time after stopping it and requires every case to fail.
+ * Nothing here stubs `fetch`. violet-runtime makes its own requests, the `#3719` case also
+ * uses real `fetch` to seed/mutate its test node and inspect raw `ETag`/`304` headers, and
+ * the sync case runs the "Fetch tokens from Violet" step of the tokens-sync.yml that
+ * `violet cicd setup` writes, in bash with curl and jq, as GitHub Actions would. Each case
+ * fails when the service is not running: violet.yml's stores job runs this file a second time
+ * after stopping it and requires every case to fail.
  *
  * Run with `pnpm -F @lushly-dev/violet-api test:live` and VIOLET_LIVE_URL set.
  */
@@ -88,6 +89,108 @@ describe('violet-runtime against the running service', () => {
 				data: expect.objectContaining({ from: base.id, to: dark.id }),
 			}),
 		]);
+	});
+
+	it('revalidates cached tokens with ETag / 304 and picks up a post-write update over HTTP (#3719)', async () => {
+		const etagNodeId = `live-gate-etag-${Date.now()}-${Math.floor(Math.random() * 10_000)}`;
+		const createRes = await withCause(
+			fetch(`${baseUrl}/api/v1/nodes`, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'X-API-Key': LIVE_KEYS.admin.token,
+				},
+				body: JSON.stringify({
+					name: etagNodeId,
+					type: 'theme',
+					parentId: base.id,
+				}),
+			}),
+		);
+		expect(createRes.status).toBe(201);
+
+		const addTokenRes = await withCause(
+			fetch(`${baseUrl}/api/v1/nodes/${etagNodeId}/tokens`, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'X-API-Key': LIVE_KEYS.admin.token,
+				},
+				body: JSON.stringify({ token: 'color.accent', value: '#11AAFF' }),
+			}),
+		);
+		expect(addTokenRes.status).toBe(201);
+
+		// 1. Raw HTTP check: deterministic weak ETag, Cache-Control, Vary, and 304 empty body.
+		const initialRes = await withCause(
+			fetch(`${baseUrl}/api/v1/nodes/${etagNodeId}/tokens`, {
+				headers: { 'X-API-Key': LIVE_KEYS.runtime.token },
+			}),
+		);
+		expect(initialRes.status).toBe(200);
+		const firstEtag = initialRes.headers.get('etag');
+		expect(firstEtag).toMatch(/^W\/"[0-9a-f]{64}"$/);
+		expect(initialRes.headers.get('cache-control')).toBe('private, no-cache');
+		expect(initialRes.headers.get('vary')).toContain('X-API-Key');
+
+		const notModRes = await withCause(
+			fetch(`${baseUrl}/api/v1/nodes/${etagNodeId}/tokens`, {
+				headers: {
+					'X-API-Key': LIVE_KEYS.runtime.token,
+					'If-None-Match': firstEtag as string,
+				},
+			}),
+		);
+		expect(notModRes.status).toBe(304);
+		expect(await notModRes.text()).toBe('');
+
+		// 2. Real VioletRuntime with caching enabled: 200 -> 304 revalidation -> post-write 200.
+		const runtime = new VioletRuntime({
+			nodeId: etagNodeId,
+			apiUrl: baseUrl,
+			apiKey: LIVE_KEYS.runtime.token,
+			cacheEnabled: true,
+			timeout: 5_000,
+		});
+		const cacheHits: unknown[] = [];
+		runtime.on('cache:hit', (ev) => cacheHits.push(ev.data));
+
+		const loaded = await withCause(runtime.load());
+		expect(values(loaded)).toMatchObject({
+			'color.accent': '#11AAFF',
+			'color.brand': base.tokens['color.brand'],
+		});
+
+		const revalidated = await withCause(runtime.load());
+		expect(values(revalidated)['color.accent']).toBe('#11AAFF');
+		expect(cacheHits).toContainEqual(expect.objectContaining({ revalidated: true }));
+
+		const updateRes = await withCause(
+			fetch(`${baseUrl}/api/v1/nodes/${etagNodeId}/tokens/color.accent`, {
+				method: 'PUT',
+				headers: {
+					'Content-Type': 'application/json',
+					'X-API-Key': LIVE_KEYS.admin.token,
+				},
+				body: JSON.stringify({ value: '#FF5500' }),
+			}),
+		);
+		expect(updateRes.status).toBe(200);
+
+		const afterWriteRes = await withCause(
+			fetch(`${baseUrl}/api/v1/nodes/${etagNodeId}/tokens`, {
+				headers: {
+					'X-API-Key': LIVE_KEYS.runtime.token,
+					'If-None-Match': firstEtag as string,
+				},
+			}),
+		);
+		expect(afterWriteRes.status).toBe(200);
+		expect(afterWriteRes.headers.get('etag')).not.toBe(firstEtag);
+
+		const updated = await withCause(runtime.load());
+		expect(values(updated)['color.accent']).toBe('#FF5500');
+		expect(runtime.getValue('color.accent')).toBe('#FF5500');
 	});
 });
 

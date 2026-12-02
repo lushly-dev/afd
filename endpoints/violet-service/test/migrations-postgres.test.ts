@@ -6,6 +6,8 @@ import { createPostgresDatabase } from '@lushly-dev/violet-core';
 import { createNeonPostgresClient } from '@lushly-dev/violet-core/neon';
 import { describe, expect, it } from 'vitest';
 import { hashApiKey } from '../src/api-keys.js';
+import { createApp } from '../src/app.js';
+import { resetDatabase } from '../src/middleware/context.js';
 import { runNeonMigrations } from '../src/storage/migrations.js';
 
 const baseTestNeonUrl = process.env.VIOLET_TEST_NEON_DATABASE_URL;
@@ -160,6 +162,147 @@ describe.skipIf(!baseTestNeonUrl)('Hosted SQL Migrations on disposable Postgres'
 				expect(rows.map((row) => row.token)).toEqual(['vlt_dup_token_1', 'vlt_dup_token_2']);
 			} finally {
 				await verify.close();
+			}
+		});
+	});
+
+	it('delivers webhooks for affected descendants (not siblings) and serves ETag/304 over Postgres', async () => {
+		await withDisposableDatabase(async (dbUrl) => {
+			await runNeonMigrations(dbUrl);
+			const app = createApp();
+			const deliveredUrls: string[] = [];
+			const env = {
+				ENVIRONMENT: 'production',
+				VIOLET_NEON_DATABASE_URL: dbUrl,
+				API_KEY_BOOTSTRAP: [
+					{
+						token: 'pg-test-key',
+						data: {
+							id: 'pg-test-key',
+							name: 'Postgres Test Key',
+							createdAt: new Date().toISOString(),
+							scopes: ['*'],
+						},
+					},
+				],
+				WEBHOOK_LOOKUP: async () => [{ address: '93.184.216.34', family: 4 }],
+				WEBHOOK_FETCH: async (input: RequestInfo | URL) => {
+					deliveredUrls.push(String(input));
+					return new Response(null, { status: 200 });
+				},
+			};
+
+			const call = (
+				method: string,
+				path: string,
+				body?: unknown,
+				extraHeaders: Record<string, string> = {},
+			) =>
+				app.request(
+					path,
+					{
+						method,
+						headers: {
+							'X-API-Key': 'pg-test-key',
+							...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+							...extraHeaders,
+						},
+						body: body === undefined ? undefined : JSON.stringify(body),
+					},
+					env,
+				);
+
+			try {
+				for (const node of [
+					{ name: 'pg-base', type: 'root' },
+					{ name: 'pg-alpha', type: 'product', parentId: 'pg-base' },
+					{ name: 'aurora-leaf', type: 'theme', parentId: 'pg-alpha' },
+					{ name: 'pg-beta', type: 'product', parentId: 'pg-base' },
+				]) {
+					expect((await call('POST', '/api/v1/nodes', node)).status).toBe(201);
+				}
+
+				expect(
+					(
+						await call('POST', '/api/v1/nodes/pg-base/tokens', {
+							token: 'color.brand',
+							value: '#111111',
+						})
+					).status,
+				).toBe(201);
+
+				// Seed webhooks directly in Postgres tables created by migration 0001
+				const client = createNeonPostgresClient(dbUrl);
+				try {
+					const db = createPostgresDatabase(client);
+					const now = new Date().toISOString();
+					await db.createWebhook({
+						id: 'wh_pg_descendant',
+						url: 'https://descendant.example.com/hook',
+						secret: 'pg-secret-1',
+						events: ['token.updated'],
+						nodeFilter: 'aurora-leaf',
+						active: true,
+						createdAt: now,
+						updatedAt: now,
+					});
+					await db.createWebhook({
+						id: 'wh_pg_sibling',
+						url: 'https://sibling.example.com/hook',
+						secret: 'pg-secret-2',
+						events: ['token.updated'],
+						nodeFilter: 'pg-beta',
+						active: true,
+						createdAt: now,
+						updatedAt: now,
+					});
+				} finally {
+					await client.close();
+				}
+
+				// C2: ETag -> 304 on unchanged node
+				const firstGet = await call('GET', '/api/v1/nodes/aurora-leaf/tokens');
+				expect(firstGet.status).toBe(200);
+				const etag1 = firstGet.headers.get('ETag') as string;
+				expect(etag1).toMatch(/^W\/"[0-9a-f]{64}"$/);
+				expect(firstGet.headers.get('Cache-Control')).toBe('private, no-cache');
+
+				const cachedGet = await call('GET', '/api/v1/nodes/aurora-leaf/tokens', undefined, {
+					'If-None-Match': etag1,
+				});
+				expect(cachedGet.status).toBe(304);
+
+				// C1b: Override on pg-alpha notifies descendant aurora-leaf, not sibling pg-beta
+				const writeRes = await call('PUT', '/api/v1/nodes/pg-alpha/tokens/color.brand', {
+					value: '#224466',
+				});
+				expect(writeRes.status).toBe(200);
+				expect(deliveredUrls).toEqual(['https://descendant.example.com/hook']);
+
+				// C2: After write, old ETag gets 200 with updated value and new ETag
+				const afterWrite = await call('GET', '/api/v1/nodes/aurora-leaf/tokens', undefined, {
+					'If-None-Match': etag1,
+				});
+				expect(afterWrite.status).toBe(200);
+				const etag2 = afterWrite.headers.get('ETag') as string;
+				expect(etag2).not.toBe(etag1);
+				const body = (await afterWrite.json()) as {
+					data: { tokens: Array<{ id: string; value: string }> };
+				};
+				expect(body.data.tokens.find((t) => t.id === 'color.brand')?.value).toBe('#224466');
+
+				// Confirm webhook_deliveries rows in Postgres
+				const verify = createNeonPostgresClient(dbUrl);
+				try {
+					const rows = await verify.query<{ webhook_id: string; status: number; attempts: number }>(
+						'SELECT webhook_id, status, attempts FROM webhook_deliveries',
+					);
+					expect(rows).toEqual([{ webhook_id: 'wh_pg_descendant', status: 200, attempts: 1 }]);
+				} finally {
+					await verify.close();
+				}
+			} finally {
+				await resetDatabase();
 			}
 		});
 	});

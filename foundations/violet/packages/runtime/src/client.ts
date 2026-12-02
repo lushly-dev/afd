@@ -90,6 +90,45 @@ function ownerDocumentOf(
 	return ownerDocument as Document & { defaultView: Window & typeof globalThis };
 }
 
+/** Outcome of fetching tokens from the HTTP API (200 or 304 Not Modified). */
+type FetchTokensResult =
+	| { notModified: true; etag?: string; cacheControl?: string }
+	| { notModified: false; tokens: Token[]; etag?: string; cacheControl?: string };
+
+function hasNoStore(cacheControl: string | undefined): boolean {
+	if (!cacheControl) return false;
+	return cacheControl.split(',').some((directive) => directive.trim().toLowerCase() === 'no-store');
+}
+
+async function parseTokensResponse(
+	response: Response,
+	ifNoneMatch: string | undefined,
+): Promise<FetchTokensResult> {
+	const etag = response.headers?.get?.('etag')?.trim() || undefined;
+	const cacheControl = response.headers?.get?.('cache-control') ?? undefined;
+
+	if (response.status === 304 && ifNoneMatch) {
+		try {
+			await response.body?.cancel();
+		} catch {
+			// ignore
+		}
+		return { notModified: true, etag, cacheControl };
+	}
+
+	if (!response.ok) {
+		throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+	}
+
+	const result: ApiResponse<TokensResponse> = await response.json();
+	if (!result.success || !result.data) {
+		const error = result.error ?? { code: 'UNKNOWN', message: 'Unknown error' };
+		throw new Error(`${error.code}: ${error.message}`);
+	}
+
+	return { notModified: false, tokens: result.data.tokens, etag, cacheControl };
+}
+
 /**
  * Convert a glob pattern (where `*` matches any characters) into an anchored,
  * fully escaped RegExp. All other characters are matched literally.
@@ -176,6 +215,8 @@ export class VioletRuntime {
 	 * result if no newer request has started since (latest request wins).
 	 */
 	private generation = 0;
+	/** Per-node request generation so a delayed response for one node never overwrites newer cache state for that node. */
+	private nodeGenerations = new Map<string, number>();
 	/** The preset `adopt()` applies the tokens as (null for the default); undefined until it is called. */
 	private adoptedPreset: string | null | undefined = undefined;
 	/** This runtime's stylesheet for each owner document it adopted into. */
@@ -467,18 +508,30 @@ export class VioletRuntime {
 		if (this.source) return;
 		await this.init();
 
-		if (this.config.cacheEnabled) {
-			const cached = await this.readCache(nodeId);
-			if (cached && !this.cache.isExpired(cached)) {
-				return; // Already cached
+		const nodeGen = this.nextNodeGeneration(nodeId);
+		const cached = this.config.cacheEnabled ? await this.readCache(nodeId) : null;
+		if (cached && !cached.etag && !this.cache.isExpired(cached)) {
+			return; // Already cached with no ETag to revalidate
+		}
+
+		const fetched = await this.fetchTokens(nodeId, cached?.etag);
+		if (this.nodeGenerations.get(nodeId) !== nodeGen) {
+			return;
+		}
+		if (fetched.notModified) {
+			if (!cached) {
+				throw new Error('HTTP 304: Not Modified without cached tokens');
 			}
+			await this.updateCacheFromResponse(
+				nodeId,
+				cached.tokens,
+				fetched.etag ?? cached.etag,
+				fetched.cacheControl,
+			);
+			return;
 		}
 
-		const tokens = await this.fetchTokens(nodeId);
-
-		if (this.config.cacheEnabled) {
-			await this.writeCache(nodeId, tokens);
-		}
+		await this.updateCacheFromResponse(nodeId, fetched.tokens, fetched.etag, fetched.cacheControl);
 	}
 
 	/**
@@ -648,9 +701,9 @@ export class VioletRuntime {
 	 * Write to the cache. Cache I/O is best-effort (e.g. storage quota errors
 	 * must not break loading). Returns whether the write succeeded.
 	 */
-	private async writeCache(nodeId: string, tokens: Token[]): Promise<boolean> {
+	private async writeCache(nodeId: string, tokens: Token[], etag?: string): Promise<boolean> {
 		try {
-			await this.cache.set(this.cacheKey(nodeId), tokens, this.config.cacheTtl);
+			await this.cache.set(this.cacheKey(nodeId), tokens, this.config.cacheTtl, etag);
 			return true;
 		} catch {
 			return false;
@@ -658,41 +711,102 @@ export class VioletRuntime {
 	}
 
 	/**
+	 * Delete a cached entry (best-effort; used when the server returns no-store).
+	 */
+	private async deleteCache(nodeId: string): Promise<void> {
+		try {
+			await this.cache.delete(this.cacheKey(nodeId));
+		} catch {
+			// ignore cache I/O failures
+		}
+	}
+
+	/**
+	 * Apply a response's cache headers to TokenCache: evict on `no-store`,
+	 * otherwise persist tokens and optional ETag. Returns true when written.
+	 */
+	private async updateCacheFromResponse(
+		nodeId: string,
+		tokens: Token[],
+		etag: string | undefined,
+		cacheControl: string | undefined,
+	): Promise<boolean> {
+		if (!this.config.cacheEnabled) return false;
+		if (hasNoStore(cacheControl)) {
+			await this.deleteCache(nodeId);
+			return false;
+		}
+		return this.writeCache(nodeId, tokens, etag);
+	}
+
+	/** Increment and return the request generation for a single nodeId. */
+	private nextNodeGeneration(nodeId: string): number {
+		const next = (this.nodeGenerations.get(nodeId) ?? 0) + 1;
+		this.nodeGenerations.set(nodeId, next);
+		return next;
+	}
+
+	/**
 	 * Resolve tokens for a node from cache or API without touching runtime
 	 * state (tokens, currentNodeId, document).
 	 */
 	private async resolveTokens(nodeId: string): Promise<{ tokens: Token[]; fromCache: boolean }> {
-		if (this.config.cacheEnabled) {
-			const cached = await this.readCache(nodeId);
-			if (cached && !this.cache.isExpired(cached)) {
-				this.emit('cache:hit', { tokens: cached.tokens }, nodeId);
-				return { tokens: cached.tokens, fromCache: true };
-			}
+		const nodeGen = this.nextNodeGeneration(nodeId);
+		const cached = this.config.cacheEnabled ? await this.readCache(nodeId) : null;
+		if (cached && !cached.etag && !this.cache.isExpired(cached)) {
+			this.emit('cache:hit', { tokens: cached.tokens }, nodeId);
+			return { tokens: cached.tokens, fromCache: true };
+		}
+		if (this.config.cacheEnabled && !cached?.etag) {
 			this.emit('cache:miss', {}, nodeId);
 		}
 
-		const tokens = await this.fetchTokens(nodeId);
+		const fetched = await this.fetchTokens(nodeId, cached?.etag);
+		const isLatestForNode = this.nodeGenerations.get(nodeId) === nodeGen;
 
-		if (this.config.cacheEnabled && (await this.writeCache(nodeId, tokens))) {
-			this.emit('cache:update', { tokens }, nodeId);
+		if (fetched.notModified) {
+			if (!cached) {
+				throw new Error('HTTP 304: Not Modified without cached tokens');
+			}
+			if (isLatestForNode) {
+				await this.updateCacheFromResponse(
+					nodeId,
+					cached.tokens,
+					fetched.etag ?? cached.etag,
+					fetched.cacheControl,
+				);
+				this.emit('cache:hit', { tokens: cached.tokens, revalidated: true }, nodeId);
+			}
+			return { tokens: cached.tokens, fromCache: true };
 		}
 
-		return { tokens, fromCache: false };
+		if (isLatestForNode) {
+			if (cached?.etag) {
+				this.emit('cache:miss', {}, nodeId);
+			}
+			if (
+				await this.updateCacheFromResponse(
+					nodeId,
+					fetched.tokens,
+					fetched.etag,
+					fetched.cacheControl,
+				)
+			) {
+				this.emit('cache:update', { tokens: fetched.tokens }, nodeId);
+			}
+		}
+
+		return { tokens: fetched.tokens, fromCache: false };
 	}
 
 	/**
 	 * Fetch tokens from API (with timeout). Emits `load:error` exactly once on failure.
 	 */
-	private async fetchTokens(nodeId: string): Promise<Token[]> {
+	private async fetchTokens(nodeId: string, ifNoneMatch?: string): Promise<FetchTokensResult> {
 		const url = `${this.config.apiUrl}/api/v1/nodes/${encodeURIComponent(nodeId)}/tokens`;
-
-		const headers: HeadersInit = {
-			'Content-Type': 'application/json',
-		};
-
-		if (this.config.apiKey) {
-			headers['X-API-Key'] = this.config.apiKey;
-		}
+		const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+		if (this.config.apiKey) headers['X-API-Key'] = this.config.apiKey;
+		if (ifNoneMatch) headers['If-None-Match'] = ifNoneMatch;
 
 		const timeout = this.config.timeout ?? DEFAULT_CONFIG.timeout;
 		const controller = new AbortController();
@@ -707,22 +821,7 @@ export class VioletRuntime {
 
 		try {
 			const response = await fetch(url, { headers, signal: controller.signal });
-
-			if (!response.ok) {
-				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-			}
-
-			const result: ApiResponse<TokensResponse> = await response.json();
-
-			if (!result.success || !result.data) {
-				const error = result.error ?? {
-					code: 'UNKNOWN',
-					message: 'Unknown error',
-				};
-				throw new Error(`${error.code}: ${error.message}`);
-			}
-
-			return result.data.tokens;
+			return await parseTokensResponse(response, ifNoneMatch);
 		} catch (caught) {
 			const error = timedOut ? new Error(`Request timed out after ${timeout}ms: ${url}`) : caught;
 			this.emit('load:error', error, nodeId);
