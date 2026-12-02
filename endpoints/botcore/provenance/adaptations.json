@@ -6355,10 +6355,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "af090ac9cb26c66e488d49f7c6005076d7d5ee683c233081ad0d59476366e9d9",
+      "current_import_sha256": "671dad5910f4766e98be263e9770b749a653f0a649b434400405808b33f65715",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Add test-discovery guard (check-test-discovery.mjs, discovery-parsers.mjs) to gate-discipline skill, re-derived under MIT from the Lushly check-test-discovery.mjs pattern named in lushly-dev/afd#1387 and #1519; report discovery register changes in report-test-changes.mjs; verify wheel ships the new scripts in package_smoke.py; Reconcile test discovery on the index alone so untracked files cannot keep runners or exemptions alive or claim committed tests, and move the register loader to discovery-parsers.mjs (lushly-dev/afd#3168); Add Vitest driver-script runners and opt-in exclusive mode to gate-discipline test discovery (#2928)"
+      "import_reason": "Add test-discovery guard (check-test-discovery.mjs, discovery-parsers.mjs) to gate-discipline skill, re-derived under MIT from the Lushly check-test-discovery.mjs pattern named in lushly-dev/afd#1387 and #1519; report discovery register changes in report-test-changes.mjs; verify wheel ships the new scripts in package_smoke.py; Reconcile test discovery on the index alone so untracked files cannot keep runners or exemptions alive or claim committed tests, and move the register loader to discovery-parsers.mjs (lushly-dev/afd#3168); Add Vitest driver-script runners and opt-in exclusive mode to gate-discipline test discovery (#2928); Fix comment-preceded object keys in discovery-parsers.mjs"
     },
     {
       "path": "src/botcore/skills/gate-discipline/scripts/report-coverage-measures.mjs",
