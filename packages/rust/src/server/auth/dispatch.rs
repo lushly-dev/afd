@@ -300,7 +300,7 @@ impl PreDispatchCheck {
     fn forbidden(&self, missing: &[String]) -> Response<Full<Bytes>> {
         let metadata = &self.auth.metadata;
         let challenge = match &self.challenge {
-            Some(challenge) => challenge.header_value(missing),
+            Some(challenge) => challenge.header_value(&metadata.qualify_scopes(missing)),
             None => metadata.forbidden_challenge(missing),
         };
         json_response(

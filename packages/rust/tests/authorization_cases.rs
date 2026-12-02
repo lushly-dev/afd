@@ -3,9 +3,10 @@
 #![cfg(feature = "server-auth")]
 
 use afd::server::auth::{
-    audience_accepts, check_claims, check_jws_header, check_key_fit, extract_bearer,
-    parse_scope_claim, request_decision, static_decision, ProtectedResource, RequestDecision,
-    RuleCode, ScopeDecision, TokenRules,
+    audience_accepts, check_claims, check_claims_for, check_jws_header, check_jws_header_for,
+    check_key_fit, extract_bearer, parse_scope_claim, parse_scope_claim_with_qualifier,
+    request_decision, static_decision, ClaimProfile, ClientIdClaim, ProtectedResource,
+    RequestDecision, RuleCode, ScopeClaim, ScopeDecision, TokenIdClaim, TokenRules, TokenType,
 };
 use afd::{credentials_binding, principal_binding, Actor, Credentials};
 use serde_json::{json, Map, Value};
@@ -53,74 +54,52 @@ const SECTIONS: [&str; 13] = [
     "inputDigests",
 ];
 
-/// Claim-profile and scope-qualifier cases added by step A1 (#3623) and skipped by name until
-/// step A2 implements them in Rust. Each test asserts that every listed name is present in
-/// `spec/authorization.json` so a stale skip fails loudly.
-const PENDING_A2_CHALLENGES: [&str; 2] = [
-    "401, no token, with scopeQualifier",
-    "403, two missing scopes, with scopeQualifier",
-];
-const PENDING_A2_METADATA_DOCUMENTS: [&str; 1] = ["qualified scopes_supported"];
-const PENDING_A2_SCOPE_CLAIMS: [&str; 6] = [
-    "with qualifier, qualified scopes are read as bare",
-    "with qualifier, bare scopes are read as bare",
-    "with qualifier, qualified and bare duplicate counts once at first place",
-    "with qualifier, a token equal to the qualifier alone is dropped",
-    "with qualifier and prefix todo, qualified scope outside the prefix is not counted",
-    "with qualifier and prefix todo, limit is counted after stripping the qualifier",
-];
-const PENDING_A2_JWT_HEADERS: [&str; 6] = [
-    "typ JWT admitted by a JWT profile",
-    "typ jwt in lower case admitted by a JWT profile",
-    "typ at+jwt refused by a JWT-only profile",
-    "typ application/at+jwt admitted by a profile listing at+jwt and JWT",
-    "typ JWT admitted by a profile listing at+jwt and JWT",
-    "no typ refused under a JWT profile",
-];
-const PENDING_A2_CLAIMS: [&str; 17] = [
-    "profile audience: GUID accepted byte-equal, credentials.resource stays the resource",
-    "profile audience: GUID in another case refused",
-    "profile audience: array of one matching string accepted",
-    "profile audience: array of two strings refused",
-    "profile tokenIdClaim uti and clientIdClaim azp read",
-    "profile clientIdClaim appid read",
-    "profile tokenIdClaim uti: missing jti accepted",
-    "profile tokenIdClaim uti: missing uti refused with claims even when jti is present",
-    "profile scopeClaims scp and roles joined in order with repeats counted once",
-    "profile scopeClaims roles: non-array is scope-malformed",
-    "profile scopeClaims roles: bad scope token element is scope-malformed",
-    "JWT profile: no scope claim present is refused with claims",
-    "JWT profile: roles with nonce is refused with claims",
-    "JWT profile: roles with at_hash is refused with claims",
-    "JWT profile: roles with c_hash is refused with claims",
-    "JWT profile: empty scp passes with no scopes",
-    "Entra-shaped profile with scopeQualifier strips and deduplicates across scp and roles",
-];
-
-fn uses_a1_fields(section_name: &str, case: &Value) -> bool {
-    match section_name {
-        "challenges" => case.get("scopeQualifier").is_some(),
-        "metadataDocuments" => case["options"].get("scopeQualifier").is_some(),
-        "scopeClaims" => case.get("qualifier").is_some(),
-        "jwtHeaders" => case.get("profile").is_some(),
-        "claims" => case
-            .get("config")
-            .and_then(Value::as_object)
-            .is_some_and(|cfg| cfg.contains_key("profile") || cfg.contains_key("scopeQualifier")),
-        _ => false,
+fn profile_from(value: &Value) -> ClaimProfile {
+    let mut profile = ClaimProfile::default();
+    if let Some(types) = value.get("tokenTypes").and_then(Value::as_array) {
+        let parsed: Vec<TokenType> = types
+            .iter()
+            .map(|item| match item.as_str().unwrap() {
+                "at+jwt" => TokenType::AtJwt,
+                "JWT" => TokenType::Jwt,
+                other => panic!("unknown tokenType {other}"),
+            })
+            .collect();
+        profile = profile.with_token_types(parsed).unwrap();
     }
-}
-
-fn assert_pending_matches(section_name: &str, items: &[Value], skipped: &[&str]) {
-    let derived: Vec<&str> = items
-        .iter()
-        .filter(|case| uses_a1_fields(section_name, case))
-        .map(|case| case["description"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        derived, skipped,
-        "pending A2 skip list in {section_name} no longer matches cases carrying profile/qualifier/scopeQualifier"
-    );
+    if let Some(audience) = value.get("audience").and_then(Value::as_str) {
+        profile = profile.with_audience(audience).unwrap();
+    }
+    if let Some(claim) = value.get("tokenIdClaim").and_then(Value::as_str) {
+        let parsed = match claim {
+            "jti" => TokenIdClaim::Jti,
+            "uti" => TokenIdClaim::Uti,
+            other => panic!("unknown tokenIdClaim {other}"),
+        };
+        profile = profile.with_token_id_claim(parsed);
+    }
+    if let Some(claim) = value.get("clientIdClaim").and_then(Value::as_str) {
+        let parsed = match claim {
+            "client_id" => ClientIdClaim::ClientId,
+            "azp" => ClientIdClaim::Azp,
+            "appid" => ClientIdClaim::Appid,
+            other => panic!("unknown clientIdClaim {other}"),
+        };
+        profile = profile.with_client_id_claim(parsed);
+    }
+    if let Some(claims) = value.get("scopeClaims").and_then(Value::as_array) {
+        let parsed: Vec<ScopeClaim> = claims
+            .iter()
+            .map(|item| match item.as_str().unwrap() {
+                "scope" => ScopeClaim::Scope,
+                "scp" => ScopeClaim::Scp,
+                "roles" => ScopeClaim::Roles,
+                other => panic!("unknown scopeClaim {other}"),
+            })
+            .collect();
+        profile = profile.with_scope_claims(parsed).unwrap();
+    }
+    profile
 }
 
 #[test]
@@ -175,20 +154,17 @@ fn bearer() {
 
 #[test]
 fn challenges() {
-    let cases = cases();
-    let items = section(&cases, "challenges");
-    assert_pending_matches("challenges", items, &PENDING_A2_CHALLENGES);
-    for case in items {
-        if PENDING_A2_CHALLENGES.contains(&case["description"].as_str().unwrap()) {
-            continue;
-        }
-        let metadata = ProtectedResource::new(
+    for case in section(&cases(), "challenges") {
+        let mut metadata = ProtectedResource::new(
             case["resource"].as_str().unwrap(),
             ["https://auth.example.com"],
         )
         .unwrap()
         .with_scopes_supported(strings(&case["scopesSupported"].clone().or_empty()))
         .unwrap();
+        if let Some(qualifier) = case.get("scopeQualifier").and_then(Value::as_str) {
+            metadata = metadata.with_scope_qualifier(qualifier).unwrap();
+        }
         assert_eq!(metadata.metadata_url(), case["resourceMetadata"]);
         let (header, body) = match case["status"].as_u64().unwrap() {
             401 => {
@@ -241,13 +217,7 @@ fn metadata_urls() {
 
 #[test]
 fn metadata_documents() {
-    let cases = cases();
-    let items = section(&cases, "metadataDocuments");
-    assert_pending_matches("metadataDocuments", items, &PENDING_A2_METADATA_DOCUMENTS);
-    for case in items {
-        if PENDING_A2_METADATA_DOCUMENTS.contains(&case["description"].as_str().unwrap()) {
-            continue;
-        }
+    for case in section(&cases(), "metadataDocuments") {
         let options = &case["options"];
         let mut metadata = ProtectedResource::new(
             options["resource"].as_str().unwrap(),
@@ -257,6 +227,9 @@ fn metadata_documents() {
         .with_scopes_supported(strings(&options["scopesSupported"]))
         .unwrap()
         .with_bound_tokens_required(options["requireBoundTokens"].as_bool().unwrap());
+        if let Some(qualifier) = options.get("scopeQualifier").and_then(Value::as_str) {
+            metadata = metadata.with_scope_qualifier(qualifier).unwrap();
+        }
         if let Some(name) = options.get("resourceName").and_then(Value::as_str) {
             metadata = metadata.with_resource_name(name);
         }
@@ -283,18 +256,20 @@ fn audience() {
 
 #[test]
 fn scope_claims() {
-    let cases = cases();
-    let items = section(&cases, "scopeClaims");
-    assert_pending_matches("scopeClaims", items, &PENDING_A2_SCOPE_CLAIMS);
-    for case in items {
-        if PENDING_A2_SCOPE_CLAIMS.contains(&case["description"].as_str().unwrap()) {
-            continue;
-        }
-        let got = parse_scope_claim(
-            case.get("scope"),
-            case["prefix"].as_str(),
-            case["limit"].as_u64().unwrap() as usize,
-        );
+    for case in section(&cases(), "scopeClaims") {
+        let got = match case.get("qualifier").and_then(Value::as_str) {
+            Some(qualifier) => parse_scope_claim_with_qualifier(
+                case.get("scope"),
+                case["prefix"].as_str(),
+                Some(qualifier),
+                case["limit"].as_u64().unwrap() as usize,
+            ),
+            None => parse_scope_claim(
+                case.get("scope"),
+                case["prefix"].as_str(),
+                case["limit"].as_u64().unwrap() as usize,
+            ),
+        };
         match rule(case) {
             Some(code) => assert_eq!(got, Err(code), "{}", case["description"]),
             None => assert_eq!(got, Ok(strings(&case["scopes"])), "{}", case["description"]),
@@ -304,16 +279,15 @@ fn scope_claims() {
 
 #[test]
 fn jwt_headers() {
-    let cases = cases();
-    let items = section(&cases, "jwtHeaders");
-    assert_pending_matches("jwtHeaders", items, &PENDING_A2_JWT_HEADERS);
-    for case in items {
-        if PENDING_A2_JWT_HEADERS.contains(&case["description"].as_str().unwrap()) {
-            continue;
-        }
+    for case in section(&cases(), "jwtHeaders") {
         let algorithms = strings(&case["algorithms"]);
         let algorithms: Vec<&str> = algorithms.iter().map(String::as_str).collect();
-        let got = check_jws_header(&case["header"], &algorithms);
+        let got = match case.get("profile").filter(|value| !value.is_null()) {
+            Some(profile) => {
+                check_jws_header_for(&case["header"], &algorithms, &profile_from(profile))
+            }
+            None => check_jws_header(&case["header"], &algorithms),
+        };
         match rule(&case["expected"]) {
             Some(code) => assert_eq!(got, Err(code), "{}", case["description"]),
             None => {
@@ -337,7 +311,7 @@ fn keys() {
 }
 
 /// The verifier's rules from the top-level `config` with the case's `config` over it.
-fn rules_for(cases: &Value, case: &Value) -> (String, TokenRules) {
+fn rules_for(cases: &Value, case: &Value) -> (String, TokenRules, Option<ClaimProfile>) {
     let mut config: Map<String, Value> = cases["config"].as_object().unwrap().clone();
     if let Some(over) = case.get("config").and_then(Value::as_object) {
         config.extend(over.clone());
@@ -354,27 +328,43 @@ fn rules_for(cases: &Value, case: &Value) -> (String, TokenRules) {
     if let Some(prefix) = config["scopePrefix"].as_str() {
         rules = rules.with_scope_prefix(prefix).unwrap();
     }
-    (config["issuer"].as_str().unwrap().to_owned(), rules)
+    if let Some(qualifier) = config.get("scopeQualifier").and_then(Value::as_str) {
+        rules = rules.with_scope_qualifier(qualifier).unwrap();
+    }
+    let profile = config
+        .get("profile")
+        .filter(|value| !value.is_null())
+        .map(profile_from);
+    (
+        config["issuer"].as_str().unwrap().to_owned(),
+        rules,
+        profile,
+    )
 }
 
 #[test]
 fn claims() {
     let cases = cases();
     let now = cases["now"].as_i64().unwrap();
-    let items = section(&cases, "claims");
-    assert_pending_matches("claims", items, &PENDING_A2_CLAIMS);
-    for case in items {
-        if PENDING_A2_CLAIMS.contains(&case["description"].as_str().unwrap()) {
-            continue;
-        }
-        let (issuer, rules) = rules_for(&cases, case);
-        let got = check_claims(
-            case["claims"].as_object().unwrap(),
-            &issuer,
-            &rules,
-            now,
-            case["certificate"].as_str(),
-        );
+    for case in section(&cases, "claims") {
+        let (issuer, rules, profile) = rules_for(&cases, case);
+        let got = match &profile {
+            Some(profile) => check_claims_for(
+                case["claims"].as_object().unwrap(),
+                &issuer,
+                &rules,
+                profile,
+                now,
+                case["certificate"].as_str(),
+            ),
+            None => check_claims(
+                case["claims"].as_object().unwrap(),
+                &issuer,
+                &rules,
+                now,
+                case["certificate"].as_str(),
+            ),
+        };
         match rule(&case["expected"]) {
             Some(code) => assert_eq!(
                 got.map(|_| "credentials"),

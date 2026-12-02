@@ -107,9 +107,10 @@ pub(crate) mod scopes;
 
 pub use bearer::extract_bearer;
 pub use claims::{
-    check_claims, check_introspection, check_jws_header, check_key_fit, parse_scope_claim,
-    TokenRules, DEFAULT_CLOCK_SKEW_S, DEFAULT_MAX_TOKEN_LIFETIME_S, DEFAULT_SCOPE_LIMIT,
-    MAX_CLAIM_CHARS, MAX_CLOCK_SKEW_S,
+    check_claims, check_claims_for, check_introspection, check_jws_header, check_jws_header_for,
+    check_key_fit, parse_scope_claim, parse_scope_claim_with_qualifier, ClaimProfile,
+    ClientIdClaim, ScopeClaim, TokenIdClaim, TokenRules, TokenType, DEFAULT_CLOCK_SKEW_S,
+    DEFAULT_MAX_TOKEN_LIFETIME_S, DEFAULT_SCOPE_LIMIT, MAX_CLAIM_CHARS, MAX_CLOCK_SKEW_S,
 };
 pub use dispatch::{PreDispatch, PreDispatchCheck, ScopeChallenge};
 pub use jwks::{JwksKeySource, JwksKeySourceOptions, JwksLoadError, JwksLoader};
@@ -124,14 +125,15 @@ pub use scopes::{
 };
 
 /// Why constructing an OAuth 2.1 authorization component ([`ProtectedResource`], [`TokenRules`],
-/// [`Jwk`], [`StaticKeys`], [`JwtIssuer`], [`JwtVerifier`], [`JwksKeySource`], [`ScopeChallenge`]
-/// or [`Authorization`]) failed.
+/// [`ClaimProfile`], [`Jwk`], [`StaticKeys`], [`JwtIssuer`], [`JwtVerifier`], [`JwksKeySource`],
+/// [`ScopeChallenge`] or [`Authorization`]) failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AuthConfigError {
     /// A resource or issuer URL is not a valid absolute `https` URL.
     InvalidUrl(String),
-    /// A scope or scope prefix is not a valid OAuth scope token, or was duplicated.
+    /// A scope, scope prefix or scope qualifier is not a valid OAuth scope token (or exceeds its
+    /// length limit), or a scope was duplicated.
     InvalidScope(String),
     /// A numeric limit, timeout, staleness window or verifier/metadata setting is invalid.
     InvalidOption(String),
@@ -333,7 +335,7 @@ pub trait TokenVerifier: Send + Sync {
     ) -> Result<Credentials, AuthRefusal>;
 
     /// The claim rules this verifier applies, when it can say: [`Authorization::new`] then checks
-    /// that the metadata publishes the same resource and binding requirement.
+    /// that the metadata publishes the same resource, binding requirement and scope qualifier.
     fn rules(&self) -> Option<&TokenRules> {
         None
     }
@@ -386,7 +388,7 @@ impl Authorization {
     ///
     /// # Errors
     /// The verifier's rules ([`TokenVerifier::rules`]) name another resource than the metadata,
-    /// or disagree with it on whether bound tokens are required.
+    /// or disagree with it on whether bound tokens are required or on `scope_qualifier`.
     pub fn new(
         metadata: ProtectedResource,
         verifier: impl TokenVerifier + 'static,
@@ -403,6 +405,13 @@ impl Authorization {
                 return Err(AuthConfigError::InvalidOption(
                     "[AFD] the verifier and the metadata disagree on whether certificate-bound tokens are required".to_owned(),
                 ));
+            }
+            if rules.scope_qualifier() != metadata.scope_qualifier() {
+                return Err(AuthConfigError::InvalidOption(format!(
+                    "[AFD] the verifier uses the scope qualifier {:?} but the metadata publishes {:?}",
+                    rules.scope_qualifier(),
+                    metadata.scope_qualifier()
+                )));
             }
         }
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -545,7 +554,7 @@ pub(crate) fn insufficient_scope(auth: &Authorization, missing: &[String]) -> Co
     .with_recovery(crate::errors::Recovery::external())
     .with_details(std::collections::HashMap::from([(
         "scopes".to_owned(),
-        json!(missing),
+        json!(auth.metadata.qualify_scopes(missing)),
     )]))
     .with_retryable(false)
 }
@@ -624,7 +633,10 @@ pub(crate) fn error_data(auth: &Authorization, refused: &Refused) -> rmcp::Error
         data.insert("suggestion".into(), json!(suggestion));
     }
     if let Refused::MissingScopes(missing) = refused {
-        data.insert("scopes".into(), json!(missing));
+        data.insert(
+            "scopes".into(),
+            json!(auth.metadata.qualify_scopes(missing)),
+        );
     }
     rmcp::ErrorData::invalid_request(error.message, Some(Value::Object(data)))
 }

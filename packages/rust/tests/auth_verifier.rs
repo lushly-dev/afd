@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use afd::server::auth::{
-    check_claims, check_introspection, AuthRefusal, ClientCertificate, Credentials, Jwk, JwtIssuer,
-    JwtVerifier, KeyError, KeySource, RuleCode, SigningAlgorithm, StaticKeys, TokenRules,
-    TokenVerifier,
+    check_claims, check_introspection, AuthConfigError, AuthRefusal, Authorization, ClaimProfile,
+    ClientCertificate, ClientIdClaim, Credentials, Jwk, JwtIssuer, JwtVerifier, KeyError,
+    KeySource, ProtectedResource, RuleCode, ScopeClaim, SigningAlgorithm, StaticKeys, TokenIdClaim,
+    TokenRules, TokenType, TokenVerifier,
 };
 use async_trait::async_trait;
 use common::auth::*;
@@ -658,4 +659,456 @@ fn refusals_and_debug_output_never_hold_the_token() {
     for rule in RuleCode::ALL {
         assert_eq!(RuleCode::from_name(rule.as_str()), Some(rule));
     }
+}
+
+// ─── Claim profiles and scope qualifier (M3.2, M3.3, M5, M7) ─────────────────────────────────
+
+fn verifier_with_profile(rules: TokenRules, profile: ClaimProfile) -> JwtVerifier {
+    let keys = StaticKeys::from_jwks(&jwks()).unwrap();
+    let issuer = JwtIssuer::new("auth", ISSUER, every_algorithm(), keys)
+        .unwrap()
+        .with_profile(profile);
+    JwtVerifier::new(rules, vec![issuer])
+        .unwrap()
+        .with_clock(afd::fixed_clock(NOW * 1000))
+}
+
+fn jwt_header() -> Value {
+    json!({ "alg": "ES256", "typ": "JWT", "kid": "ec256" })
+}
+
+#[tokio::test]
+async fn claim_profile_jwt_typ_passes_jwt_profile_and_fails_default() {
+    let token = sign(&jwt_header(), &claims(), ec256());
+    // Default profile refuses `typ: "JWT"`.
+    assert_eq!(refused(&token).await, RuleCode::Typ);
+
+    // JWT-only profile admits `typ: "JWT"` and refuses `typ: "at+jwt"` and absent `typ`.
+    let jwt_only = ClaimProfile::default()
+        .with_token_types([TokenType::Jwt])
+        .unwrap();
+    let v = verifier_with_profile(rules(), jwt_only);
+    let credentials = v.verify_token(&token, None).await.unwrap();
+    assert_eq!(credentials.subject, "user-1");
+
+    let at_jwt = valid_token(ec256(), "ES256", "ec256");
+    assert_eq!(refused_by(&v, &at_jwt).await, RuleCode::Typ);
+
+    let no_typ = sign(
+        &json!({ "alg": "ES256", "kid": "ec256" }),
+        &claims(),
+        ec256(),
+    );
+    assert_eq!(refused_by(&v, &no_typ).await, RuleCode::Typ);
+}
+
+#[tokio::test]
+async fn claim_profile_guid_audience_is_byte_equal_and_preserves_resource() {
+    let guid = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    let profile = ClaimProfile::default().with_audience(guid).unwrap();
+    let v = verifier_with_profile(rules(), profile);
+
+    let good = token_with(|c| {
+        c.insert("aud".into(), json!(guid));
+    });
+    let credentials = v.verify_token(&good, None).await.unwrap();
+    assert_eq!(credentials.resource, RESOURCE);
+
+    let array_one = token_with(|c| {
+        c.insert("aud".into(), json!([guid]));
+    });
+    assert_eq!(
+        v.verify_token(&array_one, None).await.unwrap().resource,
+        RESOURCE
+    );
+
+    let wrong_case = token_with(|c| {
+        c.insert("aud".into(), json!(guid.to_uppercase()));
+    });
+    assert_eq!(refused_by(&v, &wrong_case).await, RuleCode::Audience);
+
+    let array_two = token_with(|c| {
+        c.insert("aud".into(), json!([guid, RESOURCE]));
+    });
+    assert_eq!(refused_by(&v, &array_two).await, RuleCode::Audience);
+}
+
+#[tokio::test]
+async fn claim_profile_uti_azp_and_appid() {
+    let uti_azp = ClaimProfile::default()
+        .with_token_id_claim(TokenIdClaim::Uti)
+        .with_client_id_claim(ClientIdClaim::Azp);
+    let v = verifier_with_profile(rules(), uti_azp);
+
+    let token = token_with(|c| {
+        c.remove("jti");
+        c.remove("client_id");
+        c.insert("uti".into(), json!("uti-1"));
+        c.insert("azp".into(), json!("azp-client"));
+    });
+    let credentials = v.verify_token(&token, None).await.unwrap();
+    assert_eq!(credentials.client_id, "azp-client");
+
+    let missing_uti = token_with(|c| {
+        c.insert("azp".into(), json!("azp-client"));
+    });
+    assert_eq!(refused_by(&v, &missing_uti).await, RuleCode::Claims);
+
+    let appid = ClaimProfile::default().with_client_id_claim(ClientIdClaim::Appid);
+    let v_appid = verifier_with_profile(rules(), appid);
+    let token_appid = token_with(|c| {
+        c.remove("client_id");
+        c.insert("appid".into(), json!("legacy-app"));
+    });
+    let credentials = v_appid.verify_token(&token_appid, None).await.unwrap();
+    assert_eq!(credentials.client_id, "legacy-app");
+}
+
+#[tokio::test]
+async fn claim_profile_scp_and_roles_joined_in_order() {
+    let profile = ClaimProfile::default()
+        .with_scope_claims([ScopeClaim::Scp, ScopeClaim::Roles])
+        .unwrap();
+    let v = verifier_with_profile(rules(), profile);
+
+    let token = token_with(|c| {
+        c.remove("scope");
+        c.insert("scp".into(), json!("todo:read todo:write"));
+        c.insert("roles".into(), json!(["todo:write", "todo:admin"]));
+    });
+    let credentials = v.verify_token(&token, None).await.unwrap();
+    assert_eq!(
+        credentials.scopes,
+        ["todo:read", "todo:write", "todo:admin"]
+    );
+
+    let bad_roles = token_with(|c| {
+        c.remove("scope");
+        c.insert("roles".into(), json!("todo:admin"));
+    });
+    assert_eq!(refused_by(&v, &bad_roles).await, RuleCode::ScopeMalformed);
+}
+
+#[tokio::test]
+async fn claim_profile_jwt_id_token_guards() {
+    let profile = ClaimProfile::default()
+        .with_token_types([TokenType::Jwt])
+        .unwrap()
+        .with_scope_claims([ScopeClaim::Scp, ScopeClaim::Roles])
+        .unwrap();
+    let v = verifier_with_profile(rules(), profile);
+
+    // No configured scope claim present -> claims.
+    let mut no_scope = claims();
+    no_scope.as_object_mut().unwrap().remove("scope");
+    let token = sign(&jwt_header(), &no_scope, ec256());
+    assert_eq!(refused_by(&v, &token).await, RuleCode::Claims);
+
+    // `roles` present with any of `nonce`, `at_hash` or `c_hash` -> claims.
+    for forbidden in ["nonce", "at_hash", "c_hash"] {
+        let mut id_token = no_scope.clone();
+        id_token["roles"] = json!(["todo:read"]);
+        id_token[forbidden] = json!("v-1");
+        let token = sign(&jwt_header(), &id_token, ec256());
+        assert_eq!(
+            refused_by(&v, &token).await,
+            RuleCode::Claims,
+            "{forbidden}"
+        );
+    }
+
+    // Empty `scp` passes with no scopes.
+    let mut empty_scp = no_scope.clone();
+    empty_scp["scp"] = json!("");
+    let token = sign(&jwt_header(), &empty_scp, ec256());
+    let credentials = v.verify_token(&token, None).await.unwrap();
+    assert!(credentials.scopes.is_empty());
+
+    // Default (`at+jwt`) profile ignores `nonce`.
+    let with_nonce = token_with(|c| {
+        c.insert("nonce".into(), json!("n-1"));
+    });
+    accepted(&with_nonce).await;
+}
+
+#[tokio::test]
+async fn scope_qualifier_is_stripped_on_verify_and_prefixed_when_published() {
+    let qualifier = "https://todo.example.com/mcp/";
+    let guid = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    let profile = ClaimProfile::default()
+        .with_token_types([TokenType::Jwt])
+        .unwrap()
+        .with_audience(guid)
+        .unwrap()
+        .with_token_id_claim(TokenIdClaim::Uti)
+        .with_client_id_claim(ClientIdClaim::Azp)
+        .with_scope_claims([ScopeClaim::Scp, ScopeClaim::Roles])
+        .unwrap();
+    let qualified_rules = rules()
+        .with_scope_qualifier(qualifier)
+        .unwrap()
+        .with_scope_prefix("todo")
+        .unwrap()
+        .with_scope_limit(3)
+        .unwrap();
+    let v = verifier_with_profile(qualified_rules.clone(), profile);
+
+    let mut entra_claims = json!({
+        "iss": ISSUER,
+        "aud": guid,
+        "sub": "user-1",
+        "uti": "u-1",
+        "azp": "entra-client",
+        "iat": NOW - 60,
+        "exp": NOW + 3540,
+        "scp": format!("{qualifier} {qualifier}todo:read todo:write {qualifier}other:ext"),
+        "roles": ["todo:write", format!("{qualifier}todo:admin")],
+    });
+    let token = sign(&jwt_header(), &entra_claims, ec256());
+    let credentials = v.verify_token(&token, None).await.unwrap();
+    assert_eq!(credentials.client_id, "entra-client");
+    assert_eq!(credentials.resource, RESOURCE);
+    assert_eq!(
+        credentials.scopes,
+        ["todo:read", "todo:write", "other:ext", "todo:admin"]
+    );
+
+    // Introspection also applies `TokenRules::scope_qualifier` under the default profile.
+    let mut introspected = claims();
+    introspected["active"] = json!(true);
+    introspected["scope"] = json!(format!("{qualifier}todo:read todo:write"));
+    let intro_creds =
+        check_introspection(&introspected, ISSUER, &qualified_rules, NOW, None).unwrap();
+    assert_eq!(intro_creds.scopes, ["todo:read", "todo:write"]);
+
+    // One more `todo:` scope crosses the limit of 3 after stripping the qualifier.
+    entra_claims["roles"] = json!(["todo:admin", format!("{qualifier}todo:delete")]);
+    let over_limit = sign(&jwt_header(), &entra_claims, ec256());
+    assert_eq!(refused_by(&v, &over_limit).await, RuleCode::ScopesTooMany);
+
+    // ProtectedResource qualifies published scopes regardless of builder call order.
+    let m1 = ProtectedResource::new(RESOURCE, [ISSUER])
+        .unwrap()
+        .with_scopes_supported(["todo:read"])
+        .unwrap()
+        .with_scope_qualifier(qualifier)
+        .unwrap();
+    let m2 = ProtectedResource::new(RESOURCE, [ISSUER])
+        .unwrap()
+        .with_scope_qualifier(qualifier)
+        .unwrap()
+        .with_scopes_supported(["todo:read"])
+        .unwrap();
+    assert_eq!(m1.document(), m2.document());
+    assert_eq!(
+        m1.document()["scopes_supported"],
+        json!([format!("{qualifier}todo:read")])
+    );
+    assert_eq!(
+        m1.unauthorized_challenge(false),
+        format!("Bearer resource_metadata=\"{METADATA_URL}\", scope=\"{qualifier}todo:read\"")
+    );
+    assert_eq!(
+        m1.forbidden_challenge(&["todo:write".to_owned()]),
+        format!("Bearer error=\"insufficient_scope\", scope=\"{qualifier}todo:write\", resource_metadata=\"{METADATA_URL}\"")
+    );
+    assert_eq!(
+        m1.forbidden_body(&["todo:write".to_owned()])["suggestion"],
+        format!(
+            "Obtain a token for {RESOURCE} that also grants {qualifier}todo:write, then retry."
+        )
+    );
+}
+
+#[test]
+fn claim_profile_and_scope_qualifier_construction_errors() {
+    assert!(matches!(
+        ClaimProfile::default().with_token_types([]),
+        Err(AuthConfigError::InvalidOption(msg)) if msg.contains("token_types")
+    ));
+    assert!(matches!(
+        ClaimProfile::default().with_token_types([TokenType::Jwt, TokenType::Jwt]),
+        Err(AuthConfigError::InvalidOption(msg)) if msg.contains("token_types")
+    ));
+    assert!(matches!(
+        ClaimProfile::default().with_scope_claims([]),
+        Err(AuthConfigError::InvalidOption(msg)) if msg.contains("scope_claims")
+    ));
+    assert!(matches!(
+        ClaimProfile::default().with_scope_claims([ScopeClaim::Scp, ScopeClaim::Scp]),
+        Err(AuthConfigError::InvalidOption(msg)) if msg.contains("scope_claims")
+    ));
+    assert!(ClaimProfile::default()
+        .with_audience("a".repeat(255))
+        .is_ok());
+    for bad in [
+        "".to_owned(),
+        "a".repeat(256),
+        "a b".to_owned(),
+        "a\tb".to_owned(),
+        "é".to_owned(),
+    ] {
+        assert!(
+            matches!(
+                ClaimProfile::default().with_audience(&bad),
+                Err(AuthConfigError::InvalidOption(msg)) if msg.contains("audience")
+            ),
+            "{bad:?}"
+        );
+    }
+
+    assert!(rules().with_scope_qualifier("a".repeat(255)).is_ok());
+    assert!(metadata().with_scope_qualifier("a".repeat(255)).is_ok());
+    for bad in [
+        "".to_owned(),
+        "a".repeat(256),
+        "a b".to_owned(),
+        "a\"b".to_owned(),
+        "a\\b".to_owned(),
+        "a\tb".to_owned(),
+        "é".to_owned(),
+    ] {
+        assert!(
+            matches!(
+                rules().with_scope_qualifier(&bad),
+                Err(AuthConfigError::InvalidScope(msg)) if msg.contains("scope qualifier")
+            ),
+            "TokenRules {bad:?}"
+        );
+        assert!(
+            matches!(
+                metadata().with_scope_qualifier(&bad),
+                Err(AuthConfigError::InvalidScope(msg)) if msg.contains("scope qualifier")
+            ),
+            "ProtectedResource {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn authorization_rejects_mismatched_scope_qualifiers() {
+    let qualifier = "https://todo.example.com/mcp/";
+    let other = "https://other.example.com/mcp/";
+
+    // Metadata sets qualifier, verifier does not -> InvalidOption.
+    assert!(matches!(
+        Authorization::new(
+            metadata().with_scope_qualifier(qualifier).unwrap(),
+            verifier()
+        ),
+        Err(AuthConfigError::InvalidOption(msg)) if msg.contains("scope qualifier")
+    ));
+
+    // Verifier sets qualifier, metadata does not -> InvalidOption.
+    assert!(matches!(
+        Authorization::new(
+            metadata(),
+            verifier_with(rules().with_scope_qualifier(qualifier).unwrap())
+        ),
+        Err(AuthConfigError::InvalidOption(msg)) if msg.contains("scope qualifier")
+    ));
+
+    // Different qualifiers -> InvalidOption.
+    assert!(matches!(
+        Authorization::new(
+            metadata().with_scope_qualifier(qualifier).unwrap(),
+            verifier_with(rules().with_scope_qualifier(other).unwrap())
+        ),
+        Err(AuthConfigError::InvalidOption(msg)) if msg.contains("scope qualifier")
+    ));
+
+    // Matching qualifiers -> Ok.
+    assert!(Authorization::new(
+        metadata().with_scope_qualifier(qualifier).unwrap(),
+        verifier_with(rules().with_scope_qualifier(qualifier).unwrap())
+    )
+    .is_ok());
+}
+
+#[tokio::test]
+async fn claim_profile_multi_issuer_and_dual_token_types_guard() {
+    let entra_issuer = "https://entra.example.com/v2.0";
+    let guid = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    let entra_profile = ClaimProfile::default()
+        .with_token_types([TokenType::Jwt])
+        .unwrap()
+        .with_audience(guid)
+        .unwrap()
+        .with_token_id_claim(TokenIdClaim::Uti)
+        .with_client_id_claim(ClientIdClaim::Azp)
+        .with_scope_claims([ScopeClaim::Scp, ScopeClaim::Roles])
+        .unwrap();
+
+    let default_iss = JwtIssuer::new(
+        "default",
+        ISSUER,
+        every_algorithm(),
+        StaticKeys::from_jwks(&jwks()).unwrap(),
+    )
+    .unwrap();
+    let entra_iss = JwtIssuer::new(
+        "entra",
+        entra_issuer,
+        every_algorithm(),
+        StaticKeys::from_jwks(&jwks()).unwrap(),
+    )
+    .unwrap()
+    .with_profile(entra_profile);
+    let multi = JwtVerifier::new(rules(), vec![default_iss, entra_iss])
+        .unwrap()
+        .with_clock(afd::fixed_clock(NOW * 1000));
+
+    // Default issuer accepts standard RFC 9068 token, refuses JWT typ.
+    let std_token = valid_token(ec256(), "ES256", "ec256");
+    let std_creds = multi.verify_token(&std_token, None).await.unwrap();
+    assert_eq!(std_creds.issuer, ISSUER);
+    assert_eq!(std_creds.client_id, "todo-agent");
+
+    let std_jwt_typ = sign(&jwt_header(), &claims(), ec256());
+    let refusal = multi.verify_token(&std_jwt_typ, None).await.unwrap_err();
+    assert_eq!(refusal.rule, RuleCode::Typ);
+    assert_eq!(refusal.issuer.as_deref(), Some("default"));
+
+    // Entra-profiled issuer accepts its Entra-shaped token and refuses standard `at+jwt`.
+    let entra_claims = json!({
+        "iss": entra_issuer,
+        "aud": guid,
+        "sub": "user-entra",
+        "uti": "u-multi",
+        "azp": "entra-app",
+        "iat": NOW - 60,
+        "exp": NOW + 3540,
+        "scp": "todo:read",
+    });
+    let entra_token = sign(&jwt_header(), &entra_claims, ec256());
+    let entra_creds = multi.verify_token(&entra_token, None).await.unwrap();
+    assert_eq!(entra_creds.issuer, entra_issuer);
+    assert_eq!(entra_creds.client_id, "entra-app");
+    assert_eq!(entra_creds.resource, RESOURCE);
+
+    let entra_at_jwt = sign(&header("ES256", "ec256"), &entra_claims, ec256());
+    let refusal = multi.verify_token(&entra_at_jwt, None).await.unwrap_err();
+    assert_eq!(refusal.rule, RuleCode::Typ);
+    assert_eq!(refusal.issuer.as_deref(), Some("entra"));
+
+    // Dual `[AtJwt, Jwt]` profile still enforces rule 7's ID-token guard on an `at+jwt` token.
+    let dual = ClaimProfile::default()
+        .with_token_types([TokenType::AtJwt, TokenType::Jwt])
+        .unwrap();
+    let v_dual = verifier_with_profile(rules(), dual);
+    let at_jwt_with_nonce = token_with(|c| {
+        c.insert("nonce".into(), json!("n-1"));
+    });
+    assert_eq!(
+        refused_by(&v_dual, &at_jwt_with_nonce).await,
+        RuleCode::Claims
+    );
+
+    let at_jwt_no_scope = token_with(|c| {
+        c.remove("scope");
+    });
+    assert_eq!(
+        refused_by(&v_dual, &at_jwt_no_scope).await,
+        RuleCode::Claims
+    );
 }

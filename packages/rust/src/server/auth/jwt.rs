@@ -20,7 +20,9 @@ use sha2::{Digest, Sha256};
 use crate::clock::{Clock, SYSTEM_CLOCK};
 use crate::credentials::Credentials;
 
-use super::claims::{check_claims, check_jws_header, check_key_fit, TokenRules};
+use super::claims::{
+    check_claims_for, check_jws_header_for, check_key_fit, ClaimProfile, TokenRules,
+};
 use super::{AuthRefusal, RuleCode, TokenVerifier};
 
 /// The JWS algorithms AFD's verifier can check. `none`, the `HS*` family, `ES512` and Ed448 are
@@ -226,6 +228,7 @@ pub struct JwtIssuer {
     issuer: String,
     algorithms: Vec<SigningAlgorithm>,
     keys: Arc<dyn KeySource>,
+    profile: ClaimProfile,
 }
 
 impl fmt::Debug for JwtIssuer {
@@ -234,13 +237,15 @@ impl fmt::Debug for JwtIssuer {
             .field("alias", &self.alias)
             .field("issuer", &self.issuer)
             .field("algorithms", &self.algorithms)
+            .field("profile", &self.profile)
             .finish_non_exhaustive()
     }
 }
 
 impl JwtIssuer {
     /// The issuer `issuer` (its exact `iss` string), logged as `alias` when one of its tokens is
-    /// refused, signing with `algorithms`, whose keys come from `keys`.
+    /// refused, signing with `algorithms`, whose keys come from `keys`, under the default
+    /// [`ClaimProfile`].
     ///
     /// # Errors
     /// `alias` is empty, longer than 64 bytes or not visible ASCII; `issuer` is not an absolute
@@ -279,7 +284,15 @@ impl JwtIssuer {
             issuer,
             algorithms: kept,
             keys: Arc::new(keys),
+            profile: ClaimProfile::default(),
         })
+    }
+
+    /// Apply `profile` when verifying this issuer's JWT headers and claims (`spec/authorization.md`,
+    /// M3.3). Default: [`ClaimProfile::default`].
+    pub fn with_profile(mut self, profile: ClaimProfile) -> Self {
+        self.profile = profile;
+        self
     }
 
     /// The alias logged with a refused token's rule code.
@@ -290,6 +303,11 @@ impl JwtIssuer {
     /// The issuer's exact `iss` string.
     pub fn issuer(&self) -> &str {
         &self.issuer
+    }
+
+    /// The claim profile applied to this issuer's tokens.
+    pub fn profile(&self) -> &ClaimProfile {
+        &self.profile
     }
 }
 
@@ -422,7 +440,7 @@ impl JwtVerifier {
         let header = decode_object(header_part).ok_or_else(|| refuse(RuleCode::Typ))?;
         let header = Value::Object(header);
         let names: Vec<&str> = issuer.algorithms.iter().map(|a| a.as_str()).collect();
-        check_jws_header(&header, &names).map_err(refuse)?;
+        check_jws_header_for(&header, &names, &issuer.profile).map_err(refuse)?;
         let alg = header["alg"].as_str().and_then(SigningAlgorithm::named);
         let kid = header["kid"].as_str().unwrap_or_default();
         let Some(alg) = alg else {
@@ -450,7 +468,15 @@ impl JwtVerifier {
         }
         // 5 to 10. Claims.
         let now = self.clock.now().div_euclid(1000);
-        check_claims(&payload, &issuer.issuer, &self.rules, now, certificate).map_err(refuse)
+        check_claims_for(
+            &payload,
+            &issuer.issuer,
+            &self.rules,
+            &issuer.profile,
+            now,
+            certificate,
+        )
+        .map_err(refuse)
     }
 }
 

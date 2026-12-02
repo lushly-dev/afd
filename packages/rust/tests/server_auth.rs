@@ -8,7 +8,11 @@ mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use afd::server::auth::{Authorization, Credentials, ScopeDecision, ScopeResolver};
+use afd::server::auth::{
+    Authorization, ClaimProfile, ClientIdClaim, Credentials, JwtIssuer, JwtVerifier,
+    ProtectedResource, ScopeClaim, ScopeDecision, ScopeResolver, StaticKeys, TokenIdClaim,
+    TokenRules, TokenType,
+};
 use afd::server::{ConfirmationMode, HttpOptions, McpServer, ToolStrategy};
 use afd::{
     success, CommandContext, CommandDefinition, CommandHandler, CommandRegistry, CommandResult,
@@ -901,4 +905,161 @@ async fn contract_advertises_authorization_on_http_only() {
     let stdio_profiles = &stdio_resp["result"]["_meta"]["dev.afd/contract"]["profiles"];
     assert!(stdio_profiles.get("authorization").is_none());
     assert!(stdio_profiles.get("http").is_none());
+}
+
+#[tokio::test]
+async fn qualified_scopes_round_trip_through_bearer_layer_and_insufficient_scope() {
+    let qualifier = "https://todo.example.com/mcp/";
+    let guid = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    let profile = ClaimProfile::default()
+        .with_token_types([TokenType::Jwt])
+        .unwrap()
+        .with_audience(guid)
+        .unwrap()
+        .with_token_id_claim(TokenIdClaim::Uti)
+        .with_client_id_claim(ClientIdClaim::Azp)
+        .with_scope_claims([ScopeClaim::Scp, ScopeClaim::Roles])
+        .unwrap();
+    let keys = StaticKeys::from_jwks(&jwks()).unwrap();
+    let issuer = JwtIssuer::new("entra", ISSUER, every_algorithm(), keys)
+        .unwrap()
+        .with_profile(profile);
+    let verifier = JwtVerifier::new(
+        TokenRules::new(RESOURCE)
+            .unwrap()
+            .with_scope_qualifier(qualifier)
+            .unwrap(),
+        vec![issuer],
+    )
+    .unwrap()
+    .with_clock(afd::fixed_clock(NOW * 1000));
+    let pr = ProtectedResource::new(RESOURCE, [ISSUER])
+        .unwrap()
+        .with_scopes_supported(["todo:read"])
+        .unwrap()
+        .with_scope_qualifier(qualifier)
+        .unwrap();
+    let auth = Authorization::new(pr, verifier)
+        .unwrap()
+        .with_required_scopes(["todo:read"])
+        .unwrap();
+    let fixture = fixture();
+    let server = fixture.server(ToolStrategy::Individual, auth.clone());
+
+    // 1. Metadata publishes qualified `scopes_supported`.
+    let meta = send(
+        &server,
+        http::Request::get("/.well-known/oauth-protected-resource/mcp")
+            .body(Full::new(Bytes::new()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(meta.status, 200);
+    assert_eq!(
+        meta.body["scopes_supported"],
+        json!([format!("{qualifier}todo:read")])
+    );
+
+    // 2. 401 publishes qualified `scope`.
+    let unauth = send(&server, post("tools/list", json!({}), None)).await;
+    assert_eq!(unauth.status, 401);
+    assert_eq!(
+        unauth.challenge(),
+        format!("Bearer resource_metadata=\"{METADATA_URL}\", scope=\"{qualifier}todo:read\"")
+    );
+
+    // 3. Entra-shaped token with qualified `scp` succeeds on `todo-list` (internal checks stay bare).
+    let header = json!({ "alg": "ES256", "typ": "JWT", "kid": "ec256" });
+    let token = sign(
+        &header,
+        &json!({
+            "iss": ISSUER,
+            "aud": guid,
+            "sub": "user-1",
+            "uti": "u-1",
+            "azp": "entra-client",
+            "iat": NOW - 60,
+            "exp": NOW + 3540,
+            "scp": format!("{qualifier}todo:read"),
+        }),
+        ec256(),
+    );
+    let ok = send(
+        &server,
+        post("tools/call", call("todo-list", json!({})), Some(&token)),
+    )
+    .await;
+    assert_eq!(ok.status, 200, "{}", ok.text);
+    assert_eq!(command_result(&ok.body)["success"], true);
+
+    // 4. 403 before dispatch publishes qualified missing scope in header and body.
+    let forbidden = send(
+        &server,
+        post("tools/call", call("todo-create", json!({})), Some(&token)),
+    )
+    .await;
+    assert_eq!(forbidden.status, 403, "{}", forbidden.text);
+    assert_eq!(
+        forbidden.challenge(),
+        format!(
+            "Bearer error=\"insufficient_scope\", scope=\"{qualifier}todo:write\", resource_metadata=\"{METADATA_URL}\""
+        )
+    );
+    assert_eq!(
+        forbidden.body["suggestion"],
+        format!(
+            "Obtain a token for {RESOURCE} that also grants {qualifier}todo:write, then retry."
+        )
+    );
+
+    // 5. After-routing `INSUFFICIENT_SCOPE` carries qualified `details.scopes` and suggestion.
+    let creds = Credentials::new(ISSUER, "user-1", "entra-client", RESOURCE, NOW, NOW + 60)
+        .with_scopes(["todo:read"]);
+    let inner = server.streamable_http_service(HttpOptions::default());
+    let auth_clone = auth.clone();
+    let creds_clone = creds.clone();
+    let svc = tower::service_fn(move |mut req: http::Request<Full<Bytes>>| {
+        auth_clone.admit(req.extensions_mut(), creds_clone.clone());
+        let inner = inner.clone();
+        async move { inner.oneshot(req).await }
+    });
+    let after_routing = send_to(
+        svc,
+        post("tools/call", call("todo-create", json!({})), None),
+    )
+    .await;
+    assert_eq!(after_routing.status, 200, "{}", after_routing.text);
+    let err = &command_result(&after_routing.body)["error"];
+    assert_eq!(err["code"], "INSUFFICIENT_SCOPE");
+    assert_eq!(
+        err["details"]["scopes"],
+        json!([format!("{qualifier}todo:write")])
+    );
+    assert_eq!(
+        err["suggestion"],
+        format!(
+            "Obtain a token for {RESOURCE} that also grants {qualifier}todo:write, then retry."
+        )
+    );
+
+    // 6. Non-tool-call JSON-RPC error (`tools/list` lacking required scope) qualifies `data.scopes`.
+    let no_scope_creds =
+        Credentials::new(ISSUER, "user-1", "entra-client", RESOURCE, NOW, NOW + 60);
+    let inner = server.streamable_http_service(HttpOptions::default());
+    let svc = tower::service_fn(move |mut req: http::Request<Full<Bytes>>| {
+        auth.admit(req.extensions_mut(), no_scope_creds.clone());
+        let inner = inner.clone();
+        async move { inner.oneshot(req).await }
+    });
+    let list_err = send_to(svc, post("tools/list", json!({}), None)).await;
+    assert_eq!(list_err.status, 200, "{}", list_err.text);
+    assert_eq!(list_err.body["error"]["data"]["code"], "INSUFFICIENT_SCOPE");
+    assert_eq!(
+        list_err.body["error"]["data"]["scopes"],
+        json!([format!("{qualifier}todo:read")])
+    );
+    assert_eq!(
+        list_err.body["error"]["data"]["suggestion"],
+        format!("Obtain a token for {RESOURCE} that also grants {qualifier}todo:read, then retry.")
+    );
 }
