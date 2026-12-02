@@ -51,7 +51,9 @@
  *   fields as its `step` line, which keeps the first attempt's result. The step's result is the
  *   retry's: a step whose `step` line failed and whose `retry` line passed passed, as a flake.
  * - `end`, once the run ends: `status` (`passed`, `failed` or `stopped`), `finished`, `seconds`,
- *   and `tree_at_end`, the same id taken again: a run whose two ids differ changed under it.
+ *   `tree_at_end` (the same id taken again: a run whose two ids differ changed under it, or null
+ *   when interrupted before completion), and optionally `interrupted` (the signal or early-exit
+ *   reason when verify stopped before its normal summary, #3461).
  * - `failures`, optionally appended by a caller that parses the run's log (such as the factory
  *   lane, using `botcore.failures.failing_tests` and `failing_tests_by_step`): `tests` (at most
  *   `MAX_FAILURES_TESTS` unique failing test names, single-line, no raw log output), `total`
@@ -68,7 +70,7 @@
  * finish, in a run with no `end` line: one that was cut off, or is still going. Nothing else is
  * kept: no output, no file contents, no environment.
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
 	closeSync,
@@ -85,8 +87,8 @@ import {
 	utimesSync,
 	writeSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { homedir, constants as osConstants } from 'node:os';
+import { basename, dirname, join, win32 } from 'node:path';
 import { MAX_RETRIED_STEPS, RETRIES_MARKER } from './verify-steps.mjs';
 
 export const VERSION = 1;
@@ -345,6 +347,7 @@ export function startRun({
 	const started = now();
 	let file = null;
 	let failed = !folder || steps.length === 0;
+	let ended = false;
 	if (!folder) warn(`no run record: ${reason}`);
 	const write = (kind, fields) => {
 		if (failed) return;
@@ -405,13 +408,16 @@ export function startRun({
 				...(group ? { group } : {}),
 			});
 		},
-		end({ status, treeAtEnd }) {
+		end({ status, treeAtEnd, interrupted } = {}) {
+			if (ended) return;
+			ended = true;
 			const finished = now();
 			write('end', {
 				status,
 				finished: new Date(finished).toISOString(),
 				seconds: Math.round((finished - started) / 10) / 100,
-				tree_at_end: treeAtEnd,
+				tree_at_end: treeAtEnd ?? null,
+				...(interrupted ? { interrupted } : {}),
 			});
 		},
 	};
@@ -501,6 +507,104 @@ export function runStatus(results, planned) {
 	return 'passed';
 }
 
+/** Exit code for a termination signal: 128 + signo when known, else 1. */
+export function signalExitCode(signal, signals = osConstants.signals) {
+	const num = typeof signal === 'string' ? signals?.[signal] : undefined;
+	return Number.isInteger(num) && num > 0 ? 128 + num : 1;
+}
+
+/**
+ * Terminates a running verify step's process tree on interruption: `taskkill /T /F /PID` on
+ * Windows (falling back to `child.kill()`), and `-pid` process-group signaling on POSIX (falling
+ * back to `child.kill(signal)`) so shell/runner descendants cannot outlive verify or hold pipes
+ * open (#3461).
+ */
+export function stopVerifyChild(
+	child,
+	signal = 'SIGTERM',
+	{
+		platform = process.platform,
+		env = process.env,
+		runSync = spawnSync,
+		killGroup = (pid, sig) => process.kill(-pid, sig),
+	} = {}
+) {
+	if (!child?.pid) return;
+	if (platform === 'win32') {
+		let killed = false;
+		try {
+			const rootDir = env.SystemRoot ?? env.windir;
+			const taskkill = rootDir ? win32.join(rootDir, 'System32', 'taskkill.exe') : 'taskkill.exe';
+			const res = runSync(taskkill, ['/T', '/F', '/PID', String(child.pid)], {
+				stdio: 'ignore',
+				timeout: 15_000,
+				windowsHide: true,
+			});
+			killed = !res?.error && res?.status === 0;
+		} catch {}
+		if (!killed) {
+			try {
+				child.kill(signal);
+			} catch {}
+		}
+		return;
+	}
+	try {
+		killGroup(child.pid, signal);
+		return;
+	} catch {}
+	try {
+		child.kill(signal);
+	} catch {}
+}
+
+/**
+ * Runs a verify step with inherited stdio without blocking the event loop, so signal handlers
+ * and early-exit guards remain active during long steps (#3461). On POSIX, spawns in its own
+ * process group (`detached: true`) so `stopVerifyChild` terminates shell descendants too.
+ * Resolves on exit 0; rejects with `{ status, signal }` on non-zero exit, signal, or spawn error.
+ */
+export function spawnStep(
+	command,
+	args,
+	{ cwd, env, shell = false, detached = process.platform !== 'win32', onChild = () => {} } = {}
+) {
+	return new Promise((resolve, reject) => {
+		let child;
+		try {
+			child =
+				shell && args == null
+					? spawn(command, { cwd, env, shell: true, detached, stdio: 'inherit' })
+					: spawn(command, args ?? [], { cwd, env, shell, detached, stdio: 'inherit' });
+		} catch (error) {
+			reject(Object.assign(error, { status: 1 }));
+			return;
+		}
+		onChild(child);
+		let settled = false;
+		const finish = (fn, value) => {
+			if (settled) return;
+			settled = true;
+			onChild(null);
+			fn(value);
+		};
+		child.on('error', (error) => finish(reject, Object.assign(error, { status: 1 })));
+		child.on('close', (code, signal) => {
+			if (code === 0 && !signal) finish(resolve);
+			else
+				finish(
+					reject,
+					Object.assign(
+						new Error(
+							signal ? `${command} stopped by ${signal}` : `${command} exited ${code ?? 1}`
+						),
+						{ status: signal ? signalExitCode(signal) : code || 1, signal }
+					)
+				);
+		});
+	});
+}
+
 /**
  * Runs a command with its output passed straight through, as `stdio: 'inherit'` would, keeping
  * the tail of its standard output for the hook group's summary. Never rejects: resolves with the
@@ -509,21 +613,99 @@ export function runStatus(results, planned) {
 export function spawnTee(
 	command,
 	args,
-	{ cwd, env, shell = false, stdout = process.stdout, stderr = process.stderr } = {}
+	{
+		cwd,
+		env,
+		shell = false,
+		detached = process.platform !== 'win32',
+		stdout = process.stdout,
+		stderr = process.stderr,
+		onChild = () => {},
+	} = {}
 ) {
 	return new Promise((resolve) => {
 		const tail = outputTail();
-		const child = spawn(command, args, { cwd, env, shell, stdio: ['inherit', 'pipe', 'pipe'] });
+		let child;
+		try {
+			child = spawn(command, args, {
+				cwd,
+				env,
+				shell,
+				detached,
+				stdio: ['inherit', 'pipe', 'pipe'],
+			});
+		} catch (error) {
+			resolve({ code: null, signal: null, output: '', error });
+			return;
+		}
+		onChild(child);
+		let settled = false;
+		const finish = (result) => {
+			if (settled) return;
+			settled = true;
+			onChild(null);
+			resolve(result);
+		};
 		child.stdout.on('data', (chunk) => {
 			stdout.write(chunk);
 			tail.add(chunk);
 		});
 		child.stderr.on('data', (chunk) => stderr.write(chunk));
-		let error = null;
-		child.on('error', (failure) => {
-			error = failure;
+		child.on('error', (failure) =>
+			finish({ code: null, signal: null, output: tail.text(), error: failure })
+		);
+		child.on('close', (code, signal) => finish({ code, signal, output: tail.text(), error: null }));
+	});
+}
+
+/**
+ * Writes a diagnostic line to `stream`, absorbing both synchronous throws and the paired
+ * asynchronous `'error'` event (such as `EPIPE` on a closed stderr pipe) so a best-effort log
+ * line never crashes Node or clobbers a signal exit code (#3461).
+ */
+export function writeStderrBestEffort(line, stream = process.stderr) {
+	if (!stream || stream.destroyed || stream.writableEnded) return;
+	const onError = () => {};
+	stream.once?.('error', onError);
+	try {
+		stream.write(`${line}\n`, (error) => {
+			if (!error) stream.off?.('error', onError);
 		});
-		child.on('close', (code, signal) => resolve({ code, signal, output: tail.text(), error }));
+	} catch {
+		stream.off?.('error', onError);
+	}
+}
+
+/**
+ * Writes verify's closing summary lines to `stream` and waits for the write callback so an
+ * asynchronous `EPIPE` (closed stderr pipe) rejects before the run is marked reported (#3461).
+ */
+export function writeSummary(lines, { stream = process.stderr } = {}) {
+	const payload = `\n${lines.join('\n')}\n`;
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		const finish = (fn, value, { keepErrorListener = false } = {}) => {
+			if (settled) return;
+			settled = true;
+			if (!keepErrorListener) stream.off?.('error', onError);
+			fn(value);
+		};
+		const onError = (error) => finish(reject, error);
+		if (stream.destroyed || stream.writableEnded) {
+			reject(Object.assign(new Error('summary stream is closed'), { code: 'EPIPE' }));
+			return;
+		}
+		stream.once?.('error', onError);
+		try {
+			stream.write(payload, (error) => {
+				// Node's Writable emits `'error'` on the next tick after calling the write callback
+				// with an error; keep the one-shot listener attached to absorb that paired event.
+				if (error) finish(reject, error, { keepErrorListener: true });
+				else finish(resolve);
+			});
+		} catch (error) {
+			finish(reject, error);
+		}
 	});
 }
 
@@ -545,6 +727,7 @@ export async function runPlan({
 	runs,
 	keepGoing = false,
 	retryFailed = false,
+	isInterrupted = () => null,
 	log = (line) => console.error(line),
 	now = () => Date.now(),
 }) {
@@ -563,14 +746,40 @@ export async function runPlan({
 		return { result, group, failure, seconds: (now() - started) / 1000 };
 	};
 	const results = [];
+	const stopError = (signal) =>
+		Object.assign(new Error(`verify stopped by ${signal}`), {
+			status: signalExitCode(signal),
+			signal,
+			results,
+		});
 	for (const [index, step] of steps.entries()) {
+		const pendingSignal = isInterrupted();
+		if (pendingSignal) throw stopError(pendingSignal);
 		const { result, group, failure, seconds } = await attempt(step);
-		results.push({ name: step.name, result, ok: result === 'passed', seconds });
-		runs.step(index, { result, seconds, group });
+		const signal = isInterrupted();
+		const stepSignal = signal ?? failure?.signal ?? null;
+		const stepResult = signal ? 'stopped' : result;
+		results.push({
+			name: step.name,
+			result: stepResult,
+			ok: stepResult === 'passed',
+			seconds,
+			...(stepSignal ? { signal: stepSignal } : {}),
+		});
+		runs.step(index, { result: stepResult, seconds, group });
+		if (signal) {
+			const stop = failure ?? stopError(signal);
+			stop.signal ??= signal;
+			stop.status = signalExitCode(signal);
+			stop.results = results;
+			throw stop;
+		}
 		if (failure && !keepGoing && !retryFailed) {
 			failure.results = results;
 			throw failure;
 		}
+		// A step stopped directly by a signal ends the plan even under --keep-going / --retry-failed (#3461).
+		if (stepResult === 'stopped') break;
 	}
 	if (!retryFailed || results.some(({ result }) => result === 'stopped')) return results;
 	const failed = [...results.entries()].filter(([, { result }]) => result === 'failed');
@@ -584,16 +793,24 @@ export async function runPlan({
 	}
 	log(`\n${RETRIES_MARKER}${JSON.stringify({ steps: failed.map(([, { name }]) => name) })}`);
 	for (const [index, entry] of failed) {
+		const pendingSignal = isInterrupted();
+		if (pendingSignal) throw stopError(pendingSignal);
 		// A group step prints no line of its own, so open its retry as verify's other steps open
 		// theirs: what the retry prints is then read as this step's, not the last one's.
 		if (steps[index].group) log(`\n[verify] ${steps[index].name}`);
-		const { result, group, seconds } = await attempt(steps[index]);
-		entry.result = result;
-		entry.ok = result === 'passed';
+		const { result, group, failure, seconds } = await attempt(steps[index]);
+		const signal = isInterrupted();
+		const retrySignal = signal ?? failure?.signal ?? null;
+		const retryResult = signal ? 'stopped' : result;
+		entry.result = retryResult;
+		entry.ok = retryResult === 'passed';
 		entry.seconds += seconds;
-		entry.retried = result === 'passed' ? 'passed' : result === 'stopped' ? 'stopped' : 'failed';
-		runs.retry(index, { result, seconds, group });
-		if (result === 'stopped') break; // a signal ends the retries too
+		entry.retried =
+			retryResult === 'passed' ? 'passed' : retryResult === 'stopped' ? 'stopped' : 'failed';
+		if (retrySignal) entry.signal = retrySignal;
+		runs.retry(index, { result: retryResult, seconds, group });
+		if (signal) throw stopError(signal);
+		if (retryResult === 'stopped') break; // a signal ends the retries too
 	}
 	return results;
 }
@@ -623,23 +840,82 @@ export async function runGroup(command, args, { commands, ...options }) {
 }
 
 /**
- * Fails a verify that ends before it reports: an exit with code 0 before `reported()` is called
- * becomes 1, with a line that says so. Whatever ends the process early, an empty event loop with
- * a step still pending or a `process.exit(0)`, it cannot then read as a pass (#3475), where a
- * validate step exited 0 with only the plan printed.
+ * Fails a verify that ends before it reports, and writes an `end` row naming the interruption
+ * whenever the process exits or is signalled before its summary (#3475, #3461).
+ *
+ * - An exit with code 0 before `reported()` becomes 1, set before any logging so a broken stderr
+ *   pipe cannot prevent it.
+ * - Any exit (0 or non-zero) before `reported()` appends a `stopped` `end` row with `interrupted`
+ *   to the attached run record (`attachRuns(runs)`).
+ * - When `onSignal` is supplied, listens for termination signals (`SIGINT`, `SIGTERM`, `SIGHUP`,
+ *   plus `SIGBREAK` on Windows), forwards the first signal to `onSignal` so the active child stops
+ *   and `runRecorded` can unwind, and force-exits non-zero on a second signal after writing `end`.
  */
-export function failUnlessReported({ proc = process, log = (line) => console.error(line) } = {}) {
+export function failUnlessReported({
+	proc = process,
+	log = (line) => writeStderrBestEffort(line),
+	runs = null,
+	platform = process.platform,
+	onSignal = null,
+} = {}) {
 	let done = false;
+	let interrupted = null;
+	let record = runs;
+	const safeLog = (line) => {
+		try {
+			log(line);
+		} catch {}
+	};
 	const onExit = (code) => {
-		if (done || (code ?? proc.exitCode ?? 0) !== 0) return;
-		log('[verify] ended before it reported its steps, so it fails (#3475)');
-		proc.exitCode = 1;
+		if (done) return;
+		const current = code ?? proc.exitCode ?? 0;
+		const reason = interrupted ?? `early-exit:${current}`;
+		if (current === 0) proc.exitCode = 1;
+		try {
+			record?.end({ status: 'stopped', treeAtEnd: null, interrupted: reason });
+		} catch {}
+		if (current === 0) safeLog('[verify] ended before it reported its steps, so it fails (#3475)');
 	};
 	proc.on('exit', onExit);
+	const signalHandlers = [];
+	if (onSignal) {
+		const signals =
+			platform === 'win32'
+				? ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']
+				: ['SIGINT', 'SIGTERM', 'SIGHUP'];
+		const handleSignal = (signal) => {
+			if (interrupted) {
+				try {
+					onSignal('SIGKILL');
+				} catch {}
+				try {
+					record?.end({ status: 'stopped', treeAtEnd: null, interrupted });
+				} catch {}
+				proc.exit(signalExitCode(signal));
+				return;
+			}
+			interrupted = signal;
+			safeLog(`[verify] interrupted by ${signal}; stopping`);
+			try {
+				onSignal(signal);
+			} catch {}
+		};
+		for (const signal of signals) {
+			try {
+				proc.on(signal, handleSignal);
+				signalHandlers.push([signal, handleSignal]);
+			} catch {}
+		}
+	}
 	return {
+		attachRuns(next) {
+			record = next;
+		},
+		interrupted: () => interrupted,
 		reported() {
 			done = true;
 			proc.off('exit', onExit);
+			for (const [signal, handler] of signalHandlers) proc.off(signal, handler);
 		},
 	};
 }
@@ -655,19 +931,43 @@ export async function runRecorded({
 	runs,
 	keepGoing = false,
 	retryFailed = false,
+	interrupted = () => null,
 	treeAtEnd,
 	report = () => {},
 }) {
 	let results = [];
+	let runError = null;
 	try {
-		results = await runPlan({ steps, execute, runs, keepGoing, retryFailed });
-		return results;
+		results = await runPlan({
+			steps,
+			execute,
+			runs,
+			keepGoing,
+			retryFailed,
+			isInterrupted: interrupted,
+		});
 	} catch (error) {
 		results = error.results ?? results;
 		error.results = results;
-		throw error;
-	} finally {
-		report(results);
-		runs.end({ status: runStatus(results, steps.length), treeAtEnd: treeAtEnd() });
+		runError = error;
 	}
+	let reportError = null;
+	try {
+		await report(results);
+	} catch (error) {
+		reportError = error;
+	} finally {
+		const signal = interrupted();
+		const stepSignal = results.find((entry) => entry.result === 'stopped')?.signal ?? null;
+		const pipeReason = reportError ? `summary-write:${reportError.code ?? 'error'}` : null;
+		const reason = signal ?? pipeReason ?? stepSignal;
+		runs.end({
+			status: reason ? 'stopped' : runStatus(results, steps.length),
+			treeAtEnd: reason ? null : treeAtEnd(),
+			...(reason ? { interrupted: reason } : {}),
+		});
+	}
+	if (runError) throw runError;
+	if (reportError) throw Object.assign(reportError, { status: 1, results });
+	return results;
 }

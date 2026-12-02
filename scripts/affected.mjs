@@ -37,7 +37,7 @@
  * AFD_WORKSPACE_CONCURRENCY=<n> runs `run`'s package scripts n at a time instead of pnpm's
  * default: 1 on a loaded machine, where parallel suites time out (#3055).
  */
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import {
 	accessSync,
 	appendFileSync,
@@ -68,8 +68,12 @@ import {
 	runGroup,
 	runRecorded,
 	runsFolder,
+	spawnStep,
 	startRun,
+	stopVerifyChild,
 	workingTree,
+	writeStderrBestEffort,
+	writeSummary,
 } from './verify-runs.mjs';
 import { summaryLines } from './verify-steps.mjs';
 
@@ -596,13 +600,20 @@ async function verify(scope, options) {
 	}
 	if (plan.length === 0) console.error('[verify] no path-filtered workflow is triggered');
 	if (options.list) return;
+	let activeChild = null;
+	const onChild = (child) => {
+		activeChild = child;
+	};
+	// Guard before preflight so a signal or early exit 0 during tool checks or rust-sweep cannot pass.
+	const guard = failUnlessReported({
+		onSignal: (signal) => stopVerifyChild(activeChild, signal),
+	});
 	const missing = missingTools(plan);
 	if (missing.length > 0) throw new Error(`missing tools: ${missing.join('; ')}`);
 	preflightRustVerify(plan, { root, onMessage: (line) => console.error(line) });
 
 	const before = currentIdentity(git);
 	const steps = verifySteps(plan, options);
-	const guard = failUnlessReported();
 	const runs = startRun({
 		...runsLocation(),
 		identity: before,
@@ -612,6 +623,7 @@ async function verify(scope, options) {
 		steps,
 		warn: (line) => console.error(`[verify] ${line}`),
 	});
+	guard.attachRuns(runs);
 	// Consume AFD_VERIFY_RUN_ID so child steps, tooling tests and nested verify calls never
 	// inherit the parent run's id.
 	delete process.env[RUN_ID_ENV];
@@ -619,21 +631,21 @@ async function verify(scope, options) {
 	try {
 		results = await runRecorded({
 			steps,
-			execute: executeStep,
+			execute: (step) => executeStep(step, { onChild, isInterrupted: guard.interrupted }),
 			runs,
 			keepGoing: options.keepGoing,
 			retryFailed: options.retryFailed,
+			interrupted: guard.interrupted,
 			treeAtEnd: () => workingTree(root),
-			report: (ran) => {
-				console.error('');
-				for (const line of summaryLines(ran)) console.error(line);
+			report: async (ran) => {
+				await writeSummary(summaryLines(ran));
 				guard.reported();
 			},
 		});
 	} finally {
-		if (runs.file) console.error(`[verify] run ${runs.id} recorded in ${runs.file}`);
+		if (runs.file) writeStderrBestEffort(`[verify] run ${runs.id} recorded in ${runs.file}`);
 	}
-	if (results.some((result) => !result.ok))
+	if (results.length < steps.length || results.some((result) => !result.ok))
 		throw Object.assign(new Error('verify failed'), { status: 1 });
 	// The record lets pre-push accept this exact commit without running its checks again.
 	const { record: passed, reason } = buildRecord({
@@ -686,27 +698,31 @@ export function verifySteps(plan, { skipCheck = false, all = false } = {}) {
 	return steps;
 }
 
-async function executeStep(step) {
-	if (step.group) return runCheckGroup(step.all);
+async function executeStep(step, { onChild = () => {}, isInterrupted = () => null } = {}) {
+	if (step.group) return runCheckGroup(step.all, { onChild });
 	console.error(`\n[verify] ${step.name}`);
 	const cwd = join(root, step.cwd ?? '.');
 	const exec = stepExecution(step.run, { cwd });
-	if (exec.kind === 'execFile') execFileSync(exec.file, exec.args, { cwd, stdio: 'inherit' });
+	if (exec.kind === 'execFile') await spawnStep(exec.file, exec.args, { cwd, onChild });
 	else if (exec.kind === 'execFiles') {
-		for (const cmd of exec.commands) execFileSync(cmd.file, cmd.args, { cwd, stdio: 'inherit' });
-	} else execSync(exec.command, { cwd, stdio: 'inherit' });
+		for (const cmd of exec.commands) {
+			if (isInterrupted()) break;
+			await spawnStep(cmd.file, cmd.args, { cwd, onChild });
+		}
+	} else await spawnStep(exec.command, null, { cwd, shell: true, onChild });
 }
 
 /**
  * `lefthook run check` with its output passed through, and what its closing summary says of
  * each of the group's commands in lefthook.yml.
  */
-function runCheckGroup(all) {
+function runCheckGroup(all, { onChild = () => {} } = {}) {
 	return runGroup('npx', ['lefthook', 'run', 'check'], {
 		cwd: root,
 		shell: windows,
 		env: checkEnvironment(all),
 		commands: groupCommands(readFileSync(join(root, 'lefthook.yml'), 'utf8'), 'check'),
+		onChild,
 	});
 }
 
@@ -950,7 +966,7 @@ if (process.argv[1] && isEntry()) {
 	try {
 		await main(process.argv.slice(2));
 	} catch (error) {
-		if (error.status === undefined) console.error(`affected: ${error.message}`);
+		if (error.status === undefined) writeStderrBestEffort(`affected: ${error.message}`);
 		process.exitCode = error.status || 1;
 	}
 }

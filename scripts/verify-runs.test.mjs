@@ -34,12 +34,15 @@ import {
 	repositoryOf,
 	runGroup,
 	runIdFromEnv,
+	runPlan,
 	runRecorded,
 	runStatus,
 	runsFolder,
 	sanitizeTestName,
+	signalExitCode,
 	spawnTee,
 	startRun,
+	stopVerifyChild,
 	summaries,
 	sweepTemporaryIndexes,
 	workingTree,
@@ -911,4 +914,499 @@ test('recordFailures strips Unicode line breaks, handles __proto__ and step coll
 	const totalByStep = Object.values(capped.by_step).reduce((sum, list) => sum + list.length, 0);
 	assert.equal(totalByStep, MAX_FAILURES_TESTS);
 	assert.equal(capped.total, (MAX_FAILURES_STEPS + 5) * 10);
+});
+
+test('failUnlessReported records an end row on early exit, resists broken stderr, and handles Windows signals (#3461)', async (t) => {
+	const { EventEmitter } = await import('node:events');
+	const folder = join(temporary(t, 'afd-verify-early-end-'), 'runs');
+	const mkRun = () =>
+		startRun({
+			folder,
+			identity: { head: 'h', base: 'b', clean: true },
+			tree: 't1',
+			scope: { mode: 'affected', packages: [] },
+			options: { all: false, skipCheck: false, keepGoing: true, defaultBase: true },
+			steps: [{ name: 'check (ci.yml)', workflow: 'ci.yml', run: 'pnpm check' }],
+		});
+
+	// Early exit 0 sets exitCode = 1 and writes an end row even if stderr throws EPIPE.
+	const proc0 = Object.assign(new EventEmitter(), { exitCode: undefined });
+	const run0 = mkRun();
+	const guard0 = failUnlessReported({
+		proc: proc0,
+		runs: run0,
+		log: () => {
+			throw Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+		},
+	});
+	proc0.emit('exit', 0);
+	assert.equal(proc0.exitCode, 1);
+	// Calling end again is idempotent (only one end line written).
+	run0.end({ status: 'passed', treeAtEnd: 't2' });
+	guard0.reported();
+
+	// Early non-zero exit preserves its exit code and still writes an end row.
+	const proc1 = Object.assign(new EventEmitter(), { exitCode: undefined });
+	const run1 = mkRun();
+	failUnlessReported({ proc: proc1, runs: run1, log: () => {} });
+	proc1.emit('exit', 2);
+	assert.equal(proc1.exitCode, undefined);
+
+	const lines = readLines(join(folder, RECORD_FILE));
+	const end0 = lines.filter((line) => line.run === run0.id && line.kind === 'end');
+	assert.equal(end0.length, 1);
+	assert.equal(end0[0].status, 'stopped');
+	assert.equal(end0[0].interrupted, 'early-exit:0');
+	assert.equal(end0[0].tree_at_end, null);
+
+	const end1 = lines.filter((line) => line.run === run1.id && line.kind === 'end');
+	assert.equal(end1.length, 1);
+	assert.equal(end1[0].status, 'stopped');
+	assert.equal(end1[0].interrupted, 'early-exit:2');
+
+	// Windows signal guard listens on SIGBREAK and force-exits on a second signal after writing end.
+	let forcedExit = null;
+	const procWin = Object.assign(new EventEmitter(), {
+		exitCode: undefined,
+		exit: (code) => {
+			forcedExit = code;
+		},
+	});
+	const runWin = mkRun();
+	const seenSignals = [];
+	const guardWin = failUnlessReported({
+		proc: procWin,
+		runs: runWin,
+		platform: 'win32',
+		log: () => {},
+		onSignal: (sig) => seenSignals.push(sig),
+	});
+	procWin.emit('SIGBREAK', 'SIGBREAK');
+	assert.deepEqual(seenSignals, ['SIGBREAK']);
+	assert.equal(guardWin.interrupted(), 'SIGBREAK');
+	assert.equal(forcedExit, null);
+	procWin.emit('SIGBREAK', 'SIGBREAK');
+	assert.equal(forcedExit, signalExitCode('SIGBREAK'));
+	guardWin.reported();
+	const endWin = readLines(join(folder, RECORD_FILE)).filter(
+		(line) => line.run === runWin.id && line.kind === 'end'
+	);
+	assert.equal(endWin.length, 1);
+	assert.equal(endWin[0].interrupted, 'SIGBREAK');
+});
+
+test('stopVerifyChild uses taskkill /T /F on Windows and falls back to child.kill on failure (#3461)', () => {
+	const calls = [];
+	const killed = [];
+	const sysRoot = ['C:', 'Windows'].join('\\');
+	const expectedTaskkill = ['C:', 'Windows', 'System32', 'taskkill.exe'].join('\\');
+	stopVerifyChild({ pid: 4321, kill: (sig) => killed.push(sig) }, 'SIGTERM', {
+		platform: 'win32',
+		env: { SystemRoot: sysRoot },
+		runSync: (cmd, args) => {
+			calls.push([cmd, args]);
+			return { status: 0 };
+		},
+	});
+	assert.deepEqual(calls, [[expectedTaskkill, ['/T', '/F', '/PID', '4321']]]);
+	assert.deepEqual(killed, []);
+
+	stopVerifyChild({ pid: 9999, kill: (sig) => killed.push(sig) }, 'SIGTERM', {
+		platform: 'win32',
+		env: {},
+		runSync: () => ({ status: 1 }),
+	});
+	assert.deepEqual(killed, ['SIGTERM']);
+});
+
+test('runPlan stops immediately on interruption even under --keep-going (#3461)', async (t) => {
+	const folder = join(temporary(t, 'afd-verify-interrupted-plan-'), 'runs');
+	const steps = [
+		{ name: 'step-1', workflow: 'ci.yml', run: 'echo 1' },
+		{ name: 'step-2', workflow: 'ci.yml', run: 'echo 2' },
+	];
+	const runs = startRun({
+		folder,
+		identity: { head: 'h', base: 'b', clean: true },
+		tree: 't1',
+		scope: { mode: 'affected', packages: [] },
+		options: { all: false, skipCheck: false, keepGoing: true, defaultBase: true },
+		steps,
+	});
+	let signal = null;
+	const executed = [];
+	await assert.rejects(
+		runPlan({
+			steps,
+			runs,
+			keepGoing: true,
+			isInterrupted: () => signal,
+			execute: async (step) => {
+				executed.push(step.name);
+				// Signal arrives right after step-1 finishes, before step-2 starts.
+				signal = 'SIGTERM';
+			},
+		}),
+		(err) => err.signal === 'SIGTERM' && err.status === signalExitCode('SIGTERM')
+	);
+	assert.deepEqual(executed, ['step-1'], 'step-2 must not start after interruption');
+});
+
+test('a signalled verify running spawnStep with --keep-going exits non-zero and writes a stopped end row (#3461)', async (t) => {
+	if (process.platform === 'win32') return;
+	const dir = temporary(t, 'afd-verify-signal-e2e-');
+	const folder = join(dir, 'runs');
+	const ready = join(dir, 'ready');
+	const step2Ran = join(dir, 'step2-ran');
+	const script = join(dir, 'runner.mjs');
+	const runsModule = pathToFileURL(join(import.meta.dirname, 'verify-runs.mjs')).href;
+	writeFileSync(
+		script,
+		[
+			`import { writeFileSync } from 'node:fs';`,
+			`import { failUnlessReported, runRecorded, spawnStep, startRun, stopVerifyChild } from ${JSON.stringify(runsModule)};`,
+			`let active = null;`,
+			`const steps = [`,
+			`  { name: 'slow-step', workflow: 'ci.yml', run: 'sleep' },`,
+			`  { name: 'after-step', workflow: 'ci.yml', run: 'touch' },`,
+			`];`,
+			`const guard = failUnlessReported({ onSignal: (sig) => stopVerifyChild(active, sig) });`,
+			`const runs = startRun({`,
+			`  folder: ${JSON.stringify(folder)},`,
+			`  identity: { head: 'h', base: 'b', clean: true },`,
+			`  tree: 't1',`,
+			`  scope: { mode: 'affected', packages: [] },`,
+			`  options: { all: false, skipCheck: false, keepGoing: true, defaultBase: true },`,
+			`  steps,`,
+			`});`,
+			`guard.attachRuns(runs);`,
+			`try {`,
+			`  await runRecorded({`,
+			`    steps,`,
+			`    runs,`,
+			`    keepGoing: true,`,
+			`    interrupted: guard.interrupted,`,
+			`    treeAtEnd: () => 't1',`,
+			`    report: () => guard.reported(),`,
+			`    execute: async (step) => {`,
+			`      if (step.name === 'slow-step') {`,
+			`        await spawnStep(process.execPath, ['-e', ${JSON.stringify(
+				`require('node:fs').writeFileSync(${JSON.stringify(ready)}, ''); setInterval(() => {}, 1000);`
+			)}], { onChild: (c) => { active = c; } });`,
+			`      } else {`,
+			`        writeFileSync(${JSON.stringify(step2Ran)}, 'ran');`,
+			`      }`,
+			`    },`,
+			`  });`,
+			`} catch (error) {`,
+			`  process.exitCode = error.status || 1;`,
+			`}`,
+			``,
+		].join('\n')
+	);
+	const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'pipe'] });
+	try {
+		const deadline = Date.now() + 10_000;
+		while (!existsSync(ready) && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		assert.equal(existsSync(ready), true, 'child step started');
+		child.kill('SIGTERM');
+		let timer;
+		const exit = await Promise.race([
+			new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal }))),
+			new Promise((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error('timed out waiting for signalled verify to exit')),
+					10_000
+				);
+				timer.unref();
+			}),
+		]);
+		clearTimeout(timer);
+		assert.equal(exit.code, signalExitCode('SIGTERM'));
+	} finally {
+		if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+	}
+	assert.equal(existsSync(step2Ran), false, 'step 2 did not run under --keep-going after SIGTERM');
+	const lines = readLines(join(folder, RECORD_FILE));
+	const stepLine = lines.find((line) => line.kind === 'step');
+	const endLine = lines.find((line) => line.kind === 'end');
+	assert.equal(stepLine?.result, 'stopped');
+	assert.equal(endLine?.status, 'stopped');
+	assert.equal(endLine?.interrupted, 'SIGTERM');
+	assert.equal(endLine?.tree_at_end, null);
+});
+
+test('POSIX stopVerifyChild signals the process group so shell descendants die on SIGTERM (review pass 1)', async (t) => {
+	// Unit check: POSIX calls killGroup(-pid) first, falling back to child.kill on error.
+	const groups = [];
+	const fallback = [];
+	stopVerifyChild({ pid: 555, kill: (sig) => fallback.push(sig) }, 'SIGTERM', {
+		platform: 'linux',
+		killGroup: (pid, sig) => groups.push([pid, sig]),
+	});
+	assert.deepEqual(groups, [[555, 'SIGTERM']]);
+	assert.deepEqual(fallback, []);
+
+	if (process.platform === 'win32') return;
+	// End-to-end: shell: true spawns a Node grandchild; stopVerifyChild kills the whole group.
+	const dir = temporary(t, 'afd-verify-pgroup-');
+	const pidFile = join(dir, 'grandchild.pid');
+	const { spawnStep } = await import('./verify-runs.mjs');
+	let active = null;
+	const grandchildCmd = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
+		`require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid) + '\\n'); setInterval(() => {}, 1000);`
+	)}`;
+	const running = spawnStep(grandchildCmd, null, {
+		shell: true,
+		onChild: (c) => {
+			active = c;
+		},
+	});
+	let grandchildPid = 0;
+	let timer;
+	try {
+		const deadline = Date.now() + 10_000;
+		let pidText = '';
+		while (!/^\d+\n$/.test(pidText) && Date.now() < deadline) {
+			if (existsSync(pidFile)) pidText = readFileSync(pidFile, 'utf8');
+			if (!/^\d+\n$/.test(pidText)) await new Promise((r) => setTimeout(r, 25));
+		}
+		assert.match(pidText, /^\d+\n$/, 'grandchild wrote newline-terminated pid');
+		grandchildPid = Number(pidText.trim());
+		assert.ok(grandchildPid > 0, 'grandchild pid is positive');
+		stopVerifyChild(active, 'SIGTERM');
+		await Promise.race([
+			assert.rejects(running, (err) => err.signal === 'SIGTERM' || err.status !== 0),
+			new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error('spawnStep hung')), 10_000);
+				timer.unref();
+			}),
+		]);
+		clearTimeout(timer);
+		const waitDead = Date.now() + 5_000;
+		let alive = true;
+		while (alive && Date.now() < waitDead) {
+			try {
+				process.kill(grandchildPid, 0);
+				await new Promise((r) => setTimeout(r, 25));
+			} catch {
+				alive = false;
+			}
+		}
+		assert.equal(alive, false, 'grandchild process exited when process group was signalled');
+	} finally {
+		clearTimeout(timer);
+		if (active) stopVerifyChild(active, 'SIGKILL');
+		if (grandchildPid > 0) {
+			try {
+				process.kill(grandchildPid, 'SIGKILL');
+			} catch {}
+		}
+	}
+});
+
+test('runPlan stops on direct child signal under --keep-going and on interruption during --retry-failed (review pass 1)', async (t) => {
+	const folder = join(temporary(t, 'afd-verify-direct-signal-'), 'runs');
+	// Direct child signal stops later steps under --keep-going and records interrupted in end.
+	const directSteps = [
+		{ name: 'killed-step', workflow: 'ci.yml', run: 'echo 1' },
+		{ name: 'later-step', workflow: 'ci.yml', run: 'echo 2' },
+	];
+	const directRuns = startRun({
+		folder,
+		identity: { head: 'h', base: 'b', clean: true },
+		tree: 't1',
+		scope: { mode: 'affected', packages: [] },
+		options: { all: false, skipCheck: false, keepGoing: true, defaultBase: true },
+		steps: directSteps,
+	});
+	const ranDirect = [];
+	const directResults = await runRecorded({
+		steps: directSteps,
+		runs: directRuns,
+		keepGoing: true,
+		treeAtEnd: () => 't1',
+		execute: async (step) => {
+			ranDirect.push(step.name);
+			throw Object.assign(new Error('killed'), { signal: 'SIGTERM', status: 143 });
+		},
+	});
+	assert.deepEqual(ranDirect, ['killed-step'], 'later-step must not start after direct SIGTERM');
+	assert.equal(directResults.length, 1);
+	const directEnd = readLines(join(folder, RECORD_FILE)).find(
+		(line) => line.run === directRuns.id && line.kind === 'end'
+	);
+	assert.equal(directEnd?.status, 'stopped');
+	assert.equal(directEnd?.interrupted, 'SIGTERM');
+
+	// Interruption mid-retry under --retry-failed records stopped retry, skips later retries, and rejects.
+	const retrySteps = [
+		{ name: 'flaky-a', workflow: 'ci.yml', run: 'echo a' },
+		{ name: 'flaky-b', workflow: 'ci.yml', run: 'echo b' },
+	];
+	const retryRuns = startRun({
+		folder,
+		identity: { head: 'h', base: 'b', clean: true },
+		tree: 't1',
+		scope: { mode: 'affected', packages: [] },
+		options: {
+			all: false,
+			skipCheck: false,
+			keepGoing: false,
+			retryFailed: true,
+			defaultBase: true,
+		},
+		steps: retrySteps,
+	});
+	const counts = {};
+	let signal = null;
+	await assert.rejects(
+		runPlan({
+			steps: retrySteps,
+			runs: retryRuns,
+			retryFailed: true,
+			isInterrupted: () => signal,
+			log: () => {},
+			execute: async (step) => {
+				counts[step.name] = (counts[step.name] ?? 0) + 1;
+				if (step.name === 'flaky-a' && counts[step.name] === 2) {
+					signal = 'SIGTERM';
+					throw Object.assign(new Error('interrupted retry'), { signal: 'SIGTERM', status: 143 });
+				}
+				throw new Error('first attempt failed');
+			},
+		}),
+		(err) => err.signal === 'SIGTERM' && err.status === signalExitCode('SIGTERM')
+	);
+	assert.deepEqual(
+		counts,
+		{ 'flaky-a': 2, 'flaky-b': 1 },
+		'flaky-b is not retried after interruption'
+	);
+	const retryLines = readLines(join(folder, RECORD_FILE)).filter(
+		(line) => line.run === retryRuns.id && line.kind === 'retry'
+	);
+	assert.equal(retryLines.length, 1);
+	assert.equal(retryLines[0].result, 'stopped');
+});
+
+test('writeSummary rejects on closed stderr pipe so runRecorded records stopped and fails non-zero (review pass 1)', async (t) => {
+	const { writeSummary } = await import('./verify-runs.mjs');
+	assert.equal(typeof writeSummary, 'function', 'writeSummary must be exported');
+	const folder = join(temporary(t, 'afd-verify-epipe-'), 'runs');
+	const steps = [{ name: 'ok-step', workflow: 'ci.yml', run: 'echo ok' }];
+	const runs = startRun({
+		folder,
+		identity: { head: 'h', base: 'b', clean: true },
+		tree: 't1',
+		scope: { mode: 'affected', packages: [] },
+		options: { all: false, skipCheck: false, keepGoing: false, defaultBase: true },
+		steps,
+	});
+	const brokenStream = new Writable({
+		write(_chunk, _enc, cb) {
+			queueMicrotask(() => cb(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })));
+		},
+	});
+	let markedReported = false;
+	await assert.rejects(
+		runRecorded({
+			steps,
+			runs,
+			treeAtEnd: () => 't1',
+			execute: async () => {},
+			report: async (ran) => {
+				await writeSummary(
+					ran.map((r) => r.name),
+					{ stream: brokenStream }
+				);
+				markedReported = true;
+			},
+		}),
+		(err) => err.code === 'EPIPE' && err.status === 1
+	);
+	assert.equal(markedReported, false, 'guard is never marked reported when summary write fails');
+	const endLine = readLines(join(folder, RECORD_FILE)).find(
+		(line) => line.run === runs.id && line.kind === 'end'
+	);
+	assert.equal(endLine?.status, 'stopped');
+	assert.equal(endLine?.interrupted, 'summary-write:EPIPE');
+	assert.equal(endLine?.tree_at_end, null);
+});
+
+test('failUnlessReported escalates a second signal to SIGKILL before force-exiting (review pass 1)', async () => {
+	const { EventEmitter } = await import('node:events');
+	const seenSignals = [];
+	let exitCode = null;
+	const proc = Object.assign(new EventEmitter(), {
+		exitCode: undefined,
+		exit: (code) => {
+			exitCode = code;
+		},
+	});
+	const guard = failUnlessReported({
+		proc,
+		log: () => {},
+		onSignal: (sig) => seenSignals.push(sig),
+	});
+	proc.emit('SIGTERM', 'SIGTERM');
+	proc.emit('SIGTERM', 'SIGTERM');
+	assert.deepEqual(seenSignals, ['SIGTERM', 'SIGKILL']);
+	assert.equal(exitCode, signalExitCode('SIGTERM'));
+	guard.reported();
+});
+
+test('writeStderrBestEffort absorbs async EPIPE and direct signal on retry records interrupted (review pass 3)', async (t) => {
+	const { writeStderrBestEffort } = await import('./verify-runs.mjs');
+	assert.equal(typeof writeStderrBestEffort, 'function', 'writeStderrBestEffort must be exported');
+	const broken = new Writable({
+		write(_chunk, _enc, cb) {
+			queueMicrotask(() => cb(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })));
+		},
+	});
+	writeStderrBestEffort('[verify] run recorded', broken);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+
+	// A retry directly killed by a signal records interrupted and tree_at_end: null in end.
+	const folder = join(temporary(t, 'afd-verify-retry-direct-signal-'), 'runs');
+	const steps = [{ name: 'flaky', workflow: 'ci.yml', run: 'echo flaky' }];
+	const runs = startRun({
+		folder,
+		identity: { head: 'h', base: 'b', clean: true },
+		tree: 't1',
+		scope: { mode: 'affected', packages: [] },
+		options: {
+			all: false,
+			skipCheck: false,
+			keepGoing: false,
+			retryFailed: true,
+			defaultBase: true,
+		},
+		steps,
+	});
+	let attempts = 0;
+	let treeAtEndCalled = false;
+	await runRecorded({
+		steps,
+		runs,
+		retryFailed: true,
+		treeAtEnd: () => {
+			treeAtEndCalled = true;
+			return 't1';
+		},
+		execute: async () => {
+			attempts += 1;
+			if (attempts === 1) throw new Error('first fail');
+			throw Object.assign(new Error('killed on retry'), { signal: 'SIGKILL', status: 137 });
+		},
+	});
+	assert.equal(treeAtEndCalled, false, 'treeAtEnd is skipped when retry was killed by a signal');
+	const endLine = readLines(join(folder, RECORD_FILE)).find(
+		(line) => line.run === runs.id && line.kind === 'end'
+	);
+	assert.equal(endLine?.status, 'stopped');
+	assert.equal(endLine?.interrupted, 'SIGKILL');
+	assert.equal(endLine?.tree_at_end, null);
 });
