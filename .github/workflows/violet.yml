@@ -158,3 +158,17 @@ jobs:
         run: pnpm -F @lushly-dev/violet-core -F @lushly-dev/violet-afd test:db
       - name: Hosted service migrations and Neon runtime path on Postgres
         run: pnpm -F @lushly-dev/violet-api test
+      # Starts the service after its migrations, runs violet-runtime and the generated
+      # tokens-sync.yml fetch step against it, then stops it and requires each case to
+      # fail on a refused connection (endpoints/violet-service/test/live/gate.mjs, #3714).
+      - name: Live gate on the running service (runtime client and sync workflow)
+        env:
+          VIOLET_LIVE_OUTPUT: ${{ runner.temp }}/violet-live
+        run: pnpm -F @lushly-dev/violet-api live:gate
+      - name: Upload the live gate's service log and reports
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: violet-live-gate
+          path: ${{ runner.temp }}/violet-live/
+          retention-days: 7
