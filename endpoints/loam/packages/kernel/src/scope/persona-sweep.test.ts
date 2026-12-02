@@ -61,9 +61,11 @@ const SWEEP_INPUTS: Readonly<Record<string, unknown>> = {
 };
 
 /**
- * Two personas, each a different title, presentation and emphasis. Their density, project and landing are the same:
- * the sweep signs the person in again after `auth-sign-out`, and at a `provider` sign-in a persona's project and
- * landing move them by design (6.2), so different ones would compare two places rather than two personas.
+ * Two personas, each a different title, presentation and emphasis. In `provider` mode their density, project and
+ * landing are the same: the sweep signs the person in again after `auth-sign-out`, and at a `provider` sign-in a
+ * persona's project and landing move them by design (6.2), so different ones would compare two places rather than two
+ * personas. A `local` sign-in applies neither, so there the second's differ too ({@link personasFor}; step 5's
+ * deviation 10, #3844).
  */
 const PERSONAS = [
 	{
@@ -97,6 +99,18 @@ const ACME: MembershipV1 = {
 };
 
 type Mode = 'local' | 'provider';
+
+/** The personas a twin makes: in `local` mode the second's project and landing are another's (#3844). */
+const personasFor = (mode: Mode) =>
+	mode === 'provider'
+		? PERSONAS
+		: [
+				PERSONAS[0],
+				{
+					...PERSONAS[1],
+					defaults: { density: 'compact', landing: { section: 'projects' }, project: 'beacon' },
+				},
+			];
 
 interface Twin extends ScopedWorkspace {
 	document: string;
@@ -146,7 +160,7 @@ async function twin(active: 0 | 1, mode: Mode): Promise<Twin> {
 	);
 	await kernel.call('document-open', { document }, at);
 	const ids: string[] = [];
-	for (const persona of PERSONAS) {
+	for (const persona of personasFor(mode)) {
 		const made = await kernel.call<PersonaV1>('persona-create', persona);
 		expect(made.success, JSON.stringify(made.error)).toBe(true);
 		ids.push((made.data as PersonaV1).id);
@@ -200,6 +214,12 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', { timeout:
 			const first = await twin(0, mode);
 			const second = await twin(1, mode);
 			expect(first.active).not.toBe(second.active);
+			// In `local` mode the halves' personas differ in project and landing too (#3844).
+			const [one, two] = personasFor(mode).map((persona) => persona?.defaults);
+			if (mode === 'local') {
+				expect(one?.project).not.toBe(two?.project);
+				expect(one?.landing).not.toEqual(two?.landing);
+			}
 			expect(first.document).toBe(second.document);
 			const commands = first.registries.palette.listCommands();
 			const shell = new Set<string>(SHELL_COMMAND_NAMES);

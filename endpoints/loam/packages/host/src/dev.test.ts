@@ -5,7 +5,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runHostCli } from './cli.js';
-import { type DevProfile, runDev } from './dev.js';
+import { DEV_PORT_RANGE, type DevProfile, runDev } from './dev.js';
 import { spkiOf } from './dev-files.js';
 import type { HostError } from './errors.js';
 import {
@@ -185,6 +185,16 @@ describe('the development profile, in 5.1 order', () => {
 		await writeFile(join(theirs, 'notes.txt'), 'mine');
 		expect(await refusal(dev({ deployment, dist, data: theirs }))).toBe('HOST_CONFIG_INVALID');
 		expect(readdirSync(theirs)).toEqual(['notes.txt']);
+	});
+
+	it('#3823: records ports below every ephemeral range, so nothing is handed them between runs', async () => {
+		const { root, dist } = await setup();
+		const deployment = await deploymentFile(root, await viewApp(root));
+		const profile = await dev({ deployment, dist });
+		for (const port of [portOf(profile.origin), portOf(profile.sandboxOrigin as string)]) {
+			expect(port).toBeGreaterThanOrEqual(DEV_PORT_RANGE.from);
+			expect(port).toBeLessThanOrEqual(DEV_PORT_RANGE.to);
+		}
 	});
 
 	it('binds the sandbox on https://127.0.0.1:<second port>, another site, and writes the site with it', async () => {

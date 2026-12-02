@@ -1037,6 +1037,38 @@ describe('P3-E5: a sponsor who leaves suspends what they sponsor, persisted by a
 		expect(listed.data?.agents[0]?.sponsorName).toBeNull();
 	});
 
+	it('#3832: a store failure part-way through agent-member-settle suspends none of them', async () => {
+		const store = new MemoryAdapter();
+		// `provider`'s own store is replaced by this one, so the agent members are put here.
+		await store.create(AGENT_MEMBER_TABLE, agentMember());
+		await store.create(AGENT_MEMBER_TABLE, agentMember({ id: OTHER, name: 'Writer' }));
+		const otherPath = `/${AGENT_MEMBER_TABLE}/${encodeURIComponent(OTHER)}`;
+		let faulted = 0;
+		// The write of the second agent member fails, after the first one's operations ran.
+		const faulty = new Proxy(store, {
+			get(target, key, receiver) {
+				if (key !== 'batch') return Reflect.get(target, key, receiver);
+				return (operations: Parameters<MemoryAdapter['batch']>[0]) => {
+					if (!operations.some((operation) => operation.path === otherPath))
+						return target.batch(operations);
+					faulted++;
+					return target.batch([
+						...operations.filter((operation) => operation.path !== otherPath),
+						{ method: 'PATCH', path: `/${AGENT_MEMBER_TABLE}/missing`, body: {} },
+					]);
+				};
+			},
+		});
+		const made = await provider({ store: faulty } as never);
+		await signIn(made.kernel, 'olu@example.com');
+		const removed = await made.kernel.call('member-remove', { member: BEA });
+		expect(removed.data).toMatchObject({ suspended: [AGENT, OTHER] });
+		await made.kernel.call('agent-member-list');
+		expect(faulted).toBeGreaterThan(0);
+		expect((await store.get<AgentMemberV1>(AGENT_MEMBER_TABLE, AGENT))?.status).toBe('active');
+		expect((await store.get<AgentMemberV1>(AGENT_MEMBER_TABLE, OTHER))?.status).toBe('active');
+	});
+
 	it('P3-E5: a members read that no longer holds a sponsor suspends their agent members too', async () => {
 		const made = await provider({ agents: [agentMember()] });
 		await signIn(made.kernel, 'olu@example.com');

@@ -23,6 +23,23 @@ export type ChromeAction =
 
 export const ACTION_EVENT = 'loam-action';
 
+/**
+ * Whether a kernel event leaves the person the shell drew for: a change of person no command made, or a sign-in or
+ * sign-out (phase 3 specification, 4.4, 6.1). A same-person membership settle marks `actorChanged` alone, and leaves
+ * the persona as it was (#3844).
+ */
+export function leavesPerson(event: {
+	personChanged?: true;
+	success: boolean;
+	mutation?: boolean;
+	command: string;
+}): boolean {
+	return (
+		event.personChanged === true ||
+		(event.success && event.mutation === true && event.command.startsWith('auth-'))
+	);
+}
+
 export function dispatchAction(target: EventTarget, detail: ChromeAction): void {
 	target.dispatchEvent(new CustomEvent(ACTION_EVENT, { detail, bubbles: true, composed: true }));
 }

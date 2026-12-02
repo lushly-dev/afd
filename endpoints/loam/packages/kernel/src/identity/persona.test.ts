@@ -213,6 +213,42 @@ describe('P3-E2: the persona commands (6.3)', () => {
 		expect((await kernel.call('appearance-get')).data).toMatchObject({ density: 'comfortable' });
 	});
 
+	it("#3844: an undo whose persona is already active again still restores the switch's appearance, and none of the persona's defaults", async () => {
+		const { kernel } = await workspace();
+		const made = await create(kernel);
+		const set = await kernel.call('persona-set', { persona: made.id });
+		expect(set.undoArgs).toEqual({
+			persona: DEFAULT_PERSONA,
+			appearance: { density: 'comfortable', theme: 'system' },
+		});
+		// The person switches back by hand first: the undo's persona is already the active one.
+		await kernel.call('persona-set', { persona: DEFAULT_PERSONA, appearance: {} });
+		await kernel.call('appearance-set', { density: 'compact', theme: 'dark' });
+		const events: KernelEvent[] = [];
+		kernel.subscribe((event) => events.push(event));
+		const undone = await kernel.call('persona-set', set.undoArgs);
+		expect(undone.success).toBe(true);
+		expect(undone.data).toEqual({ persona: DEFAULT_PERSONA, previous: DEFAULT_PERSONA });
+		expect((await kernel.call('appearance-get')).data).toMatchObject({
+			density: 'comfortable',
+			theme: 'system',
+		});
+		expect(events[0]?.personaChanged).toBeUndefined();
+		// Its own undo puts back what it replaced.
+		expect(undone.undoArgs).toEqual({
+			persona: DEFAULT_PERSONA,
+			appearance: { density: 'compact', theme: 'dark' },
+		});
+		// A persona's defaults are never applied on the way: only the fields the undo carries.
+		await kernel.call('persona-set', { persona: made.id });
+		await kernel.call('appearance-set', { theme: 'light' });
+		await kernel.call('persona-set', { persona: made.id, appearance: { density: 'comfortable' } });
+		expect((await kernel.call('appearance-get')).data).toMatchObject({
+			density: 'comfortable',
+			theme: 'light',
+		});
+	});
+
 	it("P3-E2: persona-create answers another person's id as a malformed one; only the caller's own is told apart", async () => {
 		const { kernel } = await workspace();
 		await signIn(kernel, 'bea@example.com');

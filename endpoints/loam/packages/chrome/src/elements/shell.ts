@@ -47,7 +47,7 @@ import type { StateProperty } from '../state-properties.js';
 import { applyAppearance } from '../theme.js';
 import type { MainStateV1, UrlSyncV1 } from '../url-sync.js';
 import { APP_OPEN_EVENT, SECTION_OPEN_EVENT } from './app-entry.js';
-import { ACTION_EVENT, type ChromeAction, deepActiveElement } from './events.js';
+import { ACTION_EVENT, type ChromeAction, deepActiveElement, leavesPerson } from './events.js';
 import { focusPart } from './focus.js';
 import { defineNotice } from './notice-loader.js';
 import type { LoamPalette } from './palette.js';
@@ -609,7 +609,7 @@ export class LoamShell extends FASTElement {
 			});
 		const listed = this.listsApps || this.appCount > 0;
 		// Stage B's list corrects what the boot records said (2.2), placed by the active persona's emphasis (6.2).
-		await this.#readPersona();
+		await this.#readPersona(false, true);
 		await this.rail.refresh();
 		// Before the surfaces start, so they open what the URL names rather than the persisted app.
 		await this.#url((url) => url.boot());
@@ -755,10 +755,11 @@ export class LoamShell extends FASTElement {
 
 	/**
 	 * The active persona (phase 3 specification, 6.2, 6.3): its title for the title bar and its emphasized apps for
-	 * the rail. With `announce`, a switch: the live region says so and the rail is placed again. A read that fails,
-	 * as one signed out, is `default`.
+	 * the rail. With `announce`, a switch: the live region says so and the rail is read again. A read that fails,
+	 * as one signed out, is `default`. With `refreshes`, the caller reads the rail next, so the emphasis is set
+	 * without placing the entries: the rail renders once per read (#3844).
 	 */
-	async #readPersona(announce = false): Promise<void> {
+	async #readPersona(announce = false, refreshes = false): Promise<void> {
 		const generation = ++this.#reads.persona;
 		const result = await this.kernel?.call<{
 			personas: { id: string; title: string; emphasis: { apps?: string[] } }[];
@@ -768,7 +769,7 @@ export class LoamShell extends FASTElement {
 		const listed = result?.success ? result.data : undefined;
 		const active = listed?.personas.find((persona) => persona.id === listed.active);
 		this.persona = active && active.id !== 'default' ? active.title : '';
-		this.rail.emphasis = active?.emphasis.apps ?? [];
+		this.rail.setEmphasis(active?.emphasis.apps ?? [], !announce && !refreshes);
 		if (!announce) return;
 		this.announcement = `Persona: ${active?.title ?? 'Default'}`;
 		await this.rail.refresh();
@@ -806,11 +807,8 @@ export class LoamShell extends FASTElement {
 		if (event.seq !== undefined) this.lastSeq = Math.max(this.lastSeq, event.seq);
 		if (!this.booted) return;
 		// A change of person: nothing of the leaving person's persona shows while the next one's is read (6.1; the
-		// step 5 review's I2).
-		if (
-			event.actorChanged ||
-			(event.success && event.mutation && event.command.startsWith('auth-'))
-		) {
+		// step 5 review's I2). A same-person membership settle keeps it (#3844).
+		if (leavesPerson(event)) {
 			this.persona = '';
 			this.rail.emphasis = [];
 		}
@@ -858,7 +856,7 @@ export class LoamShell extends FASTElement {
 			// Another person's persona: their title, and their emphasis, read before the rail's re-read (4.4, 6.1).
 			// A shell that booted signed out listed no app, so stage B loaded no surfaces: the first person to sign
 			// in on the page, whose re-read lists their apps, has them load now, as a boot signed in does (#3110).
-			void this.#readPersona()
+			void this.#readPersona(false, true)
 				.then(() => this.rail.refresh())
 				.then(() => this.#appsListed())
 				.catch(reportError);

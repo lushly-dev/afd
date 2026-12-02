@@ -582,17 +582,30 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 			handler: (input, context) => serial(() => definition.handler(input, context)),
 		});
 
-	/** The whole record, put as one write: a field cleared is gone, which a patch would keep (8.1). */
-	const write = async (record: AgentMemberV1) => {
-		// The store's `PUT` merges, so the row is deleted and put again in one atomic batch.
-		const path = `/${AGENT_MEMBER_TABLE}/${encodeURIComponent(record.id)}`;
-		const { summary } = await store.batch([
-			{ method: 'DELETE', path },
-			{ method: 'PUT', path, body: record },
-		]);
-		if (summary.failed > 0) throw new Error(`The store could not write '${record.id}'`);
-		cache.put(record);
+	/**
+	 * Whole records, put as one atomic batch: a field cleared is gone, which a patch would keep (8.1), and a store
+	 * failure part-way writes none of them (#3832).
+	 */
+	const writeAll = async (records: AgentMemberV1[]) => {
+		if (records.length === 0) return;
+		// The store's `PUT` merges, so each row is deleted and put again.
+		const { summary } = await store.batch(
+			records.flatMap((record) => {
+				const path = `/${AGENT_MEMBER_TABLE}/${encodeURIComponent(record.id)}`;
+				return [
+					{ method: 'DELETE' as const, path },
+					{ method: 'PUT' as const, path, body: record },
+				];
+			})
+		);
+		if (summary.failed > 0)
+			throw new Error(
+				`The store could not write '${records.map((record) => record.id).join("', '")}'`
+			);
+		for (const record of records) cache.put(record);
 	};
+	/** The whole record, put as one write. */
+	const write = (record: AgentMemberV1) => writeAll([record]);
 	/** `agu_` and 20 of `[a-z0-9]` from the command's random, so a replay reproduces it. */
 	const undoId = (context: CommandContext): string => {
 		const draw = () => (context.random?.next() ?? Math.random()).toString(36).slice(2);
@@ -1125,20 +1138,21 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 			additionalProperties: false,
 		},
 		async handler(input, context) {
-			const suspended: string[] = [];
+			const records = new Map<string, AgentMemberV1>();
 			for (const { agent, suspended: why } of input.agents) {
 				const before = await recordOf(agent);
-				if (!before || before.status === 'suspended') continue;
+				if (!before || before.status === 'suspended' || records.has(agent)) continue;
 				// Who changed it stays as it was: the kernel's settle is no one's action (8.3).
-				await write({
+				records.set(agent, {
 					...before,
 					status: 'suspended',
 					suspended: why,
 					updatedAt: kit.callNow(context),
 				});
-				suspended.push(agent);
 			}
-			return kit.success({ suspended });
+			// One batch, so a store failure part-way leaves no agent suspended and another not (#3832).
+			await writeAll([...records.values()]);
+			return kit.success({ suspended: [...records.keys()] });
 		},
 	});
 

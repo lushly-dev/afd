@@ -1200,14 +1200,8 @@ export async function createKernelParts(
 		// Live revocation of agent-member delegations on committed membership/project/agent changes (9.5, T41, D179).
 		const revoking = event.success ? lateParts?.copilot.onCommitted?.(name) : undefined;
 		if (revoking) await revoking;
-		// A change of person stops every copilot turn and removes its runtimes (phase 5 specification, 3.2). A `local`
-		// deployment marks no `actorChanged` (its records are everyone's), yet its person changes on a sign-in or a
-		// sign-out, which phase 5's step 2 decided to treat the same way: any that succeeds stops the copilot.
-		if (
-			event.actorChanged ||
-			(event.success && (name === 'auth-sign-in' || name === 'auth-sign-out'))
-		)
-			void lateParts?.copilot.stopAll('session-changed');
+		// A change of person stops the copilot and discovers the mounted instances again (phase 5's 3.2, #3834).
+		lateParts?.sessionChanged(event, person);
 		// After journaling, and never in the journal's copy. A person's or agent's call only: a seq counts
 		// every app's calls, which a view must not see, and a handler may return a nested result as its own.
 		return seq === undefined || fields.caller !== undefined

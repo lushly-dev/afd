@@ -66,8 +66,21 @@ export class RailBands {
 		return this.#emphasis;
 	}
 	set emphasis(apps: readonly string[]) {
+		this.setEmphasis(apps, true);
+	}
+
+	/**
+	 * Sets the emphasized apps, placing the entries again from the last read only with `render`: a caller that reads the
+	 * rail again next passes `false`, so the rail renders once (#3844). The same apps render nothing.
+	 */
+	setEmphasis(apps: readonly string[], render: boolean): void {
+		if (
+			apps.length === this.#emphasis.length &&
+			apps.every((app, at) => app === this.#emphasis[at])
+		)
+			return;
 		this.#emphasis = apps;
-		if (this.#state) this.render(this.#list, this.#state);
+		if (render && this.#state) this.render(this.#list, this.#state);
 	}
 
 	constructor(shell: LoamShell) {

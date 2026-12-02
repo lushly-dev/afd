@@ -1115,6 +1115,8 @@ export async function createLateParts(
 		} as ZodCommandDefinition);
 	}
 	byName.set('section-get', editor.sectionGet(byName.get('section-get') as ZodCommandDefinition));
+	/** `startInstances` ran: the chrome started the mounted instances, so a change of person discovers them again. */
+	let instancesStarted = false;
 	const parts: LateParts = {
 		shell: [
 			...SHELL_COMMAND_NAMES.map((name) => byName.get(name) as ZodCommandDefinition),
@@ -1335,7 +1337,23 @@ export async function createLateParts(
 			}
 		},
 		setPacks: packs.setLoaded,
+		sessionChanged(event, person) {
+			// A change of person stops every copilot turn and removes its runtimes (phase 5 specification, 3.2). A `local`
+			// deployment marks no `actorChanged` (its records are everyone's), yet its person changes on a sign-in or a
+			// sign-out, which phase 5's step 2 decided to treat the same way: any that succeeds stops the copilot.
+			if (
+				event.actorChanged ||
+				(event.success && (event.command === 'auth-sign-in' || event.command === 'auth-sign-out'))
+			)
+				void copilot.stopAll('session-changed');
+			// Another person signed in: the mounted instances are discovered again, for them, once the chrome has started
+			// them; a signed-out page's discovery is refused before any request (#3834), so a sign-out runs none. A shell
+			// whose surfaces had not started yet starts them on the re-read that lists its apps (#3110).
+			if (event.personChanged && instancesStarted && person() !== undefined)
+				parts.startInstances().catch(reportLate);
+		},
 		async startInstances() {
+			instancesStarted = true;
 			const instances = deps.apps().mountedInstances();
 			const fields = deps.instanceFields ?? {};
 			await Promise.all(

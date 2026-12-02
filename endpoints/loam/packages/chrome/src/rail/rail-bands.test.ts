@@ -75,3 +75,40 @@ describe('RailBands: the live region (7.8)', () => {
 		expect(shell.announcement).toBe('No project');
 	});
 });
+
+describe('RailBands: the persona emphasis renders once per read (#3844)', () => {
+	async function counted() {
+		const rail = new RailBands(shellAt(null) as unknown as LoamShell);
+		await rail.refresh();
+		let renders = 0;
+		const render = rail.render.bind(rail);
+		rail.render = (...args: Parameters<typeof render>) => {
+			renders++;
+			render(...args);
+		};
+		return { rail, renders: () => renders };
+	}
+
+	it('places the entries at once when set, as a change of person clears it (I2)', async () => {
+		const { rail, renders } = await counted();
+		rail.emphasis = ['tracker'];
+		expect(renders()).toBe(1);
+	});
+
+	it('renders nothing for the same apps again', async () => {
+		const { rail, renders } = await counted();
+		rail.emphasis = ['tracker'];
+		rail.emphasis = ['tracker'];
+		rail.setEmphasis(['tracker'], true);
+		expect(renders()).toBe(1);
+	});
+
+	it('set for a read that follows, renders only with the read', async () => {
+		const { rail, renders } = await counted();
+		rail.setEmphasis(['tracker'], false);
+		expect(renders()).toBe(0);
+		expect(rail.emphasis).toEqual(['tracker']);
+		await rail.refresh();
+		expect(renders()).toBe(1);
+	});
+});

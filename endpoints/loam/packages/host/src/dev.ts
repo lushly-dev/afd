@@ -112,6 +112,31 @@ function portTaken(port: number, which: string, source: PortSource): HostError {
 	]);
 }
 
+/**
+ * Where a free port the profile will record is drawn from: below every default ephemeral range (Linux from 32768,
+ * macOS and Windows from 49152), so no outbound socket or `listen(0)` elsewhere is handed it between runs and the
+ * next run finds it taken (#3823).
+ */
+export const DEV_PORT_RANGE = { from: 20_000, to: 32_767 } as const;
+/** How many ports of {@link DEV_PORT_RANGE} are tried before the system picks one. */
+const DEV_PORT_TRIES = 8;
+
+/** Binds a free port the profile will record: one of {@link DEV_PORT_RANGE} at random, else one the system picks. */
+async function bindFree(server: Server): Promise<void> {
+	const span = DEV_PORT_RANGE.to - DEV_PORT_RANGE.from + 1;
+	for (let tried = 0; tried < DEV_PORT_TRIES; tried++) {
+		const port = DEV_PORT_RANGE.from + Math.floor(Math.random() * span);
+		try {
+			await bindServer(server, '127.0.0.1', port);
+			return;
+		} catch (cause) {
+			const code = (cause as NodeJS.ErrnoException).code;
+			if (code !== 'EADDRINUSE' && code !== 'EACCES') throw cause;
+		}
+	}
+	await bindServer(server, '127.0.0.1', 0);
+}
+
 async function bindRecorded(
 	server: Server,
 	port: number,
@@ -119,7 +144,8 @@ async function bindRecorded(
 	which: string
 ): Promise<number> {
 	try {
-		await bindServer(server, '127.0.0.1', port);
+		if (port === 0) await bindFree(server);
+		else await bindServer(server, '127.0.0.1', port);
 	} catch (cause) {
 		if ((cause as NodeJS.ErrnoException).code === 'EADDRINUSE' && source !== null)
 			throw portTaken(port, which, source);

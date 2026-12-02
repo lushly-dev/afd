@@ -123,6 +123,36 @@ describe("P6-E5: the relay's state (8.1 steps 15 to 17)", () => {
 		expect(relay.cancel('bea', 'work', 's1', 3)).toBe(false);
 	});
 
+	// The `first` order pins what the old map already did right (it kept the later controller); `second` is #3835's.
+	for (const order of ['first', 'second'] as const)
+		it(`#3835: two in flight with one id on one binding are each cancelled, the ${order} one landing first`, () => {
+			const { relay } = state();
+			const flight = { person: 'bea', instance: 'work', binding: 's1', id: 7 };
+			const first = new AbortController();
+			const second = new AbortController();
+			const landFirst = relay.fly(flight, first);
+			const landSecond = relay.fly(flight, second);
+			// One landing leaves the other's entry, whichever started first.
+			(order === 'first' ? landFirst : landSecond)();
+			expect(relay.cancel('bea', 'work', 's1', 7)).toBe(true);
+			const [landed, running] = order === 'first' ? [first, second] : [second, first];
+			expect(running.signal.aborted).toBe(true);
+			expect(landed.signal.aborted).toBe(false);
+			(order === 'first' ? landSecond : landFirst)();
+			expect(relay.cancel('bea', 'work', 's1', 7)).toBe(false);
+		});
+
+	it('#3835: a cancellation aborts both requests in flight with its id, in either start order', () => {
+		const { relay } = state();
+		const flight = { person: 'bea', instance: 'work', binding: 's1', id: 'x' };
+		const first = new AbortController();
+		const second = new AbortController();
+		relay.fly(flight, first);
+		relay.fly(flight, second);
+		expect(relay.cancel('bea', 'work', 's1', 'x')).toBe(true);
+		expect([first.signal.aborted, second.signal.aborted]).toEqual([true, true]);
+	});
+
 	it('P6-E5: `close()` ends every binding upstream', async () => {
 		const { relay, ended } = state();
 		relay.bind('a', 'bea', 'work');

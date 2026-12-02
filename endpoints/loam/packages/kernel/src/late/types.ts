@@ -178,6 +178,11 @@ export interface LateParts {
 	readApps(): Promise<AppsLoad | { unavailable: string }>;
 	/** Install stage-B loaded agent packs (phase 5 spec 9.6). */
 	setPacks(items: readonly import('../apps/packs-loader.js').LoadedPackData[]): void;
+	/**
+	 * After each call's event: a change of person stops the copilot, and once the instances have started, a person signed
+	 * in discovers them again (#3834). `person` reads the person signed in now.
+	 */
+	sessionChanged(event: KernelEvent, person: () => string | undefined): void;
 	/** `app-instance-refresh` for each mounted instance (13). */
 	startInstances(): Promise<void>;
 	/** Stage B's journaled boot work (deployment apply, trash expiry, settles; skipped in replay). */

@@ -178,6 +178,7 @@ describe('P3-E4: a session ends with no command (#854, #864)', () => {
 		// Its event says the person changed and the restricted project was left, so every section re-reads.
 		expect(events.find((event) => event.command === 'session-settle')).toMatchObject({
 			actorChanged: true,
+			personChanged: true,
 			mutation: true,
 			scopeChanged: { to: WORKSPACE, reason: 'actor' },
 		});
@@ -225,6 +226,7 @@ describe('P3-E4: a session ends with no command (#854, #864)', () => {
 		expect(overlays.data?.overlays).toEqual([]);
 		expect(events.find((event) => event.command === 'session-settle')).toMatchObject({
 			actorChanged: true,
+			personChanged: true,
 			mainChanged: 'push',
 		});
 		expect((await replayProvider(await journalOf(made))).report.diverged).toBe(false);

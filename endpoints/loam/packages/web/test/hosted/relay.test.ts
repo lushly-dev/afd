@@ -167,14 +167,33 @@ async function signedIn(email: string): Promise<ShellPage> {
 	expect(answer.success, JSON.stringify(answer.error)).toBe(true);
 	for (const cookie of await page.context.cookies(host.origin))
 		if (cookie.value.length >= 16) seenSecrets.add(cookie.value);
-	// The shell's first discovery ran signed out, after first paint, and the kernel refused it before any request; a
-	// sign-in in the page does not discover again (a follow-up), so the person's discovery is the console's refresh.
-	for (const instance of INSTANCES)
-		await kernelCall(page.page, 'app-instance-refresh', { instance });
+	// A shell that boots signed out lists no app, so its surfaces start on the sign-in's re-read (#3110), whose discovery
+	// runs as this person; a shell whose surfaces had started discovers again on the change of person (#3834). Either
+	// way no refresh from the page is needed: each instance leaves `loading`.
+	await untilDiscovered(page.page);
 	return page;
 }
 
 const INSTANCES = ['team', 'vaulted', 'grouped', 'hostile', 'legacy', 'scopes'] as const;
+
+/** Until no instance is `loading`: the sign-in's own discovery has run for each (#3834). */
+async function untilDiscovered(page: Page, timeoutMs = 45_000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		const listed = (await kernelCall(page, 'app-instance-list')) as {
+			data?: { instances: { instance: string; state: string }[] };
+		};
+		const loading = INSTANCES.filter(
+			(instance) =>
+				(listed.data?.instances.find((row) => row.instance === instance)?.state ?? 'loading') ===
+				'loading'
+		);
+		if (loading.length === 0) return;
+		if (Date.now() > deadline)
+			throw new Error(`Still loading after the sign-in: ${loading.join(', ')}`);
+		await page.waitForTimeout(100);
+	}
+}
 
 const call = async <T = unknown>(page: ShellPage, name: string, input: unknown = {}) =>
 	(await kernelCall(page.page, name, input)) as Result<T>;

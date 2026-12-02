@@ -66,7 +66,12 @@ let browser: Browser;
 let directory: string;
 let team: Fixture;
 let legacy: Awaited<ReturnType<typeof startLegacyFixture>>;
-/** Bea's shell, which discovers `team`; Olu and Cai make raw requests only, so neither holds a binding of the shell's. */
+/**
+ * Bea's shell, whose calls go to `team`. Each in-shell sign-in (Olu's, Cai's and Bea's) discovers `team` and `legacy` for
+ * that person (#3110's re-read), so their discoveries run beside the cases; each case's own requests are told apart by session or
+ * JSON-RPC id. A shell discovery's legacy binding stays, counting toward that person's four, until the relay ends it on idle or
+ * evicts it.
+ */
 let bea: ShellPage;
 let olu: ShellPage;
 let cai: ShellPage;
@@ -109,8 +114,7 @@ beforeAll(async () => {
 	cai = await signedIn('cai@acme.example');
 	bea = await signedIn('bea@acme.example');
 	ids.bea = (await call<{ id: string }>(bea, 'account-get')).data?.id as string;
-	// Bea's discovery, as the console's refresh runs it (`relay.test.ts`'s deviation 8): her shell's calls go to `team`.
-	await kernelCall(bea.page, 'app-instance-refresh', { instance: 'team' });
+	// Bea's sign-in discovers `team` for her (the re-read's start, #3110): her shell's calls go to it.
 	await untilInstance(bea.page, 'team', 'ready', 30_000);
 }, 240_000);
 

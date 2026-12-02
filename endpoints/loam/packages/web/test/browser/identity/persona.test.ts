@@ -233,6 +233,52 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 		await page.emulateMedia({ forcedColors: 'none' });
 	});
 
+	it('#3844: a persona switch renders the rail once, and the same emphasis again renders nothing', async () => {
+		const shell = await openShell(browser, site.root);
+		opened.push(shell);
+		const { page } = shell;
+		const made = (await kernelCall(page, 'persona-create', {
+			title: 'Counter',
+			emphasis: { apps: ['tally'] },
+		})) as { data: { id: string } };
+		await settle(page);
+		// Each render of the rail's entries, counted from here.
+		await page.evaluate(() => {
+			const rail = (
+				document.querySelector('loam-shell') as unknown as {
+					rail: { render(...args: unknown[]): void };
+				}
+			).rail;
+			const render = rail.render.bind(rail);
+			(window as unknown as { renders: number }).renders = 0;
+			rail.render = (...args: unknown[]) => {
+				(window as unknown as { renders: number }).renders++;
+				render(...args);
+			};
+		});
+		const renders = () => page.evaluate(() => (window as unknown as { renders: number }).renders);
+		await kernelCall(page, 'persona-set', { persona: made.data.id });
+		await settle(page);
+		await page.waitForFunction(() =>
+			document
+				.querySelector('loam-shell')
+				?.shadowRoot?.querySelector('loam-rail')
+				?.shadowRoot?.querySelector('loam-app-entry[instance="tally"][emphasized]')
+		);
+		await page.waitForTimeout(200);
+		expect(await renders()).toBe(1);
+		// The same emphasis set again, as a later read of the same persona sets it: the setter renders nothing.
+		await page.evaluate(() => {
+			(window as unknown as { renders: number }).renders = 0;
+			(
+				document.querySelector('loam-shell') as unknown as {
+					rail: { emphasis: readonly string[] };
+				}
+			).rail.emphasis = ['tally'];
+		});
+		expect(await renders()).toBe(0);
+	});
+
 	it("P3-E2: a change of person never shows the leaving person's persona in the title bar or the rail", async () => {
 		const shell = await openShell(browser, site.root);
 		opened.push(shell);

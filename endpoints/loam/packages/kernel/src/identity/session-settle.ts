@@ -786,7 +786,10 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 				}
 			}
 			if (changed || input.reason === 'membership') {
-				deps.scope.note(context.traceId, { actorChanged: true });
+				deps.scope.note(
+					context.traceId,
+					changed ? { actorChanged: true, personChanged: true } : { actorChanged: true }
+				);
 			}
 			return kit.success({ person: input.person, left });
 		},
@@ -891,7 +894,7 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 					if (person !== from) {
 						if (deps.personal) {
 							await change(person, call);
-							deps.scope.note(call.traceId, { actorChanged: true });
+							deps.scope.note(call.traceId, { actorChanged: true, personChanged: true });
 						} else {
 							// `local` mode's records are everyone's: only the drafts move (4.5), and the persona the
 							// next person's calls carry (6.1), read.

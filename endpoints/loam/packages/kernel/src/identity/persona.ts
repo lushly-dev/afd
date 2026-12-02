@@ -518,24 +518,30 @@ export function createPersona(deps: PersonaDeps) {
 			const held = input.persona === DEFAULT_PERSONA ? undefined : await own(person, input.persona);
 			if (input.persona !== DEFAULT_PERSONA && !held) return notFound();
 			const previous = await activeOf(person);
-			// Choosing the active persona again changes nothing, its appearance included (the step 5 review's I4).
-			if (previous === input.persona) return kit.success({ persona: input.persona, previous });
+			// Choosing the active persona again changes nothing, its appearance included (the step 5 review's I4), but an
+			// undo's `appearance` is still applied, with none of the persona's defaults, when it switches back to the
+			// active one (#3844).
+			const same = previous === input.persona;
 			// A persona's density and theme, through `appearance-set`'s own code, in this call (6.2); `appearance`, which
 			// an undo passes, is what the switch it undoes replaced, and wins.
-			const { density, theme } = held?.defaults ?? {};
+			const { density, theme } = (same ? undefined : held?.defaults) ?? {};
 			const patch = {
 				...(density !== undefined ? { density } : {}),
 				...(theme !== undefined ? { theme } : {}),
 				...input.appearance,
 			};
+			const changes = Object.keys(patch).length > 0;
+			if (same && !changes) return kit.success({ persona: input.persona, previous });
 			let replaced: Record<string, unknown> | undefined;
-			if (Object.keys(patch).length > 0) {
+			if (changes) {
 				const applied = await deps.appearance(patch, context);
 				if (!applied.success) return applied as CommandResult<never>;
 				replaced = applied.undoArgs;
 			}
-			await activate(person, input.persona, kit.callNow(context));
-			deps.scope.note(context.traceId, { personaChanged: true });
+			if (!same) {
+				await activate(person, input.persona, kit.callNow(context));
+				deps.scope.note(context.traceId, { personaChanged: true });
+			}
 			// The undo switches back and restores the appearance this switch replaced (6.3, amended in step 5).
 			return kit.success(
 				{ persona: input.persona, previous },
