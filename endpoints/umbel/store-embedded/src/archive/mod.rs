@@ -4,25 +4,27 @@
 //! `export.rs` writes a snapshot's items, `import.rs` reads them into an empty space, and
 //! `time.rs` parses the archive's timestamps.
 
-mod checks;
+pub(crate) mod checks;
 mod export;
 mod import;
 mod lane;
 
+pub(crate) use checks::cleanup_interrupted_import;
 use export::{
     export_changes, export_documents, export_graph, export_memory_changes, export_memory_erasures,
     export_memory_items, export_memory_keys, export_memory_receipts, export_records,
 };
-pub(crate) use import::import_items;
+pub use import::EmbeddedImportReport;
+pub(crate) use import::{import_archive_verified, import_items, import_items_with_keys};
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Value, json};
 use umbel_store::archive::{
-    ArchiveHeads, ArchiveItem, MemoryArchiveState, archive_digest, content_digest,
+    ArchiveDigestHasher, ArchiveHeads, ArchiveItem, ContentDigestHasher, MemoryArchiveState,
+    base64url_decode,
 };
 use umbel_store::{ContentHash, SpaceSnapshot, StoreError, canonical_json};
 
@@ -55,9 +57,38 @@ impl EmbeddedSpaceSnapshot {
         space: &str,
         options: StoreOptions,
     ) -> Result<Self, StoreError> {
+        Self::open_inner(space_dir, space, options, false)
+    }
+
+    /// Pin a read-only WAL snapshot while `meta.import_in_progress` is still active and
+    /// `move.lock` is held exclusively by the importer (for post-import digest verification
+    /// with zero concurrent-write window).
+    pub(crate) fn open_pinned_for_verify(
+        space_dir: &Path,
+        space: &str,
+        options: StoreOptions,
+    ) -> Result<Self, StoreError> {
+        Self::open_inner(space_dir, space, options, true)
+    }
+
+    fn open_inner(
+        space_dir: &Path,
+        space: &str,
+        options: StoreOptions,
+        allow_import_mark: bool,
+    ) -> Result<Self, StoreError> {
         umbel_store::blocking::check()?;
         check_not_retired_dir(space_dir)?;
         let timeout = Duration::from_millis(options.lock_timeout_ms);
+        // Public snapshot creation holds the shared space lock across pinning `store.sqlite3`,
+        // checking `meta.import_in_progress`, and pinning `memory.sqlite3`, so a concurrent import
+        // cannot commit between the two pins and produce a torn backup. The importer's private
+        // verification path (`allow_import_mark == true`) already holds the exclusive lock.
+        let _move_lock = if !allow_import_mark {
+            Some(lock_space_shared(space_dir, timeout)?)
+        } else {
+            None
+        };
         let store_path = space_dir.join(STORE_DIR).join(DATABASE_FILE);
         let store_conn = open_readonly(&store_path, timeout)?;
         // Pin the WAL snapshot immediately with a read statement inside `BEGIN DEFERRED`.
@@ -69,7 +100,17 @@ impl EmbeddedSpaceSnapshot {
                 r.get(0)
             })
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        check_not_retired(&store_conn, space_dir).map_err(StoreError::from)?;
+        if allow_import_mark {
+            if let Some(mark) =
+                crate::move_state::read_meta_retired(&store_conn).map_err(StoreError::from)?
+            {
+                return Err(StoreError::Retired {
+                    to: Some(mark.target_backend),
+                });
+            }
+        } else {
+            check_not_retired(&store_conn, space_dir).map_err(StoreError::from)?;
+        }
         let store_id = read_store_id(&store_conn)
             .map_err(StoreError::from)?
             .ok_or_else(|| StoreError::Corrupt("the store has no store_id recorded".to_owned()))?;
@@ -128,35 +169,16 @@ impl EmbeddedSpaceSnapshot {
             keys,
         })
     }
-
-    fn collect_items(&self) -> Result<Vec<ArchiveItem>, StoreError> {
-        let mut items = Vec::new();
-        self.export(&mut |item| {
-            items.push(item);
-            Ok(())
-        })?;
-        Ok(items)
-    }
 }
 
-impl SpaceSnapshot for EmbeddedSpaceSnapshot {
-    fn heads(&self) -> ArchiveHeads {
-        self.heads
-    }
-
-    fn store_id(&self) -> &str {
-        &self.store_id
-    }
-
-    fn export(
+impl EmbeddedSpaceSnapshot {
+    /// Stream every item when the caller ALREADY holds `move.lock` exclusively (used to verify
+    /// post-import digests before releasing the import write exclusion).
+    pub(crate) fn export_unlocked(
         &self,
         sink: &mut dyn FnMut(ArchiveItem) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
-        // Retire takes `move.lock` exclusively and writes `moved.json` before it destroys
-        // anything, so an export holding it shared either finishes first or sees the space
-        // retired: a snapshot opened before a retire never streams after it returns.
-        let _move_lock = lock_space_shared(&self.space_dir, self.lock_timeout)?;
         check_not_retired_dir(&self.space_dir)?;
         export_documents(&self.store_conn, sink)?;
         export_records(&self.store_conn, sink)?;
@@ -174,81 +196,126 @@ impl SpaceSnapshot for EmbeddedSpaceSnapshot {
         Ok(())
     }
 
+    pub(crate) fn archive_digest_unlocked(&self) -> Result<ContentHash, StoreError> {
+        umbel_store::blocking::check()?;
+        let mut hasher = ArchiveDigestHasher::new();
+        self.export_unlocked(&mut |item| hasher.push(&item))?;
+        Ok(hasher.finish())
+    }
+
+    pub(crate) fn content_digest_unlocked(&self) -> Result<ContentHash, StoreError> {
+        umbel_store::blocking::check()?;
+        let mut hasher = ContentDigestHasher::new();
+        let mut loaded_keys: Option<keys::Keys> = None;
+        self.export_unlocked(&mut |item| {
+            let plaintext_hash = match &item {
+                ArchiveItem::Memory {
+                    id,
+                    version,
+                    state: MemoryArchiveState::Live,
+                    metadata,
+                    sealed,
+                    ..
+                } => {
+                    let sid = self.memory_store_id.as_deref().ok_or_else(|| {
+                        StoreError::Corrupt(
+                            "live memory exported without a memory store_id".to_owned(),
+                        )
+                    })?;
+                    if loaded_keys.is_none() {
+                        let loaded = self
+                            .keys
+                            .with(sid, |kc| keys::all(kc))
+                            .map_err(StoreError::from)?;
+                        loaded_keys = Some(loaded);
+                    }
+                    let all_keys = loaded_keys.as_ref().ok_or_else(|| {
+                        StoreError::Corrupt("memory keys failed to load".to_owned())
+                    })?;
+                    let key = all_keys.require(id).map_err(StoreError::from)?;
+                    let owner = metadata
+                        .get("owner")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            StoreError::Corrupt(format!("memory `{id}` missing owner"))
+                        })?;
+                    let body_b64 = sealed.get("body").ok_or_else(|| {
+                        StoreError::Corrupt(format!("memory `{id}` missing sealed.body"))
+                    })?;
+                    let body_blob = base64url_decode(body_b64)?;
+                    let body_plain = Seal {
+                        space: &self.space,
+                        id,
+                        owner,
+                        part: Part::Body,
+                    }
+                    .open(key, &body_blob)?;
+                    let body_val: Value = serde_json::from_slice(&body_plain)
+                        .map_err(|_| StoreError::SealInvalid { id: id.clone() })?;
+                    let version_val: Value = match sealed.get("version") {
+                        Some(b64) => {
+                            let blob = base64url_decode(b64)?;
+                            let plain = Seal {
+                                space: &self.space,
+                                id,
+                                owner,
+                                part: Part::Version(*version),
+                            }
+                            .open(key, &blob)?;
+                            serde_json::from_slice(&plain)
+                                .map_err(|_| StoreError::SealInvalid { id: id.clone() })?
+                        }
+                        None => Value::Null,
+                    };
+                    let canonical = canonical_json(&json!({
+                        "body": body_val,
+                        "version": version_val,
+                    }));
+                    Some(ContentHash::of(canonical.as_bytes()))
+                }
+                _ => None,
+            };
+            hasher.push(&item, plaintext_hash)
+        })?;
+        Ok(hasher.finish())
+    }
+}
+
+impl SpaceSnapshot for EmbeddedSpaceSnapshot {
+    fn heads(&self) -> ArchiveHeads {
+        self.heads
+    }
+
+    fn store_id(&self) -> &str {
+        &self.store_id
+    }
+
+    fn memory_store_id(&self) -> Option<&str> {
+        self.memory_store_id.as_deref()
+    }
+
+    fn export(
+        &self,
+        sink: &mut dyn FnMut(ArchiveItem) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        // Retire takes `move.lock` exclusively and writes `moved.json` before it destroys
+        // anything, so an export holding it shared either finishes first or sees the space
+        // retired: a snapshot opened before a retire never streams after it returns.
+        let _move_lock = lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.export_unlocked(sink)
+    }
+
     fn archive_digest(&self) -> Result<ContentHash, StoreError> {
         umbel_store::blocking::check()?;
-        let items = self.collect_items()?;
-        archive_digest(&items)
+        let _move_lock = lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.archive_digest_unlocked()
     }
 
     fn content_digest(&self) -> Result<ContentHash, StoreError> {
         umbel_store::blocking::check()?;
-        let items = self.collect_items()?;
-        let mut plaintext_hashes: HashMap<(String, u32), ContentHash> = HashMap::new();
-        if let (Some(mem_conn), Some(sid)) = (&self.memory_conn, &self.memory_store_id) {
-            let has_live = items.iter().any(|item| {
-                matches!(
-                    item,
-                    ArchiveItem::Memory {
-                        state: MemoryArchiveState::Live,
-                        ..
-                    }
-                )
-            });
-            if has_live {
-                self.keys
-                    .with(sid, |kc| {
-                        let all_keys = keys::all(kc)?;
-                        let mut stmt = mem_conn.prepare(
-                            "SELECT r.id, r.owner, r.sealed, v.record_version, v.sealed
-                             FROM records r JOIN versions v ON v.id = r.id
-                             ORDER BY r.id, v.record_version",
-                        )?;
-                        let mut rows = stmt.query([])?;
-                        while let Some(row) = rows.next()? {
-                            let id: String = row.get(0)?;
-                            let owner: String = row.get(1)?;
-                            let body_blob: Vec<u8> = row.get(2)?;
-                            let version: u32 = row.get(3)?;
-                            let version_blob: Option<Vec<u8>> = row.get(4)?;
-                            let key = all_keys.require(&id)?;
-                            let body_plain = Seal {
-                                space: &self.space,
-                                id: &id,
-                                owner: &owner,
-                                part: Part::Body,
-                            }
-                            .open(key, &body_blob)?;
-                            let body_val: Value = serde_json::from_slice(&body_plain)
-                                .map_err(|_| StoreError::SealInvalid { id: id.clone() })?;
-                            let version_val: Value = match version_blob {
-                                Some(blob) => {
-                                    let plain = Seal {
-                                        space: &self.space,
-                                        id: &id,
-                                        owner: &owner,
-                                        part: Part::Version(version),
-                                    }
-                                    .open(key, &blob)?;
-                                    serde_json::from_slice(&plain)
-                                        .map_err(|_| StoreError::SealInvalid { id: id.clone() })?
-                                }
-                                None => Value::Null,
-                            };
-                            let canonical = canonical_json(&json!({
-                                "body": body_val,
-                                "version": version_val,
-                            }));
-                            plaintext_hashes
-                                .insert((id, version), ContentHash::of(canonical.as_bytes()));
-                        }
-                        Ok(())
-                    })
-                    .map_err(StoreError::from)?;
-            }
-        }
-        content_digest(&items, |id, version| {
-            Ok(plaintext_hashes.get(&(id.to_owned(), version)).cloned())
-        })
+        let _move_lock = lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        self.content_digest_unlocked()
     }
 }
 
@@ -265,7 +332,14 @@ fn open_readonly(path: &Path, timeout: Duration) -> Result<Connection, StoreErro
 
 /// Whether `store.sqlite3` inside `tx` holds zero documents, records, changes, nodes and edges.
 pub(crate) fn is_store_tx_empty(conn: &Connection) -> Result<bool, Fail> {
-    for table in ["documents", "records", "changes", "nodes", "edges"] {
+    for table in [
+        "documents",
+        "records",
+        "record_kinds",
+        "changes",
+        "nodes",
+        "edges",
+    ] {
         let count: i64 =
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
         if count > 0 {
@@ -288,8 +362,27 @@ pub(crate) fn is_memory_empty(path: &Path, options: StoreOptions) -> Result<bool
             |r| r.get(0),
         )
         .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    let user_version: u32 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    if user_version > crate::memory::schema::MEMORY_SCHEMA_VERSION {
+        return Err(StoreError::VersionUnsupported {
+            found: user_version,
+            supported: crate::memory::schema::MEMORY_SCHEMA_VERSION,
+        });
+    }
     if !has_meta {
-        return Ok(true);
+        if user_version != 0 {
+            return Err(StoreError::Corrupt(format!(
+                "existing memory.sqlite3 has no meta table but user_version {user_version}"
+            )));
+        }
+        return Ok(!checks::has_non_sqlite_objects(&conn)?);
+    }
+    if user_version == 0 {
+        return Err(StoreError::Corrupt(
+            "existing memory.sqlite3 has meta table but user_version 0".to_owned(),
+        ));
     }
     for table in [
         "records",
@@ -316,6 +409,39 @@ fn enum_to_text<T: serde::Serialize>(value: &T) -> Result<String, StoreError> {
             "enum did not serialize to string".to_owned(),
         )),
     }
+}
+
+/// Check whether both `store.sqlite3` and `memory.sqlite3` under `space_dir` are empty (or
+/// absent) without creating or provisioning either file. Any interrupted multi-DB import
+/// (`meta.import_in_progress`) is cleaned up first.
+///
+/// # Errors
+/// [`StoreError::Retired`], [`StoreError::Busy`], [`StoreError::Corrupt`], or [`StoreError::Io`].
+pub fn is_space_empty_readonly(
+    space_dir: &Path,
+    options: StoreOptions,
+) -> Result<bool, StoreError> {
+    umbel_store::blocking::check()?;
+    check_not_retired_dir(space_dir)?;
+    cleanup_interrupted_import(space_dir, options)?;
+    let store_dir = space_dir.join(STORE_DIR);
+    let store_path = store_dir.join(DATABASE_FILE);
+    if store_path.is_file() {
+        let conn = open_readonly(&store_path, Duration::from_millis(options.lock_timeout_ms))?;
+        check_not_retired(&conn, space_dir).map_err(StoreError::from)?;
+        let has_changes: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'changes')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        if has_changes && !is_store_tx_empty(&conn).map_err(StoreError::from)? {
+            return Ok(false);
+        }
+    }
+    let mem_path = store_dir.join(MEMORY_FILE);
+    Ok(!mem_path.is_file() || is_memory_empty(&mem_path, options)?)
 }
 
 /// Path helper used by `admin.rs`.

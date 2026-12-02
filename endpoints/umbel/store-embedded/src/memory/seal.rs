@@ -60,6 +60,96 @@ impl Drop for RecordKey {
     }
 }
 
+/// A 32-byte per-record key exchanged in process during cross-backend archive restore.
+///
+/// Overwritten with zeros on drop and redacted in [`std::fmt::Debug`] so key bytes are never
+/// logged or displayed.
+pub struct RawRecordKey([u8; KEY_BYTES]);
+
+impl RawRecordKey {
+    /// Wrap a 32-byte key array.
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; KEY_BYTES]) -> Self {
+        Self(bytes)
+    }
+
+    /// Borrow the 32-byte key material for in-process wrapping or sealing.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; KEY_BYTES] {
+        &self.0
+    }
+
+    pub(crate) fn to_record_key(&self) -> RecordKey {
+        RecordKey(self.0)
+    }
+}
+
+impl std::fmt::Debug for RawRecordKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RawRecordKey([REDACTED])")
+    }
+}
+
+impl Drop for RawRecordKey {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&mut self.0);
+    }
+}
+
+/// Seal a D82 AD v1 memory body or version payload under `key` with a fresh OS nonce.
+///
+/// Used when restoring a PostgreSQL archive (AD v2) into an embedded space so the resulting
+/// `memory.sqlite3` holds authentic D82 AD v1 blobs under the same per-record key.
+///
+/// # Errors
+/// `Io` when the random source fails; `Invalid` past the cipher's length limit.
+pub fn seal_memory_v1(
+    space: &str,
+    id: &str,
+    owner: &str,
+    version: Option<u32>,
+    key: &RawRecordKey,
+    plain: &[u8],
+) -> Result<Vec<u8>, StoreError> {
+    let seal = Seal {
+        space,
+        id,
+        owner,
+        part: match version {
+            None => Part::Body,
+            Some(v) => Part::Version(v),
+        },
+    };
+    let rk = key.to_record_key();
+    seal.seal(&rk, plain)
+}
+
+/// Open and authenticate a D82 AD v1 memory body or version blob under `key`.
+///
+/// # Errors
+/// [`StoreError::SealInvalid`] when authentication or framing fails.
+pub fn open_memory_v1(
+    space: &str,
+    id: &str,
+    owner: &str,
+    version: Option<u32>,
+    key: &RawRecordKey,
+    blob: &[u8],
+) -> Result<Vec<u8>, StoreError> {
+    let seal = Seal {
+        space,
+        id,
+        owner,
+        part: match version {
+            None => Part::Body,
+            Some(v) => Part::Version(v),
+        },
+    };
+    let rk = key.to_record_key();
+    seal.open(&rk, blob)
+}
+
 /// Fill `bytes` from the operating system's random source (`getrandom`, as `chacha20poly1305`
 /// brings it): record keys, nonces and the store id.
 pub(crate) fn random(bytes: &mut [u8]) -> Result<(), StoreError> {

@@ -47,7 +47,7 @@ testkit = ["dep:tempfile", "dep:http", "dep:http-body-util", "umbel-store-embedd
 # `jsonwebtoken`, AFD's own version, also already in the lock. The gateway and the HTTP layers name
 # `http` types, so `auth` enables it: `umbel-first-party` builds the library with `auth` and no loader,
 # and `cargo build -p umbel-first-party` failed without it (Component Briefs, step C5).
-auth = ["afd/server-auth", "dep:aws-lc-rs", "dep:base64", "dep:http", "dep:http-body-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rustix", "dep:rustls-platform-verifier", "dep:rustls-pki-types", "dep:tokio-rustls", "dep:url", "dep:x509-parser", "dep:umbel-windows", "umbel-store-embedded/sqlite"]
+auth = ["afd/server-auth", "dep:aws-lc-rs", "dep:base64", "dep:http", "dep:http-body-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rustls-platform-verifier", "dep:rustls-pki-types", "dep:tokio-rustls", "dep:url", "dep:x509-parser", "dep:umbel-windows", "umbel-store-embedded/sqlite"]
 # The mounted MCP server loader (specification section 6.3): rmcp's client over a child process's
 # stdio and Streamable HTTP, with rustls (rmcp's `reqwest` feature is what enables it). The child
 # process is spawned here rather than by rmcp's `TokioChildProcess`, which has neither
@@ -155,10 +155,6 @@ aws-lc-rs = { version = "1.15", default-features = false, features = ["aws-lc-sy
 
 # The outbound client's TLS: the platform's roots, on the `aws-lc-rs` provider passed explicitly.
 rustls-platform-verifier = { version = "0.7", optional = true }
-# The doctor's `auth.shared` (step 2c): whether `state/shared/` is on a local file system (D29),
-# from `statfs`, and the effective user that must own the hosted profile's files, without unsafe
-# code.
-rustix = { version = "1", default-features = false, features = ["fs", "process", "std"], optional = true }
 rustls-pki-types = { version = "1.15", features = ["std"], optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"], optional = true }
 # The doctor's `auth.tls` and `auth.ca_files` (step 2c): each certificate's validity, read from its
@@ -189,6 +185,11 @@ umbel-embed = { path = "embed", optional = true }
 # FFI this crate forbids lives).
 umbel-process = { path = "process", optional = true }
 umbel-scan = { path = "scan", optional = true }
+
+# Unix-only safe syscalls without unsafe code: archive `O_NOFOLLOW`/`RENAME_NOREPLACE` across all
+# builds and, with `auth`, `statfs` and effective user checks for the doctor's hosted profile.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 
 # Optional, Windows only: the `auth` feature judges the hosted profile's files by their owner and
 # ACL, and `auth.shared` the drive type of `state/shared/`, through `umbel-windows`, where the FFI

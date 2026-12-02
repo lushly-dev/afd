@@ -5,10 +5,11 @@
 
 use serde_json::{Value, json};
 use umbel_sdk::umbel_store::memory::{
-    Confirm, DAY_MS, Invalidate, InvalidationReason, MemoryList, Renew, Retention,
+    Confirm, DAY_MS, Invalidate, InvalidationReason, MemoryList, RecallQuery, Renew, Retention,
 };
 use umbel_sdk::umbel_store::{
-    AsOf, ForgetSelector, MemoryClass, MemoryWrite, Origin, ReadFlags, ScopeQuery, Source,
+    AsOf, ForgetSelector, MemoryClass, MemoryQuery, MemoryWrite, Origin, ReadFlags, ScopeQuery,
+    Source,
 };
 use umbel_sdk::{Cx, HostError, MemoryPath, MemoryWriteRequest, Outcome, Plugin, failure, success};
 use umbel_store::conformance::samples::{self, MEMORY_AT};
@@ -396,6 +397,44 @@ fn read(cx: &Cx, space: &str, args: &Value) -> Outcome {
                         }))
                         .collect::<Vec<_>>()
                 )
+            }),
+        "recall" => MemoryQuery::parse(text(args, "query").unwrap_or_default())
+            .map_err(|e| HostError::Invalid(format!("recall query: {e}")))
+            .and_then(|parsed| {
+                cx.memory_recall(
+                    space,
+                    &RecallQuery {
+                        query: parsed,
+                        scope: ScopeQuery::default(),
+                        classes: Vec::new(),
+                        tags: Vec::new(),
+                        authorities: Vec::new(),
+                        push: None,
+                        as_of: AsOf::at(NOW),
+                        flags: ReadFlags {
+                            include_flagged: true,
+                            include_expired: false,
+                            now: NOW,
+                        },
+                        limit: 50,
+                    },
+                )
+            })
+            .map(|page| {
+                json!({
+                    "unreadable": page.unreadable,
+                    "hits": page.hits.iter().map(|h| json!({
+                        "rank": h.rank,
+                        "id": h.record.id,
+                        "subject": h.record.subject,
+                        "text": h.record.text,
+                        "class": h.record.class.as_str(),
+                        "tags": h.record.tags,
+                        "authority": h.record.authority().map(umbel_sdk::umbel_store::Authority::as_str),
+                        "owner": h.record.scope.principal,
+                        "flags": h.record.flags.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                })
             }),
         other => Err(HostError::Invalid(format!("unknown op {other}"))),
     };

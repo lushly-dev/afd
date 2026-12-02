@@ -104,7 +104,7 @@ impl EmbeddedStores {
         }
         let embedded = self.backend.open_space_concrete(space)?;
         // Share the cached `SqliteMemoryStore` if `memory(space)` already opened one lazily.
-        let (sqlite_memory, admin): (Arc<SqliteMemoryStore>, Arc<dyn umbel_store::StoreAdmin>) = {
+        let (sqlite_memory, admin): (Arc<SqliteMemoryStore>, Arc<EmbeddedSpaceAdmin>) = {
             let mut memories = self
                 .memories
                 .lock()
@@ -130,10 +130,13 @@ impl EmbeddedStores {
             graph: embedded.handle.graph,
             index: embedded.handle.index,
             memory: sqlite_memory.clone(),
-            admin,
+            admin: Arc::clone(&admin) as Arc<dyn umbel_store::StoreAdmin>,
             sqlite: Some(embedded.sqlite),
             tantivy: Some(embedded.tantivy),
             sqlite_memory: Some(sqlite_memory),
+            embedded_admin: Some(admin),
+            #[cfg(feature = "store-postgres")]
+            pg_admin: None,
         });
         opened.insert(space.to_owned(), Arc::clone(&stores));
         Ok(stores)

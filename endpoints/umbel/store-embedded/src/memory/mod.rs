@@ -20,7 +20,7 @@ mod backup;
 mod blind;
 mod change;
 pub(crate) mod erase;
-mod exclusion;
+pub(crate) mod exclusion;
 mod filters;
 mod inspect;
 pub(crate) mod keys;
@@ -51,8 +51,12 @@ use crate::StoreOptions;
 
 pub use exclusion::is_excluded as is_excluded_from_machine_backup;
 pub use inspect::{MemoryCheck, MemoryMaintenance};
-pub use keys::{KEYS_FILE, MemoryKeysInfo};
+pub use keys::{
+    DestroyedKeyKind, ExportedKeyEntry, KEYS_FILE, KeyfileExport, MemoryKeysInfo,
+    read_keyfile_entries,
+};
 pub use schema::MEMORY_SCHEMA_VERSION;
+pub use seal::{RawRecordKey, open_memory_v1, seal_memory_v1};
 
 /// The memory database's file name under a space's `store/` directory.
 pub const MEMORY_FILE: &str = "memory.sqlite3";
@@ -104,6 +108,7 @@ impl SqliteMemoryStore {
                 "a space id must match ^[a-z][a-z0-9-]{0,62}$",
             ));
         }
+        crate::archive::cleanup_interrupted_import(space_dir, options)?;
         let path = space_dir.join(crate::STORE_DIR).join(MEMORY_FILE);
         Ok(Self {
             space: space.to_owned(),
@@ -140,6 +145,10 @@ impl SqliteMemoryStore {
     pub fn with_machine_backup_exclusion(mut self, exclude: bool) -> Self {
         self.pool.set_exclude(exclude);
         self
+    }
+
+    pub(crate) fn exclude_machine_backup(&self) -> bool {
+        self.pool.exclude()
     }
 
     /// This store, its key file included, with its connections under `limit`, the cap shared by

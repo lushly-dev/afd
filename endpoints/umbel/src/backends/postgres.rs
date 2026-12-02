@@ -646,13 +646,16 @@ impl PgBackendHub {
             graph,
             index,
             memory,
-            admin,
+            admin: admin.clone(),
             #[cfg(feature = "store-embedded")]
             sqlite: None,
             #[cfg(feature = "store-embedded")]
             tantivy: None,
             #[cfg(feature = "store-embedded")]
             sqlite_memory: None,
+            #[cfg(feature = "store-embedded")]
+            embedded_admin: None,
+            pg_admin: Some(admin),
         }))
     }
 

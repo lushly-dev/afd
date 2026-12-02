@@ -69,6 +69,12 @@ pub(crate) struct SpaceStores {
     /// PostgreSQL spaces).
     #[cfg(feature = "store-embedded")]
     pub(crate) sqlite_memory: Option<Arc<umbel_store_embedded::SqliteMemoryStore>>,
+    /// Concrete embedded space admin handle (`None` on PostgreSQL spaces).
+    #[cfg(feature = "store-embedded")]
+    pub(crate) embedded_admin: Option<Arc<umbel_store_embedded::EmbeddedSpaceAdmin>>,
+    /// Concrete PostgreSQL space admin handle (`None` on embedded spaces).
+    #[cfg(feature = "store-postgres")]
+    pub(crate) pg_admin: Option<Arc<umbel_store_postgres::PgSpaceAdmin>>,
 }
 
 /// The stores of every space of a workspace, routed per space to its configured backend
@@ -368,6 +374,12 @@ pub mod codes {
     pub const SPACE_BACKEND_UNSYNCED: &str = "SPACE_BACKEND_UNSYNCED";
     /// An archive restore failed integrity or schema checks (phase 6 section 7.4).
     pub const STORE_RESTORE_INVALID: &str = "STORE_RESTORE_INVALID";
+    /// A space archive restored documents, but `knowledge-index` was not registered to rebuild the
+    /// lexical index and graph (a warning).
+    pub const STORE_INDEX_NOT_REBUILT: &str = "STORE_INDEX_NOT_REBUILT";
+    /// A space archive committed to the store, but the post-import `knowledge-index rebuild=true`
+    /// step failed (a warning).
+    pub const STORE_INDEX_REBUILD_FAILED: &str = "STORE_INDEX_REBUILD_FAILED";
     /// A filesystem collection sync targeted a store-held collection (phase 6 section 7.4).
     pub const SOURCES_STORE_HELD: &str = "SOURCES_STORE_HELD";
 }

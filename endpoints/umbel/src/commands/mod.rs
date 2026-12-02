@@ -4,8 +4,8 @@
 //! every `expose` flag is set explicitly.
 
 mod auth_show;
-#[cfg(feature = "store-embedded")]
-mod backup_files;
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
+pub(crate) mod backup_files;
 mod event_ack;
 mod event_list;
 mod event_rebuild;
@@ -17,11 +17,11 @@ mod plugin_show;
 mod skill_export;
 mod skill_list;
 mod space_list;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_backup;
 mod store_certify;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
-mod store_check;
+pub(crate) mod store_check;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_common;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
@@ -33,7 +33,7 @@ mod store_memory;
 mod store_records;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_records_eval;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_restore;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_show;
@@ -59,7 +59,7 @@ pub(crate) use plugin_show::plugin_show;
 pub(crate) use skill_export::skill_export;
 pub(crate) use skill_list::skill_list;
 pub(crate) use space_list::space_list;
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_backup::store_backup;
 pub(crate) use store_certify::store_certify;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
@@ -79,7 +79,7 @@ pub(crate) use store_records::{
 pub(crate) use store_records_eval::{
     EVAL as STORE_RECORDS_EVAL, EVAL_KEPT as STORE_RECORDS_EVAL_KEPT, store_records_eval,
 };
-#[cfg(feature = "store-embedded")]
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_restore::store_restore;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_show::store_show;

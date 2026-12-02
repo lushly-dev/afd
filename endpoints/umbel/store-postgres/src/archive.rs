@@ -28,7 +28,7 @@ use crate::graph::{
 };
 use crate::rotation::SharedExportLease;
 use crate::schema::SchemaName;
-use crate::seal::canonical_access_tokens;
+use crate::seal::{DataKey, canonical_access_tokens};
 use crate::space::{
     MAX_EPOCH_RETRIES, PgSpaceContext, parse_rev_i64, parse_rfc3339_ms, rev_to_i64, sorted_epochs,
 };
@@ -56,6 +56,255 @@ impl std::fmt::Debug for PgSpaceSnapshot {
     }
 }
 
+type CaptureOutput = (
+    ArchiveHeads,
+    String,
+    Vec<ArchiveItem>,
+    HashMap<(String, u32), ContentHash>,
+);
+
+/// Capture all space archive items and memory plaintext hashes inside an open transaction
+/// (either a `REPEATABLE READ READ ONLY` snapshot tx or a space write tx before commit).
+pub(crate) async fn capture_in_tx(
+    tx: &Transaction<'_>,
+    schema: &SchemaName,
+    space_id: &str,
+    keys: &crate::space::EpochKeyMap,
+    head: &crate::tx::HeadRow,
+) -> Result<CaptureOutput, StoreError> {
+    let s = schema.as_str();
+    let graph_applied_i64: i64 = tx
+        .query_one(
+            &format!("SELECT rev FROM {s}.graph_applied WHERE id OPERATOR(pg_catalog.=) 1"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?
+        .get(0);
+    let graph_applied = parse_rev_i64(graph_applied_i64)?;
+
+    let doc_rows = tx
+        .query(&format!("SELECT {DOC_FULL_SELECT} FROM {s}.documents"), &[])
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let rec_rows = tx
+        .query(
+            &format!("SELECT {RECORD_FULL_SELECT} FROM {s}.records"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let ch_rows = tx
+        .query(
+            &format!("SELECT {CHANGE_FULL_SELECT} FROM {s}.changes ORDER BY rev ASC"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let node_rows = tx
+        .query(
+            &format!("SELECT {GRAPH_NODE_SELECT} FROM {s}.graph_nodes"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let edge_rows = tx
+        .query(
+            &format!("SELECT {GRAPH_EDGE_SELECT} FROM {s}.graph_edges"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let mut captured_lane =
+        crate::lane::archive::capture_lane_standings(tx, schema, space_id, keys).await?;
+    let mem_captured = if head.memory_rev > 0 {
+        Some(crate::memory::archive::capture_memory_snapshot(tx, s, space_id, keys).await?)
+    } else {
+        None
+    };
+
+    // 1. Documents in UTF-8 byte order by id.
+    let mut doc_items: Vec<(String, ArchiveItem)> = Vec::with_capacity(doc_rows.len());
+    for row in doc_rows {
+        let (doc, opened) = open_document_full(&row, space_id, keys)?;
+        let mut record_obj: Map<String, Value> = serde_json::from_str(&opened.meta.record_json)
+            .map_err(|e| StoreError::Corrupt(format!("document record json: {e}")))?;
+        let envelope = record_obj
+            .remove("envelope")
+            .ok_or_else(|| StoreError::Corrupt(format!("document `{}` has no envelope", doc.id)))?;
+        record_obj.remove("access");
+        record_obj.remove("sensitivity");
+        record_obj.remove("flags");
+
+        let mut flags: Vec<String> = serde_json::to_value(&doc.flags)
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .ok_or_else(|| StoreError::Corrupt("document flags did not serialise".to_owned()))?;
+        flags.sort();
+
+        let id = doc.id.clone();
+        doc_items.push((
+            id.clone(),
+            ArchiveItem::Document {
+                id,
+                rev: doc.rev,
+                bytes: base64url_encode(&doc.bytes),
+                metadata: Value::Object(record_obj),
+                envelope,
+                access: opened.mirror.access,
+                sensitivity: opened.mirror.sensitivity,
+                flags,
+                own: opened.meta.own,
+                held: opened.meta.held_hash,
+            },
+        ));
+    }
+    doc_items.sort_by(|a, b| a.0.cmp(&b.0));
+
+    // 2. Records in UTF-8 byte order by (ns, kind, id).
+    let mut decoded_recs = Vec::with_capacity(rec_rows.len());
+    for row in rec_rows {
+        let (rec, _mirror, meta, _, _) = open_record_full(&row, space_id, keys)?;
+        let sort_key = (rec.ns.clone(), rec.kind.clone(), rec.id.clone());
+        decoded_recs.push((sort_key, rec, meta));
+    }
+    decoded_recs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut snapshot_kind_decls: HashMap<(String, String), (Value, bool)> =
+        captured_lane.kinds.clone();
+    for (_, rec, meta) in &decoded_recs {
+        let nk = (rec.ns.clone(), rec.kind.clone());
+        if !snapshot_kind_decls.contains_key(&nk)
+            && let Some(decl_val) = meta.standing.as_ref().and_then(|s| s.get("decl")).cloned()
+        {
+            snapshot_kind_decls.insert(nk, (decl_val, true));
+        }
+    }
+
+    let mut rec_items: Vec<((String, String, String), ArchiveItem)> =
+        Vec::with_capacity(decoded_recs.len());
+    for (sort_key, rec, meta) in decoded_recs {
+        let env_val = serde_json::to_value(&rec.envelope)
+            .map_err(|e| StoreError::Corrupt(format!("record envelope json: {e}")))?;
+        let nk = (rec.ns.clone(), rec.kind.clone());
+        let standing = if let Some(st) = captured_lane.standings.remove(&sort_key) {
+            Some(st)
+        } else if let Some(Value::Object(mut map)) = meta.standing {
+            let snap_decl = snapshot_kind_decls.get(&nk).map(|(d, _)| d);
+            crate::lane::archive::normalize_legacy_standing_for_export(
+                &rec.body, &mut map, snap_decl,
+            );
+            Some(Value::Object(map))
+        } else if let Some((decl_val, stale)) = snapshot_kind_decls.get(&nk) {
+            Some(crate::lane::archive::unindexed_standing_json(
+                decl_val,
+                *stale,
+                Vec::new(),
+            ))
+        } else {
+            None
+        };
+        rec_items.push((
+            sort_key,
+            ArchiveItem::Record {
+                ns: rec.ns,
+                record_kind: rec.kind,
+                id: rec.id,
+                rev: rec.rev,
+                body: rec.body,
+                envelope: env_val,
+                standing,
+            },
+        ));
+    }
+
+    // 3. Changes in revision order.
+    let mut change_items = Vec::with_capacity(ch_rows.len());
+    for row in ch_rows {
+        let (change, mirror) = open_change_full(&row, space_id, keys)?;
+        let access = (!mirror.access.is_empty()).then_some(mirror.access);
+        change_items.push(ArchiveItem::Change {
+            rev: change.rev,
+            change: mirror.kind,
+            target: change.target,
+            content_hash: change.content_hash,
+            trace_id: change.trace_id,
+            at: format_instant(mirror.at),
+            access,
+            principal: change.principal,
+        });
+    }
+
+    // 4. Graph contributions grouped by origin in UTF-8 byte order.
+    let mut by_origin: BTreeMap<String, (Vec<Node>, Vec<Edge>)> = BTreeMap::new();
+    for row in node_rows {
+        let opened = open_graph_node_row(&row, space_id, keys)?;
+        by_origin
+            .entry(opened.origin)
+            .or_default()
+            .0
+            .push(opened.node);
+    }
+    for row in edge_rows {
+        let opened = open_graph_edge_row(&row, space_id, keys)?;
+        by_origin
+            .entry(opened.origin)
+            .or_default()
+            .1
+            .push(opened.edge);
+    }
+    let graph_rev = graph_applied.max(1);
+    let mut graph_items = Vec::with_capacity(by_origin.len());
+    for (origin, (mut nodes, mut edges)) in by_origin {
+        nodes.sort_by(|a, b| a.id.cmp(&b.id));
+        edges.sort_by(|a, b| (&a.from, &a.to, &a.kind).cmp(&(&b.from, &b.to, &b.kind)));
+        let nodes_val: Vec<Value> = nodes
+            .into_iter()
+            .map(|n| json!({ "id": n.id, "kind": n.kind, "label": n.label }))
+            .collect();
+        let edges_val: Vec<Value> = edges
+            .into_iter()
+            .map(|e| {
+                json!({
+                    "from": e.from,
+                    "to": e.to,
+                    "kind": e.kind,
+                    "weight": e.weight,
+                })
+            })
+            .collect();
+        graph_items.push(ArchiveItem::Graph {
+            origin,
+            rev: graph_rev,
+            contribution: json!({ "nodes": nodes_val, "edges": edges_val }),
+        });
+    }
+
+    let (mem_items, mem_hashes) = match mem_captured {
+        Some(c) => (c.items, c.plaintext_hashes),
+        None => (Vec::new(), HashMap::new()),
+    };
+
+    let mut items = Vec::with_capacity(
+        doc_items.len()
+            + rec_items.len()
+            + change_items.len()
+            + graph_items.len()
+            + mem_items.len(),
+    );
+    items.extend(doc_items.into_iter().map(|(_, i)| i));
+    items.extend(rec_items.into_iter().map(|(_, i)| i));
+    items.extend(change_items);
+    items.extend(graph_items);
+    items.extend(mem_items);
+
+    let heads = ArchiveHeads {
+        documents: head.doc_rev,
+        memory: head.memory_rev,
+    };
+    Ok((heads, head.store_id.clone(), items, mem_hashes))
+}
+
 impl PgSpaceSnapshot {
     /// Capture a consistent snapshot of `ctx` in one `REPEATABLE READ READ ONLY` transaction.
     ///
@@ -79,12 +328,6 @@ impl PgSpaceSnapshot {
             let keys_c = keys.clone();
             let preloaded_c = preloaded.clone();
 
-            type CaptureOutput = (
-                ArchiveHeads,
-                String,
-                Vec<ArchiveItem>,
-                HashMap<(String, u32), ContentHash>,
-            );
             let outcome: Result<CaptureOutput, Vec<u64>> =
                 ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
@@ -99,278 +342,9 @@ impl PgSpaceSnapshot {
                     if !missing.is_empty() {
                         return Ok(Err(missing));
                     }
-                    let keys_ref = &keys_c;
-
-                    let s = schema_c.as_str();
-                    let graph_applied_i64: i64 = tx
-                    .query_one(
-                        &format!(
-                            "SELECT rev FROM {s}.graph_applied WHERE id OPERATOR(pg_catalog.=) 1"
-                        ),
-                        &[],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?
-                    .get(0);
-                    let graph_applied = parse_rev_i64(graph_applied_i64)?;
-
-                    let doc_rows = tx
-                        .query(&format!("SELECT {DOC_FULL_SELECT} FROM {s}.documents"), &[])
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    let rec_rows = tx
-                        .query(
-                            &format!("SELECT {RECORD_FULL_SELECT} FROM {s}.records"),
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    let ch_rows = tx
-                        .query(
-                            &format!(
-                                "SELECT {CHANGE_FULL_SELECT} FROM {s}.changes ORDER BY rev ASC"
-                            ),
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    let node_rows = tx
-                        .query(
-                            &format!("SELECT {GRAPH_NODE_SELECT} FROM {s}.graph_nodes"),
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    let edge_rows = tx
-                        .query(
-                            &format!("SELECT {GRAPH_EDGE_SELECT} FROM {s}.graph_edges"),
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    let mut captured_lane = crate::lane::archive::capture_lane_standings(
-                        &tx, &schema_c, &space_c, keys_ref,
-                    )
-                    .await?;
-                    let mem_captured = if head.memory_rev > 0 {
-                        Some(
-                            crate::memory::archive::capture_memory_snapshot(
-                                &tx, s, &space_c, keys_ref,
-                            )
-                            .await?,
-                        )
-                    } else {
-                        None
-                    };
-
+                    let captured = capture_in_tx(&tx, &schema_c, &space_c, &keys_c, &head).await?;
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
-
-                    // 1. Documents in UTF-8 byte order by id.
-                    let mut doc_items: Vec<(String, ArchiveItem)> =
-                        Vec::with_capacity(doc_rows.len());
-                    for row in doc_rows {
-                        let (doc, opened) = open_document_full(&row, &space_c, keys_ref)?;
-                        let mut record_obj: Map<String, Value> =
-                            serde_json::from_str(&opened.meta.record_json).map_err(|e| {
-                                StoreError::Corrupt(format!("document record json: {e}"))
-                            })?;
-                        let envelope = record_obj.remove("envelope").ok_or_else(|| {
-                            StoreError::Corrupt(format!("document `{}` has no envelope", doc.id))
-                        })?;
-                        record_obj.remove("access");
-                        record_obj.remove("sensitivity");
-                        record_obj.remove("flags");
-
-                        let mut flags: Vec<String> = serde_json::to_value(&doc.flags)
-                            .ok()
-                            .and_then(|v| serde_json::from_value(v).ok())
-                            .ok_or_else(|| {
-                                StoreError::Corrupt("document flags did not serialise".to_owned())
-                            })?;
-                        flags.sort();
-
-                        let id = doc.id.clone();
-                        doc_items.push((
-                            id.clone(),
-                            ArchiveItem::Document {
-                                id,
-                                rev: doc.rev,
-                                bytes: base64url_encode(&doc.bytes),
-                                metadata: Value::Object(record_obj),
-                                envelope,
-                                access: opened.mirror.access,
-                                sensitivity: opened.mirror.sensitivity,
-                                flags,
-                                own: opened.meta.own,
-                                held: opened.meta.held_hash,
-                            },
-                        ));
-                    }
-                    doc_items.sort_by(|a, b| a.0.cmp(&b.0));
-
-                    // 2. Records in UTF-8 byte order by (ns, kind, id).
-                    let mut decoded_recs = Vec::with_capacity(rec_rows.len());
-                    for row in rec_rows {
-                        let (rec, _mirror, meta, _, _) =
-                            open_record_full(&row, &space_c, keys_ref)?;
-                        let sort_key = (rec.ns.clone(), rec.kind.clone(), rec.id.clone());
-                        decoded_recs.push((sort_key, rec, meta));
-                    }
-                    decoded_recs.sort_by(|a, b| a.0.cmp(&b.0));
-
-                    // Build one snapshot-level `(decl, stale)` per `(ns, kind)` so a mid-rebuild
-                    // snapshot (where chunk 1 has the new declaration in `record_kinds` and
-                    // pending legacy records still carry the old declaration in `sealed_meta`)
-                    // never emits two conflicting declarations for the same kind, AND a plain
-                    // sibling record in a pre-rebuild v1 space (without its own `meta.standing`)
-                    // exports `"unindexed": true` under the same stale declaration so immediate
-                    // restore keeps an identical `archive_digest`.
-                    let mut snapshot_kind_decls: HashMap<(String, String), (Value, bool)> =
-                        captured_lane.kinds.clone();
-                    for (_, rec, meta) in &decoded_recs {
-                        let nk = (rec.ns.clone(), rec.kind.clone());
-                        if !snapshot_kind_decls.contains_key(&nk)
-                            && let Some(decl_val) =
-                                meta.standing.as_ref().and_then(|s| s.get("decl")).cloned()
-                        {
-                            snapshot_kind_decls.insert(nk, (decl_val, true));
-                        }
-                    }
-
-                    let mut rec_items: Vec<((String, String, String), ArchiveItem)> =
-                        Vec::with_capacity(decoded_recs.len());
-                    for (sort_key, rec, meta) in decoded_recs {
-                        let env_val = serde_json::to_value(&rec.envelope).map_err(|e| {
-                            StoreError::Corrupt(format!("record envelope json: {e}"))
-                        })?;
-                        let nk = (rec.ns.clone(), rec.kind.clone());
-                        let standing = if let Some(st) = captured_lane.standings.remove(&sort_key) {
-                            Some(st)
-                        } else if let Some(Value::Object(mut map)) = meta.standing {
-                            // Normalize legacy v1 standing so every stale record exports explicit
-                            // `kindStale: true`, `laneWordingHash`, `laneMatchDigest`, and the
-                            // snapshot's single declaration for the kind (while honoring original
-                            // bindings and clearing unproven evidence/vectors fail-closed).
-                            let snap_decl = snapshot_kind_decls.get(&nk).map(|(d, _)| d);
-                            crate::lane::archive::normalize_legacy_standing_for_export(
-                                &rec.body, &mut map, snap_decl,
-                            );
-                            Some(Value::Object(map))
-                        } else if let Some((decl_val, stale)) = snapshot_kind_decls.get(&nk) {
-                            // Preserve declaration and ready/stale state for unindexed records
-                            // of a declared (or legacy-v1) kind even when decision history is
-                            // empty or the sibling carried no `meta.standing`.
-                            Some(crate::lane::archive::unindexed_standing_json(
-                                decl_val,
-                                *stale,
-                                Vec::new(),
-                            ))
-                        } else {
-                            None
-                        };
-                        rec_items.push((
-                            sort_key,
-                            ArchiveItem::Record {
-                                ns: rec.ns,
-                                record_kind: rec.kind,
-                                id: rec.id,
-                                rev: rec.rev,
-                                body: rec.body,
-                                envelope: env_val,
-                                standing,
-                            },
-                        ));
-                    }
-
-                    // 3. Changes in revision order. Normalize `at` to exact UTC milliseconds
-                    //    (YYYY-MM-DDTHH:MM:SS.mmmZ) so any accepted RFC 3339 timestamp round-trips
-                    //    through archive v1 validation.
-                    let mut change_items = Vec::with_capacity(ch_rows.len());
-                    for row in ch_rows {
-                        let (change, mirror) = open_change_full(&row, &space_c, keys_ref)?;
-                        let access = (!mirror.access.is_empty()).then_some(mirror.access);
-                        change_items.push(ArchiveItem::Change {
-                            rev: change.rev,
-                            change: mirror.kind,
-                            target: change.target,
-                            content_hash: change.content_hash,
-                            trace_id: change.trace_id,
-                            at: format_instant(mirror.at),
-                            access,
-                            principal: change.principal,
-                        });
-                    }
-
-                    // 4. Graph contributions grouped by origin in UTF-8 byte order.
-                    let mut by_origin: BTreeMap<String, (Vec<Node>, Vec<Edge>)> = BTreeMap::new();
-                    for row in node_rows {
-                        let opened = open_graph_node_row(&row, &space_c, keys_ref)?;
-                        by_origin
-                            .entry(opened.origin)
-                            .or_default()
-                            .0
-                            .push(opened.node);
-                    }
-                    for row in edge_rows {
-                        let opened = open_graph_edge_row(&row, &space_c, keys_ref)?;
-                        by_origin
-                            .entry(opened.origin)
-                            .or_default()
-                            .1
-                            .push(opened.edge);
-                    }
-                    let graph_rev = graph_applied.max(1);
-                    let mut graph_items = Vec::with_capacity(by_origin.len());
-                    for (origin, (mut nodes, mut edges)) in by_origin {
-                        nodes.sort_by(|a, b| a.id.cmp(&b.id));
-                        edges.sort_by(|a, b| {
-                            (&a.from, &a.to, &a.kind).cmp(&(&b.from, &b.to, &b.kind))
-                        });
-                        let nodes_val: Vec<Value> = nodes
-                            .into_iter()
-                            .map(|n| json!({ "id": n.id, "kind": n.kind, "label": n.label }))
-                            .collect();
-                        let edges_val: Vec<Value> = edges
-                            .into_iter()
-                            .map(|e| {
-                                json!({
-                                    "from": e.from,
-                                    "to": e.to,
-                                    "kind": e.kind,
-                                    "weight": e.weight,
-                                })
-                            })
-                            .collect();
-                        graph_items.push(ArchiveItem::Graph {
-                            origin,
-                            rev: graph_rev,
-                            contribution: json!({ "nodes": nodes_val, "edges": edges_val }),
-                        });
-                    }
-
-                    let (mem_items, mem_hashes) = match mem_captured {
-                        Some(c) => (c.items, c.plaintext_hashes),
-                        None => (Vec::new(), HashMap::new()),
-                    };
-
-                    let mut items = Vec::with_capacity(
-                        doc_items.len()
-                            + rec_items.len()
-                            + change_items.len()
-                            + graph_items.len()
-                            + mem_items.len(),
-                    );
-                    items.extend(doc_items.into_iter().map(|(_, i)| i));
-                    items.extend(rec_items.into_iter().map(|(_, i)| i));
-                    items.extend(change_items);
-                    items.extend(graph_items);
-                    items.extend(mem_items);
-
-                    let heads = ArchiveHeads {
-                        documents: head.doc_rev,
-                        memory: head.memory_rev,
-                    };
-                    Ok(Ok((heads, head.store_id, items, mem_hashes)))
+                    Ok(Ok(captured))
                 })?;
 
             match outcome {
@@ -503,6 +477,35 @@ pub(crate) fn import_items(
     ctx: &PgSpaceContext,
     items: &mut dyn Iterator<Item = Result<ArchiveItem, StoreError>>,
 ) -> Result<(), StoreError> {
+    let _ = import_items_with_keys(
+        ctx,
+        items,
+        &HashMap::new(),
+        &HashMap::new(),
+        None,
+        None,
+        None,
+        false,
+    )?;
+    Ok(())
+}
+
+/// Validate and atomically import `items` into an empty PostgreSQL space in one transaction,
+/// wrapping any caller-supplied per-record `provided_keys` under `head.current_epoch`,
+/// applying any D83 `destroyed_keys` (forget/purge) markers, verifying sealed payloads/mirrors,
+/// indexing `memory_terms`, and optionally computing/verifying `archive_digest` and/or
+/// `content_digest` inside the transaction before commit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn import_items_with_keys(
+    ctx: &PgSpaceContext,
+    items: &mut dyn Iterator<Item = Result<ArchiveItem, StoreError>>,
+    provided_keys: &HashMap<String, DataKey>,
+    destroyed_keys: &HashMap<String, crate::archive_keys::DestroyedMemoryKey>,
+    source_archive_digest: Option<&str>,
+    expected_archive_digest: Option<&ContentHash>,
+    expected_content_digest: Option<&ContentHash>,
+    compute_archive_digest: bool,
+) -> Result<crate::archive_keys::PgImportReport, StoreError> {
     umbel_store::blocking::check()?;
 
     // 1. Drain and validate every item up front before touching PostgreSQL.
@@ -832,6 +835,11 @@ pub(crate) fn import_items(
     let prepared_graphs = std::sync::Arc::new(prepared_graphs);
     let validated_memory = std::sync::Arc::new(validated_memory);
     let doc_access = std::sync::Arc::new(doc_access);
+    let provided_keys = std::sync::Arc::new(provided_keys.clone());
+    let destroyed_keys = std::sync::Arc::new(destroyed_keys.clone());
+    let source_archive_digest = source_archive_digest.map(str::to_owned);
+    let expected_archive_digest = expected_archive_digest.cloned();
+    let expected_content_digest = expected_content_digest.cloned();
 
     for _ in 0..MAX_EPOCH_RETRIES {
         let pool_c = pool.clone();
@@ -844,8 +852,14 @@ pub(crate) fn import_items(
         let graphs_c = std::sync::Arc::clone(&prepared_graphs);
         let memory_c = std::sync::Arc::clone(&validated_memory);
         let doc_access_c = std::sync::Arc::clone(&doc_access);
+        let provided_keys_c = std::sync::Arc::clone(&provided_keys);
+        let destroyed_keys_c = std::sync::Arc::clone(&destroyed_keys);
+        let source_arch_c = source_archive_digest.clone();
+        let expected_arch_c = expected_archive_digest.clone();
+        let expected_cont_c = expected_content_digest.clone();
 
-        let outcome: Result<(), Vec<u64>> = ctx.pool.runtime().block_on(async move {
+        let outcome: Result<crate::archive_keys::PgImportReport, Vec<u64>> =
+            ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
             let (tx, head) = begin_space_write_tx(&mut client, &schema_c, TxMode::Admin).await?;
             if !keys_c.contains_key(&head.current_epoch) {
@@ -1075,18 +1089,78 @@ pub(crate) fn import_items(
             .map_err(|e| map_pg_error(&e))?;
 
             crate::memory::archive::import_memory_items_in_tx(
-                &tx, s, &space_c, &head, keys_ref, ek, lk, &memory_c,
+                &tx,
+                s,
+                &space_c,
+                &head,
+                keys_ref,
+                ek,
+                lk,
+                &memory_c,
+                &provided_keys_c,
+                &destroyed_keys_c,
+                source_arch_c.as_deref(),
             )
             .await?;
 
+            let head_after = read_head_raw(&tx, &schema_c).await?;
+            let heads = ArchiveHeads {
+                documents: head_after.doc_rev,
+                memory: head_after.memory_rev,
+            };
+            let (actual_arch, actual_cont) = if compute_archive_digest
+                || expected_arch_c.is_some()
+                || expected_cont_c.is_some()
+            {
+                let (_, _, snap_items, mem_hashes) =
+                    capture_in_tx(&tx, &schema_c, &space_c, keys_ref, &head_after).await?;
+                let arch = if compute_archive_digest || expected_arch_c.is_some() {
+                    let actual = archive_digest(&snap_items)?;
+                    if let Some(exp) = &expected_arch_c
+                        && &actual != exp
+                    {
+                        return Err(StoreError::invalid(format!(
+                            "restored archive digest mismatch before commit (expected {}, got {})",
+                            exp.as_str(),
+                            actual.as_str()
+                        )));
+                    }
+                    Some(actual)
+                } else {
+                    None
+                };
+                    let cont = if let Some(exp) = &expected_cont_c {
+                        let actual = content_digest(&snap_items, |id, ver| {
+                            Ok(mem_hashes.get(&(id.to_owned(), ver)).cloned())
+                        })?;
+                        if &actual != exp {
+                            return Err(StoreError::invalid(format!(
+                                "restored content digest mismatch before commit (expected {}, got {})",
+                                exp.as_str(),
+                                actual.as_str()
+                            )));
+                        }
+                        Some(actual)
+                    } else {
+                        None
+                    };
+                    (arch, cont)
+                } else {
+                    (None, None)
+                };
+
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok(()))
+            Ok(Ok(crate::archive_keys::PgImportReport {
+                heads,
+                archive_digest: actual_arch,
+                content_digest: actual_cont,
+            }))
         })?;
 
         match outcome {
-            Ok(()) => {
+            Ok(report) => {
                 ctx.id_cache.clear();
-                return Ok(());
+                return Ok(report);
             }
             Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
         }

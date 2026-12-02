@@ -112,7 +112,7 @@ fn finding_to_check(finding: CheckFinding) -> Check {
     }
 }
 
-pub(super) fn run(
+pub(crate) fn run(
     workspace: &Workspace,
     stores: &Hub,
     space: &str,

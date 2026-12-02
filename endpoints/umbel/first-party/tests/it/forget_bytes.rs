@@ -329,16 +329,12 @@ async fn a_store_backup_cannot_read_a_record_forgotten_after_it() {
 
     // The backup holds no canary.
     let backup = ws
-        .cli(
-            human("ada"),
-            "store-backup",
-            json!({ "path": "backups/one" }),
-        )
+        .script("store-backup", json!({ "path": "backups/one" }))
         .await;
     assert_eq!(data(&backup)["memory"], true, "{backup}");
     assert!(warning(&backup, "MEMORY_KEYS_NOT_BACKED_UP").is_some());
     let one = ws.path("backups/one");
-    assert!(one.join("memory.sqlite3").exists());
+    assert!(one.join("memory.jsonl").exists());
     let all_words: Vec<&str> = forgotten_words
         .iter()
         .copied()
@@ -371,25 +367,32 @@ async fn a_store_backup_cannot_read_a_record_forgotten_after_it() {
         .await;
     assert_eq!(data(&refused)["created"], 0, "{refused}");
 
-    // Restore the copy by hand beside the current key file. Before any open, its rows are there
-    // with their sealed blobs, and every one of their keys is destroyed.
-    ws.closed(|dir| {
-        let store = dir.join("state/spaces/alpha/store");
-        restore_memory(&store, &dir.join("backups/one"));
-        let raw = rusqlite::Connection::open(store.join("memory.sqlite3")).unwrap();
+    // Before restoring `backups/one` beside the current key file, the archive still holds every
+    // forgotten record's sealed blob while the key file marks every one of their keys destroyed.
+    {
+        let memory_jsonl = std::fs::read_to_string(one.join("memory.jsonl")).unwrap();
         for id in &forgotten {
-            let sealed: Option<Vec<u8>> = raw
-                .query_row("SELECT sealed FROM records WHERE id = ?1", [id], |r| {
-                    r.get(0)
-                })
-                .unwrap();
+            let line = memory_jsonl
+                .lines()
+                .find(|l| l.contains(&format!("\"id\":\"{id}\"")))
+                .unwrap_or_else(|| panic!("{id} missing from memory.jsonl"));
+            let item: Value = serde_json::from_str(line).unwrap();
             assert!(
-                sealed.is_some_and(|b| !b.is_empty()),
-                "{id}'s blob is in the copy"
+                item["sealed"]["body"]
+                    .as_str()
+                    .is_some_and(|b| !b.is_empty()),
+                "{id}'s sealed blob is in the archive: {item}"
             );
         }
-        assert_eq!(markers(&store, &forgotten), vec![Some((true, true)); 3]);
-    });
+        assert_eq!(
+            markers(&ws.store_dir("alpha"), &forgotten),
+            vec![Some((true, true)); 3]
+        );
+    }
+    let restored = ws
+        .restore_archive_keeping_keys("alpha", "backups/one")
+        .await;
+    assert_eq!(restored["success"], true, "{restored}");
     // Every read answers as for an absent record, and the rebuilt index holds no canary.
     for id in &forgotten {
         let shown = ws
@@ -467,23 +470,17 @@ async fn a_store_backup_cannot_read_a_record_forgotten_after_it() {
     // A trial restore: back up this database, restore the older copy, open it, then put the
     // newer one back; every record opens.
     let newer = ws
-        .cli(
-            human("ada"),
-            "store-backup",
-            json!({ "path": "backups/two" }),
-        )
+        .script("store-backup", json!({ "path": "backups/two" }))
         .await;
     assert_eq!(data(&newer)["memory"], true);
     let live = ids(&ws
         .call(human("ada"), "memory-list", json!({ "limit": 50 }))
         .await);
     assert!(live.len() >= 2, "{live:?}");
-    ws.closed(|dir| {
-        restore_memory(
-            &dir.join("state/spaces/alpha/store"),
-            &dir.join("backups/one"),
-        );
-    });
+    let r1 = ws
+        .restore_archive_keeping_keys("alpha", "backups/one")
+        .await;
+    assert_eq!(r1["success"], true, "{r1}");
     let trial = ws
         .call(human("ada"), "memory-list", json!({ "limit": 50 }))
         .await;
@@ -492,12 +489,10 @@ async fn a_store_backup_cannot_read_a_record_forgotten_after_it() {
         [kept.as_str()],
         "the older copy, without the forgotten"
     );
-    ws.closed(|dir| {
-        restore_memory(
-            &dir.join("state/spaces/alpha/store"),
-            &dir.join("backups/two"),
-        );
-    });
+    let r2 = ws
+        .restore_archive_keeping_keys("alpha", "backups/two")
+        .await;
+    assert_eq!(r2["success"], true, "{r2}");
     let back = ids(&ws
         .call(human("ada"), "memory-list", json!({ "limit": 50 }))
         .await);

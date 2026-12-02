@@ -18,7 +18,7 @@ use umbel_store::{Millis, StoreError};
 
 use super::exclusion;
 use super::points;
-use super::seal::{RecordKey, random};
+use super::seal::{RawRecordKey, RecordKey, random};
 use crate::error::{Fail, map_sql};
 
 /// The key file's name under a space's `store/` directory.
@@ -548,4 +548,139 @@ pub(crate) fn orphans<'a>(keys: &'a Keys, rows: &HashSet<String>) -> Vec<&'a str
     let mut out: Vec<&str> = keys.live_ids().filter(|id| !rows.contains(*id)).collect();
     out.sort_unstable();
     out
+}
+
+/// Why a record key in an exported key file was destroyed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestroyedKeyKind {
+    /// Destroyed by a forget.
+    Forget,
+    /// Destroyed by a purge.
+    Purge,
+}
+
+impl DestroyedKeyKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Forget => "forget",
+            Self::Purge => "purge",
+        }
+    }
+}
+
+/// One record entry read from or written to an embedded `memory.keys` file during archive restore.
+#[derive(Debug)]
+pub enum ExportedKeyEntry {
+    /// A live 32-byte per-record key.
+    Live(RawRecordKey),
+    /// A destroyed-key marker (preserving D83 cryptographic erasure across restores).
+    Destroyed {
+        /// Whether a forget or purge destroyed this key.
+        kind: DestroyedKeyKind,
+        /// Milliseconds since Unix epoch when the key was destroyed.
+        at: Millis,
+        /// Whether the marker was already settled.
+        settled: bool,
+    },
+}
+
+/// Contents of an embedded `memory.keys` file read in process for archive restore.
+#[derive(Debug)]
+pub struct KeyfileExport {
+    /// The `meta.store_id` recorded in the key file.
+    pub store_id: String,
+    /// Record key entries keyed by record id.
+    pub entries: HashMap<String, ExportedKeyEntry>,
+}
+
+/// Read an embedded `memory.keys` file read-only without mutating it, verifying its header and
+/// `store_id` (when `expected_store_id` is `Some`).
+///
+/// # Errors
+/// [`StoreError::KeysMissing`] when `path` does not exist, [`StoreError::KeysMismatch`] when the
+/// file is not a valid key file or belongs to another store, [`StoreError::VersionUnsupported`]
+/// for a newer key-file version, or [`StoreError::Corrupt`]/[`StoreError::Busy`].
+pub fn read_keyfile_entries(
+    path: &Path,
+    expected_store_id: Option<&str>,
+    timeout: Duration,
+) -> Result<KeyfileExport, StoreError> {
+    umbel_store::blocking::check()?;
+    if !path.is_file() {
+        return Err(StoreError::KeysMissing);
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)
+        .map_err(|e| StoreError::from(not_a_key_file(&e)))?;
+    conn.busy_timeout(timeout)
+        .map_err(|e| StoreError::from(not_a_key_file(&e)))?;
+    let store_id = identity(&conn).map_err(StoreError::from)?;
+    if let Some(expected) = expected_store_id
+        && store_id != expected
+    {
+        return Err(StoreError::KeysMismatch);
+    }
+    let loaded = all(&conn).map_err(StoreError::from)?;
+    let mut entries = HashMap::with_capacity(loaded.0.len());
+    for (id, entry) in loaded.0 {
+        let exported = match entry {
+            KeyEntry::Live(rk) => {
+                let mut raw = [0_u8; 32];
+                raw.copy_from_slice(rk.bytes());
+                ExportedKeyEntry::Live(RawRecordKey::from_bytes(raw))
+            }
+            KeyEntry::Destroyed { kind, at, settled } => ExportedKeyEntry::Destroyed {
+                kind: match kind {
+                    MarkerKind::Forget => DestroyedKeyKind::Forget,
+                    MarkerKind::Purge => DestroyedKeyKind::Purge,
+                },
+                at,
+                settled,
+            },
+        };
+        entries.insert(id, exported);
+    }
+    Ok(KeyfileExport { store_id, entries })
+}
+
+/// Create a new `memory.keys` at `path` for `store_id` via [`create`] (so no key material ever
+/// touches a temporary file) and populate `entries` directly in the final `0600` key file in one
+/// `IMMEDIATE` transaction (`synchronous=EXTRA`, `secure_delete=ON`).
+///
+/// The caller holds `move.lock` exclusively under a durable `meta.import_in_progress` marker
+/// (`created_keys: true`) so a crash or failure runs `destroy_all_live` on `memory.keys` before
+/// unlinking it.
+pub(crate) fn create_with_entries(
+    path: &Path,
+    store_id: &str,
+    entries: &HashMap<String, ExportedKeyEntry>,
+    exclude: bool,
+    timeout: Duration,
+) -> Result<(), Fail> {
+    create(path, store_id, exclude)?;
+    let mut conn = connect(path, timeout)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut ordered: Vec<(&String, &ExportedKeyEntry)> = entries.iter().collect();
+    ordered.sort_by_key(|(a, _)| *a);
+    for (id, entry) in ordered {
+        match entry {
+            ExportedKeyEntry::Live(key) => {
+                tx.execute(
+                    "INSERT INTO record_keys (id, key, destroyed_at, kind, settled) \
+                     VALUES (?1, ?2, NULL, NULL, 1)",
+                    params![id, key.as_bytes().as_slice()],
+                )?;
+            }
+            ExportedKeyEntry::Destroyed { kind, at, settled } => {
+                tx.execute(
+                    "INSERT INTO record_keys (id, key, destroyed_at, kind, settled) \
+                     VALUES (?1, NULL, ?2, ?3, ?4)",
+                    params![id, *at, kind.as_str(), i64::from(*settled)],
+                )?;
+            }
+        }
+    }
+    tx.commit()?;
+    conn.close().map_err(|(_, e)| map_sql(&e))?;
+    Ok(())
 }

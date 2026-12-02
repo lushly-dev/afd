@@ -25,6 +25,17 @@ use crate::error::{Result, StoreError};
 /// The space archive format version (`schemas/space-archive.v1.json`).
 pub const ARCHIVE_VERSION: u32 = 1;
 
+/// The seven JSON Lines files defined by space archive version 1, in canonical order.
+pub const ARCHIVE_FILES: &[&str] = &[
+    "documents.jsonl",
+    "records.jsonl",
+    "changes.jsonl",
+    "graph.jsonl",
+    "memory.jsonl",
+    "memory-keys.jsonl",
+    "memory-changes.jsonl",
+];
+
 /// The `source` block of `manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -390,38 +401,93 @@ pub struct SpaceDigests {
     pub content: ContentHash,
 }
 
-/// Compute section 6.1's archive digest over `items` (sorted into canonical order first).
+/// Sort key type matching section 6.1's canonical order across all item kinds.
+pub type ArchiveSortKey = (u8, String, String, String, u64);
+
+/// Streaming folder for section 6.1's keyless archive digest.
 ///
-/// # Errors
-/// [`StoreError::Corrupt`] if an item cannot be serialized.
-pub fn archive_digest(items: &[ArchiveItem]) -> Result<ContentHash> {
-    let mut ordered: Vec<&ArchiveItem> = items.iter().collect();
-    ordered.sort_by_key(|item| item.sort_key());
-    let mut hasher = Sha256::new();
-    for item in ordered {
-        hasher.update(item.to_canonical_json()?.as_bytes());
-        hasher.update(b"\n");
-    }
-    Ok(hash_from_sha256(hasher))
+/// Items must be pushed in strictly ascending [`ArchiveItem::sort_key`] order (as
+/// [`crate::SpaceSnapshot::export`] emits them). Any out-of-order or duplicate key is rejected so
+/// streaming digests can never silently disagree with [`archive_digest`].
+#[derive(Debug, Clone, Default)]
+pub struct ArchiveDigestHasher {
+    hasher: Sha256,
+    last_key: Option<ArchiveSortKey>,
 }
 
-/// Compute section 6.1's content digest over `items`, replacing each [`ArchiveItem::Memory`]'s
-/// `sealed` fields with the plaintext content hash supplied by `memory_plaintext_hash(id, version)`
-/// and omitting [`ArchiveItem::MemoryKey`] items.
+impl ArchiveDigestHasher {
+    /// Start an empty archive digest computation.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fold one archive item in strictly ascending canonical order.
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] if `item` is out of canonical order or duplicates the previous item;
+    /// [`StoreError::Corrupt`] if canonical JSON serialization fails.
+    pub fn push(&mut self, item: &ArchiveItem) -> Result<()> {
+        let key = item.sort_key();
+        if let Some(prev) = &self.last_key
+            && key <= *prev
+        {
+            return Err(StoreError::invalid(
+                "archive items must arrive in strictly ascending canonical order",
+            ));
+        }
+        self.hasher.update(item.to_canonical_json()?.as_bytes());
+        self.hasher.update(b"\n");
+        self.last_key = Some(key);
+        Ok(())
+    }
+
+    /// Finalize into section 6.1's `sha256:<hex>` archive digest.
+    #[must_use]
+    pub fn finish(self) -> ContentHash {
+        hash_from_sha256(self.hasher)
+    }
+}
+
+/// Streaming folder for section 6.1's content digest (equal across backends whatever their seals).
 ///
-/// # Errors
-/// Propagates any error from `memory_plaintext_hash` or serialization.
-pub fn content_digest<F>(items: &[ArchiveItem], mut memory_plaintext_hash: F) -> Result<ContentHash>
-where
-    F: FnMut(&str, u32) -> Result<Option<ContentHash>>,
-{
-    let mut ordered: Vec<&ArchiveItem> = items
-        .iter()
-        .filter(|item| !matches!(item, ArchiveItem::MemoryKey { .. }))
-        .collect();
-    ordered.sort_by_key(|item| item.sort_key());
-    let mut hasher = Sha256::new();
-    for item in ordered {
+/// Items (other than [`ArchiveItem::MemoryKey`], which are skipped) must be pushed in strictly
+/// ascending [`ArchiveItem::sort_key`] order.
+#[derive(Debug, Clone, Default)]
+pub struct ContentDigestHasher {
+    hasher: Sha256,
+    last_key: Option<ArchiveSortKey>,
+}
+
+impl ContentDigestHasher {
+    /// Start an empty content digest computation.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fold one archive item in strictly ascending canonical order, supplying the plaintext hash
+    /// computed inside the store when `item` is a live or sealed [`ArchiveItem::Memory`].
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] on out-of-order/duplicate items; [`StoreError::Corrupt`] when a
+    /// live/sealed memory item lacks its plaintext hash or serialization fails.
+    pub fn push(
+        &mut self,
+        item: &ArchiveItem,
+        memory_plaintext_hash: Option<ContentHash>,
+    ) -> Result<()> {
+        if matches!(item, ArchiveItem::MemoryKey { .. }) {
+            return Ok(());
+        }
+        let key = item.sort_key();
+        if let Some(prev) = &self.last_key
+            && key <= *prev
+        {
+            return Err(StoreError::invalid(
+                "archive items must arrive in strictly ascending canonical order",
+            ));
+        }
         let line = match item {
             ArchiveItem::Memory {
                 id,
@@ -434,7 +500,7 @@ where
             } => {
                 let needs_hash = *state == MemoryArchiveState::Live || !raw_sealed.is_empty();
                 let mut sealed = BTreeMap::new();
-                match memory_plaintext_hash(id, *version)? {
+                match memory_plaintext_hash {
                     Some(hash) => {
                         sealed.insert("plaintextHash".to_owned(), hash.as_str().to_owned());
                     }
@@ -458,10 +524,57 @@ where
             }
             other => other.to_canonical_json()?,
         };
-        hasher.update(line.as_bytes());
-        hasher.update(b"\n");
+        self.hasher.update(line.as_bytes());
+        self.hasher.update(b"\n");
+        self.last_key = Some(key);
+        Ok(())
     }
-    Ok(hash_from_sha256(hasher))
+
+    /// Finalize into section 6.1's `sha256:<hex>` content digest.
+    #[must_use]
+    pub fn finish(self) -> ContentHash {
+        hash_from_sha256(self.hasher)
+    }
+}
+
+/// Compute section 6.1's archive digest over `items` (sorted into canonical order first).
+///
+/// # Errors
+/// [`StoreError::Corrupt`] if an item cannot be serialized.
+pub fn archive_digest(items: &[ArchiveItem]) -> Result<ContentHash> {
+    let mut ordered: Vec<&ArchiveItem> = items.iter().collect();
+    ordered.sort_by_key(|item| item.sort_key());
+    let mut hasher = ArchiveDigestHasher::new();
+    for item in ordered {
+        hasher.push(item)?;
+    }
+    Ok(hasher.finish())
+}
+
+/// Compute section 6.1's content digest over `items`, replacing each [`ArchiveItem::Memory`]'s
+/// `sealed` fields with the plaintext content hash supplied by `memory_plaintext_hash(id, version)`
+/// and omitting [`ArchiveItem::MemoryKey`] items.
+///
+/// # Errors
+/// Propagates any error from `memory_plaintext_hash` or serialization.
+pub fn content_digest<F>(items: &[ArchiveItem], mut memory_plaintext_hash: F) -> Result<ContentHash>
+where
+    F: FnMut(&str, u32) -> Result<Option<ContentHash>>,
+{
+    let mut ordered: Vec<&ArchiveItem> = items
+        .iter()
+        .filter(|item| !matches!(item, ArchiveItem::MemoryKey { .. }))
+        .collect();
+    ordered.sort_by_key(|item| item.sort_key());
+    let mut hasher = ContentDigestHasher::new();
+    for item in ordered {
+        let plain = match item {
+            ArchiveItem::Memory { id, version, .. } => memory_plaintext_hash(id, *version)?,
+            _ => None,
+        };
+        hasher.push(item, plain)?;
+    }
+    Ok(hasher.finish())
 }
 
 /// Lowercase 64-character hex SHA-256 of `bytes` (for `ArchiveFileEntry::sha256`).
@@ -882,5 +995,93 @@ mod tests {
                 "archive item should have been rejected: {bad}"
             );
         }
+
+        // Empty principal strings are rejected on change and memory-change.
+        let empty_ch = json!({
+            "kind": "change",
+            "rev": 1,
+            "change": "put",
+            "target": "notes/a.md",
+            "contentHash": null,
+            "traceId": null,
+            "at": "2026-11-29T12:00:00.000Z",
+            "principal": ""
+        });
+        assert!(ArchiveItem::from_value(empty_ch).is_err());
+        let empty_mch = json!({
+            "kind": "memory-change",
+            "rev": 1,
+            "change": "created",
+            "id": "mem-01",
+            "recordVersion": 1,
+            "traceId": null,
+            "at": "2026-11-29T12:00:00.000Z",
+            "principal": ""
+        });
+        assert!(ArchiveItem::from_value(empty_mch).is_err());
+    }
+
+    #[test]
+    fn streaming_hashers_match_slice_digests_and_reject_out_of_order() {
+        let doc = ArchiveItem::Document {
+            id: "notes/a.md".into(),
+            rev: 1,
+            bytes: base64url_encode(b"hello"),
+            metadata: json!({"collection": "notes", "path": "a.md"}),
+            envelope: json!({"version": 3}),
+            access: vec!["space".into()],
+            sensitivity: "internal".into(),
+            flags: vec![],
+            own: None,
+            held: None,
+        };
+        let mem = ArchiveItem::Memory {
+            id: "mem-000000000000000000000001".into(),
+            version: 1,
+            state: MemoryArchiveState::Live,
+            metadata: json!({"class": "semantic"}),
+            sealed: BTreeMap::from([("body".into(), base64url_encode(b"cipher"))]),
+            aad: 1,
+            capture_erased: None,
+        };
+        let key = ArchiveItem::MemoryKey {
+            id: "mem-000000000000000000000001".into(),
+            key: ArchiveMemoryKey::Keyfile {
+                store_id: "store-1".into(),
+            },
+        };
+        let plain = ContentHash::of(b"plaintext");
+
+        let mut ah = ArchiveDigestHasher::new();
+        ah.push(&doc).unwrap();
+        ah.push(&mem).unwrap();
+        ah.push(&key).unwrap();
+        assert_eq!(
+            ah.finish(),
+            archive_digest(&[doc.clone(), mem.clone(), key.clone()]).unwrap()
+        );
+
+        let mut ch = ContentDigestHasher::new();
+        ch.push(&doc, None).unwrap();
+        ch.push(&mem, Some(plain.clone())).unwrap();
+        ch.push(&key, None).unwrap();
+        assert_eq!(
+            ch.finish(),
+            content_digest(&[doc.clone(), mem.clone(), key.clone()], |_, _| {
+                Ok(Some(plain.clone()))
+            })
+            .unwrap()
+        );
+
+        // Out-of-order push is rejected on both streaming hashers.
+        let mut bad_ah = ArchiveDigestHasher::new();
+        bad_ah.push(&mem).unwrap();
+        assert!(matches!(bad_ah.push(&doc), Err(StoreError::Invalid(_))));
+        let mut bad_ch = ContentDigestHasher::new();
+        bad_ch.push(&mem, Some(plain)).unwrap();
+        assert!(matches!(
+            bad_ch.push(&doc, None),
+            Err(StoreError::Invalid(_))
+        ));
     }
 }

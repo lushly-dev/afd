@@ -25,6 +25,14 @@ fn host_at(dir: &Path, clock: i64, probe: StoreProbe) -> Host {
         .unwrap()
 }
 
+async fn cli_store(dir: &Path, args: &[&str]) -> support::Run {
+    support::cli_with(dir, args, support::Scripted::no_terminal(), |b| {
+        b.with_compiled(sdk(StoreProbe::new()))
+            .with_clock(fixed_clock(T0))
+    })
+    .await
+}
+
 async fn put(host: &Host, id: &str, access: Value) -> CommandResult<Value> {
     let outcome = call(
         host,
@@ -269,35 +277,70 @@ async fn store_check_warns_of_an_index_behind_the_head() {
 async fn store_backup_copies_the_stores_with_a_manifest_of_digests() {
     let dir = workspace();
     let host = seeded(dir.path(), T0).await;
-    let outcome = call(
-        &host,
-        human(),
-        "store-backup",
-        json!({"path": "backups/one"}),
-    )
-    .await;
-    assert!(outcome.success, "{outcome:?}");
+    drop(host);
+    let outcome = cli_store(dir.path(), &["call", "store-backup", "path=backups/one"]).await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stdout);
+    let body = outcome.json();
+    assert_eq!(body["success"], json!(true), "{body}");
+    let data = &body["data"];
+    assert_eq!(data["format"], "space-archive.v1");
+    assert_eq!(data["plaintextKnowledge"], true);
+    assert!(
+        data["disclosure"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("plaintext"),
+        "store-backup must state plaintext knowledge disclosure: {data}"
+    );
+    assert_eq!(data["keys"], "excluded");
     let backup = dir.path().join("backups/one");
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(backup.join("manifest.json")).unwrap()).unwrap();
-    if let Err(error) = crate::schemas::validator("store-backup.v1").validate(&manifest) {
+    if let Err(error) = crate::schemas::validator("space-archive.v1").validate(&manifest) {
         panic!("{error}: {manifest}");
     }
     assert_eq!(manifest["version"], 1);
     assert_eq!(manifest["space"], "main");
+    assert_eq!(manifest["source"]["kind"], "embedded");
     let files = manifest["files"].as_array().unwrap();
-    assert!(files.iter().any(|f| f["path"] == "store.sqlite3"));
-    assert!(
-        files
-            .iter()
-            .any(|f| f["path"].as_str().unwrap().starts_with("index/v2/"))
-    );
-    // Every digest is of the bytes copied.
+    assert!(files.iter().any(|f| f["name"] == "documents.jsonl"));
+    assert!(files.iter().any(|f| f["name"] == "changes.jsonl"));
+    // Every digest is the lowercase hex SHA-256 of the file's bytes, and every line validates
+    // against `archive-item.v1.json`.
+    let item_validator = crate::schemas::validator("archive-item.v1");
     for file in files {
-        let bytes = std::fs::read(backup.join(file["path"].as_str().unwrap())).unwrap();
-        assert_eq!(file["bytes"].as_u64().unwrap(), bytes.len() as u64);
-        let digest = umbel_store::ContentHash::of(&bytes).to_string();
-        assert_eq!(file["sha256"], digest);
+        let name = file["name"].as_str().unwrap();
+        let bytes = std::fs::read(backup.join(name)).unwrap();
+        let digest = umbel_store::ContentHash::of(&bytes);
+        let hex = digest.as_str().strip_prefix("sha256:").unwrap();
+        assert_eq!(file["sha256"], hex);
+        let text = std::str::from_utf8(&bytes).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(file["items"].as_u64().unwrap(), lines.len() as u64);
+        for line in lines {
+            let item: Value = serde_json::from_str(line).unwrap();
+            if let Err(error) = item_validator.validate(&item) {
+                panic!("{name}: {error}: {line}");
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "archive directory is mode 0700"
+        );
+        assert_eq!(
+            std::fs::metadata(backup.join("manifest.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "manifest.json is mode 0600"
+        );
     }
     // It is a mutation that is not projected into an event.
     assert!(
@@ -312,15 +355,13 @@ async fn store_backup_copies_the_stores_with_a_manifest_of_digests() {
         "state/backup",
         "/tmp/umbel-backup-x",
     ] {
-        let refused = call(&host, human(), "store-backup", json!({"path": path})).await;
-        assert!(!refused.success, "{path}: {refused:?}");
+        let arg = format!("path={path}");
+        let refused = cli_store(dir.path(), &["call", "store-backup", &arg]).await;
+        assert_ne!(refused.code, 0, "{path}: {}", refused.stdout);
     }
-    // It opens as a store.
-    let copy = rusqlite::Connection::open(backup.join("store.sqlite3")).unwrap();
-    let documents: i64 = copy
-        .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(documents, 2);
+    // Two documents were archived.
+    let doc_lines = std::fs::read_to_string(backup.join("documents.jsonl")).unwrap();
+    assert_eq!(doc_lines.lines().count(), 2);
 }
 
 /// What a reader sees of `main`: the documents, the changes, a search and the stores' state.
@@ -361,41 +402,45 @@ async fn store_restore_puts_a_backup_back_and_reads_the_same() {
     let dir = workspace();
     let host = seeded(dir.path(), T0).await;
     let before = reads(&host).await;
-    let backup = call(
-        &host,
-        human(),
-        "store-backup",
-        json!({"path": "backups/one"}),
-    )
-    .await;
-    assert!(backup.success, "{backup:?}");
-    // A restore over the live stores is refused, and writes nothing.
-    let refused = call(
-        &host,
-        human(),
-        "store-restore",
-        json!({"path": "backups/one"}),
-    )
-    .await;
-    assert_eq!(refused.error.unwrap().code, "STORE_RESTORE_NOT_EMPTY");
     drop(host);
+    let backup = cli_store(dir.path(), &["call", "store-backup", "path=backups/one"]).await;
+    assert_eq!(backup.code, 0, "{}", backup.stdout);
+    // A restore over the live stores is refused, and writes nothing.
+    let refused = cli_store(dir.path(), &["call", "store-restore", "path=backups/one"]).await;
+    assert_ne!(refused.code, 0);
+    assert_eq!(refused.json()["error"]["code"], "STORE_RESTORE_INVALID");
     // The space is lost.
     let space = dir.path().join("state/spaces/main");
     std::fs::remove_dir_all(space.join("store")).unwrap();
     std::fs::remove_dir_all(space.join("index")).unwrap();
-    let host = host_at(dir.path(), T0, StoreProbe::new());
-    let restored = call(
-        &host,
-        human(),
-        "store-restore",
-        json!({"path": "backups/one"}),
-    )
-    .await;
-    assert!(restored.success, "{restored:?}");
-    let data = restored.data.clone().unwrap();
+    let restored = cli_store(dir.path(), &["call", "store-restore", "path=backups/one"]).await;
+    assert_eq!(restored.code, 0, "{}", restored.stdout);
+    let body = restored.json();
+    let data = &body["data"];
+    assert_eq!(data["format"], "space-archive.v1");
     assert_eq!(data["healthy"], true, "{data}");
     assert_eq!(data["memory"], false);
     assert_eq!(data["memoryKeys"], "none");
+    assert_eq!(data["indexRebuilt"], false);
+    assert!(
+        body["warnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|x| x["code"] == "STORE_INDEX_NOT_REBUILT")),
+        "missing knowledge-index must emit STORE_INDEX_NOT_REBUILT warning: {body}"
+    );
+    // Re-index and catch up the empty graph via StoreProbe (which has no `knowledge-index` plugin)
+    // to match the seeded derived state.
+    let host = host_at(dir.path(), T0, StoreProbe::new());
+    index(&host, "notes/a", 2).await;
+    index(&host, "notes/b", 2).await;
+    let graph = call(
+        &host,
+        agent("writer"),
+        "sp-write",
+        json!({"op": "graph-apply", "args": {"applied": 2}}),
+    )
+    .await;
+    assert!(graph.success, "{graph:?}");
     assert_eq!(reads(&host).await, before);
     assert!(!space.join(".restore-staging").exists());
     #[cfg(unix)]
@@ -421,76 +466,62 @@ async fn store_restore_puts_a_backup_back_and_reads_the_same() {
 async fn store_restore_refuses_a_damaged_backup_and_writes_nothing() {
     let dir = workspace();
     let host = seeded(dir.path(), T0).await;
-    let backup = call(
-        &host,
-        human(),
-        "store-backup",
-        json!({"path": "backups/one"}),
-    )
-    .await;
-    assert!(backup.success, "{backup:?}");
     drop(host);
+    let backup = cli_store(dir.path(), &["call", "store-backup", "path=backups/one"]).await;
+    assert_eq!(backup.code, 0, "{}", backup.stdout);
     let space = dir.path().join("state/spaces/main");
     std::fs::remove_dir_all(space.join("store")).unwrap();
     std::fs::remove_dir_all(space.join("index")).unwrap();
     let copy = dir.path().join("backups/one");
     let manifest_path = copy.join("manifest.json");
     let manifest = std::fs::read(&manifest_path).unwrap();
-    let host = host_at(dir.path(), T0, StoreProbe::new());
     let restore = |path: &'static str| {
-        let host = &host;
-        async move { call(host, human(), "store-restore", json!({"path": path})).await }
+        let root = dir.path().to_path_buf();
+        async move {
+            let arg = format!("path={path}");
+            cli_store(&root, &["call", "store-restore", &arg]).await
+        }
     };
-    let code = |outcome: CommandResult<Value>| outcome.error.unwrap().code;
-    // A byte changed in an index file: its digest fails, and nothing is left behind.
-    let index_file = std::fs::read_dir(copy.join("index/v2"))
-        .unwrap()
-        .flatten()
-        .find(|entry| entry.path().extension().is_some_and(|ext| ext == "idx"))
-        .unwrap()
-        .path();
-    let original = std::fs::read(&index_file).unwrap();
+    let code = |outcome: support::Run| outcome.json()["error"]["code"].as_str().unwrap().to_owned();
+    // A byte changed in documents.jsonl: its digest fails, and nothing is left behind.
+    let docs_file = copy.join("documents.jsonl");
+    let original = std::fs::read(&docs_file).unwrap();
     let mut changed = original.clone();
-    changed[0] ^= 0xff;
-    std::fs::write(&index_file, &changed).unwrap();
-    assert_eq!(code(restore("backups/one").await), "STORE_BACKUP_DAMAGED");
+    changed[0] ^= 0x01;
+    std::fs::write(&docs_file, &changed).unwrap();
+    let err_run = restore("backups/one").await;
+    assert_ne!(err_run.code, 0);
+    let err = &err_run.json()["error"];
+    assert_eq!(err["code"], "STORE_RESTORE_INVALID");
+    assert_eq!(err["details"]["file"], json!("documents.jsonl"));
     assert!(!space.join("store/store.sqlite3").exists());
-    assert!(
-        std::fs::read_dir(space.join("index/v2"))
-            .map(|mut dir| dir.next().is_none())
-            .unwrap_or(true)
-    );
-    std::fs::write(&index_file, &original).unwrap();
+    std::fs::write(&docs_file, &original).unwrap();
     // The same bytes behind a link: a restore reads only regular files inside the backup.
     #[cfg(unix)]
     {
-        let outside = dir.path().join("outside.idx");
+        let outside = dir.path().join("outside.jsonl");
         std::fs::write(&outside, &original).unwrap();
-        std::fs::remove_file(&index_file).unwrap();
-        std::os::unix::fs::symlink(&outside, &index_file).unwrap();
-        assert_eq!(code(restore("backups/one").await), "STORE_BACKUP_DAMAGED");
-        std::fs::remove_file(&index_file).unwrap();
-        std::fs::write(&index_file, &original).unwrap();
+        std::fs::remove_file(&docs_file).unwrap();
+        std::os::unix::fs::symlink(&outside, &docs_file).unwrap();
+        assert_eq!(code(restore("backups/one").await), "STORE_RESTORE_INVALID");
+        std::fs::remove_file(&docs_file).unwrap();
+        std::fs::write(&docs_file, &original).unwrap();
     }
-    // A rollback journal left from the database that was there would be applied over the copy.
-    std::fs::create_dir_all(space.join("store")).unwrap();
-    let stale = space.join("store/store.sqlite3-journal");
-    std::fs::write(&stale, b"stale").unwrap();
-    assert_eq!(
-        code(restore("backups/one").await),
-        "STORE_RESTORE_NOT_EMPTY"
-    );
-    std::fs::remove_file(&stale).unwrap();
+    // An unexpected extra file in the archive directory is refused.
+    let rogue = copy.join("extra.jsonl");
+    std::fs::write(&rogue, b"{}\n").unwrap();
+    assert_eq!(code(restore("backups/one").await), "STORE_RESTORE_INVALID");
+    std::fs::remove_file(&rogue).unwrap();
     // A manifest that names a file outside the backup, of another space, or of another version.
     let edited = |edit: &dyn Fn(&mut Value)| {
         let mut value: Value = serde_json::from_slice(&manifest).unwrap();
         edit(&mut value);
         std::fs::write(&manifest_path, serde_json::to_vec(&value).unwrap()).unwrap();
     };
-    edited(&|m| m["files"][0]["path"] = json!("../../umbel.toml"));
-    assert_eq!(code(restore("backups/one").await), "STORE_BACKUP_DAMAGED");
-    edited(&|m| m["files"][0]["path"] = json!("state.json"));
-    assert_eq!(code(restore("backups/one").await), "STORE_BACKUP_DAMAGED");
+    edited(&|m| m["files"][0]["name"] = json!("../../umbel.toml"));
+    assert_eq!(code(restore("backups/one").await), "STORE_RESTORE_INVALID");
+    edited(&|m| m["files"][0]["name"] = json!("state.json"));
+    assert_eq!(code(restore("backups/one").await), "STORE_RESTORE_INVALID");
     edited(&|m| m["space"] = json!("other"));
     assert_eq!(
         code(restore("backups/one").await),
@@ -503,18 +534,17 @@ async fn store_restore_refuses_a_damaged_backup_and_writes_nothing() {
     );
     // A path outside the workspace, in state/ or absent.
     for path in ["../elsewhere", "state/spaces", "backups/none"] {
-        let refused = call(&host, human(), "store-restore", json!({"path": path})).await;
-        assert_eq!(refused.error.unwrap().code, "VALIDATION_ERROR", "{path}");
+        assert_eq!(code(restore(path).await), "VALIDATION_ERROR", "{path}");
     }
     assert!(!space.join("store/store.sqlite3").exists());
     // As written, it restores.
     std::fs::write(&manifest_path, &manifest).unwrap();
     let restored = restore("backups/one").await;
-    assert!(restored.success, "{restored:?}");
+    assert_eq!(restored.code, 0, "{}", restored.stdout);
 }
 
 #[tokio::test]
-async fn store_backup_holds_the_index_writer_and_waits_for_a_running_indexer() {
+async fn store_backup_snapshots_without_blocking_a_running_indexer() {
     let dir = support::workspace(&config("", "[store]\nlock_timeout_ms = 100\n", ALLOW_ALL));
     let host = seeded(dir.path(), T0).await;
     let space_dir = dir.path().join("state/spaces/main");
@@ -534,10 +564,23 @@ async fn store_backup_holds_the_index_writer_and_waits_for_a_running_indexer() {
     })
     .await
     .unwrap();
+    // Phase 6 section 6.2: `store-backup` writes a space archive from a snapshot with no write
+    // freeze and no index-writer lock, so it succeeds while an indexer holds the writer.
+    let archive = cli_store(
+        dir.path(),
+        &["call", "store-backup", "path=backups/snapshot"],
+    )
+    .await;
+    assert_eq!(
+        archive.code, 0,
+        "store-backup should not block on indexer: {}",
+        archive.stdout
+    );
+    // Physical `workspace-backup` still holds the index writer and refuses with STORE_BUSY.
     let busy = call(
         &host,
         human(),
-        "store-backup",
+        "workspace-backup",
         json!({"path": "backups/busy"}),
     )
     .await;
@@ -547,11 +590,10 @@ async fn store_backup_holds_the_index_writer_and_waits_for_a_running_indexer() {
         "nothing half-written"
     );
     drop(indexer);
-    // While the backup runs, no indexer can take the writer; afterwards they can.
     let ok = call(
         &host,
         human(),
-        "store-backup",
+        "workspace-backup",
         json!({"path": "backups/ok"}),
     )
     .await;
@@ -562,6 +604,83 @@ async fn store_backup_holds_the_index_writer_and_waits_for_a_running_indexer() {
     .await
     .unwrap();
     assert!(again.is_ok());
+}
+
+#[tokio::test]
+async fn store_backup_produces_consistent_snapshot_during_concurrent_writes() {
+    let dir = workspace();
+    let host = host_at(dir.path(), T0, StoreProbe::new());
+    put(&host, "notes/live-00", json!(["space"])).await;
+
+    // Continuously commit sequential documents while `store-backup` streams a snapshot.
+    let writer_dir = dir.path().to_path_buf();
+    let writer = tokio::spawn(async move {
+        let writer_host = host_at(&writer_dir, T0, StoreProbe::new());
+        for i in 1..=15_u32 {
+            let id = format!("notes/live-{i:02}");
+            put(&writer_host, &id, json!(["space"])).await;
+        }
+    });
+    let backup = cli_store(dir.path(), &["call", "store-backup", "path=backups/live"]).await;
+    writer.await.unwrap();
+    drop(host);
+    assert_eq!(
+        backup.code, 0,
+        "concurrent backup must succeed: {}",
+        backup.stdout
+    );
+    let bdata = &backup.json()["data"];
+    let snap_head = bdata["heads"]["documents"].as_u64().unwrap();
+    assert!(
+        (1..=16).contains(&snap_head),
+        "unexpected snapshot head: {bdata}"
+    );
+
+    // Restore into a fresh workspace and verify every document up to `snap_head` exists with no
+    // torn rows beyond `snap_head`.
+    let fresh = workspace();
+    let dst_backup = fresh.path().join("backups/live");
+    std::fs::create_dir_all(&dst_backup).unwrap();
+    for entry in std::fs::read_dir(dir.path().join("backups/live")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), dst_backup.join(entry.file_name())).unwrap();
+    }
+    let restored = cli_store(
+        fresh.path(),
+        &["call", "store-restore", "path=backups/live"],
+    )
+    .await;
+    assert_eq!(
+        restored.code, 0,
+        "restore of concurrent snapshot failed: {}",
+        restored.stdout
+    );
+    let rdata = &restored.json()["data"];
+    assert_eq!(rdata["heads"]["documents"], json!(snap_head));
+    assert_eq!(rdata["healthy"], json!(true));
+
+    let fresh_host = host_at(fresh.path(), T0, StoreProbe::new());
+    let listed = call(
+        &fresh_host,
+        human(),
+        "sp-read",
+        json!({"op": "doc-list", "args": {}}),
+    )
+    .await;
+    assert!(listed.success, "{listed:?}");
+    let docs = listed.data.unwrap()["result"].as_array().unwrap().clone();
+    assert_eq!(
+        docs.len() as u64,
+        snap_head,
+        "restored document count must match snapshot head exactly: {docs:?}"
+    );
+    for i in 0..snap_head {
+        let expected = format!("notes/live-{i:02}");
+        assert!(
+            docs.iter().any(|d| d.as_str() == Some(expected.as_str())),
+            "missing prefix document {expected} in {docs:?}"
+        );
+    }
 }
 
 // ── The memory store (phase 3 sections 5.3 and 5.4) ───────────────────────────────────────────
@@ -1153,18 +1272,19 @@ mod memory {
             "{value}"
         );
         let target = dir.path().join("backups/one");
-        assert!(target.join("memory.sqlite3").is_file());
+        assert!(target.join("memory.jsonl").is_file());
+        assert!(target.join("memory-keys.jsonl").is_file());
         assert!(!target.join("memory.keys").exists());
         let manifest: Value =
             serde_json::from_slice(&std::fs::read(target.join("manifest.json")).unwrap()).unwrap();
-        assert_eq!(manifest["memoryKeys"], "excluded");
-        assert_eq!(manifest["memoryFts"], "excluded");
+        assert_eq!(manifest["keys"], "excluded");
+        assert_eq!(manifest["memoryKeys"]["kind"], "keyfile");
         assert!(
             manifest["files"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|f| f["path"] == "memory.sqlite3")
+                .any(|f| f["name"] == "memory.jsonl")
         );
         for entry in std::fs::read_dir(&target).unwrap().flatten() {
             if entry.path().is_file() {
@@ -1181,6 +1301,89 @@ mod memory {
         let run = store_cli(empty.path(), &["store", "backup", "path=backups/two"]).await;
         assert_eq!(run.code, 0, "{}", run.stdout);
         assert!(run.json()["warnings"].is_null());
-        assert!(!empty.path().join("backups/two/memory.sqlite3").exists());
+        assert!(!empty.path().join("backups/two/memory.jsonl").exists());
+    }
+
+    #[test]
+    fn snapshot_prefix_excludes_concurrent_writes_committed_after_snapshot_begins() {
+        use umbel_store::conformance::samples;
+        use umbel_store::{Backend, Expect};
+        use umbel_store_embedded::{EmbeddedBackend, StoreOptions};
+
+        let dir = tempfile::tempdir().unwrap();
+        let backend = EmbeddedBackend::new(
+            dir.path(),
+            StoreOptions {
+                lock_timeout_ms: 5_000,
+            },
+        );
+        let space = backend.open_space("main").expect("open space");
+        space
+            .documents
+            .put_document(
+                samples::document("notes/before", &["space"], "before snapshot", "t"),
+                Expect::Absent,
+            )
+            .expect("put before");
+        space
+            .memory
+            .write(samples::memory_batch(
+                samples::MEMORY_AT,
+                vec![samples::memory_entry(
+                    1,
+                    "human:ada",
+                    &["space"],
+                    "Before",
+                    "before snapshot memory",
+                )],
+            ))
+            .expect("memory before");
+
+        // Pin snapshot BEFORE concurrent writes commit.
+        let snap = space.admin.snapshot().expect("pin snapshot");
+        let snap_heads = snap.heads();
+        assert_eq!(snap_heads.documents, 1);
+        assert_eq!(snap_heads.memory, 1);
+
+        // Concurrent writes commit while snapshot is open (writes are not blocked!).
+        space
+            .documents
+            .put_document(
+                samples::document("notes/after", &["space"], "after snapshot", "t"),
+                Expect::Absent,
+            )
+            .expect("put after");
+        space
+            .memory
+            .write(samples::memory_batch(
+                samples::MEMORY_AT + 1_000,
+                vec![samples::memory_entry(
+                    2,
+                    "human:ada",
+                    &["space"],
+                    "After",
+                    "after snapshot memory",
+                )],
+            ))
+            .expect("memory after");
+
+        // Exported snapshot prefix must contain ONLY the pre-snapshot document and memory.
+        let mut exported_doc_ids = Vec::new();
+        let mut exported_mem_count = 0usize;
+        snap.export(&mut |item| {
+            match item {
+                umbel_store::archive::ArchiveItem::Document { id, .. } => {
+                    exported_doc_ids.push(id);
+                }
+                umbel_store::archive::ArchiveItem::Memory { .. } => {
+                    exported_mem_count += 1;
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+        .expect("export pinned snapshot");
+        assert_eq!(exported_doc_ids, vec!["notes/before".to_owned()]);
+        assert_eq!(exported_mem_count, 1);
     }
 }

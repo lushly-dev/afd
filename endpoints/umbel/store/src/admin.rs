@@ -241,6 +241,12 @@ pub trait SpaceSnapshot: Send {
     /// The source store's `store_id`.
     fn store_id(&self) -> &str;
 
+    /// The source memory database's `store_id` when distinct from [`Self::store_id`] (e.g.
+    /// embedded `memory.sqlite3`'s `meta.store_id`, needed for history-only memory archives).
+    fn memory_store_id(&self) -> Option<&str> {
+        None
+    }
+
     /// Stream every archive item in this snapshot to `sink` in canonical order.
     ///
     /// # Errors
