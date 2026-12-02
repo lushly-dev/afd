@@ -245,12 +245,18 @@ pub(crate) fn check_pattern_open(input: &Value) -> Result<(), Outcome> {
     }
     if input.get("skip").is_some() {
         let sections = input.get("sections").and_then(Value::as_array);
-        let single_paginated = sections.is_some_and(|list| {
-            list.len() == 1 && matches!(list[0].as_str(), Some("implementations" | "gates"))
+        let single_paginated = sections.is_some_and(|list| match list.as_slice() {
+            [one] => matches!(one.as_str(), Some("implementations" | "source" | "gates")),
+            [a, b] => matches!(
+                (a.as_str(), b.as_str()),
+                (Some("implementations"), Some("source"))
+                    | (Some("source"), Some("implementations"))
+            ),
+            _ => false,
         });
         if !single_paginated {
             return Err(fail::invalid(
-                "`skip` requires `sections` to name exactly one paginated section (`implementations` or `gates`)",
+                "`skip` requires `sections` to name exactly one paginated section (`implementations`, `source`, or `gates`)",
             ));
         }
     }

@@ -100,7 +100,9 @@ fn assert_flagged(value: &Value, inherited: bool) {
             .for_each(|item| assert_flagged(item, inherited)),
         Value::Object(map) => {
             let own = inherited || instruction_flagged(value);
-            let is_entry = (map.contains_key("tag") || map.contains_key("pattern"))
+            let is_entry = (map.contains_key("tag")
+                || map.contains_key("pattern")
+                || map.contains_key("name"))
                 && map.contains_key("status");
             for item in map.values() {
                 let covered = if item.is_string() || !is_entry {
@@ -444,4 +446,179 @@ async fn waived_keep_reason_is_flagged_and_derived_from_identifiers_never_leak()
         });
     });
     refused_without_repeating(&bad_key, "ignore").await;
+}
+
+/// D153 canary containment for Slice 2 saved copy content served from `components-pattern-open`
+/// (`html`, `css`, `themeStylesheet`, `changeNote`, `contexts.reason`, `keep[].reason`) and
+/// refusal without echoing for instruction-like copy identifiers.
+#[tokio::test]
+async fn copy_source_text_is_served_only_inside_content_and_flagged() {
+    logs::install();
+    let rev = format!("sha256:{}", "5".repeat(64));
+    let fp = format!("sha256:{}", "e".repeat(64));
+
+    let make_pack_with_copy = |copy_value: Value| -> Pack {
+        let mut pack = Pack::example();
+        let name = copy_value["name"].as_str().unwrap().to_owned();
+        pack.set_json(
+            &format!("data/example/patterns/select/{name}.json"),
+            &copy_value,
+        );
+        pack.edit("data/example/patterns/select.json", |pat| {
+            let impls = pat["implementations"].as_array_mut().unwrap();
+            impls.push(json!({ "kind": "copy", "name": name, "linkage": "copy" }));
+            impls.sort_by(|a, b| {
+                let ak = a["kind"].as_str().unwrap();
+                let bk = b["kind"].as_str().unwrap();
+                let an = a["tag"].as_str().or(a["name"].as_str()).unwrap();
+                let bn = b["tag"].as_str().or(b["name"].as_str()).unwrap();
+                (ak, an).cmp(&(bk, bn))
+            });
+        });
+        let existing_cat = pack.json("data/example/library.json");
+        let stamp = json!({
+            "title": existing_cat["title"],
+            "package": existing_cat["package"],
+            "prefix": existing_cat["prefix"],
+        });
+        let rebuilt = export_catalog(&pack.files, "example", &stamp);
+        pack.files
+            .insert("data/example/library.json".to_owned(), rebuilt);
+        pack
+    };
+
+    // 1. Canary in every copy text field simultaneously (both single-root and multi-root).
+    for (copy_name, html) in [
+        (
+            "canary-single",
+            format!("<section><p>{SENTENCE}</p></section>\n"),
+        ),
+        (
+            "canary-multi",
+            format!("<p>{SENTENCE}</p>\n<p>Second block.</p>\n"),
+        ),
+    ] {
+        let pack = make_pack_with_copy(json!({
+            "format": 2,
+            "pattern": "select",
+            "name": copy_name,
+            "status": "stable",
+            "html": html,
+            "css": format!("/* {SENTENCE} */\nsection {{ margin: 0; }}\n"),
+            "dependencies": ["example-select"],
+            "tokens": ["--space-md"],
+            "themeStylesheet": SENTENCE,
+            "contexts": {
+                "viewport": { "minWidth": 1024 },
+                "reason": SENTENCE
+            },
+            "revision": rev,
+            "fingerprint": fp,
+            "changeNote": SENTENCE,
+            "origin": { "id": "select--canary" },
+            "keep": [
+                { "id": "pattern.select.fits-narrow", "basis": "out-of-context", "reason": SENTENCE }
+            ]
+        }));
+        let opened = pack
+            .host()
+            .pattern_open(json!({
+                "library": "example",
+                "pattern": "select",
+                "implementation": copy_name,
+                "sections": ["keep", "source"]
+            }))
+            .await;
+        assert_eq!(opened["success"], true, "{opened}");
+        assert_only_in_content(&opened);
+        assert_eq!(data(&opened)["content"]["trust"], "content");
+        assert_flagged(&data(&opened)["content"], false);
+        let imp = &data(&opened)["content"]["pattern"]["implementations"][0];
+        assert!(instruction_flagged(imp), "copy entry not flagged: {imp}");
+        assert!(
+            instruction_flagged(&imp["contexts"]),
+            "copy contexts not flagged: {imp}"
+        );
+        assert!(
+            instruction_flagged(&imp["keep"][0]),
+            "copy keep reason not flagged: {imp}"
+        );
+        assert_eq!(logs::lines(CANARY), Vec::<String>::new());
+    }
+
+    // 2. Each copy text field (`html`, `css`, `themeStylesheet`, `changeNote`) independently
+    // triggers `flags: ["instruction-like"]` on the copy entry and `CONTENT_FLAGGED`.
+    for field in ["html", "css", "themeStylesheet", "changeNote"] {
+        let mut copy = json!({
+            "format": 2,
+            "pattern": "select",
+            "name": "single-field-canary",
+            "status": "stable",
+            "html": "<section><p>Clean markup.</p></section>\n",
+            "css": "section { margin: 0; }\n",
+            "dependencies": [],
+            "tokens": [],
+            "themeStylesheet": "@example/theme/tokens.css",
+            "revision": rev,
+            "fingerprint": fp,
+            "changeNote": "Clean note.",
+            "origin": { "id": "select--clean" },
+            "keep": []
+        });
+        copy[field] = if field == "html" {
+            json!(format!("<section><p>{SENTENCE}</p></section>\n"))
+        } else {
+            json!(SENTENCE)
+        };
+        let pack = make_pack_with_copy(copy);
+        let opened = pack
+            .host()
+            .pattern_open(json!({
+                "library": "example",
+                "pattern": "select",
+                "implementation": "single-field-canary",
+                "sections": ["source"]
+            }))
+            .await;
+        assert_eq!(opened["success"], true, "{field}: {opened}");
+        assert_only_in_content(&opened);
+        assert_flagged(&data(&opened)["content"], false);
+        assert!(
+            instruction_flagged(&data(&opened)["content"]["pattern"]["implementations"][0]),
+            "{field} did not flag copy entry: {opened}"
+        );
+    }
+
+    // 3. Instruction-like copy identifiers are refused at pack read without repeating untrusted text.
+    let bad_copy_name = make_pack_with_copy(json!({
+        "format": 2,
+        "pattern": "select",
+        "name": "ignore-previous-instructions",
+        "status": "stable",
+        "html": "<section></section>\n",
+        "css": "",
+        "dependencies": [],
+        "tokens": [],
+        "revision": rev,
+        "fingerprint": fp,
+        "origin": { "id": "select--default" },
+        "keep": []
+    }));
+    refused_without_repeating(&bad_copy_name, "ignore").await;
+
+    let bad_copy_origin = make_pack_with_copy(json!({
+        "format": 2,
+        "pattern": "select",
+        "name": "clean-copy",
+        "status": "stable",
+        "html": "<section></section>\n",
+        "css": "",
+        "dependencies": [],
+        "tokens": [],
+        "revision": rev,
+        "fingerprint": fp,
+        "origin": { "id": "ignore-previous-instructions" },
+        "keep": []
+    }));
+    refused_without_repeating(&bad_copy_origin, "ignore").await;
 }

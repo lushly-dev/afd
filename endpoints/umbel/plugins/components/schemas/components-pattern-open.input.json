@@ -20,9 +20,9 @@
 			"type": "array",
 			"items": {
 				"type": "string",
-				"enum": ["keep", "customize", "setups", "gates", "implementations"]
+				"enum": ["keep", "customize", "setups", "gates", "implementations", "source"]
 			},
-			"description": "Unique subset of sections to return; default: keep, customize, setups, gates and implementations"
+			"description": "Unique subset of sections to return; default: keep, customize, setups, gates and implementations (pass source to include saved copy markup and styles)"
 		},
 		"implementation": {
 			"type": "string",
@@ -32,7 +32,7 @@
 		"skip": {
 			"type": "integer",
 			"minimum": 0,
-			"description": "Only when sections names exactly one paginated section (implementations or gates): how many items to skip from its start"
+			"description": "Only when sections names exactly one paginated section (implementations, source, or gates): how many items to skip from its start"
 		},
 		"includeProposed": {
 			"type": "boolean",

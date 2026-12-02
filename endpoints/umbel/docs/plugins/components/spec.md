@@ -624,12 +624,13 @@ component manifests (`umbel-plugin.toml`, `manifests/component.toml`) declare bo
   - `library` (optional library id; resolves ambiguity when multiple libraries define `pattern`; `default_library` applies)
   - `sections` (optional unique subset of `["keep", "customize", "setups", "gates", "implementations", "source"]`;
     default: `["keep", "customize", "setups", "gates", "implementations"]`; `source` is Slice 2 and omitted unless requested)
-  - `implementation` (optional `<tag>`, `<copyName>`, or `<library>/<tag|copyName>` to disambiguate when two
-    libraries share a copy name; filters `implementations[]` to that entry and selects which copy's `html`/`css` is
-    returned when `source` is requested)
+  - `implementation` (optional `<tag>`, `<copyName>`, or `<library>/<tag|copyName>`; a bare name matches across all
+    libraries and may return multiple entries, while `<library>/<tag|copyName>` disambiguates to one library; filters
+    `implementations[]` to matching entries and selects which copy's `html`/`css` is returned when `source` is requested)
   - `skip` (optional non-negative integer; allowed only when `sections` names exactly one paginated section:
-    `implementations` or `gates`; on `gates`, `skip` slices the `gates` map in ascending gate-id key order; otherwise
-    `COMPONENTS_INVALID`)
+    `implementations`, `source`, the `["implementations", "source"]` pair, or `gates`; `source` paginates
+    `implementations[]` with copy source fields, and on `gates`, `skip` slices the `gates` map in ascending gate-id key
+    order; otherwise `COMPONENTS_INVALID`)
 - **Answer:**
   - Outer envelope matches 5.1: `libraries` and `content.libraries` include the pattern's owning library plus every
     library contributing an aggregated implementation in the answer (in library order); `content.trust: "content"`;

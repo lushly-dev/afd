@@ -541,6 +541,8 @@ async fn pattern_open_failures_and_input_validation() {
         json!({ "pattern": "select", "skip": 1 }),
         json!({ "pattern": "select", "sections": ["keep"], "skip": 1 }),
         json!({ "pattern": "select", "sections": ["gates", "implementations"], "skip": 1 }),
+        json!({ "pattern": "select", "sections": ["keep", "source"], "skip": 1 }),
+        json!({ "pattern": "select", "sections": ["gates", "source"], "skip": 1 }),
         json!({ "pattern": "select", "implementation": "Bad Impl" }),
     ] {
         let res = fx.pattern_open(bad_open).await;
@@ -561,11 +563,11 @@ async fn pattern_open_failures_and_input_validation() {
         assert_eq!(code(&res), "COMPONENTS_INVALID", "{res}");
     }
 
-    // Slice 1 schema refuses `sections: ["source"]` cleanly (not silently dropped).
-    let src_err = fx
-        .pattern_open(json!({ "library": "example", "pattern": "select", "sections": ["source"] }))
+    // Unknown section names are refused cleanly by the input schema.
+    let bad_sec = fx
+        .pattern_open(json!({ "library": "example", "pattern": "select", "sections": ["bogus"] }))
         .await;
-    assert_eq!(src_err["success"], false, "{src_err}");
+    assert_eq!(bad_sec["success"], false, "{bad_sec}");
 }
 
 #[tokio::test]
@@ -685,4 +687,746 @@ async fn pattern_commands_edge_cases_format_1_facets_minimum_basis_verified_and_
         .pattern_open(json!({ "library": "absent", "pattern": "select" }))
         .await;
     assert_eq!(code(&missing_lib), "LIBRARY_NOT_FOUND");
+}
+
+/// Adds `empty-collection` (with complete saved copy `collection-empty` and optional extra copies)
+/// plus `collection-list` (with zero packed copies, modeling draft exclusion) to `example`.
+fn add_saved_copy_patterns(pack: &mut Pack, extra_copies: &[serde_json::Value]) {
+    let rev1 = format!("sha256:{}", "1".repeat(64));
+    let fp1 = format!("sha256:{}", "a".repeat(64));
+    let mut copy_impls = vec![json!({
+        "kind": "copy",
+        "name": "collection-empty",
+        "linkage": "copy"
+    })];
+    let mut copy_records = vec![json!({
+        "format": 2,
+        "pattern": "empty-collection",
+        "name": "collection-empty",
+        "status": "stable",
+        "html": "<section class=\"empty-state\">\n\t<h2>No orders yet</h2>\n\t<p>Create your first order to get started.</p>\n</section>\n",
+        "css": ".empty-state { display: grid; gap: var(--space-md); margin: 0; }\n",
+        "dependencies": ["example-field"],
+        "tokens": ["--space-md"],
+        "themeStylesheet": "@example/theme/tokens.css",
+        "setup": "empty",
+        "revision": rev1,
+        "fingerprint": fp1,
+        "changeNote": "Initial empty state reference.",
+        "origin": { "id": "orders--empty" },
+        "keep": [
+            { "id": "empty-collection.keep.no-outer-margin", "basis": "verified" },
+            { "id": "empty-collection.keep.clear-heading", "basis": "ungated" }
+        ]
+    })];
+    for extra in extra_copies {
+        copy_impls.push(json!({
+            "kind": "copy",
+            "name": extra["name"],
+            "linkage": "copy"
+        }));
+        copy_records.push(extra.clone());
+    }
+    copy_impls.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+
+    let empty_collection = json!({
+        "format": 2,
+        "pattern": "empty-collection",
+        "summary": "Show an empty collection state with a heading and next step.",
+        "status": "stable",
+        "scope": "composition",
+        "facets": { "purpose": ["empty-state"] },
+        "useWhen": [{ "id": "empty-collection.use.empty", "text": "Use when a list holds zero items." }],
+        "avoidWhen": [{ "id": "empty-collection.avoid.loading", "text": "Avoid while data is still loading." }],
+        "keep": [
+            {
+                "id": "empty-collection.keep.no-outer-margin",
+                "text": "The empty region carries no outer margin.",
+                "gate": "no-outer-margin"
+            },
+            {
+                "id": "empty-collection.keep.clear-heading",
+                "text": "Lead with a short heading explaining what is empty."
+            }
+        ],
+        "customize": [
+            {
+                "id": "empty-collection.customize.copy",
+                "text": "Adapt the heading and explanation text to the collection."
+            }
+        ],
+        "setups": {
+            "empty": {
+                "text": "An empty collection region with heading and body.",
+                "targets": {
+                    "region": { "role": "region", "name": "Orders" }
+                }
+            }
+        },
+        "gates": {
+            "no-outer-margin": {
+                "setup": "empty",
+                "scenario": [
+                    { "id": "check-margin", "expect": { "target": "region", "layout": { "noOuterMargin": true } } }
+                ]
+            }
+        },
+        "implementations": copy_impls
+    });
+    let collection_list = json!({
+        "format": 2,
+        "pattern": "collection-list",
+        "summary": "Show rows of items in a collection.",
+        "status": "stable",
+        "scope": "composition",
+        "facets": { "purpose": ["collection"] },
+        "useWhen": [],
+        "avoidWhen": [],
+        "keep": [],
+        "customize": [],
+        "setups": {},
+        "gates": {},
+        "implementations": []
+    });
+
+    pack.set_json(
+        "data/example/patterns/empty-collection.json",
+        &empty_collection,
+    );
+    pack.set_json(
+        "data/example/patterns/collection-list.json",
+        &collection_list,
+    );
+    for copy in &copy_records {
+        let name = copy["name"].as_str().unwrap();
+        pack.set_json(
+            &format!("data/example/patterns/empty-collection/{name}.json"),
+            copy,
+        );
+    }
+
+    let existing_cat = pack.json("data/example/library.json");
+    let stamp = json!({
+        "title": existing_cat["title"],
+        "package": existing_cat["package"],
+        "prefix": existing_cat["prefix"],
+    });
+    let rebuilt = export_catalog(&pack.files, "example", &stamp);
+    pack.files
+        .insert("data/example/library.json".to_owned(), rebuilt);
+}
+
+#[tokio::test]
+async fn jobs_06_08_and_10_serve_saved_copies_with_provenance_and_exclude_drafts() {
+    let rev1 = format!("sha256:{}", "1".repeat(64));
+    let fp1 = format!("sha256:{}", "a".repeat(64));
+    let rev2 = format!("sha256:{}", "2".repeat(64));
+    let fp2 = format!("sha256:{}", "b".repeat(64));
+    let multi_root_copy = json!({
+        "format": 2,
+        "pattern": "empty-collection",
+        "name": "multi-root-empty",
+        "status": "preview",
+        "html": "<h2>No orders yet</h2>\n<p>Nothing to show.</p>\n",
+        "css": "",
+        "dependencies": [],
+        "tokens": [],
+        "revision": rev2,
+        "fingerprint": fp2,
+        "origin": { "id": "orders--multi" },
+        "keep": [
+            { "id": "empty-collection.keep.no-outer-margin", "basis": "out-of-context", "reason": "Uses separate blocks." },
+            { "id": "empty-collection.keep.clear-heading", "basis": "ungated" }
+        ]
+    });
+
+    let mut pack = Pack::example();
+    add_saved_copy_patterns(&mut pack, &[multi_root_copy]);
+    let fx = pack.host();
+
+    // Job 6 step 9: complete copies are discoverable via `components-pattern-list`.
+    let listed = fx.pattern_list(json!({ "contains": "empty" })).await;
+    let patterns = data(&listed)["content"]["patterns"].as_array().unwrap();
+    assert_eq!(patterns.len(), 1);
+    assert_eq!(patterns[0]["pattern"], "empty-collection");
+    assert_eq!(patterns[0]["implementations"][0]["kind"], "copy");
+    assert_eq!(
+        patterns[0]["implementations"][0]["name"],
+        "collection-empty"
+    );
+    assert_eq!(patterns[0]["implementations"][0]["linkage"], "copy");
+
+    // Job 6 step 10: a pattern with only a draft copy (never packed) lists zero served implementations.
+    let draft_only = fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "collection-list",
+            "sections": ["implementations"]
+        }))
+        .await;
+    assert_eq!(
+        data(&draft_only)["content"]["pattern"]["pattern"],
+        "collection-list"
+    );
+    assert_eq!(
+        data(&draft_only)["content"]["pattern"]["implementations"],
+        json!([])
+    );
+
+    // Without `source`, `implementations` lists copies without `html`/`css`/`revision`/etc.
+    let without_source = fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "empty-collection",
+            "sections": ["implementations"]
+        }))
+        .await;
+    let impls_no_src = data(&without_source)["content"]["pattern"]["implementations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(impls_no_src.len(), 2);
+    assert_eq!(impls_no_src[0]["name"], "collection-empty");
+    assert!(impls_no_src[0].get("html").is_none());
+    assert!(impls_no_src[0].get("css").is_none());
+    assert!(impls_no_src[0].get("revision").is_none());
+    assert!(impls_no_src[0].get("fingerprint").is_none());
+
+    // Job 8 step 2: `sections: ["keep", "source"]` with `implementation` returns the copy's
+    // revision, fingerprint, dependencies, tokens, themeStylesheet, changeNote, css, and stamped html.
+    let job8 = fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "empty-collection",
+            "implementation": "collection-empty",
+            "sections": ["keep", "source"]
+        }))
+        .await;
+    let pat = &data(&job8)["content"]["pattern"];
+    assert_eq!(pat["library"], "example");
+    assert_eq!(pat["pattern"], "empty-collection");
+    assert_eq!(
+        pat["keep"][0]["id"],
+        "empty-collection.keep.no-outer-margin"
+    );
+    let impls = pat["implementations"].as_array().unwrap();
+    assert_eq!(impls.len(), 1);
+    let copy = &impls[0];
+    assert_eq!(copy["library"], "example");
+    assert_eq!(copy["kind"], "copy");
+    assert_eq!(copy["name"], "collection-empty");
+    assert_eq!(copy["linkage"], "copy");
+    assert_eq!(copy["status"], "stable");
+    assert_eq!(copy["revision"], rev1);
+    assert_eq!(copy["fingerprint"], fp1);
+    assert_eq!(copy["dependencies"], json!(["example-field"]));
+    assert_eq!(copy["tokens"], json!(["--space-md"]));
+    assert_eq!(copy["themeStylesheet"], "@example/theme/tokens.css");
+    assert_eq!(copy["changeNote"], "Initial empty state reference.");
+    assert_eq!(
+        copy["css"],
+        ".empty-state { display: grid; gap: var(--space-md); margin: 0; }\n"
+    );
+    assert_eq!(
+        copy["html"],
+        format!(
+            "<section data-pattern-copy=\"example/empty-collection/collection-empty {rev1}\" class=\"empty-state\">\n\t<h2>No orders yet</h2>\n\t<p>Create your first order to get started.</p>\n</section>\n"
+        )
+    );
+
+    // Job 8 step 3: unknown pattern is refused with `PATTERN_NOT_FOUND` suggesting `components-pattern-list`.
+    let missing = fx.pattern_open(json!({ "pattern": "saved-search" })).await;
+    assert_eq!(code(&missing), "PATTERN_NOT_FOUND");
+    assert!(
+        missing["error"]["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("components-pattern-list")
+    );
+
+    // Job 10 step 1: `sections: ["keep", "customize", "setups", "source"]`.
+    let job10 = fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "empty-collection",
+            "implementation": "example/collection-empty",
+            "sections": ["keep", "customize", "setups", "source"]
+        }))
+        .await;
+    let d10 = data(&job10);
+    assert_eq!(d10["content"]["trust"], "content");
+    let p10 = &d10["content"]["pattern"];
+    assert_eq!(p10["library"], "example");
+    assert_eq!(p10["pattern"], "empty-collection");
+    assert_eq!(
+        p10["keep"][0]["id"],
+        "empty-collection.keep.no-outer-margin"
+    );
+    assert_eq!(p10["customize"][0]["id"], "empty-collection.customize.copy");
+    assert!(p10["setups"]["empty"]["text"].is_string());
+    assert_eq!(p10["implementations"][0]["kind"], "copy");
+    assert_eq!(p10["implementations"][0]["name"], "collection-empty");
+    assert!(
+        p10["implementations"][0]["html"]
+            .as_str()
+            .unwrap()
+            .contains("data-pattern-copy=")
+    );
+    assert!(p10["implementations"][0]["css"].is_string());
+
+    // Multi-root HTML receives the prepended comment provenance marker.
+    let multi = fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "empty-collection",
+            "implementation": "multi-root-empty",
+            "sections": ["source"]
+        }))
+        .await;
+    let multi_copy = &data(&multi)["content"]["pattern"]["implementations"][0];
+    assert_eq!(
+        multi_copy["html"],
+        format!(
+            "<!-- pattern-copy: example/empty-collection/multi-root-empty {rev2} -->\n<h2>No orders yet</h2>\n<p>Nothing to show.</p>\n"
+        )
+    );
+    assert_eq!(multi_copy["css"], "");
+    assert!(multi_copy.get("themeStylesheet").is_none());
+    assert!(multi_copy.get("changeNote").is_none());
+}
+
+#[tokio::test]
+async fn pattern_open_source_lists_copies_beside_components_respects_approval_and_minimum_basis() {
+    let rev = format!("sha256:{}", "3".repeat(64));
+    let fp = format!("sha256:{}", "c".repeat(64));
+    let mut pack = Pack::example();
+    // Add one approved copy and one proposed copy directly to `example/select` (which already
+    // has component `example-select` and cross-library component `desktop/desk-select`).
+    add_desktop_claiming_example_select(&mut pack);
+    pack.set_json(
+        "data/example/patterns/select/select-inline.json",
+        &json!({
+            "format": 2,
+            "pattern": "select",
+            "name": "select-inline",
+            "status": "stable",
+            "html": "<example-select label=\"Fruit\"></example-select>\n",
+            "css": "example-select { max-width: 24rem; }\n",
+            "dependencies": ["example-select"],
+            "tokens": [],
+            "revision": rev,
+            "fingerprint": fp,
+            "origin": { "id": "select--inline" },
+            "keep": [
+                { "id": "pattern.select.named", "basis": "verified" },
+                { "id": "pattern.select.escape-closes", "basis": "verified" },
+                { "id": "pattern.select.fits-narrow", "basis": "out-of-context", "reason": "Wide bar only." },
+                { "id": "pattern.select.concise-labels", "basis": "ungated" }
+            ]
+        }),
+    );
+    pack.set_json(
+        "data/example/patterns/select/select-proposed.json",
+        &json!({
+            "format": 2,
+            "pattern": "select",
+            "name": "select-proposed",
+            "status": "preview",
+            "approvalStatus": "proposed",
+            "html": "<div><example-select label=\"Draft\"></example-select></div>\n",
+            "css": "",
+            "dependencies": ["example-select"],
+            "tokens": [],
+            "revision": rev,
+            "fingerprint": fp,
+            "origin": { "id": "select--proposed" },
+            "keep": []
+        }),
+    );
+    pack.edit("data/example/patterns/select.json", |pat| {
+        pat["implementations"] = json!([
+            { "kind": "component", "tag": "example-select", "linkage": "instance" },
+            { "kind": "copy", "name": "select-inline", "linkage": "copy" },
+            { "kind": "copy", "name": "select-proposed", "linkage": "copy" }
+        ]);
+    });
+    let existing_cat = pack.json("data/example/library.json");
+    let stamp = json!({
+        "title": existing_cat["title"],
+        "package": existing_cat["package"],
+        "prefix": existing_cat["prefix"],
+    });
+    let rebuilt = export_catalog(&pack.files, "example", &stamp);
+    pack.files
+        .insert("data/example/library.json".to_owned(), rebuilt);
+
+    // 1. Omitting `implementation` with `sections: ["source"]` lists owning component, owning
+    // approved copy (with source fields), and foreign component (no source fields), hiding proposed copy.
+    let fx = pack.host();
+    let all = fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "select",
+            "sections": ["source"]
+        }))
+        .await;
+    let impls = data(&all)["content"]["pattern"]["implementations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(impls.len(), 3);
+    assert_eq!(
+        (
+            impls[0]["library"].as_str(),
+            impls[0]["kind"].as_str(),
+            impls[0]["tag"].as_str()
+        ),
+        (Some("example"), Some("component"), Some("example-select"))
+    );
+    assert!(impls[0].get("html").is_none());
+    assert_eq!(
+        (
+            impls[1]["library"].as_str(),
+            impls[1]["kind"].as_str(),
+            impls[1]["name"].as_str()
+        ),
+        (Some("example"), Some("copy"), Some("select-inline"))
+    );
+    assert!(impls[1]["html"].as_str().unwrap().starts_with(&format!(
+        "<example-select data-pattern-copy=\"example/select/select-inline {rev}\""
+    )));
+    assert_eq!(
+        (
+            impls[2]["library"].as_str(),
+            impls[2]["kind"].as_str(),
+            impls[2]["tag"].as_str()
+        ),
+        (Some("desktop"), Some("component"), Some("desk-select"))
+    );
+    assert!(impls[2].get("html").is_none());
+
+    // 2. `includeProposed: true` exposes the proposed copy with `approvalStatus: "proposed"` and stamped html.
+    let with_prop = fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "select",
+            "sections": ["source"],
+            "implementation": "select-proposed",
+            "includeProposed": true
+        }))
+        .await;
+    let prop_impls = data(&with_prop)["content"]["pattern"]["implementations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(prop_impls.len(), 1);
+    assert_eq!(prop_impls[0]["approvalStatus"], "proposed");
+    assert!(prop_impls[0]["html"].as_str().unwrap().contains(&format!(
+        "data-pattern-copy=\"example/select/select-proposed {rev}\""
+    )));
+
+    // 3. Selecting a component implementation with `sections: ["source"]` serves the component cleanly without html/css.
+    let comp_only = fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "select",
+            "sections": ["source"],
+            "implementation": "example-select"
+        }))
+        .await;
+    let comp_impls = data(&comp_only)["content"]["pattern"]["implementations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(comp_impls.len(), 1);
+    assert_eq!(comp_impls[0]["tag"], "example-select");
+    assert!(comp_impls[0].get("html").is_none());
+
+    // 4. `minimum_basis = "observed"` keeps copy `source` fields and `verified`/`out-of-context`
+    // keeps, while omitting `ungated` keeps and counting them in `omitted`.
+    let mut cfg = toml::Table::new();
+    cfg.insert("minimum_basis".to_owned(), "observed".into());
+    let obs_fx = pack.host_with(cfg);
+    let obs = obs_fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "select",
+            "implementation": "select-inline",
+            "sections": ["source"]
+        }))
+        .await;
+    let d_obs = data(&obs);
+    let copy = &d_obs["content"]["pattern"]["implementations"][0];
+    assert!(copy["html"].is_string());
+    assert!(copy["css"].is_string());
+    let keep_bases: Vec<(&str, &str)> = copy["keep"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| (k["id"].as_str().unwrap(), k["basis"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        keep_bases,
+        [
+            ("pattern.select.named", "verified"),
+            ("pattern.select.escape-closes", "verified"),
+            ("pattern.select.fits-narrow", "out-of-context"),
+        ]
+    );
+    // 1 useWhen + 1 avoidWhen + 1 ungated keep on select-inline = 3.
+    assert_eq!(d_obs["omitted"][0]["reason"], "minimum-basis");
+    assert_eq!(d_obs["omitted"][0]["facts"], 3);
+}
+
+#[tokio::test]
+async fn pattern_open_source_paginates_and_sheds_under_budget_with_callable_omitted() {
+    let rev = format!("sha256:{}", "4".repeat(64));
+    let fp = format!("sha256:{}", "d".repeat(64));
+    let pad = "a".repeat(700);
+    let extras: Vec<serde_json::Value> = (1..=3)
+        .map(|i| {
+            json!({
+                "format": 2,
+                "pattern": "empty-collection",
+                "name": format!("copy-{i:02}"),
+                "status": "stable",
+                "html": format!("<section class=\"c-{i}\"><p>{pad}</p></section>\n"),
+                "css": format!(".c-{i} {{ padding: {i}px; }}\n"),
+                "dependencies": [],
+                "tokens": [],
+                "revision": rev,
+                "fingerprint": fp,
+                "origin": { "id": format!("orders--copy-{i}") },
+                "keep": []
+            })
+        })
+        .collect();
+
+    let mut pack = Pack::example();
+    add_saved_copy_patterns(&mut pack, &extras);
+    let fx = pack.host();
+
+    // 1. Shedding `source` after `keep`: `omitted[0]` names `["source"]` and its `open` call
+    // retrieves the copies with stamped html.
+    let shed = fx
+        .pattern_open_with_budget(
+            json!({
+                "library": "example",
+                "pattern": "empty-collection",
+                "sections": ["keep", "source"]
+            }),
+            2000,
+        )
+        .await;
+    let d_shed = data(&shed);
+    assert!(d_shed["content"]["pattern"]["keep"].is_array());
+    assert!(
+        d_shed["content"]["pattern"]
+            .get("implementations")
+            .is_none()
+    );
+    assert_eq!(d_shed["omitted"][0]["reason"], "budget");
+    assert_eq!(d_shed["omitted"][0]["sections"], json!(["source"]));
+    assert_eq!(d_shed["omitted"][0]["open"]["sections"], json!(["source"]));
+
+    // 2. Paginating `sections: ["source"]` under a tight budget walks all 4 copies via `omitted[].open`.
+    let mut collected = Vec::new();
+    let mut call = d_shed["omitted"][0]["open"].clone();
+    for _ in 0..10 {
+        let mut req = call.as_object().unwrap().clone();
+        req.remove("command");
+        let page = fx
+            .pattern_open_with_budget(serde_json::Value::Object(req), 2400)
+            .await;
+        let d = data(&page);
+        for item in d["content"]["pattern"]["implementations"]
+            .as_array()
+            .unwrap()
+        {
+            assert!(
+                item["html"]
+                    .as_str()
+                    .unwrap()
+                    .contains("data-pattern-copy="),
+                "paged copy lost provenance stamp: {item}"
+            );
+            collected.push(item["name"].as_str().unwrap().to_owned());
+        }
+        let omitted = d["omitted"].as_array().unwrap();
+        if omitted.is_empty() {
+            break;
+        }
+        assert_eq!(omitted[0]["reason"], "budget");
+        assert_eq!(omitted[0]["sections"], json!(["source"]));
+        assert_eq!(omitted[0]["open"]["sections"], json!(["source"]));
+        assert!(omitted[0]["open"]["skip"].as_u64().is_some());
+        call = omitted[0]["open"].clone();
+    }
+    assert_eq!(
+        collected,
+        ["collection-empty", "copy-01", "copy-02", "copy-03"]
+    );
+
+    // 3. `sections: ["implementations", "source"]` preserves both names in `omitted[].open` and accepts `skip`.
+    let both = fx
+        .pattern_open_with_budget(
+            json!({
+                "library": "example",
+                "pattern": "empty-collection",
+                "sections": ["implementations", "source"]
+            }),
+            2400,
+        )
+        .await;
+    let om = &data(&both)["omitted"][0];
+    assert_eq!(om["sections"], json!(["implementations", "source"]));
+    assert_eq!(om["open"]["sections"], json!(["implementations", "source"]));
+    let next_skip = om["open"]["skip"].as_u64().unwrap();
+    let follow = fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "empty-collection",
+            "sections": ["implementations", "source"],
+            "skip": next_skip
+        }))
+        .await;
+    let remaining = data(&follow)["content"]["pattern"]["implementations"]
+        .as_array()
+        .unwrap();
+    assert!(!remaining.is_empty());
+    assert!(
+        remaining[0]["html"]
+            .as_str()
+            .unwrap()
+            .contains("data-pattern-copy=")
+    );
+
+    // 4. Skipping past the end of `sections: ["source"]` omits `implementations` cleanly.
+    let past_end = fx
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "empty-collection",
+            "sections": ["source"],
+            "skip": 99
+        }))
+        .await;
+    assert!(
+        data(&past_end)["content"]["pattern"]
+            .get("implementations")
+            .is_none()
+    );
+    assert_eq!(data(&past_end)["omitted"], json!([]));
+}
+
+#[tokio::test]
+async fn pattern_open_source_replaces_existing_leading_comment() {
+    let rev = format!("sha256:{}", "6".repeat(64));
+    let fp = format!("sha256:{}", "f".repeat(64));
+    let mut pack = Pack::example();
+    add_saved_copy_patterns(
+        &mut pack,
+        &[json!({
+            "format": 2,
+            "pattern": "empty-collection",
+            "name": "restamped-comment",
+            "status": "stable",
+            "html": "<!-- pattern-copy: old/pat/x sha256:0000000000000000000000000000000000000000000000000000000000000000 -->\n<h2>A</h2>\n<p>B</p>\n",
+            "css": "",
+            "dependencies": [],
+            "tokens": [],
+            "revision": rev,
+            "fingerprint": fp,
+            "origin": { "id": "orders--restamped" },
+            "keep": []
+        })],
+    );
+    let restamped = pack
+        .host()
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "empty-collection",
+            "implementation": "restamped-comment",
+            "sections": ["source"]
+        }))
+        .await;
+    assert_eq!(
+        data(&restamped)["content"]["pattern"]["implementations"][0]["html"],
+        format!(
+            "<!-- pattern-copy: example/empty-collection/restamped-comment {rev} -->\n<h2>A</h2>\n<p>B</p>\n"
+        )
+    );
+}
+
+#[tokio::test]
+async fn pattern_open_source_falls_back_on_implied_end_tags() {
+    let rev = format!("sha256:{}", "6".repeat(64));
+    let fp = format!("sha256:{}", "f".repeat(64));
+    let mut pack = Pack::example();
+    add_saved_copy_patterns(
+        &mut pack,
+        &[json!({
+            "format": 2,
+            "pattern": "empty-collection",
+            "name": "implied-siblings",
+            "status": "stable",
+            "html": "<p>one<p>two</p></p>\n",
+            "css": "",
+            "dependencies": [],
+            "tokens": [],
+            "revision": rev,
+            "fingerprint": fp,
+            "origin": { "id": "orders--implied" },
+            "keep": []
+        })],
+    );
+    let implied = pack
+        .host()
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "empty-collection",
+            "implementation": "implied-siblings",
+            "sections": ["source"]
+        }))
+        .await;
+    assert_eq!(
+        data(&implied)["content"]["pattern"]["implementations"][0]["html"],
+        format!(
+            "<!-- pattern-copy: example/empty-collection/implied-siblings {rev} -->\n<p>one<p>two</p></p>\n"
+        )
+    );
+}
+
+#[tokio::test]
+async fn pattern_open_source_preserves_space_dropping_dup_attr() {
+    let rev = format!("sha256:{}", "6".repeat(64));
+    let fp = format!("sha256:{}", "f".repeat(64));
+    let mut pack = Pack::example();
+    add_saved_copy_patterns(
+        &mut pack,
+        &[json!({
+            "format": 2,
+            "pattern": "empty-collection",
+            "name": "dup-attr-spacing",
+            "status": "stable",
+            "html": "<section data-pattern-copy=\"a\" class=foo data-pattern-copy=\"b\"id=\"c\">hi</section>\n",
+            "css": "",
+            "dependencies": [],
+            "tokens": [],
+            "revision": rev,
+            "fingerprint": fp,
+            "origin": { "id": "orders--dup" },
+            "keep": []
+        })],
+    );
+    let dup = pack
+        .host()
+        .pattern_open(json!({
+            "library": "example",
+            "pattern": "empty-collection",
+            "implementation": "dup-attr-spacing",
+            "sections": ["source"]
+        }))
+        .await;
+    assert_eq!(
+        data(&dup)["content"]["pattern"]["implementations"][0]["html"],
+        format!(
+            "<section data-pattern-copy=\"example/empty-collection/dup-attr-spacing {rev}\" class=foo id=\"c\">hi</section>\n"
+        )
+    );
 }
