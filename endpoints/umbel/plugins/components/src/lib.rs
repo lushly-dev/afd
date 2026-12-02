@@ -36,6 +36,7 @@ mod pattern_open;
 mod render;
 mod scan;
 mod select;
+mod stamp;
 
 use serde_json::Value;
 use umbel_sdk::{Asset, Cx, Outcome, Plugin, failure, success};

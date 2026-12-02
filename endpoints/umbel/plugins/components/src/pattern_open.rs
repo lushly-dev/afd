@@ -11,12 +11,12 @@ use crate::fit::{fit_count, fits};
 use crate::list::{content_library, identity};
 use crate::pack::aggregate::{AggregatedImplementation, aggregate_implementations};
 use crate::pack::schema_pattern::{
-    PatternRecord, PatternStatement, effective_approval, is_visible_approval,
+    CopyRecord, PatternRecord, PatternStatement, effective_approval, is_visible_approval,
 };
 use crate::pack::{self, Library};
-use crate::{Settings, fail, input, scan, select};
+use crate::{Settings, fail, input, scan, select, stamp};
 
-/// Default sections in canonical order (amendment A31.4; `source` is Slice 2).
+/// Default sections in canonical order (amendment A31.4; `source` is omitted unless requested).
 const DEFAULT_SECTIONS: [&str; 5] = ["keep", "customize", "setups", "gates", "implementations"];
 
 /// One prepared pattern section.
@@ -175,14 +175,40 @@ fn ambiguous(pattern: &str, holders: &[(&Library, &PatternRecord)]) -> Outcome {
     fail::pattern_ambiguous(pattern, &names)
 }
 
-fn requested_sections(input: &Value) -> Vec<&'static str> {
+fn requested_sections(input: &Value) -> (Vec<&'static str>, bool, bool) {
     let Some(names) = input.get("sections").and_then(Value::as_array) else {
-        return DEFAULT_SECTIONS.to_vec();
+        return (DEFAULT_SECTIONS.to_vec(), true, false);
     };
-    DEFAULT_SECTIONS
+    let has = |target: &str| names.iter().any(|value| value.as_str() == Some(target));
+    let requested_implementations = has("implementations");
+    let requested_source = has("source");
+    let out = DEFAULT_SECTIONS
         .into_iter()
-        .filter(|name| names.iter().any(|value| value.as_str() == Some(name)))
-        .collect()
+        .filter(|&name| {
+            if name == "implementations" {
+                requested_implementations || requested_source
+            } else {
+                has(name)
+            }
+        })
+        .collect();
+    (out, requested_implementations, requested_source)
+}
+
+fn find_copy<'a>(
+    libraries: &'a [Library],
+    library: &str,
+    pattern: &str,
+    name: &str,
+) -> Option<&'a CopyRecord> {
+    libraries
+        .iter()
+        .find(|lib| lib.id == library)
+        .and_then(|lib| {
+            lib.copies
+                .iter()
+                .find(|copy| copy.pattern == pattern && copy.name == name)
+        })
 }
 
 fn statement_value(st: &PatternStatement) -> (Value, bool) {
@@ -207,9 +233,12 @@ fn matches_implementation(item: &AggregatedImplementation, filter: &str) -> bool
 }
 
 /// Builds one `implementations[]` entry, enforcing A31.6 `minimum_basis`, `approvalStatus`
-/// visibility, and D153 flagging. Returns `(library_id, json_value, flagged_count, left_out_count)`.
+/// visibility, A31.4 copy `source` fields with deterministic provenance stamping, and D153
+/// flagging. Returns `(library_id, json_value, flagged_count, left_out_count)`.
 fn build_implementation(
     item: &AggregatedImplementation,
+    pattern_name: &str,
+    copy: Option<&CopyRecord>,
     serves_authored: bool,
     hidden_keep_ids: &HashSet<&str>,
 ) -> (String, Value, usize, usize) {
@@ -265,6 +294,53 @@ fn build_implementation(
         keep_items.push(Value::Object(k));
     }
     map.insert("keep".to_owned(), Value::Array(keep_items));
+    if let Some(copy) = copy {
+        let stamped_html = stamp::stamp_copy_html(
+            &copy.html,
+            &item.library,
+            pattern_name,
+            &copy.name,
+            &copy.revision,
+        );
+        map.insert("revision".to_owned(), Value::String(copy.revision.clone()));
+        map.insert(
+            "fingerprint".to_owned(),
+            Value::String(copy.fingerprint.clone()),
+        );
+        map.insert("dependencies".to_owned(), json!(copy.dependencies));
+        map.insert("tokens".to_owned(), json!(copy.tokens));
+        if let Some(sheet) = &copy.theme_stylesheet {
+            map.insert("themeStylesheet".to_owned(), Value::String(sheet.clone()));
+        }
+        if let Some(note) = &copy.change_note {
+            map.insert("changeNote".to_owned(), Value::String(note.clone()));
+        }
+        map.insert("css".to_owned(), Value::String(copy.css.clone()));
+        map.insert("html".to_owned(), Value::String(stamped_html.clone()));
+
+        // D153: scan every served free-text field on the copy entry itself (without re-scanning
+        // `contexts` or `keep`, which carry their own per-item flags).
+        let mut own_flags: Vec<&'static str> = Vec::new();
+        for text in [
+            Some(stamped_html.as_str()),
+            Some(copy.css.as_str()),
+            copy.theme_stylesheet.as_deref(),
+            copy.change_note.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for flag in scan::text_flags(text) {
+                if !own_flags.contains(&flag) {
+                    own_flags.push(flag);
+                }
+            }
+        }
+        if !own_flags.is_empty() {
+            map.insert("flags".to_owned(), Value::from(scan::ordered(&own_flags)));
+            flagged += 1;
+        }
+    }
     (item.library.clone(), Value::Object(map), flagged, left_out)
 }
 
@@ -274,6 +350,8 @@ struct Answer<'a> {
     pattern_name: &'a str,
     implementation_filter: Option<&'a str>,
     include_proposed: bool,
+    requested_implementations: bool,
+    requested_source: bool,
     floor: Map<String, Value>,
     floor_flagged: usize,
     left_out: usize,
@@ -282,6 +360,23 @@ struct Answer<'a> {
 }
 
 impl Answer<'_> {
+    fn emitted_section_names(&self, sections: &[&'static str]) -> Vec<&'static str> {
+        let mut out = Vec::with_capacity(sections.len() + 1);
+        for &name in sections {
+            if name == "implementations" {
+                if self.requested_implementations {
+                    out.push("implementations");
+                }
+                if self.requested_source {
+                    out.push("source");
+                }
+            } else {
+                out.push(name);
+            }
+        }
+        out
+    }
+
     fn open_call(&self, sections: &[&str], skip: Option<usize>) -> Value {
         let mut call = Map::new();
         call.insert(
@@ -309,27 +404,30 @@ impl Answer<'_> {
         Value::Object(call)
     }
 
-    fn omission(&self, sections: &[&str]) -> Value {
+    fn omission(&self, sections: &[&'static str]) -> Value {
+        let emitted = self.emitted_section_names(sections);
         json!({
             "reason": "budget",
-            "sections": sections,
-            "open": self.open_call(sections, None),
+            "sections": emitted,
+            "open": self.open_call(&emitted, None),
         })
     }
 
-    fn partial_omission(&self, section: &str, served: usize) -> Value {
+    fn partial_omission(&self, section: &'static str, served: usize) -> Value {
+        let emitted = self.emitted_section_names(&[section]);
         json!({
             "reason": "budget",
-            "sections": [section],
+            "sections": emitted,
             "skip": served,
-            "open": self.open_call(&[section], Some(served)),
+            "open": self.open_call(&emitted, Some(served)),
         })
     }
 
     fn build(&self, take: Take) -> Outcome {
         let (served, mut omitted, count_note) = match take {
             Take::Sections(count) => {
-                let rest: Vec<&str> = self.sections[count..].iter().map(|(n, _)| *n).collect();
+                let rest: Vec<&'static str> =
+                    self.sections[count..].iter().map(|(n, _)| *n).collect();
                 let omitted = if rest.is_empty() {
                     Vec::new()
                 } else {
@@ -341,7 +439,7 @@ impl Answer<'_> {
                 let (name, section) = &self.sections[0];
                 let window = section.window(0, count);
                 let mut omitted = vec![self.partial_omission(name, self.skip + count)];
-                let rest: Vec<&str> = self.sections[1..].iter().map(|(n, _)| *n).collect();
+                let rest: Vec<&'static str> = self.sections[1..].iter().map(|(n, _)| *n).collect();
                 if !rest.is_empty() {
                     omitted.push(self.omission(&rest));
                 }
@@ -416,7 +514,7 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         .get("includeProposed")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let names = requested_sections(input);
+    let (names, requested_implementations, requested_source) = requested_sections(input);
     let skip = input
         .get("skip")
         .and_then(Value::as_u64)
@@ -634,8 +732,20 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
                     {
                         continue;
                     }
-                    let (lib_id, val, f, dropped) =
-                        build_implementation(item, serves_authored, &hidden_keep_ids);
+                    let copy = if requested_source && item.kind == "copy" {
+                        item.name.as_deref().and_then(|name| {
+                            find_copy(&libraries, &item.library, &record.pattern, name)
+                        })
+                    } else {
+                        None
+                    };
+                    let (lib_id, val, f, dropped) = build_implementation(
+                        item,
+                        &record.pattern,
+                        copy,
+                        serves_authored,
+                        &hidden_keep_ids,
+                    );
                     left_out += dropped;
                     entries.push((lib_id, val, f));
                 }
@@ -666,6 +776,8 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         pattern_name,
         implementation_filter,
         include_proposed,
+        requested_implementations,
+        requested_source,
         floor,
         floor_flagged,
         left_out,
