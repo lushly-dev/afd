@@ -14,7 +14,8 @@ Read this before the [proposal](test-effectiveness.proposal.md). Active since 20
 
 ## The owner's decisions
 
-The proposal lists six under "For the owner to decide". Each has its own line here.
+The proposal lists six under "For the owner to decide". Each has its own line here, followed by
+the decisions taken since.
 
 - The jobs (1): on 2026-11-24 the owner told the session to go on with the recommended tasks and
   changed nothing in the list, so the twelve jobs are built in the order of the phases. He can
@@ -39,6 +40,11 @@ The proposal lists six under "For the owner to decide". Each has its own line he
 
 - Whether to give reviewers a failing state to test them (6): accepted by the owner on
   2026-11-29 as recommended (item 4): not yet. Asked again after phase 3.
+
+- Whether a `timed-out` proof counts as a catch (from #3665): decided by the owner on 2026-12-02
+  that it does not. The collector counts a `check-added` decision only with
+  `failed-as-expected`, so a check that hangs on the reviewed state leaves its decision
+  `check-unproven`.
 
 ## Findings
 
@@ -365,6 +371,18 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   shipped in 0.14.0, so that is the lowest floor that carries it) and, as of 2026-11-30, installed
   on Hero, random, the MacBook Air, shadow-1 and shadow-3; Ghostwheel and shadow-2 are not yet
   verified. Raising botcore-factory's Botcore floor is still open.
+
+- Three `prove` results that were wrong (#3539, #3665, #3696): merged.
+  - A command whose runner ran no test is `failed-otherwise`, not a catch, whatever its exit
+    (#3539, in #3757): vitest, vite, jest, pytest and node:test lines that say so, and test files
+    that did not load. A command run from a package's folder may name a file by its path there.
+    Three narrower shapes are left for #3748.
+  - A step that hangs is stopped at `--timeout` (default 1800 s), with its whole process tree,
+    by `taskkill /T /F` on Windows (#3665, in #3771). The check's step is recorded `timed-out`.
+  - A browser or e2e test file goes to the planned step whose script runs it (#3696, in #3766).
+    The script is read from its vitest configs, or from a `node --test` command that names the
+    file. When no planned step runs that script, prove refuses up front and names the
+    `--command`.
 
 - The exit walk: the `valid` findings of pull requests merged after the block lands, walked to the
   end in order, at least ten and until one is `check-added` with a `recorded`
