@@ -5,7 +5,7 @@
 | Epic | [#2544](https://github.com/lushly-dev/afd/issues/2544) (Q4 follow-up: [#2545](https://github.com/lushly-dev/afd/issues/2545)) |
 | Proposal & status | [`agent-first-design.proposal.md`](agent-first-design.proposal.md), [`STATUS.md`](STATUS.md) |
 | Phase 0 record | [`bench/record/README.md`](bench/record/README.md) (step 0.6 **go with changes**, 2026-11-24, [#2530](https://github.com/lushly-dev/afd/pull/2530)) |
-| Companion amendments applied to | [Patterns](../../active/patterns/spec.md#8-amendment-agent-first-design-phase-a-approved-2026-11-24), [Design Decisions](../../complete/design-decisions/design-decisions.proposal.md#amendment-agent-first-design-phase-a-approved-2026-11-24), [Screens from Jobs](../../complete/screens-from-jobs/screens-from-jobs.proposal.md#10-measurement-and-exit-criteria) |
+| Companion amendments applied to | [Patterns](../../complete/patterns/spec.md#8-amendment-agent-first-design-phase-a-approved-2026-11-24), [Design Decisions](../../complete/design-decisions/design-decisions.proposal.md#amendment-agent-first-design-phase-a-approved-2026-11-24), [Screens from Jobs](../../complete/screens-from-jobs/screens-from-jobs.proposal.md#10-measurement-and-exit-criteria) |
 | Scenarios | [`scenarios/`](scenarios/) — 12 ranked jobs (5 in `slice-1`, 7 in `slice-2`; 58 steps) |
 
 ## Status
@@ -38,7 +38,7 @@
     comparison beside the journal path so worked-around perception trouble is caught.
 - **Companion amendments applied (2026-11-24):** All four amendments in
   [section 4](#4-proposed-amendments-for-the-owner) were accepted by the owner and applied to
-  [`../../active/patterns/spec.md`](../../active/patterns/spec.md#8-amendment-agent-first-design-phase-a-approved-2026-11-24),
+  [`../../complete/patterns/spec.md`](../../complete/patterns/spec.md#8-amendment-agent-first-design-phase-a-approved-2026-11-24),
   [`../../complete/design-decisions/design-decisions.proposal.md`](../../complete/design-decisions/design-decisions.proposal.md#amendment-agent-first-design-phase-a-approved-2026-11-24),
   [`../../complete/screens-from-jobs/screens-from-jobs.proposal.md`](../../complete/screens-from-jobs/screens-from-jobs.proposal.md#10-measurement-and-exit-criteria),
   and [`agent-first-design.proposal.md` §10](agent-first-design.proposal.md#10-out-of-scope).
@@ -603,10 +603,10 @@ command-level error code on `specimen-pattern-fork`/`compare`/`merge`.)*
 *(Accepted 2026-11-24 and applied to Patterns, Design Decisions, Screens from Jobs and
 `agent-first-design.proposal.md` §10; heading kept for anchor stability.)*
 
-### 4.1 Amendment to Patterns (`docs/features/active/patterns/spec.md` & Umbel A31)
+### 4.1 Amendment to Patterns (`docs/features/complete/patterns/spec.md` & Umbel A31)
 
 1. **Default pattern ownership (`afd-defaults`):** Applies Patterns' 2026-11-21 question 4
-   decision (library-owned; `docs/features/active/patterns/patterns.proposal.md:795,814`) to
+   decision (library-owned; `docs/features/complete/patterns/patterns.proposal.md:795,814`) to
    AFD's ten result-state patterns listed in [section 1.2](#12-shared-types-ids-and-the-ten-default-patterns)
    as a versioned default library (`afd-defaults@<semver>`). A product that customizes nothing
    names `afd-defaults` at a version in `specimen.config.json`.

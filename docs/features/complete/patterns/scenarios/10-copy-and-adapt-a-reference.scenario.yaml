@@ -1,4 +1,4 @@
-# Phase A JTBD scenario for Patterns (`docs/features/active/patterns/spec.md`, Umbel Amendment A31).
+# Phase A JTBD scenario for Patterns (`docs/features/complete/patterns/spec.md`, Umbel Amendment A31).
 # The data is invented. In a consumer project loading `example/empty-collection` via
 # `patternSources`, the consumer starts a new screen region (`invoices-empty`) from the library's
 # complete saved copy `collection-empty`, adapts its text, and binds a local setup case
