@@ -212,6 +212,57 @@ export function commandPaths(command) {
 }
 
 /**
+ * The folders a command runs in besides the repository's root, from which it may name a file by
+ * its path there: `cd <dir>` (cmd's `cd /d` too), vitest's `--root <dir>` and pnpm's `--dir` /
+ * `-C <dir>` (`dirs`), and the workspace packages pnpm's `-F` / `--filter <name>` picks
+ * (`packages`, by name; a `./<dir>` filter is a folder).
+ */
+export function commandFolders(command) {
+	const words = (command ?? '')
+		.split(/\s+/)
+		.map((word) => word.replace(/^["']|["']$/g, '').replace(/[;&|)]+$/, ''))
+		.filter(Boolean);
+	const dirs = [];
+	const packages = [];
+	const folder = (word) => {
+		const path = gitPath(word)
+			.replace(/^(?:\.\/)+/, '')
+			.replace(/\/+$/, '');
+		if (
+			path &&
+			!path.startsWith('/') &&
+			!/^[A-Za-z]:/.test(path) &&
+			!path.split('/').includes('..')
+		)
+			dirs.push(path);
+	};
+	for (let i = 0; i < words.length; i++) {
+		const word = words[i];
+		const value = (flags) => {
+			const eq = flags.find((flag) => word.startsWith(`${flag}=`));
+			if (eq) return word.slice(eq.length + 1);
+			return flags.includes(word) ? words[i + 1] : undefined;
+		};
+		if (word === 'cd') {
+			const next = words[i + 1] === '/d' ? words[i + 2] : words[i + 1];
+			if (next) folder(next);
+			continue;
+		}
+		const dir = value(['--root', '--dir', '-C']);
+		if (dir) {
+			folder(dir);
+			continue;
+		}
+		const filter = value(['-F', '--filter']);
+		if (!filter) continue;
+		const plain = filter.replace(/^\{(.*)\}$/, '$1').replace(/\.{3}$|^\.{3}/g, '');
+		if (/^\.{1,2}[\\/]/.test(plain)) folder(plain);
+		else packages.push(plain);
+	}
+	return { dirs: [...new Set(dirs)], packages: [...new Set(packages)] };
+}
+
+/**
  * Whether a step's output names one of the files, as a whole path and not inside a longer one, read
  * in git's `/` form: on Windows node:test names a file with `\`, and a case that timed out has no
  * stack line to name it otherwise.
@@ -234,6 +285,49 @@ export function pytestErrors(log) {
 const MISSING =
 	/\bCannot find module\b|\bERR_MODULE_NOT_FOUND\b|\bENOENT\b|No such file or directory|command not found|\bModuleNotFoundError\b|is not recognized as an internal or external command|The system cannot find the (?:file|path) specified/;
 
+/** Terminal control sequences (a runner's colours), which split a summary's words. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: a terminal's escape is what is matched.
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
+
+/**
+ * A runner's own line saying it ran no test, or that a test file did not load, which proves
+ * nothing: vitest's `No test files found` (a filter it resolved from another folder) and its
+ * `Tests  no tests` summary, vite's `Failed to resolve import` / `Failed to load url` (a package
+ * the tree has not built), jest's `No tests found`, pytest's `no tests ran` and collection errors,
+ * and node:test's `tests 0` and `Could not find '<file>'`. Each is matched only at the start of a
+ * line, so an assertion's message or a diff quoting one is not read as it.
+ */
+const NO_TESTS = new RegExp(
+	[
+		String.raw`^\s*No test files found\b`,
+		String.raw`^\s*Test(?:s| Files)\s+no tests\b`,
+		String.raw`^\s*(?:\S*Error: )?Failed to (?:resolve import|load url)\b`,
+		String.raw`^\s*No tests found\b`,
+		String.raw`^\s*=*\s*no tests ran\b`,
+		String.raw`^[\s_]*ERROR collecting\b`,
+		String.raw`^[\s=!]*Interrupted: \d+ errors? during collection\b`,
+		String.raw`^\s*[#ℹ] tests 0\s*$`,
+		String.raw`^\s*Could not find ['"][^'"]+['"]\s*$`,
+	].join('|'),
+	'm'
+);
+
+/** Whether a step's output shows its runner ran no test, read without its `$ <label>` header. */
+export function ranNoTest(log) {
+	return NO_TESTS.test(log.replace(/^\$ [^\n]*\n/, '').replace(ANSI, ''));
+}
+
+/**
+ * Whether a reader's name is a test file that did not load rather than a case: vitest's
+ * `<file> (the file failed to run)`, node:test's `<file>:1:1: <file>` and pytest's bare file.
+ */
+function fileFailed(name) {
+	if (/\(the file failed to run\)(?: \[[^\]]*\])?$/.test(name)) return true;
+	if (/^\S+\.py$/.test(name)) return true;
+	const node = /^(.+?):1:1: (.+)$/.exec(slashed(name));
+	return Boolean(node) && (node[1] === node[2] || node[1].endsWith(`/${node[2]}`));
+}
+
 /** A command's result from its exit: it must fail, and not for want of starting. */
 export function commandResult(ran, reader, log) {
 	if (ran.code === null || ran.code === 126 || ran.code === 127 || ran.code === 9009)
@@ -245,6 +339,14 @@ export function commandResult(ran, reader, log) {
 		return {
 			result: 'failed-otherwise',
 			why: 'the command failed for want of a module or file the reviewed state lacks: add it with --with, or build it in the command',
+		};
+	// A case the reader names failing is a catch, even beside another runner's empty run. A run
+	// that names only files that did not load, or none beside a runner's own "ran no test", is not.
+	const cases = (reader.tests ?? []).filter((name) => !fileFailed(name));
+	if (cases.length === 0 && ((reader.tests ?? []).length > 0 || ranNoTest(log)))
+		return {
+			result: 'failed-otherwise',
+			why: 'the command ran no test: its runner found no test file, or the test file did not load on the reviewed state (an import it could not resolve)',
 		};
 	if (reader.reasons.some((reason) => reason.startsWith('the disk is full')))
 		return { result: 'failed-otherwise', why: 'the disk is full' };

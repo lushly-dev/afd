@@ -30,6 +30,7 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve, sep, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readWorkspace } from './affected/workspace.mjs';
 import {
 	checkPath,
 	currentBranch,
@@ -47,12 +48,14 @@ import {
 	cargoCasesRun,
 	caseTitle,
 	classifyFailure,
+	commandFolders,
 	commandPaths,
 	commandResult,
 	gitPath,
 	loadFailure,
 	namesFile,
 	pytestErrors,
+	ranNoTest,
 	rustOwn,
 	slashed,
 	wasThere,
@@ -809,15 +812,32 @@ function overlay(jobs, { worktree, wtGit, base }) {
 				if (refusal) return refusal;
 				written.push(path);
 			}
-			// A command that names a file the reviewed state lacks would fail for that alone.
+			// A command that names a file the reviewed state lacks would fail for that alone. A
+			// command run from a folder (`cd <dir> &&`, `--root <dir>`, `pnpm -F <pkg> exec`) may
+			// name it by its path there.
+			const folders = job.kind === 'command' ? commandRunsIn(job.command, worktree) : [];
 			for (const named of job.kind === 'command' ? commandPaths(job.command) : [])
-				if (!existsSync(join(worktree, named)))
+				if (!['', ...folders].some((folder) => existsSync(join(worktree, folder, named))))
 					return `the command names ${named}, which the reviewed state lacks: add it with --with`;
 			return null;
 		})();
 		if (why) refused.push({ job, why });
 	}
 	return { written, refused };
+}
+
+/** The folders of the worktree a command runs in besides its root (`commandFolders`). */
+function commandRunsIn(command, worktree) {
+	const { dirs, packages } = commandFolders(command);
+	if (packages.length === 0 || !existsSync(join(worktree, 'pnpm-workspace.yaml'))) return dirs;
+	let workspace = [];
+	try {
+		workspace = readWorkspace(worktree);
+	} catch {}
+	return [
+		...dirs,
+		...workspace.filter((entry) => packages.includes(entry.name)).map((entry) => entry.dir),
+	];
 }
 
 /** Puts the reviewed state's files back where a group's overlay wrote. */
@@ -958,6 +978,16 @@ async function runGroup(
 			}
 			const allRan = (job) =>
 				job.cases.every((name) => [...seen].some((run) => rustOwn(run, { ...job, cases: [name] })));
+			// A command that exits 0 having run no test has not run the check either.
+			if (ran.code === 0 && group.command && ranNoTest(text)) {
+				for (const job of pending)
+					settle(job, {
+						result: 'failed-otherwise',
+						why: 'the command exited 0 and ran no test: its runner found no test file',
+					});
+				pending.clear();
+				break;
+			}
 			if (ran.code === 0) {
 				// A Rust job is answered once every added case has run; the others at the end.
 				for (const job of [...pending])
