@@ -149,9 +149,9 @@ export interface LateParts {
 	 * The copilot's gate, last in the kernel's chain; its context fields, declared on both registries from stage B; and
 	 * its stop of every running turn (phase 5 specification, 3.2, 6.1).
 	 */
-	copilot: Pick<CopilotParts, 'gate' | 'contextFields' | 'stopAll' | 'onCommitted'>;
+	copilot: Pick<CopilotParts, 'gate' | 'contextFields' | 'stopAll' | 'onCommitted' | 'recordTaint'>;
 	/** Phase 4's confirmations (its 7.2): the chain's last gate, after the copilot's, and their context fields. */
-	confirmations: Pick<Confirmations, 'gate' | 'contextFields' | 'recorded'>;
+	confirmations: Pick<Confirmations, 'gate' | 'contextFields' | 'recorded' | 'recordedReshow'>;
 	bus: Bus;
 	/** Injected wrapper provenance and redaction (#2107): loaded with `late/` so first paint stays lean. */
 	wrappers: JournalWrappers;

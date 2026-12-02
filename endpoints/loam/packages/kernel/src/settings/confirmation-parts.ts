@@ -352,6 +352,23 @@ export function refusalsOf(fail: Fail) {
 	return { pending, declined, asking, expired, slotBusy, closedPrompt, noPerson, reshown };
 }
 
+/** Validate a preview payload on `prompt-settle { preview }` (phase 5's 7.2, #3581). */
+export function validPreview(value: unknown): value is AskedPreviewV1 {
+	const p =
+		value && typeof value === 'object' && !Array.isArray(value)
+			? (value as Record<string, unknown>)
+			: undefined;
+	return (
+		p !== undefined &&
+		typeof p.command === 'string' &&
+		p.command.length > 0 &&
+		typeof p.digest === 'string' &&
+		p.digest.length > 0 &&
+		(p.labels === 'whole' || p.labels === 'per-part') &&
+		(p.changed === undefined || p.changed === true)
+	);
+}
+
 /** Build the withdrawn original and fresh replacement rows for a changed-preview reshow (phase 5's 7.2). */
 export function reshowRows(
 	stored: StoredConfirmation,
@@ -402,36 +419,40 @@ export function confirmationHeaderOf(
 
 /**
  * `prompt-settle`'s input (7.1, 7.2): close the palette's input prompt, open a confirmation in the slot, keep a slot
- * decline, or end an act on its row.
+ * decline, record an inbox preview or changed-preview reshow for replay (#3581), or end an act on its row.
  */
 export function settleInputOf(z: SettingsKit['z']) {
+	const str = (max: number) => z.string().check(z.minLength(1), z.maxLength(max));
+	const scope = () => z.strictObject({ workspace: str(128), project: z.optional(str(128)) });
+	const base = () => ({ id: str(64), person: str(256), command: str(128) });
 	return z.strictObject({
-		close: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
+		close: z.optional(str(64)),
 		reason: z.optional(z.enum(['user', 'replaced'])),
 		settle: z.optional(
 			z.strictObject({
-				id: z.string().check(z.minLength(1), z.maxLength(64)),
-				person: z.string().check(z.minLength(1), z.maxLength(256)),
-				command: z.string().check(z.minLength(1), z.maxLength(128)),
+				...base(),
 				state: z.enum(['confirmed', 'declined']),
 				result: z.optional(z.unknown()),
 			})
 		),
+		preview: z.optional(
+			z.strictObject({
+				...base(),
+				preview: z.unknown(),
+				fresh: z.optional(str(64)),
+				at: z.optional(z.number()),
+			})
+		),
 		decline: z.optional(
 			z.strictObject({
-				id: z.string().check(z.minLength(1), z.maxLength(64)),
-				person: z.string().check(z.minLength(1), z.maxLength(256)),
-				key: z.string().check(z.minLength(1), z.maxLength(128)),
-				command: z.string().check(z.minLength(1), z.maxLength(128)),
-				caller: z.string().check(z.minLength(1), z.maxLength(160)),
-				header: z.string().check(z.minLength(1), z.maxLength(200)),
-				title: z.string().check(z.minLength(1), z.maxLength(120)),
-				prompt: z.string().check(z.minLength(1), z.maxLength(200)),
+				...base(),
+				key: str(128),
+				caller: str(160),
+				header: str(200),
+				title: str(120),
+				prompt: str(200),
 				danger: z.boolean(),
-				scope: z.strictObject({
-					workspace: z.string().check(z.minLength(1), z.maxLength(128)),
-					project: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
-				}),
+				scope: scope(),
 				input: z.unknown(),
 				// The interface the declined call came through (phase 5's 9.1): an app's call to another app's command is `apps`.
 				ciface: z.optional(z.enum(['palette', 'apps'])),
@@ -439,19 +460,14 @@ export function settleInputOf(z: SettingsKit['z']) {
 		),
 		open: z.optional(
 			z.strictObject({
-				id: z.string().check(z.minLength(1), z.maxLength(64)),
-				key: z.string().check(z.minLength(1), z.maxLength(128)),
-				command: z.string().check(z.minLength(1), z.maxLength(128)),
-				caller: z.optional(z.string().check(z.minLength(1), z.maxLength(160))),
-				header: z.string().check(z.minLength(1), z.maxLength(200)),
-				prompt: z.string().check(z.minLength(1), z.maxLength(200)),
+				id: str(64),
+				key: str(128),
+				command: str(128),
+				caller: z.optional(str(160)),
+				header: str(200),
+				prompt: str(200),
 				danger: z.boolean(),
-				scope: z.optional(
-					z.strictObject({
-						workspace: z.string().check(z.minLength(1), z.maxLength(128)),
-						project: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
-					})
-				),
+				scope: z.optional(scope()),
 				input: z.unknown(),
 				// A released mounted command's preview (phase 5's 7.2), the kernel's own read.
 				preview: z.optional(z.unknown()),

@@ -16,12 +16,17 @@ import type { LoamKernelErrorCode } from '../errors.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { ConfirmationDeps } from './confirmation-deps.js';
 import {
+	type AskedPreviewV1,
 	bucketOf,
+	ID,
+	jsonOf,
 	ownedBy,
 	type StoredConfirmation,
 	sessionOfCall,
 	settleInputOf,
 	stateNow,
+	TABLE,
+	validPreview,
 } from './confirmation-parts.js';
 
 /** A slot confirmation: in this page's memory, answered in the slot, never in the inbox. */
@@ -184,6 +189,17 @@ export interface PromptSettleHelpers {
 		},
 		context: CommandContext
 	): Promise<CommandResult | undefined>;
+	settlePreview(
+		entry: {
+			id: string;
+			person: string;
+			command: string;
+			preview: unknown;
+			fresh?: string;
+			at?: number;
+		},
+		context: CommandContext
+	): Promise<CommandResult | undefined>;
 	slotBusy(): CommandResult<never>;
 	closedPrompt(id: string): CommandResult<never>;
 	fail(
@@ -192,6 +208,105 @@ export interface PromptSettleHelpers {
 		suggestion: string,
 		extra?: { details?: Record<string, unknown>; retryable?: boolean }
 	): CommandResult<never>;
+}
+
+/**
+ * Replay preview and changed-preview reshow tracking for `prompt-settle { preview }` (#3581).
+ * Kept in `confirmation-commands.ts` (same `late-settings` chunk) so `confirmations.ts` stays under 1500 lines.
+ */
+export function createPreviewReplay(
+	deps: Pick<ConfirmationDeps, 'store' | 'replaying'>,
+	helpers: {
+		rowsOf(person: string): Promise<StoredConfirmation[]>;
+		serial<T>(person: string, work: () => Promise<T>): Promise<T>;
+		applyReshow(
+			stored: StoredConfirmation,
+			fresh: string,
+			preview: unknown,
+			at: number,
+			context: CommandContext
+		): Promise<void>;
+		badSettle(): CommandResult<never>;
+	}
+) {
+	const { rowsOf, serial, applyReshow, badSettle } = helpers;
+	const previews = new Map<string, { person: string; command: string; preview: AskedPreviewV1 }>();
+	const reshows = new Map<string, { fresh: string; command: string; previewCommand: string }>();
+	return {
+		takePreview(id: string, person: string, command: string): AskedPreviewV1 | undefined {
+			const staged = previews.get(id);
+			if (!staged || staged.person !== person || staged.command !== command) return undefined;
+			previews.delete(id);
+			return staged.preview;
+		},
+		recordReshow(confirmation: string, fresh: string, command: string, previewCommand: string) {
+			reshows.set(confirmation, { fresh, command, previewCommand });
+		},
+		clear() {
+			previews.clear();
+			reshows.clear();
+		},
+		async settlePreview(
+			entry: {
+				id: string;
+				person: string;
+				command: string;
+				preview: unknown;
+				fresh?: string;
+				at?: number;
+			},
+			context: CommandContext
+		): Promise<CommandResult | undefined> {
+			const { id, person, command, preview, fresh, at } = entry;
+			if (!validPreview(preview)) return badSettle();
+			if (fresh === undefined) {
+				if (at !== undefined) return badSettle();
+				if (deps.replaying()) {
+					previews.set(id, { person, command, preview: jsonOf(preview) as AskedPreviewV1 });
+					return undefined;
+				}
+				return serial(person, async () => {
+					const row = (await rowsOf(person)).find((each) => each.id === id);
+					return row?.confirmation.command === command && row.confirmation.preview !== undefined
+						? undefined
+						: badSettle();
+				});
+			}
+			if (
+				typeof at !== 'number' ||
+				!Number.isInteger(at) ||
+				at < 0 ||
+				fresh === id ||
+				!ID.test(fresh) ||
+				preview.changed !== true
+			)
+				return badSettle();
+			return serial(person, async () => {
+				const rows = await rowsOf(person);
+				const row = rows.find((each) => each.id === id);
+				if (!row || row.confirmation.command !== command) return badSettle();
+				if (!deps.replaying()) {
+					const replacement = rows.find((each) => each.id === fresh);
+					return row.confirmation.state === 'withdrawn' &&
+						replacement?.confirmation.command === command
+						? undefined
+						: badSettle();
+				}
+				const credit = reshows.get(id);
+				if (
+					row.confirmation.state !== 'pending' ||
+					(await deps.store.get(TABLE, fresh)) !== null ||
+					credit?.fresh !== fresh ||
+					credit.command !== command ||
+					credit.previewCommand !== preview.command
+				)
+					return badSettle();
+				reshows.delete(id);
+				await applyReshow(row, fresh, jsonOf(preview), at, context);
+				return undefined;
+			});
+		},
+	};
 }
 
 /** Build the boot-only `prompt-settle` command (7.1, 7.2). */
@@ -213,14 +328,16 @@ export function createPromptSettleCommand(
 		jsonSchema: { type: 'object', additionalProperties: true } as JsonSchema,
 		async handler(input, context) {
 			const { open } = input;
-			// The whole input checked before anything is written (sixth round): a decline and a settle each stand alone.
-			if (
-				(input.decline && (input.settle || input.open || input.close !== undefined)) ||
-				(input.settle && (input.open || input.close !== undefined))
-			) {
+			// The whole input checked before anything is written (sixth round): decline, settle and preview stand alone.
+			const kinds =
+				Number(input.decline !== undefined) +
+				Number(input.settle !== undefined) +
+				Number(input.preview !== undefined) +
+				Number(input.open !== undefined || input.close !== undefined);
+			if (kinds > 1) {
 				return helpers.fail(
 					'VALIDATION_ERROR',
-					'decline and settle are each a whole prompt-settle of its own',
+					'decline, settle and preview are each a whole prompt-settle of its own',
 					'None: only the kernel settles one'
 				);
 			}
@@ -240,6 +357,10 @@ export function createPromptSettleCommand(
 				const settled = await helpers.settleRow(input.settle, context);
 				if (settled) return settled as CommandResult<never>;
 			}
+			if (input.preview) {
+				const err = await helpers.settlePreview(input.preview, context);
+				if (err) return err as CommandResult<never>;
+			}
 			// Checked and reserved in one step, with no await between (blocker 7): the slot is free once the prompt this
 			// replaces closes, or nothing opens.
 			const held = overlays.modalOpen();
@@ -251,26 +372,7 @@ export function createPromptSettleCommand(
 				held?.overlayId !== input.close
 			)
 				return overlays.get(input.close) ? helpers.slotBusy() : helpers.closedPrompt(input.close);
-			if (open && held && held.overlayId !== input.close) {
-				return helpers.fail(
-					'OVERLAY_MODAL_BUSY',
-					'A modal or a prompt is already open, so the shell cannot ask to confirm this',
-					'Answer or close it, then call again',
-					{ retryable: true }
-				);
-			}
-			// Boot closes the palette's input prompt alone: a confirmation is answered by the person (fifth round, 4).
-			if (
-				input.close !== undefined &&
-				overlays.get(input.close) &&
-				overlays.forOf(input.close)?.kind !== 'input'
-			) {
-				return helpers.fail(
-					'VALIDATION_ERROR',
-					'close names the palette input prompt a fill answered or replaced',
-					'None: only the kernel closes one'
-				);
-			}
+			if (open && held && held.overlayId !== input.close) return helpers.slotBusy();
 			if (input.close !== undefined && overlays.get(input.close)) {
 				overlays.close(
 					input.close,

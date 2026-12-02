@@ -17,15 +17,17 @@ import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as z from 'zod/mini';
-import { p5Base, type SeededKernel } from '../../scenarios/seeds.js';
+import { p5Base, type SeededKernel, TEST_PROVIDER } from '../../scenarios/seeds.js';
 import { LoamKernelError } from '../errors.js';
 import { RECORDED_TAINT } from '../journal-order.js';
 import { redactJournalRecord } from '../journal-redact.js';
 import { createKernelParts } from '../kernel.js';
 import { createFixedEnvironment } from '../session.js';
 import { nestedReplay, replayKernel } from '../testing.js';
+import { COPILOT_SESSION_TABLE } from './commands.js';
 import { createEnforcement } from './enforce.js';
-import type { CopilotTurnV1 } from './types.js';
+import { OUTCOME_LABELS_TABLE, type OutcomeLabelsV1 } from './taint.js';
+import type { CopilotSessionV1, CopilotTurnV1 } from './types.js';
 
 const seeded: SeededKernel[] = [];
 
@@ -381,5 +383,447 @@ describe('#2325: replay residuals', () => {
 		await enforcement.gate('book-write', {}, replayContext, async () => success({ ok: true }));
 		expect(liveCalls).toBe(1);
 		expect(replayContext.taint).toEqual(['mailfixb']);
+	});
+});
+
+describe('#3581: full copilot session and mounted-preview replay parity', () => {
+	const copilotOptions = { providers: [TEST_PROVIDER], default: TEST_PROVIDER.id };
+
+	it('replays copilot-session-start and copilot-provider-list live against options.copilot and diverges on provider mismatch', async () => {
+		const made = await p5Base({ provider: true });
+		seeded.push(made);
+		const { kernel, journal } = made;
+		const listed = await kernel.call('copilot-provider-list', {});
+		expect(listed.success).toBe(true);
+		const started = await kernel.call<{ session: CopilotSessionV1 }>('copilot-session-start', {
+			title: 'Parity session',
+		});
+		expect(started.success).toBe(true);
+		const sessionId = started.data?.session.id as string;
+
+		const entries = await journal.read();
+		const startSeq = entries.find((e) => e.command === 'copilot-session-start')?.seq;
+		const listSeq = entries.find((e) => e.command === 'copilot-provider-list')?.seq;
+		expect(startSeq).toBeDefined();
+		expect(listSeq).toBeDefined();
+
+		const store = new MemoryAdapter();
+		const { report } = await replayKernel(entries, {
+			...optionsOf(made),
+			copilot: copilotOptions,
+			store,
+		});
+		expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+		expect(report.recorded).not.toContain(startSeq);
+		expect(report.recorded).not.toContain(listSeq);
+		const rebuilt = await store.get<CopilotSessionV1>(COPILOT_SESSION_TABLE, sessionId);
+		expect(rebuilt).toMatchObject({
+			id: sessionId,
+			provider: TEST_PROVIDER.id,
+			title: 'Parity session',
+			taint: [],
+		});
+
+		// Passing a mismatched provider diverges on copilot-session-start's provider.
+		await expect(
+			replayKernel(entries, {
+				...optionsOf(made),
+				copilot: {
+					providers: [{ id: 'other', kind: 'test', model: 'scripted' }],
+					default: 'other',
+				},
+			})
+		).rejects.toMatchObject({
+			code: 'REPLAY_DIVERGED',
+		});
+	});
+
+	it('rebuilds session taint and copilot-outcome-labels in replay across act and confirmed mounted calls', async () => {
+		const made = await p5Base({
+			provider: true,
+			mailfixb: true,
+			scripts: {
+				go: [
+					{ tools: [{ name: 'mailfix-thread-open', input: { thread: 'thr_1' } }] },
+					{ tools: [{ name: 'mailfixb-thread-open', input: { thread: 'thr_2' } }] },
+					{ text: 'Done.' },
+				],
+			},
+		});
+		seeded.push(made);
+		const { kernel, journal } = made;
+		await kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: 'mailfixb',
+			command: 'mailfixb-thread-open',
+			mode: 'ask',
+		});
+		const started = await kernel.call<{ session: { id: string } }>('copilot-session-start', {});
+		const sessionId = started.data?.session.id as string;
+		const sent = await kernel.call<{ turn: CopilotTurnV1 }>('copilot-message-send', {
+			session: sessionId,
+			text: 'script:go',
+		});
+		const pendingCall = sent.data?.turn.calls[1] as { notification?: string } | undefined;
+		expect(pendingCall?.notification).toBeDefined();
+		const notificationId = pendingCall?.notification as string;
+		const acted = await kernel.call('notification-act', {
+			notification: notificationId,
+			answer: 'confirm',
+		});
+		expect(acted.data).toMatchObject({ state: 'confirmed' });
+
+		const liveSession = await made.store?.get<CopilotSessionV1>(COPILOT_SESSION_TABLE, sessionId);
+		const liveOutcome = await made.store?.get<OutcomeLabelsV1>(
+			OUTCOME_LABELS_TABLE,
+			notificationId
+		);
+		expect(liveSession?.taint.map((t) => t.source)).toEqual(['mailfix', 'mailfixb']);
+		expect(liveOutcome?.labels.sources).toEqual(['mailfixb']);
+
+		const replayStore = new MemoryAdapter();
+		const { report } = await replayKernel(await journal.read(), {
+			...optionsOf(made),
+			copilot: copilotOptions,
+			store: replayStore,
+		});
+		expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+
+		const replayedSession = await replayStore.get<CopilotSessionV1>(
+			COPILOT_SESSION_TABLE,
+			sessionId
+		);
+		expect(replayedSession?.taint.map((t) => t.source)).toEqual(['mailfix', 'mailfixb']);
+		const replayedOutcome = await replayStore.get<OutcomeLabelsV1>(
+			OUTCOME_LABELS_TABLE,
+			notificationId
+		);
+		expect(replayedOutcome).toMatchObject({
+			id: notificationId,
+			session: sessionId,
+			labels: liveOutcome?.labels,
+		});
+	});
+
+	it('routes recorded copilotSession entries (without trace) through gated in replay', async () => {
+		const made = await p5Base({ provider: true });
+		seeded.push(made);
+		const { kernel, journal } = made;
+		await kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: 'mailfix',
+			command: 'mailfix-thread-open',
+			mode: 'ask',
+		});
+		const asked = await kernel.agent.call('mailfix-thread-open', { thread: 'thr_1' });
+		expect(asked.error?.code).toBe('CONFIRMATION_PENDING');
+		// Simulate a recorded hosted-copilot entry carrying `copilotSession` without `trace` or `autonomy`,
+		// with `success: true`: when `gated` handles `copilotSession`, enforcement runs and raises
+		// `CONFIRMATION_PENDING` (diverging from `success: true` at `mailfix-thread-open`).
+		const entries = (await journal.read()).map((entry) => {
+			if (entry.command !== 'mailfix-thread-open') return entry;
+			const { autonomy: _dropped, ...restCtx } = (entry.context ?? {}) as Record<string, unknown>;
+			return {
+				...entry,
+				context: {
+					...restCtx,
+					copilotSession: 'cps_0000000000000001',
+					replay: 'recorded' as const,
+				},
+				result: { success: true, data: { thread: 'thr_1' } },
+			};
+		});
+		const openSeq = entries.find((e) => e.command === 'mailfix-thread-open')?.seq;
+		await expect(
+			replayKernel(entries, {
+				...optionsOf(made),
+				copilot: copilotOptions,
+			})
+		).rejects.toMatchObject({
+			code: 'REPLAY_DIVERGED',
+			details: {
+				firstDifference: expect.objectContaining({
+					seq: openSeq,
+					command: 'mailfix-thread-open',
+				}),
+			},
+		});
+	});
+
+	it('journals mounted confirmation previews and rebuilds them faithfully in replay', async () => {
+		const made = await p5Base({ provider: true });
+		seeded.push(made);
+		const { kernel, journal } = made;
+		const started = await kernel.call<{ session: { id: string } }>('copilot-session-start', {});
+		const sent = await kernel.call<{ turn: CopilotTurnV1 }>('copilot-message-send', {
+			session: started.data?.session.id,
+			text: 'script:reply-thr-1',
+		});
+		expect(sent.data?.turn.calls.map((c) => [c.command, c.outcome])).toEqual([
+			['mailfix-thread-open', 'ok'],
+			['mailfix-draft-create', 'ok'],
+			['mailfix-draft-send', 'pending'],
+		]);
+		const liveList = await kernel.call<{ notifications: NotificationV1[] }>('notification-list', {
+			kind: 'confirmation',
+			body: true,
+		});
+		const liveRow = liveList.data?.notifications[0];
+		expect(liveRow?.confirmation?.preview).toMatchObject({
+			command: 'mailfix-draft-show',
+			labels: 'per-part',
+			data: expect.objectContaining({ draft: 'drf_1', revision: 1 }),
+		});
+
+		const entries = await journal.read();
+		expect(
+			entries.some(
+				(e) =>
+					e.command === 'prompt-settle' &&
+					(e.input as { preview?: { id?: unknown } })?.preview?.id === liveRow?.id
+			)
+		).toBe(true);
+
+		const callsBefore = made.mailfix?.transport.calls.length ?? 0;
+		const { report, kernel: replayed } = await replayKernel(entries, {
+			...optionsOf(made),
+			copilot: copilotOptions,
+			keep: true,
+		});
+		try {
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+			const replayedList = await replayed?.call<{ notifications: NotificationV1[] }>(
+				'notification-list',
+				{ kind: 'confirmation', body: true }
+			);
+			expect(replayedList?.data?.notifications[0]?.confirmation?.preview).toEqual(
+				liveRow?.confirmation?.preview
+			);
+			// Replay never contacted the mounted server for previews or sends.
+			expect(made.mailfix?.transport.calls.length).toBe(callsBefore);
+		} finally {
+			await replayed?.dispose();
+		}
+	});
+
+	it('journals changed-preview reshow transitions so replay withdraws the old row and raises the replacement', async () => {
+		const made = await p5Base({ provider: true });
+		seeded.push(made);
+		const { kernel, journal } = made;
+		const started = await kernel.call<{ session: { id: string } }>('copilot-session-start', {});
+		await kernel.call<{ turn: CopilotTurnV1 }>('copilot-message-send', {
+			session: started.data?.session.id,
+			text: 'script:reply-thr-1',
+		});
+		const firstList = await kernel.call<{ notifications: NotificationV1[] }>('notification-list', {
+			kind: 'confirmation',
+			body: true,
+		});
+		const oldId = firstList.data?.notifications[0]?.id as string;
+		expect(oldId).toBeDefined();
+
+		// Mutate the draft on the server so the preview digest changes before confirm.
+		await made.mailfix?.server.execute('mailfix-draft-update', {
+			draft: 'drf_1',
+			body: 'Changed before confirm.',
+		});
+
+		const reshown = await kernel.call<{
+			state: string;
+			changed?: boolean;
+			notification?: string;
+		}>('notification-act', { notification: oldId, answer: 'confirm' });
+		expect(reshown.data).toMatchObject({ state: 'pending', changed: true });
+		const freshId = reshown.data?.notification as string;
+		expect(freshId).toBeDefined();
+		expect(freshId).not.toBe(oldId);
+
+		const afterReshow = await kernel.call<{ notifications: NotificationV1[] }>(
+			'notification-list',
+			{ kind: 'confirmation', body: true }
+		);
+		expect(afterReshow.data?.notifications.find((n) => n.id === oldId)?.confirmation?.state).toBe(
+			'withdrawn'
+		);
+		const freshLive = afterReshow.data?.notifications.find((n) => n.id === freshId);
+		expect(freshLive?.confirmation?.state).toBe('pending');
+		expect(freshLive?.confirmation?.preview).toMatchObject({
+			changed: true,
+			data: expect.objectContaining({ revision: 2 }),
+		});
+
+		// Re-acting on the withdrawn old confirmation returns withdrawn.
+		const oldAgain = await kernel.call('notification-act', {
+			notification: oldId,
+			answer: 'confirm',
+		});
+		expect(oldAgain.data).toEqual({ state: 'withdrawn' });
+
+		// Confirming the replacement confirmation settles it as confirmed.
+		const confirmedFresh = await kernel.call('notification-act', {
+			notification: freshId,
+			answer: 'confirm',
+		});
+		expect(confirmedFresh.data).toEqual({ state: 'confirmed' });
+
+		const entries = await journal.read();
+		const { report, kernel: replayed } = await replayKernel(entries, {
+			...optionsOf(made),
+			copilot: copilotOptions,
+			keep: true,
+		});
+		try {
+			expect(report.entries.filter(({ status }) => status !== 'same')).toEqual([]);
+			const finalReplayed = await replayed?.call<{ notifications: NotificationV1[] }>(
+				'notification-list',
+				{ kind: 'confirmation', body: true }
+			);
+			const oldReplayed = finalReplayed?.data?.notifications.find((n) => n.id === oldId);
+			const freshReplayed = finalReplayed?.data?.notifications.find((n) => n.id === freshId);
+			expect(oldReplayed?.confirmation?.state).toBe('withdrawn');
+			expect(freshReplayed?.confirmation?.state).toBe('confirmed');
+			expect(freshReplayed?.confirmation?.preview).toEqual(freshLive?.confirmation?.preview);
+		} finally {
+			await replayed?.dispose();
+		}
+
+		const reshowSettleSeq = entries.find(
+			(e) =>
+				e.command === 'prompt-settle' &&
+				(e.input as { preview?: { fresh?: unknown } })?.preview?.fresh === freshId
+		)?.seq;
+		expect(reshowSettleSeq).toBeDefined();
+
+		// Forging a reshow prompt-settle without a matching MOUNT_PREVIEW_CHANGED run is refused at that prompt-settle entry.
+		const tampered = entries.map((entry) =>
+			entry.command === 'mailfix-draft-send' && entry.result.error?.code === 'MOUNT_PREVIEW_CHANGED'
+				? {
+						...entry,
+						result: {
+							success: false,
+							error: { code: 'OTHER_ERROR', message: 'tampered', suggestion: 'none' },
+						},
+					}
+				: entry
+		);
+		await expect(
+			replayKernel(tampered, { ...optionsOf(made), copilot: copilotOptions })
+		).rejects.toMatchObject({
+			code: 'REPLAY_DIVERGED',
+			details: {
+				firstDifference: expect.objectContaining({
+					seq: reshowSettleSeq,
+					command: 'prompt-settle',
+				}),
+			},
+		});
+	});
+
+	it('rejects tampered reshow prompt-settle entries with same-id overwrite or mismatched preview command', async () => {
+		const made = await p5Base({ provider: true });
+		seeded.push(made);
+		const { kernel, journal } = made;
+		const started = await kernel.call<{ session: { id: string } }>('copilot-session-start', {});
+		await kernel.call<{ turn: CopilotTurnV1 }>('copilot-message-send', {
+			session: started.data?.session.id,
+			text: 'script:reply-thr-1',
+		});
+		const firstList = await kernel.call<{ notifications: NotificationV1[] }>('notification-list', {
+			kind: 'confirmation',
+			body: true,
+		});
+		const oldId = firstList.data?.notifications[0]?.id as string;
+		await made.mailfix?.server.execute('mailfix-draft-update', {
+			draft: 'drf_1',
+			body: 'Changed for tamper test.',
+		});
+		const reshown = await kernel.call<{ notification?: string }>('notification-act', {
+			notification: oldId,
+			answer: 'confirm',
+		});
+		const freshId = reshown.data?.notification as string;
+		const entries = await journal.read();
+		const reshowSettleSeq = entries.find(
+			(e) =>
+				e.command === 'prompt-settle' &&
+				(e.input as { preview?: { fresh?: unknown } })?.preview?.fresh === freshId
+		)?.seq;
+		expect(reshowSettleSeq).toBeDefined();
+
+		// Forging `fresh === id` (same-id overwrite) is rejected at prompt-settle.
+		const sameIdTampered = entries.map((entry) => {
+			if (
+				entry.command === 'mailfix-draft-send' &&
+				entry.result.error?.code === 'MOUNT_PREVIEW_CHANGED'
+			) {
+				return {
+					...entry,
+					result: {
+						...entry.result,
+						error: {
+							...entry.result.error,
+							details: {
+								...(entry.result.error.details as Record<string, unknown>),
+								notification: oldId,
+							},
+						},
+					},
+				};
+			}
+			if (entry.seq === reshowSettleSeq) {
+				const input = entry.input as { preview: Record<string, unknown> };
+				return { ...entry, input: { preview: { ...input.preview, fresh: oldId } } };
+			}
+			if (
+				entry.command === 'notification-act' &&
+				(entry.result.data as { changed?: unknown })?.changed === true
+			) {
+				return {
+					...entry,
+					result: {
+						...entry.result,
+						data: { ...(entry.result.data as Record<string, unknown>), notification: oldId },
+					},
+				};
+			}
+			return entry;
+		});
+		await expect(
+			replayKernel(sameIdTampered, { ...optionsOf(made), copilot: copilotOptions })
+		).rejects.toMatchObject({
+			code: 'REPLAY_DIVERGED',
+			details: {
+				firstDifference: expect.objectContaining({
+					seq: reshowSettleSeq,
+					command: 'prompt-settle',
+				}),
+			},
+		});
+
+		// Forging a reshow whose preview has a mismatched preview command is rejected at prompt-settle.
+		const badPreviewTampered = entries.map((entry) => {
+			if (entry.seq !== reshowSettleSeq) return entry;
+			const input = entry.input as { preview: { preview: Record<string, unknown> } };
+			return {
+				...entry,
+				input: {
+					preview: {
+						...input.preview,
+						preview: { ...input.preview.preview, command: 'other-preview-cmd' },
+					},
+				},
+			};
+		});
+		await expect(
+			replayKernel(badPreviewTampered, { ...optionsOf(made), copilot: copilotOptions })
+		).rejects.toMatchObject({
+			code: 'REPLAY_DIVERGED',
+			details: {
+				firstDifference: expect.objectContaining({
+					seq: reshowSettleSeq,
+					command: 'prompt-settle',
+				}),
+			},
+		});
 	});
 });

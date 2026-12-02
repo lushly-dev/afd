@@ -15,6 +15,7 @@ import type { ScopeV1 } from '../scope/records.js';
 import type { ContextField } from '../types.js';
 import {
 	createConfirmationReadCommands,
+	createPreviewReplay,
 	createPromptSettleCommand,
 	type SlotRecord,
 } from './confirmation-commands.js';
@@ -28,6 +29,7 @@ import {
 } from './confirmation-groups.js';
 import {
 	type AskedFor,
+	type AskedPreviewV1,
 	bucketOf,
 	CONFIRMATION_TTL_MS,
 	confirmationHeaderOf,
@@ -123,16 +125,23 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		if (ctx.traceId !== undefined) deps.recordOrder?.(ctx.traceId, 'record:confirmation')?.wrote();
 	};
 
+	const rowPath = (id: string) => `/${TABLE}/${encodeURIComponent(id)}`;
+	async function batchConfirm(ops: Parameters<typeof store.batch>[0], id: string): Promise<void> {
+		const { summary } = await store.batch(ops);
+		if (summary.failed > 0) throw new Error(`The store could not write the confirmation '${id}'`);
+	}
+
 	/** A row put back whole, in one batch: a `PUT` merges, so a field the write drops (`claim`) would survive it. */
 	async function putBack(row: StoredConfirmation, ctx?: CommandContext): Promise<void> {
 		if (ctx) wroteOrder(ctx);
-		const path = `/${TABLE}/${encodeURIComponent(row.id)}`;
-		const { summary } = await store.batch([
-			{ method: 'DELETE', path },
-			{ method: 'PUT', path, body: row },
-		]);
-		if (summary.failed > 0)
-			throw new Error(`The store could not write the confirmation '${row.id}'`);
+		const path = rowPath(row.id);
+		await batchConfirm(
+			[
+				{ method: 'DELETE', path },
+				{ method: 'PUT', path, body: row },
+			],
+			row.id
+		);
 	}
 
 	/** Each person's raising, one at a time (step 5's lesson): the limit's count and the insert never interleave. */
@@ -162,7 +171,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 	const { pending, declined, asking, expired, slotBusy, closedPrompt, noPerson, reshown } =
 		refusalsOf(fail);
 	/** The confirmations a changed preview ended, and the new one that shows it (phase 5's 7.2), until the act reads it. */
-	const reshownAs = new Map<string, string>();
+	const reshownAs = new Map<string, { fresh: string; preview: AskedPreviewV1; at: number }>();
 	const individualRefused = new Set<string>();
 	const headerOf = (opener: Opener, title: string, scope: ScopeV1, context: CommandContext) =>
 		confirmationHeaderOf(
@@ -208,6 +217,13 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		return held;
 	};
 	const recordedRuns = new Map<string, { command: string; outcome: unknown; origin?: string }>();
+	const badSettle = () =>
+		fail(
+			'VALIDATION_ERROR',
+			'settle names a confirmation of this workspace that the act may end so',
+			'None: only the kernel settles one'
+		);
+	const previewReplay = createPreviewReplay(deps, { rowsOf, serial, applyReshow, badSettle });
 	const replayOrigins = createReplayOriginTracker();
 	const approved = new Map<
 		string,
@@ -354,14 +370,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			// round, Opus 3).
 			if (replaces !== undefined && !replaceable)
 				return overlays.get(replaces) ? slotBusy() : closedPrompt(replaces);
-			if (held && !replaceable) {
-				return fail(
-					'OVERLAY_MODAL_BUSY',
-					'A modal or a prompt is already open, so the shell cannot ask to confirm this',
-					'Answer or close it, then call again',
-					{ retryable: true }
-				);
-			}
+			if (held && !replaceable) return slotBusy();
 			id = newId(call, 'cnf');
 			// Journaled with the call, so its replay finds the slot confirmation the settle below opened.
 			call.confirmation = id;
@@ -577,15 +586,13 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				(each) => each.cslot === true && each.confirmation.expiresAt <= now
 			);
 			wroteOrder(context);
-			const { summary } = await store.batch([
-				...ended.map((each) => ({
-					method: 'DELETE' as const,
-					path: `/${TABLE}/${encodeURIComponent(each.id)}`,
-				})),
-				{ method: 'PUT', path: `/${TABLE}/${encodeURIComponent(row.id)}`, body: row },
-			]);
-			if (summary.failed > 0)
-				throw new Error(`The store could not write the confirmation '${row.id}'`);
+			await batchConfirm(
+				[
+					...ended.map((each) => ({ method: 'DELETE' as const, path: rowPath(each.id) })),
+					{ method: 'PUT', path: rowPath(row.id), body: row },
+				],
+				row.id
+			);
 			// Visible now: counted by its row from here, never twice (fifth round, 6).
 			const at = `${person} ${row.cbucket}`;
 			declining.get(at)?.delete(row.id);
@@ -608,7 +615,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		const scope = scopeOf(call);
 		// The person's inbox may change whatever this answers: the Inbox count reads again (10.3).
 		deps.noteInbox(call);
-		return serial(person, async () => {
+		let createdPreview: { id: string; preview: AskedPreviewV1 } | undefined;
+		const raised = await serial(person, async () => {
 			const now = kit.callNow(call);
 			readOrder(call);
 			const rows = await rowsOf(person);
@@ -647,8 +655,14 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			const theirs = living.filter((row) => row.cbucket === caller);
 			if (theirs.length >= PENDING_LIMIT) return limited(theirs, PENDING_LIMIT, 'from one caller');
 			if (living.length >= PERSON_LIMIT) return limited(living, PERSON_LIMIT, 'for one person');
+			const id = newId(call, deps.idPrefix ?? 'ntf');
+			const preview =
+				asked.preview ??
+				(deps.replaying() && deps.heldBy?.(name) !== undefined
+					? previewReplay.takePreview(id, person, name)
+					: undefined);
 			const record: StoredConfirmation = {
-				id: newId(call, deps.idPrefix ?? 'ntf'),
+				id,
 				workspace: deps.workspace(),
 				person,
 				source: opener.owner.id,
@@ -660,7 +674,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					caller: opener.owner.id,
 					input: jsonOf(input),
 					...enforcedFields(asked.enforced),
-					...(asked.preview ? { preview: asked.preview } : {}),
+					...(preview ? { preview } : {}),
 					header: headerOf(opener, asked.title, scope, call).slice(0, 200),
 					prompt: asked.prompt,
 					title: asked.title,
@@ -710,23 +724,55 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					.slice(ENDED_KEPT),
 			];
 			wroteOrder(call);
-			const { summary } = await store.batch([
-				...ended.map((row) => ({
-					method: 'DELETE' as const,
-					path: `/${TABLE}/${encodeURIComponent(row.id)}`,
-				})),
-				{ method: 'PUT', path: `/${TABLE}/${encodeURIComponent(record.id)}`, body: record },
-			]);
-			if (summary.failed > 0)
-				throw new Error(`The store could not write the confirmation '${record.id}'`);
+			await batchConfirm(
+				[
+					...ended.map((row) => ({ method: 'DELETE' as const, path: rowPath(row.id) })),
+					{ method: 'PUT', path: rowPath(record.id), body: record },
+				],
+				record.id
+			);
 			await observed(call, 'asked', record);
 			// The id the copilot's port takes for this call alone (the re-checks' binding).
 			(call as Record<symbol, unknown>)[RAISED] = record.id;
+			if (!deps.replaying() && asked.preview !== undefined)
+				createdPreview = { id: record.id, preview: asked.preview };
 			return pending(record);
 		});
+		if (createdPreview !== undefined) {
+			await deps.runBoot('prompt-settle', {
+				preview: {
+					id: createdPreview.id,
+					person,
+					command: name,
+					preview: createdPreview.preview,
+				},
+			});
+		}
+		return raised;
 	}
 
-	/** Told on the call's path when a confirmation is raised or ends (phase 5's 6.3, 3.5), and noted for the bus (9.2). */
+	/** Withdraw `stored` and raise `fresh` with `preview` atomically (phase 5's 7.2, live and replay). */
+	async function applyReshow(
+		stored: StoredConfirmation,
+		fresh: string,
+		preview: unknown,
+		at: number,
+		context: CommandContext
+	): Promise<void> {
+		const { withdrawnRow, freshRow } = reshowRows(stored, fresh, preview, at);
+		wroteOrder(context);
+		const oldPath = rowPath(withdrawnRow.id);
+		await batchConfirm(
+			[
+				{ method: 'DELETE', path: oldPath },
+				{ method: 'PUT', path: oldPath, body: withdrawnRow },
+				{ method: 'PUT', path: rowPath(freshRow.id), body: freshRow },
+			],
+			freshRow.id
+		);
+		await observed(context, 'withdrawn', stored, freshRow);
+		await observed(context, 'asked', freshRow);
+	}
 	async function observed(
 		context: CommandContext,
 		event: 'asked' | 'confirmed' | 'declined' | 'withdrawn',
@@ -945,21 +991,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		const fresh = newId(call, deps.idPrefix ?? 'ntf');
 		await serial(row.person, async () => {
 			const stored = (await store.get<StoredConfirmation>(TABLE, id)) ?? row;
-			const { withdrawnRow, freshRow } = reshowRows(stored, fresh, released[RESHOW], now);
-			wroteOrder(call);
-			const oldPath = `/${TABLE}/${encodeURIComponent(withdrawnRow.id)}`;
-			const newPath = `/${TABLE}/${encodeURIComponent(freshRow.id)}`;
-			const { summary } = await store.batch([
-				{ method: 'DELETE', path: oldPath },
-				{ method: 'PUT', path: oldPath, body: withdrawnRow },
-				{ method: 'PUT', path: newPath, body: freshRow },
-			]);
-			if (summary.failed > 0)
-				throw new Error(`The store could not write the confirmation '${freshRow.id}'`);
-			await observed(call, 'withdrawn', stored, freshRow);
-			await observed(call, 'asked', freshRow);
+			await applyReshow(stored, fresh, released[RESHOW], now, call);
 		});
-		reshownAs.set(id, fresh);
+		reshownAs.set(id, { fresh, preview: released[RESHOW], at: now });
 		return reshown(released[RESHOW], fresh);
 	}
 
@@ -1008,6 +1042,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		slots,
 		writeDecline,
 		settleRow,
+		settlePreview: previewReplay.settlePreview,
 		slotBusy,
 		closedPrompt,
 		fail,
@@ -1043,13 +1078,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				row !== undefined &&
 				row.confirmation.command === ended.command &&
 				((from === 'pending' && bound) || (from === 'confirmed' && ended.state === 'confirmed'));
-			if (!row || !allowed) {
-				return fail(
-					'VALIDATION_ERROR',
-					'settle names a confirmation of this workspace that the act may end so',
-					'None: only the kernel settles one'
-				);
-			}
+			if (!row || !allowed) return badSettle();
 			// Consume the replay credit once so it never settles again (#1656).
 			recordedRuns.delete(ended.id);
 			if (deps.replaying() && ran?.origin !== undefined) replayOrigins.note(ran.origin, ended.id);
@@ -1309,11 +1338,28 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			);
 			const confirmed = after?.state === 'confirmed';
 			// Shown again, changed since the person looked (phase 5's 7.2): a new confirmation, by the kernel's own record of
-			// it, never by the run's result, waits for their answer to what it shows now.
-			const fresh = reshownAs.get(row.id);
+			// it, never by the run's result, waits for their answer to what it shows now. Journaled via `prompt-settle` so
+			// replay withdraws the old row and raises the replacement faithfully (#3581).
+			const reshow = reshownAs.get(row.id);
 			reshownAs.delete(row.id);
-			if (fresh !== undefined)
-				return kit.success({ state: 'pending' as const, changed: true, notification: fresh });
+			if (reshow !== undefined) {
+				const written = await deps.runBoot('prompt-settle', {
+					preview: {
+						id: row.id,
+						fresh: reshow.fresh,
+						person,
+						command: row.confirmation.command,
+						preview: reshow.preview,
+						at: reshow.at,
+					},
+				});
+				if (!written.success) return written;
+				return kit.success({
+					state: 'pending' as const,
+					changed: true,
+					notification: reshow.fresh,
+				});
+			}
 			// The act's end, written by `prompt-settle`, journaled as its own entry (step 6's third round, G): a replay that
 			// answers this act and its run from their records, a run the page decided among them, writes it all the same.
 			const written = await deps.runBoot('prompt-settle', {
@@ -1375,8 +1421,10 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				...(origin !== undefined ? { origin } : {}),
 			});
 		},
+		recordedReshow: previewReplay.recordReshow,
 		reset() {
 			recordedRuns.clear();
+			previewReplay.clear();
 			replayOrigins.clear();
 		},
 		chain: serial,
