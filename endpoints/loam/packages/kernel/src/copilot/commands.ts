@@ -1404,6 +1404,12 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			taint.record(name, input, context, () => enforcement.gate(name, input, context, next)),
 		suggestions: { suggestion: enforcement.suggestion, ran: enforcement.ran },
 		taintOf: (session) => taint.sourcesOf(session),
+		async recordTaint(name, input, context, result) {
+			const trace = (context as { trace?: CopilotTraceV1 }).trace;
+			if (!trace) return;
+			await taint.record(name, input, context, async () => result);
+			taint.take(trace);
+		},
 		recheck(rows) {
 			for (const row of rows) {
 				const session = row.confirmation?.session;

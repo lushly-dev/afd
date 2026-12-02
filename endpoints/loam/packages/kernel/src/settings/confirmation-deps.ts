@@ -202,6 +202,13 @@ export interface Confirmations {
 		origin?: string,
 		preDispatchRefusal?: true
 	): void;
+	/** A replay's: a changed-preview confirmed run answered from its record, binding `prompt-settle`'s `preview` reshow (#3581). */
+	recordedReshow(
+		confirmation: string,
+		fresh: string,
+		command: string,
+		previewCommand: string
+	): void;
 	/** Forget replay credits on a session reload (#1656). */
 	reset(): void;
 	/** The person's chain every write to a confirmation row takes: a read or an archive of one too (fifth round, 5). */

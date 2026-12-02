@@ -3,7 +3,13 @@
  * the journal in place of running a call, and the replay's own state. Split from `kernel.ts`, which re-exports it.
  */
 
-import { type Actor, type CommandResult, failure, type JournalEntry } from '@lushly-dev/afd-core';
+import {
+	type Actor,
+	type CommandContext,
+	type CommandResult,
+	failure,
+	type JournalEntry,
+} from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NestedRerunV1 } from './journal-order.js';
 
@@ -74,4 +80,18 @@ export interface KernelPartsInternals {
 		origin?: string,
 		preDispatchRefusal?: true
 	): void;
+	/** Set by the kernel for replay: a changed-preview confirmed run answered from record (#3581). */
+	recordedReshow?(
+		confirmation: string,
+		fresh: string,
+		command: string,
+		previewCommand: string
+	): void;
+	/** Set by the kernel for replay: rebuild taint and `copilot-outcome-labels` for a recorded confirmed run (#3581). */
+	recordTaint?(
+		name: string,
+		input: unknown,
+		context: CommandContext,
+		result: CommandResult
+	): Promise<void>;
 }

@@ -32,6 +32,7 @@ import * as z from 'zod/mini';
 import type { AppearanceV0 } from './appearance.js';
 import { oversizedInput } from './apps/mounted.js';
 import { BOOT_ONLY } from './commands.js';
+import type { CopilotOptionsV1 } from './copilot/types.js';
 import { DOCUMENT_INPUT_MAX_BYTES } from './documents/document-types.js';
 import { LoamKernelError, PAGE_DECIDED } from './errors.js';
 import { type NestedRerunV1, RECORDED_ANSWER, type RecordedAnswerV1 } from './journal-order.js';
@@ -176,6 +177,14 @@ export interface ReplayKernelOptions {
 	 * role and digest, which the replay applies over it as the original did (4.4).
 	 */
 	membership?: MembershipV1;
+	/**
+	 * The recording kernel's copilot options (`providers` and `default`, phase 5). When provided, `copilot-session-start`
+	 * and `copilot-provider-list` execute against these options instead of answering from the record, verifying provider
+	 * parity and creating `copilot-session` rows so tool-call taint and `copilot-outcome-labels` rebuild in the replay
+	 * store; attachment-sourced taint from `copilot-message-send` continues to flow into gate enforcement via
+	 * `RECORDED_TAINT` (#3581).
+	 */
+	copilot?: CopilotOptionsV1;
 }
 
 /** A replay's report, with the entries it answered from the record instead of running them. */
@@ -229,10 +238,15 @@ function recordedRedirectOutcome(entry: JournalEntry | undefined): SignInOutcome
 }
 
 /** Whether a replay answers `entry` from its record, because re-running it would prove nothing. */
-function answeredFromRecord(entry: JournalEntry): boolean {
+function answeredFromRecord(entry: JournalEntry, hasCopilot = false): boolean {
 	const details = entry.result.error?.details as Record<string, unknown> | undefined;
+	const recorded =
+		hasCopilot &&
+		(entry.command === 'copilot-session-start' || entry.command === 'copilot-provider-list')
+			? false
+			: recordedCommand(entry.command);
 	return (
-		recordedCommand(entry.command) ||
+		recorded ||
 		historicalAgentSignIn(entry) ||
 		entry.context?.replay === 'recorded' ||
 		entry.context?.parent !== undefined ||
@@ -619,10 +633,11 @@ export async function replayKernel(
 	 * The calls whose run, journaled as its own entry with `origin` (phase 4's 7.1, 7.2), the replay answers from its
 	 * record: that call answers from its own record too, as it could not run its child again (step 6's second round, 7).
 	 */
+	const hasCopilot = options.copilot !== undefined;
 	const recordedOrigins = new Set(
 		ordered.flatMap((entry) => {
 			const origin = entry.context?.origin;
-			if (typeof origin !== 'string' || !answeredFromRecord(entry)) return [];
+			if (typeof origin !== 'string' || !answeredFromRecord(entry, hasCopilot)) return [];
 			// Group acts reconstruct per item (combining settled mounted/native children with direct denials), so a
 			// recorded child must never short-circuit the parent group act from executing its remaining replay steps.
 			return byTrace.get(origin)?.command === 'confirmation-group-act' ? [] : [origin];
@@ -750,6 +765,7 @@ export async function replayKernel(
 			...(options.identity !== undefined ? { identity: options.identity } : {}),
 			...(options.gate !== undefined ? { gate: options.gate } : {}),
 			...(options.membership !== undefined ? { membership: options.membership } : {}),
+			...(options.copilot !== undefined ? { copilot: options.copilot } : {}),
 		},
 		internals
 	);
@@ -775,17 +791,18 @@ export async function replayKernel(
 				const entry = byTrace.get(context.traceId);
 				const fromRecord =
 					entry !== undefined &&
-					(answeredFromRecord(entry) ||
+					(answeredFromRecord(entry, hasCopilot) ||
 						(entry.traceId !== undefined && recordedOrigins.has(entry.traceId)));
 				// An agent's call the enforcement gate decided (#1936): it reached the gates live, so they run again with the
 				// decision its entry journaled, and the handler alone answers from the record, a refusal the page decided in
 				// the handler among them. A copilot call too: its entry journals its `trace` (and `copilotSession`, `turn`),
 				// which the replay restores to its context, so the gate reads the same trace for its key, its confirmation
-				// and its suggestion (#2118). Never a nested call or the run of a recorded act.
+				// and its suggestion (#2118, #3581). Never a nested call or the run of a recorded act.
 				const gated =
 					fromRecord &&
 					(entry.context?.autonomy !== undefined ||
-						(entry.context?.trace !== undefined && entry.result.success === true)) &&
+						((entry.context?.trace !== undefined || entry.context?.copilotSession !== undefined) &&
+							entry.result.success === true)) &&
 					entry.context?.parent === undefined &&
 					entry.context?.origin === undefined &&
 					!(entry.traceId !== undefined && recordedOrigins.has(entry.traceId));
@@ -820,11 +837,31 @@ export async function replayKernel(
 							act.actor?.kind !== 'agent' &&
 							act.result.success === true &&
 							actInput?.answer === 'confirm';
+						const actData = act?.result.data as
+							| { state?: unknown; changed?: unknown; notification?: unknown }
+							| undefined;
 						const singleConfirmed =
 							validAct &&
 							act.command === 'notification-act' &&
-							(act.result.data as { state?: unknown } | undefined)?.state === 'confirmed' &&
+							actData?.state === 'confirmed' &&
 							actInput?.notification === confirmation;
+						const reshowDetails = entry.result.error?.details as
+							| { notification?: unknown; preview?: unknown }
+							| undefined;
+						const singleReshown =
+							validAct &&
+							act.command === 'notification-act' &&
+							actInput?.notification === confirmation &&
+							actData?.state === 'pending' &&
+							actData?.changed === true &&
+							typeof actData?.notification === 'string' &&
+							actData.notification !== confirmation &&
+							/^s?ntf_[a-z0-9]{16}$/.test(actData.notification) &&
+							entry.result.success === false &&
+							entry.result.error?.code === 'MOUNT_PREVIEW_CHANGED' &&
+							reshowDetails?.notification === actData.notification &&
+							typeof reshowDetails?.preview === 'string' &&
+							reshowDetails.preview.length > 0;
 						const groupResults = (
 							act?.result.data as
 								| { results?: ReadonlyArray<{ confirmation?: unknown; state?: unknown }> }
@@ -860,6 +897,24 @@ export async function replayKernel(
 								entry.command,
 								entry.result,
 								typeof origin === 'string' ? origin : undefined
+							);
+							if (entry.context?.trace !== undefined) {
+								await internals.recordTaint?.(
+									entry.command,
+									input,
+									{
+										...context,
+										...(entry.actor !== undefined ? { actor: entry.actor } : {}),
+									},
+									entry.result
+								);
+							}
+						} else if (singleReshown) {
+							internals.recordedReshow?.(
+								confirmation,
+								actData?.notification as string,
+								entry.command,
+								reshowDetails?.preview as string
 							);
 						} else if (
 							groupListed &&
@@ -1055,6 +1110,8 @@ export async function replayKernel(
 		delete internals.drive;
 		delete internals.startPage;
 		delete internals.recordedRun;
+		delete internals.recordedReshow;
+		delete internals.recordTaint;
 		delete internals.events;
 		kept = options.keep === true;
 		return {

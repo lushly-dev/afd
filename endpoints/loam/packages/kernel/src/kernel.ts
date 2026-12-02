@@ -747,8 +747,9 @@ export async function createKernelParts(
 		lateParts = parts;
 		// Stage B's catch-up of the bus from the durable journal (phase 5's 9.2): what a crash or a sink error left.
 		void parts.bus.catchUp().catch(() => {});
-		internals.recordedRun = (confirmation, command, result, origin, preDispatchRefusal) =>
-			parts.confirmations.recorded(confirmation, command, result, origin, preDispatchRefusal);
+		internals.recordedRun = parts.confirmations.recorded;
+		internals.recordedReshow = parts.confirmations.recordedReshow;
+		internals.recordTaint = parts.copilot.recordTaint;
 		contextFields = [
 			...KERNEL_CONTEXT_FIELDS,
 			...parts.copilot.contextFields,
