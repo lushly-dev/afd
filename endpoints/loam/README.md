@@ -84,6 +84,7 @@ codebase to learn what is current.
 | [Research](docs/research.md) | Synthesis of public sources on loved application layouts, plugin shells, isolation and overlays, client runtimes, identity and experiments |
 | [Landscape](docs/landscape.md) | The AI-first shells, platforms and operating systems of 2026, the gaps between them, and the opportunities Loam adopts, reserves or watches, closed as decisions D39 to D49 |
 | [Sources](docs/sources.md) | Annotated source ledger with dates and inference limits |
+| [Deployment guide](docs/guides/deploy.md) | How to deploy Loam as a static site, hosted server / OCI image (including `[discovery]` and secret permissions), or signed desktop installer |
 
 The feature index in [docs/features](../../docs/features/README.md) lists Loam
 under active features and points here.

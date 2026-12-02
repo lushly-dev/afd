@@ -32,4 +32,5 @@ export type Launcher = (
 export interface LaunchExtra {
 	modules?: readonly string[];
 	copilot?: ServerConfigV1['copilot'];
+	discovery?: ServerConfigV1['discovery'];
 }

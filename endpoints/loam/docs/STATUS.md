@@ -275,7 +275,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - 9, the OCI image ([#3721](https://github.com/lushly-dev/afd/issues/3721)): in progress on `t3/loam-phase-six` (2026-12-01; `Containerfile`, `OCI image` job, `WORKFLOWS.loam.jobs`, `suites.generated.mjs` optional `docker`, Dependabot Docker entry, `P6-I1`; [its record](phases/6-hosts/spec.md#status), [session](sessions/2026-12-01-t3-loam-phase-six.md)).
 
-  - 10, M4's documents: Unblocked 2026-11-29 by phase 5's milestone B (D173); not started.
+  - 10, M4's documents ([#3722](https://github.com/lushly-dev/afd/issues/3722)): in progress on `t3/loam-p6-step10-m4-docs` (2026-12-01; `server.json` + vendored `2025-12-11` and SEP-2127 schemas, `<base>mcp/server-card`, `/.well-known/ai-catalog.json`, `<base>mcp/agents.md`, [deploy guide](guides/deploy.md), `P6-E6`, `P6-H11`; [its record](phases/6-hosts/spec.md#status), [session](sessions/2026-12-01-t3-loam-p6-step10-m4-docs.md)).
 
   - 11c, AFD's read-only `SqliteAdapter` ([10.5](phases/6-hosts/spec.md#105-the-store-and-d52s-measurement), [#1928](https://github.com/lushly-dev/afd/issues/1928)): merged in [#3210](https://github.com/lushly-dev/afd/pull/3210), 2026-11-29: `SqliteAdapter`'s `readOnly` and `@lushly-dev/local-db/support` ([its record](phases/6-hosts/spec.md#status)).
 
