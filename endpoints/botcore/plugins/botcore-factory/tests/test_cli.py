@@ -45,6 +45,8 @@ def test_the_cell_line_offers_only_the_cell_commands(make_run):
     assert result.exit_code == 0, result.output
     names = {entry["name"] for entry in json.loads(result.output)}
     assert names == {
+        "change_get",
+        "check_plan",
         "issue_check",
         "lane_enqueue",
         "lane_handoff",

@@ -12,19 +12,8 @@ from typing import TYPE_CHECKING, Any
 from botcore.failures import disk_full, failing_tests
 
 from botcore_factory.claims import parse_time
+from botcore_factory.fixture_lock import FixtureValidationLock as FixtureValidationLock
 from botcore_factory.job import final_attempts, flaky
-from botcore_factory.validation_lock import (
-    DEFAULT_LANE,
-    apply_check_available,
-    apply_reconcile,
-    apply_release,
-    apply_set_job,
-    apply_try_acquire,
-    apply_withdraw_waiter,
-    empty_lock_state,
-    prune_lock_state,
-    validate_lock_state,
-)
 from botcore_factory.world import (
     LANE_HOST_VARIABLE,
     TAIL_LINES,
@@ -566,6 +555,9 @@ class FixtureGit:
 
     def fetch_base(self, base: str) -> str:
         _fail(self.store, "fetch")
+        trunk = self.store.data.get("trunk")
+        if isinstance(trunk, dict) and trunk.get("main"):
+            return str(trunk["main"])
         return str(self.store.data.setdefault("main", {}).get("head", "main-0"))
 
     def _slots(self) -> dict[str, Any]:
@@ -1124,7 +1116,12 @@ class FixtureProcesses:
                 return Completed(tuple(args), 3, "", "review-record: no such worktree")
             worktree = named[0]
         if worktree is not None and label:
-            return _worktree_run(tuple(args), worktree, label)
+            return _worktree_run(
+                tuple(args),
+                worktree,
+                label,
+                trunk_mode=isinstance(self.store.data.get("trunk"), dict),
+            )
         commands = self.store.data.get("processes", {}).get("results", {})
         key = " ".join(args)
         if key not in commands:
@@ -1135,156 +1132,6 @@ class FixtureProcesses:
             result.get("returncode", 0),
             result.get("stdout", ""),
             result.get("stderr", ""),
-        )
-
-
-class FixtureValidationLock:
-    """In-memory/fixture-backed shared host validation lock, never touching ~/.cache."""
-
-    def __init__(self, store: FixtureWorld) -> None:
-        self.store = store
-
-    def _read(self) -> dict[str, Any]:
-        _fail(self.store, "hostLock")
-        raw = self.store.data.get("hostLock")
-        if raw is None:
-            return empty_lock_state()
-        return validate_lock_state(raw, "fixture hostLock")
-
-    def _write(self, state: dict[str, Any]) -> None:
-        self.store.data["hostLock"] = state
-        self.store.save()
-
-    def check_available(
-        self,
-        repository: str,
-        pid: int,
-        *,
-        register_waiter: bool = True,
-        lane: str = DEFAULT_LANE,
-    ) -> dict[str, Any] | None:
-        before = self._read()
-        after, blocker = apply_check_available(
-            before,
-            FixtureProcesses(self.store),
-            FixtureClock(self.store).now(),
-            repository=repository,
-            pid=pid,
-            register_waiter=register_waiter,
-            lane=lane,
-        )
-        if after != before:
-            self._write(after)
-        return blocker
-
-    def try_acquire(
-        self,
-        hold_id: str,
-        repository: str,
-        pid: int,
-        *,
-        lane: str = DEFAULT_LANE,
-    ) -> dict[str, Any] | None:
-        before = self._read()
-        after, blocker = apply_try_acquire(
-            before,
-            FixtureProcesses(self.store),
-            FixtureClock(self.store).now(),
-            hold_id=hold_id,
-            repository=repository,
-            pid=pid,
-            lane=lane,
-        )
-        if after != before:
-            self._write(after)
-        return blocker
-
-    def set_job(
-        self,
-        hold_id: str,
-        repository: str,
-        pid: int,
-        job_pid: int | None,
-        job_started_at: float | None,
-        *,
-        lane: str = DEFAULT_LANE,
-    ) -> None:
-        before = self._read()
-        after = apply_set_job(
-            before,
-            FixtureProcesses(self.store),
-            FixtureClock(self.store).now(),
-            hold_id=hold_id,
-            caller=(lane, repository, pid),
-            job=(job_pid, job_started_at),
-        )
-        if after != before:
-            self._write(after)
-
-    def release(
-        self,
-        hold_id: str,
-        repository: str,
-        pid: int,
-        *,
-        lane: str = DEFAULT_LANE,
-    ) -> None:
-        before = self._read()
-        after = apply_release(
-            before,
-            FixtureProcesses(self.store),
-            FixtureClock(self.store).now(),
-            hold_id=hold_id,
-            repository=repository,
-            pid=pid,
-            lane=lane,
-        )
-        if after != before:
-            self._write(after)
-
-    def reconcile(
-        self,
-        repository: str,
-        pid: int,
-        active_hold_ids: Sequence[str],
-        *,
-        lane: str = DEFAULT_LANE,
-    ) -> None:
-        before = self._read()
-        after = apply_reconcile(
-            before,
-            FixtureProcesses(self.store),
-            FixtureClock(self.store).now(),
-            repository=repository,
-            pid=pid,
-            active_hold_ids=active_hold_ids,
-            lane=lane,
-        )
-        if after != before:
-            self._write(after)
-
-    def withdraw_waiter(
-        self,
-        repository: str,
-        pid: int,
-        *,
-        lane: str = DEFAULT_LANE,
-    ) -> None:
-        before = self._read()
-        after = apply_withdraw_waiter(
-            before,
-            FixtureProcesses(self.store),
-            FixtureClock(self.store).now(),
-            repository=repository,
-            pid=pid,
-            lane=lane,
-        )
-        if after != before:
-            self._write(after)
-
-    def status(self) -> dict[str, Any]:
-        return prune_lock_state(
-            self._read(), FixtureProcesses(self.store), FixtureClock(self.store).now()
         )
 
 
@@ -1425,18 +1272,24 @@ def _test_changes_run(store: FixtureWorld, args: tuple[str, ...], cwd: str) -> C
     return Completed(args, 0, json.dumps(report), "")
 
 
-def _worktree_run(args: tuple[str, ...], worktree: dict[str, Any], label: str) -> Completed:
+def _worktree_run(
+    args: tuple[str, ...], worktree: dict[str, Any], label: str, *, trunk_mode: bool = False
+) -> Completed:
     """Answer a labelled run in a fixture worktree: its review record or a prequeue stage."""
     if label == "review-evidence":
         review = worktree.get("review")
         asked = args[args.index("--head") + 1] if "--head" in args[:-1] else worktree.get("head")
-        reviewed = isinstance(review, dict) and review.get("head") == worktree.get("head") == asked
+        reviewed = (review == "passed" and worktree.get("head") == asked) or (
+            isinstance(review, dict) and review.get("head") == worktree.get("head") == asked
+        )
         # 3 is the verifier's refusal (``scripts/review-record.mjs``'s ``REFUSED``).
         return Completed(args, 0 if reviewed else 3, "", "" if reviewed else "no review record")
     if label.startswith("prequeue:"):
         stage = label.split(":", 1)[1]
         results = worktree.get("prequeue", {})
         if stage not in results:
+            if trunk_mode and "prequeue" not in worktree:
+                return Completed(args, 0, "", "")
             raise WorldError(f"The fixture worktree has no result for the {stage} stage")
         outcome = str(results[stage])
         if outcome == "pass":

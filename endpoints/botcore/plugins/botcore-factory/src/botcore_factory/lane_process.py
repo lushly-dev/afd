@@ -78,6 +78,9 @@ def require_host(factory: Factory) -> str:
 
 
 def require_check(factory: Factory) -> None:
+    if factory.trunk_mode:
+        # Local Trunk retires GitHub branch-protection required_check for the lane's own landings.
+        return
     name = factory.config.required_check
     if not name:
         raise Refusal(
@@ -642,6 +645,22 @@ class _HeartbeatReporter:
             return True
 
 
+def _run_fixture_steps(factory: Factory, steps: int) -> dict[str, Any]:
+    count = 0
+    while count < steps:
+        step(factory, poll_inbox=(count % 6 == 0))
+        count += 1
+        post_events(factory)
+        if not factory.store.read()["lane"].get("running"):
+            break
+    final_state = factory.store.read()
+    return {
+        "running": bool(final_state["lane"].get("running")),
+        "steps": count,
+        "runId": final_state["lane"].get("runId"),
+    }
+
+
 def run_loop(  # noqa: PLR0913 - keyword-only loop and heartbeat options
     factory: Factory,
     *,
@@ -657,6 +676,7 @@ def run_loop(  # noqa: PLR0913 - keyword-only loop and heartbeat options
     require_check(factory)
     require_toolchains(factory, "start the lane again")
     lock = host_lock(factory)
+    fixture_step = False
     with factory.store.update("lane-run") as state:
         # Under the state lock, so a lane-start still handing the lock over has finished.
         holder, pid = lock.live_holder(), os.getpid()
@@ -668,6 +688,15 @@ def run_loop(  # noqa: PLR0913 - keyword-only loop and heartbeat options
                 run_id = new_run(state, at)
                 state["lane"].update(running=True, pid=pid, runId=run_id, startedAt=at, log=log)
                 factory.store.append_record(make("run-started", at, run_id, host=me))
+            elif (
+                factory.trunk_mode
+                and steps is not None
+                and holder.get("fixture") is True
+                and ours(factory, holder)
+            ):
+                # Scenario fixtures seed an already-running trunk lane and drive it with
+                # bounded ``lane-run(steps=N)`` calls while keeping that run active.
+                fixture_step = True
             elif started_by_parent(factory, state, holder):
                 # A Windows venv's python.exe is a launcher that runs the interpreter as its
                 # child: lane-start handed the lock to the launcher, so the interpreter takes it.
@@ -684,6 +713,8 @@ def run_loop(  # noqa: PLR0913 - keyword-only loop and heartbeat options
                 "Stop it with lane-stop first",
                 recovery=call("lane-stop", then_retry=True),
             ) from locked
+    if fixture_step:
+        return _run_fixture_steps(factory, steps or 0)
     resume(factory)
     heartbeat = _HeartbeatReporter(interval_seconds=heartbeat_interval)
     latest_state: list[dict[str, Any]] = [factory.store.read()]

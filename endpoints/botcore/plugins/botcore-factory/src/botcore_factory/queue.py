@@ -25,11 +25,13 @@ from typing import Any
 from botcore_factory import change_report, dials, records
 from botcore_factory.adapter import matches
 from botcore_factory.body_check import BODY_REFUSED, run_body_check
+from botcore_factory.changes import ChangeSubmission
 from botcore_factory.claims import format_time
 from botcore_factory.events import answer, emit
 from botcore_factory.lane_base import MERGE_QUEUED, open_index
 from botcore_factory.real_gateway import strip_closing_lines
 from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
+from botcore_factory.trunk_commands import CONFLICT_LIST_LIMIT, format_conflict_list
 from botcore_factory.world import LANE_HOST_VARIABLE, GatewayUnavailable, Issue, WorldError
 
 FIRST_LINES = 20
@@ -566,6 +568,99 @@ def _ensure_locked_cell(
     return existing_dict
 
 
+def _check_trunk_conflict(factory: Factory, worktree: str, branch: str, head: str) -> str | None:
+    """In trunk mode, verify ``head`` merges onto ``main`` before accepting; returns the tip."""
+    trunk = factory.world.trunk
+    if trunk is None:
+        return None
+    tip = trunk.tip(f"refs/heads/{factory.config.base_branch}")
+    merged = trunk.check_merge(head, tip, worktree=worktree)
+    if not merged.clean:
+        shown = format_conflict_list(merged.conflicts)
+        raise Refusal(
+            "CONFLICT",
+            f"{branch} conflicts with {factory.config.base_branch}: {shown}",
+            "Run check-plan to see the tip and conflicting files, rebase onto the tip in "
+            "details, then lane-enqueue again",
+            recovery=EXTERNAL,
+            tip=tip,
+            conflicts=list(merged.conflicts[:CONFLICT_LIST_LIMIT]),
+            **(
+                {"conflictsTotal": len(merged.conflicts)}
+                if len(merged.conflicts) > CONFLICT_LIST_LIMIT
+                else {}
+            ),
+        )
+    return tip
+
+
+def _read_enqueue_issues(factory: Factory, cell: dict[str, Any]) -> list[Issue]:
+    rows: list[Issue] = []
+    for number in cell.get("issues", []):
+        if factory.trunk_mode:
+            try:
+                rows.append(factory.world.github.get_issue(number))
+            except GatewayUnavailable:
+                raise
+            except WorldError:
+                continue
+        else:
+            rows.append(factory.world.github.get_issue(number))
+    return rows
+
+
+def _record_trunk_enqueue(
+    factory: Factory,
+    state: dict[str, Any],
+    entry: dict[str, Any],
+    cell: dict[str, Any],
+    *,
+    worktree: str,
+    placed: str,
+    base: str | None,
+    now: str,
+) -> str | None:
+    if not factory.trunk_mode:
+        return None
+    branch = entry["branch"]
+    resolved_body = _read_body_text_quiet(factory, worktree, entry.get("bodyFile"))
+    change_record = factory.changes.create_or_reuse_for_branch(
+        ChangeSubmission(
+            branch=branch,
+            state=placed,
+            head=entry["head"],
+            base=base,
+            issues=cell.get("issues", []),
+            title=entry.get("title"),
+            body=resolved_body,
+            run_id=state["lane"].get("runId"),
+            at=now,
+            change_id=cell.get("change"),
+        )
+    )
+    change_id = str(change_record["change"])
+    entry["change"] = change_id
+    if placed == "held" and state["held"] and state["held"][-1].get("branch") == branch:
+        state["held"][-1]["change"] = change_id
+    cell["change"] = change_id
+    return change_id
+
+
+def _changed_files(factory: Factory, worktree: str, branch: str, base: str) -> list[str]:
+    try:
+        if factory.world.trunk is not None:
+            return factory.world.trunk.changed_files(worktree, base)
+        return factory.world.git.changed_files(worktree, base)
+    except WorldError as exc:
+        raise Refusal(
+            "GATE_CHECK_FAILED",
+            f"{branch}'s changed files could not be read against "
+            f"{factory.config.base_branch}: {exc}",
+            "Check the worktree and base ref, then lane-enqueue again",
+            recovery=EXTERNAL,
+        ) from exc
+
+
 def enqueue(
     factory: Factory,
     worktree: str,
@@ -596,11 +691,14 @@ def enqueue(
     _check_body(factory, worktree, body_file or cell.get("bodyFile"))
     _check_gate(factory, worktree, branch, head, cell, snapshot_state)
     stages = _prequeue(factory, worktree)
-    issue_rows = [factory.world.github.get_issue(number) for number in cell.get("issues", [])]
+    trunk_tip = _check_trunk_conflict(factory, worktree, branch, head)
+    issue_rows = _read_enqueue_issues(factory, cell)
     profile = _profile_from_issues(issue_rows)
     report, base = _read_test_changes(factory, worktree, branch, head)
     hold_reasons: list[str] = []
     is_factory = change_report.is_factory_branch(issue_rows, cell)
+    if base is None:
+        base = trunk_tip
     if base is None:
         try:
             base = factory.world.git.fetch_base(factory.config.base_branch)
@@ -612,16 +710,7 @@ def enqueue(
                 "Check the network and origin, then lane-enqueue again",
                 recovery=EXTERNAL,
             ) from exc
-    try:
-        changed_paths = factory.world.git.changed_files(worktree, base)
-    except WorldError as exc:
-        raise Refusal(
-            "GATE_CHECK_FAILED",
-            f"{branch}'s changed files could not be read against "
-            f"{factory.config.base_branch}: {exc}",
-            "Check the worktree and base ref, then lane-enqueue again",
-            recovery=EXTERNAL,
-        ) from exc
+    changed_paths = _changed_files(factory, worktree, branch, base)
     if is_factory:
         changed_gate = [path for path in changed_paths if matches(path, factory.config.gate_paths)]
         hold_reasons = change_report.check_less_reasons(report, gate_paths=changed_gate)
@@ -693,6 +782,16 @@ def enqueue(
         placed, position, hold_reason = _admit(
             state, entry, repaired, hold_reason=gate_hold, hold_reasons=hold_reasons
         )
+        change_id = _record_trunk_enqueue(
+            factory,
+            state,
+            entry,
+            cell,
+            worktree=worktree,
+            placed=placed,
+            base=trunk_tip or base,
+            now=now,
+        )
         cell.update(state=placed, head=head, title=title, bodyFile=body_file, worktree=worktree)
         cell.pop("question", None)
         cell.pop("parkedAt", None)
@@ -705,6 +804,7 @@ def enqueue(
                 state,
                 now,
                 "gate-change-held",
+                change=change_id,
                 branch=branch,
                 reason=gate_hold,
                 detail=detail,
@@ -738,6 +838,7 @@ def enqueue(
         "attempt": attempt,
         "prequeue": {"stages": stages},
         "answered": answered,
+        **({"change": change_id} if change_id is not None else {}),
         **({"session": True} if session else {}),
     }
     if hold_reason is not None:

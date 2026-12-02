@@ -542,7 +542,12 @@ swept), `measure_paths`, `trend_issue`, and the Loam OS machine keys: `validate_
 and `state/keys/http.token`), `machine_url` (optional explicit loopback `http://` URL with port),
 `machine_image`, `machine_size`, `machine_step_policies`, `machine_step_timeouts` (seconds, 1 to
 21600), `machine_verify_record` (relative output path, default `.git/afd-verify-record.json`,
-required non-empty when `validate_in = "machine"`), and `verify_record_check` (argument list run
-from the clean `review` slot at `base` with `{record_file}`, `{worktree}` and `{updates}`).
+required non-empty when `validate_in = "machine"`), `verify_record_check` (argument list run
+from the clean `review` slot at `base` with `{record_file}`, `{worktree}` and `{updates}`),
+and the local trunk keys: `landing` (`"github"` by default, or `"trunk"`) and `trunk_repo`
+(path to the bare trunk repository, required when `landing = "trunk"`).
+Local Trunk commands: `check_plan(worktree)` returns `{tip, mergeable, conflicts, units, reused,
+toRun}`; `change_get(change|branch|issue|commit|pr, include?, limit?)` reads one permanent change
+record from `changes.sqlite3`.
 Commands are argument lists, never shell strings.
 """

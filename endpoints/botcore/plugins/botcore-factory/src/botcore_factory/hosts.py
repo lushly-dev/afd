@@ -17,8 +17,10 @@ from botcore.host import CommandHost, build_host
 from botcore_factory.runtime import bind
 from botcore_factory.world import World
 
-#: What a cell may call: status, intake check, enqueue and remote hand-off.
+#: What a cell may call: status, intake check, enqueue, trunk checks/records and remote hand-off.
 CELL_COMMANDS = (
+    "change_get",
+    "check_plan",
     "issue_check",
     "lane_enqueue",
     "lane_handoff",

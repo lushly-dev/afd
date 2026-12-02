@@ -17,6 +17,8 @@ EVERY = sorted(
         "cell_attach",
         "cell_park",
         "cell_register",
+        "change_get",
+        "check_plan",
         "dial_get",
         "dial_set",
         "ejection_excuse",

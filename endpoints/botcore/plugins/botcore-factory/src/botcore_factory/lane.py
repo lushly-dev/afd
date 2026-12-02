@@ -86,19 +86,27 @@ class Step(Merging, Coverage):
     def run(self) -> list[str]:
         failed = False
         try:
-            self.poll_validations()
-            self.poll_coverage()
-            self.poll_unchecked()
-            if not self.lane.get("paused"):
-                if self._poll_inbox and not self.lane.get("stopRequested"):
-                    handoff.ingest_inbox(self.factory, self.state, self.at, self.actions)
-                self.queue_held()
-                self.advance_front()
-                self.sweep_kept()
-                if not self.lane.get("stopRequested"):
-                    self.start_validations()
-                    self.start_coverage()
-                self.queue_empty()
+            if self.factory.trunk_mode:
+                if not self.lane.get("paused"):
+                    if self._poll_inbox and not self.lane.get("stopRequested"):
+                        handoff.ingest_inbox(self.factory, self.state, self.at, self.actions)
+                    from botcore_factory.trunk_lane import step_trunk
+
+                    step_trunk(self)
+            else:
+                self.poll_validations()
+                self.poll_coverage()
+                self.poll_unchecked()
+                if not self.lane.get("paused"):
+                    if self._poll_inbox and not self.lane.get("stopRequested"):
+                        handoff.ingest_inbox(self.factory, self.state, self.at, self.actions)
+                    self.queue_held()
+                    self.advance_front()
+                    self.sweep_kept()
+                    if not self.lane.get("stopRequested"):
+                        self.start_validations()
+                        self.start_coverage()
+                    self.queue_empty()
         except LaneTrouble as trouble:
             failed = True
             self.trouble(str(trouble))
@@ -365,6 +373,8 @@ class Step(Merging, Coverage):
                 cell = self.cell(held["branch"])
                 if cell is not None:
                     cell["state"] = "queued"
+                if self.factory.trunk_mode and held.get("change"):
+                    self.factory.changes.set_state(str(held["change"]), "queued", at=self.at)
                 self.record("queued", branch=held["branch"], attempt=held["attempt"])
                 self.actions.append(f"queued {held['branch']}")
                 room -= 1

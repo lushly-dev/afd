@@ -17,6 +17,7 @@ from typing import Any
 from afd import CommandError, CommandResult, Recovery, error, failure
 
 from botcore_factory.adapter import FactoryConfig
+from botcore_factory.changes import ChangeStore
 from botcore_factory.labels import DefinitionsError, load_definitions
 from botcore_factory.state import StateError, StateLocked, StateStore
 from botcore_factory.world import GatewayUnavailable, World, WorldError
@@ -118,6 +119,19 @@ class Factory:
     target: Path
     state_base: Path | None = None
     _store: StateStore | None = field(default=None, repr=False)
+    _changes: ChangeStore | None = field(default=None, repr=False)
+
+    @property
+    def trunk_mode(self) -> bool:
+        """True when this repository lands onto a local bare trunk instead of GitHub's queue."""
+        return self.world.trunk is not None
+
+    @property
+    def changes(self) -> ChangeStore:
+        """The permanent change record store beside ``state.json``."""
+        if self._changes is None:
+            self._changes = ChangeStore(self.store.root)
+        return self._changes
 
     @property
     def store(self) -> StateStore:

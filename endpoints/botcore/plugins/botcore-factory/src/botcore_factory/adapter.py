@@ -293,6 +293,40 @@ class FactoryConfig(BaseModel):
             "a machine run's external verify record ({record_file}, {worktree}, {updates})"
         ),
     )
+    landing: Literal["github", "trunk"] = Field(
+        default="github",
+        description=(
+            "How the lane lands validated changes: 'github' (GitHub PR / merge queue, the "
+            "default) or 'trunk' (compare-and-swap on a local bare trunk repository)"
+        ),
+    )
+    trunk_repo: str | None = Field(
+        default=None,
+        description=(
+            "Path to the bare trunk repository on the trunk host (required when landing='trunk')"
+        ),
+    )
+    trunk_owner_emails: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Owner email addresses allowed to author and commit folded commits on the local trunk"
+        ),
+    )
+
+    @field_validator("trunk_repo")
+    @classmethod
+    def _trunk_repo_non_empty(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip() or "\x00" in value:
+            raise ValueError("trunk_repo must be a non-empty path without NUL bytes")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _require_trunk_repo_in_trunk_mode(self) -> FactoryConfig:
+        if self.landing == "trunk" and not self.trunk_repo:
+            raise ValueError("trunk_repo must be set when landing is 'trunk'")
+        return self
 
     @field_validator("labels")
     @classmethod

@@ -202,6 +202,28 @@ class FoldOutcome:
 
 
 @dataclass(frozen=True)
+class CandidateOutcome:
+    """Building a folded candidate commit on top of a base in a bare trunk repository."""
+
+    clean: bool
+    commit: str = ""
+    tree: str = ""
+    base: str = ""
+    conflicts: tuple[str, ...] = ()
+    refused: str = ""
+
+
+@dataclass(frozen=True)
+class CasOutcome:
+    """Result of an atomic compare-and-swap on a trunk ref (``git update-ref``)."""
+
+    landed: bool
+    #: The ref's commit after the attempt: the new commit when ``landed`` is True, or the commit
+    #: that beat this attempt when ``landed`` is False.
+    current: str = ""
+
+
+@dataclass(frozen=True)
 class MergeProgress:
     """Where a pull request stands, read after the lane asked GitHub to merge it.
 
@@ -971,6 +993,55 @@ class LoamOsHost(Protocol):
     ) -> HostCallResult: ...
 
 
+@runtime_checkable
+class Trunk(Protocol):
+    """The bare trunk repository on the trunk host: tip reads, bare candidate fold and CAS.
+
+    Present on ``World`` only for repositories that choose trunk landing (``landing = "trunk"``
+    or a trunk scenario fixture). Repositories on GitHub's merge queue leave ``World.trunk``
+    as ``None``.
+    """
+
+    def tip(self, ref: str = "refs/heads/main") -> str:
+        """The commit SHA ``ref`` currently points to in the bare trunk repository."""
+        ...
+
+    def green(self) -> str | None:
+        """The last commit of ``main`` the full suite passed, or None when not yet set."""
+        ...
+
+    def check_merge(self, head: str, base: str, *, worktree: str | None = None) -> MergeOutcome:
+        """Read-only check whether ``head`` merges cleanly onto ``base`` without modifying any
+        ref in the bare repository."""
+        ...
+
+    def changed_files(self, worktree: str, base: str) -> list[str]:
+        """Paths changed in ``worktree`` since ``base`` (reading ``base`` from the bare trunk
+        even when ``worktree`` has not yet fetched the latest trunk tip)."""
+        ...
+
+    def build_candidate(
+        self,
+        head: str,
+        base: str,
+        *,
+        change: str,
+        issues: Sequence[int] = (),
+        sessions: Sequence[str] = (),
+        worktree: str | None = None,
+    ) -> CandidateOutcome:
+        """Fold ``head`` into one commit authored by the owner on top of ``base`` using
+        ``git merge-tree`` in the bare repository, with no checkout."""
+        ...
+
+    def compare_and_swap(self, ref: str, new_sha: str, old_sha: str) -> CasOutcome:
+        """Atomically move ``ref`` from ``old_sha`` to ``new_sha`` (``git update-ref``).
+
+        Returns ``CasOutcome(landed=False, current=<actual>)`` when ``ref`` moved first.
+        """
+        ...
+
+
 @dataclass(frozen=True)
 class World:
     """Everything outside the plugin's own state, injected into every command."""
@@ -984,3 +1055,4 @@ class World:
     validation_lock: ValidationLockProtocol | None = None
     webhook: Webhook | None = None
     loam_os: LoamOsHost | None = None
+    trunk: Trunk | None = None

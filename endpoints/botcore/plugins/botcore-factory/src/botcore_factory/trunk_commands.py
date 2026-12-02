@@ -1,0 +1,209 @@
+"""Local Trunk commands: ``check-plan`` and ``change-get``.
+
+Both are read-only commands reachable by cells, the foreman and the owner (and listed in
+``CELL_COMMANDS``). Every refusal carries a structured recovery and a suggestion naming only
+served factory commands.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from botcore_factory.changes import DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT
+from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input
+from botcore_factory.world import WorldError
+
+#: Cap nested lists in command outputs (Local Trunk proposal: Lists inside a result are capped
+#: at 20 with a count of the rest).
+CONFLICT_LIST_LIMIT = 20
+
+
+def format_conflict_list(conflicts: Sequence[str], *, limit: int = CONFLICT_LIST_LIMIT) -> str:
+    """Format up to ``limit`` conflicting paths, appending a count when more exist."""
+    shown = ", ".join(conflicts[:limit])
+    extra = len(conflicts) - limit
+    return f"{shown} and {extra} more" if extra > 0 else shown
+
+
+def check_plan(factory: Factory, worktree: str) -> dict[str, Any]:
+    """Report the trunk's tip, whether ``worktree`` merges cleanly onto it, and any conflicts."""
+    trunk = factory.world.trunk
+    if trunk is None:
+        raise Refusal(
+            "NOT_CONFIGURED",
+            "This repository is not configured for local trunk landing",
+            "Configure landing='trunk' and trunk_repo under [plugins.factory] before calling "
+            "check-plan",
+            recovery=EXTERNAL,
+        )
+    git = factory.world.git
+    try:
+        branch = git.branch(worktree)
+        head = git.head(worktree)
+    except WorldError as exc:
+        raise Refusal(
+            "NOT_FOUND",
+            f"No worktree at {worktree}: {exc}",
+            "Pass the path of the cell's own worktree to check-plan",
+            recovery=fix_input("worktree"),
+        ) from exc
+    if not branch:
+        raise Refusal(
+            "NOT_FOUND",
+            f"{worktree} is not on a branch (detached HEAD)",
+            "Check out a branch in the worktree, then run check-plan again",
+            recovery=EXTERNAL,
+        )
+    dirty = git.uncommitted(worktree)
+    if dirty:
+        shown = format_conflict_list(dirty, limit=10)
+        raise Refusal(
+            "DIRTY_WORKTREE",
+            f"{worktree} has uncommitted changes: {shown}",
+            "Commit or remove uncommitted changes in the worktree, then run check-plan again",
+            recovery=EXTERNAL,
+            files=dirty,
+        )
+    base_ref = f"refs/heads/{factory.config.base_branch}"
+    tip = trunk.tip(base_ref)
+    outcome = trunk.check_merge(head, tip, worktree=worktree)
+    conflicts = list(outcome.conflicts)
+    data: dict[str, Any] = {
+        "tip": tip,
+        "mergeable": outcome.clean,
+        "conflicts": conflicts[:CONFLICT_LIST_LIMIT],
+        "units": [],
+        "reused": [],
+        "toRun": [],
+    }
+    if len(conflicts) > CONFLICT_LIST_LIMIT:
+        data["conflictsTotal"] = len(conflicts)
+    return data
+
+
+def _bounded(items: Sequence[Any], limit: int) -> tuple[list[Any], int | None]:
+    seq = list(items)
+    if len(seq) > limit:
+        return seq[:limit], len(seq)
+    return seq, None
+
+
+def change_get(
+    factory: Factory,
+    *,
+    change: str | None = None,
+    branch: str | None = None,
+    issue: int | None = None,
+    commit: str | None = None,
+    pr: int | None = None,
+    include: Sequence[str] | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Read one change record by ``change``, ``branch``, ``issue``, ``commit`` or ``pr``."""
+    size = DEFAULT_LIST_LIMIT if limit is None else limit
+    if isinstance(size, bool) or size < 1 or size > MAX_LIST_LIMIT:
+        raise Refusal(
+            "VALIDATION_ERROR",
+            f"limit must be between 1 and {MAX_LIST_LIMIT}; got {size}",
+            "Pass a limit between 1 and 500, or omit limit for the default of 20",
+            recovery=fix_input("limit"),
+        )
+    selectors = [
+        (name, value)
+        for name, value in (
+            ("change", change),
+            ("branch", branch),
+            ("issue", issue),
+            ("commit", commit),
+            ("pr", pr),
+        )
+        if value is not None
+    ]
+    if not selectors:
+        raise Refusal(
+            "VALIDATION_ERROR",
+            "Name one of change, branch, issue, commit or pr",
+            "Pass change, branch, issue, commit or pr to change-get",
+            recovery=fix_input("change"),
+        )
+    if len(selectors) > 1:
+        names = ", ".join(name for name, _ in selectors)
+        raise Refusal(
+            "VALIDATION_ERROR",
+            f"Pass only one selector to change-get; got {names}",
+            "Pass exactly one of change, branch, issue, commit or pr to change-get",
+            recovery=fix_input("change"),
+        )
+    key, value = selectors[0]
+    store = factory.changes
+    matches: list[dict[str, Any]]
+    if key == "change":
+        found = store.get(str(value))
+        matches = [found] if found is not None else []
+    elif key == "branch":
+        matches = store.find_by_branch(str(value))
+    elif key == "issue":
+        matches = store.find_by_issue(int(value))
+    elif key == "commit":
+        matches = store.find_by_commit(str(value))
+    else:
+        matches = store.find_by_pr(int(value))
+
+    if not matches:
+        raise Refusal(
+            "NOT_FOUND",
+            f"No change record matches {key}={value!r}",
+            "Use lane-status to see active changes, or check the selector and call change-get",
+            recovery=call("lane-status"),
+        )
+
+    record = matches[0]
+    include_set = set(include or ())
+    ejections, ejections_total = _bounded(record.get("ejections") or [], size)
+    evidence, evidence_total = _bounded(record.get("evidence") or [], size)
+    notes, notes_total = _bounded(record.get("notes") or [], size)
+    holds, holds_total = _bounded(record.get("holds") or [], size)
+    others_raw = [{"change": r["change"], "state": r["state"]} for r in matches[1:]]
+    others, others_total = _bounded(others_raw, size)
+
+    result: dict[str, Any] = {
+        "change": record["change"],
+        "branch": record["branch"],
+        "title": record.get("title"),
+        "issues": list(record.get("issues") or []),
+        "state": record["state"],
+        "units": list(record.get("units") or []),
+        "ejections": ejections,
+        "evidence": evidence,
+        "notes": notes,
+        "holds": holds,
+        "others": others,
+    }
+    if record.get("landed") is not None:
+        result["landed"] = dict(record["landed"])
+    if record.get("findings") is not None:
+        result["findings"] = dict(record["findings"])
+    if record.get("origin") is not None:
+        result["origin"] = record["origin"]
+    if record.get("author") is not None:
+        result["author"] = record["author"]
+    if record.get("reverts") is not None:
+        result["reverts"] = record["reverts"]
+    if record.get("revertedBy") is not None:
+        result["revertedBy"] = record["revertedBy"]
+    if record.get("pullRequest") is not None:
+        result["pullRequest"] = record["pullRequest"]
+    if "body" in include_set and record.get("body") is not None:
+        body_val = record["body"]
+        result["body"] = body_val if isinstance(body_val, dict) else {"text": str(body_val)}
+    for field_name, total in (
+        ("ejectionsTotal", ejections_total),
+        ("evidenceTotal", evidence_total),
+        ("notesTotal", notes_total),
+        ("holdsTotal", holds_total),
+        ("othersTotal", others_total),
+    ):
+        if total is not None:
+            result[field_name] = total
+    return result

@@ -38,7 +38,9 @@ from botcore_factory.world import GatewayError, GatewayUnavailable, Plan, WorldE
 
 #: Cell states that hold a seat; a parked cell (waiting on the owner) frees its seat, and so
 #: does an ejected one that waits on the owner toward ``cells.max`` (``holding_seats``).
-SEATED_STATES = frozenset({"registered", "working", "queued", "held", "validating", "ejected"})
+SEATED_STATES = frozenset(
+    {"registered", "working", "queued", "held", "validating", "ready", "ejected"}
+)
 
 
 @dataclass(frozen=True)

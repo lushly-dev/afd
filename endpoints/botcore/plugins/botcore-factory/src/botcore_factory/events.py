@@ -23,6 +23,7 @@ from botcore_factory.world import WorldError
 EVENT_FIELDS = (
     "id",
     "type",
+    "change",
     "branch",
     "machine",
     "reason",
