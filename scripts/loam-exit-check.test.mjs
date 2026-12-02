@@ -2954,8 +2954,8 @@ test('P6-E8: full --phase 6 fails closed on missing desktop run, missing/off-pla
 test('P6-E8: full phase 6 row table matches spec Section 19 Place column, and committed exit minimums match P6_EXIT_ROWS', () => {
 	const { exit } = readMinimums(P6_MINIMUMS_FILE);
 	assert.equal(minimumsArePlaceholders(P6_MINIMUMS_FILE, 'm1'), false);
-	assert.equal(minimumsArePlaceholders(P6_MINIMUMS_FILE, 'exit'), true);
-	assert.equal(minimumsArePlaceholders(P6_MINIMUMS_FILE, ['m1', 'exit']), true);
+	assert.equal(minimumsArePlaceholders(P6_MINIMUMS_FILE, 'exit'), false);
+	assert.equal(minimumsArePlaceholders(P6_MINIMUMS_FILE, ['m1', 'exit']), false);
 	assert.deepEqual(
 		Object.keys(exit),
 		P6_EXIT_ROWS.map(({ row }) => row)
