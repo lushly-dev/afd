@@ -4,7 +4,7 @@ Epic: [#2595](https://github.com/lushly-dev/afd/issues/2595).
 
 Read this before the [proposal](loam-os.proposal.md). It records exactly what is done and what is
 not, so an agent never has to scan the code to learn what is current. It follows the shape of the
-[Patterns status](../../active/patterns/STATUS.md).
+[Patterns status](../../complete/patterns/STATUS.md).
 
 ## How to keep this file
 

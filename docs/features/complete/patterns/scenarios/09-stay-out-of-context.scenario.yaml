@@ -1,4 +1,4 @@
-# Phase A JTBD scenario for Patterns (`docs/features/active/patterns/spec.md`, Umbel Amendment A31).
+# Phase A JTBD scenario for Patterns (`docs/features/complete/patterns/spec.md`, Umbel Amendment A31).
 # The data is invented. Canonical `example/select` keep order across scenarios: 0=named,
 # 1=escape-closes, 2=shows-choice, 3=fits-narrow. The `fits-narrow` gate runs at a viewport
 # 390 wide. `example-select` (in `example`) is for every viewport. `desk-select` (in `desktop`)

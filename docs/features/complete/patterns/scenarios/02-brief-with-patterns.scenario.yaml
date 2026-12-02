@@ -1,4 +1,4 @@
-# Phase A JTBD scenario for Patterns (`docs/features/active/patterns/spec.md`, Umbel Amendment A31).
+# Phase A JTBD scenario for Patterns (`docs/features/complete/patterns/spec.md`, Umbel Amendment A31).
 # The data is invented, on the pack format's `example` library: `example-select` and the
 # deprecated `example-dropdown` both implement `select`, and `example-field` implements `field`.
 # Single-library `components-brief` uses compact same-library string pattern links (Phase 0.4 P0-6).

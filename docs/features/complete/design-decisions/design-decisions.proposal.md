@@ -24,7 +24,7 @@
 | --- | --- |
 | Epic | [#1108](https://github.com/lushly-dev/afd/issues/1108) |
 | Units touched | `foundations/specimen` (capture sets, comparison, review, the review pages), `integrations/specimen-afd` (the commands), `endpoints/specimen-cli`, `endpoints/specimen-server` (`#1320`); later `integrations/violet-afd`, `endpoints/umbel`, and `endpoints/loam` |
-| Related | [Patterns](../../active/patterns/patterns.proposal.md) (epic [#1073](https://github.com/lushly-dev/afd/issues/1073)), [Screens from Jobs](../screens-from-jobs/screens-from-jobs.proposal.md) (epic [#1109](https://github.com/lushly-dev/afd/issues/1109)), [Pointing](../pointing/pointing.proposal.md) (epic [#1110](https://github.com/lushly-dev/afd/issues/1110)), [Scales](../scales/scales.proposal.md) (epic [#1111](https://github.com/lushly-dev/afd/issues/1111)), [Specimens status](../../complete/specimens/STATUS.md) |
+| Related | [Patterns](../../complete/patterns/patterns.proposal.md) (epic [#1073](https://github.com/lushly-dev/afd/issues/1073)), [Screens from Jobs](../screens-from-jobs/screens-from-jobs.proposal.md) (epic [#1109](https://github.com/lushly-dev/afd/issues/1109)), [Pointing](../pointing/pointing.proposal.md) (epic [#1110](https://github.com/lushly-dev/afd/issues/1110)), [Scales](../scales/scales.proposal.md) (epic [#1111](https://github.com/lushly-dev/afd/issues/1111)), [Specimens status](../../complete/specimens/STATUS.md) |
 | Rank among the four | First. It is where a person's time goes |
 
 ## 1. Problem
@@ -295,7 +295,7 @@ Screens from Jobs ([#1109](https://github.com/lushly-dev/afd/issues/1109)), and 
   - Until the Screens from Jobs runner exists, `specimen-capture` with no ids skips job
     specimens and reports how many it skipped. Its result names `specimen-job-run`.
   - Once that runner lands, `specimen-capture` runs job specimens through it.
-- **Pattern gate cases (amended 2026-11-22 for [Patterns](../../active/patterns/spec.md), #1073).**
+- **Pattern gate cases (amended 2026-11-22 for [Patterns](../../complete/patterns/spec.md), #1073).**
   - `specimen-capture` with no explicit `ids` (and no `filter` explicitly selecting `kind: 'gate'`)
     skips synthesized Pattern gate cases (`<case>--gate--<gate>`, `kind: 'gate'`) and reports how
     many it skipped in `skipped.gates` (with `skipped.gatesNext: 'specimen-run'` when non-zero;
@@ -367,7 +367,7 @@ run writes the same kind of set, keyed `<id>/<step>`.
   `kind: 'gate'`) are given: `skipped.jobs` counts job specimens (`skipped.next: 'specimen-job-run'`,
   until Screens from Jobs' runner exists) and `skipped.gates` counts synthesized Pattern gate cases
   (`<case>--gate--<gate>`, `skipped.gatesNext: 'specimen-run'`; amended 2026-11-22 for
-  [Patterns](../../active/patterns/spec.md)).
+  [Patterns](../../complete/patterns/spec.md)).
 - **A label** (`main`, `branch`) is a local pointer to a set id. It is not a git ref. A set is
   captured from the working tree, so to capture `main`, run it in a checkout of `main`. The set
   records the revision and whether the tree was dirty, and the review shows both.

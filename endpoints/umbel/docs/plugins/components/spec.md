@@ -538,10 +538,10 @@ component builds answer the same checks).
 
 ### Amendment A31: Patterns and saved copies (#1073)
 
-Phase A specification for [Patterns](../../../../../docs/features/active/patterns/spec.md) (epic
+Phase A specification for [Patterns](../../../../../docs/features/complete/patterns/spec.md) (epic
 [#1073](https://github.com/lushly-dev/afd/issues/1073), Phase A [#2133](https://github.com/lushly-dev/afd/issues/2133)),
 authored 2026-11-22 following the owner's Phase 0 step 0.5 **go with changes** decision on [#1966](https://github.com/lushly-dev/afd/issues/1966).
-Amended 2026-11-24 by Agent-First Design Phase A ([`docs/features/active/patterns/spec.md` §8](../../../../../docs/features/active/patterns/spec.md#8-amendment-agent-first-design-phase-a-approved-2026-11-24),
+Amended 2026-11-24 by Agent-First Design Phase A ([`docs/features/complete/patterns/spec.md` §8](../../../../../docs/features/complete/patterns/spec.md#8-amendment-agent-first-design-phase-a-approved-2026-11-24),
 Epic [#2544](https://github.com/lushly-dev/afd/issues/2544), Phase B3 [#2560](https://github.com/lushly-dev/afd/issues/2560)):
 adds optional `approvalStatus` (`proposed` | `approved` | `deprecated`, defaulting to `approved`),
 `derivedFrom` and `waivedKeep` on Pack Format 2 pattern records, `includeProposed` filtering across
@@ -553,7 +553,7 @@ upstream default while a bound local copy is still `proposed`, unless `includePr
 #### A31.1 Format 2 reader and identifiers (step C1)
 
 - **Versions.** `pack::read` accepts format `2` (defined in
-  [`docs/features/active/patterns/spec.md` §6](../../../../../docs/features/active/patterns/spec.md#6-component-pack-format-version-2-format-2))
+  [`docs/features/complete/patterns/spec.md` §6](../../../../../docs/features/complete/patterns/spec.md#6-component-pack-format-version-2-format-2))
   and continues to accept format `1` for packs without patterns during rollout; any other `format` value is
   `FORMAT_UNSUPPORTED`. A format 1 library has empty `patterns` and `copies` collections.
 - **Layout.** For format 2 libraries, the reader accepts `data/<library>/patterns/<pattern>.json` (Slice 1) and
@@ -681,7 +681,7 @@ component manifests (`umbel-plugin.toml`, `manifests/component.toml`) declare bo
     Statement `id`s inside `content.patterns[]` stay bare (because the enclosing object already carries `library` and
     `pattern`); a statement matched by `known` keeps its `id` and omits `text` (and is not counted in `omitted`).
 - **Shedding order and callable `omitted[]` recovery (Phase 0.4 P0-6):**
-  Measured in Phase 0.4 (`docs/features/active/patterns/STATUS.md#step-04-brief-size-check-post-a24-baseline`) to keep
+  Measured in Phase 0.4 (`docs/features/complete/patterns/STATUS.md#step-04-brief-size-check-post-a24-baseline`) to keep
   Loam `chrome` strictly smaller than the post-A24 baseline at both 96 000 B and 40 000 B budgets:
   - **Step 5b** (after step 5 `declaredAttributes`, **before** step 6 `usage`): shed `content.patterns[].customize`
     (piece `patternCustomize`).

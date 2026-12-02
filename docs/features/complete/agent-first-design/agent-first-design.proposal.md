@@ -62,7 +62,7 @@ defaults. Agents review early and often, and a person decides at the points that
 | --- | --- |
 | Epic | [#2544](https://github.com/lushly-dev/afd/issues/2544) (Agent-First Design); [#1385](https://github.com/lushly-dev/afd/issues/1385) carries the code of [5.10](#510-where-the-parts-live) |
 | Units likely touched | The `afd` skill and `packages/core` documentation; `foundations/specimen` and `integrations/specimen-afd` (a persona runner, statuses, a decision card); `endpoints/umbel` (its `components` plugin, later a copy plugin); `packages/examples` (the bench); a new local skill; for [5.10](#510-where-the-parts-live), `foundations/fast-af`, `packages/client` and `packages/view-state` |
-| Related | [Patterns](../../active/patterns/patterns.proposal.md), [Design Decisions](../../complete/design-decisions/design-decisions.proposal.md), [Screens from Jobs](../../complete/screens-from-jobs/screens-from-jobs.proposal.md), [Pointing](../../complete/pointing/pointing.proposal.md), [Scales](../../complete/scales/scales.proposal.md), [Component Briefs](../../complete/component-briefs/STATUS.md), [Agent Engine research](../../proposed/agent-engine/research.md), [epic #1385](https://github.com/lushly-dev/afd/issues/1385) (where FAST-AF's parts live) |
+| Related | [Patterns](../../complete/patterns/patterns.proposal.md), [Design Decisions](../../complete/design-decisions/design-decisions.proposal.md), [Screens from Jobs](../../complete/screens-from-jobs/screens-from-jobs.proposal.md), [Pointing](../../complete/pointing/pointing.proposal.md), [Scales](../../complete/scales/scales.proposal.md), [Component Briefs](../../complete/component-briefs/STATUS.md), [Agent Engine research](../../proposed/agent-engine/research.md), [epic #1385](https://github.com/lushly-dev/afd/issues/1385) (where FAST-AF's parts live) |
 | Rank | Not ranked. It frames the five design proposals and adds what none of them covers |
 
 ## 1. Problem
@@ -214,7 +214,7 @@ Read first-hand on 2026-11-14 at `545316f2`.
 
 | Proposal | What it gives this one | What it leaves open |
 | --- | --- | --- |
-| [Patterns](../../active/patterns/patterns.proposal.md) | Statements (`useWhen`, `avoidWhen`, `keep`, `customize`), portable gates, reuse by instance or by copy, a brief that carries patterns | Who owns a pattern (its question 4); inheritance is a non-goal; a copy is `complete` or `draft`, with no record that a person approved it |
+| [Patterns](../../complete/patterns/patterns.proposal.md) | Statements (`useWhen`, `avoidWhen`, `keep`, `customize`), portable gates, reuse by instance or by copy, a brief that carries patterns | Who owns a pattern (its question 4); inheritance is a non-goal; a copy is `complete` or `draft`, with no record that a person approved it |
 | [Design Decisions](../../complete/design-decisions/design-decisions.proposal.md) | Variants as specimens, a recorded choice with its reason, a review that shows only what no gate settled, `decidedBy` as `person` or `script` | Agents are told not to answer a review item; nothing reviews judgement before the person |
 | [Screens from Jobs](../../complete/screens-from-jobs/screens-from-jobs.proposal.md) | A job's scenario drives the application through its states | "No automated check here can judge layout or hierarchy" |
 | [Pointing](../../complete/pointing/pointing.proposal.md) | A person shows an agent which element they mean | Pointing starts on Specimen's review page; pointing in the running application is deferred |

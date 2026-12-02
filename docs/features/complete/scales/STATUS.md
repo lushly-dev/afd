@@ -4,7 +4,7 @@ Epic: [#1111](https://github.com/lushly-dev/afd/issues/1111), closed 2026-11-26 
 
 Read this before the [proposal](scales.proposal.md). It records exactly what is done and what is not, so an
 agent never has to scan the code to learn what is current. It follows the shape of the
-[Patterns status](../../active/patterns/STATUS.md).
+[Patterns status](../../complete/patterns/STATUS.md).
 
 ## How to keep this file
 
@@ -138,7 +138,7 @@ All 7 blockers and 7 improvements were applied to [scales.proposal.md](scales.pr
 
 | Date | Raised by | Follow-up | Status |
 | --- | --- | --- | --- |
-| 2026-11-12 | First Patterns draft | Raised in the [Patterns status](../../active/patterns/STATUS.md#follow-ups-not-yet-issues); this proposal is where it is now tracked | Moved here |
+| 2026-11-12 | First Patterns draft | Raised in the [Patterns status](../../complete/patterns/STATUS.md#follow-ups-not-yet-issues); this proposal is where it is now tracked | Moved here |
 | 2026-11-22 | Pass 1 Q6 / Pass 3 Q4 | `violet-elements` HTML attribute taxonomy (`size` using `xs..xl` / `sm..lg` / `compact..comfortable`, `density`, `padding` using `none`/`small`/`medium`/`large` in `foundations/fast-af/packages/violet-elements/attribute-taxonomy.jsonc`). Out of scope for Scales | Filed as [#2120](https://github.com/lushly-dev/afd/issues/2120) |
 | 2026-11-22 | First walk (Seat 1) | Year-in off-ramp auditing: expose `reason` on `tokens.matrix` (`MatrixCellSchema`) or add an `onlyOffRamp` filter to `tokens.resolve` so accumulated unique reasoned off-ramp exceptions can be reviewed without dumping every token | Open (Slice 2 / follow-up); not filed when the epic closed on 2026-11-26: optional, and the owner judged nothing left in #1111 |
 | 2026-11-22 | Promotion review | Round-tripping `$extensions["dev.lushly.violet"].reason` in `export.tree` (kept unchanged in Phase 1 so Loam's byte-identical round-trip and one-line `$value` override diff test stay intact; needed only if committed DTCG files later hold off-ramp literals) | Open (follow-up); not filed when the epic closed on 2026-11-26: optional, and the owner judged nothing left in #1111 |
@@ -147,7 +147,7 @@ All 7 blockers and 7 improvements were applied to [scales.proposal.md](scales.pr
 
 | Date | Session | What changed |
 | --- | --- | --- |
-| 2026-11-13 | Scaffold | After the [Patterns](../../active/patterns/patterns.proposal.md) proposal, the owner agreed to four follow-on proposals from the same discussion: Design Decisions, Screens from Jobs, Pointing and Scales. This scaffold was written from a survey of the code, reviewed once by an independent reader, and committed with its epic |
+| 2026-11-13 | Scaffold | After the [Patterns](../../complete/patterns/patterns.proposal.md) proposal, the owner agreed to four follow-on proposals from the same discussion: Design Decisions, Screens from Jobs, Pointing and Scales. This scaffold was written from a survey of the code, reviewed once by an independent reader, and committed with its epic |
 | 2026-11-22 | Walkthrough, draft, walk & review | Ran a three-pass walkthrough with the owner locking Pass 1–3 decisions, rewrote `scales.proposal.md`, updated `STATUS.md` and `docs/features/README.md`, filed standalone attribute issue [#2120](https://github.com/lushly-dev/afd/issues/2120), wrote 8 scenarios, ran a fresh three-seat reader walk (7 blockers, 7 improvements) and a two-model independent review (Gemini 4 Neon `high` + GPT-6.2 Astra `high`; all findings applied), and re-verified all three `jobs-first` checks |
 | 2026-11-22 | Promotion & sub-issues | Promoted `docs/features/proposed/scales/` to `docs/features/active/scales/`, updated `docs/features/README.md` and sibling feature links (`patterns`, `agent-first-design`, `design-decisions`), reshaped `STATUS.md` with per-phase blank-separated bullets, aligned Phase 2 & §2/§7 with [#2166](https://github.com/lushly-dev/afd/pull/2166)'s DTCG `tree/*.tokens.json` loader (caught in independent review), clarified `export.tree` round-trip behavior in Phase 1, updated epic [#1111](https://github.com/lushly-dev/afd/issues/1111) (dropped `needs:decision`, updated links and title), and filed triaged sub-issues [#2195](https://github.com/lushly-dev/afd/issues/2195) (Phase 1, `status:planned`), [#2197](https://github.com/lushly-dev/afd/issues/2197) (Phase 2, `status:deferred` / `blocked`), and [#2198](https://github.com/lushly-dev/afd/issues/2198) (Phase 3 / Slice 2, `status:deferred` / `blocked`) |
 | 2026-11-23 | Phase 1 ([#2195](https://github.com/lushly-dev/afd/issues/2195), [#2295](https://github.com/lushly-dev/afd/pull/2295)) | Implemented Scales Phase 1 across `@lushly-dev/violet-core`, `@lushly-dev/violet-afd`, and `@lushly-dev/violet-server`; added `integrations/violet-afd/scenarios/violet-adapter.ts` and moved Slice 1 scenarios 01–07 beside `violet-afd`, passing all 7 scenarios and Phase 1 regression suites in Vitest |
