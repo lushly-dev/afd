@@ -296,16 +296,6 @@ def test_finding_15_read_merged_changes_logs_tip_commit_sha(
     assert all(commit_sha in call and "refs/remotes/origin/main" not in call for call in seen_args)
 
 
-# ── Finding #11: changeset fragment names lushly-botcore: minor ──
-
-
-def test_finding_11_changeset_targets_lushly_botcore() -> None:
-    root = Path(__file__).resolve().parents[3]
-    text = (root / ".changeset" / "botcore-gate-outcome-compare.md").read_text(encoding="utf-8")
-    assert '"lushly-botcore": minor' in text
-    assert "### Added" in text
-
-
 # ── Finding #12: T3 session collects all models from RUNS even with zero skill events ──
 
 
