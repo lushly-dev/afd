@@ -5,12 +5,12 @@
  */
 
 import { zValidator } from '@hono/zod-validator';
-import { type CommandContext, registry } from '@lushly-dev/violet-afd/worker';
+import { registry } from '@lushly-dev/violet-afd/worker';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { API_SCOPES } from '../api-keys.js';
 import { requireScope } from '../middleware/auth.js';
-import { getDb, getRequestId } from '../middleware/context.js';
+import { commandContext, getDb, getRequestId } from '../middleware/context.js';
 import { respond, validationErrorHook } from '../respond.js';
 import type { Bindings, Variables } from '../types.js';
 
@@ -82,7 +82,7 @@ nodes.post(
 		const db = getDb(c);
 		const requestId = getRequestId(c);
 
-		const context: CommandContext = { db, traceId: requestId };
+		const context = commandContext(c, db);
 		const result = await registry.execute('node.create', input, context);
 
 		return respond(c, result, requestId, 201);
@@ -111,7 +111,7 @@ nodes.get('/', requireScope(API_SCOPES.nodesRead), async (c) => {
 	if (parentId) input.parentId = parentId;
 	if (Object.keys(filter).length > 0) input.filter = filter;
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute('node.list', input, context);
 
 	return respond(c, result, requestId);
@@ -127,7 +127,7 @@ nodes.get('/graph', requireScope(API_SCOPES.tokensRead), async (c) => {
 	const db = getDb(c);
 	const requestId = getRequestId(c);
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute(
 		'nodes.graph',
 		{
@@ -154,7 +154,7 @@ nodes.get('/:id', requireScope(API_SCOPES.nodesRead), async (c) => {
 	const includeAncestry = c.req.query('ancestry') === 'true';
 	const includeOperations = c.req.query('ops') === 'true';
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute(
 		'node.get',
 		{ id, includeAncestry, includeOperations },
@@ -178,7 +178,7 @@ nodes.patch(
 		const db = getDb(c);
 		const requestId = getRequestId(c);
 
-		const context: CommandContext = { db, traceId: requestId };
+		const context = commandContext(c, db);
 		const result = await registry.execute('node.update', { id, updates }, context);
 
 		return respond(c, result, requestId);
@@ -197,7 +197,7 @@ nodes.delete('/:id', requireScope(API_SCOPES.nodesWrite), async (c) => {
 	const reason = c.req.query('reason');
 	const force = c.req.query('force') === 'true';
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute('node.delete', { id, reason, force }, context);
 
 	return respond(c, result, requestId);
@@ -214,7 +214,7 @@ nodes.get('/:id/tokens', requireScope(API_SCOPES.tokensRead), async (c) => {
 
 	const filter = c.req.query('filter');
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute('tokens.resolve', { nodeId, filter }, context);
 
 	return respond(c, result, requestId);
@@ -228,7 +228,7 @@ nodes.get('/:id/specimen', requireScope(API_SCOPES.tokensRead), async (c) => {
 	const nodeId = c.req.param('id');
 	const requestId = getRequestId(c);
 
-	const context: CommandContext = { db: getDb(c), traceId: requestId };
+	const context = commandContext(c);
 	const result = await registry.execute('specimen.get', { nodeId }, context);
 
 	return respond(c, result, requestId);
@@ -247,7 +247,7 @@ nodes.put(
 		const input = c.req.valid('json');
 		const requestId = getRequestId(c);
 
-		const context: CommandContext = { db: getDb(c), traceId: requestId };
+		const context = commandContext(c);
 		const result = await registry.execute('specimen.set', { nodeId, ...input }, context);
 
 		return respond(c, result, requestId);
@@ -277,7 +277,7 @@ nodes.post(
 		const db = getDb(c);
 		const requestId = getRequestId(c);
 
-		const context: CommandContext = { db, traceId: requestId };
+		const context = commandContext(c, db);
 		// Map API 'token' to command 'tokenId'; description lives in token metadata
 		const result = await registry.execute(
 			'token.add',
@@ -317,7 +317,7 @@ nodes.put(
 		const db = getDb(c);
 		const requestId = getRequestId(c);
 
-		const context: CommandContext = { db, traceId: requestId };
+		const context = commandContext(c, db);
 		// token.override expects 'tokenId' (the URL's :token segment)
 		const result = await registry.execute(
 			'token.override',
@@ -341,7 +341,7 @@ nodes.delete('/:id/tokens/:token', requireScope(API_SCOPES.tokensWrite), async (
 
 	const reason = c.req.query('reason');
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	// token.subtract expects 'tokenId' (the URL's :token segment)
 	const result = await registry.execute(
 		'token.subtract',

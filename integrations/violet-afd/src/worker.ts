@@ -6,11 +6,22 @@
  */
 
 export * from '@lushly-dev/violet-core/worker';
+export {
+	type KeyListPage,
+	type KeyListQuery,
+	type KeyStore,
+	type StoredApiKey,
+	createMemoryKeyStore,
+	generateKeyToken,
+	hashKeyToken,
+} from './commands/apikeys/store.js';
+export * from './commands/call-scope.js';
 export type { CommandContext, Database } from './commands/registry.js';
 export { registry } from './commands/registry.js';
 
 import { initializeExport } from '@lushly-dev/violet-core/engine';
 import { registerAnalyzeCommands } from './commands/analyze/index.js';
+import { registerKeyCommands } from './commands/apikeys/register-store.js';
 import { registerAuditCommands } from './commands/audit/index.js';
 import { registerChangesCommands } from './commands/changes/index.js';
 import { registerConstraintCommands } from './commands/constraints/index.js';
@@ -30,5 +41,6 @@ export function initializeWorkerCore(): void {
 	registerChangesCommands();
 	registerAuditCommands();
 	registerSpecimenCommands();
+	registerKeyCommands();
 	initializeExport();
 }

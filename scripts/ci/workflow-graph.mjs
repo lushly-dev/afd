@@ -401,6 +401,8 @@ export const WORKFLOW_GRAPH = {
 			'foundations/fast-af/packages/violet-elements/src/theme/violet-theme-css.ts',
 			// violet-theme-css.ts imports it; the consumer check runs that source in Node.
 			'foundations/fast-af/packages/violet-elements/src/theme/generated/violet-token-property.generated.ts',
+			// violet-afd's hosted-keys scenario test runs the jobs written for Hosted Violet (#3716).
+			'docs/features/active/hosted-violet/scenarios/**',
 		],
 	},
 };

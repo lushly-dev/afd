@@ -5,12 +5,12 @@
  */
 
 import { zValidator } from '@hono/zod-validator';
-import { type CommandContext, registry } from '@lushly-dev/violet-afd/worker';
+import { registry } from '@lushly-dev/violet-afd/worker';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { API_SCOPES } from '../api-keys.js';
 import { requireScope } from '../middleware/auth.js';
-import { getDb, getRequestId } from '../middleware/context.js';
+import { commandContext, getDb, getRequestId } from '../middleware/context.js';
 import { respond, validationErrorHook } from '../respond.js';
 import type { Bindings, Variables } from '../types.js';
 
@@ -45,7 +45,7 @@ tokens.get('/matrix', async (c) => {
 		.map((id) => id.trim())
 		.filter(Boolean);
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	// tokens.matrix rejects rootId + nodeIds together with VALIDATION_ERROR
 	const result = await registry.execute(
 		'tokens.matrix',
@@ -84,7 +84,7 @@ tokens.get('/compare', async (c) => {
 		.map((id) => id.trim())
 		.filter(Boolean);
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	// tokens.compare rejects fewer than 2 or more than 4 nodes with VALIDATION_ERROR
 	const result = await registry.execute(
 		'tokens.compare',
@@ -125,7 +125,7 @@ tokens.get('/:token/lineage', async (c) => {
 		);
 	}
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	// token.lineage expects 'tokenId'
 	const result = await registry.execute('token.lineage', { nodeId, tokenId: token }, context);
 
@@ -142,7 +142,7 @@ tokens.get('/catalog', async (c) => {
 	const requestId = getRequestId(c);
 	const limit = c.req.query('limit');
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute(
 		'tokens.catalog',
 		{
@@ -183,7 +183,7 @@ tokens.post(
 		const db = getDb(c);
 		const requestId = getRequestId(c);
 
-		const context: CommandContext = { db, traceId: requestId };
+		const context = commandContext(c, db);
 		// token.copy expects { nodeId, tokenId, fromNode, asTokenId?, reason? }
 		const result = await registry.execute(
 			'token.copy',
@@ -223,7 +223,7 @@ tokens.post(
 		const db = getDb(c);
 		const requestId = getRequestId(c);
 
-		const context: CommandContext = { db, traceId: requestId };
+		const context = commandContext(c, db);
 		// token.reset expects { nodeId, tokenId, toAncestor?, reason? }
 		const result = await registry.execute(
 			'token.reset',

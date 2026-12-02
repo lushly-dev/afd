@@ -16,6 +16,10 @@ interface ResultLike {
 
 export const INTERNAL_ERROR_MESSAGE = 'Internal server error';
 
+/** What a caller can do about a masked internal error. */
+export const INTERNAL_ERROR_SUGGESTION =
+	'Retry once; if it fails again, report it with the requestId in meta';
+
 /**
  * Whether raw internal error details may be shown to clients.
  * Only the explicit development environment qualifies.
@@ -48,16 +52,44 @@ export function codeForHttpStatus(status: number): string {
 	);
 }
 
+/** How a caller recovers from an error the service raised itself, by its HTTP status. */
+const HTTP_ERROR_SUGGESTIONS: Record<number, string> = {
+	400: 'Check the request body and parameters against the API reference, then send it again',
+	401: 'Send a live API key in the X-API-Key header; a revoked key stays refused, so ask the holder of the root key for a new one',
+	403: 'Use a key with the scope this route needs; the holder of the root key can make one',
+	404: 'Check the path and the id in it',
+	413: 'Send a smaller request body',
+	415: 'Send the body as JSON with Content-Type: application/json',
+	429: 'Wait for the Retry-After interval, then send the request again',
+	503: 'This deployment has no storage configured, so retrying will not help; report it to its operator with the requestId in meta',
+};
+
+/** The suggestion for an error the service raised itself with this HTTP status. */
+export function suggestionForHttpStatus(status: number): string {
+	return (
+		HTTP_ERROR_SUGGESTIONS[status] ??
+		(status >= 400 && status < 500
+			? 'Check the request against the API reference, then send it again'
+			: INTERNAL_ERROR_SUGGESTION)
+	);
+}
+
 /**
  * Map a command error code to an HTTP status.
  */
-export function statusForErrorCode(code: string | undefined): 400 | 404 | 409 | 500 | 501 {
+export function statusForErrorCode(code: string | undefined): 400 | 403 | 404 | 409 | 500 | 501 {
 	switch (code) {
+		// The caller's key lacks a scope the command needs (spec/authorization.md, M6)
+		case 'INSUFFICIENT_SCOPE':
+			return 403;
+		case 'NOT_FOUND':
 		case 'NODE_NOT_FOUND':
 		case 'TOKEN_NOT_FOUND':
 		case 'COMMAND_NOT_FOUND':
 			return 404;
 		case 'NODE_HAS_CHILDREN':
+		case 'ALREADY_EXISTS':
+		case 'CONFLICT':
 			return 409;
 		case 'INTERNAL_ERROR':
 		case 'DATABASE_ERROR':
@@ -73,7 +105,7 @@ export function statusForErrorCode(code: string | undefined): 400 | 404 | 409 | 
  * Convert a command result into a JSON response.
  *
  * - success -> `successStatus` (default 200)
- * - failure -> status derived from the error code (404/409/500/501/400)
+ * - failure -> status derived from the error code (403/404/409/500/501/400)
  * - internal errors have their message masked unless running in development
  */
 export function respond(
@@ -98,6 +130,7 @@ export function respond(
 					error: {
 						code: 'INTERNAL_ERROR',
 						message: INTERNAL_ERROR_MESSAGE,
+						suggestion: INTERNAL_ERROR_SUGGESTION,
 					},
 					meta: { requestId },
 				},

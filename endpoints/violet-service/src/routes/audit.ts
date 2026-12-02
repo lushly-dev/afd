@@ -4,11 +4,11 @@
  * REST endpoint for querying the audit log that write commands record
  */
 
-import { type CommandContext, registry } from '@lushly-dev/violet-afd/worker';
+import { registry } from '@lushly-dev/violet-afd/worker';
 import { Hono } from 'hono';
 import { API_SCOPES } from '../api-keys.js';
 import { requireScope } from '../middleware/auth.js';
-import { getDb, getRequestId } from '../middleware/context.js';
+import { commandContext, getDb, getRequestId } from '../middleware/context.js';
 import { respond } from '../respond.js';
 import type { Bindings, Variables } from '../types.js';
 
@@ -29,7 +29,7 @@ audit.get('/', async (c) => {
 	const db = getDb(c);
 	const requestId = getRequestId(c);
 	const types = c.req.query('type');
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute(
 		'audit.list',
 		{

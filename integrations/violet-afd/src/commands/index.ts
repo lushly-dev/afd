@@ -5,6 +5,7 @@
  */
 
 export * from './registry.js';
+export * from './call-scope.js';
 export * from './json-schema.js';
 export * from './node/index.js';
 export * from './token/index.js';

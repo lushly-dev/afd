@@ -16,7 +16,12 @@ import { initializeApiCore } from './core.js';
 import { authMiddleware } from './middleware/auth.js';
 import { createContext } from './middleware/context.js';
 import { rateLimitMiddleware } from './middleware/rate-limit.js';
-import { INTERNAL_ERROR_MESSAGE, codeForHttpStatus, exposeInternalErrors } from './respond.js';
+import {
+	INTERNAL_ERROR_MESSAGE,
+	codeForHttpStatus,
+	exposeInternalErrors,
+	suggestionForHttpStatus,
+} from './respond.js';
 import { analyze } from './routes/analyze.js';
 import { audit } from './routes/audit.js';
 import { exportRoutes } from './routes/export.js';
@@ -145,6 +150,7 @@ export function createApp() {
 				error: {
 					code,
 					message,
+					suggestion: suggestionForHttpStatus(status),
 				},
 				meta: { requestId },
 			},

@@ -5,7 +5,7 @@
  */
 
 import {
-	type CommandContext,
+	type Database,
 	HOSTED_EXPORT_FORMATS,
 	type HostedExportFormat,
 	registry,
@@ -13,7 +13,7 @@ import {
 import { type Context, Hono } from 'hono';
 import { API_SCOPES } from '../api-keys.js';
 import { requireScope } from '../middleware/auth.js';
-import { getDb, getRequestId } from '../middleware/context.js';
+import { commandContext, getDb, getRequestId } from '../middleware/context.js';
 import { respond } from '../respond.js';
 import type { Bindings, Variables } from '../types.js';
 
@@ -38,7 +38,7 @@ interface ExportOptions {
 
 async function handleExport(
 	c: Context<{ Bindings: Bindings; Variables: Variables }>,
-	db: unknown,
+	db: Database,
 	requestId: string,
 	format: HostedExportFormat,
 ): Promise<Response> {
@@ -56,7 +56,7 @@ async function handleExport(
 	if (groupByCategory) input.groupByCategory = true;
 	if (exportStyle) input.exportStyle = exportStyle;
 
-	const context: CommandContext = { db, traceId: requestId } as CommandContext;
+	const context = commandContext(c, db);
 	const result = await registry.execute('export', input, context);
 
 	return respond(c, result, requestId);

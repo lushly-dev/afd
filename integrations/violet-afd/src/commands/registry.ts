@@ -1,6 +1,8 @@
 import type { Database, ResolutionCache } from '@lushly-dev/violet-core';
 import type { z } from 'zod';
 import type { CommandResult } from '../types/command-result.js';
+import type { KeyStore } from './apikeys/store.js';
+import { type CallScope, type CommandAccess, checkCommandAccess } from './call-scope.js';
 import { type JsonSchema, toJsonSchema } from './json-schema.js';
 
 /**
@@ -54,6 +56,12 @@ export interface CommandDefinition<TSchema extends z.ZodType, TOutput> {
 	 */
 	mutation?: boolean;
 
+	/**
+	 * Who may call it. `'root'`: only the root key (unbound, with the `*` scope). The registry
+	 * checks it against `CommandContext.scope` before validating the input (see call-scope.ts).
+	 */
+	access?: CommandAccess;
+
 	/** Zod schema for input validation */
 	inputSchema: TSchema;
 
@@ -86,6 +94,19 @@ export interface CommandContext {
 
 	/** Trace ID for logging */
 	traceId?: string;
+
+	/**
+	 * Who is calling: the hosted service sets it from the caller's API key, and an in-process host
+	 * that holds the database itself (the Violet CLI) sets `LOCAL_ROOT_SCOPE`. The registry checks
+	 * it before any handler runs, and refuses a root-only command when it is absent (call-scope.ts).
+	 */
+	scope?: CallScope;
+
+	/**
+	 * Where API keys are kept, for the key commands (`violet-key-create`, `violet-key-list`,
+	 * `violet-key-revoke`). Set by a host that has a key store, such as the hosted service.
+	 */
+	keys?: KeyStore;
 
 	/**
 	 * The clock a write stamps its records with, in epoch milliseconds. A host that
@@ -205,6 +226,12 @@ export class CommandRegistry {
 			};
 		}
 
+		// Who may call it is decided before the input is read, so a refusal says nothing about it
+		const refusal = checkCommandAccess(command, context.scope);
+		if (refusal) {
+			return refusal as CommandResult<TOutput>;
+		}
+
 		// Validate input
 		const validation = command.inputSchema.safeParse(input);
 		if (!validation.success) {
@@ -236,6 +263,7 @@ export class CommandRegistry {
 				error: {
 					code: 'INTERNAL_ERROR',
 					message: error instanceof Error ? error.message : 'Unknown error',
+					suggestion: `Report '${name}' with its trace id; run it again only if the cause was passing, such as a dropped connection`,
 					retryable: false,
 				},
 				metadata: {

@@ -19,6 +19,8 @@ interface ApiKeyRow {
 	key_id: string;
 	name: string;
 	scopes: string[];
+	node_id: string | null;
+	origins: string[] | null;
 	rate_limit: number | null;
 	created_at: string;
 	last_used_at: string | null;
@@ -35,7 +37,7 @@ class NeonApiKeyStore implements ApiKeyStore {
 	async getByToken(token: string): Promise<ApiKeyData | null> {
 		const tokenHash = hashApiKey(token);
 		const rows = await this.client.query<ApiKeyRow>(
-			`SELECT key_id, name, scopes, rate_limit, created_at, last_used_at, revoked_at
+			`SELECT key_id, name, scopes, node_id, origins, rate_limit, created_at, last_used_at, revoked_at
        FROM api_keys
        WHERE token_hash = $1`,
 			[tokenHash],
@@ -59,6 +61,8 @@ class NeonApiKeyStore implements ApiKeyStore {
 			name: row.name,
 			createdAt: row.created_at,
 			scopes: row.scopes,
+			node: row.node_id,
+			origins: row.origins ?? [],
 			rateLimit: row.rate_limit ?? undefined,
 			lastUsedAt,
 			revokedAt: row.revoked_at ?? undefined,
@@ -130,7 +134,8 @@ class NeonRateLimitStore implements RateLimitStore {
 	}
 }
 
-function getOrCreateClient(connectionString: string) {
+/** The one Neon client this process keeps for a connection string. */
+export function getOrCreateClient(connectionString: string) {
 	const cached = clients.get(connectionString);
 	if (cached) {
 		return cached;

@@ -273,6 +273,18 @@ describe('REST API server', () => {
 			expect(names).not.toContain('doctor');
 		});
 
+		it('refuses the root-only key commands: an HTTP caller is never the local root', async () => {
+			const server = await start();
+			for (const command of ['apikeys.create', 'apikeys.check']) {
+				const res = await post(server, {
+					command,
+					input: { id: 'http-test', name: 'HTTP test', scopes: ['tokens:read'] },
+				});
+				expect(res.json().success).toBe(false);
+				expect(res.json().error.code).toBe('INSUFFICIENT_SCOPE');
+			}
+		});
+
 		it('still executes normal commands', async () => {
 			const server = await start();
 			const created = await post(server, {

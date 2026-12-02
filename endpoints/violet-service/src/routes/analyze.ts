@@ -5,11 +5,11 @@
  * analysis, and for recording rule check snapshots
  */
 
-import { type CommandContext, registry } from '@lushly-dev/violet-afd/worker';
+import { registry } from '@lushly-dev/violet-afd/worker';
 import { Hono } from 'hono';
 import { API_SCOPES } from '../api-keys.js';
 import { requireScope } from '../middleware/auth.js';
-import { getDb, getRequestId } from '../middleware/context.js';
+import { commandContext, getDb, getRequestId } from '../middleware/context.js';
 import { respond } from '../respond.js';
 import type { Bindings, Variables } from '../types.js';
 
@@ -31,7 +31,7 @@ analyze.use('*', requireScope(API_SCOPES.analyzeRead));
 analyze.get('/violations', async (c) => {
 	const db = getDb(c);
 	const requestId = getRequestId(c);
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute(
 		'analyze.violations',
 		{ rootId: c.req.query('root') || undefined, severity: c.req.query('severity') || undefined },
@@ -48,7 +48,7 @@ analyze.get('/violations', async (c) => {
 analyze.get('/health', async (c) => {
 	const db = getDb(c);
 	const requestId = getRequestId(c);
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute(
 		'analyze.health',
 		{
@@ -70,7 +70,7 @@ analyze.get('/health', async (c) => {
 analyze.get('/trends', async (c) => {
 	const db = getDb(c);
 	const requestId = getRequestId(c);
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute(
 		'analyze.trends',
 		{
@@ -93,7 +93,7 @@ analyze.get('/trends', async (c) => {
  */
 analyze.post('/snapshots', requireScope(API_SCOPES.analyzeWrite), async (c) => {
 	const requestId = getRequestId(c);
-	const context: CommandContext = { db: getDb(c), traceId: requestId };
+	const context = commandContext(c);
 	const result = await registry.execute(
 		'analyze.snapshot',
 		{ rootId: c.req.query('root') || undefined },
@@ -122,7 +122,7 @@ analyze.post('/impact', async (c) => {
 			400,
 		);
 	}
-	const context: CommandContext = { db: getDb(c), traceId: requestId };
+	const context = commandContext(c);
 	// changes.impact validates the body and stages the changes on a read-only overlay
 	const result = await registry.execute('changes.impact', body, context);
 	return respond(c, result, requestId);
@@ -135,7 +135,7 @@ analyze.get('/:nodeId/compliance', async (c) => {
 
 	const format = c.req.query('format') || 'summary';
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute('analyze.compliance', { nodeId, format }, context);
 
 	return respond(c, result, requestId);
@@ -153,7 +153,7 @@ analyze.get('/:nodeId/deviations', async (c) => {
 	const fromAncestor = c.req.query('from');
 	const filter = c.req.query('filter');
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute(
 		'analyze.deviations',
 		{ nodeId, fromAncestor, filter },
@@ -175,7 +175,7 @@ analyze.get('/compare/:nodeA/:nodeB', async (c) => {
 
 	const filter = c.req.query('filter');
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute('compare.nodes', { nodeA, nodeB, filter }, context);
 
 	return respond(c, result, requestId);
@@ -192,7 +192,7 @@ analyze.get('/:nodeId/constraints', async (c) => {
 
 	const includeInherited = c.req.query('includeInherited') !== 'false';
 
-	const context: CommandContext = { db, traceId: requestId };
+	const context = commandContext(c, db);
 	const result = await registry.execute('constraints.list', { nodeId, includeInherited }, context);
 
 	return respond(c, result, requestId);
