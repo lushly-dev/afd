@@ -1568,6 +1568,70 @@ describe("P3-E8's kernel half: connected agents, from the provider's table (9.2,
 		});
 	});
 
+	it('#3845: an owner sees enterable narrowed connected-agent projects and SPONSOR_PROJECT_LOST, while non-owners still see neither restricted projects nor warnings', async () => {
+		// Case 1: provider reveals the project the owner may enter (ATLAS), withholds 1 non-enterable project,
+		// and signals sponsorProjectLost because the sponsor lost access to a withheld/missing project.
+		const withLostFlag = await withConnected({
+			access: { workspace: true, projects: [ATLAS] },
+			withheldProjects: 1,
+			sponsorProjectLost: true,
+		} as Partial<AgentMemberV1>);
+		await signIn(withLostFlag.kernel, 'olu@example.com');
+		const ownerListed = await withLostFlag.kernel.call<{ agents: AgentMemberRowV1[] }>(
+			'agent-member-list'
+		);
+		expect(ownerListed.data?.agents.find((agent) => agent.id === CONNECTED)).toMatchObject({
+			access: { workspace: true, projects: [ATLAS] },
+			hiddenProjects: 1,
+			warnings: ['SPONSOR_PROJECT_LOST'],
+		});
+		// Non-owner Cy sees no warnings and still filters enterable projects against their own access.
+		await switchTo(withLostFlag.kernel, 'cy@example.com');
+		const cyListed = await withLostFlag.kernel.call<{ agents: AgentMemberRowV1[] }>(
+			'agent-member-list'
+		);
+		expect(cyListed.data?.agents.find((agent) => agent.id === CONNECTED)).toMatchObject({
+			access: { workspace: true, projects: [ATLAS] },
+			hiddenProjects: 1,
+			warnings: [],
+		});
+
+		// Case 2: even without sponsorProjectLost from the provider, if a visible project is one the sponsor
+		// lost access to (VAULT narrowed to Olu alone) while another project is withheld, the owner still
+		// receives SPONSOR_PROJECT_LOST (previously suppressed whenever withheldProjects !== 0).
+		const withVisibleLost = await withConnected({
+			access: { workspace: true, projects: [ATLAS, VAULT] },
+			withheldProjects: 1,
+		} as Partial<AgentMemberV1>);
+		await signIn(withVisibleLost.kernel, 'olu@example.com');
+		expect(
+			(
+				await withVisibleLost.kernel.call('project-update', {
+					project: VAULT,
+					access: { mode: 'restricted', members: [OLU] },
+				})
+			).success
+		).toBe(true);
+		const ownerVisibleLost = await withVisibleLost.kernel.call<{ agents: AgentMemberRowV1[] }>(
+			'agent-member-list'
+		);
+		expect(ownerVisibleLost.data?.agents.find((agent) => agent.id === CONNECTED)).toMatchObject({
+			access: { workspace: true, projects: [ATLAS, VAULT] },
+			hiddenProjects: 1,
+			warnings: ['SPONSOR_PROJECT_LOST'],
+		});
+		// Non-owner Cy cannot enter VAULT, so it is counted in hiddenProjects and never named.
+		await switchTo(withVisibleLost.kernel, 'cy@example.com');
+		const cyVisibleLost = await withVisibleLost.kernel.call<{ agents: AgentMemberRowV1[] }>(
+			'agent-member-list'
+		);
+		expect(cyVisibleLost.data?.agents.find((agent) => agent.id === CONNECTED)).toMatchObject({
+			access: { workspace: true, projects: [ATLAS] },
+			hiddenProjects: 2,
+			warnings: [],
+		});
+	});
+
 	it("#2784: another person's agent is not found, an owner's removal stands, and no agent changes any access", async () => {
 		const made = await withConnected();
 		await signIn(made.kernel, 'cy@example.com');

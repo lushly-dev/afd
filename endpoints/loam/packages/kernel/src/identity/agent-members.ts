@@ -303,8 +303,11 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 	): AgentMemberRowV1 {
 		const person = personOf(context);
 		const listed = agent.access.projects;
-		// Another person's connected agent, read in a browser, names none of its projects, only their count (#2784).
+		// Another person's connected agent, read in a browser, carries `withheldProjects` for projects the provider
+		// withheld (all of them for non-owners or standalone providers; non-enterable/missing ones for owners when the
+		// host visibility hook ran, #3845) and `sponsorProjectLost` when the host hook detected a lapsed sponsor project.
 		const withheld = (agent as { withheldProjects?: number }).withheldProjects ?? 0;
+		const providerLost = (agent as { sponsorProjectLost?: boolean }).sponsorProjectLost === true;
 		const seen =
 			listed === 'sponsor'
 				? listed
@@ -317,8 +320,7 @@ export function createAgentMembers(deps: AgentMembersDeps) {
 						owner &&
 						sponsor !== undefined &&
 						listed !== 'sponsor' &&
-						withheld === 0 &&
-						listed.some((id) => !mayEnter(roles, agent.sponsor, id));
+						(providerLost || listed.some((id) => !mayEnter(roles, agent.sponsor, id)));
 					return {
 						sponsorName: sponsor?.name ?? null,
 						warnings: lost ? [SPONSOR_PROJECT_LOST] : [],

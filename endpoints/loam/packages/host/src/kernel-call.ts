@@ -17,6 +17,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CommandResult, JournalSink } from '@lushly-dev/afd-core';
 import {
 	type AccountDeletedV1,
+	type ConnectedAgentProjectsHookV1,
 	membershipOf,
 	type ServerAccountExportSliceV1,
 	type ServerKernel,
@@ -28,6 +29,7 @@ import {
 	type ServerCallAnswerV1,
 } from '@lushly-dev/loam-kernel';
 import { collectPersonExport, purgePersonStore } from '@lushly-dev/loam-kernel/account-data';
+import { decideAccess, type MembershipV1 } from '@lushly-dev/loam-kernel/mounted';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import { readBody, single, tooLarge } from './body.js';
 import { INERT_POLICY } from './headers.js';
@@ -517,5 +519,55 @@ export function createAccountExportHook(
 			localMode: false,
 			canEnterProject,
 		});
+	};
+}
+
+/**
+ * The provider's read-only connected-agent project visibility hook (#3845): evaluates each narrowed connected agent's
+ * named projects against `<data>/loam.sqlite` using `decideAccess`, returning the project ids the owner caller may
+ * enter and whether the sponsor (when still a member) lost access to any named project — matching the server kernel's
+ * `agent-member-list`.
+ */
+export function createConnectedAgentProjectsHook(
+	store: DataAdapter,
+	workspace: string
+): ConnectedAgentProjectsHookV1 {
+	return async ({ caller, callerRole, agents }) => {
+		if (agents.length === 0) return {};
+		const projects = new Map(
+			(await store.list<ProjectV1>('project')).data
+				.filter((project) => project.workspace === workspace)
+				.map((project) => [project.id, project])
+		);
+		const callerMembership: MembershipV1 = {
+			mode: 'provider',
+			members: new Map([[caller, callerRole]]),
+			digest: '',
+		};
+		const mayEnter = (membership: MembershipV1, person: string, projectId: string): boolean =>
+			decideAccess({
+				actor: { kind: 'human', id: person },
+				scope: { workspace, project: projectId },
+				project: projects.get(projectId),
+				membership,
+				agent: undefined,
+			}).allowed;
+		const out: Record<string, { visible: string[]; sponsorProjectLost: boolean }> = {};
+		for (const agent of agents) {
+			const visible = agent.projects.filter((id) => mayEnter(callerMembership, caller, id));
+			const sponsorMembership: MembershipV1 | undefined =
+				agent.sponsorRole !== null
+					? {
+							mode: 'provider',
+							members: new Map([[agent.sponsor, agent.sponsorRole]]),
+							digest: '',
+						}
+					: undefined;
+			const sponsorProjectLost =
+				sponsorMembership !== undefined &&
+				agent.projects.some((id) => !mayEnter(sponsorMembership, agent.sponsor, id));
+			out[agent.id] = { visible, sponsorProjectLost };
+		}
+		return out;
 	};
 }

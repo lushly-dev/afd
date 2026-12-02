@@ -9,11 +9,14 @@
  * "Visible in a Windows terminal" needs a release build in a console, which only the Windows job's runner has: it is
  * step 12's (the bridge attaches to its parent's console there, `main.rs`).
  */
+import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { binary, type Desktop, openDesktop } from './harness';
 import {
 	AFD,
+	assertWindowsOwnerOnlyDacl,
 	bridge,
+	connectionFile,
 	exitCode,
 	quit,
 	readConnection,
@@ -82,10 +85,39 @@ describe('P6-D7: the bridge and the CLI', () => {
 		// Quit as the person would, so the next start is not refused by the single instance, then end the session.
 		await quit(desktop, first.pid);
 		await desktop.close();
-		desktop = await openDesktop({ data });
-		const after = await untilConnection(data);
+		// #3842: seed a stale `inbound.json` and hold an open read handle on it while the app restarts, proving
+		// atomic rename replaces a held stale file (including on Windows, where readers must share delete).
+		const stale = {
+			url: 'http://127.0.0.1:1/mcp',
+			port: 1,
+			token: 'stale-token-0000000000000000000000000000000',
+			pid: 999_999,
+		};
+		writeFileSync(connectionFile(data), JSON.stringify(stale), { mode: 0o600 });
+		const held = openSync(connectionFile(data), 'r');
+		let after: Awaited<ReturnType<typeof untilConnection>>;
+		try {
+			desktop = await openDesktop({ data });
+			const until = Date.now() + 30_000;
+			for (;;) {
+				const found = readConnection(data);
+				if (found && found.token !== stale.token) {
+					after = found;
+					break;
+				}
+				if (Date.now() > until) {
+					throw new Error('the restarted app never replaced the held stale inbound.json');
+				}
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			}
+			expect(JSON.parse(readFileSync(held, 'utf8'))).toEqual(stale);
+		} finally {
+			closeSync(held);
+		}
+		if (process.platform === 'win32') assertWindowsOwnerOnlyDacl(data);
 		await untilReady(after);
 		expect(after.token).not.toBe(before);
+		expect(after.token).not.toBe(stale.token);
 		expect(await mcp.request('ping')).toMatchObject({ id: 2, result: {} });
 		// Closed, as the person quits it, so `inbound.json` goes with it.
 		await quit(desktop, after.pid);

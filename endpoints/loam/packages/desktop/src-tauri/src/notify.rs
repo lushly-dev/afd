@@ -2,11 +2,12 @@
 //! amended 2026-11-16). A Tauri event would need `core:event` listen permissions, which 10.2 forbids, so the
 //! Rust host evaluates one fixed statement in the main webview:
 //!
-//! `window.dispatchEvent(new CustomEvent('loam:mount', { detail: <payload> }))`
+//! `window.dispatchEvent(new CustomEvent('loam:mount', { detail: JSON.parse("<payload>") }))`
 //!
-//! `<payload>` is `{ handle, message }`, serialised by `serde_json` into one JSON literal. Nothing a server
-//! sends is formatted into code: the literal is data, and after the escapes below it holds no character that
-//! could end the statement, a string or a script element.
+//! `<payload>` is `{ handle, message }`, serialised by `serde_json` into a JSON string literal parsed by
+//! `JSON.parse`, never an object literal (#3840), so a `"__proto__"` key a server sends stays an own data
+//! property rather than mutating the detail's prototype, and after the escapes below it holds no character
+//! that could end the statement, a string or a script element.
 use serde_json::{Value, json};
 
 /// The bound of `mount_send`'s input, applied to a notification's message as well.
@@ -34,6 +35,14 @@ pub fn literal(value: &Value) -> String {
     out
 }
 
+/// `value` as a `JSON.parse(<string literal>)` expression under [`literal`]'s escapes (#3840): nothing
+/// external is ever evaluated as an object literal, where a `"__proto__"` key would set the object's
+/// prototype rather than an own property.
+pub fn json_parse_expression(value: &Value) -> String {
+    let text = serde_json::to_string(value).expect("a JSON value serialises");
+    format!("JSON.parse({})", literal(&Value::String(text)))
+}
+
 /// The statement for one notification, or `None` when the message is over [`MESSAGE_MAX`] or is not a
 /// notification (a `method` and no `id`), which the caller drops and logs.
 pub fn script(handle: u64, message: &Value) -> Option<String> {
@@ -46,7 +55,7 @@ pub fn script(handle: u64, message: &Value) -> Option<String> {
     if size > MESSAGE_MAX {
         return None;
     }
-    let detail = literal(&json!({ "handle": handle, "message": message }));
+    let detail = json_parse_expression(&json!({ "handle": handle, "message": message }));
     Some(format!(
         "window.dispatchEvent(new CustomEvent('{EVENT}',{{detail:{detail}}}))"
     ))
@@ -56,11 +65,16 @@ pub fn script(handle: u64, message: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn detail_of(script: &str) -> &str {
+    fn detail_string_of(script: &str) -> &str {
         script
-            .strip_prefix("window.dispatchEvent(new CustomEvent('loam:mount',{detail:")
-            .and_then(|rest| rest.strip_suffix("}))"))
-            .expect("the fixed statement")
+            .strip_prefix("window.dispatchEvent(new CustomEvent('loam:mount',{detail:JSON.parse(")
+            .and_then(|rest| rest.strip_suffix(")}))"))
+            .expect("the fixed JSON.parse statement")
+    }
+
+    fn detail_of(script: &str) -> Value {
+        let text: String = serde_json::from_str(detail_string_of(script)).unwrap();
+        serde_json::from_str(&text).unwrap()
     }
 
     #[test]
@@ -68,13 +82,36 @@ mod tests {
         let hostile = "</script><script>alert(1)</script>\u{2028}\u{2029}\"'`${x}\\<!--";
         let message = json!({ "jsonrpc": "2.0", "method": "notifications/message", "params": { "data": hostile, hostile: 1 } });
         let script = script(7, &message).expect("a notification");
-        let detail = detail_of(&script);
+        let detail_literal = detail_string_of(&script);
         for forbidden in ['<', '>', '&', '\u{2028}', '\u{2029}'] {
-            assert!(!detail.contains(forbidden), "{forbidden:?} left unescaped");
+            assert!(
+                !detail_literal.contains(forbidden),
+                "{forbidden:?} left unescaped"
+            );
         }
-        // The literal is JSON, and reads back as exactly what was sent.
-        let read: Value = serde_json::from_str(detail).unwrap();
-        assert_eq!(read, json!({ "handle": 7, "message": message }));
+        // The string literal is JSON, and `JSON.parse` reads back exactly what was sent.
+        assert_eq!(
+            detail_of(&script),
+            json!({ "handle": 7, "message": message })
+        );
+    }
+
+    #[test]
+    fn proto_key_in_notification_is_delivered_via_json_parse_not_object_literal() {
+        let message = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": { "__proto__": { "polluted": true }, "nested": { "__proto__": { "x": 1 } } }
+        });
+        let statement = script(3, &message).expect("a notification");
+        assert!(statement.starts_with(
+            "window.dispatchEvent(new CustomEvent('loam:mount',{detail:JSON.parse(\"{"
+        ));
+        assert!(!statement.contains("{\"__proto__\""));
+        assert_eq!(
+            detail_of(&statement),
+            json!({ "handle": 3, "message": message })
+        );
     }
 
     #[test]

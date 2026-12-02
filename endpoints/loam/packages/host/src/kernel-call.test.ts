@@ -16,7 +16,7 @@ import { restrictAcls } from './acl.js';
 import { runBootstrap, withBootstrapProvider } from './bootstrap.js';
 import { type DevProfile, runDev } from './dev.js';
 import { INERT_POLICY } from './headers.js';
-import { createKernelCall, requestOf, sameOriginJson } from './kernel-call.js';
+import { createKernelCall, requestOf, runAsPerson, sameOriginJson } from './kernel-call.js';
 import { KERNEL_DATABASE, KERNEL_JOURNAL } from './mcp.js';
 import { deploymentFile, fixtureDist, raw } from './test-support.js';
 import { hostedMcpOf } from './testing-only.js';
@@ -448,6 +448,210 @@ describe("A4 and A8: the provider's removal settles the removed sponsor's agent 
 			expect(JSON.parse(ntfRow.value).confirmation.state).toBe('declined');
 		} finally {
 			database.close();
+		}
+	});
+});
+
+describe('#3845: hosted connected-agent project visibility for owners', () => {
+	it('#3845: GET /loam/connected-agents reveals enterable narrowed projects and SPONSOR_PROJECT_LOST to owners, matching the server kernel, and hides them from non-owners', async () => {
+		const { connectAgent } = await import('@lushly-dev/loam-identity');
+		const { AUTH_DATABASE } = await import('./provider.js');
+		const dir = await realpath(await mkdtemp(join(tmpdir(), 'loam-host-3845-')));
+		if (process.platform === 'win32') restrictAcls([dir]);
+		const deployment = await deploymentFile(dir, PROVIDER);
+		const dist = await fixtureDist(dir);
+		const report = await runBootstrap({
+			form: 'dev',
+			deployment,
+			slug: 'acme',
+			name: 'Acme',
+			ownerEmail: 'first@acme.example',
+		});
+		let seededIds: Record<string, string> = {};
+		let connectedId = '';
+		await withBootstrapProvider({ form: 'dev', deployment }, async ({ provider }) => {
+			seededIds = await seedTestPeople(provider.auth, report.organization.id, [
+				{ email: 'olu@acme.example', name: 'Olu', role: 'owner', password: PASSWORD },
+				{ email: 'bea@acme.example', name: 'Bea', role: 'member', password: PASSWORD },
+				{ email: 'eve@acme.example', name: 'Eve', role: 'member', password: PASSWORD },
+			]);
+			const connected = await connectAgent((await provider.auth.$context).adapter as never, {
+				workspace: 'acme',
+				person: seededIds['bea@acme.example'] as string,
+				client: { id: 'https://agent.example/meta.json', name: 'Bea CLI', host: 'agent.example' },
+				scopes: ['openid'],
+			});
+			connectedId = connected.id;
+		});
+		const dev = await runDev({ deployment, dist, rateLimit: TEST_RATE_LIMIT });
+		try {
+			const url = new URL(dev.origin);
+			const req = (
+				path: string,
+				options: { method?: string; headers?: Record<string, string>; body?: string } = {}
+			) =>
+				raw(Number(url.port), path, {
+					tls: true,
+					host: url.host,
+					method: options.method ?? 'POST',
+					headers: {
+						...options.headers,
+						...(options.body !== undefined
+							? { 'content-length': String(Buffer.byteLength(options.body)) }
+							: {}),
+					},
+					...(options.body !== undefined ? { body: options.body } : {}),
+				});
+			const signInCookie = async (email: string) => {
+				const answer = await req(`${BASE}api/auth/sign-in/email`, {
+					headers: { origin: dev.origin, 'content-type': 'application/json' },
+					body: JSON.stringify({ email, password: PASSWORD }),
+				});
+				expect(answer.status).toBe(200);
+				return [answer.headers['set-cookie'] ?? []]
+					.flat()
+					.map((c) => c.split(';')[0])
+					.join('; ');
+			};
+			const oluCookie = await signInCookie('olu@acme.example');
+			const beaCookie = await signInCookie('bea@acme.example');
+			const eveCookie = await signInCookie('eve@acme.example');
+			const callKernel = (cookie: string, person: string, command: string, input: unknown) =>
+				req(`${BASE}api/kernel/call`, {
+					headers: {
+						origin: dev.origin,
+						'content-type': 'application/json',
+						cookie,
+						'loam-person': person,
+					},
+					body: JSON.stringify({ command, input, scope: { workspace: 'acme' } }),
+				});
+
+			// Create: open project (everyone enters), Bea-only restricted project (Olu cannot enter),
+			// and Olu-only restricted project (Olu enters, Bea cannot — simulating sponsor losing access).
+			const openRes = JSON.parse(
+				(
+					await callKernel(oluCookie, seededIds['olu@acme.example'] as string, 'project-create', {
+						name: 'Open',
+					})
+				).body
+			) as { result: { data: { id: string } } };
+			const beaOnlyRes = JSON.parse(
+				(
+					await callKernel(beaCookie, seededIds['bea@acme.example'] as string, 'project-create', {
+						name: 'BeaSecret',
+						access: { mode: 'restricted', members: [seededIds['bea@acme.example'] as string] },
+					})
+				).body
+			) as { result: { data: { id: string } } };
+			const oluOnlyRes = JSON.parse(
+				(
+					await callKernel(oluCookie, seededIds['olu@acme.example'] as string, 'project-create', {
+						name: 'OluVault',
+						access: { mode: 'restricted', members: [seededIds['olu@acme.example'] as string] },
+					})
+				).body
+			) as { result: { data: { id: string } } };
+			const openId = openRes.result.data.id;
+			const beaOnlyId = beaOnlyRes.result.data.id;
+			const oluOnlyId = oluOnlyRes.result.data.id;
+
+			// Narrow Bea's connected agent to [openId, beaOnlyId, oluOnlyId].
+			const authDb = new DatabaseSync(join(dev.data, AUTH_DATABASE));
+			try {
+				const updated = authDb
+					.prepare('UPDATE loam_connected_agent SET access = ? WHERE agentId = ?')
+					.run(
+						JSON.stringify({ workspace: true, projects: [openId, beaOnlyId, oluOnlyId] }),
+						connectedId
+					);
+				expect(updated.changes).toBe(1);
+			} finally {
+				authDb.close();
+			}
+
+			// Owner Olu calling GET /loam/connected-agents sees [openId, oluOnlyId], withheldProjects: 1 (beaOnlyId),
+			// and sponsorProjectLost: true (Bea cannot enter oluOnlyId).
+			const oluAgents = await req(`${BASE}api/auth/loam/connected-agents`, {
+				method: 'GET',
+				headers: { cookie: oluCookie },
+			});
+			expect(oluAgents.status, oluAgents.body).toBe(200);
+			const oluRow = (
+				JSON.parse(oluAgents.body) as {
+					agents: {
+						id: string;
+						access: { workspace: boolean; projects: string[] };
+						withheldProjects?: number;
+						sponsorProjectLost?: boolean;
+					}[];
+				}
+			).agents.find((each) => each.id === connectedId);
+			expect(oluRow).toMatchObject({
+				access: { workspace: true, projects: [openId, oluOnlyId] },
+				withheldProjects: 1,
+				sponsorProjectLost: true,
+			});
+			expect(oluAgents.body).not.toContain(beaOnlyId);
+
+			// Server kernel's agent-member-list for owner Olu matches: same visible projects, hiddenProjects: 1, SPONSOR_PROJECT_LOST.
+			const serverListed = await runAsPerson(hostedMcpOf(dev.host).kernel)(
+				{ person: seededIds['olu@acme.example'] as string, role: 'owner', digest: '' },
+				'agent-member-list',
+				{},
+				{ workspace: 'acme' }
+			);
+			expect(serverListed.result.success).toBe(true);
+			const serverRow = (
+				serverListed.result.data as {
+					agents: {
+						id: string;
+						access: { workspace: boolean; projects: string[] };
+						hiddenProjects: number;
+						warnings?: string[];
+					}[];
+				}
+			).agents.find((each) => each.id === connectedId);
+			expect(serverRow).toMatchObject({
+				access: { workspace: true, projects: [openId, oluOnlyId] },
+				hiddenProjects: 1,
+				warnings: ['SPONSOR_PROJECT_LOST'],
+			});
+
+			// Non-owner Eve calling GET /loam/connected-agents still sees no project ids and no sponsorProjectLost.
+			const eveAgents = await req(`${BASE}api/auth/loam/connected-agents`, {
+				method: 'GET',
+				headers: { cookie: eveCookie },
+			});
+			expect(eveAgents.status, eveAgents.body).toBe(200);
+			expect(eveAgents.body).not.toContain(openId);
+			expect(eveAgents.body).not.toContain(beaOnlyId);
+			expect(eveAgents.body).not.toContain(oluOnlyId);
+			const eveRow = (
+				JSON.parse(eveAgents.body) as {
+					agents: {
+						id: string;
+						access: { workspace: boolean; projects: string[] };
+						withheldProjects?: number;
+						sponsorProjectLost?: boolean;
+					}[];
+				}
+			).agents.find((each) => each.id === connectedId);
+			expect(eveRow).toMatchObject({
+				access: { workspace: true, projects: [] },
+				withheldProjects: 3,
+			});
+			expect(eveRow?.sponsorProjectLost).toBeUndefined();
+
+			// Unauthenticated caller is refused with no project names.
+			const anon = await req(`${BASE}api/auth/loam/connected-agents`, { method: 'GET' });
+			expect(anon.status).toBe(401);
+			expect(anon.body).not.toContain(openId);
+			expect(anon.body).not.toContain(beaOnlyId);
+			expect(anon.body).not.toContain(oluOnlyId);
+		} finally {
+			await dev.host.close();
+			await rm(dir, { recursive: true, force: true });
 		}
 	});
 });

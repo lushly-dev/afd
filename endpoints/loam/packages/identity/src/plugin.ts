@@ -30,6 +30,7 @@ import {
 import {
 	CONNECTED_AGENT_FIELDS,
 	CONNECTED_AGENT_MODEL,
+	type ConnectedAgentProjectsHookV1,
 	connectedAgentEndpoints,
 	consentHooks,
 } from './connected-agents.js';
@@ -98,6 +99,8 @@ export interface LoamProviderState {
 	onAccountDeleted?: (event: AccountDeletedV1) => Promise<void> | void;
 	/** The host's account-export callback (D184, #2771): returns personal server records and own redacted server journal entries. */
 	onAccountExport?: (userId: string) => Promise<ServerAccountExportSliceV1>;
+	/** The host's read-only connected-agent project visibility hook (#3845): resolves enterable projects and SPONSOR_PROJECT_LOST for owners. */
+	onConnectedAgentProjects?: ConnectedAgentProjectsHookV1;
 	/**
 	 * Who is removing whom (A8), from the role paths' `before` hook, which reads the request's session: by organization and
 	 * the member's id or email, read and forgotten by `afterRemoveMember`, which Better Auth 1.7.18 gives no session.
@@ -326,7 +329,12 @@ export function loamServerPlugin(state: LoamProviderState) {
 			...enrolmentEndpoints({ password: state.password }),
 			...recoveryEndpoints(recovery),
 			...memberEndpoints({ workspace: state.workspace, oidc: state.oidc }),
-			...connectedAgentEndpoints({ workspace: state.workspace }),
+			...connectedAgentEndpoints({
+				workspace: state.workspace,
+				...(state.onConnectedAgentProjects
+					? { onConnectedAgentProjects: state.onConnectedAgentProjects }
+					: {}),
+			}),
 			...accountLifecycleEndpoints(state, () => state.context),
 			/**
 			 * `GET <path>/loam/whoami` (4.2): the session, read from the database since there is no cookie cache,

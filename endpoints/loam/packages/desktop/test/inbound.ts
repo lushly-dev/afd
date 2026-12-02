@@ -31,9 +31,81 @@ export function readConnection(data: string): Connection | undefined {
 	return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Connection) : undefined;
 }
 
-/** POSIX mode bits of `inbound.json`, or `undefined` on Windows, where the Rust units check the ACL. */
+/** POSIX mode bits of `inbound.json`, or `undefined` on Windows, where `assertWindowsOwnerOnlyDacl` checks the ACL. */
 export function modeOf(data: string): number | undefined {
 	return process.platform === 'win32' ? undefined : statSync(connectionFile(data)).mode & 0o777;
+}
+
+/**
+ * Windows (#3842): asserts `inbound.json` has a protected DACL, is owned by the current user, and grants access
+ * through explicit allow entries for the current user alone (no inherited rules, no other principals).
+ */
+export function assertWindowsOwnerOnlyDacl(data: string): void {
+	if (process.platform !== 'win32') return;
+	const file = connectionFile(data);
+	const script = [
+		"$ErrorActionPreference = 'Stop'",
+		'$sections = [System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Access',
+		'$acl = [System.IO.File]::GetAccessControl($env:LOAM_ACL_PATH, $sections)',
+		'$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+		'$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value',
+		'$rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object {',
+		'  [pscustomobject]@{',
+		'    sid = $_.IdentityReference.Value',
+		'    type = $_.AccessControlType.ToString()',
+		'    inherited = [bool]$_.IsInherited',
+		'    rights = $_.FileSystemRights.ToString()',
+		'  }',
+		'})',
+		'[pscustomobject]@{',
+		'  ownerSid = $owner',
+		'  currentSid = $me',
+		'  protected = [bool]$acl.AreAccessRulesProtected',
+		'  rules = $rules',
+		'} | ConvertTo-Json -Compress -Depth 4',
+	].join('\n');
+	const encoded = Buffer.from(script, 'utf16le').toString('base64');
+	const result = spawnSync(
+		'powershell.exe',
+		['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+		{
+			env: { ...process.env, LOAM_ACL_PATH: file },
+			encoding: 'utf8',
+			windowsHide: true,
+		}
+	);
+	if (result.error) throw result.error;
+	if (result.status !== 0) {
+		throw new Error(
+			`File.GetAccessControl failed (${result.status}): ${(result.stderr || result.stdout || '').trim()}`
+		);
+	}
+	const parsed = JSON.parse(result.stdout.trim()) as {
+		ownerSid: string;
+		currentSid: string;
+		protected: boolean;
+		rules:
+			| { sid: string; type: string; inherited: boolean; rights: string }
+			| Array<{ sid: string; type: string; inherited: boolean; rights: string }>;
+	};
+	const rules = Array.isArray(parsed.rules) ? parsed.rules : parsed.rules ? [parsed.rules] : [];
+	if (!parsed.protected) {
+		throw new Error(`Expected protected DACL on ${file}, got: ${result.stdout.trim()}`);
+	}
+	if (parsed.ownerSid !== parsed.currentSid) {
+		throw new Error(`Expected owner ${parsed.currentSid} on ${file}, got ${parsed.ownerSid}`);
+	}
+	if (
+		rules.length !== 1 ||
+		rules[0]?.sid !== parsed.currentSid ||
+		rules[0]?.type !== 'Allow' ||
+		rules[0]?.inherited !== false ||
+		!rules[0]?.rights.includes('FullControl')
+	) {
+		throw new Error(
+			`Expected single explicit FullControl Allow rule for ${parsed.currentSid} on ${file}, got: ${result.stdout.trim()}`
+		);
+	}
 }
 
 /** One HTTP exchange with the endpoint. A refused connection resolves to status 0. */

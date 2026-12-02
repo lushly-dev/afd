@@ -16,6 +16,7 @@ import { genericOAuth } from 'better-auth/plugins/generic-oauth';
 import { organization } from 'better-auth/plugins/organization';
 import type { AccountDeletedV1, ServerAccountExportSliceV1 } from './account-lifecycle.js';
 import { membershipOf } from './binding.js';
+import type { ConnectedAgentProjectsHookV1 } from './connected-agents.js';
 import { invitationMailer, JOIN_INVITATION_MS } from './enrolment.js';
 import { createOrganizationHooks, type MemberRemovedV1 } from './hooks.js';
 import {
@@ -91,6 +92,8 @@ export interface LoamAuthConfig {
 	onAccountDeleted?: (event: AccountDeletedV1) => Promise<void> | void;
 	/** The host's account-export hook (D184, #2771): supplies personal server store + redacted journal entries. */
 	onAccountExport?: (userId: string) => Promise<ServerAccountExportSliceV1>;
+	/** The host's read-only connected-agent project visibility hook (#3845): resolves enterable projects and SPONSOR_PROJECT_LOST for owners. */
+	onConnectedAgentProjects?: ConnectedAgentProjectsHookV1;
 }
 
 /**
@@ -284,6 +287,9 @@ export function createLoamAuthOptions(config: LoamAuthConfig): BetterAuthOptions
 		...(config.onMemberRemoved ? { onMemberRemoved: config.onMemberRemoved } : {}),
 		...(config.onAccountDeleted ? { onAccountDeleted: config.onAccountDeleted } : {}),
 		...(config.onAccountExport ? { onAccountExport: config.onAccountExport } : {}),
+		...(config.onConnectedAgentProjects
+			? { onConnectedAgentProjects: config.onConnectedAgentProjects }
+			: {}),
 	};
 
 	return {

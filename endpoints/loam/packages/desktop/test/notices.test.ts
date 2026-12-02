@@ -15,10 +15,14 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { afterAll, describe, expect, it } from 'vitest';
 // Both builds' record writer (#3064), so a change to how it writes shows here, not first at `build:notices`.
 import { writeModuleRecord } from '../../copilot/scripts/module-record.mjs';
 import {
+	APPIMAGE_SYSTEM_NOTICES_FILE,
+	appImageBundledFiles,
 	dedupePackages,
 	isFirstPartyLicense,
 	LICENSE_TEXTS,
@@ -30,8 +34,12 @@ import {
 	type Package,
 	packageRootOf,
 	readModuleRecord,
+	referencedCommonLicenses,
+	renderAppImageSystemNotices,
 	renderNotices,
+	resolveDebianAppImagePackages,
 	resolveNotices,
+	resolveOwnerFromIndex,
 	rustCrates,
 	SUPPLEMENTS,
 } from '../scripts/notices.mjs';
@@ -443,5 +451,369 @@ describe('#2808: third-party notices', () => {
 		for (const supplement of all) {
 			expect(readFileSync(supplement.file, 'utf8')).toMatch(/Copyright \([cC]\)/);
 		}
+	});
+
+	it('#3838: scans bundled AppImage shared libraries, ELF helpers, AppRun and hooks, excluding Loam binaries, resources, and symlinks', () => {
+		const appDir = join(root, 'appimage-scan');
+		const linkedDir = join(root, 'appimage-linked-outside');
+		const elf = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]);
+		const writeBin = (rel: string, content: Buffer | string) => {
+			const full = join(appDir, rel);
+			mkdirSync(dirname(full), { recursive: true });
+			writeFileSync(full, content);
+		};
+		mkdirSync(linkedDir, { recursive: true });
+		writeFileSync(join(linkedDir, 'liboutside.so.1'), elf);
+		writeBin('AppRun', '#!/bin/sh\n');
+		writeBin('AppRun.wrapped', elf);
+		writeBin('usr/bin/loam-desktop', elf);
+		writeBin('usr/bin/xdg-dbus-proxy', elf);
+		writeBin('usr/lib/libgtk-3.so.0', elf);
+		writeBin('usr/lib/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so', elf);
+		writeBin('usr/libexec/webkit2gtk-4.1/WebKitWebProcess', elf);
+		writeBin('usr/lib/Loam/THIRD_PARTY_NOTICES.txt', 'notices');
+		writeBin('usr/lib/Loam/not-a-system-lib.so', elf);
+		writeBin('apprun-hooks/linuxdeploy-plugin-gtk.sh', '#!/bin/sh\n');
+		writeBin('usr/share/glib-2.0/schemas/gschemas.compiled', 'data');
+		// Use a directory junction on Windows (requires no elevated symlink privilege) and a file symlink on POSIX.
+		symlinkSync(
+			linkedDir,
+			join(appDir, 'usr/lib/linked-dir'),
+			process.platform === 'win32' ? 'junction' : 'dir'
+		);
+		if (process.platform !== 'win32') {
+			symlinkSync('libgtk-3.so.0', join(appDir, 'usr/lib/libgtk-3.so'));
+		}
+
+		expect(
+			appImageBundledFiles(appDir, {
+				ownBinaries: ['loam-desktop'],
+				excludeDirs: ['usr/lib/Loam'],
+			})
+		).toEqual([
+			'AppRun',
+			'AppRun.wrapped',
+			'apprun-hooks/linuxdeploy-plugin-gtk.sh',
+			'usr/bin/xdg-dbus-proxy',
+			'usr/lib/libgtk-3.so.0',
+			'usr/lib/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so',
+			'usr/libexec/webkit2gtk-4.1/WebKitWebProcess',
+		]);
+		expect(APPIMAGE_SYSTEM_NOTICES_FILE).toBe('APPIMAGE_SYSTEM_NOTICES.txt');
+		// Unreadable / missing scan root propagates instead of returning an empty list.
+		expect(() => appImageBundledFiles(join(root, 'does-not-exist'))).toThrow();
+	});
+
+	it('#3838: resolves Debian packages, bundler helpers, and referenced common-licenses, failing closed on ambiguity or gaps', () => {
+		const index = {
+			byPath: new Map<string, string | Set<string>>([
+				['/usr/lib/x86_64-linux-gnu/libgtk-3.so.0.2409.32', 'libgtk-3-0t64:amd64'],
+				['/lib/x86_64-linux-gnu/libglib-2.0.so.0', 'libglib2.0-0t64:amd64'],
+				['/usr/libexec/webkit2gtk-4.1/WebKitWebProcess', 'libwebkit2gtk-4.1-0:amd64'],
+			]),
+			byBasename: new Map([
+				[
+					'libgtk-3.so.0.2409.32',
+					[{ path: '/usr/lib/x86_64-linux-gnu/libgtk-3.so.0.2409.32', pkg: 'libgtk-3-0t64:amd64' }],
+				],
+				[
+					'plugin.so',
+					[
+						{ path: '/usr/lib/pkg-a/plugin.so', pkg: 'pkg-a:amd64' },
+						{ path: '/usr/lib/pkg-b/plugin.so', pkg: 'pkg-b:amd64' },
+					],
+				],
+			]),
+		};
+		expect(
+			resolveOwnerFromIndex('usr/lib/libgtk-3.so.0', index, {
+				multiarch: 'x86_64-linux-gnu',
+				exists: (p) => p === '/usr/lib/x86_64-linux-gnu/libgtk-3.so.0',
+				realpath: () => '/usr/lib/x86_64-linux-gnu/libgtk-3.so.0.2409.32',
+			})
+		).toBe('libgtk-3-0t64:amd64');
+		expect(
+			resolveOwnerFromIndex('usr/lib/libglib-2.0.so.0', index, {
+				multiarch: 'x86_64-linux-gnu',
+				exists: () => false,
+			})
+		).toBe('libglib2.0-0t64:amd64');
+		expect(
+			resolveOwnerFromIndex('usr/libexec/webkit2gtk-4.1/WebKitWebProcess', index, {
+				multiarch: 'x86_64-linux-gnu',
+				exists: () => false,
+			})
+		).toBe('libwebkit2gtk-4.1-0:amd64');
+		expect(
+			resolveOwnerFromIndex('usr/lib/libmystery.so.9', index, {
+				multiarch: 'x86_64-linux-gnu',
+				exists: () => false,
+			})
+		).toBeNull();
+		// Equally plausible competing owners must fail closed instead of picking lexicographically first.
+		expect(() =>
+			resolveOwnerFromIndex('usr/lib/plugin.so', index, {
+				multiarch: 'x86_64-linux-gnu',
+				exists: () => false,
+			})
+		).toThrow(/ambiguous Debian package ownership.*pkg-a:amd64, pkg-b:amd64/);
+
+		const sharedLgpl =
+			'Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\nSee /usr/share/common-licenses/LGPL-2.1 and /usr/share/common-licenses/GPL-2.\n';
+		expect(referencedCommonLicenses(sharedLgpl)).toEqual(['GPL-2', 'LGPL-2.1']);
+
+		const resolved = resolveDebianAppImagePackages(
+			[
+				'AppRun',
+				'AppRun.wrapped',
+				'apprun-hooks/linuxdeploy-plugin-gtk.sh',
+				'usr/lib/libgtk-3.so.0',
+				'usr/lib/libgdk-3.so.0',
+				'usr/lib/libglib-2.0.so.0',
+			],
+			{
+				queryOwner: (file) =>
+					file.includes('glib') ? 'libglib2.0-0t64:amd64' : 'libgtk-3-0t64:amd64',
+				queryMeta: (pkgId) =>
+					pkgId.startsWith('libglib')
+						? {
+								name: 'libglib2.0-0t64',
+								arch: 'amd64',
+								version: '2.80.0-6ubuntu3',
+								sourceName: 'glib2.0',
+								sourceVersion: '2.80.0-6ubuntu3',
+								homepage: 'https://www.gtk.org/',
+							}
+						: {
+								name: 'libgtk-3-0t64',
+								arch: 'amd64',
+								version: '3.24.41-4ubuntu1',
+								sourceName: 'gtk+3.0',
+								sourceVersion: '3.24.41-4ubuntu1',
+								homepage: 'https://www.gtk.org/',
+							},
+				readCopyright: (name) => ({ path: `/usr/share/doc/${name}/copyright`, text: sharedLgpl }),
+				readCommonLicense: (name) => ({
+					path: `/usr/share/common-licenses/${name}`,
+					text: `Full text of ${name}`,
+				}),
+			}
+		);
+		expect(resolved.map((p) => p.name)).toEqual([
+			'appimagekit-apprun',
+			'libglib2.0-0t64',
+			'libgtk-3-0t64',
+			'linuxdeploy-plugin-gtk',
+		]);
+		expect(resolved.find((p) => p.name === 'appimagekit-apprun')?.files).toEqual([
+			'AppRun',
+			'AppRun.wrapped',
+		]);
+		expect(resolved.find((p) => p.name === 'libgtk-3-0t64')?.files).toEqual([
+			'usr/lib/libgdk-3.so.0',
+			'usr/lib/libgtk-3.so.0',
+		]);
+
+		const rendered = renderAppImageSystemNotices({
+			product: 'Loam',
+			version: '0.1.0',
+			osRelease: 'Ubuntu 24.04 LTS',
+			arch: 'x64',
+			packages: resolved,
+		});
+		const renderedAgain = renderAppImageSystemNotices({
+			product: 'Loam',
+			version: '0.1.0',
+			osRelease: 'Ubuntu 24.04 LTS',
+			arch: 'x64',
+			packages: [...resolved].reverse(),
+		});
+		expect(rendered).toBe(renderedAgain);
+		expect(rendered).toContain('LGPL / GPL Corresponding Source and Library Replacement Notice');
+		expect(rendered).toContain('--appimage-extract');
+		expect(rendered).toContain('apt-get source');
+		expect(rendered).toContain('Source package: gtk+3.0 (3.24.41-4ubuntu1)');
+		expect(rendered).toContain('Bundled files: AppRun, AppRun.wrapped');
+		expect(rendered).toContain('Bundled files: apprun-hooks/linuxdeploy-plugin-gtk.sh');
+		expect(rendered).toContain('Full text of LGPL-2.1');
+		expect(rendered).toContain('Full text of GPL-2');
+		// Deduplicated texts: MIT (AppRun + gtk hook share [1]), sharedLgpl ([2]), GPL-2 ([3]), LGPL-2.1 ([4]).
+		expect(rendered).toContain('Notice texts (4)');
+		expect(rendered).toMatch(/\/usr\/share\/common-licenses\/LGPL-2\.1/);
+
+		// Unattributed bundled library or unknown hook fails closed.
+		expect(() =>
+			resolveDebianAppImagePackages(['usr/lib/libunknown.so.1', 'apprun-hooks/unknown.sh'], {
+				queryOwner: () => null,
+			})
+		).toThrow(/unattributed bundled file: usr\/lib\/libunknown\.so\.1/);
+
+		// Ambiguous ownership fails closed through resolveDebianAppImagePackages as well.
+		expect(() =>
+			resolveDebianAppImagePackages(['usr/lib/plugin.so'], {
+				queryOwner: (file) =>
+					resolveOwnerFromIndex(file, index, {
+						multiarch: 'x86_64-linux-gnu',
+						exists: () => false,
+					}),
+			})
+		).toThrow(/ambiguous Debian package ownership.*pkg-a:amd64, pkg-b:amd64/);
+
+		// Missing Debian copyright file fails closed.
+		expect(() =>
+			resolveDebianAppImagePackages(['usr/lib/libnocopy.so.1'], {
+				queryOwner: () => 'libnocopy:amd64',
+				queryMeta: () => ({
+					name: 'libnocopy',
+					arch: 'amd64',
+					version: '1.0',
+					sourceName: 'nocopy',
+					sourceVersion: '1.0',
+					homepage: null,
+				}),
+				readCopyright: () => null,
+			})
+		).toThrow(/missing Debian copyright file for package: libnocopy/);
+
+		// Missing referenced /usr/share/common-licenses/* text fails closed.
+		expect(() =>
+			resolveDebianAppImagePackages(['usr/lib/libmissingcommon.so.1'], {
+				queryOwner: () => 'libmissingcommon:amd64',
+				queryMeta: () => ({
+					name: 'libmissingcommon',
+					arch: 'amd64',
+					version: '1.0',
+					sourceName: 'missingcommon',
+					sourceVersion: '1.0',
+					homepage: null,
+				}),
+				readCopyright: () => ({
+					path: '/usr/share/doc/libmissingcommon/copyright',
+					text: 'Licensed under /usr/share/common-licenses/LGPL-9.9.',
+				}),
+				readCommonLicense: () => null,
+			})
+		).toThrow(/libmissingcommon references missing \/usr\/share\/common-licenses\/LGPL-9\.9/);
+	});
+
+	it('#3838: in-app notices viewer fetches meta and notices, filters text, and loads Rust std HTML in an empty-sandbox iframe', async () => {
+		const viewerDir = fileURLToPath(new URL('../src-tauri/notices-viewer', import.meta.url));
+		const html = readFileSync(join(viewerDir, 'index.html'), 'utf8');
+		const js = readFileSync(join(viewerDir, 'notices.js'), 'utf8');
+
+		// Verify the HTML pins a strict empty sandbox token list on the Rust std iframe and strict CSP meta.
+		expect(html).toMatch(/<iframe[^>]*id="frame-rust-std"[^>]*\bsandbox=""/);
+		expect(html).toContain("connect-src 'self'");
+		expect(html).not.toContain('ipc:');
+
+		// Build a minimal DOM from the exact ids declared in index.html and execute notices.js against mocked fetch.
+		type StubEl = {
+			id: string;
+			hidden: boolean;
+			textContent: string;
+			value: string;
+			src: string;
+			tabIndex: number;
+			attrs: Map<string, string>;
+			listeners: Map<string, ((event?: unknown) => void)[]>;
+			addEventListener(type: string, fn: (event?: unknown) => void): void;
+			setAttribute(k: string, v: string): void;
+			getAttribute(k: string): string | undefined;
+			focus(): void;
+			dispatch(type: string, event?: unknown): void;
+		};
+		const makeEl = (id: string, hidden = false): StubEl => ({
+			id,
+			hidden,
+			textContent: '',
+			value: '',
+			src: '',
+			tabIndex: 0,
+			attrs: new Map(),
+			listeners: new Map(),
+			addEventListener(type, fn) {
+				const list = this.listeners.get(type) ?? [];
+				list.push(fn);
+				this.listeners.set(type, list);
+			},
+			setAttribute(k, v) {
+				this.attrs.set(k, v);
+			},
+			getAttribute(k) {
+				return this.attrs.get(k);
+			},
+			focus() {},
+			dispatch(type, event) {
+				for (const fn of this.listeners.get(type) ?? []) fn(event);
+			},
+		});
+
+		const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1] as string);
+		const elements = new Map<string, StubEl>(
+			ids.map((id) => [
+				id,
+				makeEl(
+					id,
+					html.includes(`id="${id}"`) && new RegExp(`id="${id}"[^>]*\\bhidden\\b`).test(html)
+				),
+			])
+		);
+		const documentStub = {
+			documentElement: { dataset: { theme: 'system' } },
+			getElementById: (id: string) => elements.get(id) ?? null,
+		};
+		const fetchStub = async (url: string) => {
+			if (url === '/meta.json') {
+				return {
+					ok: true,
+					json: async () => ({
+						product: 'Loam',
+						version: '0.1.0',
+						files: { thirdParty: true, rustStd: true, appImage: true },
+					}),
+				};
+			}
+			if (url === '/notices/third-party.txt') {
+				return {
+					ok: true,
+					text: async () => 'Third-party notices for Loam 0.1.0\ntauri 2.12.7\nzod 4.0.0\n',
+				};
+			}
+			if (url === '/notices/appimage-system.txt') {
+				return {
+					ok: true,
+					text: async () => 'Bundled system library notices\nlibgtk-3-0t64\n',
+				};
+			}
+			return { ok: false, text: async () => '' };
+		};
+
+		const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+		runInNewContext(js, { document: documentStub, fetch: fetchStub });
+		await flush();
+
+		expect(elements.get('product-heading')?.textContent).toBe('Loam 0.1.0');
+		expect(elements.get('tab-appimage')?.hidden).toBe(false);
+		expect(elements.get('content-third-party')?.textContent).toContain('tauri 2.12.7');
+
+		// Filtering narrows visible lines and updates match status.
+		const searchInput = elements.get('search-input') as StubEl;
+		searchInput.value = 'zod';
+		searchInput.dispatch('input');
+		expect(elements.get('content-third-party')?.textContent).toBe('zod 4.0.0');
+		expect(elements.get('search-status')?.textContent).toBe('1 matching line');
+
+		// Switching to Rust Standard Library hides the text search bar and points the sandboxed iframe at /notices/rust-std.html.
+		elements.get('tab-rust-std')?.dispatch('click');
+		await flush();
+		expect(elements.get('search-bar')?.hidden).toBe(true);
+		expect(elements.get('frame-rust-std')?.hidden).toBe(false);
+		expect(elements.get('frame-rust-std')?.src).toBe('/notices/rust-std.html');
+
+		// Switching to Bundled System Libraries loads APPIMAGE_SYSTEM_NOTICES.txt.
+		searchInput.value = '';
+		elements.get('tab-appimage')?.dispatch('click');
+		await flush();
+		expect(elements.get('content-appimage')?.textContent).toContain('libgtk-3-0t64');
 	});
 });

@@ -984,11 +984,28 @@ fn p5_a3_a_key_file_reached_through_a_link_is_refused() {
 
 #[test]
 fn an_event_is_one_inert_statement() {
-    let script = event_script(&json!({ "stream": 1, "chunk": "</script><b>\u{2028}" }));
-    assert!(script.starts_with("window.dispatchEvent(new CustomEvent('loam:model',{detail:"));
-    for forbidden in ['<', '>', '\u{2028}'] {
+    let payload = json!({
+        "stream": 1,
+        "chunk": "</script><b>&\u{2028}\u{2029}",
+        "__proto__": { "polluted": true }
+    });
+    let script = event_script(&payload);
+    assert!(
+        script.starts_with(
+            "window.dispatchEvent(new CustomEvent('loam:model',{detail:JSON.parse(\"{"
+        )
+    );
+    assert!(!script.contains("{\"__proto__\""));
+    for forbidden in ['<', '>', '&', '\u{2028}', '\u{2029}'] {
         assert!(!script.contains(forbidden), "{forbidden:?}");
     }
+    let inner = script
+        .strip_prefix("window.dispatchEvent(new CustomEvent('loam:model',{detail:JSON.parse(")
+        .and_then(|rest| rest.strip_suffix(")}))"))
+        .expect("the fixed JSON.parse statement");
+    let text: String = serde_json::from_str(inner).unwrap();
+    let parsed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed, payload);
 }
 
 #[tokio::test]

@@ -11,18 +11,27 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+	chmodSync,
 	copyFileSync,
 	existsSync,
 	mkdirSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
 	writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildNotices, TAURI_CONFIG } from './build-notices.mjs';
+import { buildNotices, NOTICES_DIR, NOTICES_FILE, TAURI_CONFIG } from './build-notices.mjs';
+import {
+	APPIMAGE_SYSTEM_NOTICES_FILE,
+	appImageBundledFiles,
+	renderAppImageSystemNotices,
+	resolveDebianAppImagePackages,
+} from './notices.mjs';
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
 const SRC_TAURI = join(PACKAGE, 'src-tauri');
@@ -80,6 +89,14 @@ const SIGNING_ENV_VARS = [
 	'TAURI_SIGNING_PRIVATE_KEY',
 	'TAURI_SIGNING_PRIVATE_KEY_PATH',
 	'TAURI_SIGNING_PRIVATE_KEY_PASSWORD',
+	// AppImage / linuxdeploy-plugin-appimage signing & update-info env vars (#3838 review).
+	'SIGN',
+	'SIGN_KEY',
+	'LDAI_SIGN',
+	'LDAI_SIGN_KEY',
+	'LDAI_SIGN_ARGS',
+	'LDAI_UPDATE_INFORMATION',
+	'UPDATE_INFORMATION',
 ];
 const tauriEnv = { ...process.env };
 for (const key of SIGNING_ENV_VARS) {
@@ -144,9 +161,201 @@ function copyMatching(subDir, suffix) {
 	}
 }
 
+function findFilesNamed(dir, targetName) {
+	const found = [];
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		if (entry.isSymbolicLink()) continue;
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) found.push(...findFilesNamed(full, targetName));
+		else if (entry.name === targetName) found.push(full);
+	}
+	return found;
+}
+
+function readOsReleaseName() {
+	try {
+		const raw = readFileSync('/etc/os-release', 'utf8');
+		const match = /^PRETTY_NAME=(?:"([^"]+)"|(.+))$/m.exec(raw);
+		return (match?.[1] ?? match?.[2] ?? 'Ubuntu Linux').trim();
+	} catch {
+		return 'Ubuntu Linux';
+	}
+}
+
+function findCachedTool(prefixes) {
+	const dirs = [
+		process.env.XDG_CACHE_HOME ? join(process.env.XDG_CACHE_HOME, 'tauri') : '',
+		join(homedir(), '.cache', 'tauri'),
+	].filter(Boolean);
+	for (const dir of dirs) {
+		if (!existsSync(dir)) continue;
+		const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+			a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+		);
+		for (const entry of entries) {
+			if (!prefixes.some((prefix) => entry.name.startsWith(prefix))) continue;
+			const candidate = join(dir, entry.name);
+			if (
+				entry.isFile() ||
+				(entry.isSymbolicLink() && statSync(candidate, { throwIfNoEntry: false })?.isFile())
+			) {
+				return candidate;
+			}
+		}
+	}
+	return null;
+}
+
+function repackAppImage(originalAppImage, squashfsRoot, outAppImage, workDir) {
+	const appImageArch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+	const repackDir = join(workDir, 'repack');
+	mkdirSync(repackDir, { recursive: true });
+	const baseEnv = { ...tauriEnv };
+
+	const plugin = findCachedTool(['linuxdeploy-plugin-appimage']);
+	if (plugin) {
+		chmodSync(plugin, 0o755);
+		const attempt = spawnSync(plugin, ['--appdir', squashfsRoot], {
+			cwd: repackDir,
+			stdio: 'inherit',
+			env: {
+				...baseEnv,
+				APPIMAGE_EXTRACT_AND_RUN: '1',
+				ARCH: appImageArch,
+				OUTPUT: outAppImage,
+				NO_APPSTREAM: '1',
+			},
+		});
+		if (attempt.status === 0) {
+			if (existsSync(outAppImage)) {
+				chmodSync(outAppImage, 0o755);
+				return;
+			}
+			const built = readdirSync(repackDir).find((name) => name.endsWith('.AppImage'));
+			if (built) {
+				copyFileSync(join(repackDir, built), outAppImage);
+				chmodSync(outAppImage, 0o755);
+				return;
+			}
+		}
+	}
+
+	const appimagetool = findCachedTool(['appimagetool']) ?? 'appimagetool';
+	const toolAttempt = spawnSync(appimagetool, [squashfsRoot, outAppImage], {
+		cwd: repackDir,
+		stdio: 'inherit',
+		env: {
+			...baseEnv,
+			APPIMAGE_EXTRACT_AND_RUN: '1',
+			ARCH: appImageArch,
+			NO_APPSTREAM: '1',
+		},
+	});
+	if (toolAttempt.status === 0 && existsSync(outAppImage)) {
+		chmodSync(outAppImage, 0o755);
+		return;
+	}
+
+	// Fallback: reuse the Type 2 AppImage runtime prefix + fresh SquashFS payload.
+	const offsetEnv = { ...baseEnv };
+	delete offsetEnv.APPIMAGE_EXTRACT_AND_RUN;
+	const offsetRes = spawnSync(originalAppImage, ['--appimage-offset'], {
+		encoding: 'utf8',
+		env: offsetEnv,
+	});
+	const offset = Number.parseInt((offsetRes.stdout ?? '').trim(), 10);
+	if (offsetRes.status !== 0 || !Number.isFinite(offset) || offset <= 0) {
+		throw new Error(
+			`Unable to repack AppImage: neither linuxdeploy-plugin-appimage, appimagetool, nor --appimage-offset succeeded`
+		);
+	}
+	const squashImg = join(repackDir, 'payload.squashfs');
+	run('mksquashfs', [squashfsRoot, squashImg, '-root-owned', '-noappend', '-comp', 'gzip'], {
+		cwd: repackDir,
+	});
+	const runtimePrefix = readFileSync(originalAppImage).subarray(0, offset);
+	const squashPayload = readFileSync(squashImg);
+	writeFileSync(outAppImage, Buffer.concat([runtimePrefix, squashPayload]));
+	chmodSync(outAppImage, 0o755);
+}
+
+/**
+ * #3838: inspects the Linux AppImage's bundled system shared libraries and ELF helpers, generates
+ * `APPIMAGE_SYSTEM_NOTICES.txt` from Debian/Ubuntu package metadata and `/usr/share/doc/<pkg>/copyright`,
+ * writes it beside `THIRD_PARTY_NOTICES.txt` inside the AppImage (and into `dist-notices/`), and repacks.
+ */
+function addAppImageSystemNotices(stagedAppImage) {
+	const work = mkdtempSync(join(tmpdir(), 'loam-appimage-notices-'));
+	try {
+		const inputCopy = join(work, 'input.AppImage');
+		copyFileSync(stagedAppImage, inputCopy);
+		chmodSync(inputCopy, 0o755);
+		const extractEnv = { ...process.env };
+		delete extractEnv.APPIMAGE_EXTRACT_AND_RUN;
+		run(inputCopy, ['--appimage-extract'], { cwd: work, env: extractEnv });
+		const squashfsRoot = join(work, 'squashfs-root');
+		if (!existsSync(squashfsRoot)) {
+			throw new Error(`AppImage extraction produced no squashfs-root in ${work}`);
+		}
+		const thirdParty = findFilesNamed(squashfsRoot, NOTICES_FILE);
+		if (thirdParty.length !== 1) {
+			throw new Error(
+				`Expected exactly 1 ${NOTICES_FILE} inside AppImage, found ${thirdParty.length}`
+			);
+		}
+		const resourceDir = dirname(thirdParty[0]);
+		const resourceRel = relative(squashfsRoot, resourceDir);
+		const bundledFiles = appImageBundledFiles(squashfsRoot, {
+			ownBinaries: ['loam-desktop'],
+			excludeDirs: [resourceRel],
+		});
+		if (bundledFiles.length === 0) {
+			throw new Error('Expected AppImage to bundle system shared libraries, found none');
+		}
+		const packages = resolveDebianAppImagePackages(bundledFiles);
+		const text = renderAppImageSystemNotices({
+			product: TAURI_CONF.productName,
+			version: TAURI_CONF.version,
+			osRelease: readOsReleaseName(),
+			arch: process.arch,
+			packages,
+		});
+		writeFileSync(join(NOTICES_DIR, APPIMAGE_SYSTEM_NOTICES_FILE), text, 'utf8');
+		writeFileSync(join(resourceDir, APPIMAGE_SYSTEM_NOTICES_FILE), text, 'utf8');
+		console.log(
+			`AppImage system notices: ${packages.length} Debian/Ubuntu packages covering ${bundledFiles.length} bundled files (${Buffer.byteLength(text)} bytes)`
+		);
+
+		const repacked = join(work, 'repacked.AppImage');
+		repackAppImage(inputCopy, squashfsRoot, repacked, work);
+
+		// Verify the repacked AppImage extracts cleanly and carries the exact system notices beside THIRD_PARTY_NOTICES.txt.
+		const verifyDir = join(work, 'verify');
+		mkdirSync(verifyDir, { recursive: true });
+		const verifyCopy = join(verifyDir, 'verify.AppImage');
+		copyFileSync(repacked, verifyCopy);
+		chmodSync(verifyCopy, 0o755);
+		run(verifyCopy, ['--appimage-extract'], { cwd: verifyDir, env: extractEnv });
+		const verified = findFilesNamed(join(verifyDir, 'squashfs-root'), APPIMAGE_SYSTEM_NOTICES_FILE);
+		if (verified.length !== 1 || readFileSync(verified[0], 'utf8') !== text) {
+			throw new Error('Repacked AppImage verification failed for APPIMAGE_SYSTEM_NOTICES.txt');
+		}
+
+		copyFileSync(repacked, stagedAppImage);
+		chmodSync(stagedAppImage, 0o755);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
+}
+
 if (process.platform === 'linux') {
 	copyMatching('deb', '.deb');
 	copyMatching('appimage', '.AppImage');
+	const appImageName = readdirSync(OUT).find((name) => name.endsWith('.AppImage'));
+	if (!appImageName) {
+		throw new Error(`Expected staged .AppImage in ${OUT}`);
+	}
+	addAppImageSystemNotices(join(OUT, appImageName));
 } else if (process.platform === 'win32') {
 	copyMatching('msi', '.msi');
 } else if (process.platform === 'darwin') {

@@ -13,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { oauthProviderAuthServerMetadata } from '@better-auth/oauth-provider';
 import {
 	type AccountDeletedV1,
+	type ConnectedAgentProjectsHookV1,
 	createLoamAuthOptions,
 	drainPendingAccountCleanups,
 	type LoamOAuthConfig,
@@ -109,6 +110,8 @@ export interface HostProvider {
 	hearAccountExport(
 		hook: ((userId: string) => Promise<ServerAccountExportSliceV1>) | undefined
 	): void;
+	/** The server kernel's read-only connected-agent project visibility hook (#3845): resolves enterable projects and SPONSOR_PROJECT_LOST for owners. */
+	hearConnectedAgentProjects(hook: ConnectedAgentProjectsHookV1 | undefined): void;
 	/** Drain any pending `loam_account_cleanup` rows left by an interrupted deletion (D184, #2771). */
 	drainAccountCleanups(): Promise<{ drained: number; failed: number }>;
 	close(): void;
@@ -221,6 +224,7 @@ export async function openProvider(options: {
 		let removals: ((event: MemberRemovedV1) => Promise<void>) | undefined;
 		let accountDeleted: ((event: AccountDeletedV1) => Promise<void>) | undefined;
 		let accountExport: ((userId: string) => Promise<ServerAccountExportSliceV1>) | undefined;
+		let connectedAgentProjects: ConnectedAgentProjectsHookV1 | undefined;
 		const oauth = testOAuthConfig(options.testOAuth);
 		const authOptions = createLoamAuthOptions({
 			// Once per removal (A4): the server kernel's `agent-member-settle`, once it is open.
@@ -239,6 +243,8 @@ export async function openProvider(options: {
 					throw new Error('The server kernel is not open: account export is unavailable');
 				return accountExport(userId);
 			},
+			onConnectedAgentProjects: async (query) =>
+				connectedAgentProjects ? connectedAgentProjects(query) : undefined,
 			baseURL: `${shell}${identity.path}`,
 			secret: secrets.auth,
 			database,
@@ -267,6 +273,9 @@ export async function openProvider(options: {
 			},
 			hearAccountExport(hook) {
 				accountExport = hook;
+			},
+			hearConnectedAgentProjects(hook) {
+				connectedAgentProjects = hook;
 			},
 			drainAccountCleanups() {
 				return drainPendingAccountCleanups(

@@ -70,3 +70,72 @@ export function renderNotices(options: {
 	preamble?: string[];
 	sections: { title: string; packages: ResolvedPackage[] }[];
 }): string;
+
+export const APPIMAGE_SYSTEM_NOTICES_FILE: string;
+
+export interface AppImageBundlerHelper {
+	name: string;
+	version: string;
+	sourceName: string;
+	sourceVersion: string;
+	homepage?: string | null;
+	licenseFile: string;
+	copyrightPath: string;
+}
+
+export const APPIMAGE_BUNDLER_HELPERS: Record<string, AppImageBundlerHelper>;
+
+export interface DpkgOwnershipIndex {
+	byPath: Map<string, string | Set<string> | string[]>;
+	byBasename: Map<string, { path: string; pkg: string }[]>;
+}
+
+export interface DebianPackageMeta {
+	name: string;
+	arch: string;
+	version: string;
+	sourceName: string;
+	sourceVersion: string;
+	homepage: string | null;
+}
+
+export interface ResolvedDebianPackage extends DebianPackageMeta {
+	files: string[];
+	copyrightPath: string;
+	copyrightText: string;
+	commonLicenses: { path: string; text: string }[];
+}
+
+export function appImageBundledFiles(
+	appDir: string,
+	options?: { ownBinaries?: string[]; excludeDirs?: string[] }
+): string[];
+export function buildDpkgOwnershipIndex(options?: { dpkgInfoDir?: string }): DpkgOwnershipIndex;
+export function resolveOwnerFromIndex(
+	relPath: string,
+	index: DpkgOwnershipIndex,
+	options?: {
+		multiarch?: string;
+		exists?: (path: string) => boolean;
+		realpath?: (path: string) => string;
+	}
+): string | null;
+export function referencedCommonLicenses(copyrightText: string): string[];
+export function resolveDebianAppImagePackages(
+	files: string[],
+	options?: {
+		queryOwner?: (relPath: string) => string | null;
+		queryMeta?: (pkgId: string) => DebianPackageMeta | null;
+		readCopyright?: (name: string, arch: string) => { path: string; text: string } | null;
+		readCommonLicense?: (name: string) => { path: string; text: string } | null;
+		bundlerHelpers?: Record<string, AppImageBundlerHelper>;
+		licenseTexts?: string;
+	}
+): ResolvedDebianPackage[];
+export function renderAppImageSystemNotices(options: {
+	product: string;
+	version: string;
+	osRelease?: string;
+	arch?: string;
+	packages: ResolvedDebianPackage[];
+}): string;

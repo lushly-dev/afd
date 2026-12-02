@@ -17,6 +17,7 @@ import { DESKTOP_MCP_COMMANDS } from '@lushly-dev/loam-kernel/inbound';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type Desktop, openDesktop, pageText, storedText } from './harness';
 import {
+	assertWindowsOwnerOnlyDacl,
 	type Connection,
 	call,
 	connectionFile,
@@ -50,6 +51,7 @@ describe('P6-D6: inbound MCP', () => {
 		expect(connection.pid).toBeGreaterThan(0);
 		const mode = modeOf(desktop.data);
 		if (mode !== undefined) expect(mode).toBe(0o600);
+		else if (process.platform === 'win32') assertWindowsOwnerOnlyDacl(desktop.data);
 		expect(readdirSync(desktop.data).filter((name) => name.startsWith('inbound.json'))).toEqual([
 			'inbound.json',
 		]);

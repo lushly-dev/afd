@@ -33,7 +33,7 @@ import {
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as z from 'zod/mini';
-import { CONNECTED_AGENT_MODEL } from './connected-agents.js';
+import { CONNECTED_AGENT_MODEL, connectAgent } from './connected-agents.js';
 import { createMcpAuth, credentialsGate, providerKeys } from './mcp.js';
 import { CLIENT_ADDRESS_HEADER } from './options.js';
 import { createServerKernel } from './server.js';
@@ -1195,6 +1195,160 @@ describe("P3-E8: the server kernel's own calls and its construction (9.5)", () =
 		).map((column) => column.name);
 		expect(columns.join(' ')).not.toMatch(/token|secret|password/i);
 		expect(CONNECTED_AGENT_MODEL).toBe('loamConnectedAgent');
+	});
+
+	it('#3845: GET /loam/connected-agents uses onConnectedAgentProjects for owners alone, withholding non-enterable projects and signaling sponsorProjectLost', async () => {
+		const db = new DatabaseSync(':memory:');
+		const calls: unknown[] = [];
+		let hookMode: 'ok' | 'undefined' | 'throw' = 'ok';
+		const { auth: hookedAuth, people: hookedPeople } = await createTestProvider({
+			baseURL: `${ORIGIN}/api/auth`,
+			secret: 'c'.repeat(32),
+			database: db,
+			workspace: 'personal',
+			organization: { slug: 'acme', name: 'Acme' },
+			methods: ['passkey', 'password'],
+			send: async () => {},
+			people: [
+				{ email: 'olu@example.com', name: 'Olu', role: 'owner', password: PASSWORD },
+				{ email: 'bea@example.com', name: 'Bea', role: 'member', password: PASSWORD },
+				{ email: 'eve@example.com', name: 'Eve', role: 'member', password: PASSWORD },
+				{ email: 'out@example.com', name: 'Out', role: null, password: PASSWORD },
+			],
+			onConnectedAgentProjects(query) {
+				calls.push(query);
+				if (hookMode === 'throw') throw new Error('transient store failure');
+				if (hookMode === 'undefined') return undefined;
+				// Simulate: Olu can enter prj_open (and hook attempts to inject an unknown project id, which must be ignored);
+				// prj_bea_only is restricted to Bea; prj_gone no longer exists (so sponsor Bea lost access).
+				return Object.fromEntries(
+					query.agents.map((agent) => [
+						agent.id,
+						{
+							visible: ['prj_open', 'prj_injected'],
+							sponsorProjectLost: agent.projects.includes('prj_gone'),
+						},
+					])
+				);
+			},
+		});
+		const hookedAdapter = (await hookedAuth.$context).adapter as never;
+		const connected = await connectAgent(hookedAdapter, {
+			workspace: 'personal',
+			person: hookedPeople['bea@example.com'] as string,
+			client: {
+				id: 'https://client.example/meta.json',
+				name: 'Bea Client',
+				host: 'client.example',
+			},
+			scopes: ['openid'],
+		});
+		db.prepare('UPDATE loam_connected_agent SET access = ? WHERE agentId = ?').run(
+			JSON.stringify({ workspace: true, projects: ['prj_open', 'prj_bea_only', 'prj_gone'] }),
+			connected.id
+		);
+		const callAs = async (email: string) => {
+			const signedIn = await hookedAuth.handler(
+				new Request(`${ORIGIN}/api/auth/sign-in/email`, {
+					method: 'POST',
+					headers: {
+						origin: ORIGIN,
+						'content-type': 'application/json',
+						[CLIENT_ADDRESS_HEADER]: ADDRESS,
+					},
+					body: JSON.stringify({ email, password: PASSWORD }),
+				})
+			);
+			const cookie = (signedIn.headers.getSetCookie?.() ?? [])
+				.map((item) => item.split(';')[0])
+				.join('; ');
+			const response = await hookedAuth.handler(
+				new Request(`${ORIGIN}/api/auth/loam/connected-agents`, {
+					method: 'GET',
+					headers: { cookie, [CLIENT_ADDRESS_HEADER]: ADDRESS },
+				})
+			);
+			return {
+				status: response.status,
+				body: (await response.json().catch(() => null)) as unknown,
+			};
+		};
+
+		// Owner Olu sees enterable prj_open (never prj_injected or prj_bea_only or prj_gone), withheldProjects: 2, and sponsorProjectLost: true.
+		const oluAnswer = await callAs('olu@example.com');
+		expect(oluAnswer.status).toBe(200);
+		const oluRow = (
+			oluAnswer.body as {
+				agents: {
+					id: string;
+					scopes: string[];
+					access: { workspace: boolean; projects: string[] };
+					withheldProjects?: number;
+					sponsorProjectLost?: boolean;
+				}[];
+			}
+		).agents.find((each) => each.id === connected.id);
+		expect(oluRow).toMatchObject({
+			scopes: [],
+			access: { workspace: true, projects: ['prj_open'] },
+			withheldProjects: 2,
+			sponsorProjectLost: true,
+		});
+		expect(JSON.stringify(oluAnswer.body)).not.toContain('prj_bea_only');
+		expect(JSON.stringify(oluAnswer.body)).not.toContain('prj_gone');
+		expect(JSON.stringify(oluAnswer.body)).not.toContain('prj_injected');
+		expect(calls).toHaveLength(1);
+
+		// Non-owner member Eve never invokes the hook and sees no project ids and no sponsorProjectLost.
+		const eveAnswer = await callAs('eve@example.com');
+		expect(eveAnswer.status).toBe(200);
+		expect(calls).toHaveLength(1);
+		const eveRow = (
+			eveAnswer.body as {
+				agents: {
+					id: string;
+					access: { workspace: boolean; projects: string[] };
+					withheldProjects?: number;
+					sponsorProjectLost?: boolean;
+				}[];
+			}
+		).agents.find((each) => each.id === connected.id);
+		expect(eveRow).toMatchObject({
+			access: { workspace: true, projects: [] },
+			withheldProjects: 3,
+		});
+		expect(eveRow?.sponsorProjectLost).toBeUndefined();
+		expect(JSON.stringify(eveAnswer.body)).not.toContain('prj_open');
+
+		// Non-member Out is refused WORKSPACE_NOT_MEMBER and learns no project names.
+		const outAnswer = await callAs('out@example.com');
+		expect(outAnswer.status).toBe(403);
+		expect((outAnswer.body as { code?: string })?.code).toBe('WORKSPACE_NOT_MEMBER');
+		expect(JSON.stringify(outAnswer.body)).not.toContain('prj_open');
+
+		// When the hook returns undefined or throws, the endpoint fails closed and withholds all projects even for an owner.
+		for (const mode of ['undefined', 'throw'] as const) {
+			hookMode = mode;
+			const closedAnswer = await callAs('olu@example.com');
+			expect(closedAnswer.status, mode).toBe(200);
+			const closedRow = (
+				closedAnswer.body as {
+					agents: {
+						id: string;
+						access: { workspace: boolean; projects: string[] };
+						withheldProjects?: number;
+						sponsorProjectLost?: boolean;
+					}[];
+				}
+			).agents.find((each) => each.id === connected.id);
+			expect(closedRow, mode).toMatchObject({
+				access: { workspace: true, projects: [] },
+				withheldProjects: 3,
+			});
+			expect(closedRow?.sponsorProjectLost, mode).toBeUndefined();
+			expect(JSON.stringify(closedAnswer.body), mode).not.toContain('prj_open');
+		}
+		db.close();
 	});
 });
 
