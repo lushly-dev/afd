@@ -22,8 +22,10 @@ compile_error!(
 
 pub mod changes;
 pub mod cli;
+mod cli_gmail;
 pub mod commands;
 pub mod derive;
+pub mod derive_metadata;
 #[cfg(feature = "test-doubles")]
 pub mod doubles;
 pub mod drafts;

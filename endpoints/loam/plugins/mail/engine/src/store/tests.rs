@@ -19,6 +19,8 @@ fn header(provider_id: &str, subject: &str, flags: &[&str]) -> HeaderSeen {
         internal_date: Some(1_700_000_000_000),
         flags: flags.iter().map(ToString::to_string).collect(),
         header_block: format!("Subject: {subject}\r\n\r\n").into_bytes(),
+        metadata_only: false,
+        whole: None,
     }
 }
 
@@ -218,7 +220,8 @@ fn a_message_in_two_mailboxes_is_one_message_seen_twice() {
             new_messages: 1,
             added: 1,
             changed: 0,
-            unchanged: 0
+            unchanged: 0,
+            bodies_stored: 0,
         }
     );
     // The same header block and size under another mailbox's own id.
@@ -231,7 +234,8 @@ fn a_message_in_two_mailboxes_is_one_message_seen_twice() {
             new_messages: 0,
             added: 1,
             changed: 0,
-            unchanged: 0
+            unchanged: 0,
+            bodies_stored: 0,
         }
     );
     assert_eq!(rows(&store, "SELECT count(*) FROM message"), 1);
@@ -583,7 +587,8 @@ fn a_new_generation_closes_the_mailbox_and_matches_its_messages_again() {
             new_messages: 0,
             added: 2,
             changed: 0,
-            unchanged: 0
+            unchanged: 0,
+            bodies_stored: 0,
         }
     );
     assert_eq!(rows(&store, "SELECT count(*) FROM message"), 3);

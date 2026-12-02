@@ -3,6 +3,7 @@
 //! `compile_error!` in `crate`).
 
 pub mod config;
+pub mod gmail;
 pub mod http;
 pub mod imap;
 pub mod smtp;

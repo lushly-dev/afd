@@ -372,9 +372,10 @@ impl Failure {
 impl From<ProviderError> for Failure {
     fn from(error: ProviderError) -> Self {
         match error {
-            ProviderError::SignIn | ProviderError::NoCredential | ProviderError::Keychain => {
-                Self::Stop(SyncError::Provider(error))
-            }
+            ProviderError::SignIn
+            | ProviderError::NoCredential
+            | ProviderError::Keychain
+            | ProviderError::RateLimitExhausted(_) => Self::Stop(SyncError::Provider(error)),
             ProviderError::Refused(_) => Self::Mailbox(error),
             ProviderError::Unavailable(_)
             | ProviderError::Protocol(_)
@@ -641,21 +642,6 @@ async fn start(
             return restart(plan);
         }
         Since::Changes(changes) => {
-            // New mail, then the listed messages that are due another try.
-            let mut queue: VecDeque<String> = changes
-                .added
-                .into_iter()
-                .filter(|id| !shown.contains(id))
-                .collect();
-            let queued: HashSet<&String> = queue.iter().collect();
-            let mut due: Vec<String> = tried
-                .iter()
-                .filter(|(id, tried)| due(tried, now) && !queued.contains(id))
-                .map(|(id, _)| id.clone())
-                .collect();
-            // Newest first, for ids that are numbers.
-            due.sort_by(|a, b| (b.len(), b).cmp(&(a.len(), a)));
-            queue.extend(due);
             let (remaining, named) = match changes.gone {
                 // Only what the mailbox shows or awaits can leave it.
                 Gone::Named(ids) => (
@@ -666,6 +652,28 @@ async fn start(
                 ),
                 Gone::Remaining(ids) => (Some(ids), Vec::new()),
             };
+            let removed_set: HashSet<&str> = named.iter().map(String::as_str).collect();
+            // New mail, then the listed messages that are due another try (excluding
+            // any message that the same pass already reports removed).
+            let mut queue: VecDeque<String> = changes
+                .added
+                .into_iter()
+                .filter(|id| !shown.contains(id))
+                .collect();
+            let queued: HashSet<&String> = queue.iter().collect();
+            let mut due: Vec<String> = tried
+                .iter()
+                .filter(|(id, tried)| {
+                    due(tried, now)
+                        && !queued.contains(id)
+                        && !removed_set.contains(id.as_str())
+                        && remaining.as_ref().is_none_or(|rem| rem.contains(*id))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            // Newest first, for ids that are numbers.
+            due.sort_by(|a, b| (b.len(), b).cmp(&(a.len(), a)));
+            queue.extend(due);
             (
                 queue,
                 changes.cursor,
@@ -694,7 +702,7 @@ async fn start(
             let flags = if shown.is_empty() {
                 Vec::new()
             } else {
-                provider.flags().await?
+                provider.flags_for(&shown).await?
             };
             (
                 queue,
@@ -808,7 +816,8 @@ async fn headers(
     options: &Options,
     clock: &dyn Clock,
 ) -> Result<(), Failure> {
-    let limit = plan.batch(options.header_batch);
+    let provider = connection.provider().await?;
+    let limit = plan.batch(provider.header_batch_size(options.header_batch));
     let Stage::Headers { queue, .. } = &mut plan.stage else {
         return Ok(());
     };
@@ -816,8 +825,11 @@ async fn headers(
     let take = queue.len().min(limit);
     let batch: Vec<String> = queue.iter().take(take).cloned().collect();
     plan.asked = take;
-    let provider = connection.provider().await?;
-    let returned = provider.headers(&batch).await.map_err(Failure::of_batch)?;
+    let already_held = engine.with_store(|store| store.gmail_held_whole_ids(mailbox, &batch))?;
+    let returned = provider
+        .headers_with_held(&batch, &already_held)
+        .await
+        .map_err(Failure::of_batch)?;
     let now = clock.now();
     let arrived: HashSet<&str> = returned
         .iter()
@@ -835,13 +847,37 @@ async fn headers(
         })
         .collect();
     let validity = plan.validity.clone();
-    let outcome = engine.with_store(|store| {
-        let outcome = store.record_headers(mailbox, &validity, &returned, now)?;
+    let (outcome, set_aside) = engine.with_store(|store| {
+        let (outcome, set_aside) = match store.record_headers(mailbox, &validity, &returned, now) {
+            Ok(outcome) => (outcome, 0u64),
+            Err(StoreError::Conflict) => {
+                let mut combined = crate::store::BatchOutcome::default();
+                let mut set_aside = 0u64;
+                for seen in &returned {
+                    match store.record_headers(mailbox, &validity, std::slice::from_ref(seen), now)
+                    {
+                        Ok(one) => {
+                            combined.new_messages += one.new_messages;
+                            combined.added += one.added;
+                            combined.changed += one.changed;
+                            combined.unchanged += one.unchanged;
+                            combined.bodies_stored += one.bodies_stored;
+                        }
+                        Err(StoreError::Conflict) => set_aside += 1,
+                        Err(other) => return Err(other),
+                    }
+                }
+                (combined, set_aside)
+            }
+            Err(other) => return Err(other),
+        };
         store.record_not_returned(mailbox, &validity, &missing, now)?;
-        Ok(outcome)
+        Ok((outcome, set_aside))
     })?;
     plan.report.added += outcome.added;
     plan.report.changed += outcome.changed;
+    plan.report.bodies += outcome.bodies_stored;
+    plan.report.set_aside += set_aside;
     plan.report.not_returned += u64::try_from(missing.len()).unwrap_or(u64::MAX);
     for id in &missing {
         let tried = plan.tried.entry((*id).to_string()).or_insert(Tried {
@@ -901,12 +937,14 @@ async fn bodies(
     options: &Options,
     clock: &dyn Clock,
 ) -> Result<(), Failure> {
+    let supports_parts = connection.provider().await?.supports_parts();
     let Stage::Bodies { queue } = &mut plan.stage else {
         return Ok(());
     };
-    if queue
-        .front()
-        .is_some_and(|(_, _, size)| *size > options.whole_limit)
+    if supports_parts
+        && queue
+            .front()
+            .is_some_and(|(_, _, size)| *size > options.whole_limit)
     {
         return in_parts(engine, connection, plan, clock).await;
     }
@@ -923,7 +961,7 @@ async fn bodies(
         if take > 0
             && (take >= limit
                 || bytes + size > options.body_batch_bytes
-                || *size > options.whole_limit)
+                || (supports_parts && *size > options.whole_limit))
         {
             break;
         }
@@ -1098,8 +1136,28 @@ async fn repairs(
         let mut fetched: Vec<(String, &'static str, Vec<u8>)> = Vec::new();
         let header_ids = ids("header");
         if !header_ids.is_empty() {
-            for seen in provider.headers(&header_ids).await? {
-                fetched.push((seen.provider_id, "header", seen.header_block));
+            if !provider.supports_parts() && plan.row.header_only {
+                // Upgraded Gmail SPAM/TRASH message: `part = 'header'` holds the
+                // raw RFC 5322 header block, not metadata JSON.
+                for message in provider.messages(&header_ids).await? {
+                    let header_block =
+                        crate::derive_metadata::extract_header_block(&message.bytes).to_vec();
+                    fetched.push((message.provider_id, "header", header_block));
+                }
+            } else {
+                for seen in provider.headers(&header_ids).await? {
+                    if !seen.metadata_only {
+                        fetched.push((seen.provider_id, "header", seen.header_block));
+                    }
+                }
+            }
+        }
+        let metadata_ids = ids("metadata");
+        if !metadata_ids.is_empty() {
+            for seen in provider.headers(&metadata_ids).await? {
+                if seen.metadata_only {
+                    fetched.push((seen.provider_id, "metadata", seen.header_block));
+                }
             }
         }
         let whole_ids = ids("whole");
@@ -1110,10 +1168,9 @@ async fn repairs(
         }
         // A part of a message held in parts, asked for one message at a time.
         let mut places: Vec<(String, String, Vec<u8>)> = Vec::new();
-        for refetch in wanted
-            .iter()
-            .filter(|refetch| refetch.part != "header" && refetch.part != "whole")
-        {
+        for refetch in wanted.iter().filter(|refetch| {
+            refetch.part != "header" && refetch.part != "metadata" && refetch.part != "whole"
+        }) {
             for part in provider
                 .parts(&refetch.provider_id, std::slice::from_ref(&refetch.part))
                 .await?

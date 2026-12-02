@@ -795,7 +795,7 @@ impl Store {
     /// # Errors
     /// When the database or log refuses.
     pub fn reply_headers(&self, message_id: i64) -> Result<Option<ReplyHeaders>, StoreError> {
-        let raw = match self.read_part(MessageId(message_id), "header") {
+        let raw = match self.read_header_block(MessageId(message_id)) {
             Ok(bytes) => bytes,
             Err(StoreError::NotFound(_)) => return Ok(None),
             Err(error) => return Err(error),

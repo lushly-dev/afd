@@ -273,8 +273,39 @@ pub struct HeaderSeen {
     pub internal_date: Option<i64>,
     /// The flags or labels seen.
     pub flags: Vec<String>,
-    /// The header block, exactly as returned.
+    /// The header block, exactly as returned; or, when `metadata_only` is
+    /// true, canonical JSON of Gmail's metadata headers
+    /// ([`crate::derive_metadata::MetadataHeader`]).
     pub header_block: Vec<u8>,
+    /// True when `header_block` holds Gmail metadata headers by name/value
+    /// rather than a raw RFC 5322 header block (section 5.5).
+    pub metadata_only: bool,
+    /// Whole message bytes fetched alongside headers (Gmail raw form), stored
+    /// and derived in the same transaction so sync never fetches twice.
+    pub whole: Option<Vec<u8>>,
+}
+
+impl HeaderSeen {
+    /// Builds an IMAP [`HeaderSeen`] (raw header block, no inline whole body).
+    #[must_use]
+    pub fn from_imap(
+        provider_id: String,
+        reported_size: u64,
+        internal_date: Option<i64>,
+        flags: Vec<String>,
+        header_block: Vec<u8>,
+    ) -> Self {
+        Self {
+            provider_id,
+            provider_thread: None,
+            reported_size,
+            internal_date,
+            flags,
+            header_block,
+            metadata_only: false,
+            whole: None,
+        }
+    }
 }
 
 /// Which bytes of a message a [`PartSeen`] holds.
@@ -333,6 +364,8 @@ pub struct BatchOutcome {
     pub changed: u64,
     /// Messages seen again as they were.
     pub unchanged: u64,
+    /// Whole bodies newly stored in `held` during this header batch (Gmail).
+    pub bodies_stored: u64,
 }
 
 /// A mailbox's counts (the specification's section 5.7).
@@ -709,7 +742,8 @@ impl Store {
     ///
     /// # Errors
     /// [`StoreError::ValidityMismatch`] when `validity` is not the mailbox's
-    /// generation.
+    /// generation, and [`StoreError::Conflict`] when an inline whole body
+    /// disagrees with bytes already held for that message.
     pub fn record_headers(
         &mut self,
         mailbox: MailboxId,
@@ -720,23 +754,58 @@ impl Store {
         // The log first: a file with no row is harmless, a row with no file is not.
         let blocks: Vec<&[u8]> = batch
             .iter()
+            .filter(|seen| !seen.header_block.is_empty())
             .map(|seen| seen.header_block.as_slice())
             .collect();
-        let blobs = self.log.put_all(&blocks)?;
+        let blobs = if blocks.is_empty() {
+            Vec::new()
+        } else {
+            self.log.put_all(&blocks)?
+        };
+        let whole_slices: Vec<&[u8]> = batch
+            .iter()
+            .filter_map(|seen| seen.whole.as_deref())
+            .collect();
+        let whole_blobs = if whole_slices.is_empty() {
+            Vec::new()
+        } else {
+            self.log.put_all(&whole_slices)?
+        };
+        let mut all_blobs = Vec::with_capacity(blobs.len() + whole_blobs.len());
+        all_blobs.extend_from_slice(&blobs);
+        all_blobs.extend_from_slice(&whole_blobs);
         // On the disk before any row says they are held.
-        self.log.make_durable(&blobs)?;
+        if !all_blobs.is_empty() {
+            self.log.make_durable(&all_blobs)?;
+        }
         self.ensure_index()?;
         let transaction = self.connection.transaction()?;
         check_validity(&transaction, mailbox, validity)?;
+        let (account_id, provider): (i64, String) = transaction.one(
+            "SELECT account.id, account.provider
+             FROM mailbox JOIN account ON account.id = mailbox.account_id
+             WHERE mailbox.id = ?1",
+            [mailbox.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         let mut outcome = BatchOutcome::default();
         let mut touched = derived::Touched::new(derived::rebuild_cursor(&transaction)?);
-        for (seen, blob) in batch.iter().zip(blobs) {
-            record_header(
+        let mut blob_iter = blobs.into_iter();
+        let mut whole_iter = whole_blobs.into_iter();
+        for seen in batch {
+            let blob = (!seen.header_block.is_empty())
+                .then(|| blob_iter.next())
+                .flatten();
+            let whole_blob = seen.whole.as_ref().and_then(|_| whole_iter.next());
+            sync::record_header(
                 &transaction,
                 mailbox,
+                account_id,
+                &provider,
                 validity,
                 seen,
                 blob,
+                whole_blob,
                 now,
                 &mut outcome,
                 &mut touched,
@@ -776,14 +845,47 @@ impl Store {
         // A message held in parts that gains one is read before the
         // transaction opens, with the part in its place.
         let mut gaining = self.bodies_gaining(parts)?;
+        // A metadata-only Gmail message fetched whole (e.g. when opened) also
+        // gains its real raw header block in `held` (`part = 'header'`).
+        let mut raw_headers: Vec<Option<&[u8]>> = Vec::with_capacity(parts.len());
+        let mut raw_header_slices: Vec<&[u8]> = Vec::new();
+        for part in parts {
+            let needs_header = part.place == Place::Whole
+                && self
+                    .connection
+                    .query_row(
+                        "SELECT 1 FROM held WHERE message_id = ?1 AND part = 'header'",
+                        [part.message.0],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_none();
+            if needs_header {
+                let hdr = crate::derive_metadata::extract_header_block(part.bytes);
+                raw_headers.push(Some(hdr));
+                raw_header_slices.push(hdr);
+            } else {
+                raw_headers.push(None);
+            }
+        }
         let bytes: Vec<&[u8]> = parts.iter().map(|part| part.bytes).collect();
         let blobs = self.log.put_all(&bytes)?;
-        self.log.make_durable(&blobs)?;
+        let header_blobs = if raw_header_slices.is_empty() {
+            Vec::new()
+        } else {
+            self.log.put_all(&raw_header_slices)?
+        };
+        let mut all_blobs = Vec::with_capacity(blobs.len() + header_blobs.len());
+        all_blobs.extend_from_slice(&blobs);
+        all_blobs.extend_from_slice(&header_blobs);
+        self.log.make_durable(&all_blobs)?;
         self.ensure_index()?;
         let transaction = self.connection.transaction()?;
         let mut touched = derived::Touched::new(derived::rebuild_cursor(&transaction)?);
         let mut gained = Vec::new();
-        for (part, blob) in parts.iter().zip(&blobs) {
+        let mut header_blob_iter = header_blobs.into_iter();
+        for ((part, blob), raw_header) in parts.iter().zip(&blobs).zip(raw_headers) {
+            let header_blob = raw_header.and_then(|_| header_blob_iter.next());
             let exists: Option<i64> = transaction
                 .one(
                     "SELECT id FROM message WHERE id = ?1",
@@ -822,6 +924,27 @@ impl Store {
                             "DELETE FROM body_missing WHERE message_id = ?1",
                             [part.message.0],
                         )?;
+                        if let (Some(hdr_bytes), Some(hdr_blob)) = (raw_header, header_blob) {
+                            transaction.run(
+                                "INSERT INTO held (message_id, part, kind, blob, size)
+                                 VALUES (?1, 'header', 'header', ?2, ?3)
+                                 ON CONFLICT (message_id, part) DO NOTHING",
+                                params![
+                                    part.message.0,
+                                    hdr_blob.as_bytes().as_slice(),
+                                    size_of(hdr_bytes)
+                                ],
+                            )?;
+                            if !touched.awaits_rebuild(part.message.0) {
+                                derived::derive_header(
+                                    &transaction,
+                                    part.message.0,
+                                    &derive::header_fields(hdr_bytes),
+                                    None,
+                                    &mut touched,
+                                )?;
+                            }
+                        }
                     }
                     if part.place == Place::Whole && !touched.awaits_rebuild(part.message.0) {
                         derived::derive_body(
@@ -979,6 +1102,48 @@ impl Store {
         read_part_readonly_on(&self.connection, &self.log, message, place)
     }
 
+    /// Reads a message's header fields from its raw header block (`part = 'header'`)
+    /// when held, or else from its Gmail metadata headers (`part = 'metadata'`,
+    /// section 5.5).
+    ///
+    /// # Errors
+    /// [`StoreError::NotFound`] when neither headers nor metadata are held, or
+    /// the underlying log/store error.
+    pub fn read_header_fields(
+        &self,
+        message: MessageId,
+    ) -> Result<derive::HeaderFields, StoreError> {
+        match self.read_part(message, "header") {
+            Ok(block) => Ok(derive::header_fields(&block)),
+            Err(StoreError::NotFound(_)) => {
+                let meta = self.read_part(message, "metadata")?;
+                Ok(crate::derive_metadata::metadata_header_fields(&meta))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Reads a message's raw header block (`part = 'header'`) when held, or
+    /// synthesizes an in-memory RFC 5322 header block from its stored Gmail
+    /// metadata headers (`part = 'metadata'`) for header-only messages.
+    ///
+    /// # Errors
+    /// [`StoreError::NotFound`] when neither headers nor metadata are held, or
+    /// the underlying log/store error.
+    pub fn read_header_block(&self, message: MessageId) -> Result<Vec<u8>, StoreError> {
+        match self.read_part(message, "header") {
+            Ok(block) => Ok(block),
+            Err(StoreError::NotFound(_)) => {
+                let meta = self.read_part(message, "metadata")?;
+                let headers =
+                    serde_json::from_slice::<Vec<crate::derive_metadata::MetadataHeader>>(&meta)
+                        .unwrap_or_default();
+                Ok(crate::derive_metadata::metadata_header_block(&headers))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// A mailbox's counts.
     ///
     /// # Errors
@@ -1074,96 +1239,8 @@ fn check_validity(
     }
 }
 
-/// Records one header of a batch inside the batch's transaction.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one call site; a struct would only rename the batch"
-)]
-fn record_header(
-    transaction: &Transaction<'_>,
-    mailbox: MailboxId,
-    validity: &str,
-    seen: &HeaderSeen,
-    blob: BlobId,
-    now: i64,
-    outcome: &mut BatchOutcome,
-    touched: &mut derived::Touched,
-) -> Result<(), StoreError> {
-    let hash = blob.as_bytes().as_slice();
-    let created = transaction.run(
-        "INSERT INTO message (header_hash, reported_size, first_seen_at, received_at)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (header_hash, reported_size) DO NOTHING",
-        params![hash, sql_size(seen.reported_size), now, seen.internal_date],
-    )?;
-    let message: i64 = transaction.one(
-        "SELECT id FROM message WHERE header_hash = ?1 AND reported_size = ?2",
-        params![hash, sql_size(seen.reported_size)],
-        |row| row.get(0),
-    )?;
-    if created > 0 {
-        outcome.new_messages += 1;
-        transaction.run(
-            "INSERT INTO held (message_id, part, kind, blob, size)
-             VALUES (?1, 'header', 'header', ?2, ?3)",
-            params![message, hash, size_of(&seen.header_block)],
-        )?;
-        if !touched.awaits_rebuild(message) {
-            derived::derive_header(
-                transaction,
-                message,
-                &derive::header_fields(&seen.header_block),
-                touched,
-            )?;
-        }
-    }
-
-    let flags = flags_json(&seen.flags);
-    let current: Option<(i64, i64, String, Option<String>)> = transaction
-        .one(
-            "SELECT id, message_id, flags, provider_thread FROM observation
-             WHERE mailbox_id = ?1 AND validity = ?2 AND provider_id = ?3 AND ended_at IS NULL",
-            params![mailbox.0, validity, seen.provider_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()?;
-    match current {
-        Some((_, same, ref had, ref thread))
-            if same == message && *had == flags && *thread == seen.provider_thread =>
-        {
-            outcome.unchanged += 1;
-        }
-        Some((previous, shown, ..)) => {
-            transaction.run(
-                "UPDATE observation SET ended_at = ?2, ended_by = 'superseded' WHERE id = ?1",
-                params![previous, now],
-            )?;
-            observe(transaction, mailbox, validity, seen, message, &flags, now)?;
-            senders::observed(transaction, mailbox.0, message, touched)?;
-            outcome.changed += 1;
-            // The provider's id may now name another message, and the flags
-            // decide what is unread.
-            if shown != message {
-                derived::touch_place(transaction, mailbox.0, shown, touched)?;
-            }
-            derived::touch_place(transaction, mailbox.0, message, touched)?;
-        }
-        None => {
-            observe(transaction, mailbox, validity, seen, message, &flags, now)?;
-            senders::observed(transaction, mailbox.0, message, touched)?;
-            outcome.added += 1;
-            derived::touch_place(transaction, mailbox.0, message, touched)?;
-        }
-    }
-    transaction.run(
-        "DELETE FROM unreturned WHERE mailbox_id = ?1 AND validity = ?2 AND provider_id = ?3",
-        params![mailbox.0, validity, seen.provider_id],
-    )?;
-    Ok(())
-}
-
 /// Writes a new current observation and the change that announces it.
-fn observe(
+pub(super) fn observe(
     transaction: &Transaction<'_>,
     mailbox: MailboxId,
     validity: &str,

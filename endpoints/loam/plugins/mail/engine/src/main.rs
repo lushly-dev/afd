@@ -8,9 +8,12 @@ use afd::CommandRegistry;
 use loam_mail::cli::{Caller, Runner, Tty};
 use loam_mail::engine::Engine;
 use loam_mail::home::Home;
-use loam_mail::provider::ProviderError;
+use loam_mail::provider::gmail::{
+    GmailConnector, GmailEndpoint, RefusingGmailConnector, parse_stored_credential,
+};
 use loam_mail::provider::imap::{Credentials, Endpoint, ICLOUD_NAMES, ImapConnector};
 use loam_mail::provider::smtp::{SmtpEndpoint, SmtpSender};
+use loam_mail::provider::{Connector, ProviderError, RouterConnector};
 use loam_mail::secrets::{Keychain, Secrets, account_key};
 
 fn main() -> ExitCode {
@@ -33,7 +36,7 @@ fn main() -> ExitCode {
 
     let home = Home::resolve(|name| std::env::var(name).ok()).ok();
 
-    let (secrets, imap_endpoint, smtp_endpoint, unsubscribe_poster, transport_tag) =
+    let (secrets, imap_endpoint, smtp_endpoint, gmail_endpoint, unsubscribe_poster, transport_tag) =
         match build_transport(is_meta) {
             Ok(transport) => transport,
             Err(problem) => {
@@ -56,8 +59,26 @@ fn main() -> ExitCode {
             Err(_) => Err(ProviderError::Keychain),
         }
     });
+    let gmail_sign_in_endpoint = gmail_endpoint.clone();
+    let gmail: Arc<dyn Connector> = match gmail_endpoint {
+        Some(endpoint) => {
+            let gmail_keychain = Arc::clone(&secrets);
+            Arc::new(GmailConnector::new(endpoint, move |account| {
+                let key = account_key(&account.provider, &account.address);
+                match gmail_keychain.get(&key) {
+                    Ok(Some(raw)) => parse_stored_credential(&raw),
+                    Ok(None) => Err(ProviderError::NoCredential),
+                    Err(_) => Err(ProviderError::Keychain),
+                }
+            }))
+        }
+        None => Arc::new(RefusingGmailConnector),
+    };
+    let router = RouterConnector::new()
+        .with("icloud", Arc::new(icloud))
+        .with("gmail", gmail);
     let mut engine = Engine::new(home.clone())
-        .with_connector(Arc::new(icloud))
+        .with_connector(Arc::new(router))
         .with_secrets(Arc::clone(&secrets))
         .with_transport_tag(transport_tag)
         // A change run at the terminal stops after the batch in hand on Ctrl-C.
@@ -174,12 +195,13 @@ fn main() -> ExitCode {
     };
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr().lock();
-    match loam_mail::cli::run_on(
+    match loam_mail::cli::run_on_with_gmail(
         &args,
         &registry,
         runner,
         caller,
         secrets.as_ref(),
+        gmail_sign_in_endpoint.as_ref(),
         &mut out,
         &mut err,
     ) {
@@ -197,6 +219,7 @@ type Transport = (
     Arc<dyn Secrets>,
     Endpoint,
     Option<SmtpEndpoint>,
+    Option<GmailEndpoint>,
     Option<Arc<dyn loam_mail::provider::http::UnsubscribePoster>>,
     String,
 );
@@ -205,7 +228,7 @@ type Transport = (
 /// honours `LOAM_MAIL_TEST_SECRETS` + `LOAM_MAIL_TEST_ENDPOINTS` (both or
 /// neither; loopback IP literals only; never silently falling back on empty or
 /// non-UTF-8 values). Without `test-doubles`, ignores both variables and always
-/// uses the real keychain and iCloud endpoints.
+/// uses the real keychain and iCloud/Gmail endpoints.
 fn build_transport(is_meta: bool) -> Result<Transport, String> {
     #[cfg(feature = "test-doubles")]
     if !is_meta
@@ -222,6 +245,7 @@ fn build_transport(is_meta: bool) -> Result<Transport, String> {
             .endpoints
             .smtp
             .map(|addr| SmtpEndpoint::plain(addr.ip().to_string(), addr.port()));
+        let gmail = config.endpoints.gmail.map(GmailEndpoint::loopback);
         let poster: Arc<dyn loam_mail::provider::http::UnsubscribePoster> =
             match config.endpoints.http {
                 Some(addr) => Arc::new(loam_mail::provider::http::HttpsPoster::for_test_endpoint(
@@ -229,7 +253,14 @@ fn build_transport(is_meta: bool) -> Result<Transport, String> {
                 )),
                 None => Arc::new(loam_mail::doubles::config::RefusingPoster),
             };
-        return Ok((Arc::new(config.secrets), imap, smtp, Some(poster), tag));
+        return Ok((
+            Arc::new(config.secrets),
+            imap,
+            smtp,
+            gmail,
+            Some(poster),
+            tag,
+        ));
     }
     #[cfg(not(feature = "test-doubles"))]
     let _ = is_meta;
@@ -237,6 +268,7 @@ fn build_transport(is_meta: bool) -> Result<Transport, String> {
         Arc::new(Keychain),
         Endpoint::icloud(),
         Some(SmtpEndpoint::icloud()),
+        Some(GmailEndpoint::Google),
         None,
         "real".to_string(),
     ))

@@ -248,7 +248,13 @@ async fn fetch_in(
         return Err(FetchError::Moved);
     }
     let id = std::slice::from_ref(&place.provider_id);
-    match wanted {
+    // M20 applies to IMAP alone (section 5.5): a provider without part-fetching
+    // (Gmail) always fetches the whole raw message regardless of size.
+    let effective = match wanted {
+        Wanted::InParts if !provider.supports_parts() => &Wanted::Whole,
+        other => other,
+    };
+    match effective {
         Wanted::Whole => {
             let mut found = provider.messages(id).await?;
             found

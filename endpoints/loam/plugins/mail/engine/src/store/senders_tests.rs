@@ -101,6 +101,8 @@ fn header(number: u32, from: &str, fields: &[&str]) -> HeaderSeen {
         internal_date: Some(BASE + i64::from(number) * DAY),
         flags: Vec::new(),
         header_block: block.into_bytes(),
+        metadata_only: false,
+        whole: None,
     }
 }
 
@@ -551,7 +553,7 @@ fn a_reply_derived_again_without_what_it_answered_leaves_that_sender_unanswered(
     header.recipients.clear();
     let transaction = mail.store.connection.transaction().unwrap();
     let mut touched = derived::Touched::new(None);
-    derived::derive_header(&transaction, reply.0, &header, &mut touched).unwrap();
+    derived::derive_header(&transaction, reply.0, &header, None, &mut touched).unwrap();
     derived::settle(&transaction, &touched, NOW).unwrap();
     transaction.commit().unwrap();
     assert_eq!(mail.row("alice@example.org").unwrap().answered, 0);

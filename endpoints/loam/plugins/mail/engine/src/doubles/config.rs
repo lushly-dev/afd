@@ -91,6 +91,9 @@ pub struct TestEndpoints {
     /// Optional scripted HTTP one-click unsubscribe target on loopback (plain TCP).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<EndpointAddr>,
+    /// Optional scripted Gmail API + OAuth token server on loopback (plain HTTP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gmail: Option<EndpointAddr>,
 }
 
 /// Validated socket addresses from [`TestEndpoints`].
@@ -102,6 +105,8 @@ pub struct ValidatedEndpoints {
     pub smtp: Option<SocketAddr>,
     /// Optional loopback socket address for one-click HTTP unsubscribe.
     pub http: Option<SocketAddr>,
+    /// Optional loopback socket address for the scripted Gmail API double.
+    pub gmail: Option<SocketAddr>,
 }
 
 impl TestEndpoints {
@@ -140,7 +145,16 @@ impl TestEndpoints {
             Some(addr) => Some(addr.validated("http")?),
             None => None,
         };
-        Ok(ValidatedEndpoints { imap, smtp, http })
+        let gmail = match &self.gmail {
+            Some(addr) => Some(addr.validated("gmail")?),
+            None => None,
+        };
+        Ok(ValidatedEndpoints {
+            imap,
+            smtp,
+            http,
+            gmail,
+        })
     }
 }
 
@@ -362,8 +376,12 @@ impl TestDoubleConfig {
                 _ => secrets_path.to_path_buf(),
             }
         });
+        let gmail_part = self
+            .endpoints
+            .gmail
+            .map_or_else(String::new, |a| format!(";gmail={a}"));
         format!(
-            "test-doubles:imap={};smtp={smtp};http={http};secrets={}",
+            "test-doubles:imap={};smtp={smtp};http={http}{gmail_part};secrets={}",
             self.endpoints.imap,
             secrets.display()
         )

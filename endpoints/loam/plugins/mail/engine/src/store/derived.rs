@@ -177,10 +177,15 @@ pub(super) fn rebuild_cursor(connection: &Connection) -> Result<Option<i64>, Sto
 
 /// Derives what a message's headers say: its row, its thread, and its
 /// document for the index.
+///
+/// `gmail_thread` carries `(account_id, provider_thread)` when called from
+/// `record_header` before the new observation row is inserted, so live sync
+/// and `mail-rebuild` compute the exact same Gmail thread keys (section 5.5).
 pub(super) fn derive_header(
     transaction: &Transaction<'_>,
     message: i64,
     header: &HeaderFields,
+    gmail_thread: Option<(i64, &str)>,
     touched: &mut Touched,
 ) -> Result<(), StoreError> {
     let (first_seen, received_at): (i64, Option<i64>) = transaction.one(
@@ -196,8 +201,48 @@ pub(super) fn derive_header(
         _ => received,
     };
 
-    // The message joins every thread that it names or that names it (5.6).
-    // When that is more than one, they were one thread all along.
+    // Gmail threads are Gmail's own (`provider_thread`, section 5.5); IMAP
+    // joins every thread the message names or that names it (section 5.6).
+    let mut gmail_keys: Vec<derive::ThreadKey> = Vec::new();
+    {
+        let mut stmt = transaction.prepare_cached(
+            "SELECT DISTINCT mailbox.account_id, observation.provider_thread
+             FROM observation
+             JOIN mailbox ON mailbox.id = observation.mailbox_id
+             JOIN account ON account.id = mailbox.account_id
+             WHERE observation.message_id = ?1
+               AND account.provider = 'gmail'
+               AND observation.provider_thread IS NOT NULL
+               AND observation.provider_thread <> ''",
+        )?;
+        let rows = stmt.query_map([message], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (account_id, thread_id) = row?;
+            let key = derive::thread_key(&format!("gmail:{account_id}:{thread_id}"));
+            if !gmail_keys.contains(&key) {
+                gmail_keys.push(key);
+            }
+        }
+    }
+    if let Some((account_id, thread_id)) = gmail_thread
+        && !thread_id.is_empty()
+    {
+        let key = derive::thread_key(&format!("gmail:{account_id}:{thread_id}"));
+        if !gmail_keys.contains(&key) {
+            gmail_keys.push(key);
+        }
+    }
+    let effective_keys: &[derive::ThreadKey] = if gmail_keys.is_empty() {
+        &header.keys
+    } else {
+        &gmail_keys
+    };
+
+    // The message joins every thread that it names or that names it (5.6),
+    // or its Gmail provider thread (5.5). When that is more than one, they
+    // were one thread all along.
     let mut found: BTreeSet<i64> = BTreeSet::new();
     let had: Option<(i64, String)> = transaction
         .one(
@@ -212,7 +257,7 @@ pub(super) fn derive_header(
         // A derivation that reads the sender otherwise moves the message.
         touched.senders.insert(sender);
     }
-    for key in &header.keys {
+    for key in effective_keys {
         let named: Option<i64> = transaction
             .one(
                 "SELECT thread_id FROM thread_key WHERE key = ?1",
@@ -236,7 +281,7 @@ pub(super) fn derive_header(
     for loser in found.iter().copied().filter(|other| *other != thread) {
         merge(transaction, loser, thread, touched)?;
     }
-    for key in &header.keys {
+    for key in effective_keys {
         transaction.run(
             "INSERT INTO thread_key (key, thread_id) VALUES (?1, ?2)
              ON CONFLICT (key) DO UPDATE SET thread_id = excluded.thread_id",
@@ -954,12 +999,13 @@ impl Store {
     }
 
     /// Reads a message back from the log and parses it: the whole message
-    /// when it is held, or its parts held, else its headers.
+    /// when it is held, or its parts held, else its headers (or Gmail metadata
+    /// headers for header-only mailboxes).
     ///
     /// # Errors
     /// [`StoreError::NotFound`] when not even the headers are held.
     pub fn open_message(&self, message: MessageId) -> Result<Opened, StoreError> {
-        let header = derive::header_fields(&self.read_part(message, "header")?);
+        let header = self.read_header_fields(message)?;
         let body = self.body_of(message)?;
         Ok(Opened { header, body })
     }
@@ -1059,8 +1105,8 @@ impl Store {
         &self,
         message: i64,
     ) -> Result<(HeaderFields, Option<BodyFields>), StoreError> {
-        let header = match self.read_part(MessageId(message), "header") {
-            Ok(block) => derive::header_fields(&block),
+        let header = match self.read_header_fields(MessageId(message)) {
+            Ok(fields) => fields,
             Err(error) if unreadable(&error) => HeaderFields {
                 unparsed: Some("the headers could not be read from the log"),
                 ..HeaderFields::default()
@@ -1093,7 +1139,7 @@ impl Store {
         if touched.awaits_rebuild(message) {
             return Ok(());
         }
-        derive_header(&transaction, message, &header, &mut touched)?;
+        derive_header(&transaction, message, &header, None, &mut touched)?;
         if let Some(body) = body {
             derive_body(&transaction, message, body, &mut touched)?;
         }
@@ -1151,7 +1197,7 @@ impl Store {
         let transaction = self.connection.transaction()?;
         let mut touched = Touched::new(None);
         for (message, header, body) in derived {
-            derive_header(&transaction, message, &header, &mut touched)?;
+            derive_header(&transaction, message, &header, None, &mut touched)?;
             if let Some(body) = body {
                 derive_body(&transaction, message, body, &mut touched)?;
             }
@@ -1223,7 +1269,7 @@ impl Store {
         // Nothing awaits this rebuild inside its own batch.
         let mut touched = Touched::new(None);
         for (message, header, body) in derived {
-            derive_header(&transaction, message, &header, &mut touched)?;
+            derive_header(&transaction, message, &header, None, &mut touched)?;
             if let Some(body) = body {
                 derive_body(&transaction, message, body, &mut touched)?;
             }

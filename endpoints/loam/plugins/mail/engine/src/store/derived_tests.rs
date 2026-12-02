@@ -73,6 +73,8 @@ fn seen(number: u32, subject: &str, references: &[u32]) -> HeaderSeen {
         internal_date: Some(BASE + i64::from(number) * DAY),
         flags: Vec::new(),
         header_block: block(number, subject, references),
+        metadata_only: false,
+        whole: None,
     }
 }
 

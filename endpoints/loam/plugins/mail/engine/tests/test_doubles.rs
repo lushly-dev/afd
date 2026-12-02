@@ -206,6 +206,7 @@ mod with_feature {
                 host: "127.0.0.1".to_string(),
                 port: 10080,
             }),
+            gmail: None,
         };
         assert!(valid.validate().is_ok());
     }
@@ -980,6 +981,91 @@ mod with_feature {
         assert!(
             stderr.contains("different transport configuration"),
             "expected transport mismatch refusal, got: {stderr}"
+        );
+    }
+
+    #[test]
+    fn ft14_gmail_endpoint_validation_transport_tag_and_cli_omission_refusal() {
+        // Non-loopback gmail endpoint is refused.
+        let non_loopback = TestEndpoints {
+            imap: EndpointAddr {
+                host: "127.0.0.1".to_string(),
+                port: 10143,
+            },
+            smtp: None,
+            http: None,
+            gmail: Some(EndpointAddr {
+                host: "8.8.8.8".to_string(),
+                port: 8443,
+            }),
+        };
+        assert!(non_loopback.validate().is_err());
+
+        // Loopback gmail endpoint validates and changes transport_tag.
+        let dir = tempfile::tempdir().unwrap();
+        let secrets_path = dir.path().join("secrets.json");
+        let with_gmail = TestEndpoints {
+            imap: EndpointAddr {
+                host: "127.0.0.1".to_string(),
+                port: 10143,
+            },
+            smtp: None,
+            http: None,
+            gmail: Some(EndpointAddr {
+                host: "127.0.0.1".to_string(),
+                port: 18080,
+            }),
+        };
+        let validated = with_gmail.validate().unwrap();
+        let cfg = TestDoubleConfig {
+            secrets: FileSecrets::new(&secrets_path),
+            endpoints: validated,
+        };
+        assert!(cfg.transport_tag().contains("gmail=127.0.0.1:18080"));
+
+        // When `gmail` is omitted from test endpoints, `cli::run_on_with_gmail(..., None, ...)`
+        // refuses Gmail OAuth sign-in immediately without touching Google or storing secrets,
+        // even when a Google OAuth client file is present.
+        let client_path = dir.path().join("gmail-client.json");
+        std::fs::write(
+            &client_path,
+            r#"{"installed":{"client_id":"cid","client_secret":"csec","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token"}}"#,
+        )
+        .unwrap();
+        let secrets = Arc::new(FileSecrets::new(&secrets_path));
+        let engine = Arc::new(
+            Engine::new(Some(Home::at(dir.path().join("home"))))
+                .with_connector(Arc::new(loam_mail::provider::gmail::RefusingGmailConnector))
+                .with_secrets(Arc::clone(&secrets) as Arc<dyn Secrets>),
+        );
+        let registry = loam_mail::registry(&engine).unwrap();
+        let mut person = ApproveWithPassword(String::new());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = loam_mail::cli::run_on_with_gmail(
+            &[
+                "mail-account-add".to_string(),
+                r#"{"provider":"gmail","address":"alice@gmail.com"}"#.to_string(),
+            ],
+            &registry,
+            &loam_mail::cli::Local(&registry),
+            Caller::Terminal(&mut person),
+            secrets.as_ref(),
+            None,
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_ne!(code, EXIT_OK);
+        let stderr = String::from_utf8_lossy(&err);
+        assert!(
+            stderr.contains("LOAM_MAIL_TEST_ENDPOINTS"),
+            "expected test-doubles refusal, got: {stderr}"
+        );
+        assert_eq!(
+            secrets
+                .get(&account_key("gmail", "alice@gmail.com"))
+                .unwrap(),
+            None
         );
     }
 }

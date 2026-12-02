@@ -7,11 +7,14 @@
 //! with [`Provider::open_to_change`], and only an operation does
 //! ([`crate::operate`]).
 
+pub mod gmail;
 pub mod http;
 pub mod imap;
 pub mod smtp;
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 
@@ -35,6 +38,11 @@ pub enum ProviderError {
     /// The provider's rate or quota limit (`PROVIDER_LIMIT`). Worth trying
     /// again later.
     Limit(&'static str),
+    /// The provider rate-limited requests continuously past the pass's
+    /// bounded backoff ceiling with no request answered in between
+    /// (`PROVIDER_UNAVAILABLE`, section 5.5). Ends the pass without further
+    /// retries.
+    RateLimitExhausted(&'static str),
     /// The provider refused a request: a mailbox it will not open, for one.
     Refused(&'static str),
     /// The provider said something the engine cannot read.
@@ -51,7 +59,7 @@ impl ProviderError {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::Unavailable(_) | Self::Limit(_) | Self::Protocol(_)
+            Self::Unavailable(_) | Self::Limit(_) | Self::RateLimitExhausted(_) | Self::Protocol(_)
         )
     }
 }
@@ -64,6 +72,9 @@ impl fmt::Display for ProviderError {
             Self::Keychain => write!(f, "the keychain refused to give the account's sign-in"),
             Self::Unavailable(what) => write!(f, "the provider could not be reached: {what}"),
             Self::Limit(what) => write!(f, "the provider's limit was reached: {what}"),
+            Self::RateLimitExhausted(what) => {
+                write!(f, "the provider rate-limited requests for too long: {what}")
+            }
             Self::Refused(what) => write!(f, "the provider refused: {what}"),
             Self::Protocol(what) => write!(f, "the provider's reply could not be read: {what}"),
             Self::TooDeep => write!(f, "the provider's reply nests deeper than the engine reads"),
@@ -242,10 +253,45 @@ pub trait Provider: Send {
     /// The flags or labels of every message the open mailbox holds.
     async fn flags(&mut self) -> Result<Vec<FlagsSeen>, ProviderError>;
 
+    /// The flags or labels of the messages in `shown` (already recorded in the
+    /// open mailbox) when resuming a stopped first sync. IMAP fetches every
+    /// message's flags in one request via [`Provider::flags`]; Gmail fetches
+    /// only the messages in `shown`.
+    async fn flags_for(
+        &mut self,
+        _shown: &HashSet<String>,
+    ) -> Result<Vec<FlagsSeen>, ProviderError> {
+        self.flags().await
+    }
+
+    /// Whether this provider supports fetching large messages in MIME parts
+    /// (M20: true for IMAP, false for Gmail, which always fetches whole raw
+    /// messages regardless of size).
+    fn supports_parts(&self) -> bool {
+        true
+    }
+
+    /// Preferred header batch size for this provider, given the sync options'
+    /// default.
+    fn header_batch_size(&self, default: usize) -> usize {
+        default
+    }
+
     /// The headers of the messages `ids` names. A message the provider does
     /// not return is left out; that is not an error (the specification's
     /// section 5.4).
     async fn headers(&mut self, ids: &[String]) -> Result<Vec<HeaderSeen>, ProviderError>;
+
+    /// Like [`Provider::headers`], with the set of provider IDs whose whole
+    /// body is already held for this account so Gmail can fetch `format=minimal`
+    /// instead of downloading `format=raw` again for additional labels.
+    async fn headers_with_held(
+        &mut self,
+        ids: &[String],
+        _already_held: &HashSet<String>,
+    ) -> Result<Vec<HeaderSeen>, ProviderError> {
+        self.headers(ids).await
+    }
 
     /// The whole of each message `ids` names, with the same rule.
     async fn messages(&mut self, ids: &[String]) -> Result<Vec<Fetched>, ProviderError>;
@@ -358,4 +404,44 @@ pub trait Provider: Send {
 pub trait Connector: Send + Sync {
     /// Connects to `account`'s provider and signs in.
     async fn connect(&self, account: &AccountRow) -> Result<Box<dyn Provider>, ProviderError>;
+}
+
+/// Dispatches [`Connector::connect`] by `account.provider` (`"icloud"`,
+/// `"gmail"`, ...).
+#[derive(Default)]
+pub struct RouterConnector {
+    routes: HashMap<String, Arc<dyn Connector>>,
+}
+
+impl fmt::Debug for RouterConnector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RouterConnector")
+            .field("providers", &self.routes.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl RouterConnector {
+    /// Creates an empty router.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers `connector` for `provider` (e.g. `"icloud"` or `"gmail"`).
+    #[must_use]
+    pub fn with(mut self, provider: impl Into<String>, connector: Arc<dyn Connector>) -> Self {
+        self.routes.insert(provider.into(), connector);
+        self
+    }
+}
+
+#[async_trait]
+impl Connector for RouterConnector {
+    async fn connect(&self, account: &AccountRow) -> Result<Box<dyn Provider>, ProviderError> {
+        let Some(connector) = self.routes.get(&account.provider) else {
+            return Err(ProviderError::Refused("unsupported provider"));
+        };
+        connector.connect(account).await
+    }
 }
