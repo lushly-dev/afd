@@ -47,6 +47,18 @@ pub fn write_tls(dir: &Path, kit: &TestIdp) {
     std::fs::write(tls.join("cert.pem"), server.certificate_pem()).unwrap();
     std::fs::write(tls.join("key.pem"), server.private_key_pem()).unwrap();
     std::fs::write(tls.join("client-ca.pem"), kit.ca().certificate_pem()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, mode) in [
+            (tls.clone(), 0o700),
+            (tls.join("cert.pem"), 0o644),
+            (tls.join("key.pem"), 0o600),
+            (tls.join("client-ca.pem"), 0o644),
+        ] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
 }
 
 /// `[http.tls]` with the files of [`write_tls`] and `client_auth`.

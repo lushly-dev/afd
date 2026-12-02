@@ -324,6 +324,7 @@ describe("violet-data-grid role=grid and roving focus (#510)", () => {
     selectionMode?: "none" | "single" | "multiple";
     rowCount?: number;
     virtualize?: boolean;
+    stickyHeader?: boolean;
     height?: number;
   }): Promise<VioletDataGrid> {
     document.body.innerHTML = `<button id="before" type="button">Before</button>`;
@@ -352,6 +353,7 @@ describe("violet-data-grid role=grid and roving focus (#510)", () => {
     target.focusMode = options.focusMode;
     target.selectionMode = options.selectionMode ?? "multiple";
     target.virtualize = options.virtualize ?? false;
+    target.stickyHeader = options.stickyHeader ?? false;
     if (options.height) {
       grid.style.display = "block";
       grid.style.height = `${options.height}px`;
@@ -820,6 +822,7 @@ describe("violet-data-grid role=grid and roving focus (#510)", () => {
       selectionMode: "multiple",
       rowCount: 60,
       virtualize: true,
+      stickyHeader: true,
       height: 160,
     });
     const scroll = scroller(grid);
@@ -845,6 +848,12 @@ describe("violet-data-grid role=grid and roving focus (#510)", () => {
     expect(stopsAfterScroll[0]).toBe(headerTarget(grid, "name"));
     expect(stopsAfterScroll[1]?.matches("violet-checkbox.selection-checkbox")).toBe(true);
     expect(stopsAfterScroll[2]?.id).toBe("after");
+    // Focusing the sticky header and visible body stop did not scroll back to row-0 or an off-screen overscan row (#3522).
+    expect(grid.shadowRoot!.querySelector('td[data-row-id="row-0"]')).toBeNull();
+    expect(scroll.scrollTop).toBeGreaterThanOrEqual(1_150);
+    const bodyRowId =
+      stopsAfterScroll[1]?.closest("td")?.getAttribute("data-selection-row-id") ?? "";
+    expect(Number(bodyRowId.replace("row-", ""))).toBeGreaterThanOrEqual(37);
 
     // With sticky headers enabled, Tabbing from #before keeps scrollTop intact and lands on the
     // visible scrolled-to body checkbox without jumping back into overscan or row-0.
@@ -897,6 +906,68 @@ describe("violet-data-grid role=grid and roving focus (#510)", () => {
       expect(lastCheckbox).not.toBeNull();
       expect(focused(grid)).toBe(lastCheckbox);
     });
+  });
+
+  it("syncs virtualized row-mode body Tab stops when focusing a non-sticky header jumps scrollTop (#3522)", async () => {
+    const grid = await renderInteractiveGrid({
+      focusMode: "row",
+      selectionMode: "multiple",
+      rowCount: 60,
+      virtualize: true,
+      stickyHeader: false,
+      height: 160,
+    });
+    const scroll = scroller(grid);
+
+    scroll.scrollTop = 1_200;
+    scroll.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => {
+      expect(grid.shadowRoot!.querySelector('td[data-row-id="row-0"]')).toBeNull();
+      expect(
+        grid.shadowRoot!.querySelector('tbody violet-checkbox.selection-checkbox[tabindex="0"]'),
+      ).not.toBeNull();
+    });
+
+    (document.getElementById("before") as HTMLButtonElement).focus();
+    await userEvent.tab();
+    expect(focused(grid)).toBe(headerTarget(grid, "name"));
+    const scrollTopAfterHeaderFocus = scroll.scrollTop;
+
+    await userEvent.tab();
+    const bodyStop = focused(grid);
+    expect(bodyStop?.matches("violet-checkbox.selection-checkbox")).toBe(true);
+    const bodyRowId = bodyStop?.closest("td")?.getAttribute("data-selection-row-id") ?? "";
+    if (scrollTopAfterHeaderFocus < 100 || scroll.scrollTop < 100) {
+      expect(bodyRowId).toBe("row-0");
+      expect(scroll.scrollTop).toBeLessThan(100);
+    } else {
+      expect(scroll.scrollTop).toBeGreaterThanOrEqual(1_150);
+      expect(Number(bodyRowId.replace("row-", ""))).toBeGreaterThanOrEqual(37);
+    }
+
+    await userEvent.tab();
+    expect(document.activeElement?.id).toBe("after");
+
+    // Simulate browser focus-scroll moving scrollTop to 0 ahead of the async scroll event
+    // (run last, with focus on #after, so WebKit's deferred scrollRectToVisible cannot fight
+    // a subsequent scrollTop=1200): header focus must sync the virtualizer and flush FAST's
+    // template queue synchronously before the next Tab runs ahead of requestAnimationFrame.
+    scroll.scrollTop = 1_200;
+    scroll.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => {
+      expect(grid.shadowRoot!.querySelector('td[data-row-id="row-0"]')).toBeNull();
+      expect(
+        grid.shadowRoot!.querySelector('tbody violet-checkbox.selection-checkbox[tabindex="0"]'),
+      ).not.toBeNull();
+    });
+
+    scroll.scrollTop = 0;
+    headerTarget(grid, "name").focus();
+    expect(
+      grid.shadowRoot!.querySelector(
+        'td[data-selection-row-id="row-0"] violet-checkbox.selection-checkbox[tabindex="0"]',
+      ),
+    ).not.toBeNull();
   });
 
   it("keeps the virtualized row-mode Tab stop inside viewport bounds for overscan-focused and tall rows (#3758)", async () => {

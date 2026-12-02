@@ -35,8 +35,15 @@ pub fn pinned_jwks(kit: &TestIdp) -> Value {
 
 /// Write [`pinned_jwks`] to `<dir>/gateway/jwks.json`.
 pub fn write_keys(dir: &std::path::Path, kit: &TestIdp) {
-    std::fs::create_dir_all(dir.join("gateway")).unwrap();
-    std::fs::write(dir.join("gateway/jwks.json"), pinned_jwks(kit).to_string()).unwrap();
+    let gateway_dir = dir.join("gateway");
+    std::fs::create_dir_all(&gateway_dir).unwrap();
+    let keys = gateway_dir.join("jwks.json");
+    std::fs::write(&keys, pinned_jwks(kit).to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        super::set_mode(&gateway_dir, 0o700);
+        super::set_mode(&keys, 0o644);
+    }
 }
 
 /// How a test's gateway connects.

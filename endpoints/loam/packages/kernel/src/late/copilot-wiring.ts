@@ -10,7 +10,6 @@ import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ConfirmationRecordV1, NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
-import { appCallGranted } from '../call-grant.js';
 import { INTERNAL_COMMANDS } from '../commands.js';
 import type { CopilotConfirmationCardV1, CopilotParts } from '../copilot/commands.js';
 import type { CopilotTurnLimitsV1 } from '../copilot/types.js';
@@ -335,37 +334,6 @@ export function mountOf(
 		named: owner.named === true,
 		deployerText: base && desc ? `${base} ${desc}` : base || desc,
 	};
-}
-
-/**
- * The confirmed run's re-check of its caller (phase 4's 7.2, phase 5's 7.5): an app calls its own commands, and a
- * mounted callee's under its `calls` grant, the port's own rule, read live (B7). Undefined when it still may.
- */
-export const badCaller = (
-	apps: AppsRuntime,
-	caller: string | undefined,
-	owner: string,
-	command: string
-): string | undefined =>
-	caller === undefined || caller === owner || callsGranted(apps, caller, command)
-		? undefined
-		: `'${caller}' may not call it`;
-
-/** An app's call to another app's command (7.5, 9.1): the `apps` registry's own rule, read live (B7). */
-export function callsGranted(apps: AppsRuntime, caller: string, command: string): boolean {
-	const detail = apps.detail(caller);
-	let calls: ReturnType<AppsRuntime['port']>['manifest']['calls'];
-	try {
-		calls = apps.port(caller).manifest.calls;
-	} catch {
-		return false;
-	}
-	const granted = new Set(
-		detail.success
-			? (detail.data?.grants ?? []).filter((each) => each.served).map((each) => each.name)
-			: []
-	);
-	return appCallGranted(apps.owners.get(command), command, caller, granted, calls);
 }
 
 /** Shell reads whose result lists a mounted catalog: its servers' names, descriptions and schemas (B1). */

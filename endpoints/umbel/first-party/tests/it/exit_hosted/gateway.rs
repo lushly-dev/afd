@@ -154,12 +154,16 @@ async fn gateway_mode_on_a_pinned_channel() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("umbel.toml"), config(&kit)).unwrap();
     hosted::write_files(dir.path(), &kit);
-    std::fs::create_dir_all(dir.path().join("gateway")).unwrap();
-    std::fs::write(
-        dir.path().join("gateway/jwks.json"),
-        pinned_jwks(&kit).to_string(),
-    )
-    .unwrap();
+    let gateway_dir = dir.path().join("gateway");
+    let keys = gateway_dir.join("jwks.json");
+    std::fs::create_dir_all(&gateway_dir).unwrap();
+    std::fs::write(&keys, pinned_jwks(&kit).to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gateway_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     for (path, text) in super::documents()
         .into_iter()
         .filter(|(path, _)| path.starts_with("spaces/alpha"))

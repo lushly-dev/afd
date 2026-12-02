@@ -133,6 +133,143 @@ describe('registries and exposure', () => {
 		}
 	});
 
+	it('flushes pending view-state and event projections before workspace-export snapshots (#3617)', async () => {
+		const store = new MemoryAdapter();
+		const realBatch = store.batch.bind(store);
+		let holdProjection = false;
+		let releaseProjection!: () => void;
+		let projectionBlocked!: () => void;
+		const blocked = new Promise<void>((resolve) => {
+			projectionBlocked = resolve;
+		});
+		store.batch = async (ops) => {
+			if (holdProjection && ops.some((op) => op.path.startsWith('/event_meta/'))) {
+				holdProjection = false;
+				projectionBlocked();
+				await new Promise<void>((resolve) => {
+					releaseProjection = resolve;
+				});
+			}
+			return realBatch(ops);
+		};
+		const exported: {
+			started: boolean;
+			meta: { lastProjectedJournalSeq?: number } | null;
+			layout: { value?: LayoutStateV0 } | null;
+		} = {
+			started: false,
+			meta: null,
+			layout: null,
+		};
+		const { kernel: k, journal } = await kernel({
+			store,
+			localWorkspace: {
+				persistence: Promise.resolve('persistent'),
+				async export() {
+					exported.started = true;
+					exported.meta = await store.get('event_meta', 'personal');
+					exported.layout = await store.get('settings', 'loam.layout');
+					return { filename: 'loam-workspace.json', records: 1 };
+				},
+			},
+		});
+
+		expect((await k.call('layout-set', { sidebar: { open: false } })).success).toBe(true);
+		holdProjection = true;
+		expect((await k.call('shell-info-get')).success).toBe(true);
+		await blocked;
+
+		const exporting = k.call('workspace-export');
+		// Wait a real turn while event_meta projection is held so export would already have run
+		// with the stale lastProjectedJournalSeq if bus.catchUp() were not awaited.
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(exported.started).toBe(false);
+
+		releaseProjection();
+		expect((await exporting).success).toBe(true);
+		const lastSeq = (await journal.read()).at(-1)?.seq;
+		expect(lastSeq).toBeGreaterThan(0);
+		expect(exported.meta?.lastProjectedJournalSeq).toBe(lastSeq);
+		expect(exported.layout?.value?.sidebar.open).toBe(false);
+		expect(await store.get('event_meta', 'personal')).toEqual(exported.meta);
+	});
+
+	it('fails workspace-export with WORKSPACE_EXPORT_FAILED if catching up projections fails (#3617)', async () => {
+		const store = new MemoryAdapter();
+		const realBatch = store.batch.bind(store);
+		let failProjection = false;
+		store.batch = async (ops) => {
+			if (failProjection && ops.some((op) => op.path.startsWith('/event_meta/'))) {
+				throw new Error('projection write failed');
+			}
+			return realBatch(ops);
+		};
+		let exportCalled = false;
+		const { kernel: k } = await kernel({
+			store,
+			localWorkspace: {
+				persistence: Promise.resolve('persistent'),
+				async export() {
+					exportCalled = true;
+					return { filename: 'loam-workspace.json', records: 1 };
+				},
+			},
+		});
+
+		failProjection = true;
+		expect((await k.call('shell-info-get')).success).toBe(true);
+		const result = await k.call('workspace-export');
+		expect(result.success).toBe(false);
+		expect(result.error?.code).toBe('WORKSPACE_EXPORT_FAILED');
+		expect(result.error?.retryable).toBe(true);
+		expect(exportCalled).toBe(false);
+	});
+
+	it('fails workspace-export with WORKSPACE_EXPORT_FAILED if flushing view-state reports failures (#3617)', async () => {
+		const store = new MemoryAdapter();
+		const realBatch = store.batch.bind(store);
+		const realCreate = store.create.bind(store);
+		const realUpdate = store.update.bind(store);
+		let failSettingsWrite = false;
+		store.batch = async (ops) => {
+			if (failSettingsWrite && ops.some((op) => op.path.startsWith('/settings'))) {
+				throw new Error('settings batch failed');
+			}
+			return realBatch(ops);
+		};
+		store.create = async (collection, data) => {
+			if (failSettingsWrite && collection === 'settings') {
+				throw new Error('settings create failed');
+			}
+			return realCreate(collection, data);
+		};
+		store.update = async (collection, id, data) => {
+			if (failSettingsWrite && collection === 'settings') {
+				throw new Error('settings update failed');
+			}
+			return realUpdate(collection, id, data);
+		};
+		let exportCalled = false;
+		const { kernel: k } = await kernel({
+			store,
+			localWorkspace: {
+				persistence: Promise.resolve('persistent'),
+				async export() {
+					exportCalled = true;
+					return { filename: 'loam-workspace.json', records: 1 };
+				},
+			},
+		});
+
+		failSettingsWrite = true;
+		expect((await k.call('layout-set', { sidebar: { open: false } })).success).toBe(true);
+		const result = await k.call('workspace-export');
+		expect(result.success).toBe(false);
+		expect(result.error?.code).toBe('WORKSPACE_EXPORT_FAILED');
+		expect(result.error?.retryable).toBe(true);
+		expect(exportCalled).toBe(false);
+	});
+
 	it('summarizes needsInput, mutation, title and keybinding', async () => {
 		const { kernel: k } = await kernel();
 		const byName = new Map(k.listCommands().map((summary) => [summary.name, summary]));

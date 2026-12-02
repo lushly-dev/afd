@@ -81,13 +81,7 @@ import { landsInInbox, type OverlayOwner, SHELL } from '../overlays/store.js';
 import type { Confirmations } from '../settings/confirmations.js';
 import { overBound } from '../settings/input-bound.js';
 import type { ActionVerdict } from '../settings/notifications.js';
-import {
-	badCaller,
-	confirmPromptFor,
-	copilotPartsOf,
-	genericAskedFor,
-	heldByOf,
-} from './copilot-wiring.js';
+import { confirmPromptFor, copilotPartsOf, genericAskedFor, heldByOf } from './copilot-wiring.js';
 import { createJournalWrappers } from './journal-wrappers.js';
 import { createLocalWorkspaceCommands } from './local-workspace-commands.js';
 import { buildMcpOptions } from './mcp-options.js';
@@ -769,7 +763,11 @@ export async function createLateParts(
 				if (app?.state !== 'ready') return `'${owner.instance}' is not loaded`;
 				const refused = canOpen(deps.apps(), deps.scope, owner.instance, scope.project);
 				if (refused) return refused.error?.message ?? `'${owner.instance}' cannot open here`;
-				return badCaller(deps.apps(), caller, owner.instance, command);
+				return caller === undefined ||
+					caller === owner.instance ||
+					deps.apps().callsGranted?.(caller, command) === true
+					? undefined
+					: `'${caller}' may not call it`;
 			},
 			appTitle: (instance) => ownerTitle(deps.summaries(), instance),
 			projectName: (project) => deps.scope.project(project)?.name,
@@ -953,7 +951,12 @@ export async function createLateParts(
 			...packs.commands,
 			...keybindingCommands,
 			...createShellKeyCommands(SHELL_KEY_ACTIONS, deps.performShellKey),
-			...(deps.localWorkspace ? createLocalWorkspaceCommands(deps.localWorkspace) : []),
+			...(deps.localWorkspace
+				? createLocalWorkspaceCommands(deps.localWorkspace, async () => {
+						if ((await deps.viewState.flush()).failed.length) throw new Error();
+						await bus.catchUp();
+					})
+				: []),
 			limitCommands.settleCommand,
 			limitCommands.noticeCommand,
 		].map((command) => [command.name, command])

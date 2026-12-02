@@ -191,6 +191,20 @@ pub fn write_files(dir: &Path, kit: &TestIdp) {
     let trust = dir.join("trust");
     std::fs::create_dir_all(&trust).unwrap();
     std::fs::write(trust.join("kit.pem"), kit.ca().certificate_pem()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, mode) in [
+            (dir.to_path_buf(), 0o700),
+            (tls.clone(), 0o700),
+            (tls.join("cert.pem"), 0o644),
+            (tls.join("key.pem"), 0o600),
+            (trust.clone(), 0o700),
+            (trust.join("kit.pem"), 0o644),
+        ] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
 }
 
 /// Register the person page's client and the agents' clients at the kit.

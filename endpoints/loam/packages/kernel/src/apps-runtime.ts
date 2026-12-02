@@ -147,6 +147,8 @@ export interface AppsRuntime {
 		context: import('@lushly-dev/afd-core').CommandContext,
 		isActive: (instance: string) => Promise<boolean>
 	): Promise<{ title: string; prompt: string; danger: boolean; instance: string } | undefined>;
+	/** Whether `caller` holds a live `calls` grant for another app's `command` (B7). */
+	callsGranted?(caller: string, command: string): boolean;
 	summaries(): AppSummary[];
 	/** `statusItems` answer for `project`, the call's scope, as `setStatusItem` keys them (7.6). */
 	detail(instance: string, project?: string): CommandResult<AppDetail>;

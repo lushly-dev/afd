@@ -84,6 +84,7 @@ export interface HeaderKeyboardHost {
   focusActiveCell(options?: { preventScroll?: boolean }): boolean;
   setFocusedSelectionRow(rowId: string): void;
   focusFirstRowFromHeader(columnId: string, event: KeyboardEvent): boolean;
+  syncVirtualizerScrollIfStale?(): void;
 }
 
 export function handleSelectionHeaderKeydownEvent(
@@ -98,6 +99,9 @@ export function handleSelectionHeaderKeydownEvent(
   // Option+Tab (altKey) is macOS Safari's shortcut to focus all controls, so Tab allows altKey.
   if (event.key === "Tab" && !event.ctrlKey && !event.metaKey) {
     if (host.focusMode !== "cell") {
+      if (!event.shiftKey) {
+        host.syncVirtualizerScrollIfStale?.();
+      }
       return true;
     }
 
@@ -174,6 +178,9 @@ export function handleColumnHeaderKeydownEvent(
   // Option+Tab (altKey) is macOS Safari's shortcut to focus all controls, so Tab allows altKey.
   if (event.key === "Tab" && !event.ctrlKey && !event.metaKey) {
     if (host.focusMode !== "cell") {
+      if (!event.shiftKey) {
+        host.syncVirtualizerScrollIfStale?.();
+      }
       return true;
     }
 

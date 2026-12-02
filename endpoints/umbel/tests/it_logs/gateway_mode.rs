@@ -970,15 +970,29 @@ async fn the_gateway_needs_a_usable_pinned_key_set_to_start() {
         (
             "no alg",
             Box::new(move |dir| {
-                std::fs::create_dir_all(dir.join("gateway")).unwrap();
-                std::fs::write(dir.join("gateway/jwks.json"), without_alg.to_string()).unwrap();
+                let gateway = dir.join("gateway");
+                let keys = gateway.join("jwks.json");
+                std::fs::create_dir_all(&gateway).unwrap();
+                std::fs::write(&keys, without_alg.to_string()).unwrap();
+                #[cfg(unix)]
+                {
+                    support::set_mode(&gateway, 0o700);
+                    support::set_mode(&keys, 0o644);
+                }
             }),
         ),
         (
             "empty",
             Box::new(|dir| {
-                std::fs::create_dir_all(dir.join("gateway")).unwrap();
-                std::fs::write(dir.join("gateway/jwks.json"), r#"{"keys":[]}"#).unwrap();
+                let gateway = dir.join("gateway");
+                let keys = gateway.join("jwks.json");
+                std::fs::create_dir_all(&gateway).unwrap();
+                std::fs::write(&keys, r#"{"keys":[]}"#).unwrap();
+                #[cfg(unix)]
+                {
+                    support::set_mode(&gateway, 0o700);
+                    support::set_mode(&keys, 0o644);
+                }
             }),
         ),
     ];

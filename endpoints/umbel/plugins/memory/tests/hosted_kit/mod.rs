@@ -724,6 +724,9 @@ pub fn write_person_tls(dir: &Path, ca: &TestCa, names: &[&str]) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tls, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(tls.join("cert.pem"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
         std::fs::set_permissions(tls.join("key.pem"), std::fs::Permissions::from_mode(0o600))
             .unwrap();
     }
@@ -801,12 +804,17 @@ impl GatewayHosted {
             gateway_config(&kit, port, acr, policy),
         )
         .unwrap();
-        std::fs::create_dir_all(dir.path().join("gateway")).unwrap();
-        std::fs::write(
-            dir.path().join("gateway/jwks.json"),
-            pinned_jwks(&kit).to_string(),
-        )
-        .unwrap();
+        let gateway_dir = dir.path().join("gateway");
+        let keys = gateway_dir.join("jwks.json");
+        std::fs::create_dir_all(&gateway_dir).unwrap();
+        std::fs::write(&keys, pinned_jwks(&kit).to_string()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&gateway_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         write_person_tls(dir.path(), kit.ca(), &["127.0.0.1", "localhost"]);
         let clock = afd::fixed_clock(now_ms());
         follow(&kit, &clock);

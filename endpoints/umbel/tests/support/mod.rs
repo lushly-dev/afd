@@ -37,9 +37,19 @@ use umbel::{Host, HostBuilder, Workspace};
 /// wrote under it would then be reported as too open (#2169).
 pub fn tempdir() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    set_mode(dir.path(), 0o700);
     #[cfg(windows)]
     private(dir.path());
     dir
+}
+
+/// Set Unix permission bits on `path` explicitly so fixtures do not inherit a group-writable
+/// process umask such as `0002` (#3538).
+#[cfg(unix)]
+pub fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// Replace `path`'s ACL with full control for this user, SYSTEM and Administrators alone,

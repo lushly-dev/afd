@@ -36,6 +36,7 @@ import {
 	caseTitle,
 	classifyFailure,
 	clockWatch,
+	commandFolders,
 	commandPaths,
 	commandResult,
 	LEFT,
@@ -48,6 +49,7 @@ import {
 	proofStateDir,
 	prove,
 	pytestErrors,
+	ranNoTest,
 	readProofs,
 	repositoryOf,
 	rustCases,
@@ -904,6 +906,86 @@ describe("telling a finding's failures apart", () => {
 			commandResult({ code: 2 }, { reasons: [], tests: [] }, log).result,
 			'failed-otherwise'
 		);
+	});
+
+	// #3748: three narrower "ran no test" shapes in command proof classification.
+	it('reads pytest per-case setup ERROR rows as failed-otherwise in commandResult', () => {
+		const setupLog =
+			"=========================== short test summary info ============================\nERROR tests/test_a.py::test_x - fixture 'db' not found\n=============================== 1 error in 0.02s ===============================\n";
+		assert.equal(
+			commandResult({ code: 1 }, { reasons: [], tests: ['tests/test_a.py::test_x'] }, setupLog)
+				.result,
+			'failed-otherwise'
+		);
+		// pnpm-prefixed and Windows-slashed pytest setup errors match too.
+		const prefixedSetupLog =
+			"packages/py test: ERROR tests/test_a.py::test_x - fixture 'db' not found\n";
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				{ reasons: [], tests: ['packages/py/tests/test_a.py::test_x'] },
+				prefixedSetupLog
+			).result,
+			'failed-otherwise'
+		);
+		const winSetupLog = "ERROR tests\\test_a.py::test_x - fixture 'db' not found\n";
+		assert.equal(
+			commandResult({ code: 1 }, { reasons: [], tests: ['tests\\test_a.py::test_x'] }, winSetupLog)
+				.result,
+			'failed-otherwise'
+		);
+		// A real FAILED case beside a setup ERROR is still a catch.
+		const mixedLog =
+			"FAILED tests/test_a.py::test_y - assert 1 == 2\nERROR tests/test_a.py::test_x - fixture 'db' not found\n";
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				{ reasons: [], tests: ['tests/test_a.py::test_y', 'tests/test_a.py::test_x'] },
+				mixedLog
+			).result,
+			'failed-as-expected'
+		);
+		// A case that fails in its call AND also errors in teardown is still a catch.
+		const teardownLog =
+			'FAILED tests/test_a.py::test_x - assert 1 == 2\nERROR tests/test_a.py::test_x - RuntimeError: teardown broke\n';
+		assert.equal(
+			commandResult({ code: 1 }, { reasons: [], tests: ['tests/test_a.py::test_x'] }, teardownLog)
+				.result,
+			'failed-as-expected'
+		);
+	});
+
+	it('reads pnpm-prefixed no-test lines and Playwright Error: No tests found as failed-otherwise', () => {
+		const reader = { reasons: [], tests: [] };
+		const logs = [
+			'packages/core test: No test files found, exiting with code 1\n',
+			'\x1b[36mpackages/core test:\x1b[39m No test files found, exiting with code 1\n',
+			'packages/web test:browser: Error: No tests found\n',
+			'Error: No tests found\n',
+			'Error: No tests found.\n',
+		];
+		for (const log of logs) {
+			assert.equal(ranNoTest(log), true, log);
+			assert.equal(commandResult({ code: 1 }, reader, log).result, 'failed-otherwise', log);
+		}
+		// Quoted inside an assertion message or compiler/stack location is not matched.
+		assert.equal(ranNoTest('AssertionError: expected "Error: No tests found" in stderr\n'), false);
+		assert.equal(ranNoTest('src/foo.test.ts:42: AssertionError: No tests found\n'), false);
+	});
+
+	it('reads upper-case cd /D and CD /D in commandFolders alongside lower-case cd /d', () => {
+		assert.deepEqual(commandFolders('cd /D packages/core && pnpm test'), {
+			dirs: ['packages/core'],
+			packages: [],
+		});
+		assert.deepEqual(commandFolders('CD /D packages/core && pnpm test'), {
+			dirs: ['packages/core'],
+			packages: [],
+		});
+		assert.deepEqual(commandFolders('cd /d packages/core && pnpm test'), {
+			dirs: ['packages/core'],
+			packages: [],
+		});
 	});
 
 	it('ignores the leading $ command header when checking MISSING in commandResult', () => {

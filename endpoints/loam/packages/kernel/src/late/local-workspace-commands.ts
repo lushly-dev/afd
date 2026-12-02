@@ -4,7 +4,10 @@ import { isHumanGesture } from '../settings/setting-rules.js';
 import type { LocalWorkspaceBackup } from '../types.js';
 import { DOCUMENT_KIT as kit } from './command-kit.js';
 
-export function createLocalWorkspaceCommands(backup: LocalWorkspaceBackup): ZodCommandDefinition[] {
+export function createLocalWorkspaceCommands(
+	backup: LocalWorkspaceBackup,
+	beforeExport?: () => Promise<void>
+): ZodCommandDefinition[] {
 	const describe = {
 		input: emptyInput,
 		jsonSchema: EMPTY_INPUT_JSON,
@@ -40,6 +43,7 @@ export function createLocalWorkspaceCommands(backup: LocalWorkspaceBackup): ZodC
 						'Run it in the Loam shell'
 					);
 				try {
+					await beforeExport?.();
 					return kit.success(await backup.export());
 				} catch {
 					return kit.kernelFailure(

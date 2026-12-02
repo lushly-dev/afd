@@ -16952,7 +16952,7 @@
           "name": "syncVirtualScrollOffsetIfStale",
           "return": {
             "type": {
-              "text": "void"
+              "text": "boolean"
             }
           },
           "parameters": [
@@ -16973,9 +16973,16 @@
               "type": {
                 "text": "number | null"
               }
+            },
+            {
+              "name": "flushUpdates",
+              "optional": true,
+              "type": {
+                "text": "() => void"
+              }
             }
           ],
-          "description": "When focusing a non-sticky header scrolls a virtualized `.table-scroll` back to the top,\nbrowsers can defer the native `scroll` event past the next `Tab` keypress. Sync the virtualizer\nimmediately when `scrollTop` diverged from `scrollOffset` so recycled rows never race with Tab."
+          "description": "When focusing a non-sticky header scrolls a virtualized `.table-scroll` back to the top,\nbrowsers can defer the native `scroll` event (or FAST's `requestAnimationFrame`-queued template\nupdates) past the next `Tab` keypress. Sync the virtualizer immediately when `scrollTop`\ndiverged from `scrollOffset` and flush pending FAST updates so recycled rows never race with Tab."
         }
       ],
       "exports": [
