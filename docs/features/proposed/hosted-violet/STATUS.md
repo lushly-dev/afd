@@ -27,9 +27,11 @@ what is not, so an agent never has to scan the code to learn what is current.
   private Violet repository was not read then; on 2026-12-01 all three private applications were
   read and content-audited at `lushly-dev/violet` `HEAD` `c4e86635`, recorded in
   [lushly-dev/violet#140](https://github.com/lushly-dev/violet/issues/140#issuecomment-7332827009)).
-- **Jobs:** nineteen, twelve as scenario files in [`scenarios/`](scenarios/), against nine
-  drafted commands and eight error codes. The scenario checks passed on 2026-11-30 (12 of 12
-  valid, 146 steps, 22 of 22 commands used, 8 of 8 error codes shown).
+- **Jobs:** nineteen (job 19, print, detached 2026-12-01 with
+  [#3635](https://github.com/lushly-dev/afd/issues/3635)), twelve as scenario files in
+  [`scenarios/`](scenarios/), against nine drafted commands and eight error codes. The scenario
+  checks passed on 2026-11-30 (12 of 12 valid, 146 steps, 22 of 22 commands used, 8 of 8 error
+  codes shown).
 - **Walks:** two on 2026-11-30, each by a reader who did not write the plan: the first from
   three seats, the second of what the first added. What they changed and what was declined is
   in the [proposal's section 8](hosted-violet.proposal.md#8-what-the-walks-changed).
@@ -46,9 +48,9 @@ The owner's, from the [proposal's section 11](hosted-violet.proposal.md#11-for-t
 | --- | --- |
 | 1. Which applications come in, and the licence | Asked 2026-11-30; decided 2026-12-01 ([#3630 comment](https://github.com/lushly-dev/afd/issues/3630#issuecomment-7332825668), [violet#140 comment](https://github.com/lushly-dev/violet/issues/140#issuecomment-7332827009)): import only `packages/api` as `endpoints/violet-service` under MIT; leave `packages/web`, `vendor/*.tgz` and `packages/figma` in `lushly-dev/violet` |
 | 2. The release route for the service | Asked 2026-11-30; decided 2026-12-01 ([#3630 comment](https://github.com/lushly-dev/afd/issues/3630#issuecomment-7332825668)): register `endpoints/violet-service` as a quarantined unit in `scripts/release/inventory.json` (admit on `npm-prerelease` after Phase D passes); keep `src/vercel.ts` inside that endpoint with no root `vercel.json`; keep `webhooks`/`webhook_deliveries` tables in migration `0001` |
-| 3. How a hosted change is reviewed, and whether a second key is enough | Asked 2026-11-30 |
-| 4. Whether print is Violet's business | Asked 2026-11-30 |
-| 5. The jobs: cut, add, rank | Asked 2026-11-30 |
+| 3. How a hosted change is reviewed, and whether a second key is enough | Accepted 2026-12-01 — scheduled export first (E1), then proposals on protected nodes with second-key `changes:approve` (E2); removed `needs:decision` from [#3633](https://github.com/lushly-dev/afd/issues/3633) |
+| 4. Whether print is Violet's business | Accepted 2026-12-01 — detached [#3635](https://github.com/lushly-dev/afd/issues/3635) from [#3629](https://github.com/lushly-dev/afd/issues/3629); [#3635](https://github.com/lushly-dev/afd/issues/3635) stays open as its own deferred issue |
+| 5. The jobs: cut, add, rank | Accepted 2026-12-01 — Phase B (keys) ranked before Phase E (review) after Phase A; job 19 (print) detached with [#3635](https://github.com/lushly-dev/afd/issues/3635) |
 | 6. Filing the gaps of section 3 | Asked 2026-11-30; decided 2026-12-01: filed A2 ([#3714](https://github.com/lushly-dev/afd/issues/3714)), A3 ([#3715](https://github.com/lushly-dev/afd/issues/3715)), B1 ([#3716](https://github.com/lushly-dev/afd/issues/3716)), C1a ([#3717](https://github.com/lushly-dev/afd/issues/3717)), C1b ([#3718](https://github.com/lushly-dev/afd/issues/3718)) and C2 ([#3719](https://github.com/lushly-dev/afd/issues/3719)) under [#3629](https://github.com/lushly-dev/afd/issues/3629) |
 
 ## Phases
@@ -71,18 +73,18 @@ issues; this table records each phase's state and next gate.
 | C2 | [#3719](https://github.com/lushly-dev/afd/issues/3719) | `ETag` and cache headers on node tokens, and revalidation in the runtime | Open | Waits on A1 |
 | D | [#3632](https://github.com/lushly-dev/afd/issues/3632) | A disposable deployment proved end to end | Blocked | A1 to A3, B2, B3, C1b, C2; operator work |
 | E1 | [#3633](https://github.com/lushly-dev/afd/issues/3633) | A scheduled export of the tree to a repository; first `export.tree` writing any tree, or another record | Open | Waits on A3 |
-| E2 | [#3633](https://github.com/lushly-dev/afd/issues/3633) | Impact for a whole tree read a page at a time, then proposals and protected nodes | Blocked | Decision 3; B1 and B2 |
+| E2 | [#3633](https://github.com/lushly-dev/afd/issues/3633) | Impact for a whole tree read a page at a time, then proposals and protected nodes | Open | Waits on B1 and B2 |
 | F1 | [#3634](https://github.com/lushly-dev/afd/issues/3634) | Several `--from` directories | Open | Waits on nothing |
-| F2 | [#3635](https://github.com/lushly-dev/afd/issues/3635) | A print export | Blocked | Decision 4 |
+| F2 | [#3635](https://github.com/lushly-dev/afd/issues/3635) | A print export | Deferred | Detached from [#3629](https://github.com/lushly-dev/afd/issues/3629) on 2026-12-01 (Decision 4); tracked on [#3635](https://github.com/lushly-dev/afd/issues/3635) as its own deferred issue |
 
 ## Follow-ups
 
-Not yet issues. Each was raised on 2026-11-30 by the session that wrote the plan or by one of
-its readers.
+Not yet issues unless a row links one. Each was raised on 2026-11-30 by the session that wrote
+the plan or by one of its readers.
 
 | Follow-up | Where it is described | State |
 | --- | --- | --- |
-| Phases A2, A3, B1, C1a, C1b and C2 as sub-issues of the epic | Proposal, sections 3 and 6 | To file once decision 1 is made, since the fallback in section 5.1 changes what each one is. C1a can be filed at once — filed 2026-12-01 as [#3714](https://github.com/lushly-dev/afd/issues/3714) (A2), [#3715](https://github.com/lushly-dev/afd/issues/3715) (A3), [#3716](https://github.com/lushly-dev/afd/issues/3716) (B1), [#3717](https://github.com/lushly-dev/afd/issues/3717) (C1a), [#3718](https://github.com/lushly-dev/afd/issues/3718) (C1b) and [#3719](https://github.com/lushly-dev/afd/issues/3719) (C2) under [#3629](https://github.com/lushly-dev/afd/issues/3629) |
+| Phases A2, A3, B1, C1a, C1b and C2 as sub-issues of the epic | Proposal, sections 3 and 6 | Superseded 2026-12-01: filed under [#3629](https://github.com/lushly-dev/afd/issues/3629) as [#3714](https://github.com/lushly-dev/afd/issues/3714) (A2), [#3715](https://github.com/lushly-dev/afd/issues/3715) (A3), [#3716](https://github.com/lushly-dev/afd/issues/3716) (B1), [#3717](https://github.com/lushly-dev/afd/issues/3717) (C1a), [#3718](https://github.com/lushly-dev/afd/issues/3718) (C1b) and [#3719](https://github.com/lushly-dev/afd/issues/3719) (C2); A2, A3, B1, C1b and C2 are open in Phases waiting on A1 ([#3630](https://github.com/lushly-dev/afd/issues/3630)) and labelled `status:deferred`, `blocked` on GitHub |
 | `CLI_NOT_PUBLISHED_NOTE` in `endpoints/violet-cli/src/cicd-templates.ts`, the first criterion of [#502](https://github.com/lushly-dev/afd/issues/502) and the "nothing was published" line of the [transition notes](../../complete/platform-monorepo/violet-transition.md) predate the previews published on 2026-11-16 | Proposal, section 3, gap 8 | Part of C1a ([#3717](https://github.com/lushly-dev/afd/issues/3717)) |
 | Tailwind and Lua are not in `HOSTED_EXPORT_FORMATS` | Proposal, section 3, gap 6 | Open |
 | Putting a tree back after a direct or bulk write: undo on an unprotected node, restoring a removed node, restoring a tree from an export. It needs an `import.tree` that updates | Proposal, sections 8 and 12 | Out of this epic's scope; not filed |
@@ -95,3 +97,4 @@ its readers.
 | --- | --- | --- |
 | 2026-11-30 | The plan, twelve scenario files, this file and the feature index row; a step's `scope` in `scripts/check-doc-scenarios.mjs` | [#3648](https://github.com/lushly-dev/afd/pull/3648) |
 | 2026-12-01 | Audited all 120 blobs in `packages/api`, `packages/web`, `packages/figma`, `api/violet.js` and `vercel.json` at `lushly-dev/violet` `HEAD` (`c4e86635`, zero code drift since `59b4bfa6`, regex content scan via `gh api` found no real secrets, Vercel/Neon IDs, emails or private domains); recorded decisions 1, 2 and 6, retitled and updated [#3630](https://github.com/lushly-dev/afd/issues/3630) and [violet#140](https://github.com/lushly-dev/violet/issues/140#issuecomment-7332827009), and filed sub-issues [#3714](https://github.com/lushly-dev/afd/issues/3714) to [#3719](https://github.com/lushly-dev/afd/issues/3719) under [#3629](https://github.com/lushly-dev/afd/issues/3629) | [#3723](https://github.com/lushly-dev/afd/pull/3723); [violet#140](https://github.com/lushly-dev/violet/issues/140#issuecomment-7332827009); `pnpm verify`, `check-doc-lines.mjs`, `check-doc-links.mjs` |
+| 2026-12-01 | Recorded Decisions 3–5 (accepted 2026-12-01), updated [#3633](https://github.com/lushly-dev/afd/issues/3633) (removed `needs:decision`), detached [#3635](https://github.com/lushly-dev/afd/issues/3635) from [#3629](https://github.com/lushly-dev/afd/issues/3629), synced [proposal](hosted-violet.proposal.md) §6/header, and triaged Phase A–C sub-issues [#3714](https://github.com/lushly-dev/afd/issues/3714)–[#3719](https://github.com/lushly-dev/afd/issues/3719) | [#3724](https://github.com/lushly-dev/afd/pull/3724); verified 2026-12-01 via `node scripts/issue-labels.mjs check 3629 3630 3631 3632 3633 3634 3635 3714 3715 3716 3717 3718 3719` (0 violations, 0 untriaged) and GraphQL sub-issue readback |
