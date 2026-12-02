@@ -275,9 +275,20 @@ function baseSpec(options: OpenApiSpecOptions) {
 							schema: { type: 'string' },
 						},
 						{ name: 'filter', in: 'query', schema: { type: 'string' } },
+						{
+							name: 'If-None-Match',
+							in: 'header',
+							description: 'Previously returned ETag for conditional revalidation',
+							schema: { type: 'string' },
+						},
 					],
 					responses: {
-						'200': { description: 'Resolved tokens' },
+						'200': {
+							description: 'Resolved tokens (includes ETag and Cache-Control headers)',
+						},
+						'304': {
+							description: 'Not Modified (resolved tokens match If-None-Match ETag)',
+						},
 						'404': { description: 'Node not found' },
 					},
 				},

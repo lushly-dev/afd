@@ -733,9 +733,9 @@
       "path": "endpoints/violet-service/src/app.ts",
       "upstream_path": "packages/api/src/app.ts",
       "upstream_sha256": "7d4c48547553ac24595c39200c1d202bfbc8feadebc5f773427afd7d9cd3267f",
-      "current_import_sha256": "82c6ee3407e234818207d8361a06710ef3d5a328987f09f6a56575f58730664a",
+      "current_import_sha256": "afb162decaf2332f37bea9f39ac950de5e5b39fe256255189383ea790eff3ca7",
       "classification": "adapted",
-      "reason": "Biome 2 organizeImports formatting and call idempotent initializeApiCore() inside createApp() so @lushly-dev/violet-api/app works in a fresh process (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "reason": "Biome 2 organizeImports formatting and call idempotent initializeApiCore() inside createApp() so @lushly-dev/violet-api/app works in a fresh process (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3719: allow If-None-Match and expose ETag in CORS headers for runtime revalidation",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -775,6 +775,19 @@
       "current_import_sha256": "ed1ede27545820ec51c96fef1d4674ecb235887436c4ce5ca5dc08e113b08c03",
       "classification": "adapted",
       "reason": "Import SeedIssue and selectApiKeySeeds from @lushly-dev/violet-afd after Phase 3 split; add isPreviewEnvironment with VERCEL_ENV production veto (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/etag.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "6e4b87177ce4354860d775634b90b7b102c2ad272028e83fe8f1e84436f84dee",
+      "classification": "afd-authored",
+      "reason": "#3719: deterministic weak ETag computation and RFC 9110 If-None-Match matching for GET /api/v1/nodes/:id/tokens",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -915,9 +928,9 @@
       "path": "endpoints/violet-service/src/routes/nodes.ts",
       "upstream_path": "packages/api/src/routes/nodes.ts",
       "upstream_sha256": "bb9f2e20e7b5aeea6b8913a15464df0b7277176ef11661f97219ea265a2f8939",
-      "current_import_sha256": "f2afbdbfbc9964866e289c8e8b4390d16c33853a67051ea6421a36189bd0c884",
+      "current_import_sha256": "389f1ed6d5f616ef0e3f6be4be8b1879564b04a16df488a0678f3017cd1cb341",
       "classification": "adapted",
-      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker; use z.record(z.string(), z.unknown()) for Zod 4 and validationErrorHook for structured 400 envelopes (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker; use z.record(z.string(), z.unknown()) for Zod 4 and validationErrorHook for structured 400 envelopes (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3718, #3719: dispatch tree-descent webhooks on node/token writes and return deterministic ETag, Cache-Control, Vary, and 304 Not Modified on GET /:id/tokens",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -941,9 +954,9 @@
       "path": "endpoints/violet-service/src/routes/tokens.ts",
       "upstream_path": "packages/api/src/routes/tokens.ts",
       "upstream_sha256": "7bb8d79fb209a687b2b7c9a8e8b55dca02fe73c54ce549d539e1e448cc6c627f",
-      "current_import_sha256": "c1af87c66b9f67d2bd59f5bf22ae0c6b36dfcd1d9859c18e1ac5afb7678a4707",
+      "current_import_sha256": "ab229d9d9f91df74beda380f798ebd988d265191b75252741959a92ac0bef287",
       "classification": "adapted",
-      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker and wire validationErrorHook for structured 400 envelopes (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "reason": "Import CommandContext and registry from @lushly-dev/violet-afd/worker and wire validationErrorHook for structured 400 envelopes (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3718: dispatch tree-descent webhooks on token copy and reset writes",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -993,9 +1006,9 @@
       "path": "endpoints/violet-service/src/types.ts",
       "upstream_path": "packages/api/src/types.ts",
       "upstream_sha256": "10a4035eddef46105da721e5072f8787387ca0a5710434dfe5b1ab580c81e07f",
-      "current_import_sha256": "7ccc3fb2690a11fb3ddf7a713c7409f00809fa96b48e92e555b025b642dcd464",
+      "current_import_sha256": "b021ead51fa6e0cd36b49ef5c2e7a7a21c1daf5715bb8545d82444418e2e7b51",
       "classification": "adapted",
-      "reason": "Import SeedIssue from @lushly-dev/violet-afd after Phase 3 split (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope",
+      "reason": "Import SeedIssue from @lushly-dev/violet-afd after Phase 3 split (#3630); Hosted Violet phase B1 (#3716): keys stored with node and origins, violet-key-create/list/revoke, root-key-only key commands through the call scope; #3718: add test/runtime webhook delivery bindings (WEBHOOK_FETCH, WEBHOOK_LOOKUP, WEBHOOK_ALLOW_PRIVATE, WEBHOOK_TIMEOUT_MS)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1009,6 +1022,19 @@
       "current_import_sha256": "43c5824411de4f2dc911675be01a29448576d6985ca7b5450c6018ad1c8e2251",
       "classification": "unchanged",
       "reason": "Upstream bytes",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/src/webhooks.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "68c3d2603f6c2951c32ff73f9786e27be153c07a9819dd08b22a3e123b89e81e",
+      "classification": "afd-authored",
+      "reason": "#3718: tree-descent affected-node webhook dispatcher with HMAC signing, SSRF checks, and webhook_deliveries persistence",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1055,6 +1081,19 @@
       }
     },
     {
+      "path": "endpoints/violet-service/test/etag.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "22ba424ef19809548787f468bc578c70ed50a279b5a2c6a3116bbd44c6e625a3",
+      "classification": "afd-authored",
+      "reason": "#3719: unit and live HTTP tests for deterministic ETag, Cache-Control, Vary, CORS, and 304 Not Modified revalidation",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "endpoints/violet-service/test/hosted-config.test.ts",
       "upstream_path": "packages/api/test/hosted-config.test.ts",
       "upstream_sha256": "8654c64d4737073b295091d9cd3c93980d1344e967e48382a0786a535471df33",
@@ -1071,9 +1110,9 @@
       "path": "endpoints/violet-service/test/migrations-postgres.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "6a16485989b07d8690d55d9caee2d66035569088534fefaa4b7c17aa9aaa2c2b",
+      "current_import_sha256": "f8e6541154dbb65b73e6b20c832abde111224da0ffd4dd1d9f12f8668015ac6a",
       "classification": "afd-authored",
-      "reason": "Disposable-Postgres tests covering 0005 constraints.disabled_reason and 0002 legacy api_keys hash fallback and duplicate-id transaction rollback (#3630)",
+      "reason": "Disposable-Postgres tests covering 0005 constraints.disabled_reason and 0002 legacy api_keys hash fallback and duplicate-id transaction rollback (#3630); #3718, #3719: disposable Postgres test covering descendant/sibling webhook delivery, webhook_deliveries persistence, and ETag/304",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1113,6 +1152,19 @@
       "current_import_sha256": "0b70b2034f665a4990aaf7ad51aa05498e1a85f8d8b6a7cea2887c26fcdba993",
       "classification": "adapted",
       "reason": "Import registry from @lushly-dev/violet-afd/worker and assert VALIDATION_ERROR envelope with suggestion and requestId on invalid JSON bodies (#3630)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-service/test/webhooks.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "caa7a207d9533150ae4eaaac3403ad222be2d1fca5a51bcad31175be0e83f636",
+      "classification": "afd-authored",
+      "reason": "#3718: unit and live loopback HTTP tests for tree-descent webhook delivery, includes/copy reach, delivery records, signatures, and SSRF handling",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -1904,9 +1956,9 @@
       "path": "foundations/violet/packages/core/src/openapi/index.ts",
       "upstream_path": "packages/core/src/openapi/index.ts",
       "upstream_sha256": "565f8b95331a1c9d78948339a282e06d5d401abd9880fad45d0fd1a42739aa04",
-      "current_import_sha256": "eadba8559576beffbd5ae761922339b33d42eb34eec21d5be2768bf548806bf3",
+      "current_import_sha256": "cd23daf6003333d9d879d50f275c993415b22e5391d2e5363ac8878f3f4fc096",
       "classification": "adapted",
-      "reason": "specimen.get lists the new component specimens (#498); Specimens take their component model from the components’ token interface (#1786): the specimen route says unmapped roles draw from the interface ids, with the map, interface and unmapped sources",
+      "reason": "specimen.get lists the new component specimens (#498); Specimens take their component model from the components’ token interface (#1786): the specimen route says unmapped roles draw from the interface ids, with the map, interface and unmapped sources; #3719: document If-None-Match header and 304 Not Modified response on GET /api/v1/nodes/{id}/tokens",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2230,9 +2282,9 @@
       "path": "foundations/violet/packages/runtime/src/__tests__/cache-indexeddb.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "6b2cbeb19298f18710377be9e9b69761b55ab147662112a8401ece8b471b0b8c",
+      "current_import_sha256": "35c76ab56604ae641d27ad4e485c9b0b0c795138cf70c8fa62909e00e0a35b79",
       "classification": "afd-authored",
-      "reason": "Drives TokenCache's IndexedDB path through an in-memory IndexedDB: store creation and upgrade, persistence across instances, request errors, open failures falling back to memory, and VioletRuntime over the persistent cache, restoring vitest 4 coverage (lushly-dev/afd#602)",
+      "reason": "Drives TokenCache's IndexedDB path through an in-memory IndexedDB: store creation and upgrade, persistence across instances, request errors, open failures falling back to memory, and VioletRuntime over the persistent cache, restoring vitest 4 coverage (lushly-dev/afd#602); #3719: test ETag persistence in IndexedDB and If-None-Match revalidation across runtime instances",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2269,9 +2321,9 @@
       "path": "foundations/violet/packages/runtime/src/__tests__/client-cache.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "c2845a92241bd8cb68839ba8e0b094eb7f543128a74ff35ce6be6cf8410ff8cd",
+      "current_import_sha256": "91f217fb9d05d6a77c50c4a097f21fe7bd6dc0d8ee999291257de614467d0d71",
       "classification": "afd-authored",
-      "reason": "Covers VioletRuntime cache hits and expiry, preload, invalidateCache and clearCache, cssPrefix and composite values on the document, listener isolation and fetch failure paths, restoring vitest 4 coverage (lushly-dev/afd#602)",
+      "reason": "Covers VioletRuntime cache hits and expiry, preload, invalidateCache and clearCache, cssPrefix and composite values on the document, listener isolation and fetch failure paths, restoring vitest 4 coverage (lushly-dev/afd#602); #3719: test ETag storage, If-None-Match revalidation on load/switchNode/preload, 304 reuse, 200 updates, no-store, and error propagation",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2373,9 +2425,9 @@
       "path": "foundations/violet/packages/runtime/src/cache.ts",
       "upstream_path": "packages/runtime/src/cache.ts",
       "upstream_sha256": "033baa71700194e984b72f36f8e9d522dfe6b5ed280f65cbf41b6b45d8da5122",
-      "current_import_sha256": "033baa71700194e984b72f36f8e9d522dfe6b5ed280f65cbf41b6b45d8da5122",
-      "classification": "unchanged",
-      "reason": "Upstream bytes",
+      "current_import_sha256": "fc7090bd195d4a9f6e7efac84b3b24561514b544226a5c6b341e82e8375871f8",
+      "classification": "adapted",
+      "reason": "#3719: store optional etag on CacheEntry in TokenCache.set",
       "candidate": {
         "path": "packages/runtime/src/cache.ts",
         "sha256": "033baa71700194e984b72f36f8e9d522dfe6b5ed280f65cbf41b6b45d8da5122",
@@ -2386,9 +2438,9 @@
       "path": "foundations/violet/packages/runtime/src/client.ts",
       "upstream_path": "packages/runtime/src/client.ts",
       "upstream_sha256": "87badf970a29ec705033471780df6f8688a8675d2e2abcf532ac7e19ee569f64",
-      "current_import_sha256": "f7826ad2c93d3ffd5a94cce6a2b30ce83e2031b626d70d60af1e7bd313ff7f8c",
+      "current_import_sha256": "81b214222b7512c6fd4875cced2d0cbc7279ae8f4559446e618168684f8ed786",
       "classification": "adapted",
-      "reason": "Loam D50 and phase 0 spec section 3 (step 0b): VioletRuntime accepts a preloaded source, { tokens }, in place of apiUrl, so a static build applies a theme with no token server; load() resolves from it, switchNode(nodeId, source) takes a new one, preload() is a no-op and the cache is never used; source with apiUrl or apiKey, a malformed source (no id, a non-finite, array or null value, a non-string resolvedAt), and a source given to an HTTP runtime are refused; the HTTP path is unchanged; One runtime theming path (lushly-dev/afd#1786 phase 2): VioletRuntime.adopt(target, { preset }) adopts one constructed stylesheet per owner document with violet-elements' theme selectors (:root and [data-violet-theme-root], narrowed by [data-violet-theme=\"<preset>\"]; reproduced, not imported, per Loam D50), writes values through the CSSOM and rewrites it on every load and switch; unadopt() removes it; once adopted, autoApply writes no inline properties and those already written are removed; applyToDocument and removeFromDocument are deprecated in its favour; Review of #1786 phase 2: removeFromDocument() and switchNode() remove only the inline properties applyToDocument() wrote that still hold its value, so adopt() never touches a page's own; adopt() and unadopt() refuse a target that is neither a Document nor a ShadowRoot, and adopt() a document with no window, with a TypeError; a sheet and the adopted preset are recorded only once the target accepts the sheet; a sheet that cannot be rewritten is logged and dropped without stopping the others, and collected sheets are pruned when one is added; review follow-up (#1786): removeFromDocument() restores the value the page had before the first inline write, the consumer check guards the Node version it needs for the TypeScript selector source; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties",
+      "reason": "Loam D50 and phase 0 spec section 3 (step 0b): VioletRuntime accepts a preloaded source, { tokens }, in place of apiUrl, so a static build applies a theme with no token server; load() resolves from it, switchNode(nodeId, source) takes a new one, preload() is a no-op and the cache is never used; source with apiUrl or apiKey, a malformed source (no id, a non-finite, array or null value, a non-string resolvedAt), and a source given to an HTTP runtime are refused; the HTTP path is unchanged; One runtime theming path (lushly-dev/afd#1786 phase 2): VioletRuntime.adopt(target, { preset }) adopts one constructed stylesheet per owner document with violet-elements' theme selectors (:root and [data-violet-theme-root], narrowed by [data-violet-theme=\"<preset>\"]; reproduced, not imported, per Loam D50), writes values through the CSSOM and rewrites it on every load and switch; unadopt() removes it; once adopted, autoApply writes no inline properties and those already written are removed; applyToDocument and removeFromDocument are deprecated in its favour; Review of #1786 phase 2: removeFromDocument() and switchNode() remove only the inline properties applyToDocument() wrote that still hold its value, so adopt() never touches a page's own; adopt() and unadopt() refuse a target that is neither a Document nor a ShadowRoot, and adopt() a document with no window, with a TypeError; a sheet and the adopted preset are recorded only once the target accepts the sheet; a sheet that cannot be rewritten is logged and dropped without stopping the others, and collected sheets are pruned when one is added; review follow-up (#1786): removeFromDocument() restores the value the page had before the first inline write, the consumer check guards the Node version it needs for the TypeScript selector source; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties; #3719: store response ETag and revalidate cached nodes with If-None-Match on load, switchNode, and preload",
       "candidate": {
         "path": "packages/runtime/src/client.ts",
         "sha256": "87badf970a29ec705033471780df6f8688a8675d2e2abcf532ac7e19ee569f64",
@@ -2438,9 +2490,9 @@
       "path": "foundations/violet/packages/runtime/src/types.ts",
       "upstream_path": "packages/runtime/src/types.ts",
       "upstream_sha256": "d1a3d23f4c775e99bf9a55b5c7135a030c5455383e79a4b4db064f0d46169694",
-      "current_import_sha256": "ddaf25e1b8323cc695075577346b0066e7285c7e37eed466f5bce4d9a6e8cc31",
+      "current_import_sha256": "f9703eacdcff31bf4889134d6d4bcb73225a9f25a503519b11a257d55c9cf0cf",
       "classification": "adapted",
-      "reason": "Loam D50 and phase 0 spec section 3 (step 0b): VioletConfig becomes the either/or union of VioletHttpConfig and VioletSourceConfig over VioletBaseConfig, with VioletTokenSource and SourceToken (resolvedAt optional, defaulting to the node); Theme gains an optional source; One runtime theming path (lushly-dev/afd#1786 phase 2): autoApply is deprecated in favour of adopt() and ignored once adopt() has been called; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties",
+      "reason": "Loam D50 and phase 0 spec section 3 (step 0b): VioletConfig becomes the either/or union of VioletHttpConfig and VioletSourceConfig over VioletBaseConfig, with VioletTokenSource and SourceToken (resolvedAt optional, defaulting to the node); Theme gains an optional source; One runtime theming path (lushly-dev/afd#1786 phase 2): autoApply is deprecated in favour of adopt() and ignored once adopt() has been called; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties; #3719: add optional etag field to CacheEntry",
       "candidate": {
         "path": "packages/runtime/src/types.ts",
         "sha256": "d1a3d23f4c775e99bf9a55b5c7135a030c5455383e79a4b4db064f0d46169694",
@@ -4662,9 +4714,9 @@
       "path": "integrations/violet-afd/src/index.ts",
       "upstream_path": "packages/core/src/index.ts",
       "upstream_sha256": "dab23df5a4eabda69a2c4f2f547af740a1396b686a21d0f999f23bad14738cca",
-      "current_import_sha256": "482418f0822e323a5f2278dcf0920cb2469557b06a4a3c6c1ed08246e9b9d003",
+      "current_import_sha256": "d29c1faf1c214f76c00634c1ee32e039987c5c3b5834a205462bae94632df4ce",
       "classification": "adapted",
-      "reason": "Keeps the pre-split root contract: native root, Neon store, AFD results, commands, demo seed and initializeCore",
+      "reason": "Keeps the pre-split root contract: native root, Neon store, AFD results, commands, demo seed and initializeCore; #3718: export webhook signing, URL policy, and dispatcher utilities from the package root",
       "candidate": {
         "path": "packages/afd/src/index.ts",
         "sha256": "47863cf6ea1213e790c60730f608994ca6ce7f5f94eae7ffcbed3d1297d53b81",
@@ -5260,9 +5312,9 @@
       "path": "endpoints/violet-service/test/live/service.live.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "8fcff5425fce2e4d75c7aea9b2570cfe9a1ef4bdd9317144ce431d06c6dd0fab",
+      "current_import_sha256": "af987dfe35dfa81e728704308cdd88ebbb43edcca41fa0e4690d5bdb206a31c9",
       "classification": "afd-authored",
-      "reason": "AFD-authored live cases: violet-runtime loads and switches nodes against the running service with no stubbed fetch, and the Fetch step of the tokens-sync.yml that violet cicd setup writes runs in bash with curl and jq (#3714)",
+      "reason": "AFD-authored live cases: violet-runtime loads and switches nodes against the running service with no stubbed fetch, and the Fetch step of the tokens-sync.yml that violet cicd setup writes runs in bash with curl and jq (#3714); #3719: add ETag/304 and post-write runtime revalidation case",
       "candidate": {
         "path": null,
         "sha256": null,

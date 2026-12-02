@@ -19,6 +19,9 @@ export * from './types/index.js';
 // Commands
 export * from './commands/index.js';
 
+// Webhooks (signing, URL policy, dispatcher)
+export * from './webhooks/index.js';
+
 // Demo data builders
 export * from './demo/index.js';
 

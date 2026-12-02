@@ -2,7 +2,7 @@
  * API-specific types for Violet API server
  */
 
-import type { SeedIssue } from '@lushly-dev/violet-afd';
+import type { LookupFn, SeedIssue } from '@lushly-dev/violet-afd';
 import type { KeyStore } from '@lushly-dev/violet-afd/worker';
 
 export interface ApiKeyStore {
@@ -65,6 +65,21 @@ export interface Bindings {
 	 * For tests and embedded use only: the process-env adapter never sets it.
 	 */
 	USE_MEMORY_DATABASE?: boolean;
+
+	/** Injectable fetch for webhook delivery (tests only; never set by process env). */
+	WEBHOOK_FETCH?: typeof globalThis.fetch;
+
+	/** Injectable DNS resolver for webhook SSRF checks (tests only; never set by process env). */
+	WEBHOOK_LOOKUP?: LookupFn;
+
+	/** Opt in to private/internal webhook targets (tests/dev; env uses VIOLET_WEBHOOK_ALLOW_PRIVATE=1). */
+	WEBHOOK_ALLOW_PRIVATE?: boolean;
+
+	/** Per-attempt webhook delivery timeout in ms (default: 10000). */
+	WEBHOOK_TIMEOUT_MS?: number;
+
+	/** Overall deadline in ms for all webhook deliveries triggered by one write (default: 5000). */
+	WEBHOOK_DISPATCH_DEADLINE_MS?: number;
 }
 
 /**

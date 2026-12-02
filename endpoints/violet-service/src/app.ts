@@ -65,8 +65,9 @@ export function createApp() {
 				return origin && origins.includes(origin) ? origin : null;
 			},
 			allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-			allowHeaders: ['Content-Type', 'X-API-Key'],
+			allowHeaders: ['Content-Type', 'X-API-Key', 'If-None-Match'],
 			exposeHeaders: [
+				'ETag',
 				'X-Request-Id',
 				'X-RateLimit-Limit',
 				'X-RateLimit-Remaining',

@@ -318,6 +318,43 @@ describe('TokenCache with IndexedDB', () => {
 			expect(hits).toHaveBeenCalledOnce();
 		});
 
+		it('persists ETag in IndexedDB so a second runtime revalidates with If-None-Match', async () => {
+			mockFetch
+				.mockResolvedValueOnce({
+					ok: true,
+					status: 200,
+					headers: new Headers({ ETag: '"idb-v1"', 'Cache-Control': 'private, no-cache' }),
+					json: () =>
+						Promise.resolve({
+							success: true,
+							data: { tokens: TOKENS, nodeId: 'brand', ancestry: [], tokenCount: TOKENS.length },
+						}),
+				})
+				.mockResolvedValueOnce({
+					ok: false,
+					status: 304,
+					statusText: 'Not Modified',
+					headers: new Headers({ ETag: '"idb-v1"', 'Cache-Control': 'private, no-cache' }),
+					json: () => Promise.reject(new Error('304 has no body')),
+				});
+
+			const config = { nodeId: 'brand', apiUrl: 'https://api.test.com', autoApply: false };
+			await new VioletRuntime(config).load();
+
+			const stored = idb.rows().get('https://api.test.com::brand') as CacheEntry | undefined;
+			expect(stored?.etag).toBe('"idb-v1"');
+
+			const second = new VioletRuntime(config);
+			const hits = vi.fn();
+			second.on('cache:hit', hits);
+			const tokens = await second.load();
+
+			expect(tokens).toEqual(TOKENS);
+			expect(mockFetch).toHaveBeenCalledTimes(2);
+			expect(mockFetch.mock.calls[1][1].headers['If-None-Match']).toBe('"idb-v1"');
+			expect(hits).toHaveBeenCalledOnce();
+		});
+
 		it('still loads from the network when every cache request fails', async () => {
 			idb.failures.add('get');
 			idb.failures.add('put');

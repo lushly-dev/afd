@@ -151,6 +151,9 @@ export interface CacheEntry {
 
 	/** Node ID */
 	nodeId: string;
+
+	/** ETag returned by the server for conditional If-None-Match revalidation */
+	etag?: string;
 }
 
 /**
