@@ -295,6 +295,8 @@ const ENTRY = {
 	issue: '#1',
 };
 const kinds = (text) => findSuppressions(text).map(({ line, kind }) => `${line}:${kind}`);
+// Playwright binds `test` by import, so its conditional form needs one; its lines start at 2.
+const pw = (text) => `import { test } from '@playwright/test';\n${text}`;
 
 test('quarantine: finds .only and unconditional skips, and allows conditional ones', () => {
 	assert.deepEqual(kinds("it.only('a', () => {});"), ['1:only']);
@@ -325,9 +327,9 @@ test('quarantine: finds .only and unconditional skips, and allows conditional on
 
 	assert.deepEqual(kinds("it.skipIf(process.platform === 'win32')('a', () => {});"), []);
 	assert.deepEqual(kinds("describe.runIf(url)('a', () => {});"), []);
-	assert.deepEqual(kinds('test.skip(!supported, "Not supported here");'), []);
-	assert.deepEqual(kinds('test.skip(\n\t!!process.env.CI,\n\t"Local only",\n);'), []);
-	assert.deepEqual(kinds('test.skip(({ browserName }) => browserName === "webkit");'), []);
+	assert.deepEqual(kinds(pw('test.skip(!supported, "Not supported here");')), []);
+	assert.deepEqual(kinds(pw('test.skip(\n\t!!process.env.CI,\n\t"Local only",\n);')), []);
+	assert.deepEqual(kinds(pw('test.skip(({ browserName }) => browserName === "webkit");')), []);
 	assert.deepEqual(kinds('const d = url ? describe : describe.skip;'), []);
 	assert.deepEqual(kinds('suite.skipped = true; await test.step("a", fn);'), []);
 	assert.deepEqual(kinds('foo.it.only(); myit.only();'), []);
@@ -372,8 +374,8 @@ test('quarantine: finds a skip whose title and body are both references (#3407)'
 	]);
 	// Playwright's conditional `test.skip(condition, description)` and `test.fixme(condition, description)`
 	// stay allowed when not a Vitest/node:test-only file, including mixed Playwright + Vitest imports.
-	assert.deepEqual(kinds('test.skip(isCI, skipReason);'), []);
-	assert.deepEqual(kinds('test.fixme(isCI, skipReason);'), []);
+	assert.deepEqual(kinds(pw('test.skip(isCI, skipReason);')), []);
+	assert.deepEqual(kinds(pw('test.fixme(isCI, skipReason);')), []);
 	assert.deepEqual(kinds("import { test } from '@playwright/test';\ntest.skip(isCI, reason);"), []);
 	assert.deepEqual(
 		kinds(
@@ -388,10 +390,16 @@ test('quarantine: finds a skip whose title and body are both references (#3407)'
 		[]
 	);
 	// Type-only statement import adds no runtime binding.
-	assert.deepEqual(kinds("import type { Mock } from 'vitest';\ntest.skip(isCI, skipReason);"), []);
+	assert.deepEqual(
+		kinds(pw("import type { Mock } from 'vitest';\ntest.skip(isCI, skipReason);")),
+		[]
+	);
 	// Comments and strings mentioning vitest never turn Playwright conditional skips into errors.
-	assert.deepEqual(kinds("// import { test } from 'vitest';\ntest.skip(isCI, skipReason);"), []);
-	assert.deepEqual(kinds('const s = "from \'vitest\'";\ntest.skip(isCI, skipReason);'), []);
+	assert.deepEqual(
+		kinds(pw("// import { test } from 'vitest';\ntest.skip(isCI, skipReason);")),
+		[]
+	);
+	assert.deepEqual(kinds(pw('const s = "from \'vitest\'";\ntest.skip(isCI, skipReason);')), []);
 	// Uncalled references still pass.
 	assert.deepEqual(kinds('const s = cond ? it : it.skip;'), []);
 });
@@ -403,7 +411,7 @@ test('quarantine: finds a suppression on a parenthesized root', () => {
 	assert.deepEqual(kinds("x = ((test).only('a', () => {}));"), ['1:only']);
 	assert.deepEqual(kinds("(test)\n\t.todo('later');"), ['2:todo']);
 	// The parenthesized bare `test.skip(cond, reason)` is still Playwright's conditional form.
-	assert.deepEqual(kinds('(test).skip(isCI, skipReason);'), []);
+	assert.deepEqual(kinds(pw('(test).skip(isCI, skipReason);')), []);
 	assert.deepEqual(kinds('function f() {\n\treturn(test).only(title, handler);\n}'), ['2:only']);
 	assert.deepEqual(kinds("(\n\ttest\n)\n\t.only('a', fn);"), ['4:only']);
 	assert.deepEqual(kinds('export default (test).only(title, handler);'), ['1:only']);
@@ -426,8 +434,11 @@ test('quarantine: finds a suppression on a parenthesized root', () => {
 });
 
 test('quarantine: ignores inline type-only specifiers and export type * when checking test.skip', () => {
-	assert.deepEqual(kinds("import { type Mock } from 'vitest';\ntest.skip(isCI, skipReason);"), []);
-	assert.deepEqual(kinds("export type * from 'vitest';\ntest.skip(isCI, skipReason);"), []);
+	assert.deepEqual(
+		kinds(pw("import { type Mock } from 'vitest';\ntest.skip(isCI, skipReason);")),
+		[]
+	);
+	assert.deepEqual(kinds(pw("export type * from 'vitest';\ntest.skip(isCI, skipReason);")), []);
 	assert.deepEqual(
 		kinds(
 			"import { type Page } from '@playwright/test';\nimport { test } from 'vitest';\ntest.skip(name, runCase);"
@@ -437,6 +448,94 @@ test('quarantine: ignores inline type-only specifiers and export type * when che
 	assert.deepEqual(kinds("import { type Mock, test } from 'vitest';\ntest.skip(name, runCase);"), [
 		'2:skip',
 	]);
+});
+
+test("quarantine: a test the file does not bind is a global, never Playwright's conditional form (#3914)", () => {
+	// Vitest's `globals` and Jest: `test` is not imported, so a reference title still skips.
+	assert.deepEqual(kinds('test.skip(caseTitle, sharedCase);'), ['1:skip']);
+	assert.deepEqual(kinds('test.fixme(isCI, skipReason);'), ['1:fixme']);
+	assert.deepEqual(kinds("import { expect } from 'expect';\ntest.skip(isCI, skipReason);"), [
+		'2:skip',
+	]);
+	// Playwright's `test` comes from an import, a fixture module or a local `base.extend`.
+	assert.deepEqual(kinds("import { test } from './fixtures';\ntest.skip(isCI, reason);"), []);
+	assert.deepEqual(
+		kinds("import { base as test } from './fixtures';\ntest.skip(isCI, reason);"),
+		[]
+	);
+	assert.deepEqual(kinds("import * as test from './fixtures';\ntest.skip(isCI, reason);"), []);
+	assert.deepEqual(
+		kinds("import test, { expect } from './fixtures';\ntest.skip(isCI, reason);"),
+		[]
+	);
+	assert.deepEqual(kinds('export const test = base.extend({});\ntest.skip(isCI, reason);'), []);
+	assert.deepEqual(kinds("const { test } = require('./fixtures');\ntest.skip(isCI, reason);"), []);
+	assert.deepEqual(
+		kinds("const { fixture: test } = require('./f');\ntest.skip(isCI, reason);"),
+		[]
+	);
+	// A name that only mentions `test` binds nothing.
+	assert.deepEqual(kinds("import { test as base } from './f';\ntest.skip(isCI, reason);"), [
+		'2:skip',
+	]);
+	assert.deepEqual(kinds("import { type test } from './f';\ntest.skip(isCI, reason);"), ['2:skip']);
+	assert.deepEqual(kinds("import type { test } from './f';\ntest.skip(isCI, reason);"), ['2:skip']);
+	assert.deepEqual(kinds("import { testing } from './f';\ntest.skip(isCI, reason);"), ['2:skip']);
+	assert.deepEqual(kinds('const testCase = 1;\ntest.skip(isCI, reason);'), ['2:skip']);
+});
+
+test('quarantine: reads optional and parenthesized chains (#3914)', () => {
+	assert.deepEqual(kinds("it?.only('focused', runCase);"), ['1:only']);
+	assert.deepEqual(kinds("describe ?. skip('s', fn);"), ['1:skip']);
+	assert.deepEqual(kinds("test?.describe?.only('s', fn);"), ['1:only']);
+	assert.deepEqual(kinds("(it.concurrent).only('focused', runCase);"), ['1:only']);
+	assert.deepEqual(kinds("((it).concurrent).skip('a', fn);"), ['1:skip']);
+	assert.deepEqual(kinds("( it . concurrent )\n\t.todo('later');"), ['2:todo']);
+	assert.deepEqual(kinds("(it?.concurrent)?.only('a', fn);"), ['1:only']);
+	// A parenthesis that closes a call ends the chain where it closes.
+	assert.deepEqual(kinds("wrap(it.concurrent).only('a', fn);"), []);
+	assert.deepEqual(kinds('wrap(it.only).x;'), ['1:only']);
+	assert.deepEqual(kinds("pick(a, it.each).only('a', fn);"), []);
+});
+
+test('quarantine: a test parameter binds test, and an optional call still calls (#3914)', () => {
+	// A shared Playwright suite takes `test` as a parameter.
+	assert.deepEqual(kinds('export function define(test) {\n\ttest.skip(isWebkit, r);\n}'), []);
+	assert.deepEqual(kinds('const d = (test: TestType<A, B>) => test.skip(isMobile, r);'), []);
+	assert.deepEqual(kinds('const d = ({ test }) => test.skip(isMobile, r);'), []);
+	assert.deepEqual(kinds('const d = (a, test?: T) => test.fixme(isMobile, r);'), []);
+	assert.deepEqual(kinds('const d = test => test.skip(isMobile, r);'), []);
+	assert.deepEqual(kinds("import test = require('@playwright/test');\ntest.skip(isCI, r);"), []);
+	// An object key named test binds nothing.
+	assert.deepEqual(kinds('const o = { test: 1 };\ntest.skip(isCI, r);'), ['2:skip']);
+	assert.deepEqual(kinds("it.skip?.('t', fn);"), ['1:skip']);
+	assert.deepEqual(kinds("test.describe.skip?.('s', fn);"), ['1:skip']);
+	assert.deepEqual(kinds("it.skipIf?.(true)('a', fn);"), ['1:skip']);
+	// Failing import, declaration and parameter matches stay linear.
+	const started = Date.now();
+	kinds(`import /*${'x'.repeat(20000)}*/ ;\n${'import '.repeat(20000)}`);
+	kinds('const {a '.repeat(20000));
+	kinds(`${'const ['.repeat(20000)}${'(a'.repeat(20000)}`);
+	assert.ok(Date.now() - started < 1500);
+});
+
+test('quarantine: binds test only by a declaration or a function parameter, and reads a condition in a group', () => {
+	// Nested and array destructuring and a generator bind `test`.
+	assert.deepEqual(kinds('const { a: { b }, test } = fx;\ntest.skip(isCI, r);'), []);
+	assert.deepEqual(kinds('const [test] = fx;\ntest.skip(isCI, r);'), []);
+	assert.deepEqual(kinds('function *test() {}\ntest.skip(isCI, r);'), []);
+	// Object keys, arguments, comparisons and assignments bind nothing.
+	assert.deepEqual(kinds('const cfg = { plugins, test: { globals: true } };\ntest.skip(n, run);'), [
+		'2:skip',
+	]);
+	assert.deepEqual(kinds('const o = { a: 1, test: 2 };\ntest.skip(n, run);'), ['2:skip']);
+	assert.deepEqual(kinds('foo({ a, test });\ntest.skip(n, run);'), ['2:skip']);
+	assert.deepEqual(kinds('if (test === x) {}\ntest.skip(n, run);'), ['2:skip']);
+	assert.deepEqual(kinds('x(test = 3);\ntest.skip(n, run);'), ['2:skip']);
+	// A group closed after a condition does not end the chain; a call's parenthesis does.
+	assert.deepEqual(kinds("(it.runIf(x)).only('t', fn);"), ['1:only']);
+	assert.deepEqual(kinds("(it.skipIf(c)).skip('t', fn);"), ['1:skip']);
+	assert.deepEqual(kinds("wrap(it.runIf(x)).only('t', fn);"), []);
 });
 
 test('quarantine: finds suppressions anywhere in concurrent and parameterized chains', () => {
@@ -580,6 +679,38 @@ test('quarantine: fails with no register, with no test file, and takes another r
 		'quarantine.json'
 	);
 	assert.equal(elsewhere.status, 0, elsewhere.stderr);
+});
+
+test('quarantine: skips a deleted test file, but fails an unreadable one and an all-deleted scan (#3914)', () => {
+	const files = {
+		'scripts/policy/test-quarantine.json': register([]),
+		'src/a.test.ts': "it('a', () => {});\n",
+		'src/b.test.ts': "it('b', () => {});\n",
+	};
+	const deleted = fixture(files);
+	rmSync(join(deleted, 'src/b.test.ts'));
+	const one = run('check-test-quarantine.mjs', deleted);
+	assert.equal(one.status, 0, one.stderr);
+	assert.match(one.stdout, /passed: 1 test files/);
+
+	rmSync(join(deleted, 'src/a.test.ts'));
+	const none = run('check-test-quarantine.mjs', deleted);
+	assert.equal(none.status, 1);
+	assert.match(none.stderr, /Every test file git lists is missing from the working tree/);
+	// A scoped run (a hook's staged paths) may name only deleted files: nothing to check is right.
+	const scoped = run('check-test-quarantine.mjs', deleted, 'src');
+	assert.equal(scoped.status, 0, scoped.stderr);
+
+	// A tracked test path that is now a directory cannot be read, and fails rather than passing.
+	const unreadable = fixture(files);
+	rmSync(join(unreadable, 'src/b.test.ts'));
+	mkdirSync(join(unreadable, 'src/b.test.ts'));
+	const failed = run('check-test-quarantine.mjs', unreadable);
+	assert.equal(failed.status, 1);
+	assert.match(
+		failed.stderr,
+		/src\/b\.test\.ts could not be read \(EISDIR\), so it was not checked/
+	);
 });
 
 // report-test-changes.mjs

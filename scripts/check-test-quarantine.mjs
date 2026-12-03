@@ -15,18 +15,27 @@
  *
  * Conditional skips are allowed, because they run again whenever their condition stops
  * holding: `it.skipIf(cond)`, `it.runIf(cond)` and Playwright's bare `test.skip(cond, reason)` /
- * `test.fixme(cond, reason)` (when the file does not import `vitest` or `node:test`), whose
- * first argument is an expression rather than a title. Any called `.skip(...)` or `.fixme(...)`
- * on `it`, `describe`, `suite` or `bench`, any chained form (`test.describe.skip(...)`),
- * `test.skip(...)` in a file that imports `vitest` or `node:test` (without Playwright),
- * `test.skip('title', fn)`, `test.skip()`, and `it.todo(...)` are unconditional. A condition covers only itself: in
+ * `test.fixme(cond, reason)`, whose first argument is an expression rather than a title. That
+ * form is Playwright's only in a file that binds `test` itself (imports, declares or takes it
+ * as a parameter, since Playwright has no globals) and does not import `vitest` or
+ * `node:test` without Playwright.
+ * Any called `.skip(...)` or `.fixme(...)` on `it`, `describe`, `suite` or `bench`, any chained
+ * form (`test.describe.skip(...)`), `test.skip(...)` on a global `test` (Vitest's `globals`,
+ * Jest) or in a Vitest or node:test file, `test.skip('title', fn)`, `test.skip()`, and
+ * `it.todo(...)` are unconditional. A condition covers only itself: in
  * `it.runIf(key).only(...)` or `it.skipIf(cond).concurrent.skip(...)` the later modifier counts.
- * A root in parentheses is the same root: `(test).only(...)`.
+ * A root in parentheses, or a chain in parentheses, is the same chain: `(test).only(...)`,
+ * `(it.concurrent).only(...)`, `(it.runIf(x)).only(...)`; so is an optional one, `it?.only(...)`
+ * or `it.skip?.(...)`. A test file git lists but the working tree has deleted is skipped; any
+ * other read error fails, and so does an unscoped scan whose every listed file was deleted.
  *
  * Not covered, by design: aliases (`const s = it.skip`), element access (`it['skip']`),
  * a root chosen by an expression (`(cond ? it : test).only`), option objects
- * (`{ skip: true }`) and a test's own context (`t.skip()`, `ctx.skip()`).
- * Python, Rust and other languages' skips are outside this scan.
+ * (`{ skip: true }`) and a test's own context (`t.skip()`, `ctx.skip()`). Rare ways to bind
+ * `test` (a quoted import name, `import { 'test' as test }`, or an import clause over 4,000
+ * characters) read as unbound, so Playwright's conditional form there fails loudly. The scan masks
+ * literals without parsing, so a backtick in JSX text starts a template that can hide what
+ * follows it in that file. Python, Rust and other languages' skips are outside this scan.
  *
  * Needs only Node and git. Usage:
  *   node check-test-quarantine.mjs [--root <dir>] [--register <path>] [<path>...]
@@ -238,15 +247,25 @@ function closingBracket(code, open) {
 
 // After a condition's call, `?.` reads as `.` does: `it.runIf(key)?.only(...)`.
 const MEMBER = /\??\.\s*([A-Za-z_$][\w$]*)/g;
-const MEMBERS = /^(?:\s*\??\.\s*[A-Za-z_$][\w$]*)+/;
+const MEMBERS = /^(?:(?:\s*\))*\s*\??\.\s*[A-Za-z_$][\w$]*)+/;
 const CONDITIONS = new Set(['skipIf', 'runIf']);
+
+/**
+ * `segment` up to the first `)` that `close()` refuses, as a chain read on past a group closed
+ * around it: `(it.concurrent).only`, but not `wrap(it.concurrent).only`.
+ */
+function closedSegment(segment, close) {
+	for (const paren of segment.matchAll(/\)/g)) if (!close()) return segment.slice(0, paren.index);
+	return segment;
+}
 
 /**
  * The members of a chain and where it ends. A condition's call does not end it: in
  * `it.runIf(key).only(...)` the chain reads on past `runIf(key)`, so a later `.only`, `.skip`
- * or `.todo` counts as it would without the condition.
+ * or `.todo` counts as it would without the condition, and so it does past a group closed
+ * after the condition, `(it.runIf(key)).only(...)`, when `close()` accepts each `)`.
  */
-function chainMembers(code, offset, segment) {
+function chainMembers(code, offset, segment, close) {
 	const members = [];
 	for (;;) {
 		for (const member of segment.matchAll(MEMBER))
@@ -256,12 +275,13 @@ function chainMembers(code, offset, segment) {
 			});
 		const end = offset + segment.length;
 		if (!CONDITIONS.has(members.at(-1).kind)) return { members, end };
-		const call = code.slice(end).match(/^\s*\(/);
-		const close = call ? closingBracket(code, end + call[0].length - 1) : -1;
-		const rest = close === -1 ? null : code.slice(close + 1).match(MEMBERS);
-		if (!rest) return { members, end };
-		offset = close + 1;
-		segment = rest[0];
+		const call = code.slice(end).match(/^\s*(?:\?\.\s*)?\(/);
+		const closing = call ? closingBracket(code, end + call[0].length - 1) : -1;
+		const rest = closing === -1 ? null : code.slice(closing + 1).match(MEMBERS);
+		const next = rest && closedSegment(rest[0], close);
+		if (!next || !/[A-Za-z_$]/.test(next)) return { members, end };
+		offset = closing + 1;
+		segment = next;
 	}
 }
 
@@ -308,6 +328,64 @@ function importedModules(text, code) {
 		modules.add(text.slice(at + 1, at + 1 + inner.length));
 	}
 	return modules;
+}
+
+/** The local names an import clause (`a, { b as c, type d }`, `* as e`) binds at runtime. */
+function clauseNames(clause) {
+	const names = [];
+	let rest = clause.trim();
+	if (/^type\s+[\w${*]/.test(rest)) return names; // `import type ...`
+	const named = /\{([^}]*)\}/.exec(rest);
+	if (named) {
+		for (const spec of named[1].split(',')) {
+			const item = spec.trim();
+			if (!item || /^type\s/.test(item)) continue;
+			const alias = /\bas\s+([\w$]+)$/.exec(item);
+			names.push(alias ? alias[1] : item);
+		}
+		rest = rest.replace(named[0], '');
+	}
+	const namespace = /\*\s*as\s+([\w$]+)/.exec(rest);
+	if (namespace) names.push(namespace[1]);
+	const fallback = /^([\w$]+)\s*(?:,|$)/.exec(rest.trim());
+	if (fallback) names.push(fallback[1]);
+	return names;
+}
+
+/** Whether a declaration or parameter list names `test` (`a, test`, `{ a: { b }, test }`, `[test]`). */
+const NAMES_TEST = /(?:^|[,{[(]|:)\s*(?:\.\.\.)?test\s*(?:\?\s*)?(?:[,:})\]]|=(?![=>])|$)/;
+
+/**
+ * Whether masked code binds `test` itself: imports it, requires it into a declaration,
+ * declares it or takes it as a parameter of a function (`function define(test) {`,
+ * `({ test }) =>`, `test =>`). Playwright has no globals, so a `test` the file does not bind
+ * is a test runner's global (Vitest's `globals`, Jest) and never Playwright's conditional
+ * form. Every pattern is capped, so a failing match stays linear. A parenthesized expression
+ * followed by a block (`if (test) {`) reads as a parameter list, erring toward Playwright.
+ */
+function bindsTest(code) {
+	// No whitespace run sits beside the lazy clause, and its length is capped (a long named
+	// import fits), so a failing match stays linear.
+	for (const match of code.matchAll(
+		/(?<![\w$.])import\b(?!\s*[.(])([^;'"()]{0,4000}?)\bfrom\s*['"]/g
+	))
+		if (clauseNames(match[1]).includes('test')) return true;
+	if (
+		/(?<![\w$.])(?:(?:const|let|var|class)\s+test\b|function\b\s*\*?\s*test\b|import\s+test\s*=)/.test(
+			code
+		)
+	)
+		return true;
+	if (/(?<![\w$.])test\s*=>/.test(code)) return true;
+	// Destructuring, possibly nested: `const { a: { b }, test } = fx`, `const [test] = fx`.
+	for (const match of code.matchAll(
+		/(?<![\w$.])(?:const|let|var)\s*([{[][^;]{0,400}?[}\]])\s*=(?![=>])/g
+	))
+		if (NAMES_TEST.test(match[1].replace(/\s+/g, ' '))) return true;
+	// A function's parameters: `(test)`, `(a, test: T)`, `({ test }: F) =>`, `function f(test) {`.
+	for (const match of code.matchAll(/\(([^()]{0,400})\)\s*(?::\s*[^=;{}()]{0,200})?(?:=>|\{)/g))
+		if (NAMES_TEST.test(match[1]) && !/==/.test(match[1])) return true;
+	return false;
 }
 
 // Words after which `(` opens a group, not a call's arguments: `return (test).only(...)`.
@@ -363,25 +441,31 @@ export function findSuppressions(text) {
 		(modules.has('vitest') || modules.has('node:test')) &&
 		!modules.has('@playwright/test') &&
 		!modules.has('playwright/test');
+	const playwrightTest = !vitestOrNodeTest && bindsTest(code);
 	const found = [];
 	// Only a root starts a match, so a match never swallows the text another would start in.
-	// The root may sit in parentheses, `(test).only(...)`; see `grouped` for which ones.
+	// Its members may be optional (`it?.only`), and the chain may close parentheses opened
+	// before the root, `(test).only(...)` or `(it.concurrent).only(...)`: it reads up to the
+	// first one that closes a call instead (see `grouped`), as in `wrap(it.only).x`.
 	const chain = new RegExp(
-		`(?<![\\w$.])(${[...ROOTS].join('|')})((?:\\s*\\))*)((?:\\s*\\.\\s*[A-Za-z_$][\\w$]*)+)`,
+		`(?<![\\w$.])(${[...ROOTS].join('|')})((?:(?:\\s*\\))*\\s*\\??\\.\\s*[A-Za-z_$][\\w$]*)+)`,
 		'g'
 	);
 	const lineAt = (position) => code.slice(0, position).split('\n').length;
 	for (const match of code.matchAll(chain)) {
-		const [, root, close, segment] = match;
-		const closes = close.replace(/\s/g, '').length;
-		if (closes > 0 && !grouped(code, match.index, closes)) continue;
-		const start = match.index + root.length + close.length;
-		const { members, end } = chainMembers(code, start, segment);
+		const [, root, whole] = match;
+		// Each `)` the chain reads past must close one more group opened before the root.
+		let closes = 0;
+		const close = () => grouped(code, match.index, closes + 1) && ++closes > 0;
+		const segment = closedSegment(whole, close);
+		if (!/[A-Za-z_$]/.test(segment)) continue; // `wrap(test).only`: no member of the root's own
+		const start = match.index + root.length;
+		const { members, end } = chainMembers(code, start, segment, close);
 		members.forEach(({ kind, at }, index) => {
 			if (CONDITIONS.has(kind)) {
 				// A condition that is a literal decides once and for all: `it.skipIf(true)`.
 				const after = at + kind.length;
-				const call = code.slice(after).match(/^\s*\(/);
+				const call = code.slice(after).match(/^\s*(?:\?\.\s*)?\(/);
 				const first = call ? callArguments(code, after + call[0].length - 1)[0] : undefined;
 				if (first !== undefined && (kind === 'skipIf' ? ALWAYS : NEVER).test(first))
 					found.push({ line: lineAt(at), kind: 'skip' });
@@ -396,13 +480,14 @@ export function findSuppressions(text) {
 				found.push({ line, kind });
 				return;
 			}
-			// A call, possibly with type arguments: `test.skip<Fixtures>(...)`.
-			const call = code.slice(end).match(/^\s*(?:<[^()]*?>\s*)?\(/);
+			// A call, possibly with type arguments or optional: `test.skip<F>(...)`, `it.skip?.(...)`.
+			const call = code.slice(end).match(/^\s*(?:<[^()]*?>\s*)?(?:\?\.\s*)?\(/);
 			// A skip that is not called is a reference (`cond ? describe : describe.skip`).
 			// Only Playwright's bare `test.skip(cond, desc)` / `test.fixme(cond, desc)` is
-			// conditional; `it`, `describe`, `suite`, `bench`, chained forms (`test.describe.skip`)
-			// and files importing `vitest` or `node:test` (without Playwright) have no such form.
-			const conditionalForm = root === 'test' && members.length === 1 && !vitestOrNodeTest;
+			// conditional; `it`, `describe`, `suite`, `bench`, chained forms (`test.describe.skip`),
+			// a global `test` and files importing `vitest` or `node:test` (without Playwright) have
+			// no such form.
+			const conditionalForm = root === 'test' && members.length === 1 && playwrightTest;
 			if (
 				call &&
 				(!conditionalForm || unconditionalSkip(callArguments(code, end + call[0].length - 1)))
@@ -450,13 +535,20 @@ export function checkTestQuarantine({
 	const issues = [...quarantine.issues];
 	const suppressed = new Set();
 	const files = listTestFiles(root, paths);
+	let read = 0;
 	for (const file of files) {
 		let text;
 		try {
 			text = readFileSync(resolve(root, file), 'utf8');
-		} catch {
-			continue; // listed by git but deleted in the working tree
+		} catch (cause) {
+			// Listed by git but deleted in the working tree; any other failure hides the file.
+			if (cause?.code !== 'ENOENT')
+				issues.push(
+					`${file} could not be read (${cause?.code ?? cause?.message}), so it was not checked.`
+				);
+			continue;
 		}
+		read++;
 		for (const { line, kind } of findSuppressions(text)) {
 			if (kind === 'only') {
 				issues.push(
@@ -484,7 +576,11 @@ export function checkTestQuarantine({
 	}
 	if (files.length === 0)
 		issues.push('The scan found no test file: it stopped seeing the suite it guards.');
-	return { files: files.length, quarantined: quarantine.entries.size, issues };
+	else if (read === 0 && paths.length === 0)
+		issues.push(
+			'Every test file git lists is missing from the working tree: the scan checked nothing.'
+		);
+	return { files: read, quarantined: quarantine.entries.size, issues };
 }
 
 function parseArguments(argv) {
