@@ -48,6 +48,35 @@ the decisions taken since.
 
 ## Findings
 
+### 2026-12-03: the first full week by class, and what it cannot see
+
+- `gate-outcome-report --by class --ending-days-ago 1` (26 Nov to 2 Dec), from random's hourly
+  record (collected 2026-12-03 08:10 UTC, the only machine in `machines`): 645 merged pull
+  requests, 208 reviewed with a block, 64 unreviewed and 373 with no block (opened before `ci-ok`
+  required the block on 2026-12-01; mostly before #3333 landed on 2026-11-29). 3,105 defect
+  findings (2,526 valid, 440 overlap, 10 noise, 129 declined), plus 389 `missing-test` requests.
+- Valid findings by class, with the escapes to `main` in the same window: logic 628 (33),
+  contract 425 (5), claim 526 (0), security 330 (17), other 199 (14), concurrency 164 (22),
+  parity 133 (7), interface 121 (4). By escapes per valid finding, concurrency (13 in 100)
+  escapes most, then other (7) and logic, security and parity (5 each); no claim escaped.
+- What the checks did on the reviewed state is not known for almost any of them: 2,497 of 2,526
+  valid findings read `not-run`, 21 `failed`, 3 `unknown` and 5 `passed` (`findings_passed`).
+  Of 1,175 proofs cited in blocks, 26 (2.2%) are `recorded` (2 `failed-as-expected`, 24
+  `could-not-replay`) and 1,149 read `claimed`. Between claimed, non-failing and missing proofs,
+  1,343 decisions stay `check-unproven` against 2 `check-added`.
+- Why: a machine's proofs (`proofs.jsonl`) and verify runs (`runs.jsonl`) reach the report only
+  when `gate-outcome-collect` (its `reviews` and `runs` sources) runs on that machine and
+  publishes its record to `skill_usage_shared`. The scheduled hourly job (`gate_outcome/hourly.py`,
+  run by `disk-run`) does that only where `disk.toml` sets `gate_outcome_checkouts`, and it
+  collects every source, GitHub-reading ones included; `runs` alone reads no GitHub API. In the
+  shared folder only random has a gate-outcome record; Hero and the MacBook Air share skill usage
+  only (Hero's `disk.toml` names no checkout). shadow-1 and shadow-3 got Botcore on 30 Nov and
+  shadow-2 on 2 Dec, and none of them shares records; Ghostwheel has no installed Botcore. Proofs
+  run on any machine but random read as `claimed`.
+- 88 of 169 fix commits have no `Found-by:` line (pull requests opened before 2026-11-30), and
+  105 escapes have no class beyond the 102 counted above. Both counts should shrink as the older
+  pull requests leave the window.
+
 ### 2026-12-02: phase 6 exit walk closed after Python extractor fix (#3866)
 
 - Re-ran `report-test-changes.mjs --base fe586d3bc~1 --head fe586d3bc --prove-added --json`
