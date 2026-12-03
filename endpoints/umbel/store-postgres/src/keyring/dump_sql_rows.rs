@@ -219,6 +219,36 @@ pub(super) fn apply_table_row(
                 destroyed_at,
             });
         }
+        "move_reservations" => {
+            if req_i64("id")? != 1 {
+                return Err(corrupt(
+                    "invalid umbel_keyring.move_reservations.id (CHECK id = 1)",
+                ));
+            }
+            let raw_move = req("move_id")?;
+            let parsed_move =
+                crate::keyring::pg_move_keys::parse_keyring_move(raw_move).map_err(|_| {
+                    corrupt("invalid umbel_keyring.move_reservations.move_id (CHECK constraint)")
+                })?;
+            let revision = req_i64("revision")?;
+            if revision < 1 {
+                return Err(corrupt(
+                    "invalid umbel_keyring.move_reservations.revision (CHECK revision >= 1)",
+                ));
+            }
+            let _ = req_i64("created_at")?;
+            let state_tag = match parsed_move.state {
+                crate::keyring::pg_move_keys::KeyringMoveState::Open => "open",
+                crate::keyring::pg_move_keys::KeyringMoveState::Sealed => "sealed",
+                crate::keyring::pg_move_keys::KeyringMoveState::Cleaning => "cleaning",
+            };
+            let redacted = format!("{state_tag}:{}:{revision}", parsed_move.move_id);
+            if parsed.move_reservation.replace(redacted).is_some() {
+                return Err(corrupt(
+                    "duplicate umbel_keyring.move_reservations row (PRIMARY KEY id = 1)",
+                ));
+            }
+        }
         "state_binding" => {
             if req_i64("id")? != 1 {
                 return Err(corrupt(

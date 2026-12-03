@@ -1309,7 +1309,12 @@ mod tests {
         fn import_long_lived(&self, _: &str, _: &[u8; 32]) -> Result<(), StoreError> {
             Ok(())
         }
-        fn import_extended_long_lived(&self, _: &str, _: &[u8]) -> Result<(), StoreError> {
+        fn import_extended_long_lived(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: Option<(&str, &str, Option<&crate::keyring::StateAuthorityProof>)>,
+        ) -> Result<(), StoreError> {
             Ok(())
         }
         fn get_or_create_extended_long_lived(

@@ -845,7 +845,7 @@ pub(crate) fn check_at_start(
                     "deployment.local_state failed: local state files present in shared deployment ({})",
                     leftovers.join(", ")
                 ),
-                "Remove stale local state files before starting in shared mode, or keep `deployment.instances = \"single\"` until local state has been migrated.".to_owned(),
+                "Migrate local state with `umbel store move --state --to <backend>` while `deployment.instances = \"single\"`, or remove stale local state files before starting in shared mode.".to_owned(),
             ));
         }
     }

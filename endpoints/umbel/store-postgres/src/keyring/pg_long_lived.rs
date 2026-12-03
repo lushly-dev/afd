@@ -21,6 +21,12 @@ use crate::tx::{
     AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
 };
 
+use super::pg_move_keys::{
+    format_move_status, map_move_fn_pg_error, validate_keyring_attempt_token,
+    validate_keyring_move_id,
+};
+use super::pg_state_authority::{StateAuthorityProof, assert_state_binding_proof_tx};
+
 /// Default minimum retention window before `state_lookup_prev` may be retired (matches
 /// `umbel_store::state::MAX_KEEP_MS`, 31 days; section 5.3).
 pub const DEFAULT_STATE_LOOKUP_RETENTION_MS: i64 = umbel_store::state::MAX_KEEP_MS;
@@ -53,6 +59,21 @@ pub(crate) fn import_long_lived_pg(
         )
         .await
         .map_err(|e| map_pg_error(&e))?;
+
+        if name_owned.starts_with("host:")
+            && let Some(active_status) = tx
+                .query_one("SELECT umbel_keyring.move_status()", &[])
+                .await
+                .map_err(|e| map_move_fn_pg_error(&e))?
+                .get::<_, Option<String>>(0)
+        {
+            let active_desc = format_move_status(&active_status)?;
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "keyring is reserved by in-flight store-move --state `{active_desc}`; refusing to import host key `{name_owned}`"
+                )),
+            });
+        }
 
         if let Some(row) = tx
             .query_opt(
@@ -782,6 +803,7 @@ pub(crate) fn import_extended_long_lived_pg(
     key_service: &Arc<dyn KeyService>,
     base: &str,
     bytes: &[u8],
+    required_move: Option<(&str, &str, Option<&StateAuthorityProof>)>,
 ) -> Result<(), StoreError> {
     if bytes.len() < KEY_BYTES || bytes.len() > MAX_EXTENDED_LONG_LIVED_BYTES {
         return Err(StoreError::invalid(format!(
@@ -789,10 +811,27 @@ pub(crate) fn import_extended_long_lived_pg(
             bytes.len()
         )));
     }
+    if let Some((req_id, req_tok, req_auth)) = required_move {
+        #[cfg(not(any(test, feature = "testkit")))]
+        if req_auth.is_none() {
+            return Err(StoreError::Conflict {
+                current: Some(
+                    "importing host keys for a PostgreSQL keyring state-move requires an authoritative @state proof"
+                        .to_owned(),
+                ),
+            });
+        }
+        #[cfg(any(test, feature = "testkit"))]
+        let _ = req_auth;
+        validate_keyring_move_id(req_id)?;
+        validate_keyring_attempt_token(req_tok)?;
+    }
     let inner = pool.inner().clone();
     let ks = Arc::clone(key_service);
     let base_owned = base.to_owned();
     let bytes_owned = Zeroizing::new(bytes.to_vec());
+    let req_move =
+        required_move.map(|(id, tok, auth)| (id.to_owned(), tok.to_owned(), auth.cloned()));
     pool.runtime().block_on(async move {
         let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
         let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
@@ -803,6 +842,54 @@ pub(crate) fn import_extended_long_lived_pg(
         )
         .await
         .map_err(|e| map_pg_error(&e))?;
+
+        if let Some((ref req_id, ref req_tok, ref req_auth)) = req_move {
+            if let Some(proof) = req_auth {
+                assert_state_binding_proof_tx(&tx, proof).await?;
+            }
+            let open_match: bool = tx
+                .query_one(
+                    "SELECT umbel_keyring.move_check_open($1, $2)",
+                    &[req_id, req_tok],
+                )
+                .await
+                .map_err(|e| map_move_fn_pg_error(&e))?
+                .get(0);
+            if !open_match {
+                let status: Option<String> = tx
+                    .query_one("SELECT umbel_keyring.move_status()", &[])
+                    .await
+                    .map_err(|e| map_move_fn_pg_error(&e))?
+                    .get(0);
+                let detail = match status {
+                    None => format!(
+                        "keyring move reservation `{req_id}` is not active; refusing to import host key `{base_owned}`"
+                    ),
+                    Some(st) => {
+                        let desc = format_move_status(&st)?;
+                        format!(
+                            "keyring move reservation is `{desc}` (or superseded attempt), not open attempt `{req_id}`; refusing to import host key `{base_owned}`"
+                        )
+                    }
+                };
+                return Err(StoreError::Conflict {
+                    current: Some(detail),
+                });
+            }
+        } else if base_owned.starts_with("host:")
+            && let Some(active_status) = tx
+                .query_one("SELECT umbel_keyring.move_status()", &[])
+                .await
+                .map_err(|e| map_move_fn_pg_error(&e))?
+                .get::<_, Option<String>>(0)
+        {
+            let active_desc = format_move_status(&active_status)?;
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "keyring is reserved by in-flight store-move --state `{active_desc}`; refusing un-fenced import of host key `{base_owned}`"
+                )),
+            });
+        }
 
         if let Some(first) = unwrap_long_lived_row_tx(&tx, &ks, &base_owned)
             .await?
@@ -896,6 +983,21 @@ pub(crate) fn get_or_create_extended_long_lived_pg(
                 .map_err(|e| e.to_store_error())?;
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             return Ok(full);
+        }
+
+        if base_owned.starts_with("host:")
+            && let Some(active_status) = tx
+                .query_one("SELECT umbel_keyring.move_status()", &[])
+                .await
+                .map_err(|e| map_move_fn_pg_error(&e))?
+                .get::<_, Option<String>>(0)
+        {
+            let active_desc = format_move_status(&active_status)?;
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "keyring is reserved by in-flight store-move --state `{active_desc}`; refusing to create host key `{base_owned}`"
+                )),
+            });
         }
 
         check_no_extended_orphans_tx(&tx, &base_owned).await?;
@@ -1074,5 +1176,236 @@ pub fn has_certify_long_lived_keys(
             .get(0);
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
         Ok(exists)
+    })
+}
+
+/// Return the lexicographically first long-lived key name starting with `prefix` (if any).
+pub(crate) fn find_long_lived_with_prefix_pg(
+    pool: &PgPool,
+    prefix: &str,
+) -> Result<Option<String>, StoreError> {
+    let inner = pool.inner().clone();
+    let pref = prefix.to_owned();
+    pool.runtime().block_on(async move {
+        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+        let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+            &[&k1, &k2],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        let found: Option<String> = tx
+            .query_opt(
+                "SELECT name FROM umbel_keyring.long_lived_keys \
+                 WHERE pg_catalog.starts_with(name, $1) \
+                 ORDER BY name ASC LIMIT 1",
+                &[&pref],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .map(|r| r.get(0));
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(found)
+    })
+}
+
+/// Atomically reserve `umbel_keyring.move_reservations` under `"umbel_keyring:root"` via
+/// `umbel_keyring.move_reserve` (Class B).
+pub(crate) fn reserve_host_key_move_pg(
+    pool: &PgPool,
+    move_id: &str,
+    attempt_token: &str,
+    expected_sealed_token: Option<&str>,
+    authority: Option<&StateAuthorityProof>,
+) -> Result<bool, StoreError> {
+    #[cfg(not(any(test, feature = "testkit")))]
+    if authority.is_none() {
+        return Err(StoreError::Conflict {
+            current: Some(
+                "reserving a PostgreSQL keyring state-move requires an authoritative @state proof"
+                    .to_owned(),
+            ),
+        });
+    }
+    validate_keyring_move_id(move_id)?;
+    validate_keyring_attempt_token(attempt_token)?;
+    if attempt_token.is_empty() {
+        return Err(StoreError::invalid(
+            "state-move attempt token must not be empty",
+        ));
+    }
+    if let Some(tok) = expected_sealed_token {
+        validate_keyring_attempt_token(tok)?;
+        if tok.is_empty() {
+            return Err(StoreError::invalid(
+                "expected current attempt token must not be empty when specified",
+            ));
+        }
+    }
+    let inner = pool.inner().clone();
+    let id = move_id.to_owned();
+    let tok = attempt_token.to_owned();
+    let expected_sealed = expected_sealed_token.map(str::to_owned);
+    let auth_owned = authority.cloned();
+    pool.runtime().block_on(async move {
+        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+        let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
+            &[&k1, &k2],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        if let Some(ref proof) = auth_owned {
+            assert_state_binding_proof_tx(&tx, proof).await?;
+        }
+        let now = now_ms();
+        let resumed: bool = tx
+            .query_one(
+                "SELECT umbel_keyring.move_reserve($1, $2, $3, $4)",
+                &[&id, &tok, &expected_sealed, &now],
+            )
+            .await
+            .map_err(|e| map_move_fn_pg_error(&e))?
+            .get(0);
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(resumed)
+    })
+}
+
+/// Return the active `store-move --state` reservation `move_id` (prefixed `sealed:` or `cleaning:`
+/// when sealed/cleaning, without exposing the secret attempt token), or `None` if absent.
+pub(crate) fn active_host_key_move_pg(pool: &PgPool) -> Result<Option<String>, StoreError> {
+    let inner = pool.inner().clone();
+    pool.runtime().block_on(async move {
+        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+        let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+            &[&k1, &k2],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        let status: Option<String> = tx
+            .query_one("SELECT umbel_keyring.move_status()", &[])
+            .await
+            .map_err(|e| map_move_fn_pg_error(&e))?
+            .get(0);
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        status.as_deref().map(format_move_status).transpose()
+    })
+}
+
+/// Atomically verify `authority` against `umbel_keyring.state_binding`, read the active move
+/// reservation status (token-redacted), and check whether any `host:*` keys exist in one shared
+/// root-locked keyring transaction (Astra #2).
+pub(crate) fn inspect_move_status_bound_pg(
+    pool: &PgPool,
+    authority: &StateAuthorityProof,
+) -> Result<(Option<String>, bool), StoreError> {
+    let inner = pool.inner().clone();
+    let auth_owned = authority.clone();
+    pool.runtime().block_on(async move {
+        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+        let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+            &[&k1, &k2],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        assert_state_binding_proof_tx(&tx, &auth_owned).await?;
+        let status: Option<String> = tx
+            .query_one("SELECT umbel_keyring.move_status()", &[])
+            .await
+            .map_err(|e| map_move_fn_pg_error(&e))?
+            .get(0);
+        let has_host_keys: bool = tx
+            .query_one(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM umbel_keyring.long_lived_keys \
+                     WHERE pg_catalog.starts_with(name, 'host:') \
+                 )",
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .get(0);
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        let formatted = status.as_deref().map(format_move_status).transpose()?;
+        Ok((formatted, has_host_keys))
+    })
+}
+
+/// Release an **open** `umbel_keyring.move_reservations` row for `move_id` via
+/// `umbel_keyring.move_release_open` (Class B / B1). ALWAYS requires a proven attempt token
+/// (`expected_open_token`, plus optional `alt_expected_open_token` for in-flight resume pending
+/// token), refuses `sealed:`/`cleaning:` reservations, and refuses releasing while `host:*` keys
+/// exist.
+pub(crate) fn release_host_key_move_pg(
+    pool: &PgPool,
+    move_id: &str,
+    require_empty_host_keys: bool,
+    expected_open_token: &str,
+    alt_expected_open_token: Option<&str>,
+    authority: Option<&StateAuthorityProof>,
+) -> Result<bool, StoreError> {
+    #[cfg(not(any(test, feature = "testkit")))]
+    if authority.is_none() {
+        return Err(StoreError::Conflict {
+            current: Some(
+                "releasing a PostgreSQL keyring state-move requires an authoritative @state proof"
+                    .to_owned(),
+            ),
+        });
+    }
+    validate_keyring_move_id(move_id)?;
+    validate_keyring_attempt_token(expected_open_token)?;
+    if expected_open_token.is_empty() {
+        return Err(StoreError::invalid(
+            "releasing an open keyring reservation requires an authenticated attempt token",
+        ));
+    }
+    if let Some(tok) = alt_expected_open_token {
+        validate_keyring_attempt_token(tok)?;
+        if tok.is_empty() {
+            return Err(StoreError::invalid(
+                "alternate expected attempt token must not be empty when specified",
+            ));
+        }
+    }
+    let inner = pool.inner().clone();
+    let id = move_id.to_owned();
+    let expected_tok = expected_open_token.to_owned();
+    let alt_tok = alt_expected_open_token.map(str::to_owned);
+    let auth_owned = authority.cloned();
+    pool.runtime().block_on(async move {
+        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+        let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
+            &[&k1, &k2],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        if let Some(ref proof) = auth_owned {
+            assert_state_binding_proof_tx(&tx, proof).await?;
+        }
+        let released: bool = tx
+            .query_one(
+                "SELECT umbel_keyring.move_release_open($1, $2, $3, $4)",
+                &[&id, &require_empty_host_keys, &expected_tok, &alt_tok],
+            )
+            .await
+            .map_err(|e| map_move_fn_pg_error(&e))?
+            .get(0);
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(released)
     })
 }

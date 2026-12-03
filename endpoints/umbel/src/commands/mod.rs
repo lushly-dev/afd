@@ -29,6 +29,7 @@ mod store_doctor;
 mod store_init;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_memory;
+mod store_move;
 mod store_rebind;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_records;
@@ -71,6 +72,9 @@ pub(crate) use store_doctor::{
     checks as store_doctor_checks, memory_checks as store_memory_checks,
 };
 pub(crate) use store_init::store_init;
+#[cfg(feature = "cli")]
+pub(crate) use store_move::store_move_abort_expected;
+pub(crate) use store_move::{store_move, store_move_abort};
 pub(crate) use store_rebind::store_rebind;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_records::{

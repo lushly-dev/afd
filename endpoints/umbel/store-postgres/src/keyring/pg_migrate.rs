@@ -13,12 +13,13 @@ use crate::migrate::{
     MigrationReport, MigrationStatus, RlsKind, acquire_migration_lock, apply_rls_policies,
 };
 use crate::schema::{quote_ident, validate_pg_name};
-use crate::tx::{TxMode, begin_write_tx};
+use crate::tx::{AdvisoryNamespace, TxMode, advisory_lock_key, begin_write_tx};
 
 /// Schema name holding the PostgreSQL keyring tables.
 pub const KEYRING_SCHEMA: &str = "umbel_keyring";
-/// Supported PostgreSQL keyring schema version (`2` adds `state_binding`).
-pub const KEYRING_SCHEMA_VERSION: u32 = 2;
+/// Supported PostgreSQL keyring schema version (`2` adds `state_binding`; `3` adds
+/// `move_reservations` with `SECURITY DEFINER` state-machine functions).
+pub const KEYRING_SCHEMA_VERSION: u32 = 3;
 /// Required key-handle prefix for period keys (disjoint from [`ROOT_KEY_PREFIX`]).
 pub(crate) const PERIOD_KEY_PREFIX: &str = "umbel-p-";
 /// Required key-handle prefix for root keys (disjoint from [`PERIOD_KEY_PREFIX`]).
@@ -31,6 +32,7 @@ pub const KEYRING_TABLES: &[&str] = &[
     "epoch_keys",
     "long_lived_keys",
     "pending_key_destructions",
+    "move_reservations",
     "state_binding",
 ];
 
@@ -91,6 +93,16 @@ CREATE TABLE IF NOT EXISTS umbel_keyring.pending_key_destructions (
     created_at   bigint           NOT NULL,
     destroyed_at bigint
 );
+
+CREATE TABLE IF NOT EXISTS umbel_keyring.move_reservations (
+    id         smallint         PRIMARY KEY CHECK (id = 1),
+    move_id    text COLLATE "C" NOT NULL
+        CHECK (move_id OPERATOR(pg_catalog.~) '^(open:[A-Za-z0-9_-]{1,64}:[A-Za-z0-9_-]{0,64}|(sealed|cleaning):[A-Za-z0-9_-]{1,64}:[A-Za-z0-9_-]{1,64})$'),
+    created_at bigint           NOT NULL,
+    revision   bigint           NOT NULL DEFAULT 1 CHECK (revision >= 1)
+);
+ALTER TABLE umbel_keyring.move_reservations
+    ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1);
 
 CREATE TABLE IF NOT EXISTS umbel_keyring.state_binding (
     id                      smallint         PRIMARY KEY CHECK (id = 1),
@@ -180,6 +192,10 @@ async fn migrate_keyring_tx(
     // - `pending_key_destructions`: SELECT and UPDATE (`destroyed_at`) only so only admin can
     //   schedule root destructions while runtime can resume interrupted destructions.
     // - `period_keys`, `epoch_keys`: CRUD needed by rotation and epoch destruction.
+    // - `move_reservations`: NO direct table grants for runtime (Class B); runtime reaches the
+    //   reservation row ONLY through the narrowly scoped `SECURITY DEFINER` state-machine
+    //   functions below, which hide `attempt_token` from reads and enforce forward-only
+    //   `absent -> open -> sealed -> cleaning` transitions.
     tx.batch_execute(&format!(
         "REVOKE ALL ON TABLE {KEYRING_SCHEMA}.schema_version FROM PUBLIC, {role_q};\n\
          GRANT SELECT ON TABLE {KEYRING_SCHEMA}.schema_version TO {role_q};\n\
@@ -194,12 +210,18 @@ async fn migrate_keyring_tx(
          GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {KEYRING_SCHEMA}.period_keys TO {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.epoch_keys FROM PUBLIC, {role_q};\n\
          GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {KEYRING_SCHEMA}.epoch_keys TO {role_q};\n\
+         REVOKE ALL ON TABLE {KEYRING_SCHEMA}.move_reservations FROM PUBLIC, {role_q};\n\
          REVOKE ALL ON TABLE {KEYRING_SCHEMA}.state_binding FROM PUBLIC, {role_q};\n\
          GRANT SELECT, INSERT, UPDATE (fence_seq, fence_nonce, bound_at) \
              ON TABLE {KEYRING_SCHEMA}.state_binding TO {role_q};"
     ))
     .await
     .map_err(|e| map_pg_error(&e))?;
+
+    let (root_k1, root_k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+    tx.batch_execute(&move_reservation_functions_ddl(root_k1, root_k2, &role_q))
+        .await
+        .map_err(|e| map_pg_error(&e))?;
 
     let now = now_ms();
     let ver_i32 = i32::try_from(KEYRING_SCHEMA_VERSION)
@@ -280,4 +302,531 @@ pub(crate) async fn read_keyring_version_state(
             Ok(VersionState::Version(v_u32))
         }
     }
+}
+
+/// Build the narrowly scoped `SECURITY DEFINER` state-machine functions for
+/// `umbel_keyring.move_reservations` (Class B).
+///
+/// Direct `SELECT`/`INSERT`/`UPDATE`/`DELETE` on `umbel_keyring.move_reservations` are revoked
+/// from `runtime_role`; runtime sessions interact with the reservation row ONLY through these
+/// functions, which:
+/// - enforce `umbel.mode = 'admin'` (matching forced RLS on `umbel_keyring`),
+/// - serialize on `"umbel_keyring:root"` (`k1, k2`),
+/// - hide `attempt_token` from status reads (`move_status` returns `<state>:<move_id>` only),
+/// - enforce forward-only `absent -> open -> sealed -> cleaning` transitions,
+/// - forbid reserving a move while `host:*` keys exist,
+/// - forbid releasing an `open:` reservation while `host:*` keys exist, and
+/// - forbid releasing `sealed:` / `cleaning:` without the exact secret `(move_id, receipt_token)`.
+#[allow(clippy::too_many_lines)]
+fn move_reservation_functions_ddl(k1: i32, k2: i32, role_q: &str) -> String {
+    format!(
+        r#"
+CREATE OR REPLACE FUNCTION umbel_keyring.move_status()
+RETURNS text
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_raw   text;
+    v_state text;
+    v_id    text;
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared({k1}, {k2});
+    SELECT move_id INTO v_raw
+      FROM umbel_keyring.move_reservations
+     WHERE id = 1;
+    IF v_raw IS NULL THEN
+        RETURN NULL;
+    END IF;
+    IF v_raw !~ '^(open:[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{0,64}}|(sealed|cleaning):[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{1,64}})$' THEN
+        RAISE EXCEPTION 'corrupt:malformed keyring move_reservations entry';
+    END IF;
+    v_state := pg_catalog.split_part(v_raw, ':', 1);
+    v_id    := pg_catalog.split_part(v_raw, ':', 2);
+    RETURN v_state || ':' || v_id;
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION umbel_keyring.move_verification_status()
+RETURNS text
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_raw   text;
+    v_rev   bigint;
+    v_state text;
+    v_id    text;
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared({k1}, {k2});
+    SELECT move_id, revision INTO v_raw, v_rev
+      FROM umbel_keyring.move_reservations
+     WHERE id = 1;
+    IF v_raw IS NULL THEN
+        RETURN NULL;
+    END IF;
+    IF v_raw !~ '^(open:[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{0,64}}|(sealed|cleaning):[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{1,64}})$' THEN
+        RAISE EXCEPTION 'corrupt:malformed keyring move_reservations entry';
+    END IF;
+    IF v_rev IS NULL OR v_rev < 1 THEN
+        RAISE EXCEPTION 'corrupt:invalid keyring move_reservations revision';
+    END IF;
+    v_state := pg_catalog.split_part(v_raw, ':', 1);
+    v_id    := pg_catalog.split_part(v_raw, ':', 2);
+    RETURN v_state || ':' || v_id || ':' || v_rev::text;
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION umbel_keyring.move_check_open(
+    p_move_id       text,
+    p_attempt_token text
+)
+RETURNS boolean
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_raw text;
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    IF p_move_id IS NULL OR p_move_id !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:invalid state move_id';
+    END IF;
+    IF p_attempt_token IS NULL OR p_attempt_token !~ '^[A-Za-z0-9_-]{{0,64}}$' THEN
+        RAISE EXCEPTION 'invalid:invalid state-move attempt token';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared({k1}, {k2});
+    SELECT move_id INTO v_raw
+      FROM umbel_keyring.move_reservations
+     WHERE id = 1;
+    RETURN v_raw IS NOT NULL AND v_raw = ('open:' || p_move_id || ':' || p_attempt_token);
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION umbel_keyring.move_check_sealed(
+    p_move_id       text,
+    p_attempt_token text,
+    p_require_row   boolean
+)
+RETURNS text
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_raw text;
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    IF p_move_id IS NULL OR p_move_id !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:invalid state move_id';
+    END IF;
+    IF p_attempt_token IS NULL OR p_attempt_token !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:cleanup authorization requires a non-empty attempt token';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared({k1}, {k2});
+    SELECT move_id INTO v_raw
+      FROM umbel_keyring.move_reservations
+     WHERE id = 1;
+    IF v_raw IS NULL THEN
+        IF p_require_row THEN
+            RAISE EXCEPTION 'expected sealed/cleaning keyring reservation for % before initial cleanup, but reservation is absent', p_move_id;
+        END IF;
+        RETURN 'absent';
+    END IF;
+    IF v_raw !~ '^(open:[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{0,64}}|(sealed|cleaning):[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{1,64}})$' THEN
+        RAISE EXCEPTION 'corrupt:malformed keyring move_reservations entry';
+    END IF;
+    IF v_raw = ('sealed:' || p_move_id || ':' || p_attempt_token) THEN
+        RETURN 'sealed';
+    END IF;
+    IF v_raw = ('cleaning:' || p_move_id || ':' || p_attempt_token) THEN
+        RETURN 'cleaning';
+    END IF;
+    RAISE EXCEPTION 'keyring move reservation does not match verified receipt for %; refusing to delete local state', p_move_id;
+END;
+$fn$;
+
+DROP FUNCTION IF EXISTS umbel_keyring.move_reserve(text, text, text, bigint);
+CREATE OR REPLACE FUNCTION umbel_keyring.move_reserve(
+    p_move_id          text,
+    p_attempt_token    text,
+    p_expected_current text,
+    p_now              bigint
+)
+RETURNS boolean
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_raw   text;
+    v_state text;
+    v_id    text;
+    v_tok   text;
+    v_host  text;
+    v_gen   bigint;
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    IF p_move_id IS NULL OR p_move_id !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:invalid state move_id';
+    END IF;
+    IF p_attempt_token IS NULL OR p_attempt_token !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:state-move attempt token must not be empty';
+    END IF;
+    IF p_expected_current IS NOT NULL AND p_expected_current !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:expected current attempt token must not be empty when specified';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock({k1}, {k2});
+    SELECT move_id INTO v_raw
+      FROM umbel_keyring.move_reservations
+     WHERE id = 1
+       FOR UPDATE;
+    IF v_raw IS NOT NULL THEN
+        IF v_raw !~ '^(open:[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{0,64}}|(sealed|cleaning):[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{1,64}})$' THEN
+            RAISE EXCEPTION 'corrupt:malformed keyring move_reservations entry';
+        END IF;
+        v_state := pg_catalog.split_part(v_raw, ':', 1);
+        v_id    := pg_catalog.split_part(v_raw, ':', 2);
+        v_tok   := pg_catalog.split_part(v_raw, ':', 3);
+        IF v_id = p_move_id THEN
+            IF v_state = 'open' THEN
+                IF v_tok = p_attempt_token THEN
+                    RETURN true;
+                ELSIF p_expected_current IS NOT NULL AND v_tok = p_expected_current THEN
+                    UPDATE umbel_keyring.state
+                       SET generation = generation + 1,
+                           last_verified_at = NULL
+                     WHERE id = 1
+                    RETURNING generation INTO v_gen;
+                    IF v_gen IS NULL THEN
+                        RAISE EXCEPTION 'corrupt:umbel_keyring.state row is missing; bootstrap keyring before mutating move_reservations';
+                    END IF;
+                    UPDATE umbel_keyring.move_reservations
+                       SET move_id = 'open:' || p_move_id || ':' || p_attempt_token,
+                           revision = GREATEST(revision + 1, v_gen)
+                     WHERE id = 1;
+                    RETURN true;
+                ELSE
+                    RAISE EXCEPTION 'keyring open reservation for % belongs to a different attempt; refusing to rotate token without current attempt token', p_move_id;
+                END IF;
+            ELSIF v_state = 'sealed' THEN
+                IF p_expected_current IS NOT NULL AND v_tok = p_expected_current THEN
+                    RETURN true;
+                END IF;
+                RAISE EXCEPTION 'keyring reservation for % is sealed after receipt publication (or belongs to a newer attempt)', p_move_id;
+            ELSE
+                RAISE EXCEPTION 'keyring reservation for % is already in cleanup phase; cannot re-reserve for copy', p_move_id;
+            END IF;
+        END IF;
+        RAISE EXCEPTION 'keyring is reserved by another in-flight store-move --state %', v_id;
+    END IF;
+
+    SELECT name INTO v_host
+      FROM umbel_keyring.long_lived_keys
+     WHERE pg_catalog.starts_with(name, 'host:')
+     ORDER BY name ASC
+     LIMIT 1;
+    IF v_host IS NOT NULL THEN
+        RAISE EXCEPTION 'keyring already holds host key %; target keyring must have no existing host:* keys before running store-move --state', v_host;
+    END IF;
+
+    UPDATE umbel_keyring.state
+       SET generation = generation + 1,
+           last_verified_at = NULL
+     WHERE id = 1
+    RETURNING generation INTO v_gen;
+    IF v_gen IS NULL THEN
+        RAISE EXCEPTION 'corrupt:umbel_keyring.state row is missing; bootstrap keyring before mutating move_reservations';
+    END IF;
+    INSERT INTO umbel_keyring.move_reservations (id, move_id, created_at, revision)
+    VALUES (1, 'open:' || p_move_id || ':' || p_attempt_token, p_now, v_gen);
+    RETURN false;
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION umbel_keyring.move_seal(
+    p_move_id       text,
+    p_attempt_token text
+)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_raw text;
+    v_gen bigint;
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    IF p_move_id IS NULL OR p_move_id !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:invalid state move_id';
+    END IF;
+    IF p_attempt_token IS NULL OR p_attempt_token !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:attempt_token must not be empty when sealing keyring reservation';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock({k1}, {k2});
+    SELECT move_id INTO v_raw
+      FROM umbel_keyring.move_reservations
+     WHERE id = 1
+       FOR UPDATE;
+    IF v_raw IS NULL THEN
+        RAISE EXCEPTION 'keyring move reservation is missing when sealing %; refusing to commit receipt', p_move_id;
+    END IF;
+    IF v_raw !~ '^(open:[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{0,64}}|(sealed|cleaning):[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{1,64}})$' THEN
+        RAISE EXCEPTION 'corrupt:malformed keyring move_reservations entry';
+    END IF;
+    IF v_raw = ('open:' || p_move_id || ':' || p_attempt_token) THEN
+        UPDATE umbel_keyring.state
+           SET generation = generation + 1,
+               last_verified_at = NULL
+         WHERE id = 1
+        RETURNING generation INTO v_gen;
+        IF v_gen IS NULL THEN
+            RAISE EXCEPTION 'corrupt:umbel_keyring.state row is missing; bootstrap keyring before mutating move_reservations';
+        END IF;
+        UPDATE umbel_keyring.move_reservations
+           SET move_id = 'sealed:' || p_move_id || ':' || p_attempt_token,
+               revision = GREATEST(revision + 1, v_gen)
+         WHERE id = 1;
+        RETURN;
+    END IF;
+    IF v_raw = ('sealed:' || p_move_id || ':' || p_attempt_token)
+       OR v_raw = ('cleaning:' || p_move_id || ':' || p_attempt_token) THEN
+        RETURN;
+    END IF;
+    RAISE EXCEPTION 'keyring reservation does not match active attempt for % when sealing host-key inventory', p_move_id;
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION umbel_keyring.move_mark_cleaning(
+    p_move_id       text,
+    p_attempt_token text,
+    p_require_row   boolean
+)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_raw text;
+    v_gen bigint;
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    IF p_move_id IS NULL OR p_move_id !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:invalid state move_id';
+    END IF;
+    IF p_attempt_token IS NULL OR p_attempt_token !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:attempt_token must not be empty when entering cleanup state';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock({k1}, {k2});
+    SELECT move_id INTO v_raw
+      FROM umbel_keyring.move_reservations
+     WHERE id = 1
+       FOR UPDATE;
+    IF v_raw IS NULL THEN
+        IF p_require_row THEN
+            RAISE EXCEPTION 'expected sealed/cleaning keyring reservation for % before initial cleanup, but reservation is absent', p_move_id;
+        END IF;
+        RETURN;
+    END IF;
+    IF v_raw !~ '^(open:[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{0,64}}|(sealed|cleaning):[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{1,64}})$' THEN
+        RAISE EXCEPTION 'corrupt:malformed keyring move_reservations entry';
+    END IF;
+    IF v_raw = ('sealed:' || p_move_id || ':' || p_attempt_token) THEN
+        UPDATE umbel_keyring.state
+           SET generation = generation + 1,
+               last_verified_at = NULL
+         WHERE id = 1
+        RETURNING generation INTO v_gen;
+        IF v_gen IS NULL THEN
+            RAISE EXCEPTION 'corrupt:umbel_keyring.state row is missing; bootstrap keyring before mutating move_reservations';
+        END IF;
+        UPDATE umbel_keyring.move_reservations
+           SET move_id = 'cleaning:' || p_move_id || ':' || p_attempt_token,
+               revision = GREATEST(revision + 1, v_gen)
+         WHERE id = 1;
+        RETURN;
+    END IF;
+    IF v_raw = ('cleaning:' || p_move_id || ':' || p_attempt_token) THEN
+        RETURN;
+    END IF;
+    RAISE EXCEPTION 'keyring move reservation does not match verified receipt for %; refusing to delete local state', p_move_id;
+END;
+$fn$;
+
+DROP FUNCTION IF EXISTS umbel_keyring.move_release_open(text, boolean, text);
+DROP FUNCTION IF EXISTS umbel_keyring.move_release_open(text, boolean, text, text);
+CREATE OR REPLACE FUNCTION umbel_keyring.move_release_open(
+    p_move_id                 text,
+    p_require_empty_host_keys boolean,
+    p_expected_token          text,
+    p_alt_expected_token      text
+)
+RETURNS boolean
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_raw   text;
+    v_state text;
+    v_id    text;
+    v_tok   text;
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    IF p_move_id IS NULL OR p_move_id !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:invalid state move_id';
+    END IF;
+    IF p_expected_token IS NULL OR p_expected_token !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:releasing an open keyring reservation requires an authenticated attempt token';
+    END IF;
+    IF p_alt_expected_token IS NOT NULL AND p_alt_expected_token !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:alternate expected attempt token must not be empty when specified';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock({k1}, {k2});
+    SELECT move_id INTO v_raw
+      FROM umbel_keyring.move_reservations
+     WHERE id = 1
+       FOR UPDATE;
+    IF v_raw IS NULL THEN
+        RETURN true;
+    END IF;
+    IF v_raw !~ '^(open:[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{0,64}}|(sealed|cleaning):[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{1,64}})$' THEN
+        RAISE EXCEPTION 'corrupt:malformed keyring move_reservations entry';
+    END IF;
+    v_state := pg_catalog.split_part(v_raw, ':', 1);
+    v_id    := pg_catalog.split_part(v_raw, ':', 2);
+    v_tok   := pg_catalog.split_part(v_raw, ':', 3);
+    IF v_id <> p_move_id THEN
+        RAISE EXCEPTION 'keyring reservation belongs to %, not %; refusing to release', v_id, p_move_id;
+    END IF;
+    IF v_state <> 'open' THEN
+        RAISE EXCEPTION 'keyring reservation for % is sealed/cleaning for cutover; refusing unverified release', p_move_id;
+    END IF;
+    IF v_tok <> p_expected_token
+       AND (p_alt_expected_token IS NULL OR v_tok <> p_alt_expected_token) THEN
+        RAISE EXCEPTION 'keyring open reservation for % belongs to a different attempt; refusing release without authenticated attempt token', p_move_id;
+    END IF;
+    IF EXISTS (
+        SELECT 1
+          FROM umbel_keyring.long_lived_keys
+         WHERE pg_catalog.starts_with(name, 'host:')
+    ) THEN
+        IF p_require_empty_host_keys THEN
+            RETURN false;
+        END IF;
+        RAISE EXCEPTION 'keyring holds host:* keys for %; runtime role cannot release open reservation while host keys exist', p_move_id;
+    END IF;
+    DELETE FROM umbel_keyring.move_reservations
+     WHERE id = 1 AND move_id = v_raw;
+    UPDATE umbel_keyring.state
+       SET generation = generation + 1,
+           last_verified_at = NULL
+     WHERE id = 1;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'corrupt:umbel_keyring.state row is missing; bootstrap keyring before mutating move_reservations';
+    END IF;
+    RETURN true;
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION umbel_keyring.move_release_sealed(
+    p_move_id       text,
+    p_receipt_token text
+)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+    v_raw text;
+BEGIN
+    IF pg_catalog.current_setting('umbel.mode', true) IS DISTINCT FROM 'admin' THEN
+        RAISE EXCEPTION 'umbel.mode must be admin' USING ERRCODE = '42501';
+    END IF;
+    IF p_move_id IS NULL OR p_move_id !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:invalid state move_id';
+    END IF;
+    IF p_receipt_token IS NULL OR p_receipt_token !~ '^[A-Za-z0-9_-]{{1,64}}$' THEN
+        RAISE EXCEPTION 'invalid:releasing a sealed keyring reservation requires a non-empty receipt attempt token';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock({k1}, {k2});
+    SELECT move_id INTO v_raw
+      FROM umbel_keyring.move_reservations
+     WHERE id = 1
+       FOR UPDATE;
+    IF v_raw IS NULL THEN
+        RETURN;
+    END IF;
+    IF v_raw !~ '^(open:[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{0,64}}|(sealed|cleaning):[A-Za-z0-9_-]{{1,64}}:[A-Za-z0-9_-]{{1,64}})$' THEN
+        RAISE EXCEPTION 'corrupt:malformed keyring move_reservations entry';
+    END IF;
+    IF v_raw <> ('sealed:' || p_move_id || ':' || p_receipt_token)
+       AND v_raw <> ('cleaning:' || p_move_id || ':' || p_receipt_token) THEN
+        RAISE EXCEPTION 'keyring reservation does not match verified receipt for %; refusing to release', p_move_id;
+    END IF;
+    DELETE FROM umbel_keyring.move_reservations
+     WHERE id = 1 AND move_id = v_raw;
+    UPDATE umbel_keyring.state
+       SET generation = generation + 1,
+           last_verified_at = NULL
+     WHERE id = 1;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'corrupt:umbel_keyring.state row is missing; bootstrap keyring before mutating move_reservations';
+    END IF;
+END;
+$fn$;
+
+REVOKE ALL ON FUNCTION umbel_keyring.move_status() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.move_status() TO {role_q};
+REVOKE ALL ON FUNCTION umbel_keyring.move_verification_status() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.move_verification_status() TO {role_q};
+REVOKE ALL ON FUNCTION umbel_keyring.move_check_open(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.move_check_open(text, text) TO {role_q};
+REVOKE ALL ON FUNCTION umbel_keyring.move_check_sealed(text, text, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.move_check_sealed(text, text, boolean) TO {role_q};
+REVOKE ALL ON FUNCTION umbel_keyring.move_reserve(text, text, text, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.move_reserve(text, text, text, bigint) TO {role_q};
+REVOKE ALL ON FUNCTION umbel_keyring.move_seal(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.move_seal(text, text) TO {role_q};
+REVOKE ALL ON FUNCTION umbel_keyring.move_mark_cleaning(text, text, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.move_mark_cleaning(text, text, boolean) TO {role_q};
+REVOKE ALL ON FUNCTION umbel_keyring.move_release_open(text, boolean, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.move_release_open(text, boolean, text, text) TO {role_q};
+REVOKE ALL ON FUNCTION umbel_keyring.move_release_sealed(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION umbel_keyring.move_release_sealed(text, text) TO {role_q};
+"#
+    )
 }

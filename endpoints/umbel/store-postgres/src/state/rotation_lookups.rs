@@ -957,6 +957,35 @@ pub(super) async fn query_live_instances_tx(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) async fn upsert_move_reservation_tx(
+    tx: &Transaction<'_>,
+    ctx: &PgStateContext,
+    epoch: u64,
+    instance_id: &str,
+    config_digest: &str,
+    started_at: i64,
+    heartbeat_at: i64,
+    move_attempt_token: String,
+    pending_move_attempt_token: Option<String>,
+    sealed_keyring_token: Option<String>,
+) -> Result<(), StoreError> {
+    upsert_instance_inner_tx(
+        tx,
+        ctx,
+        epoch,
+        instance_id,
+        "0.0.0-move",
+        config_digest,
+        started_at,
+        heartbeat_at,
+        Some(move_attempt_token),
+        pending_move_attempt_token,
+        sealed_keyring_token,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn upsert_instance_tx(
     tx: &Transaction<'_>,
     ctx: &PgStateContext,

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use tokio_postgres::Transaction;
 use umbel_store::StoreError;
 
-use crate::connect::{PgEndpoint, PgPool};
+use crate::connect::{PgDedicatedConnection, PgEndpoint, PgPool};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::keyservice::now_ms;
 use crate::runtime::PgRuntime;
@@ -17,6 +17,10 @@ use crate::tx::{
 };
 
 use super::pg_long_lived::{PgKeyringIdentity, query_keyring_identity_tx};
+use super::pg_move_keys::{
+    KeyringMoveState, map_move_fn_pg_error, parse_keyring_move, validate_keyring_attempt_token,
+    validate_keyring_move_id,
+};
 
 const CLEANUP_FENCE_LOCK: &str = "umbel_keyring:cleanup-fence";
 const AUTHORITY_REBIND_LOCK: &str = "umbel_keyring:authority-rebind";
@@ -238,9 +242,58 @@ pub struct StateRebindReport {
     pub timeline_id: i32,
     /// New monotonic `fence_seq` installed on both `umbel_keyring.state_binding` and `@state`.
     pub fence_seq: u64,
-    /// Whether an in-flight `store-move --state` reservation was preserved intact across rebind
-    /// (always `false` until `store-move --state` lands in PR 3).
+    /// Whether an in-flight `store-move --state` reservation matching the target database's
+    /// AEAD-authenticated move state was preserved intact across the failover rebind.
     pub preserved_active_move: bool,
+}
+
+/// AEAD-authenticated active `move:*` / `move-receipt:*` inventory loaded from the target `@state`
+/// database inside `bind_state_database_admin_impl` (holding `{s}:deployment-instances` EXCLUSIVE),
+/// allowing intentional failover rebind to preserve an active `store-move --state` reservation
+/// ONLY when the destination database genuinely holds the matching authenticated move/receipt row
+/// (Astra B2).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct VerifiedTargetMoveState {
+    /// `(move_id, move_attempt_token, pending_move_attempt_token, sealed_keyring_token)` from
+    /// verified `move:<id>` rows.
+    pub(crate) open_moves: Vec<(String, String, Option<String>, Option<String>)>,
+    /// `(move_id, receipt_attempt_token)` from verified `move-receipt:<id>` rows.
+    pub(crate) receipts: Vec<(String, String)>,
+}
+
+impl VerifiedTargetMoveState {
+    fn matches_keyring_reservation(&self, raw: &str) -> Result<bool, StoreError> {
+        let parsed = parse_keyring_move(raw)?;
+        match parsed.state {
+            KeyringMoveState::Open => {
+                Ok(self.open_moves.iter().any(|(id, tok, pending_tok, _)| {
+                    id == parsed.move_id
+                        && (tok == parsed.attempt_token
+                            || pending_tok.as_deref() == Some(parsed.attempt_token))
+                }))
+            }
+            KeyringMoveState::Sealed => Ok(self
+                .receipts
+                .iter()
+                .any(|(id, tok)| id == parsed.move_id && tok == parsed.attempt_token)
+                || self
+                    .open_moves
+                    .iter()
+                    .any(|(id, tok, pending_tok, sealed_tok)| {
+                        id == parsed.move_id
+                            && (sealed_tok.as_deref() == Some(parsed.attempt_token)
+                                || tok == parsed.attempt_token
+                                || pending_tok.as_deref() == Some(parsed.attempt_token))
+                    })),
+            // Once destructive local cleanup has started (`cleaning:`), rebind MUST prove an
+            // authenticated `move-receipt:<id>` row (never accepting a lagging standby carrying
+            // only `move:<id>`; Class 3 / Astra #2).
+            KeyringMoveState::Cleaning => Ok(self
+                .receipts
+                .iter()
+                .any(|(id, tok)| id == parsed.move_id && tok == parsed.attempt_token)),
+        }
+    }
 }
 
 impl StatePrimaryIdentity {
@@ -285,6 +338,97 @@ impl fmt::Debug for StateAuthorityProof {
             .field("fence_seq", &self.fence_seq)
             .field("fence_nonce", &"<redacted>")
             .finish()
+    }
+}
+
+/// Opaque proof token constructible ONLY inside `umbel-store-postgres` after authenticating a
+/// durable `@state` `move-receipt:<move_id>` row AND verifying authoritative `@state` fence
+/// ownership, preventing external callers of [`super::KeyringBackend`] from clearing a sealed
+/// keyring reservation without receipt verification (Astra B5 + Claude I5).
+#[derive(Clone)]
+pub struct VerifiedReceiptReleaseProof {
+    pub(crate) move_id: String,
+    pub(crate) receipt_token: String,
+    pub(crate) authority: StateAuthorityProof,
+}
+
+impl VerifiedReceiptReleaseProof {
+    pub(crate) fn new(
+        move_id: String,
+        receipt_token: String,
+        authority: StateAuthorityProof,
+    ) -> Self {
+        Self {
+            move_id,
+            receipt_token,
+            authority,
+        }
+    }
+}
+
+impl fmt::Debug for VerifiedReceiptReleaseProof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifiedReceiptReleaseProof")
+            .field("move_id", &self.move_id)
+            .field("receipt_token", &"<redacted>")
+            .field("authority", &self.authority)
+            .finish()
+    }
+}
+
+/// Shared session-level keyring advisory lock held across the entire destructive local cleanup
+/// phase of `store-move --state` (including staged-file recovery and
+/// `release_state_move_reservation`), mutually exclusive with [`bind_state_database_admin_pg`] so
+/// an administrative DR failover rebind can never revoke destination authority mid-cleanup
+/// (Astra B6).
+#[must_use = "dropping KeyringCleanupFence releases the cleanup serialization fence"]
+pub struct KeyringCleanupFence {
+    conn: Option<PgDedicatedConnection>,
+    key: (i32, i32),
+}
+
+impl fmt::Debug for KeyringCleanupFence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyringCleanupFence")
+            .field("active", &self.conn.is_some())
+            .finish()
+    }
+}
+
+impl KeyringCleanupFence {
+    /// Construct a no-op cleanup fence for non-PostgreSQL keyrings.
+    pub(crate) fn noop() -> Self {
+        Self {
+            conn: None,
+            key: (0, 0),
+        }
+    }
+
+    /// Explicitly unlock and close the dedicated keyring session connection.
+    pub fn release(mut self) {
+        self.unlock_now();
+    }
+
+    fn unlock_now(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            let (k1, k2) = self.key;
+            let _ = conn.with_client(move |client_mutex| async move {
+                let client = client_mutex.lock().await;
+                let _ = client
+                    .query_one(
+                        "SELECT pg_catalog.pg_advisory_unlock_shared($1, $2)",
+                        &[&k1, &k2],
+                    )
+                    .await;
+                Ok(())
+            });
+        }
+    }
+}
+
+impl Drop for KeyringCleanupFence {
+    fn drop(&mut self) {
+        self.unlock_now();
     }
 }
 
@@ -653,10 +797,178 @@ pub(crate) fn verify_state_authority_fence_pg(
     })
 }
 
+/// Atomically verify under `"umbel_keyring:root"` that `proof` still matches
+/// `umbel_keyring.state_binding` AND `umbel_keyring.move_reservations` matches `proof`'s sealed
+/// receipt (or is absent when `require_sealed == false`) via `umbel_keyring.move_check_sealed`
+/// (Astra B3 + Claude I1, Class B).
+pub(crate) fn verify_cleanup_authorization_pg(
+    pool: &PgPool,
+    proof: &VerifiedReceiptReleaseProof,
+    require_sealed: bool,
+) -> Result<(), StoreError> {
+    validate_keyring_move_id(&proof.move_id)?;
+    validate_keyring_attempt_token(&proof.receipt_token)?;
+    if proof.receipt_token.is_empty() {
+        return Err(StoreError::invalid(
+            "cleanup authorization requires a non-empty receipt attempt token",
+        ));
+    }
+    let inner = pool.inner().clone();
+    let proof_owned = proof.clone();
+    pool.runtime().block_on(async move {
+        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+        let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+            &[&k1, &k2],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        assert_state_binding_proof_tx(&tx, &proof_owned.authority).await?;
+        let _: String = tx
+            .query_one(
+                "SELECT umbel_keyring.move_check_sealed($1, $2, $3)",
+                &[
+                    &proof_owned.move_id,
+                    &proof_owned.receipt_token,
+                    &require_sealed,
+                ],
+            )
+            .await
+            .map_err(|e| map_move_fn_pg_error(&e))?
+            .get(0);
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(())
+    })
+}
+
+/// Durably transition `umbel_keyring.move_reservations` from `sealed:<move_id>:<token>` to
+/// `cleaning:<move_id>:<token>` (idempotent if already `cleaning:`) via
+/// `umbel_keyring.move_mark_cleaning` under `"umbel_keyring:root"` EXCLUSIVE after verifying
+/// `proof.authority` (Class 3 / Astra #2 / Class B).
+fn mark_cleanup_started_pg(
+    pool: &PgPool,
+    proof: &VerifiedReceiptReleaseProof,
+    require_sealed: bool,
+) -> Result<(), StoreError> {
+    validate_keyring_move_id(&proof.move_id)?;
+    validate_keyring_attempt_token(&proof.receipt_token)?;
+    if proof.receipt_token.is_empty() {
+        return Err(StoreError::invalid(
+            "attempt_token must not be empty when entering cleanup state",
+        ));
+    }
+    let inner = pool.inner().clone();
+    let proof_owned = proof.clone();
+    pool.runtime().block_on(async move {
+        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+        let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
+            &[&k1, &k2],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        assert_state_binding_proof_tx(&tx, &proof_owned.authority).await?;
+        tx.execute(
+            "SELECT umbel_keyring.move_mark_cleaning($1, $2, $3)",
+            &[
+                &proof_owned.move_id,
+                &proof_owned.receipt_token,
+                &require_sealed,
+            ],
+        )
+        .await
+        .map_err(|e| map_move_fn_pg_error(&e))?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(())
+    })
+}
+
+/// Acquire the shared session-level `"umbel_keyring:cleanup-fence"` advisory lock on a dedicated
+/// keyring connection AND durably transition `sealed:` -> `cleaning:` in
+/// `umbel_keyring.move_reservations` under `"umbel_keyring:root"` so even if this session drops
+/// mid-deletion, subsequent failover rebind still requires `move-receipt:<move_id>` (Class 3).
+pub(crate) fn acquire_cleanup_fence_pg(
+    pool: &PgPool,
+    proof: &VerifiedReceiptReleaseProof,
+    require_sealed: bool,
+) -> Result<KeyringCleanupFence, StoreError> {
+    let key = advisory_lock_key(AdvisoryNamespace::Migration, CLEANUP_FENCE_LOCK);
+    let (k1, k2) = key;
+    let conn = pool.connect_dedicated()?;
+    let lock_res: Result<(), StoreError> = conn.with_client(move |client_mutex| async move {
+        let client = client_mutex.lock().await;
+        client
+            .query_one(
+                "SELECT pg_catalog.pg_advisory_lock_shared($1, $2)",
+                &[&k1, &k2],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        Ok(())
+    });
+    lock_res?;
+    let fence = KeyringCleanupFence {
+        conn: Some(conn),
+        key,
+    };
+    mark_cleanup_started_pg(pool, proof, require_sealed)?;
+    Ok(fence)
+}
+
+/// Release a `sealed:` / `cleaning:` keyring reservation using a crate-private
+/// [`VerifiedReceiptReleaseProof`] via `umbel_keyring.move_release_sealed`, atomically checking
+/// `umbel_keyring.state_binding` inside the same `"umbel_keyring:root"` locked transaction
+/// (Astra B2 + B5 + B6, Class B).
+pub(crate) fn release_sealed_host_key_move_pg(
+    pool: &PgPool,
+    proof: &VerifiedReceiptReleaseProof,
+) -> Result<(), StoreError> {
+    validate_keyring_move_id(&proof.move_id)?;
+    validate_keyring_attempt_token(&proof.receipt_token)?;
+    if proof.receipt_token.is_empty() {
+        return Err(StoreError::invalid(
+            "releasing a sealed keyring reservation requires a non-empty receipt attempt token",
+        ));
+    }
+    let inner = pool.inner().clone();
+    let proof_owned = proof.clone();
+    pool.runtime().block_on(async move {
+        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+        let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
+            &[&k1, &k2],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        assert_state_binding_proof_tx(&tx, &proof_owned.authority).await?;
+        tx.execute(
+            "SELECT umbel_keyring.move_release_sealed($1, $2)",
+            &[&proof_owned.move_id, &proof_owned.receipt_token],
+        )
+        .await
+        .map_err(|e| map_move_fn_pg_error(&e))?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(())
+    })
+}
+
 /// Admin-role rebinding of `umbel_keyring.state_binding` for intentional DR failover to a new
 /// authoritative content database:
-/// - Acquires exclusive `"umbel_keyring:cleanup-fence"`, `"umbel_keyring:authority-rebind"`, and
-///   `"umbel_keyring:root"`, verifying `keyring_admin` identity.
+/// - Acquires exclusive `"umbel_keyring:cleanup-fence"` (`pg_try_advisory_xact_lock`) so rebinding
+///   NEVER races an active local cleanup interval (Astra B6).
+/// - Acquires exclusive `"umbel_keyring:authority-rebind"` and `"umbel_keyring:root"`, verifies
+///   `keyring_admin` identity, and checks `umbel_keyring.move_reservations`:
+///   - If no active move exists: proceeds normally.
+///   - If an active `open:<id>:<tok>`, `sealed:<id>:<tok>`, or `cleaning:<id>:<tok>` move exists:
+///     allows failover rebind ONLY when `target_move_state` (AEAD-authenticated from the
+///     destination `@state` database under `{s}:deployment-instances` EXCLUSIVE) matches that exact
+///     move and attempt token, preserving `umbel_keyring.move_reservations` verbatim.
 /// - Advances `fence_seq = existing.fence_seq + 1` with fresh `new_fence_nonce` and updates
 ///   `(state_system_identifier, state_database, state_endpoint, state_timeline_id)` so old
 ///   primaries and stale physical restores lose authority immediately (Astra B1).
@@ -666,6 +978,7 @@ pub(crate) fn bind_state_database_admin_pg(
     keyring_admin_runtime: &Arc<PgRuntime>,
     expected_keyring: &PgKeyringIdentity,
     primary: &StatePrimaryIdentity,
+    target_move_state: &VerifiedTargetMoveState,
     new_fence_nonce: &str,
     min_next_seq: u64,
 ) -> Result<(u64, bool), StoreError> {
@@ -677,6 +990,7 @@ pub(crate) fn bind_state_database_admin_pg(
     }
     let expected = expected_keyring.clone();
     let primary_owned = primary.clone();
+    let move_state = target_move_state.clone();
     let nonce = new_fence_nonce.to_owned();
     keyring_admin_runtime.block_on(async move {
         let mut client = keyring_admin_client.lock().await;
@@ -693,7 +1007,7 @@ pub(crate) fn bind_state_database_admin_pg(
         if !got_cleanup_lock {
             return Err(StoreError::Conflict {
                 current: Some(
-                    "another administrative cleanup fence is active on the keyring; retry rebinding after it finishes"
+                    "store-move --state cleanup is currently active on the keyring; finish cleanup before rebinding authoritative @state database"
                         .to_owned(),
                 ),
             });
@@ -724,6 +1038,29 @@ pub(crate) fn bind_state_database_admin_pg(
                 "keyring_admin does not match the PgStateContext's keyring; refusing to bind @state database",
             ));
         }
+        let active_move: Option<String> = tx
+            .query_opt(
+                "SELECT move_id FROM umbel_keyring.move_reservations \
+                 WHERE id OPERATOR(pg_catalog.=) 1 FOR UPDATE",
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .map(|r| r.get(0));
+        let preserved_active_move = match active_move {
+            None => false,
+            Some(ref raw) => {
+                if !move_state.matches_keyring_reservation(raw)? {
+                    return Err(StoreError::Conflict {
+                        current: Some(
+                            "an active store-move --state reservation exists on the keyring that does not match the target @state database; finish or abort the move (or rebind to the promoted primary carrying the active move) before rebinding"
+                                .to_owned(),
+                        ),
+                    });
+                }
+                true
+            }
+        };
         let next_seq = query_state_binding_tx(&tx)
             .await?
             .map_or(1, |b| b.fence_seq.saturating_add(1))
@@ -757,7 +1094,7 @@ pub(crate) fn bind_state_database_admin_pg(
         .await
         .map_err(|e| map_pg_error(&e))?;
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
-        Ok((next_seq, false))
+        Ok((next_seq, preserved_active_move))
     })
 }
 
@@ -820,7 +1157,7 @@ pub(crate) fn set_epoch_state_pg(
 mod tests {
     use std::net::IpAddr;
 
-    use super::canonical_endpoint_with_ip;
+    use super::{VerifiedTargetMoveState, canonical_endpoint_with_ip};
     use crate::connect::PgEndpoint;
 
     #[test]
@@ -880,5 +1217,59 @@ mod tests {
             canonical_endpoint_with_ip(&remote_pooler, Some(secret_b), Some(remote_ip)).unwrap();
         assert_eq!(ep_remote_a, "tcp://pgbouncer.prod.internal:6432");
         assert_eq!(ep_remote_a, ep_remote_b);
+    }
+
+    #[test]
+    fn verified_target_move_state_matches_open_pending_and_sealed_reservations_strictly() {
+        let empty = VerifiedTargetMoveState::default();
+        assert!(!empty.matches_keyring_reservation("open:m1:tok1").unwrap());
+        assert!(!empty.matches_keyring_reservation("sealed:m1:tok1").unwrap());
+
+        let open_target = VerifiedTargetMoveState {
+            open_moves: vec![(
+                "m1".to_owned(),
+                "tok1".to_owned(),
+                Some("tok2".to_owned()),
+                None,
+            )],
+            receipts: vec![],
+        };
+        for ok in [
+            "open:m1:tok1",
+            "open:m1:tok2",
+            "sealed:m1:tok1",
+            "sealed:m1:tok2",
+        ] {
+            assert!(open_target.matches_keyring_reservation(ok).unwrap(), "{ok}");
+        }
+        for bad in [
+            "open:m1:tok3",
+            "open:m2:tok1",
+            "sealed:m1:tok3",
+            "cleaning:m1:tok1",
+            "cleaning:m1:tok2",
+        ] {
+            assert!(
+                !open_target.matches_keyring_reservation(bad).unwrap(),
+                "{bad}"
+            );
+        }
+
+        let receipt_target = VerifiedTargetMoveState {
+            open_moves: vec![],
+            receipts: vec![("m1".to_owned(), "tok1".to_owned())],
+        };
+        for ok in ["sealed:m1:tok1", "cleaning:m1:tok1"] {
+            assert!(
+                receipt_target.matches_keyring_reservation(ok).unwrap(),
+                "{ok}"
+            );
+        }
+        for bad in ["open:m1:tok1", "sealed:m1:tok2", "cleaning:m1:tok2"] {
+            assert!(
+                !receipt_target.matches_keyring_reservation(bad).unwrap(),
+                "{bad}"
+            );
+        }
     }
 }

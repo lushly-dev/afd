@@ -59,6 +59,7 @@ mod rotation;
 mod state;
 mod state_authority;
 mod state_hardening;
+mod state_move;
 mod tamper;
 mod verify_backup;
 

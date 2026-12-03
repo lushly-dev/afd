@@ -127,6 +127,8 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                 for (name, sample_input) in [
                     ("store-init", json!({})),
                     ("store-certify", json!({"backend": "pg"})),
+                    ("store-move", json!({"state": true, "to": "pg"})),
+                    ("store-move-abort", json!({"state": true})),
                     ("store-rebind", json!({"state": true})),
                 ] {
                     let def = host

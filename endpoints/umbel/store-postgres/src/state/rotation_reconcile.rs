@@ -310,6 +310,13 @@ fn verify_state_epoch_unreferenced_for_replay(
     })
 }
 
+pub use super::move_reserve::StateMoveOpLease;
+pub(crate) use super::move_reserve::{
+    assert_active_move_for_replace_tx, assert_active_move_tx, has_verified_move_receipt_impl,
+    parse_move_reservation_token, parse_move_reservation_tokens, record_state_move_receipt_impl,
+    release_state_move_reservation_impl, verify_state_move_receipt_impl,
+};
+
 /// Verify that every migrated host key recorded in `expected_keys` (`name -> sha256:<hex>`) is
 /// present in the PostgreSQL keyring with its exact SHA-256 fingerprint, preserving storage error
 /// classifications (Astra B1 + Opus I2).

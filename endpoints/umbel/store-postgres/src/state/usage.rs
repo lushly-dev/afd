@@ -61,6 +61,7 @@ impl PgUsageStore {
                 let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
+                super::assert_active_move_tx(&tx, &ctx_bg).await?;
                 let epoch = head.current_epoch;
                 let epoch_i64 = i64::try_from(epoch)
                     .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
@@ -151,7 +152,7 @@ impl PgUsageStore {
                 )
                 .await
                 .map_err(|e| map_pg_error(&e))?;
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                super::commit_move_fenced_tx(tx, &ctx_bg).await?;
                 Ok(())
             })
         })();
@@ -174,6 +175,11 @@ impl PgUsageStore {
             // Exclusive head lock serializes concurrent `sync_seq_after_import` calls AND
             // `append` (which takes `share_state_head`) so `setval` is strictly monotonic.
             let _head = super::lock_state_head(&tx, ctx_bg.schema()).await?;
+            super::assert_active_move_for_replace_tx(&tx, &ctx_bg).await?;
+            // Acquire and verify the keyring authority fence BEFORE non-transactional `setval`
+            // and hold it through commit (B2: rollback cannot undo `setval`).
+            let mut kr_client = None;
+            let kr_tx = super::acquire_move_authority_fence_tx(&tx, &ctx_bg, &mut kr_client).await?;
             let qualified = format!("{s}.{EVENTS_TABLE}");
             let max_seq: Option<i64> = tx
                 .query_one(
@@ -214,6 +220,9 @@ impl PgUsageStore {
                 .map_err(|e| map_pg_error(&e))?;
             }
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            if let Some(kr_tx) = kr_tx {
+                let _ = kr_tx.commit().await;
+            }
             Ok(())
         });
         res.map_err(|e| map_store_to_state(STORE, e))
@@ -305,8 +314,9 @@ impl PgUsageStore {
             let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
+            super::assert_active_move_tx(&tx, &ctx_bg).await?;
             upsert_usage_drop_tx(&tx, &ctx_bg, head.current_epoch, minute_ms, count, true).await?;
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            super::commit_move_fenced_tx(tx, &ctx_bg).await?;
             Ok(())
         });
         res.map_err(|e| map_store_to_state(STORE, e))

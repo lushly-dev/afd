@@ -22,6 +22,7 @@ fn schema_v2_ddl_with_rls() -> String {
          CREATE TABLE umbel_keyring.long_lived_keys (name text COLLATE pg_catalog.\"C\" NOT NULL, version bigint DEFAULT 1 NOT NULL, root_key_handle text COLLATE pg_catalog.\"C\" NOT NULL, wrapped_key bytea NOT NULL, created_at bigint NOT NULL, updated_at bigint NOT NULL, CONSTRAINT long_lived_keys_root_key_handle_check CHECK ((root_key_handle ~~ 'umbel-root-%'::text)), CONSTRAINT long_lived_keys_version_check CHECK ((version >= 1)));\n\
          CREATE TABLE umbel_keyring.epoch_keys (backend_id text COLLATE pg_catalog.\"C\" NOT NULL, schema_name text COLLATE pg_catalog.\"C\" NOT NULL, epoch bigint NOT NULL, period_id bigint NOT NULL, state text COLLATE pg_catalog.\"C\" NOT NULL, wrapped_key bytea NOT NULL, created_at bigint NOT NULL, switched_at bigint, retired_at bigint, CONSTRAINT epoch_keys_epoch_check CHECK ((epoch >= 1)), CONSTRAINT epoch_keys_period_id_check CHECK ((period_id >= 0)));\n\
          CREATE TABLE umbel_keyring.pending_key_destructions (key_handle text COLLATE pg_catalog.\"C\" NOT NULL, kind text COLLATE pg_catalog.\"C\" NOT NULL, created_at bigint NOT NULL, destroyed_at bigint);\n\
+         CREATE TABLE umbel_keyring.move_reservations (id smallint NOT NULL, move_id text COLLATE pg_catalog.\"C\" NOT NULL, created_at bigint NOT NULL, revision bigint DEFAULT 1 NOT NULL, CONSTRAINT move_reservations_id_check CHECK ((id = 1)), CONSTRAINT move_reservations_revision_check CHECK ((revision >= 1)));\n\
          CREATE TABLE umbel_keyring.state_binding (id smallint NOT NULL, state_system_identifier text COLLATE pg_catalog.\"C\" NOT NULL, state_database text COLLATE pg_catalog.\"C\" NOT NULL, state_endpoint text COLLATE pg_catalog.\"C\" DEFAULT ''::text NOT NULL, state_timeline_id integer DEFAULT 1 NOT NULL, fence_seq bigint DEFAULT 1 NOT NULL, fence_nonce text COLLATE pg_catalog.\"C\" DEFAULT ''::text NOT NULL, bound_at bigint NOT NULL, CONSTRAINT state_binding_id_check CHECK ((id = 1)), CONSTRAINT state_binding_state_timeline_id_check CHECK ((state_timeline_id >= 1)), CONSTRAINT state_binding_fence_seq_check CHECK ((fence_seq >= 1)));\n\
          ALTER TABLE ONLY umbel_keyring.schema_version ADD CONSTRAINT schema_version_pkey PRIMARY KEY (id);\n\
          ALTER TABLE ONLY umbel_keyring.state ADD CONSTRAINT state_pkey PRIMARY KEY (id);\n\
@@ -32,6 +33,7 @@ fn schema_v2_ddl_with_rls() -> String {
          ALTER TABLE ONLY umbel_keyring.epoch_keys ADD CONSTRAINT epoch_keys_fk FOREIGN KEY (backend_id, period_id) REFERENCES umbel_keyring.period_keys (backend_id, period_id);\n\
          CREATE INDEX epoch_keys_period_idx ON umbel_keyring.epoch_keys USING btree (backend_id, period_id);\n\
          ALTER TABLE ONLY umbel_keyring.pending_key_destructions ADD CONSTRAINT pending_key_destructions_pkey PRIMARY KEY (key_handle);\n\
+         ALTER TABLE ONLY umbel_keyring.move_reservations ADD CONSTRAINT move_reservations_pkey PRIMARY KEY (id);\n\
          ALTER TABLE ONLY umbel_keyring.state_binding ADD CONSTRAINT state_binding_pkey PRIMARY KEY (id);\n",
     );
     for &tbl in KEYRING_TABLES {
@@ -397,7 +399,7 @@ fn semantic_verify_rejects_non_retired_retired_at_and_redacts_untrusted_values()
     let schema_v2_ddl = schema_v2_ddl_with_rls();
     let base_header = format!(
         "{schema_v2_ddl}\
-         INSERT INTO umbel_keyring.schema_version VALUES (1, 2, 100);\n\
+         INSERT INTO umbel_keyring.schema_version VALUES (1, {KEYRING_SCHEMA_VERSION}, 100);\n\
          INSERT INTO umbel_keyring.state VALUES (1, 1, '{r}', 100, NULL, 100);\n\
          INSERT INTO umbel_keyring.period_keys VALUES ('main', 1, '{p}', 'active', 100, NULL);\n\
          INSERT INTO umbel_keyring.long_lived_keys VALUES ('naming', 1, '{r}', '\\x{nm}'::bytea, 100, 100);\n\
@@ -514,7 +516,7 @@ fn pr2_review_accepts_root_alloc_creating_period_and_unreferenced_active_period(
 
     let sql = format!(
         "{ddl}\
-         INSERT INTO umbel_keyring.schema_version VALUES (1, 2, 100);\n\
+         INSERT INTO umbel_keyring.schema_version VALUES (1, {KEYRING_SCHEMA_VERSION}, 100);\n\
          INSERT INTO umbel_keyring.state VALUES (1, 1, '{r}', 100, NULL, 100);\n\
          INSERT INTO umbel_keyring.period_keys VALUES ('main', 1, '{p}', 'active', 100, NULL);\n\
          INSERT INTO umbel_keyring.period_keys VALUES ('main', 2, '{op}', 'active', 100, NULL);\n\
@@ -708,7 +710,7 @@ fn files_keyring_rotates_extended_host_keys_and_rejects_orphans() {
     let dir = tempfile::tempdir().expect("tempdir");
     let kr = FilesKeyring::open(dir.path()).expect("open files keyring");
     let original = vec![0x5Au8; 70];
-    kr.import_extended_long_lived("host:approval", &original)
+    kr.import_extended_long_lived("host:approval", &original, None)
         .expect("import 70-byte extended host key");
     let fixed_32 = [0x33u8; 32];
     kr.import_long_lived("host:relay", &fixed_32)
@@ -783,4 +785,117 @@ fn files_keyring_rotates_extended_host_keys_and_rejects_orphans() {
         "expected Corrupt on orphan extended chunk, got: {:?}",
         err.error
     );
+}
+
+#[test]
+fn move_reservations_dump_v3_and_v2_backward_compat_enforced() {
+    use crate::keyservice::TestKeyService;
+    use crate::seal::encode_hex;
+
+    // 1. Explicit casts on `move_id` & `revision` (positional order matches both fresh and
+    //    ALTER TABLE upgraded tables: `id, move_id, created_at, revision`), token redaction,
+    //    and constraint/duplicate rejection.
+    let ok_cast = "INSERT INTO umbel_keyring.move_reservations VALUES \
+(1::smallint, 'open:mv1:SECRET_TOK_999'::text, 1760000001000::bigint, 2::bigint);";
+    let parsed_cast = parse_pg_keyring_dump(ok_cast).expect("valid move_reservations cast");
+    assert_eq!(parsed_cast.move_reservation.as_deref(), Some("open:mv1:2"));
+
+    for bad_mr in [
+        "INSERT INTO umbel_keyring.move_reservations VALUES (2, 'open:mv1:tok', 100, 1);",
+        "INSERT INTO umbel_keyring.move_reservations VALUES (1, 'bogus:SENTINEL_MR_991', 100, 1);",
+        "INSERT INTO umbel_keyring.move_reservations VALUES (1, 'sealed:mv1:', 100, 1);",
+        "INSERT INTO umbel_keyring.move_reservations VALUES (1, 'open:mv1:tok', 100, 0);",
+        "INSERT INTO umbel_keyring.move_reservations VALUES (1, 'open:mv1:tok', 100, -1);",
+        "INSERT INTO umbel_keyring.move_reservations VALUES (1, 'open:mv1:tok1', 100, 1);\n\
+         INSERT INTO umbel_keyring.move_reservations VALUES (1, 'sealed:mv1:tok1', 101, 2);",
+    ] {
+        let Err(err) = parse_pg_keyring_dump(bad_mr) else {
+            panic!("expected Corrupt for invalid move_reservations row: {bad_mr}");
+        };
+        assert!(matches!(err, StoreError::Corrupt(_)));
+        assert!(!err.to_string().contains("SENTINEL_MR_991"));
+    }
+
+    // 2. Legacy v2 full dump (no `move_reservations` table) verifies cleanly against upgraded v3
+    //    live keyring when no move is active, and fails closed when a move is active.
+    let ks = TestKeyService::new();
+    let root_h = ks.create("umbel-root-v2").expect("root");
+    let period_h = ks.create("umbel-p-v2").expect("period");
+    let naming = [0x11u8; KEY_BYTES];
+    let attest = [0x22u8; KEY_BYTES];
+    let state_lookup = [0x33u8; KEY_BYTES];
+    let ep1 = [0x44u8; KEY_BYTES];
+    let wrap_ll = |name: &str, bytes: &[u8; KEY_BYTES]| {
+        encode_hex(
+            &ks.wrap(&root_h, bytes, &long_lived_aad(name, 1))
+                .expect("wrap ll"),
+        )
+    };
+    let ep1_hex = encode_hex(
+        &ks.wrap(&period_h, &ep1, &epoch_key_aad("main", "s_v2", 1, 1))
+            .expect("wrap ep1"),
+    );
+    let v2_ddl: String = schema_v2_ddl_with_rls()
+        .lines()
+        .filter(|line| !line.contains("move_reservations"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let v2_rows = format!(
+        "INSERT INTO umbel_keyring.state VALUES (1, 1, '{r}', 100, NULL, 100);\n\
+         INSERT INTO umbel_keyring.period_keys VALUES ('main', 1, '{p}', 'active', 100, NULL);\n\
+         INSERT INTO umbel_keyring.long_lived_keys VALUES ('naming', 1, '{r}', '\\x{nm}'::bytea, 100, 100);\n\
+         INSERT INTO umbel_keyring.long_lived_keys VALUES ('attest', 1, '{r}', '\\x{at}'::bytea, 100, 100);\n\
+         INSERT INTO umbel_keyring.long_lived_keys VALUES ('state_lookup', 1, '{r}', '\\x{sl}'::bytea, 100, 100);\n\
+         INSERT INTO umbel_keyring.epoch_keys VALUES ('main', 's_v2', 1, 1, 'current', '\\x{ep1_hex}'::bytea, 100, 100, NULL);\n",
+        r = root_h.as_str(),
+        p = period_h.as_str(),
+        nm = wrap_ll(NAMING_KEY, &naming),
+        at = wrap_ll(ATTEST_KEY, &attest),
+        sl = wrap_ll(STATE_LOOKUP_KEY, &state_lookup),
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let v2_path = dir.path().join("legacy-v2.sql");
+    fs::write(
+        &v2_path,
+        format!("{v2_ddl}INSERT INTO umbel_keyring.schema_version VALUES (1, 2, 100);\n{v2_rows}"),
+    )
+    .expect("write v2 dump");
+    let expected = vec![("main".to_owned(), "s_v2".to_owned(), 1)];
+    let mut ctx = LivePgVerifyContext::default();
+    let rep_v2 = verify_pg_keyring_dump(&v2_path, &ks, &naming, &expected, &ctx)
+        .expect("valid v2 dump must verify cleanly when live has no active move");
+    assert_eq!(rep_v2.schema_version, 2);
+    assert_eq!(rep_v2.verified_move_reservation, None);
+
+    // 3. Stale v3 `open:mv1:1` dump (same keys & generation!) MUST be rejected against BOTH
+    //    rotated `open:mv1:2` (open-to-open token rotation) AND `sealed:mv1:2`.
+    let v3_open_path = dir.path().join("v3-open.sql");
+    fs::write(
+        &v3_open_path,
+        format!(
+            "{ddl}INSERT INTO umbel_keyring.schema_version VALUES (1, {KEYRING_SCHEMA_VERSION}, 100);\n\
+             {v2_rows}INSERT INTO umbel_keyring.move_reservations VALUES (1, 'open:mv1:tok1', 100, 1);\n",
+            ddl = schema_v2_ddl_with_rls(),
+        ),
+    )
+    .expect("write v3 open dump");
+    ctx.live_move_reservation = Some("open:mv1:1".to_owned());
+    let rep_v3_match = verify_pg_keyring_dump(&v3_open_path, &ks, &naming, &expected, &ctx)
+        .expect("matching v3 open:mv1:1 dump must verify");
+    assert_eq!(
+        rep_v3_match.verified_move_reservation.as_deref(),
+        Some("open:mv1:1")
+    );
+    ctx.live_move_reservation = Some("open:mv1:2".to_owned());
+    let err_rotated_open = verify_pg_keyring_dump(&v3_open_path, &ks, &naming, &expected, &ctx)
+        .expect_err("pre-rotation v3 open:mv1:1 dump must fail against rotated live open:mv1:2");
+    assert!(matches!(err_rotated_open, StoreError::Corrupt(_)));
+
+    ctx.live_move_reservation = Some("sealed:mv1:2".to_owned());
+    let err_v2_active = verify_pg_keyring_dump(&v2_path, &ks, &naming, &expected, &ctx)
+        .expect_err("v2 dump must fail when live has active sealed reservation");
+    assert!(matches!(err_v2_active, StoreError::Corrupt(_)));
+    let err_stale_open = verify_pg_keyring_dump(&v3_open_path, &ks, &naming, &expected, &ctx)
+        .expect_err("stale v3 open:mv1:1 dump must fail against live sealed:mv1:2");
+    assert!(matches!(err_stale_open, StoreError::Corrupt(_)));
 }

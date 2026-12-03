@@ -868,6 +868,11 @@ impl PgTaskStore {
     /// [`StateError`] on conflicting id or database failure.
     pub fn import_task(&self, record: &TaskRecord) -> StateResult<()> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
+        if record.input != TaskInput::default() {
+            return Err(StateError::invalid(
+                "this store keeps no task input (tasks 1.0): settle or purge local tasks with task-1.1 input state before migrating to PostgreSQL",
+            ));
+        }
         let rec = record.clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
@@ -876,6 +881,7 @@ impl PgTaskStore {
             let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
+            super::assert_active_move_tx(&tx, &ctx_bg).await?;
             lock_tasks_op(&tx, &s, "create").await?;
             let (cur, prev) = ctx_bg.state_lookup_keys_consistent()?;
             let (id_primary, id_cands) =
@@ -910,7 +916,7 @@ impl PgTaskStore {
                     current: Some("the task id is already in use".to_owned()),
                 });
             }
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            super::commit_move_fenced_tx(tx, &ctx_bg).await?;
             Ok(())
         });
 

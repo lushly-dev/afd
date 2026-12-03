@@ -788,7 +788,7 @@ namespace = "corp"
             //    recovers from a crash between keyring commit and anchor finalization.
             let ext_original = vec![0x42u8; 70];
             pg_kr
-                .import_extended_long_lived("host:extended", &ext_original)
+                .import_extended_long_lived("host:extended", &ext_original, None)
                 .expect("seed 70-byte extended host key");
             let approval_before = pg_kr
                 .load_long_lived("host:approval")

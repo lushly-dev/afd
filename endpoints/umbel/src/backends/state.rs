@@ -48,6 +48,11 @@ pub(crate) const INSTANCE_HEARTBEAT_INTERVAL: std::time::Duration =
 #[cfg(feature = "store-postgres")]
 const INSTANCE_LEASE_SAFETY_BUDGET: std::time::Duration = std::time::Duration::from_secs(90);
 
+/// Names of the six symmetric host keys kept in the keyring (`host:<name>`) in `shared` mode
+/// (section 5.5), shared with `umbel-store-postgres`.
+#[cfg(feature = "store-postgres")]
+pub(crate) use umbel_store_postgres::HOST_KEY_NAMES;
+
 /// Fail-closed single-mode startup marker check (`state/state-moved.json` FIRST, then
 /// `state/state-move.json`), using `fs::symlink_metadata` so dangling symlinks and non-`NotFound`
 /// I/O errors refuse startup instead of treating the marker as absent.
@@ -80,7 +85,7 @@ pub(crate) fn check_single_mode_markers(
             return Err(crate::host::HostError::new(
                 crate::workspace::codes::WORKSPACE_CONFIG_INVALID,
                 "An in-progress `store-move --state` reservation (`state/state-move.json`) exists in this single-mode workspace; refusing to open or write new local state".to_owned(),
-                "Complete or abort the in-progress state migration before reopening this single-mode workspace.".to_owned(),
+                "Finish the migration by re-running `umbel store move --state --to <backend>`, or abort an unverified move with `umbel store move-abort --state`.".to_owned(),
             ));
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -1050,7 +1055,7 @@ pub(crate) fn open_for_seal(
                 "deployment.local_state: shared deployment refuses to start with local state present: {}",
                 leftover.join(", ")
             ),
-            "Remove local host-state copies after migrating local state to the shared backend before starting in shared mode."
+            "Run `umbel store move --state --to <backend>` to migrate local state to the shared backend and remove local copies."
                 .to_owned(),
         ));
     }
@@ -1432,9 +1437,13 @@ fn verify_cutover_marker_destination(
             marker.keyring_system_id, marker.keyring_database, kr.system_identifier, kr.database
         )));
     }
-    // Verify PostgreSQL still holds the authenticated `move-receipt:<moveId>` row so restoring a
-    // pre-migration snapshot with matching database identities fails closed before serving.
-    if !ctx.key_admin().has_verified_move_receipt(&marker.move_id)? {
+    // Verify PostgreSQL still holds the authenticated `move-receipt:<moveId>` row on an
+    // authority-verified dedicated connection so restoring a pre-migration snapshot with matching
+    // database identities fails closed before serving.
+    let ownership = ctx
+        .key_admin()
+        .inspect_state_move_ownership(&marker.move_id)?;
+    if !ownership.receipt_exists_for_us {
         return Err(StoreError::Corrupt(format!(
             "state/state-moved.json records cutover move `{}` whose authenticated migration receipt is missing from `{state_backend_id}` (the backend may have been restored to a pre-migration snapshot)",
             marker.move_id

@@ -487,8 +487,17 @@ impl KeyringBackend for HookKeyringBackend {
     fn import_long_lived(&self, name: &str, key: &[u8; 32]) -> Result<(), StoreError> {
         self.inner.import_long_lived(name, key)
     }
-    fn import_extended_long_lived(&self, base: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        self.inner.import_extended_long_lived(base, bytes)
+    fn import_extended_long_lived(
+        &self,
+        base: &str,
+        bytes: &[u8],
+        rm: Option<(
+            &str,
+            &str,
+            Option<&umbel_store_postgres::StateAuthorityProof>,
+        )>,
+    ) -> Result<(), StoreError> {
+        self.inner.import_extended_long_lived(base, bytes, rm)
     }
     fn get_or_create_extended_long_lived(
         &self,

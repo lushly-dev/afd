@@ -838,7 +838,7 @@ async fn direct_cli_required_policy_fails_closed_when_move_or_cutover_marker_exi
             r#"{"moveId":"m-1","target":"pg","completed":true}"#,
         ),
     ] {
-        for command in ["store-init", "store-certify", "store-rebind"] {
+        for command in ["store-init", "store-certify", "store-move", "store-rebind"] {
             let dir = support::minimal();
             std::fs::create_dir_all(dir.path().join("state")).unwrap();
             std::fs::write(dir.path().join("state").join(marker_name), marker_body).unwrap();
@@ -890,5 +890,62 @@ async fn direct_cli_required_policy_fails_closed_when_move_or_cutover_marker_exi
                 "{command} under {marker_name} must not create state/journal.jsonl"
             );
         }
+    }
+
+    // Both fresh AND resumed `store-move --state` under `JournalPolicy::Required` MUST fail closed
+    // up front with non-retryable `JOURNAL_UNAVAILABLE` rather than writing `journal.ahead.jsonl`.
+    for with_marker in [false, true] {
+        let dir = support::minimal();
+        if with_marker {
+            std::fs::create_dir_all(dir.path().join("state")).unwrap();
+            std::fs::write(
+                dir.path().join("state/state-move.json"),
+                r#"{"moveId":"m-1","target":"pg","phase":"copy"}"#,
+            )
+            .unwrap();
+        }
+        let mut env = umbel::cli::Environment::from_process();
+        env.cwd = dir.path().to_path_buf();
+        env.workspace = None;
+        let mut out = Vec::new();
+        let code = umbel::cli::run(
+            [
+                "umbel",
+                "--workspace",
+                &dir.path().display().to_string(),
+                "call",
+                "store-move",
+                r#"{"state":true,"to":"pg"}"#,
+            ],
+            &env,
+            &mut out,
+            |builder| {
+                builder.with_journal_policies(
+                    JournalPolicies::new().with("store-move", JournalPolicy::Required),
+                )
+            },
+        )
+        .await;
+        assert_eq!(
+            code,
+            1,
+            "store-move --state (with_marker={with_marker}) with Required policy must fail closed: {}",
+            String::from_utf8_lossy(&out)
+        );
+        let body: Value = serde_json::from_slice(&out).expect("JSON refusal");
+        assert_eq!(
+            body["error"]["code"],
+            json!(JOURNAL_UNAVAILABLE),
+            "store-move --state (with_marker={with_marker}) must return JOURNAL_UNAVAILABLE: {body}"
+        );
+        assert_eq!(
+            body["error"]["retryable"],
+            json!(false),
+            "store-move --state (with_marker={with_marker}) under Required policy must be non-retryable: {body}"
+        );
+        assert!(
+            !ahead_path(dir.path()).exists(),
+            "store-move --state (with_marker={with_marker}) must not create state/journal.ahead.jsonl"
+        );
     }
 }

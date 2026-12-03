@@ -12,7 +12,7 @@ use umbel_store::state::{KEY_BYTES, KeyStore, StateError, StateResult, TOKEN_CHA
 use crate::keyring::{Keyring, MAX_EXTENDED_LONG_LIVED_BYTES, host_key_name};
 use crate::seal::encode_hex;
 
-use super::map_store_to_state;
+use super::{PgStateContext, map_store_to_state};
 
 const STORE: &str = "keys";
 const MAX_NAME_CHARS: usize = 32;
@@ -22,6 +22,7 @@ const MAX_NAME_CHARS: usize = 32;
 pub struct PgKeyStore {
     keyring: Arc<Keyring>,
     namespace: Option<String>,
+    state_ctx: Option<PgStateContext>,
 }
 
 impl PgKeyStore {
@@ -31,6 +32,20 @@ impl PgKeyStore {
         Self {
             keyring,
             namespace: None,
+            state_ctx: None,
+        }
+    }
+
+    /// Construct a [`PgKeyStore`] bound to a production [`PgStateContext`] so fenced state-move
+    /// imports (`import_key_for_move`) verify `umbel_keyring.state_binding` inside the keyring
+    /// insert transaction (using the pinned [`crate::keyring::StateAuthorityProof`] when available;
+    /// Astra B5).
+    #[must_use]
+    pub fn with_state_context(ctx: PgStateContext) -> Self {
+        Self {
+            keyring: Arc::clone(ctx.keyring()),
+            namespace: ctx.key_namespace().map(str::to_owned),
+            state_ctx: Some(ctx),
         }
     }
 
@@ -42,6 +57,7 @@ impl PgKeyStore {
         Self {
             keyring,
             namespace: Some(namespace.into()),
+            state_ctx: None,
         }
     }
 
@@ -81,6 +97,71 @@ impl PgKeyStore {
         self.keyring
             .import_extended_long_lived_key(&base, bytes)
             .map_err(|e| map_store_to_state(STORE, e))
+    }
+
+    /// Import an existing host key while verifying `(move_id, attempt_token)` still holds the
+    /// active unsealed keyring reservation and authoritative `@state` binding inside the same
+    /// root-locked transaction (Astra B1 + B2 + pinned proof).
+    ///
+    /// # Errors
+    /// [`StateError::Conflict`] if `(move_id, attempt_token)` no longer holds the keyring
+    /// reservation or different bytes already exist under `name`; [`StateError::Invalid`] or
+    /// storage errors.
+    pub fn import_key_for_move(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        move_id: &str,
+        attempt_token: &str,
+    ) -> StateResult<()> {
+        umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
+        valid_name(name)?;
+        if bytes.len() < KEY_BYTES || bytes.len() > MAX_EXTENDED_LONG_LIVED_BYTES {
+            return Err(StateError::invalid(format!(
+                "host key `{name}` must be between {KEY_BYTES} and {MAX_EXTENDED_LONG_LIVED_BYTES} bytes (got {})",
+                bytes.len()
+            )));
+        }
+        let base = self.key_entry(name);
+        let authority = match self.state_ctx.as_ref() {
+            Some(ctx) => {
+                if let Some(pinned_proof) = ctx.pinned_authority_proof() {
+                    Some(pinned_proof.clone())
+                } else {
+                    Some(
+                        super::authority::verify_authority_fence_readonly_impl(ctx)
+                            .map_err(|e| map_store_to_state(STORE, e))?,
+                    )
+                }
+            }
+            None => None,
+        };
+        self.keyring
+            .import_extended_long_lived_for_move_bound(
+                &base,
+                bytes,
+                move_id,
+                attempt_token,
+                authority.as_ref(),
+            )
+            .map_err(|e| map_store_to_state(STORE, e))
+    }
+
+    /// Return `true` if the keyring already holds a `sealed:<move_id>` or `cleaning:<move_id>`
+    /// reservation (forward-only recovery after a pre-receipt crash where host keys are already
+    /// frozen and verified).
+    ///
+    /// # Errors
+    /// Storage errors from the keyring backend.
+    pub fn is_move_sealed(&self, move_id: &str) -> StateResult<bool> {
+        let sealed = format!("sealed:{move_id}");
+        let cleaning = format!("cleaning:{move_id}");
+        let active = self
+            .keyring
+            .active_host_key_move()
+            .map_err(|e| map_store_to_state(STORE, e))?;
+        Ok(active.as_deref() == Some(sealed.as_str())
+            || active.as_deref() == Some(cleaning.as_str()))
     }
 }
 

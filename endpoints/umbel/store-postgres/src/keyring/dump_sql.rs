@@ -60,6 +60,8 @@ pub(crate) struct ParsedKeyringDump {
     pub(crate) epoch_keys_seen: HashSet<(String, String, u64)>,
     pub(crate) pending_destructions: Vec<DumpPendingDestructionRow>,
     pub(crate) pending_handles_seen: HashSet<String>,
+    /// Redacted `"<state>:<move_id>:<revision>"` from `move_reservations` (never retains `attempt_token`).
+    pub(crate) move_reservation: Option<String>,
     pub(crate) saw_state_binding: bool,
 }
 
@@ -107,6 +109,7 @@ fn schema_columns(table: &str) -> Option<Vec<String>> {
             "updated_at",
         ],
         "pending_key_destructions" => &["key_handle", "kind", "created_at", "destroyed_at"],
+        "move_reservations" => &["id", "move_id", "created_at", "revision"],
         "state_binding" => &[
             "id",
             "state_system_identifier",
@@ -1191,6 +1194,7 @@ fn is_text_or_bytea_column(col: &str) -> bool {
             | "state_database"
             | "state_endpoint"
             | "fence_nonce"
+            | "move_id"
     )
 }
 
@@ -1210,7 +1214,7 @@ fn validate_cast_for_column(
             _,
             "id" | "updated_at" | "created_at" | "root_created_at" | "last_verified_at"
             | "destroyed_at" | "switched_at" | "retired_at" | "generation" | "period_id" | "epoch"
-            | "version" | "state_timeline_id" | "fence_seq" | "bound_at",
+            | "version" | "state_timeline_id" | "fence_seq" | "bound_at" | "revision",
         ) => matches!(norm, "smallint" | "integer" | "bigint"),
         (_, "wrapped_key") => norm == "bytea",
         (
@@ -1225,7 +1229,8 @@ fn validate_cast_for_column(
             | "state_system_identifier"
             | "state_database"
             | "state_endpoint"
-            | "fence_nonce",
+            | "fence_nonce"
+            | "move_id",
         ) => matches!(norm, "text" | "varchar"),
         _ => false,
     };

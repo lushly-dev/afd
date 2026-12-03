@@ -19,6 +19,8 @@ pub use projector::{RepairReport, RepairedSpace};
 
 pub(crate) use error::{EventsError, invalid_cursor};
 pub(crate) use event::{CHANGES_KEY, candidate_space};
+#[cfg(feature = "store-postgres")]
+pub(crate) use projection::event_of;
 pub(crate) use projection::{HostProjection, access_of, entry_of};
 pub(crate) use projector::{ProjectingSink, Projector};
 pub(crate) use store::{read_as_in as read_cursor_as, valid_consumer, write_in as write_cursor};

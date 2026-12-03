@@ -10,10 +10,11 @@ use umbel_store::StoreError;
 
 use crate::error::{map_pg_error, map_pool_error};
 use crate::keyring::VerifiedBackupSnapshot;
+use crate::keyring::pg_migrate::{VersionState, read_keyring_version_state};
 use crate::keyring::postgres::{PostgresKeyring, epoch_key_aad, long_lived_aad};
 use crate::keyring::verify::ct_eq_32;
 use crate::keyservice::{KeyHandle, KeyService, KeyServiceError, KeyState};
-use crate::tx::{TxMode, begin_write_tx};
+use crate::tx::{AdvisoryNamespace, TxMode, advisory_lock_key, begin_write_tx};
 
 /// Returns `true` if a live `pending_key_destructions` row (`kind` in `root` / `root_alloc`)
 /// still requires backup coverage: either `destroyed_at` is unset/negative (including the `-1`
@@ -67,12 +68,47 @@ impl PostgresKeyring {
         let verified_pending_roots = snapshot.verified_pending_roots.clone();
         let verified_pending_periods = snapshot.verified_pending_periods.clone();
         let verified_creating_periods = snapshot.verified_creating_periods.clone();
+        let expected_move_reservation = snapshot.expected_move_reservation.clone();
         let ks = Arc::clone(self.key_service());
         let pool = self.pool().inner().clone();
         let now = self.now_ms();
         self.pool().runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+
+            // Acquire the shared `"umbel_keyring:root"` advisory lock in its OWN statement BEFORE
+            // reading `move_verification_status()` and BEFORE locking `umbel_keyring.state FOR
+            // UPDATE`. In `READ COMMITTED`, waiting on an advisory lock in a separate statement
+            // guarantees that the subsequent read starts with a fresh snapshot AFTER any
+            // concurrent `move_reserve` / `move_seal` / `move_mark_cleaning` / `move_release_*`
+            // commits, while preserving canonical `umbel_keyring:root -> umbel_keyring.state` lock
+            // order.
+            let (root_k1, root_k2) =
+                advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+            tx.execute(
+                "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+                &[&root_k1, &root_k2],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+
+            let live_move_reservation: Option<String> =
+                match read_keyring_version_state(&tx).await? {
+                    VersionState::Version(v) if v >= 3 => tx
+                        .query_one("SELECT umbel_keyring.move_verification_status()", &[])
+                        .await
+                        .map_err(|e| crate::keyring::pg_move_keys::map_move_fn_pg_error(&e))?
+                        .get(0),
+                    _ => None,
+                };
+            if live_move_reservation != expected_move_reservation {
+                return Err(StoreError::Conflict {
+                    current: Some(
+                        "live keyring move reservation state changed since backup verification; take and verify a fresh keyring backup"
+                            .to_owned(),
+                    ),
+                });
+            }
 
             // Serialize against concurrent root rotation, host-key rotation, and epoch/long-lived
             // inventory writers on the single state row.
@@ -315,7 +351,18 @@ impl PostgresKeyring {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
             let tx =
                 crate::tx::begin_read_tx(&mut client, &crate::tx::TxAccess::Admin, true).await?;
-            let mut ctx = crate::keyring::LivePgVerifyContext::default();
+            let live_move_reservation = match read_keyring_version_state(&tx).await? {
+                VersionState::Version(v) if v >= 3 => tx
+                    .query_one("SELECT umbel_keyring.move_verification_status()", &[])
+                    .await
+                    .map_err(|e| crate::keyring::pg_move_keys::map_move_fn_pg_error(&e))?
+                    .get(0),
+                _ => None,
+            };
+            let mut ctx = crate::keyring::LivePgVerifyContext {
+                live_move_reservation,
+                ..Default::default()
+            };
 
             let ep_rows = tx
                 .query(

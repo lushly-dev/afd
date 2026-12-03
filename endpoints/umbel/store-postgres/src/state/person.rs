@@ -58,6 +58,7 @@ impl PgPersonStore {
             let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
+            super::assert_active_move_tx(&tx, &ctx_bg).await?;
             lock_person_op(&tx, &ctx_bg, &format!("dec:{}", d.id)).await?;
             if let Some((_, existing)) = read_decision_tx(&tx, &ctx_bg, &d.id, false).await? {
                 if decisions_equal(&existing, &d) {
@@ -77,7 +78,7 @@ impl PgPersonStore {
                     current: Some("a person decision id was already taken".to_owned()),
                 });
             }
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            super::commit_move_fenced_tx(tx, &ctx_bg).await?;
             Ok(())
         });
 
@@ -97,6 +98,7 @@ impl PgPersonStore {
             let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
+            super::assert_active_move_tx(&tx, &ctx_bg).await?;
             lock_person_op(&tx, &ctx_bg, &format!("log:{}", l.id)).await?;
             if let Some((_, existing)) = read_login_tx(&tx, &ctx_bg, &l.id, false).await? {
                 if existing == l {
@@ -114,7 +116,7 @@ impl PgPersonStore {
                     current: Some("a login id was already taken".to_owned()),
                 });
             }
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            super::commit_move_fenced_tx(tx, &ctx_bg).await?;
             Ok(())
         });
 

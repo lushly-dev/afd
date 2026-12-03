@@ -1128,19 +1128,49 @@ pub(crate) async fn attach_direct_cli_journaling(
     registry: &afd::CommandRegistry,
     ws: &Arc<crate::workspace::Workspace>,
     command: &str,
-    _input_value: &Value,
+    input_value: &Value,
     journal_policies: Option<JournalPolicies>,
     configured_clock: Option<Arc<dyn Clock>>,
-) -> Result<(), afd::CommandResult<Value>> {
+) -> Result<Option<String>, afd::CommandResult<Value>> {
+    let is_move_abort = command == "store-move-abort";
+    let is_state_move =
+        command == "store-move" && input_value.get("state").and_then(Value::as_bool) == Some(true);
     let single_markers_clear = crate::backends::state::check_single_mode_markers(ws).is_ok();
-    let policy_allowed = !ws.is_shared_deployment() && single_markers_clear;
+    let mut expected_abort_move_id: Option<String> = None;
+    let mut abort_guard: Option<AbortPolicyGuard> = None;
+    let policy_allowed = if ws.is_shared_deployment() {
+        false
+    } else if is_move_abort {
+        if journal_policies.is_some()
+            && input_value.get("state").and_then(Value::as_bool) == Some(true)
+        {
+            match crate::moves::preflight_direct_cli_abort(ws).await {
+                Ok(Some(guard)) => {
+                    expected_abort_move_id = Some(guard.expected_move_id.clone());
+                    abort_guard = Some(guard);
+                    true
+                }
+                Ok(None) => false,
+                Err(err) => return Err(afd::failure(err)),
+            }
+        } else {
+            false
+        }
+    } else {
+        single_markers_clear && !is_state_move
+    };
     let local_journal_allowed = !ws.is_shared_deployment() && single_markers_clear;
     let opened_policies = if let Some(policies) = journal_policies {
         if policy_allowed {
             let ahead_file = ws.layout().journal_ahead_file();
             let clock_for_open = configured_clock.clone();
             let opened_res = crate::store::store_blocking(move || {
-                policies.open_with_abort_guard(ahead_file, clock_for_open, BTreeMap::new(), None)
+                policies.open_with_abort_guard(
+                    ahead_file,
+                    clock_for_open,
+                    BTreeMap::new(),
+                    abort_guard,
+                )
             })
             .await
             .map_err(|err| {
@@ -1166,7 +1196,7 @@ pub(crate) async fn attach_direct_cli_journaling(
                     .into_result());
                 }
             }
-        } else if policies.policy(command) == Some(JournalPolicy::Required) {
+        } else if !is_move_abort && policies.policy(command) == Some(JournalPolicy::Required) {
             if ws.is_shared_deployment() {
                 return Err(afd::failure(
                     afd::CommandError::new(
@@ -1179,17 +1209,27 @@ pub(crate) async fn attach_direct_cli_journaling(
                     .with_retryable(false),
                 ));
             }
-            let cutover_fenced =
-                umbel_store_embedded::state::state_cutover_fenced(&ws.layout().state_dir());
-            return Err(afd::failure(
-                afd::CommandError::new(
-                    JOURNAL_UNAVAILABLE,
+            let (message, retryable) = if is_state_move {
+                (
+                    format!(
+                        "Command '{command}' cannot run with JournalPolicy::Required on a state move because state migration forbids a local write-ahead journal"
+                    ),
+                    false,
+                )
+            } else {
+                let cutover_fenced =
+                    umbel_store_embedded::state::state_cutover_fenced(&ws.layout().state_dir());
+                (
                     format!(
                         "Command '{command}' requires a durable write-ahead journal, which is fenced while a state move is in progress or after cutover"
                     ),
+                    !cutover_fenced,
                 )
-                .with_suggestion(policies.unavailable_suggestion())
-                .with_retryable(!cutover_fenced),
+            };
+            return Err(afd::failure(
+                afd::CommandError::new(JOURNAL_UNAVAILABLE, message)
+                    .with_suggestion(policies.unavailable_suggestion())
+                    .with_retryable(retryable),
             ));
         } else {
             None
@@ -1197,7 +1237,9 @@ pub(crate) async fn attach_direct_cli_journaling(
     } else {
         None
     };
-    if local_journal_allowed && command != "store-rebind" {
+    if local_journal_allowed
+        && !matches!(command, "store-move" | "store-move-abort" | "store-rebind")
+    {
         let projector = Arc::new(crate::events::Projector::with_clock(
             Arc::clone(ws),
             configured_clock,
@@ -1220,7 +1262,7 @@ pub(crate) async fn attach_direct_cli_journaling(
                 .with_on_error(|message| tracing::error!("journal: {message}")),
         );
     }
-    Ok(())
+    Ok(expected_abort_move_id)
 }
 
 #[cfg(test)]

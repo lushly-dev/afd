@@ -153,6 +153,7 @@ impl PgEventLog {
             let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Derivation).await?;
             let head = lock_state_head_no_key_update(&tx, ctx_bg.schema()).await?;
+            super::assert_active_move_tx(&tx, &ctx_bg).await?;
             let epoch = head.current_epoch;
             let epoch_i64 = i64::try_from(epoch)
                 .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
@@ -245,7 +246,7 @@ impl PgEventLog {
                 .await
                 .map_err(|e| map_pg_error(&e))?;
             }
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            super::commit_move_fenced_tx(tx, &ctx_bg).await?;
             Ok(())
         });
 
@@ -305,6 +306,7 @@ impl PgEventLog {
             let tx = begin_write_tx(&mut client, TxMode::Derivation).await?;
             lock_space_events_op(&tx, &ctx_bg, &space_owned).await?;
             let head = lock_state_head_no_key_update(&tx, ctx_bg.schema()).await?;
+            super::assert_active_move_tx(&tx, &ctx_bg).await?;
             let epoch = head.current_epoch;
             let epoch_i64 = i64::try_from(epoch)
                 .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
@@ -485,7 +487,7 @@ impl PgEventLog {
             )
             .await?;
 
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            super::commit_move_fenced_tx(tx, &ctx_bg).await?;
             Ok(())
         });
 

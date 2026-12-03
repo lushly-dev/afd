@@ -9,13 +9,21 @@ use std::path::Path;
 use std::sync::Arc;
 
 use afd::{Actor, ActorKind, CommandInterface, fixed_clock};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use umbel::plugins::sdk;
 use umbel::{Host, HostBuilder};
 use umbel_store::conformance::CertificationScope;
+use umbel_store::state::{
+    LimitStore as _, NewDecision, NewLogin, NonceStore as _, PersonActorRef, PersonDecisionFor,
+    PersonStore as _, Readable, TaskLimits, TaskRecord, TaskStatus, TaskStore as _, UsageQuery,
+    UsageStore as _,
+};
+use umbel_store_embedded::state::{
+    SqliteLimits, SqliteNonces, SqlitePerson, SqliteTasks, SqliteUsage,
+};
 use umbel_store_postgres::{
     Keyring, NAMING_KEY, PgStateContext, PgStateStores, Pkcs11Config, Pkcs11KeyService,
-    PostgresKeyring, STATE_SPACE_NAME, SchemaName,
+    PostgresKeyring, STATE_SPACE_NAME, SchemaName, encode_hex,
 };
 use umbel_testkit_pg::PgCluster;
 use zeroize::Zeroizing;
@@ -3010,6 +3018,519 @@ path = "packs/voice"
                 let _ = tx.send(());
                 handle.await.unwrap().expect("sc_a clean shutdown");
             });
+        },
+    );
+}
+
+/// End-to-end `umbel store move --state --to pg` test: populates all 8 local state stores, verifies
+/// zero secret leakage on stdout/stderr, confirms post-cutover `store-move-abort --state` refusal
+/// under `JournalPolicy::Required`, deletes local state copies, and verifies two shared hosts read
+/// back every migrated key, event, cursor, nonce, person decision/login, task, and usage event/drop.
+#[test]
+fn store_move_state_migrates_all_stores_verifies_deletes_local_and_enables_shared() {
+    run_with_isolated_softhsm(
+        "deployment::store_move_state_migrates_all_stores_verifies_deletes_local_and_enables_shared",
+        |hsm| {
+            let content = PgCluster::start().expect("start content PG cluster");
+            let keyring = PgCluster::start().expect("start keyring PG cluster");
+
+            let single_cli_toml = render_shared_toml(&content, &keyring, &hsm, "single", 24, false);
+            let single_probe_toml =
+                render_shared_toml(&content, &keyring, &hsm, "single", 24, true);
+            let ws = write_workspace(&single_cli_toml);
+            std::fs::create_dir_all(ws.path().join("spaces/main/notes")).unwrap();
+
+            let (init_out, init_json) = run_umbel_json(ws.path(), &["call", "store-init"]);
+            assert!(
+                init_out.status.success() && init_json["success"] == json!(true),
+                "store-init failed: {init_json}"
+            );
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            seed_signed_certification(&content, &keyring, &hsm, CertificationScope::Full, now_ms);
+
+            std::fs::write(ws.path().join("umbel.toml"), &single_probe_toml).unwrap();
+            let host = host_with_probe(ws.path());
+            let orig_approval = host.workspace().approval_key().unwrap();
+            let orig_confirm = host.workspace().confirmation_key().unwrap();
+            let orig_limits = host.workspace().limits_key().unwrap();
+            let orig_cursor = host.workspace().cursor_key().unwrap();
+            let orig_person = host.workspace().person_key().unwrap();
+            let orig_relay = host.workspace().relay_key().unwrap();
+
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+            let writer = Actor::new(ActorKind::Human).with_id("corp/ada");
+            let put = rt.block_on(host.registry().execute(
+                "sp-write",
+                json!({
+                    "space": "main",
+                    "op": "doc-put",
+                    "args": {"id": "notes/pre-move", "text": "migrated doc", "access": ["space"]}
+                }),
+                Some(host.context(writer.clone()).with_interface(CommandInterface::Mcp)),
+            ));
+            assert!(put.success, "pre-move sp-write failed: {put:?}");
+
+            let listed = rt.block_on(host.registry().execute(
+                "event-list",
+                json!({"space": "main"}),
+                Some(host.context(writer.clone())),
+            ));
+            let cursor_before = listed.data.as_ref().unwrap()["cursor"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let ack = rt.block_on(host.registry().execute(
+                "event-ack",
+                json!({"space": "main", "cursor": cursor_before}),
+                Some(host.context(writer.clone())),
+            ));
+            assert!(ack.success, "pre-move event-ack failed: {ack:?}");
+
+            let pkce_verifier = "pkce-secret-verifier-canary-0123456789abcdef";
+            let layout = host.workspace().layout().clone();
+            let future_ms = now_ms + 3_600_000;
+            umbel_store::blocking::in_blocking(|| {
+                let nonces = SqliteNonces::new(&layout.nonces_store(), 5_000);
+                assert!(
+                    nonces
+                        .consume("nonce:migrated-1", future_ms, now_ms)
+                        .unwrap()
+                );
+
+                let limits = SqliteLimits::open(&layout.limits_store(), 5_000).unwrap();
+                let _ = limits.hit("limit:k1", 10, 60_000, now_ms).unwrap();
+                limits.bytes_add("limit:b1", 4096, 60_000, now_ms).unwrap();
+
+                let person = SqlitePerson::new(&layout.person_store(), 5_000);
+                person
+                    .create(
+                        &NewDecision {
+                            id: "dec-migrated-1".to_owned(),
+                            for_: PersonDecisionFor {
+                                actor: PersonActorRef {
+                                    kind: umbel_store::ActorKind::Agent,
+                                    id: Some("corp/bot".to_owned()),
+                                    on_behalf_of: Some("corp/ada".to_owned()),
+                                },
+                                client_id: Some("client-1".to_owned()),
+                                issuer: Some("corp-idp".to_owned()),
+                                namespace: "corp".to_owned(),
+                                subject: "ada".to_owned(),
+                            },
+                            command: "sp-write".to_owned(),
+                            input_digest: "sha256:abcd".to_owned(),
+                            properties: Map::new(),
+                            spaces: vec!["main".to_owned()],
+                            chain: Vec::new(),
+                            trace_id: Some("trace-move-1".to_owned()),
+                            created_ms: now_ms,
+                            expires_ms: future_ms,
+                            binding: None,
+                        },
+                        now_ms,
+                    )
+                    .unwrap();
+                let _ = person
+                    .start_login(
+                        &NewLogin {
+                            id: "login-migrated-1".to_owned(),
+                            decision: "dec-migrated-1".to_owned(),
+                            verifier: pkce_verifier.to_owned(),
+                            nonce: "oidc-nonce-migrated-1".to_owned(),
+                            browser_hash: "bhash-migrated-1".to_owned(),
+                            created_ms: now_ms,
+                            expires_ms: future_ms,
+                        },
+                        now_ms,
+                    )
+                    .unwrap();
+
+                let tasks = SqliteTasks::new(&layout.tasks_store(), 5_000);
+                let _ = tasks
+                    .create(
+                        &TaskRecord {
+                            id: "task-migrated-1".to_owned(),
+                            owner_digest: "owner-digest-1".to_owned(),
+                            owner: json!({"principal": "human:corp/ada"}),
+                            command: "sp-write".to_owned(),
+                            space: "main".to_owned(),
+                            readers: vec!["r1".to_owned()],
+                            mutation: true,
+                            status: TaskStatus::Working,
+                            status_message: Some("running".to_owned()),
+                            created_ms: now_ms,
+                            updated_ms: now_ms,
+                            ttl_ms: 3_600_000,
+                            expires_ms: future_ms,
+                            poll_interval_ms: 1_000,
+                            cancel_requested: false,
+                            lease: Some(umbel_store::state::TaskLease {
+                                process: "inst-pre-move".to_owned(),
+                                until_ms: future_ms,
+                            }),
+                            result: None,
+                            error: None,
+                            input: umbel_store::state::TaskInput::default(),
+                        },
+                        TaskLimits {
+                            max_per_owner: 16,
+                            max_total: 64,
+                        },
+                        &|| now_ms,
+                    )
+                    .unwrap();
+
+                let usage = SqliteUsage::new(&layout.usage_store(), 5_000);
+                let rec = json!({
+                    "version": 1,
+                    "id": "u-migrated-1",
+                    "at": umbel_store::memory::format_instant(now_ms),
+                    "trace": "trace-move-1",
+                    "principal": "human:corp/ada",
+                    "actor": "human:corp/ada",
+                    "namespace": "corp",
+                    "transport": "http",
+                    "method": "tools/call",
+                    "tool": "sp-write",
+                    "command": "sp-write",
+                    "space": "main",
+                    "outcome": "ok",
+                    "bytesIn": 128,
+                    "bytesOut": 256,
+                    "durationMs": 5,
+                    "task": Value::Null,
+                });
+                usage
+                    .append(&[rec], 2, now_ms, now_ms - 86_400_000)
+                    .unwrap();
+            });
+            std::fs::write(ws.path().join("state/moved.json"), "{}").unwrap();
+            std::fs::write(ws.path().join("state/spaces/main/moved.json"), "{}").unwrap();
+            drop(host);
+
+            let key_hexes: Vec<String> = [
+                &orig_approval,
+                &orig_confirm,
+                &orig_limits,
+                &orig_cursor,
+                &orig_person,
+                &orig_relay,
+            ]
+            .iter()
+            .map(|k| encode_hex(k))
+            .collect();
+            let mut secrets = collect_secrets(&content, Some(&keyring), Some(&hsm));
+            for kh in &key_hexes {
+                secrets.push(kh.as_str());
+            }
+            secrets.push(pkce_verifier);
+
+            std::fs::write(ws.path().join("umbel.toml"), &single_cli_toml).unwrap();
+            let (move_out, move_json) =
+                run_umbel_json(ws.path(), &["store", "move", "--state", "--to", "pg"]);
+            assert_no_secrets_leaked(&move_out, &secrets);
+            assert!(
+                move_out.status.success() && move_json["success"] == json!(true),
+                "store-move --state failed:\njson: {move_json}\nstderr:\n{}",
+                String::from_utf8_lossy(&move_out.stderr)
+            );
+            let data = &move_json["data"];
+            assert_eq!(data["backend"], json!("pg"));
+            assert_eq!(data["verified"], json!(true));
+            assert_eq!(data["deletedLocalState"], json!(true));
+            assert_eq!(data["counts"]["keys"], json!(6));
+            assert!(data["counts"]["journal"].as_u64().unwrap_or(0) >= 1);
+            assert_eq!(data["counts"]["events"], json!(1));
+            assert_eq!(data["counts"]["cursors"], json!(1));
+            assert_eq!(data["counts"]["nonces"], json!(1));
+            assert!(data["counts"]["limitHits"].as_u64().unwrap_or(0) >= 1);
+            assert!(data["counts"]["limitBytes"].as_u64().unwrap_or(0) >= 1);
+            assert_eq!(data["counts"]["decisions"], json!(1));
+            assert_eq!(data["counts"]["logins"], json!(1));
+            assert_eq!(data["counts"]["tasks"], json!(1));
+            assert!(data["counts"]["usageRecords"].as_u64().unwrap_or(0) >= 1);
+            assert_eq!(data["counts"]["usageDrops"], json!(1));
+
+            assert_no_local_state_files(ws.path());
+
+            // Post-cutover `store-move-abort --state` under `JournalPolicy::Required` must refuse
+            // before touching `state/`.
+            {
+                let _ = std::fs::remove_file(ws.path().join("state/lock"));
+                let _ = std::fs::remove_dir_all(ws.path().join("state/locks"));
+                let mut before_entries: Vec<String> = std::fs::read_dir(ws.path().join("state"))
+                    .expect("read state/ before")
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+                before_entries.sort();
+                let mut env = umbel::cli::Environment::from_process();
+                env.cwd = ws.path().to_path_buf();
+                env.workspace = None;
+                let mut abort_out = Vec::new();
+                let abort_code = rt.block_on(umbel::cli::run(
+                    [
+                        "umbel",
+                        "--workspace",
+                        &ws.path().display().to_string(),
+                        "store",
+                        "move-abort",
+                        "--state",
+                    ],
+                    &env,
+                    &mut abort_out,
+                    |builder| {
+                        builder.with_journal_policies(
+                            umbel::JournalPolicies::new()
+                                .with("store-move-abort", umbel::JournalPolicy::Required),
+                        )
+                    },
+                ));
+                assert_eq!(abort_code, 1, "post-cutover store-move-abort must refuse");
+                assert!(!ws.path().join("state/journal.ahead.jsonl").exists());
+                let mut state_entries: Vec<String> = std::fs::read_dir(ws.path().join("state"))
+                    .expect("read state/")
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+                state_entries.sort();
+                assert_eq!(state_entries, before_entries);
+            }
+
+            let shared_toml = render_shared_toml(&content, &keyring, &hsm, "shared", 24, true);
+            std::fs::write(ws.path().join("umbel.toml"), &shared_toml).unwrap();
+            let ws2 = write_workspace(&shared_toml);
+            std::fs::create_dir_all(ws2.path().join("spaces/main/notes")).unwrap();
+
+            let host1 = host_with_probe(ws.path());
+            let host2 = host_with_probe(ws2.path());
+            host1
+                .check_backends_at_start()
+                .expect("migrated host 1 must start cleanly in shared mode");
+            host2
+                .check_backends_at_start()
+                .expect("host 2 must start cleanly alongside migrated host 1");
+
+            assert_eq!(host1.workspace().approval_key().unwrap(), orig_approval);
+            assert_eq!(host1.workspace().confirmation_key().unwrap(), orig_confirm);
+            assert_eq!(host1.workspace().limits_key().unwrap(), orig_limits);
+            assert_eq!(host1.workspace().cursor_key().unwrap(), orig_cursor);
+            assert_eq!(host1.workspace().person_key().unwrap(), orig_person);
+            assert_eq!(host1.workspace().relay_key().unwrap(), orig_relay);
+            assert_eq!(host2.workspace().approval_key().unwrap(), orig_approval);
+
+            let after_list = rt.block_on(host2.registry().execute(
+                "event-list",
+                json!({"space": "main"}),
+                Some(host2.context(writer)),
+            ));
+            assert!(
+                after_list.success,
+                "post-move event-list failed: {after_list:?}"
+            );
+            assert_eq!(
+                after_list.data.as_ref().unwrap()["acknowledged"].as_str(),
+                Some(cursor_before.as_str())
+            );
+
+            umbel_store::blocking::in_blocking(|| {
+                let c_pool = runtime_pool(&content);
+                let k_pool = runtime_pool(&keyring);
+                let ks = Pkcs11KeyService::open(Pkcs11Config {
+                    module_path: hsm.module_path.clone(),
+                    token_label: hsm.token_label.clone(),
+                    pin: Zeroizing::new(hsm.pin.clone()),
+                    deletion_delay_days: 7,
+                })
+                .expect("open pkcs11");
+                let kr = Arc::new(Keyring::new(Arc::new(PostgresKeyring::new(
+                    k_pool,
+                    Arc::new(ks),
+                ))));
+                let nk = kr.load_long_lived_key(NAMING_KEY).unwrap();
+                let schema = SchemaName::for_space(&nk, STATE_SPACE_NAME);
+                let ctx = PgStateContext::new(c_pool, kr, "pg".to_owned(), schema, 24);
+                let stores = PgStateStores::new(ctx, umbel_store::conformance::suite_projection());
+                assert!(
+                    !stores
+                        .nonces
+                        .consume("nonce:migrated-1", future_ms, now_ms)
+                        .unwrap()
+                );
+                assert_eq!(
+                    stores
+                        .person
+                        .decision("dec-migrated-1")
+                        .unwrap()
+                        .unwrap()
+                        .command,
+                    "sp-write"
+                );
+                assert_eq!(
+                    stores
+                        .person
+                        .read_login_record("login-migrated-1")
+                        .unwrap()
+                        .unwrap()
+                        .verifier,
+                    pkce_verifier
+                );
+                assert_eq!(
+                    stores
+                        .tasks
+                        .read_task_record("task-migrated-1")
+                        .unwrap()
+                        .unwrap()
+                        .command,
+                    "sp-write"
+                );
+                let page = stores
+                    .usage
+                    .list(&UsageQuery {
+                        readable: Readable::All,
+                        principal: None,
+                        since_ms: None,
+                        until_ms: None,
+                        before: None,
+                        limit: 10,
+                        keep_from_ms: i64::MIN,
+                    })
+                    .unwrap();
+                assert!(
+                    page.rows
+                        .iter()
+                        .any(|(_, r)| r["id"] == json!("u-migrated-1"))
+                );
+                assert_eq!(stores.usage.dropped(i64::MIN).unwrap(), 2);
+            });
+
+            let shared_cli_toml = render_shared_toml(&content, &keyring, &hsm, "shared", 24, false);
+            std::fs::write(ws.path().join("umbel.toml"), &shared_cli_toml).unwrap();
+            let (again_out, again_json) =
+                run_umbel_json(ws.path(), &["store", "move", "--state", "--to", "pg"]);
+            assert!(!again_out.status.success() && again_json["success"] == json!(false));
+
+            host1.deregister_shared_instance().unwrap();
+            host2.deregister_shared_instance().unwrap();
+        },
+    );
+}
+
+/// Astra #2 end-to-end regression: when `store-move --state` hits a target conflict against a
+/// non-authoritative / stale `@state` database (whose `umbel_keyring.state_binding` fence has
+/// advanced or moved to another primary), `store-move --state` MUST fail closed and PRESERVE
+/// `state/state-move.json` intact rather than deleting it on an unverified absence.
+#[test]
+fn store_move_state_preserves_marker_on_authority_failure_and_aborts_cleanly() {
+    run_with_isolated_softhsm(
+        "deployment::store_move_state_preserves_marker_on_authority_failure_and_aborts_cleanly",
+        |hsm| {
+            let content = PgCluster::start().expect("start content PG cluster");
+            let keyring = PgCluster::start().expect("start keyring PG cluster");
+
+            let single_cli_toml = render_shared_toml(&content, &keyring, &hsm, "single", 24, false);
+            let ws = write_workspace(&single_cli_toml);
+            std::fs::create_dir_all(ws.path().join("spaces/main/notes")).unwrap();
+
+            let (init_out, init_json) = run_umbel_json(ws.path(), &["call", "store-init"]);
+            assert!(
+                init_out.status.success() && init_json["success"] == json!(true),
+                "store-init failed: {init_json}"
+            );
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            seed_signed_certification(&content, &keyring, &hsm, CertificationScope::Full, now_ms);
+
+            // Derive exact target/keyring identities and schema to seed a valid `copy`-phase
+            // `state/state-move.json`, then advance `umbel_keyring.state_binding.fence_seq` so
+            // `content` fails authority verification (simulating a stale/demoted primary).
+            let (target_sys_id, target_db, kr_sys_id, kr_db, state_schema) =
+                umbel_store::blocking::in_blocking(|| {
+                    let c_pool = runtime_pool(&content);
+                    let k_pool = runtime_pool(&keyring);
+                    let (t_sys, t_db) = c_pool.probe_database_identity().unwrap();
+                    let (k_sys, k_db) = k_pool.probe_database_identity().unwrap();
+                    let ks = Pkcs11KeyService::open(Pkcs11Config {
+                        module_path: hsm.module_path.clone(),
+                        token_label: hsm.token_label.clone(),
+                        pin: Zeroizing::new(hsm.pin.clone()),
+                        deletion_delay_days: 7,
+                    })
+                    .expect("open pkcs11");
+                    let kr = Arc::new(Keyring::new(Arc::new(PostgresKeyring::new(
+                        k_pool,
+                        Arc::new(ks),
+                    ))));
+                    let nk = kr.load_long_lived_key(NAMING_KEY).unwrap();
+                    let schema = SchemaName::for_space(&nk, STATE_SPACE_NAME);
+                    (t_sys, t_db, k_sys, k_db, schema.as_str().to_owned())
+                });
+
+            std::fs::create_dir_all(ws.path().join("state")).unwrap();
+            let marker_path = ws.path().join("state/state-move.json");
+            let marker_body = json!({
+                "moveId": "astra2-preserve-01",
+                "target": "pg",
+                "schema": state_schema,
+                "targetSystemId": target_sys_id,
+                "targetDatabase": target_db,
+                "keyringSystemId": kr_sys_id,
+                "keyringDatabase": kr_db,
+                "phase": "copy",
+                "verifiedNonKeyFiles": [],
+                "verifiedKeyFiles": [],
+                "verifiedFileDigests": {},
+            });
+            let marker_raw = serde_json::to_string_pretty(&marker_body).unwrap();
+            std::fs::write(&marker_path, &marker_raw).unwrap();
+
+            // Advance `umbel_keyring.state_binding.fence_seq` so `content` is stale/non-authoritative.
+            keyring
+                .run_sql_socket(
+                    keyring.admin(),
+                    keyring.database(),
+                    "SET LOCAL umbel.mode = 'admin'; \
+                     UPDATE umbel_keyring.state_binding \
+                        SET fence_seq = fence_seq + 10, fence_nonce = 'otherprimarynonce000000000000000' \
+                      WHERE id = 1;",
+                )
+                .expect("advance keyring fence_seq");
+
+            let (move_out, move_json) =
+                run_umbel_json(ws.path(), &["store", "move", "--state", "--to", "pg"]);
+            assert!(
+                !move_out.status.success() && move_json["success"] == json!(false),
+                "store-move against stale primary must fail closed: {move_json}"
+            );
+            assert!(
+                marker_path.exists(),
+                "Astra #2: state/state-move.json MUST be preserved when @state authority verification fails"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&marker_path).unwrap(),
+                marker_raw,
+                "state/state-move.json contents must remain untouched"
+            );
+
+            // Rebind `content` cleanly via `umbel store rebind --state`, then verify
+            // `umbel store move-abort --state` aborts the unverified marker cleanly!
+            let (rebind_out, rebind_json) =
+                run_umbel_json(ws.path(), &["store", "rebind", "--state"]);
+            assert!(
+                rebind_out.status.success() && rebind_json["success"] == json!(true),
+                "store-rebind failed: {rebind_json}"
+            );
+            let (abort_out, abort_json) =
+                run_umbel_json(ws.path(), &["store", "move-abort", "--state"]);
+            assert!(
+                abort_out.status.success() && abort_json["success"] == json!(true),
+                "store-move-abort after rebind failed: {abort_json}"
+            );
+            assert_eq!(abort_json["data"]["aborted"], json!(true));
+            assert!(
+                !marker_path.exists(),
+                "state/state-move.json must be removed after authorized store-move-abort"
+            );
         },
     );
 }
