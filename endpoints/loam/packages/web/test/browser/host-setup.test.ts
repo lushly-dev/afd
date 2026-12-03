@@ -421,12 +421,24 @@ describe('Step 9d: host-setup accessibility, D54 disclosure, desktop empty-model
 			(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
 				async invoke(cmd: string, args: unknown) {
 					calls.push({ cmd, args });
+					// A host without the store's commands, as Tauri refuses one (#3551): the shell boots on IndexedDB. The
+					// words are `desktop-store.ts`'s `MISSING`, pinned against Tauri by `store-open-refusals.json`.
+					if (cmd === 'store_open') throw 'Command store_open not found';
 					return true;
 				},
 			};
 		});
 		await page.goto(distSite.origin, { waitUntil: 'networkidle' });
 		await page.waitForFunction(() => document.documentElement.dataset.loamHost === 'web');
+		// The boot asked for the store file, was refused as a host without it, and runs the shell on IndexedDB.
+		expect(
+			await page.evaluate(() => ({
+				asked: (window as unknown as { __setupCalls: Array<{ cmd: string }> }).__setupCalls.some(
+					({ cmd }) => cmd === 'store_open'
+				),
+				shell: Boolean(document.querySelector('loam-shell')),
+			}))
+		).toEqual({ asked: true, shell: true });
 		await agentCall(page, 'layout-set', { panel: { open: true } });
 		await settle(page);
 

@@ -60,7 +60,7 @@ export const CEILINGS = Object.freeze({
 	viewMinified: 30_100,
 	consoleMinified: 130_000, // D115: phase 5 step 13a console complete — depth-3 nested objects, array add/remove/reorder + keyboard focus/defaults, `oneOf`/`anyOf`, JSON fallback with best-effort preservation, history & activity, capabilities/specialists/`ui://` views, and persistent confirmation/status live regions (measured 127,782).
 	inboundMinified: 44_700, // D115: #2675's idempotency keys in the router and engine (43,977, 7f994c7e4). After D115 (D161, `ceiling-amendments.mjs`): #3430's opaque 128-bit trace ids in afd-core and afd-server, 44,300 → 44,700, measured 44,508.
-	desktopStoreMinified: 11_500, // D115: phase 6 step 11d's new row (10.5), measured 8,962; 9,325 with `main` at `16ce99a33` merged; step 11e's boot, its fallback and notices, 11,196.
+	desktopStoreMinified: 11_500, // D115: phase 6 step 11d's new row (10.5), measured 8,962; 9,325 with `main` at `16ce99a33` merged; step 11e's boot, its fallback and notices, 11,196; #3551's refusal notice and answer check, 11,494 with `main` at `e8b7a508e` merged (76 bytes over `main` at `46bcd57d9`).
 	desktopMoveMinified: 7_000, // D115: phase 6 step 11e's new row (10.5), the move from IndexedDB, measured 6,614 with its review's exclusive, verified drop and synchronous SHA-256.
 	mountMinified: 238_268,
 	switcherMinified: 12_100,

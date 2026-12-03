@@ -1,0 +1,16 @@
+{
+	"refusals": [
+		{ "name": "unregistered", "text": "Command store_open not found", "boot": "indexedDB" },
+		{
+			"name": "not-in-manifest",
+			"text": "store_open not allowed. Command not found",
+			"boot": "notice"
+		},
+		{
+			"name": "not-granted",
+			"text": "store_open not allowed on window \"other\", webview \"other\", URL: local\n\nallowed on: [webviews: \"main\", URL: local]\n\nreferenced by: capability: main, permission: allow-store-open",
+			"boot": "notice"
+		},
+		{ "name": "release-acl", "text": "Command store_open not allowed by ACL", "boot": "notice" }
+	]
+}
