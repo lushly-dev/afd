@@ -195,7 +195,7 @@ async function boot(): Promise<void> {
 	// The copilot, when the deployment names a provider (phase 5 specification, 3.2 and 4.1): its chunk, frame and
 	// transport load the first time a turn starts or the panel opens, never in first paint. A provider but `test`
 	// reaches a model through the desktop's Rust host, or a hosted `provider` deployment's model route (10.2.5).
-	const hosted = (raw as { host?: { kind?: unknown } } | undefined)?.host?.kind === 'hosted';
+	const hosted = read.hosted === true;
 	const named = read.copilot;
 	const copilot = named
 		? lazyCopilot(named.projection, async () => {

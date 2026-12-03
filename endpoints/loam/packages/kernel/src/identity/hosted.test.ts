@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import type { CommandResult, JournalEntry } from '@lushly-dev/afd-core';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { IdentityV1 } from '@lushly-dev/loam-manifest';
+import { type BootProjectionV2, type IdentityV1, readBoot } from '@lushly-dev/loam-manifest';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createKernelParts, type KernelParts } from '../kernel.js';
@@ -136,7 +136,11 @@ async function hostedKernel(
 		server?: ReturnType<typeof fakeServer>;
 		identity?: IdentityV1;
 		deployment?: unknown;
+		/** A `readBoot` record in place of a deployment, as the page boots: stage A first (#3833). */
+		boot?: BootProjectionV2;
 		port?: boolean;
+		/** The server's port in `identityPorts`, where the web host gives it, rather than in `ports` (#3833). */
+		identityPort?: boolean;
 		/** Bea a member too, for a case that reads as her. */
 		withBea?: boolean;
 		/** The provider's members as its account capability answers them (phase 3's 9.2), for the sponsor rules. */
@@ -184,10 +188,19 @@ async function hostedKernel(
 		host: 'test',
 		clock,
 		random: createSeededRandom('hosted'),
-		deployment: (options.deployment ?? HOSTED()) as never,
+		...(options.boot
+			? { boot: options.boot }
+			: { deployment: (options.deployment ?? HOSTED()) as never }),
+		...(options.identityPort
+			? {
+					identityPorts: {
+						serverCall: (request: ServerCallRequestV1) => server.serverCall(request),
+					},
+				}
+			: {}),
 		ports: {
 			...scopedPorts(),
-			...(options.port === false
+			...(options.port === false || options.identityPort
 				? {}
 				: { serverCall: (request: ServerCallRequestV1) => server.serverCall(request) }),
 			watchMembership(listener: () => void) {
@@ -695,6 +708,74 @@ describe("step 5's trust review: the copy across a change of person, the journal
 		expect((await store.list<ProjectV1>('project')).data.some((row) => row.slug === 'delta')).toBe(
 			true
 		);
+		expect(server.calls).toEqual([]);
+	});
+
+	it('routes nothing for a boot whose projection names another host or none, whatever port the host gives (#3833)', async () => {
+		const projection = (host: unknown) => ({
+			...scopedDeployment(),
+			apps: [],
+			deployment_version: 4,
+			...(host === undefined ? {} : { host }),
+		});
+		for (const host of [
+			undefined,
+			{ kind: 'static' },
+			{ kind: 'desktop' },
+			{ kind: 'elsewhere' },
+		]) {
+			const boot = readBoot(projection(host));
+			if (!boot) throw new Error('The projection reads as a boot');
+			const server = fakeServer();
+			const { parts, store } = await hostedKernel({ boot, server });
+			const created = await parts.kernel.call('project-create', { name: 'Delta' });
+			expect(created.success, JSON.stringify(host)).toBe(true);
+			expect(
+				(await store.list<ProjectV1>('project')).data.some((row) => row.slug === 'delta'),
+				JSON.stringify(host)
+			).toBe(true);
+			expect(server.calls, JSON.stringify(host)).toEqual([]);
+		}
+		// The same boot naming `hosted` routes the call, so the cases above are refused for their host alone.
+		const boot = readBoot(projection({ kind: 'hosted', kernel: 'api/kernel' }));
+		if (!boot) throw new Error('The projection reads as a boot');
+		const server = fakeServer();
+		const { parts, settled } = await hostedKernel({ boot, server });
+		await settled();
+		await parts.kernel.call('project-create', { name: 'Delta' });
+		expect(server.calls.some((call) => call.command === 'project-create')).toBe(true);
+	});
+
+	it('cleans up locally on account-delete when the projection does not back the port (#3833)', async () => {
+		const boot = readBoot({
+			...scopedDeployment(),
+			apps: [],
+			deployment_version: 4,
+			host: { kind: 'static' },
+		});
+		if (!boot) throw new Error('The projection reads as a boot');
+		const server = fakeServer();
+		const { parts, store, auth } = await hostedKernel({ boot, server, identityPort: true });
+		await store.create(PROJECT_TABLE, restricted);
+		const deleted: string[] = [];
+		Object.assign(auth, {
+			account: {
+				get: async () => undefined,
+				update: async () => {},
+				members: async () => ({ people: [], total: 0 }),
+				invitations: async () => [],
+				deleteAccount: async (person: string) => {
+					deleted.push(person);
+					return { deleted: true as const, userId: person };
+				},
+			},
+		});
+		const answer = await parts.kernel.call('account-delete', {});
+		expect(answer.success, JSON.stringify(answer.error)).toBe(true);
+		expect(deleted).toEqual([OLU]);
+		// Nothing routes, so the browser's store is the authority: the person leaves the restricted project here.
+		const row = await store.get<ProjectV1>(PROJECT_TABLE, restricted.id);
+		expect(row?.access).toEqual({ mode: 'restricted', members: [] });
 		expect(server.calls).toEqual([]);
 	});
 });

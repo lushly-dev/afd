@@ -227,9 +227,11 @@ describe('P6-E1: the projection, version 4', () => {
 		expect(validate({ ...scheme, host: { kind: 'desktop' } })).toBe(true);
 	});
 
-	it('P6-E1: stage A boots a version 4 projection and reads no `host`', () => {
+	it('P6-E1: stage A boots a version 4 projection and reads only whether its `host` is `hosted` (#3833)', () => {
 		const boot = readBoot({ ...PROJECTION, host: { kind: 'hosted', kernel: 'api/kernel' } });
 		expect(boot).toBeDefined();
+		expect(boot?.hosted).toBe(true);
+		// Only the flag: the rest of `host` is stage B's.
 		expect(Object.keys(boot ?? {})).not.toContain('host');
 		expect(boot?.identity).toEqual({ mode: 'local' });
 		expect(readBoot({ ...PROJECTION, identity: provider })?.identity?.mode).toBe('provider');

@@ -299,6 +299,9 @@ export interface MemberCommandsDeps {
 				readonly projects: { load(store: DataAdapter): Promise<void> };
 			};
 			readonly identityPorts?: { readonly serverCall?: unknown } | undefined;
+			/** The projection the kernel was given, or its boot: whether it backs the port (#3833). */
+			readonly deployment?: unknown;
+			readonly boot?: { readonly hosted?: boolean } | undefined;
 			readonly internals?:
 				| {
 						readonly hostedReplay?: boolean;
