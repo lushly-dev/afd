@@ -162,7 +162,8 @@ impl CommandHandler for SlowTask {
 }
 
 /// Register the `todo-slow-task` command used by the shared tasks conformance suite
-/// (`TASK_CONFORMANCE=1`) to verify execution run budgets and post-completion retention.
+/// (`TASK_CONFORMANCE=1`) to verify execution run budgets and post-completion retention, and
+/// `todo-confirm-task`, whose task asks the person.
 pub fn register_task_conformance_command(registry: &CommandRegistry) -> Result<(), String> {
     let command = CommandDefinition::new(
         "todo-slow-task",
@@ -187,6 +188,48 @@ pub fn register_task_conformance_command(registry: &CommandRegistry) -> Result<(
             "delayMs": { "type": "integer", "minimum": 0, "maximum": 10000 }
         },
         "required": ["delayMs"]
+    });
+    registry
+        .register_with_schema(command, schema)
+        .map_err(|error| error.to_string())?;
+    register_confirm_task(registry)
+}
+
+/// `todo-confirm-task` echoes a note once the person confirms.
+struct ConfirmTask;
+
+#[async_trait]
+impl CommandHandler for ConfirmTask {
+    async fn execute(&self, input: Value, _context: CommandContext) -> CommandResult<Value> {
+        success(json!({ "note": input.get("note").cloned().unwrap_or(Value::Null) }))
+    }
+}
+
+/// A gated task command: under `CONFIRMATIONS=enforce` its task asks the person through
+/// `input_required` (`spec/tasks.md`, "Asking a person in a task", `tasks` 1.1).
+fn register_confirm_task(registry: &CommandRegistry) -> Result<(), String> {
+    let command = CommandDefinition::new(
+        "todo-confirm-task",
+        "Echo a note once the person confirms, asked inside the task",
+        vec![CommandParameter::required_string(
+            "note",
+            "The note to echo",
+        )],
+        ConfirmTask,
+    )
+    .with_expose(ExposeOptions {
+        palette: false,
+        mcp: true,
+        agent: true,
+        cli: false,
+        apps: false,
+    })
+    .with_task(TaskSupport::Optional)
+    .with_confirm_prompt("Run the confirmed task?");
+    let schema = json!({
+        "type": "object",
+        "properties": { "note": { "type": "string" } },
+        "required": ["note"]
     });
     registry
         .register_with_schema(command, schema)

@@ -185,7 +185,7 @@ process reaches the task through the store.
 ## Asking a person in a task
 
 Profile 1.1 ([#2507](https://github.com/lushly-dev/afd/issues/2507);
-[proposal](../docs/features/proposed/mcp-client-features/task-input-required.proposal.md)). A
+[proposal](../docs/features/complete/mcp-client-features/task-input-required.proposal.md)). A
 server takes it up whole or not at all: one that does not refuses a gated task command at
 registration or when it is built (above), and one that does follows every rule here. A server that asks advertises
 `tasks` at 1.1 in its [contract advertisement](./tool-strategies.md#contract-advertisement)

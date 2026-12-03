@@ -1245,7 +1245,7 @@ Create a command definition with Zod schema.
 | `expose` | ExposeOptions | No | Surfaces the command is exposed to; `{ mcp: true }` is required for MCP tools |
 | `examples` | `{ title, input }[]` | No | Example inputs, validated against `input` at define time |
 | `approval` | `'required'` \| `'not-required'` \| `(input, context) => …` | No | Whether a call needs human approval before the handler runs (default `'not-required'`); enforced by [`createApprovalMiddleware`](#approvals), and refused with `APPROVAL_UNAVAILABLE` when no approval middleware admits the call |
-| `confirmationMode` | `'host-verified'` | No | Requires a person's out-of-band confirmation through `createMcpServer({ humanRelay })`; never accepts `confirm`, form elicitation or form-mode approval relay, and cannot be combined with `task: 'optional' \| 'required'` |
+| `confirmationMode` | `'host-verified'` | No | Requires a person's out-of-band confirmation through `createMcpServer({ humanRelay })`; never accepts `confirm`, form elicitation or form-mode approval relay; beside `task: 'optional' \| 'required'` the task asks through `input_required` (tasks 1.1), and is refused when the server does not ask a person in a task |
 | `toolMeta` | `Record<string, unknown>` | No | Extra `_meta` entries on the command's tool, grouped action entry and `afd-detail`: prefixed keys with two or more labels, or `ui`; the server refuses others (see [Resources, Skills and Tool `_meta`](#resources-skills-and-tool-_meta)) |
 | `advertisedInputSchema` | JSON Schema object | No | The input schema shown on every surface in place of the one generated from `input`, which still validates |
 
@@ -1456,7 +1456,7 @@ const server = createMcpServer({
 
 Choosing one:
 
-- **`individual`, the default.** Clients with tool search (Claude Code among them) list the tools as deferred names and load only the schemas a task needs. In #2632's measurement it used 19–46% less session input than `grouped` on multi-task sessions, with no meta-tool fallback ([measurements](../../docs/features/proposed/mcp-client-features/tool-strategy-default-measurements.md)).
+- **`individual`, the default.** Clients with tool search (Claude Code among them) list the tools as deferred names and load only the schemas a task needs. In #2632's measurement it used 19–46% less session input than `grouped` on multi-task sessions, with no meta-tool fallback ([measurements](../../docs/features/complete/mcp-client-features/tool-strategy-default-measurements.md)).
 - **`grouped`, opt in with `toolStrategy: 'grouped'`.** The default before #2632. A group name (`todo` with `{ action, params }`) still runs under every strategy when no command has that name, so clients written for the grouped list keep working. Under tool search a lookup pulls a whole group's schemas, and a group over the `params.anyOf` budget hides its actions' schemas, so choose it only when a client wants few tools and reads `_meta.actions`.
 - **`lazy`, for clients without tool search or very large catalogs.** It lists only the meta-tools, so its start cost stays the same whatever the catalog's size.
 
