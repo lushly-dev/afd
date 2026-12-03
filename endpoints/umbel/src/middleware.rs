@@ -100,6 +100,7 @@ pub(crate) const UNPROJECTED_MUTATIONS: &[&str] = &[
     "store-move",
     "store-move-abort",
     "store-rebind",
+    "store-rekey",
 ];
 
 /// Resolves a call's space (`Workspace::resolve_space`).
@@ -175,6 +176,21 @@ pub(crate) fn event_stamp(
     )
 }
 
+fn is_cli_operator_only_store_command(name: &str) -> bool {
+    matches!(
+        name,
+        "store-show"
+            | "store-check"
+            | "workspace-doctor"
+            | "store-init"
+            | "store-certify"
+            | "store-move"
+            | "store-move-abort"
+            | "store-rebind"
+            | "store-rekey"
+    )
+}
+
 /// The space check (D26): for a command whose input has a `space` or a `spaces` property,
 /// resolves them and refuses an undeclared one with `SPACE_NOT_FOUND` (and `space` together with
 /// `spaces`, an empty list or a repeat with `VALIDATION_ERROR`) before the handler runs; after
@@ -208,6 +224,28 @@ pub(crate) fn space_check(
               context: CommandContext,
               next: MiddlewareNext|
               -> BoxFuture<'static, CommandResult<Value>> {
+            let cli_operator_only = name == "store-rekey"
+                || (crate::backends::has_backend_config(workspace.config())
+                    && is_cli_operator_only_store_command(&name));
+            if cli_operator_only && !crate::access::is_operator(&context) {
+                let cmd_name = name.clone();
+                let message = if cmd_name == "store-rekey" {
+                    "store-rekey is CLI-only and operator-only".to_owned()
+                } else {
+                    format!(
+                        "{cmd_name} is CLI-only and operator-only when PostgreSQL backends are configured"
+                    )
+                };
+                return Box::pin(async move {
+                    let mut result = failure(
+                        CommandError::new(error_codes::COMMAND_NOT_EXPOSED, message)
+                            .with_suggestion("Run this command at the host's command line.")
+                            .with_retryable(false),
+                    );
+                    remove(&mut result, SPACE_KEY);
+                    result
+                });
+            }
             if let Some(member) = stray.get(&name).and_then(|members| {
                 members
                     .iter()
@@ -366,17 +404,7 @@ pub(crate) fn backend_certification_check(
             // certification errors on `store-show` or `store-check` before `COMMAND_NOT_EXPOSED`.
             if crate::backends::has_backend_config(workspace.config())
                 && !is_operator
-                && matches!(
-                    name.as_str(),
-                    "store-show"
-                        | "store-check"
-                        | "workspace-doctor"
-                        | "store-init"
-                        | "store-certify"
-                        | "store-move"
-                        | "store-move-abort"
-                        | "store-rebind"
-                )
+                && is_cli_operator_only_store_command(&name)
             {
                 let cmd_name = name.clone();
                 return Box::pin(async move {
@@ -408,14 +436,17 @@ pub(crate) fn backend_certification_check(
                     | "store-move"
                     | "store-move-abort"
                     | "store-rebind"
+                    | "store-rekey"
                     | "event-rebuild"
             );
             let check_state = has_state_backend && !is_repair_or_inspect;
             let check_declared_separation = has_pg_keyring && !is_repair_or_inspect;
 
             let pg_spaces: Vec<String> = if workspace.config().backends.space_backends.is_empty()
-                || matches!(name.as_str(), "event-list" | "event-ack" | "event-rebuild")
-            {
+                || matches!(
+                    name.as_str(),
+                    "event-list" | "event-ack" | "event-rebuild" | "store-rekey"
+                ) {
                 Vec::new()
             } else {
                 let spaces = match spaced.get(&name) {

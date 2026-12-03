@@ -1101,41 +1101,72 @@ fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery
         auth_err.error
     );
 
-    // 4. `FilesKeyring::rotate_host_keys_detailed` partial failure must KEEP
-    //    `pending_host_rotation = true` (Astra Blocker #7 / Opus #3).
+    // 4. `FilesKeyring::rotate_host_keys_detailed` must (a) fail closed in pre-validation before
+    //    mutating state or rotating any key when a `host:*` entry is non-regular, and (b) KEEP
+    //    `pending_host_rotation = true` when a post-publish cleanup step fails (Astra Blocker #7 /
+    //    Opus #3).
     let kr_dir = tempfile::tempdir().expect("files keyring dir");
     let fkr = FilesKeyring::open(kr_dir.path()).expect("open files keyring");
-    let _ = fkr
+    let orig_alpha = fkr
         .get_or_create_long_lived(&host_key_name("alpha"))
         .expect("host:alpha");
     let _ = fkr
         .get_or_create_long_lived(&host_key_name("beta"))
         .expect("host:beta");
-    // Replace `host:beta`'s key file with a non-empty directory so `host:alpha` rotates and
-    // `host:beta` fails on `renameat` with EISDIR.
     let beta_hex: String = host_key_name("beta")
         .as_bytes()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let beta_path = kr_dir
-        .path()
-        .join("long_lived")
-        .join(format!("{beta_hex}.key"));
+    let long_lived_dir = kr_dir.path().join("long_lived");
+    let beta_path = long_lived_dir.join(format!("{beta_hex}.key"));
+    // 4a. Replace `host:beta`'s key file with a non-empty directory: pre-validation rejects it
+    //     before Phase 1 so `state.json` and `host:alpha` remain untouched.
     std::fs::remove_file(&beta_path).expect("remove beta key");
     std::fs::create_dir(&beta_path).expect("dir at beta key");
     std::fs::write(beta_path.join("blocker"), b"x").expect("make dir non-empty");
 
+    let pre_err = fkr
+        .rotate_host_keys_detailed()
+        .expect_err("non-regular beta entry must fail pre-validation");
+    assert!(pre_err.rotated.is_empty());
+    assert!(!pre_err.state_mutated);
+    assert!(
+        !fkr.root_key_info()
+            .expect("root info")
+            .pending_host_rotation,
+        "pre-validation failure must not set pending_host_rotation"
+    );
+    assert_eq!(
+        *fkr.get_or_create_long_lived(&host_key_name("alpha"))
+            .expect("alpha unchanged"),
+        *orig_alpha
+    );
+
+    // 4b. Restore `host:beta` and place a blocking directory at a stale host temp name so
+    //     pre-validation, Phase 1, and Phase 2 succeed, then Phase 2b `unlinkat` fails
+    //     deterministically and leaves `pending_host_rotation = true`.
+    std::fs::remove_dir_all(&beta_path).expect("rm beta dir");
+    let _ = fkr
+        .get_or_create_long_lived(&host_key_name("beta"))
+        .expect("recreate beta");
+    let stale_tmp_blocker = long_lived_dir.join(format!(".{beta_hex}.key.tmp-stale"));
+    std::fs::create_dir(&stale_tmp_blocker).expect("dir at stale host temp");
+    std::fs::write(stale_tmp_blocker.join("blocker"), b"x").expect("make stale dir non-empty");
+
     let partial_err = fkr
         .rotate_host_keys_detailed()
-        .expect_err("partial host rotation must fail on beta");
-    assert_eq!(partial_err.rotated, vec![host_key_name("alpha")]);
+        .expect_err("phase-2b stale-temp unlink failure must error");
+    assert_eq!(
+        partial_err.rotated,
+        vec![host_key_name("alpha"), host_key_name("beta")]
+    );
     assert!(partial_err.state_mutated);
     assert!(
         fkr.root_key_info()
             .expect("root info")
             .pending_host_rotation,
-        "partial host rotation failure must leave pending_host_rotation = true"
+        "post-publish host rotation failure must leave pending_host_rotation = true"
     );
     assert!(
         matches!(
@@ -1144,11 +1175,8 @@ fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery
         ),
         "record_backup_verified must refuse partially rotated files keyring"
     );
-    // Clean up blocker dir, re-seed beta, and confirm clean re-run clears pending_host_rotation.
-    std::fs::remove_dir_all(&beta_path).expect("rm beta dir");
-    let _ = fkr
-        .get_or_create_long_lived(&host_key_name("beta"))
-        .expect("recreate beta");
+    // Clean up blocker dir and confirm clean re-run clears pending_host_rotation.
+    std::fs::remove_dir_all(&stale_tmp_blocker).expect("rm stale temp dir");
     let rotated = fkr
         .rotate_host_keys_detailed()
         .expect("recovery host rotation succeeds");

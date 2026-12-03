@@ -696,6 +696,19 @@ pub struct DeploymentInstanceMirror {
     /// in Phase 2 (ensures 3-phase crash recovery without allowing stale clones to replay).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_fence_nonce: Option<String>,
+    /// Next-generation host-key SHA-256 digests (`short_name -> sha256:<hex>`) staged on
+    /// `host-keys:sealed` before committing a PostgreSQL keyring `host:*` rotation so a crash
+    /// between keyring commit and anchor finalization recovers cleanly on next startup or rekey.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pending_rotated_keys: std::collections::BTreeMap<String, String>,
+    /// Historical `move-receipt:<move_id>` instance IDs superseded by an authenticated `store-rekey
+    /// hostKeys=true` rotation (their AEAD mirrors are still verified on every startup).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub superseded_receipts: Vec<String>,
+    /// `move-receipt:<move_id>` instance IDs staged to join `superseded_receipts` once
+    /// `pending_rotated_keys` is finalized.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_superseded_receipts: Vec<String>,
 }
 
 impl std::fmt::Debug for DeploymentInstanceMirror {
@@ -730,6 +743,12 @@ impl std::fmt::Debug for DeploymentInstanceMirror {
             .field(
                 "pending_fence_nonce",
                 &self.pending_fence_nonce.as_ref().map(|_| "<redacted>"),
+            )
+            .field("pending_rotated_keys", &self.pending_rotated_keys)
+            .field("superseded_receipts", &self.superseded_receipts)
+            .field(
+                "pending_superseded_receipts",
+                &self.pending_superseded_receipts,
             )
             .finish()
     }

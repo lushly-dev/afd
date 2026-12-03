@@ -228,10 +228,12 @@ pub(crate) fn open_key_service(
     }
 }
 
-/// Opened keyring bundle with optional PostgreSQL pool and key-service handle for inspection.
+/// Opened keyring bundle with optional PostgreSQL pool, concrete backends, and key-service handle.
 pub(crate) struct OpenedKeyring {
     pub(crate) keyring: Arc<Keyring>,
     pub(crate) pg_pool: Option<PgPool>,
+    pub(crate) pg_keyring: Option<Arc<PostgresKeyring>>,
+    pub(crate) files_keyring: Option<Arc<FilesKeyring>>,
     pub(crate) key_service: Option<Arc<dyn KeyService>>,
 }
 
@@ -267,10 +269,12 @@ pub(crate) fn open_keyring_with_clock(
                 let _ = files.get_or_create_long_lived(ATTEST_KEY)?;
                 let _ = files.get_or_create_long_lived(STATE_LOOKUP_KEY)?;
             }
-            let keyring = Arc::new(Keyring::new(files as Arc<dyn KeyringBackend>));
+            let keyring = Arc::new(Keyring::new(Arc::clone(&files) as Arc<dyn KeyringBackend>));
             Ok(OpenedKeyring {
                 keyring,
                 pg_pool: None,
+                pg_keyring: None,
+                files_keyring: Some(files),
                 key_service: None,
             })
         }
@@ -294,10 +298,12 @@ pub(crate) fn open_keyring_with_clock(
             if bootstrap {
                 pg_kr.bootstrap_root_and_core_keys()?;
             }
-            let keyring = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
+            let keyring = Arc::new(Keyring::new(Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>));
             Ok(OpenedKeyring {
                 keyring,
                 pg_pool: Some(kr_pool),
+                pg_keyring: Some(pg_kr),
+                files_keyring: None,
                 key_service: Some(ks),
             })
         }
@@ -530,6 +536,16 @@ impl PgBackendHub {
         );
         *guard = Some(opened);
         Ok(out)
+    }
+
+    /// Force-refresh the cached keyring (if already opened) after an out-of-band keyring mutation
+    /// such as `store-rekey` or `store-root-rotate`.
+    pub(crate) fn refresh_keyring_if_open(&self) {
+        if let Ok(guard) = self.keyring.lock()
+            && let Some(opened) = guard.as_ref()
+        {
+            let _ = opened.keyring.force_refresh();
+        }
     }
 
     /// Verify keyring separation, schema version, server support, and certification for

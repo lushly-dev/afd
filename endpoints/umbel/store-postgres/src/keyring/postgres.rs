@@ -323,6 +323,64 @@ impl PostgresKeyring {
         super::pg_long_lived::rotate_state_lookup_pg(&self.pool, keyring_admin, &self.key_service)
     }
 
+    /// Inspect all existing logical `host:*` keys in the keyring, validating any extended `:len`
+    /// + `:pN` representations and returning `logical_name -> (byte_len, "sha256:<hex>")` (zero
+    ///   raw key bytes exposed).
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] / [`StoreError::Unavailable`] / [`StoreError::Invalid`].
+    pub fn inspect_logical_host_keys(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, (usize, String)>, StoreError> {
+        let pool = self.pool.inner().clone();
+        let ks = Arc::clone(&self.key_service);
+        let raw_entries = self.pool.runtime().block_on(async move {
+            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+            let state_row = tx
+                .query_opt(
+                    "SELECT root_key_handle FROM umbel_keyring.state WHERE id OPERATOR(pg_catalog.=) 1",
+                    &[],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?
+                .ok_or_else(|| StoreError::Corrupt("missing umbel_keyring.state row".to_owned()))?;
+            let root_handle = KeyHandle::parse(state_row.get::<_, String>(0))
+                .map_err(|e| e.to_store_error())?;
+            let rows = tx
+                .query(
+                    "SELECT name, version, root_key_handle, wrapped_key \
+                     FROM umbel_keyring.long_lived_keys \
+                     WHERE pg_catalog.starts_with(name, 'host:') ORDER BY name",
+                    &[],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            let mut raw = std::collections::BTreeMap::new();
+            for row in rows {
+                let name: String = row.get(0);
+                let version = u64::try_from(row.get::<_, i64>(1)).map_err(|_| {
+                    StoreError::Corrupt(format!("negative version on long_lived_keys.{name}"))
+                })?;
+                let row_root = KeyHandle::parse(row.get::<_, String>(2))
+                    .map_err(|e| e.to_store_error())?;
+                if row_root != root_handle {
+                    return Err(StoreError::Corrupt(format!(
+                        "long_lived_keys.{name} is wrapped under `{row_root}`, which disagrees with active state root `{root_handle}`"
+                    )));
+                }
+                let wrapped: Vec<u8> = row.get(3);
+                let plain = ks
+                    .unwrap(&root_handle, &wrapped, &long_lived_aad(&name, version))
+                    .map_err(|e| e.to_store_error())?;
+                raw.insert(name, plain);
+            }
+            Ok::<_, StoreError>(raw)
+        })?;
+        super::types::inspect_logical_host_keys_map(&raw_entries)
+    }
+
     pub(crate) fn mark_pending_destruction_done(
         &self,
         handle: &KeyHandle,
@@ -674,14 +732,25 @@ impl KeyringBackend for PostgresKeyring {
     }
 
     fn resume_pending_destructions(&self) -> Result<usize, StoreError> {
-        self.resume_pending_destructions_impl().map_err(|e| e.error)
+        self.resume_pending_destructions_scoped(None, None)
+            .map_err(|e| e.error)
     }
 
     fn resume_pending_destructions_detailed(
         &self,
-        _scope: Option<(&str, &str)>,
+        scope: Option<(&str, &str)>,
     ) -> Result<Vec<(String, String, u64)>, crate::keyring::ResumeDestructionsError> {
-        self.resume_pending_destructions_impl().map(|_| Vec::new())
+        self.resume_pending_destructions_scoped(scope, None)
+            .map(|_| Vec::new())
+    }
+
+    fn resume_pending_destructions_bound_detailed(
+        &self,
+        scope: Option<(&str, &str)>,
+        authority: &super::StateAuthorityProof,
+    ) -> Result<Vec<(String, String, u64)>, crate::keyring::ResumeDestructionsError> {
+        self.resume_pending_destructions_scoped(scope, Some(authority))
+            .map(|_| Vec::new())
     }
 
     fn list_epochs(

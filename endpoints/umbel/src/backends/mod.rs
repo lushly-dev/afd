@@ -13,6 +13,10 @@ pub(crate) mod config_digest;
 #[cfg(feature = "store-postgres")]
 pub(crate) mod doctor;
 #[cfg(feature = "store-postgres")]
+pub(crate) mod host_keys;
+#[cfg(feature = "store-postgres")]
+pub(crate) mod keyring_ops;
+#[cfg(feature = "store-postgres")]
 pub(crate) mod postgres;
 #[cfg(feature = "store-postgres")]
 pub(crate) mod scheduler;

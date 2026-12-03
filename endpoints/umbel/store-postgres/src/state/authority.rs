@@ -339,6 +339,9 @@ async fn write_authority_fence_tx(
         fence_seq: Some(fence_seq),
         fence_nonce: Some(fence_nonce),
         pending_fence_nonce,
+        pending_rotated_keys: std::collections::BTreeMap::new(),
+        superseded_receipts: Vec::new(),
+        pending_superseded_receipts: Vec::new(),
     };
     let (wk, sm, _) = seal_state_row(
         &ek,
@@ -855,6 +858,18 @@ pub(crate) fn verify_authority_fence_readonly_impl(
 ) -> Result<StateAuthorityProof, StoreError> {
     let conn = ctx.pool().connect_dedicated()?;
     verify_authority_fence_readonly_on(ctx, &conn)
+}
+
+/// Open a dedicated connection to `@state`, verify its `authority:fence` against
+/// `umbel_keyring.state_binding`, and return that SAME verified connection so callers (such as
+/// `list_retired_before` preview) read metadata directly from the verified primary with zero
+/// failover window.
+pub(crate) fn connect_verified_authoritative_state_connection(
+    ctx: &PgStateContext,
+) -> Result<PgDedicatedConnection, StoreError> {
+    let conn = ctx.pool().connect_dedicated()?;
+    verify_authority_fence_readonly_on(ctx, &conn)?;
+    Ok(conn)
 }
 
 pub(crate) fn verify_authority_fence_readonly_on(

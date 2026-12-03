@@ -514,8 +514,8 @@ where
             {
                 return writers.failure(
                     error_codes::INVALID_INPUT,
-                    "store-init, store-certify, and store-rebind cannot run inside a batch because they manage storage outside a sealed host",
-                    "Run `umbel store init`, `umbel store certify`, or `umbel store rebind --state` as a standalone CLI command.",
+                    "store-init, store-certify, store-rebind, and store-rekey cannot run inside a batch because they manage storage outside a sealed host",
+                    "Run `umbel store init`, `umbel store certify`, `umbel store rebind --state`, or `umbel call store-rekey ...` as a standalone CLI command.",
                 );
             }
             let doctor_only = !request.commands.is_empty()
@@ -645,7 +645,10 @@ fn rewrite_store_move_flags(words: Vec<String>) -> Vec<String> {
 /// neither `Projector` nor `Usage` creates local state files or requires `@state` to be
 /// initialized/certified beforehand.
 fn is_direct_store_cli_command(command: &str) -> bool {
-    matches!(command, "store-init" | "store-certify" | "store-rebind")
+    matches!(
+        command,
+        "store-init" | "store-certify" | "store-rebind" | "store-rekey"
+    )
 }
 
 /// Run CLI-only operator storage commands directly against an opened workspace without sealing a
@@ -675,17 +678,22 @@ where
         environment.workspace.as_ref(),
         &environment.cwd,
     );
-    let located = located.ok()?;
+    let located = match located {
+        Ok(loc) => loc,
+        Err(err) => return Some(writers.host_error(HostError::from(err))),
+    };
     let flags = Overrides {
         http_bind: None,
         log_filter: log.clone(),
         http_person_bind: None,
     };
-    let workspace = Workspace::open_located_without_state_init(
+    let workspace = match Workspace::open_located_without_state_init(
         &located,
         &flags.or(environment.overrides.clone()),
-    )
-    .ok()?;
+    ) {
+        Ok(ws) => ws,
+        Err(err) => return Some(writers.host_error(HostError::from(err))),
+    };
     logging::init(
         workspace.config().log.filter(),
         workspace.config().log.format == LogFormat::Json,
@@ -745,6 +753,13 @@ where
         "store-init" => crate::commands::store_init(Arc::clone(&ws)),
         "store-certify" => crate::commands::store_certify(Arc::clone(&ws)),
         "store-rebind" => crate::commands::store_rebind(Arc::clone(&ws)),
+        "store-rekey" => {
+            let stores = Arc::new(crate::store::Stores::new_with_read_only(
+                Arc::clone(&ws),
+                true,
+            ));
+            crate::commands::store_rekey(Arc::clone(&ws), stores)
+        }
         _ => {
             return Some(writers.failure(
                 error_codes::INTERNAL_ERROR,

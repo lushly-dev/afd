@@ -108,6 +108,235 @@ pub(crate) fn verify_extended_digest(
     Ok(())
 }
 
+/// Planned logical rotation of one `host:*` key (either 32-byte or extended `> 32`-byte with
+/// `:len` header and `:p1..:pK` continuation chunks).
+pub(crate) struct LogicalHostKeyPlan {
+    /// Logical key name in the keyring (e.g. `host:approval`).
+    pub(crate) logical_name: String,
+    /// Raw 32-byte slot updates (`base`, plus `base:len` and `base:p1..:pK` when extended).
+    pub(crate) raw_updates: Vec<(String, zeroize::Zeroizing<[u8; KEY_BYTES]>)>,
+}
+
+/// Split a `host:*` raw entry name into `(logical_base, is_len_or_chunk)`.
+fn split_host_entry_name(name: &str) -> Result<(&str, Option<HostPart>), StoreError> {
+    if let Some(base) = name.strip_suffix(":len") {
+        if base.is_empty() || base == "host:" {
+            return Err(StoreError::Corrupt(format!(
+                "malformed extended host key length entry `{name}`"
+            )));
+        }
+        return Ok((base, Some(HostPart::Len)));
+    }
+    if let Some((base, suffix)) = name.rsplit_once(":p")
+        && !base.is_empty()
+        && base.starts_with("host:")
+        && !suffix.is_empty()
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+        if is_extended_chunk_name(base, name) {
+            let idx = suffix.parse::<usize>().map_err(|_| {
+                StoreError::Corrupt(format!("invalid extended host key chunk index `{name}`"))
+            })?;
+            return Ok((base, Some(HostPart::Chunk(idx))));
+        }
+        return Err(StoreError::Corrupt(format!(
+            "malformed extended host key chunk name `{name}`"
+        )));
+    }
+    Ok((name, None))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostPart {
+    Len,
+    Chunk(usize),
+}
+
+/// Validate and assemble all logical `host:*` keys from raw 32-byte keyring entries, returning
+/// `logical_name -> (logical_byte_len, "sha256:<hex>")` without exposing raw key material.
+pub(crate) fn inspect_logical_host_keys_map(
+    raw_entries: &std::collections::BTreeMap<String, zeroize::Zeroizing<[u8; KEY_BYTES]>>,
+) -> Result<std::collections::BTreeMap<String, (usize, String)>, StoreError> {
+    let grouped = validate_and_group_host_entries(raw_entries)?;
+    let mut out = std::collections::BTreeMap::new();
+    for (base, bytes) in grouped {
+        let digest = Sha256::digest(&*bytes);
+        out.insert(
+            base,
+            (
+                bytes.len(),
+                format!("sha256:{}", crate::seal::encode_hex(&digest)),
+            ),
+        );
+    }
+    Ok(out)
+}
+
+/// Validate every existing logical `host:*` key (including `:len` headers, chunk counts, absence
+/// of orphans, and SHA-256 digests) and build atomic raw-slot replacement plans preserving each
+/// logical key's exact length.
+pub(crate) fn plan_logical_host_key_rotations(
+    raw_entries: &std::collections::BTreeMap<String, zeroize::Zeroizing<[u8; KEY_BYTES]>>,
+    replacements: Option<&std::collections::BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>>,
+) -> Result<Vec<LogicalHostKeyPlan>, StoreError> {
+    plan_logical_host_key_rotations_with_recovery(raw_entries, replacements, false)
+}
+
+/// Variant of [`plan_logical_host_key_rotations`] used by `FilesKeyring` when recovering from an
+/// interrupted rotation (`pending_host_rotation == true`): still strictly validates `:len` header
+/// magic/length, exact chunk count, and rejects orphans, while tolerating a cross-chunk digest
+/// mismatch caused by a crash mid-extended-key-replacement so recovery can cleanly overwrite all
+/// slots with a fresh consistent generation.
+pub(crate) fn plan_logical_host_key_rotations_with_recovery(
+    raw_entries: &std::collections::BTreeMap<String, zeroize::Zeroizing<[u8; KEY_BYTES]>>,
+    replacements: Option<&std::collections::BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>>,
+    allow_mixed_recovery: bool,
+) -> Result<Vec<LogicalHostKeyPlan>, StoreError> {
+    let grouped = validate_and_group_host_entries_inner(raw_entries, allow_mixed_recovery)?;
+    if let Some(map) = replacements
+        && (map.len() != grouped.len() || !grouped.keys().all(|k| map.contains_key(k)))
+    {
+        return Err(StoreError::Conflict {
+            current: Some(
+                "logical host:* key inventory changed concurrently during rotation; retry store-rekey hostKeys=true"
+                    .to_owned(),
+            ),
+        });
+    }
+    let mut plans = Vec::with_capacity(grouped.len());
+    for (base, existing_bytes) in grouped {
+        let logical_len = existing_bytes.len();
+        let fresh = match replacements {
+            Some(map) => {
+                let supplied = map.get(&base).ok_or_else(|| {
+                    StoreError::Invalid(format!("missing replacement key material for `{base}`"))
+                })?;
+                if supplied.len() != logical_len {
+                    return Err(StoreError::Invalid(format!(
+                        "replacement key length mismatch for `{base}` (expected {logical_len} bytes, got {})",
+                        supplied.len()
+                    )));
+                }
+                supplied.clone()
+            }
+            None => {
+                let mut buf = zeroize::Zeroizing::new(vec![0u8; logical_len]);
+                crate::seal::fill_random(&mut buf)?;
+                buf
+            }
+        };
+        let mut raw_updates = Vec::new();
+        let mut first = zeroize::Zeroizing::new([0u8; KEY_BYTES]);
+        first.copy_from_slice(&fresh[..KEY_BYTES]);
+        raw_updates.push((base.clone(), first));
+        if logical_len > KEY_BYTES {
+            let len_header = zeroize::Zeroizing::new(encode_extended_len_header(&fresh));
+            raw_updates.push((format!("{base}:len"), len_header));
+            let chunks = (logical_len - KEY_BYTES).div_ceil(KEY_BYTES);
+            for idx in 1..=chunks {
+                let start = idx * KEY_BYTES;
+                let end = (start + KEY_BYTES).min(logical_len);
+                let mut block = zeroize::Zeroizing::new([0u8; KEY_BYTES]);
+                block[..(end - start)].copy_from_slice(&fresh[start..end]);
+                raw_updates.push((format!("{base}:p{idx}"), block));
+            }
+        }
+        plans.push(LogicalHostKeyPlan {
+            logical_name: base,
+            raw_updates,
+        });
+    }
+    Ok(plans)
+}
+
+fn validate_and_group_host_entries(
+    raw_entries: &std::collections::BTreeMap<String, zeroize::Zeroizing<[u8; KEY_BYTES]>>,
+) -> Result<std::collections::BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>, StoreError> {
+    validate_and_group_host_entries_inner(raw_entries, false)
+}
+
+fn validate_and_group_host_entries_inner(
+    raw_entries: &std::collections::BTreeMap<String, zeroize::Zeroizing<[u8; KEY_BYTES]>>,
+    allow_mixed_recovery: bool,
+) -> Result<std::collections::BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>, StoreError> {
+    let mut bases: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut lens: std::collections::BTreeMap<&str, &[u8; KEY_BYTES]> =
+        std::collections::BTreeMap::new();
+    let mut chunks: std::collections::BTreeMap<
+        &str,
+        std::collections::BTreeMap<usize, &[u8; KEY_BYTES]>,
+    > = std::collections::BTreeMap::new();
+
+    for (name, bytes) in raw_entries {
+        match split_host_entry_name(name)? {
+            (base, None) => {
+                bases.insert(base);
+            }
+            (base, Some(HostPart::Len)) => {
+                lens.insert(base, &**bytes);
+            }
+            (base, Some(HostPart::Chunk(idx))) => {
+                chunks.entry(base).or_default().insert(idx, &**bytes);
+            }
+        }
+    }
+    for base in lens.keys() {
+        if !bases.contains(base) {
+            return Err(StoreError::Corrupt(format!(
+                "orphaned extended host key header `{base}:len` exists without base key `{base}`"
+            )));
+        }
+    }
+    for (base, part_map) in &chunks {
+        if !bases.contains(base) {
+            let first_idx = part_map.keys().next().copied().unwrap_or(1);
+            return Err(StoreError::Corrupt(format!(
+                "orphaned extended host key chunk `{base}:p{first_idx}` exists without base key `{base}`"
+            )));
+        }
+    }
+
+    let mut assembled = std::collections::BTreeMap::new();
+    for base in bases {
+        let first = &raw_entries[base];
+        if let Some(len_block) = lens.get(base) {
+            let (total_len, tag) = decode_extended_len_header(base, len_block)?;
+            let expected_chunks = (total_len - KEY_BYTES).div_ceil(KEY_BYTES);
+            let part_map = chunks.get(base).ok_or_else(|| {
+                StoreError::Corrupt(format!("missing extended host key chunk `{base}:p1`"))
+            })?;
+            if part_map.len() != expected_chunks {
+                return Err(StoreError::Corrupt(format!(
+                    "extended host key `{base}` chunk count mismatch (expected {expected_chunks}, found {})",
+                    part_map.len()
+                )));
+            }
+            let mut full = zeroize::Zeroizing::new(Vec::with_capacity(total_len));
+            full.extend_from_slice(&**first);
+            for idx in 1..=expected_chunks {
+                let chunk = part_map.get(&idx).ok_or_else(|| {
+                    StoreError::Corrupt(format!("missing extended host key chunk `{base}:p{idx}`"))
+                })?;
+                let take = (total_len - full.len()).min(KEY_BYTES);
+                full.extend_from_slice(&chunk[..take]);
+            }
+            if !allow_mixed_recovery {
+                verify_extended_digest(base, &full, &tag)?;
+            }
+            assembled.insert(base.to_owned(), full);
+        } else {
+            if let Some(part_map) = chunks.get(base) {
+                let first_idx = part_map.keys().next().copied().unwrap_or(1);
+                return Err(StoreError::Corrupt(format!(
+                    "extended host key `{base}` is missing `{base}:len` while continuation chunk `{base}:p{first_idx}` exists"
+                )));
+            }
+            assembled.insert(base.to_owned(), zeroize::Zeroizing::new(first.to_vec()));
+        }
+    }
+    Ok(assembled)
+}
+
 /// Kind of keyring storage (`postgres` or `files`, section 2.1 and 4.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

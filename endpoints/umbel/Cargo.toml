@@ -47,7 +47,7 @@ testkit = ["dep:tempfile", "dep:http", "dep:http-body-util", "umbel-store-embedd
 # `jsonwebtoken`, AFD's own version, also already in the lock. The gateway and the HTTP layers name
 # `http` types, so `auth` enables it: `umbel-first-party` builds the library with `auth` and no loader,
 # and `cargo build -p umbel-first-party` failed without it (Component Briefs, step C5).
-auth = ["afd/server-auth", "dep:aws-lc-rs", "dep:base64", "dep:http", "dep:http-body-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rustls-platform-verifier", "dep:rustls-pki-types", "dep:tokio-rustls", "dep:url", "dep:x509-parser", "dep:umbel-windows", "umbel-store-embedded/sqlite"]
+auth = ["afd/server-auth", "dep:aws-lc-rs", "dep:base64", "dep:http", "dep:http-body-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rustls-platform-verifier", "dep:rustls-pki-types", "dep:tokio-rustls", "dep:url", "dep:x509-parser", "umbel-store-embedded/sqlite"]
 # The mounted MCP server loader (specification section 6.3): rmcp's client over a child process's
 # stdio and Streamable HTTP, with rustls (rmcp's `reqwest` feature is what enables it). The child
 # process is spawned here rather than by rmcp's `TokioChildProcess`, which has neither
@@ -68,7 +68,7 @@ store-embedded = ["umbel-store-embedded/store", "dep:umbel-scan"]
 # The PostgreSQL backend (phase 6 specification, sections 4 and 7): feature-gated off by default
 # so the default, `--no-default-features`, `mounted` and `component` builds never pull in
 # PostgreSQL or PKCS#11 drivers. Enables `umbel-store/conformance` for `store-certify`.
-store-postgres = ["dep:umbel-store-postgres", "dep:umbel-scan", "dep:umbel-windows", "dep:zeroize", "umbel-store/conformance"]
+store-postgres = ["dep:umbel-store-postgres", "dep:umbel-scan", "dep:zeroize", "umbel-store/conformance"]
 
 # Optional embedding providers for record lanes (records host specification, sections 1 and 9.2).
 # None is in `default`; `umbel-first-party` enables none.
@@ -195,7 +195,7 @@ rustix = { version = "1", default-features = false, features = ["fs", "process",
 # ACL, and `auth.shared` the drive type of `state/shared/`, through `umbel-windows`, where the FFI
 # this crate forbids lives.
 [target.'cfg(windows)'.dependencies]
-umbel-windows = { path = "windows", optional = true }
+umbel-windows = { path = "windows" }
 
 [dev-dependencies]
 bytes = "1"

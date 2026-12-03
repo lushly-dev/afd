@@ -1140,6 +1140,7 @@ pub(crate) fn finalize_for_seal(
             // anchors and re-read keys under the lock so concurrent cold-starting peers admit each
             // other cleanly and a crashed bootstrap heals its missing anchor (Opus B1 + I1; Astra B2 + B3).
             let bootstrap_lock = hub.registry().acquire_host_key_bootstrap_lock()?;
+            bootstrap_lock.reconcile_pending_host_key_rotation(hub.context())?;
             bootstrap_lock.verify_all_move_receipt_keys(hub.context())?;
             if let Some(existing) = hub.try_load_host_keys_readonly()? {
                 // Safe to heal a missing anchor after a crash between key 6 and anchor commit:
@@ -1440,13 +1441,19 @@ fn verify_cutover_marker_destination(
         )));
     }
     // Verify every host key that was migrated into the keyring is still present with its
-    // receipt-bound SHA-256 fingerprint so restoring the separate keyring database to a pre-import
-    // snapshot fails closed instead of silently bootstrapping replacement keys (Astra B1 + Opus I2).
-    umbel_store_postgres::verify_migrated_keys_in_keyring_map(
-        ctx,
-        &marker.migrated_keys,
-        "state/state-moved.json",
-    )?;
+    // receipt-bound SHA-256 fingerprint — UNLESS `@state`'s authenticated `host-keys:sealed`
+    // anchor explicitly supersedes this move receipt after a subsequent `store-rekey hostKeys=true`
+    // (the live keyring is still verified against `host-keys:sealed` by `verify_all_move_receipt_keys`).
+    if !ctx
+        .key_admin()
+        .is_move_receipt_superseded(&marker.move_id)?
+    {
+        umbel_store_postgres::verify_migrated_keys_in_keyring_map(
+            ctx,
+            &marker.migrated_keys,
+            "state/state-moved.json",
+        )?;
+    }
     Ok(())
 }
 

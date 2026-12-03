@@ -637,7 +637,7 @@ fn check_keyring(
                 Check::warn(
                     "keyring.backup",
                     "interrupted files host-key rotation detected (pendingHostRotation); backup verification is blocked until rotation finishes",
-                    "Complete host-key rotation (`store-rekey --host-keys`), then take and verify a fresh keyring backup (`store-keyring-verify`).",
+                    "Complete host-key rotation with `umbel call store-rekey hostKeys=true`, then take and verify a fresh keyring backup (`store-keyring-verify`).",
                 )
             } else {
                 match info.last_verified_at_ms {
@@ -896,13 +896,13 @@ fn check_store_epochs(
         Check::fail(
             "store.epochs",
             fails.join("; "),
-            "Run epoch rotation (`store-rekey`) to finish rewrapping rows and resolve any EpochInUse reference.",
+            "Run `umbel call store-rekey all=true` to finish rewrapping rows and resolve any EpochInUse reference.",
         )
     } else if !warns.is_empty() {
         Check::warn(
             "store.epochs",
             warns.join("; "),
-            "Ensure `umbel serve` is running or run `store-rekey` so epoch rotation catches up.",
+            "Ensure `umbel serve` is running or run `umbel call store-rekey all=true` so epoch rotation catches up.",
         )
     } else if checked == 0 {
         Check::pass(
