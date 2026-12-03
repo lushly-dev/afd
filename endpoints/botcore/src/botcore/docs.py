@@ -379,9 +379,14 @@ Where a hook group step failed (a step whose command comes down, through the roo
 `package.json` scripts, to `lefthook run <group>`), that job's log is read once, with its jobs,
 for Lefthook's closing summary; last of all, the logs of jobs whose group step passed, newest
 first, as the limit permits. Each log read is one counted request.
-- The run lists are read with no event filter, so every event is kept. GitHub gives at most
-  1,000 runs for one query, so a span whose count is over that is split in two until each part
-  fits.
+- The run lists are read with no event filter, so every event is kept. A span whose count is
+  over one page (100 runs) is split in two until one page holds each part, so a part listed
+  whole by its one page is kept when a later page fails, and a collection within the hour does
+  not ask for it again (after that, as below, only a settled part is not listed again). A page
+  that splits its part is read for its count, so a busy day costs about two and a half times
+  the list requests of reading it page by page. Only a one-second span with more runs is read
+  page by page, up to the 1,000 GitHub gives for one query. A request that gets no answer (a
+  timeout or a dropped connection) is asked once more before the source stops.
 - It goes on from what every machine's record holds (this machine's, and each copy in the
   shared folder): a span listed within the last hour, or listed two days or more after it ended
   with every run in it finished, is not listed again, and an attempt or its steps on record are
