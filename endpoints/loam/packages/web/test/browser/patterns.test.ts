@@ -4,7 +4,7 @@
  * build, and Slice 2's exit criteria 5 and 6 hold on Loam's copies.
  */
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSpecimenBench, type SpecimenBench } from '@lushly-dev/specimen';
 import type { CopySourceRecord, SpecimenEntry } from '@lushly-dev/specimen/types';
@@ -41,7 +41,7 @@ interface Manifest {
 
 const json = async <T>(...path: string[]) => JSON.parse(await readFile(join(...path), 'utf8')) as T;
 
-/** Every file under a pack, by its path, so two packs compare as a whole. */
+/** Every file under a pack, by its path with `/` on every platform (#3927), so two packs compare as a whole. */
 async function packFiles(directory: string): Promise<Record<string, string>> {
 	const entries = await readdir(directory, { recursive: true, withFileTypes: true });
 	const files = entries
@@ -50,7 +50,10 @@ async function packFiles(directory: string): Promise<Record<string, string>> {
 		.sort();
 	return Object.fromEntries(
 		await Promise.all(
-			files.map(async (file) => [file.slice(directory.length + 1), await readFile(file, 'utf8')])
+			files.map(async (file) => [
+				relative(directory, file).split(sep).join('/'),
+				await readFile(file, 'utf8'),
+			])
 		)
 	);
 }
