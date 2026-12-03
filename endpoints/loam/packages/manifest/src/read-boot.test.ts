@@ -49,6 +49,7 @@ describe('readBoot (phase 2 specification, 2.2)', () => {
 				},
 			],
 			identity: { mode: 'local' },
+			hosted: false,
 		});
 	});
 
@@ -174,6 +175,25 @@ describe('readBoot (phase 2 specification, 2.2)', () => {
 			id: 'acme',
 			name: 'acme',
 		});
+	});
+
+	it.each([
+		['a version 2 projection', 2, undefined, false],
+		['a version 4 projection with no host', 4, undefined, false],
+		['a static host', 4, { kind: 'static' }, false],
+		['a hosted host', 4, { kind: 'hosted', kernel: 'api/kernel' }, true],
+		['a hosted host in version 5', 5, { kind: 'hosted', kernel: 'api/kernel' }, true],
+		['a desktop host', 5, { kind: 'desktop' }, false],
+		['a version 3 projection, whose host stage B ignores', 3, { kind: 'hosted' }, false],
+		['a kind no schema admits', 4, { kind: 'elsewhere' }, false],
+		['a host that is not an object', 4, 'hosted', false],
+		['a null host', 4, null, false],
+	])('reads whether %s names the hosted kind (#3833)', (_name, version, host, hosted) => {
+		const read = readBoot(
+			projection([], { deployment_version: version, ...(host === undefined ? {} : { host }) })
+		);
+		expect(read).toBeDefined();
+		expect(read?.hosted).toBe(hosted);
 	});
 
 	it('reads boot.gated when true and ignores false or non-boolean values (#2111)', () => {

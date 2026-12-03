@@ -74,4 +74,17 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/3430#issuecomment-7283919282',
 		approvedOn: '2026-11-30',
 	},
+	{
+		row: 'kernelMinified',
+		from: 177_500,
+		to: 177_600,
+		measured: 177_511,
+		reason:
+			"#3833: `readBoot` records whether a version 4 or 5 projection's `host` names `hosted`, so the kernel routes to the server only when the projection backs the port; stage A's reader is in the kernel's own bundle (47 bytes)",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#143-amended-2026-12-03-the-boots-host-kind-3833',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/issues/3833#issuecomment-7371817759',
+		approvedOn: '2026-12-03',
+	},
 ]);

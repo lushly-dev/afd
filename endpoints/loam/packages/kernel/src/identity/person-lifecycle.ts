@@ -13,6 +13,7 @@ import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
 import type { LoamKernelErrorCode } from '../errors.js';
 import { redactJournalRecord } from '../journal-redact.js';
 import type { AgentMemberV1, PersonaV1, ProjectV1 } from '../scope/records.js';
+import { projectionBacksPort } from './hosted-host.js';
 import type {
 	AccountRecoveryV1,
 	AccountV1,
@@ -757,7 +758,10 @@ export async function handleAccountDelete(args: {
 	const { life, person } = args;
 	const { deps, clearStagedSaves } = life;
 	const workspace = deps.scope.workspace.id;
-	const hosted = Boolean(deps.identityPorts?.serverCall) || deps.internals?.hostedReplay === true;
+	// The routing decision's own test (#3833): a port the projection does not back routes nothing, so cleanup stays local.
+	const hosted =
+		(Boolean(deps.identityPorts?.serverCall) && projectionBacksPort(deps)) ||
+		deps.internals?.hostedReplay === true;
 	const reloadProjects = () => deps.scope.projects.load(deps.store);
 	if (deps.internals?.replaying === true) {
 		const recorded = deps.internals.recordedResult?.(args.traceId);

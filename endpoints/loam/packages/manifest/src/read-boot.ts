@@ -66,6 +66,12 @@ export interface BootProjectionV2 {
 	copilot?: { projection: CopilotProjectionV1; sandboxOrigin: string };
 	/** True when a version 5 projection lists agent packs for stage-B lazy loading (9.6). */
 	hasPacks?: true;
+	/**
+	 * Whether a version 4 or 5 projection's `host` names `hosted` (phase 6 specification, 3.3). Only its kind is read
+	 * here; stage B checks the rest. Given a boot, the kernel routes to a server only when this is true, so a port the
+	 * host gives is never enough on its own (#3833). `readBoot` always sets it; a boot made without it is not hosted.
+	 */
+	hosted?: boolean;
 }
 
 const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
@@ -190,8 +196,9 @@ const bootIdentity = (value: unknown): IdentityV1 =>
 		: ({ ...recordOf(value), mode: 'provider' } as IdentityV1);
 
 /**
- * Undefined when `raw` is not a version 2, 3 or 4 projection at all. A version 4 projection's `host` is stage B's
- * (phase 6 specification, 14), so nothing here reads it; its `copilot` is read whole or not at all (`copilotOf`). Each field is checked as it is read, as
+ * Undefined when `raw` is not a version 2, 3, 4 or 5 projection at all. Of a version 4 projection's `host`, only
+ * whether its kind is `hosted` is read (`hosted`); the rest is stage B's (phase 6 specification, 14). Its `copilot` is read whole or not at all
+ * (`copilotOf`). Each field is checked as it is read, as
  * `unavailableApps` did: a display field out of shape takes its default, after the entry's own `title`
  * and `order` where it has them, and the entry stays listed,
  * since stage B will refuse it with its reason. An entry whose `instance` or `app` fails its pattern,
@@ -229,6 +236,7 @@ export function readBoot(raw: unknown): BootProjectionV2 | undefined {
 		workspace: { id, name: text(workspace?.name, 80) ?? id },
 		apps,
 		identity,
+		hosted: v >= 4 && (projection.host as Unchecked | undefined)?.kind === 'hosted',
 		...(copilot && typeof sandboxOrigin === 'string' && SANDBOX_ORIGIN.test(sandboxOrigin)
 			? { copilot: { projection: copilot, sandboxOrigin } }
 			: {}),

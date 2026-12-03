@@ -9,6 +9,7 @@ import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { HostedDeps, HostedParts } from '../identity/hosted.js';
+import { projectionBacksPort } from '../identity/hosted-host.js';
 import type { SessionSettle } from '../identity/session-settle.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { LateScope } from '../scope/middleware.js';
@@ -119,9 +120,9 @@ export async function wireTrustRecords(
 	const hostedReplay =
 		(deps.internals as { hostedReplay?: boolean } | undefined)?.hostedReplay === true;
 	if (deps.identity?.mode !== 'provider' || (!ports?.serverCall && !hostedReplay)) return undefined;
-	// A deployment the kernel was given that names another host routes nothing, whatever port the host gives (6.1).
-	const kind = (deps.deployment as { host?: { kind?: unknown } } | undefined)?.host?.kind;
-	if (!hostedReplay && deps.deployment !== undefined && kind !== 'hosted') return undefined;
+	// Given a deployment or a boot, only one naming `hosted` routes, whatever port the host gives (6.1; #3833); a kernel
+	// given neither is not told its host, so its port decides (`projectionBacksPort`).
+	if (!hostedReplay && !projectionBacksPort(deps)) return undefined;
 	const { createHostedParts } = await import('../identity/hosted.js');
 	const parts = createHostedParts({
 		store: deps.store,
