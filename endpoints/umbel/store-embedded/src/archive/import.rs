@@ -157,6 +157,11 @@ pub(crate) fn import_archive_verified(
                 },
             )?;
         } else {
+            if std::fs::symlink_metadata(space_dir.join(crate::move_state::MOVE_FILE)).is_ok() {
+                return Err(StoreError::Conflict {
+                    current: Some("move.json".to_owned()),
+                });
+            }
             check_unlocked(
                 &pre_ctx,
                 GatePurpose::Writer {

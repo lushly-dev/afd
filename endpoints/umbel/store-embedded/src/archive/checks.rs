@@ -389,3 +389,45 @@ pub(crate) fn cleanup_interrupted_import_locked(
     }
     Ok(true)
 }
+
+/// Recover a crashed `meta.import_in_progress` before `workspace-backup` acquires shared
+/// `move.lock` without ever rolling forward a transitioning `move.json` (`copying`, `verified`,
+/// `aborted`, `retiring`) (D240).
+///
+/// # Errors
+/// [`StoreError::Busy`] if `move.json` is transitioning or the lock times out;
+/// [`StoreError::Corrupt`] / [`StoreError::Io`] on damaged state or I/O failure.
+pub fn recover_import_only_for_backup(
+    space_dir: &Path,
+    space: &str,
+    options: StoreOptions,
+    limit: Option<&crate::ConnectionLimit>,
+    verifier: Option<&crate::MoveRecordVerifier>,
+) -> Result<(), StoreError> {
+    umbel_store::blocking::check()?;
+    let timeout = Duration::from_millis(options.lock_timeout_ms);
+    let store_db = space_dir.join(STORE_DIR).join(DATABASE_FILE);
+    let needs_cleanup = {
+        let _existing_lock = crate::move_state::lock_existing_move_lock_shared(space_dir, timeout)?;
+        let _turn = crate::limit::enter(limit, timeout)?;
+        crate::move_gate::refuse_if_transitioning_move_file(space_dir)?;
+        if !crate::admin::is_file_checked(&store_db)? {
+            return Ok(());
+        }
+        crate::move_state::read_db_meta_unlocked(
+            space_dir,
+            DATABASE_FILE,
+            read_meta_import_in_progress,
+        )?
+        .flatten()
+        .is_some()
+    };
+    if !needs_cleanup {
+        return Ok(());
+    }
+    let _move_lock = lock_space_exclusive(space_dir, timeout)?;
+    let _turn = crate::limit::enter(limit, timeout)?;
+    crate::move_gate::refuse_if_transitioning_move_file(space_dir)?;
+    let _ = cleanup_interrupted_import_locked(space_dir, space, options, None, None, verifier)?;
+    Ok(())
+}

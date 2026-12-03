@@ -271,6 +271,88 @@ fn inspect_embedded_move_state_inner(
     })
 }
 
+/// Lightweight read-only identity and move-marker snapshot for host caches and open-time fast
+/// paths (D204 / D240): acquires any existing `move.lock` shared, then `ConnectionLimit`, then
+/// reads only `move.json`, `frozen.json`, and `meta.store_id` / `meta.move_frozen` — never running
+/// table emptiness scans or opening Tantivy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedFastProbe {
+    /// Actual `meta.store_id` from `store/store.sqlite3` (`None` if absent).
+    pub doc_store_id: Option<String>,
+    /// Actual `meta.store_id` from `store/memory.sqlite3` (`None` if `memory.sqlite3` is absent).
+    pub mem_db_store_id: Option<String>,
+    /// Actual `meta.store_id` from `store/memory.sqlite3`, falling back to `move.json.memoryStoreId`.
+    pub memory_store_id: Option<String>,
+    /// `storeId` recorded in `move.json`, if present.
+    pub move_file_store_id: Option<String>,
+    /// `memoryStoreId` recorded in `move.json`, if present.
+    pub move_file_memory_store_id: Option<String>,
+    /// Raw `moveRecord` JSON from `move.json`, if present.
+    pub move_record_json: Option<String>,
+    /// Whether `move.json` is in a transitioning state (`copying`, `verified`, `aborted`, `retiring`).
+    pub move_file_transitioning: bool,
+    /// Whether `move.json` is in `retiring` or `retired`.
+    pub retired: bool,
+    /// Whether `frozen.json` or either database's `meta.move_frozen` is present.
+    pub frozen: bool,
+}
+
+/// Read an [`EmbeddedFastProbe`] for `space_dir` in canonical lock order
+/// (`existing move.lock shared -> ConnectionLimit -> SQLite`) without creating files or running
+/// table emptiness scans.
+///
+/// # Errors
+/// [`StoreError::Busy`], [`StoreError::Corrupt`], or [`StoreError::Io`].
+pub fn read_embedded_fast_probe_with_limit(
+    space_dir: &Path,
+    options: StoreOptions,
+    limit: Option<&crate::ConnectionLimit>,
+) -> Result<EmbeddedFastProbe, StoreError> {
+    umbel_store::blocking::check()?;
+    let timeout = Duration::from_millis(options.lock_timeout_ms);
+    let _existing_lock = lock_existing_move_lock_shared(space_dir, timeout)?;
+    let _turn = crate::limit::enter(limit, timeout)?;
+    let move_file = read_move_file(space_dir)?;
+    let file_frozen = read_frozen_file(space_dir)?;
+    let move_file_transitioning = move_file
+        .as_ref()
+        .is_some_and(|mf| mf.state.is_transitioning());
+    let retired = move_file
+        .as_ref()
+        .is_some_and(|mf| mf.state.is_retiring_or_retired());
+    let move_file_store_id = move_file.as_ref().and_then(|mf| mf.store_id.clone());
+    let move_file_memory_store_id = move_file.as_ref().and_then(|mf| mf.memory_store_id.clone());
+    let move_record_json = move_file.as_ref().and_then(|mf| mf.move_record.clone());
+    let (doc_store_id, doc_frozen) =
+        match read_db_meta_unlocked(space_dir, DATABASE_FILE, |conn| {
+            Ok((read_store_id(conn)?, read_meta_frozen(conn)?))
+        })? {
+            Some((sid, frz)) => (sid, frz.is_some()),
+            None => (None, false),
+        };
+    let (mem_db_store_id, mem_frozen) =
+        match read_db_meta_unlocked(space_dir, MEMORY_FILE, |conn| {
+            Ok((read_store_id(conn)?, read_meta_frozen(conn)?))
+        })? {
+            Some((sid, frz)) => (sid, frz.is_some()),
+            None => (None, false),
+        };
+    let memory_store_id = mem_db_store_id
+        .clone()
+        .or_else(|| move_file_memory_store_id.clone());
+    Ok(EmbeddedFastProbe {
+        doc_store_id,
+        mem_db_store_id,
+        memory_store_id,
+        move_file_store_id,
+        move_file_memory_store_id,
+        move_record_json,
+        move_file_transitioning,
+        retired,
+        frozen: file_frozen.is_some() || doc_frozen || mem_frozen,
+    })
+}
+
 /// Read `meta.store_id` from `store/memory.sqlite3` (falling back to `move.json.memoryStoreId`
 /// when `memory.sqlite3` is absent) under any existing `move.lock` shared without creating files.
 ///

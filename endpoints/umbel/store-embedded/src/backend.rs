@@ -8,8 +8,12 @@ use std::time::Duration;
 use umbel_store::{Backend, BackendDescriptor, BackendKind, SpaceHandle, StoreError};
 
 use crate::admin::{EmbeddedSpaceAdmin, is_space_empty};
-use crate::move_gate::{GateContext, GatePurpose, check_unlocked, recover_and_check_open};
-use crate::move_state::lock_space_shared;
+use crate::move_gate::{
+    GateContext, GatePurpose, MoveState, check_unlocked, observe_unlocked, recover_and_check_open,
+};
+use crate::move_state::{
+    MOVE_FILE, SpaceBackupGuard, SpacePhysicalRestoreGuard, lock_space_exclusive, lock_space_shared,
+};
 use crate::{
     ConnectionLimit, DATABASE_FILE, MEMORY_FILE, SCHEMA_VERSION, STORE_DIR, SqliteMemoryStore,
     SqliteStore, StoreOptions, TantivyIndex,
@@ -154,6 +158,167 @@ impl EmbeddedBackend {
         self.open_space_in_inner(dir, space, false)
     }
 
+    /// Open `space` for a physical `workspace-backup` while the caller ALREADY holds a
+    /// [`SpaceBackupGuard`] (shared `move.lock` with verified non-transitioning `move.json`).
+    /// Never requests an exclusive `move.lock`, eliminating self-deadlock on cold caches or
+    /// interrupted imports (D240).
+    ///
+    /// # Errors
+    /// As [`Self::open_space_concrete`]; returns [`StoreError::Busy`] if `meta.import_in_progress`
+    /// is still set and has not yet been recovered outside the backup lock.
+    pub fn open_space_for_backup(
+        &self,
+        space: &str,
+        _guard: &SpaceBackupGuard,
+    ) -> Result<EmbeddedSpace, StoreError> {
+        umbel_store::blocking::check()?;
+        if !umbel_store::is_slug(space) {
+            return Err(StoreError::invalid(
+                "a space id must match ^[a-z][a-z0-9-]{0,62}$",
+            ));
+        }
+        let dir = self.space_dir(space);
+        let timeout = Duration::from_millis(self.options.lock_timeout_ms);
+        let _turn = crate::limit::enter(self.limit.as_ref(), timeout)?;
+        let ctx = GateContext::new(
+            &dir,
+            space,
+            timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        check_unlocked(&ctx, GatePurpose::Open)?;
+        self.open_space_handles_locked(dir, space, true, GatePurpose::Open)
+    }
+
+    /// Open `space` while the caller ALREADY holds [`SpacePhysicalRestoreGuard`] (exclusive
+    /// `move.lock` verified free of `move.json`/`moved.json`), so post-placement validation runs
+    /// atomically under the same lock without ever running `recover_and_check_open` (D240).
+    ///
+    /// # Errors
+    /// As [`Self::open_space_concrete`].
+    pub fn open_space_under_physical_restore(
+        &self,
+        space: &str,
+        _guard: &SpacePhysicalRestoreGuard,
+    ) -> Result<EmbeddedSpace, StoreError> {
+        umbel_store::blocking::check()?;
+        if !umbel_store::is_slug(space) {
+            return Err(StoreError::invalid(
+                "a space id must match ^[a-z][a-z0-9-]{0,62}$",
+            ));
+        }
+        let dir = self.space_dir(space);
+        let timeout = Duration::from_millis(self.options.lock_timeout_ms);
+        let _turn = crate::limit::enter(self.limit.as_ref(), timeout)?;
+        let ctx = GateContext::new(
+            &dir,
+            space,
+            timeout,
+            self.limit.as_ref(),
+            self.move_record_verifier.as_ref(),
+        );
+        check_unlocked(&ctx, GatePurpose::Open)?;
+        self.open_space_handles_locked(dir, space, true, GatePurpose::Open)
+    }
+
+    /// Restore-specific admission path for `store-restore` into an embedded space: checks under
+    /// `move.lock` that no `move.json` is present and that the space is empty without ever
+    /// advancing or rolling forward a move record (D240).
+    ///
+    /// # Errors
+    /// - [`StoreError::Conflict`] with `current: Some("move.json")` if `move.json` is present in
+    ///   any state (including `switched`, `verified`, `aborted`, `retiring`, or `retired`),
+    /// - [`StoreError::Conflict`] with `current: Some("target space is not empty")` if data is
+    ///   already present,
+    /// - [`StoreError::Frozen`] if the space is frozen,
+    /// - or [`StoreError::Busy`] / [`StoreError::Corrupt`] / [`StoreError::Io`].
+    pub fn open_space_for_restore(&self, space: &str) -> Result<EmbeddedSpace, StoreError> {
+        umbel_store::blocking::check()?;
+        if !umbel_store::is_slug(space) {
+            return Err(StoreError::invalid(
+                "a space id must match ^[a-z][a-z0-9-]{0,62}$",
+            ));
+        }
+        let dir = self.space_dir(space);
+        let timeout = Duration::from_millis(self.options.lock_timeout_ms);
+        for attempt in 0..2_u8 {
+            let _move_lock = lock_space_shared(&dir, timeout)?;
+            let _turn = crate::limit::enter(self.limit.as_ref(), timeout)?;
+            if std::fs::symlink_metadata(dir.join(MOVE_FILE)).is_ok() {
+                return Err(StoreError::Conflict {
+                    current: Some("move.json".to_owned()),
+                });
+            }
+            let ctx = GateContext::new(
+                &dir,
+                space,
+                timeout,
+                self.limit.as_ref(),
+                self.move_record_verifier.as_ref(),
+            );
+            let state = observe_unlocked(&ctx)?;
+            match state {
+                MoveState::Active {
+                    frozen: false,
+                    move_id: None,
+                    ..
+                } => {}
+                MoveState::Active { frozen: true, .. }
+                | MoveState::ImportInProgress { frozen: true, .. } => {
+                    return Err(StoreError::Frozen);
+                }
+                MoveState::ImportInProgress {
+                    frozen: false,
+                    move_id: None,
+                    ..
+                } if attempt == 0 => {
+                    drop(_turn);
+                    drop(_move_lock);
+                    let _excl = lock_space_exclusive(&dir, timeout)?;
+                    let _excl_turn = crate::limit::enter(self.limit.as_ref(), timeout)?;
+                    if std::fs::symlink_metadata(dir.join(MOVE_FILE)).is_ok() {
+                        return Err(StoreError::Conflict {
+                            current: Some("move.json".to_owned()),
+                        });
+                    }
+                    crate::archive::checks::cleanup_interrupted_import_locked(
+                        &dir,
+                        space,
+                        self.options,
+                        None,
+                        None,
+                        self.move_record_verifier.as_ref(),
+                    )?;
+                    continue;
+                }
+                MoveState::ImportInProgress { move_id: None, .. } => return Err(StoreError::Busy),
+                MoveState::Active {
+                    move_id: Some(_), ..
+                }
+                | MoveState::ImportInProgress {
+                    move_id: Some(_), ..
+                }
+                | MoveState::TargetPreSwitch { .. }
+                | MoveState::Retired { .. } => {
+                    return Err(StoreError::Conflict {
+                        current: Some("move.json".to_owned()),
+                    });
+                }
+            }
+            if !crate::archive::is_space_empty_unlocked(&dir, self.options)? {
+                return Err(StoreError::Conflict {
+                    current: Some("target space is not empty".to_owned()),
+                });
+            }
+            let opened = self.open_space_handles_locked(dir, space, true, GatePurpose::Open)?;
+            drop(_turn);
+            drop(_move_lock);
+            return Ok(opened);
+        }
+        Err(StoreError::Busy)
+    }
+
     fn open_space_in_inner(
         &self,
         dir: &Path,
@@ -186,6 +351,19 @@ impl EmbeddedBackend {
         let timeout = Duration::from_millis(self.options.lock_timeout_ms);
         let _move_lock = lock_space_shared(&dir, timeout)?;
         let _turn = crate::limit::enter(self.limit.as_ref(), timeout)?;
+        let opened = self.open_space_handles_locked(dir, space, authenticate_open, purpose)?;
+        drop(_turn);
+        drop(_move_lock);
+        Ok(opened)
+    }
+
+    fn open_space_handles_locked(
+        &self,
+        dir: PathBuf,
+        space: &str,
+        authenticate_open: bool,
+        purpose: GatePurpose<'_>,
+    ) -> Result<EmbeddedSpace, StoreError> {
         let sqlite_inner = SqliteStore::open_locked(
             &dir,
             space,
@@ -217,8 +395,6 @@ impl EmbeddedBackend {
             purpose,
         )?
         .with_machine_backup_exclusion(self.exclude_memory_from_machine_backup);
-        drop(_turn);
-        drop(_move_lock);
         let sqlite_memory = Arc::new(memory);
         let mut admin_inner = EmbeddedSpaceAdmin::new(
             dir,

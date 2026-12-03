@@ -442,11 +442,23 @@ pub(crate) fn backend_certification_check(
             let check_state = has_state_backend && !is_repair_or_inspect;
             let check_declared_separation = has_pg_keyring && !is_repair_or_inspect;
 
-            let pg_spaces: Vec<String> = if workspace.config().backends.space_backends.is_empty()
-                || matches!(
-                    name.as_str(),
-                    "event-list" | "event-ack" | "event-rebuild" | "store-rekey"
-                ) {
+            let skip_space_store_checks = matches!(
+                name.as_str(),
+                "event-list"
+                    | "event-ack"
+                    | "event-rebuild"
+                    | "space-list"
+                    | "workspace-doctor"
+                    | "workspace-show"
+                    | "store-init"
+                    | "store-certify"
+                    | "store-move"
+                    | "store-move-abort"
+                    | "store-rebind"
+                    | "store-rekey"
+            );
+
+            let touched_spaces: Vec<String> = if skip_space_store_checks {
                 Vec::new()
             } else {
                 let spaces = match spaced.get(&name) {
@@ -454,53 +466,135 @@ pub(crate) fn backend_certification_check(
                     Some(true) => resolve_many(&input, &context),
                     Some(false) => Ok(vec![workspace.default_space().as_str().to_owned()]),
                 };
-                match spaces {
-                    Ok(spaces) => spaces
-                        .into_iter()
-                        .filter(|space| {
-                            crate::workspace::SpaceId::parse(space).is_ok_and(|id| {
-                                workspace.config().backends.backend_of(&id)
-                                    != crate::workspace::EMBEDDED_BACKEND
-                            })
-                        })
-                        .collect(),
-                    Err(_) => Vec::new(),
-                }
+                spaces.unwrap_or_default()
             };
-            if pg_spaces.is_empty() && !check_state && !check_declared_separation {
-                return next(context);
-            }
-            if !is_operator && !pg_spaces.is_empty() {
-                let config = workspace.config();
-                let caller = Caller::of(config, &context);
-                if let Some(err) = pg_spaces
+
+            let pg_spaces: Vec<String> = if workspace.config().backends.space_backends.is_empty() {
+                Vec::new()
+            } else {
+                touched_spaces
                     .iter()
-                    .find_map(|space| reader_filter(config, space, &caller).err())
+                    .filter(|space| {
+                        crate::workspace::SpaceId::parse(space).is_ok_and(|id| {
+                            workspace.config().backends.backend_of(&id)
+                                != crate::workspace::EMBEDDED_BACKEND
+                        })
+                    })
+                    .cloned()
+                    .collect()
+            };
+
+            let is_store_restore = name == "store-restore";
+            let is_embedded_space = |space: &str| -> bool {
+                crate::workspace::SpaceId::parse(space).is_ok_and(|id| {
+                    workspace.config().backends.backend_of(&id)
+                        == crate::workspace::EMBEDDED_BACKEND
+                })
+            };
+            let has_backends = crate::backends::has_backend_config(workspace.config());
+            // D240: `store-restore` into an embedded space uses a restore-specific admission path
+            // under `move.lock` and must NEVER run middleware move reconciliation (which could
+            // race with `move.json` creation and advance a `verified` target or return
+            // `SPACE_MOVED` before restore refuses with `STORE_RESTORE_NOT_EMPTY`).
+            let move_spaces: Vec<String> = if has_backends {
+                touched_spaces
+                    .iter()
+                    .filter(|s| !(is_store_restore && is_embedded_space(s)))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let probe_embedded_spaces: Vec<String> = if has_backends {
+                Vec::new()
+            } else {
+                touched_spaces
+                    .iter()
+                    .filter(|s| !(is_store_restore && is_embedded_space(s)))
+                    .cloned()
+                    .collect()
+            };
+
+            if pg_spaces.is_empty()
+                && move_spaces.is_empty()
+                && probe_embedded_spaces.is_empty()
+                && !check_state
+                && !check_declared_separation
+            {
+                return Box::pin(
+                    async move { lift_move_store_error(next(context).await, is_operator) },
+                );
+            }
+            let non_operator_caller =
+                (!is_operator).then(|| Caller::of(workspace.config(), &context));
+            if let Some(ref caller) = non_operator_caller
+                && (!pg_spaces.is_empty() || !move_spaces.is_empty())
+            {
+                let config = workspace.config();
+                if let Some(err) = touched_spaces
+                    .iter()
+                    .find_map(|space| reader_filter(config, space, caller).err())
                 {
                     return Box::pin(async move { failure(err) });
                 }
             }
+            let workspace_c = Arc::clone(&workspace);
             let stores = Arc::clone(&stores);
             Box::pin(async move {
-                let checked = crate::store::store_blocking(move || {
+                enum PreflightErr {
+                    Cert(crate::backends::CertError),
+                    Move(crate::moves::MoveError),
+                    Auth(CommandError),
+                }
+                let checked = crate::store::store_blocking(move || -> Result<(), PreflightErr> {
                     if check_declared_separation {
-                        stores.check_declared_backends_separated()?;
+                        stores
+                            .check_declared_backends_separated()
+                            .map_err(PreflightErr::Cert)?;
                     }
                     if check_state {
-                        stores.check_state_backend_certified()?;
+                        stores
+                            .check_state_backend_certified()
+                            .map_err(PreflightErr::Cert)?;
                     }
                     for space in &pg_spaces {
-                        stores.check_space_backend_certified(space)?;
+                        stores
+                            .check_space_backend_certified(space)
+                            .map_err(PreflightErr::Cert)?;
+                    }
+                    for space in &move_spaces {
+                        stores
+                            .reconcile_space_on_open(space)
+                            .map_err(PreflightErr::Move)?;
+                    }
+                    // Probe embedded SQLite move evidence on the blocking pool (never on a Tokio
+                    // worker thread) so clean embedded spaces bypass reconciliation instead of
+                    // tripping the async-runtime guard.
+                    for space in &probe_embedded_spaces {
+                        if crate::workspace::SpaceId::parse(space).is_ok_and(|id| {
+                            crate::store::has_embedded_move_evidence(&workspace_c, &id)
+                        }) {
+                            if let Some(ref caller) = non_operator_caller {
+                                reader_filter(workspace_c.config(), space, caller)
+                                    .map_err(PreflightErr::Auth)?;
+                            }
+                            stores
+                                .reconcile_space_on_open(space)
+                                .map_err(PreflightErr::Move)?;
+                        }
                     }
                     Ok(())
                 })
                 .await;
                 match checked {
-                    Ok(Ok(())) => next(context).await,
-                    Ok(Err(cert_err)) => failure(crate::backends::cert_error_to_command_error(
-                        &cert_err,
-                        is_operator,
-                    )),
+                    Ok(Ok(())) => lift_move_store_error(next(context).await, is_operator),
+                    Ok(Err(PreflightErr::Cert(cert_err))) => failure(
+                        crate::backends::cert_error_to_command_error(&cert_err, is_operator),
+                    ),
+                    Ok(Err(PreflightErr::Move(move_err))) => failure(
+                        crate::moves::move_error_to_command_error(&move_err, is_operator),
+                    ),
+                    Ok(Err(PreflightErr::Auth(err))) => failure(err),
                     Err(join_err) => failure(
                         CommandError::new(
                             error_codes::INTERNAL_ERROR,
@@ -513,6 +607,80 @@ pub(crate) fn backend_certification_check(
             })
         },
     )
+}
+
+/// Match a store error code prefix anchored at either the start of the message or immediately
+/// after a `": "` wrapper separator (never mid-sentence inside caller text).
+fn has_store_error_prefix(msg: &str, prefix: &str) -> bool {
+    msg.starts_with(prefix) || msg.contains(&format!(": {prefix}"))
+}
+
+/// Lift phase 6 move/backend store codes (`SPACE_MOVING`, `SPACE_MOVED`, `STORE_UNAVAILABLE`,
+/// `SPACE_BACKEND_UNSYNCED`, `KEYRING_UNAVAILABLE`) out of plugin-wrapped `STORE_BUSY`/`STORE_IO`
+/// errors without altering plugin crates (sections 6.3 and 7.4).
+fn lift_move_store_error(
+    mut result: CommandResult<Value>,
+    is_operator: bool,
+) -> CommandResult<Value> {
+    if result.success {
+        return result;
+    }
+    let Some(error) = result.error.as_mut() else {
+        return result;
+    };
+    let is_store_wrapped = matches!(
+        error.code.as_str(),
+        crate::store::codes::STORE_BUSY
+            | crate::store::codes::STORE_IO
+            | crate::store::codes::STORE_UNAVAILABLE
+            | "SERVICE_UNAVAILABLE"
+            | "BUSY"
+            | "IO"
+            | "MEMORY_UNAVAILABLE"
+            | "INTERNAL_ERROR"
+    );
+    if !is_store_wrapped {
+        return result;
+    }
+    let msg = error.message.as_str();
+    if has_store_error_prefix(msg, "SPACE_MOVING:") {
+        error.code = crate::store::codes::SPACE_MOVING.to_owned();
+        error.retryable = Some(true);
+        error.suggestion = Some(
+            "A move is in progress for this space; retry once it completes or is aborted."
+                .to_owned(),
+        );
+        error.details = None;
+    } else if has_store_error_prefix(msg, "SPACE_MOVED:") {
+        error.code = crate::store::codes::SPACE_MOVED.to_owned();
+        error.retryable = Some(false);
+        if !is_operator {
+            error.message = "this space's store has moved and is no longer served here".to_owned();
+            error.details = None;
+        }
+    } else if has_store_error_prefix(msg, "SPACE_BACKEND_UNSYNCED:") {
+        error.code = crate::store::codes::SPACE_BACKEND_UNSYNCED.to_owned();
+        error.retryable = Some(false);
+        if !is_operator {
+            error.message = "this space's store backend is not ready to serve".to_owned();
+            error.details = None;
+        }
+    } else if has_store_error_prefix(msg, "STORE_UNAVAILABLE:") {
+        error.code = crate::store::codes::STORE_UNAVAILABLE.to_owned();
+        error.retryable = Some(true);
+        if !is_operator {
+            error.message = "the space store is temporarily unavailable".to_owned();
+            error.details = None;
+        }
+    } else if has_store_error_prefix(msg, "KEYRING_UNAVAILABLE:") {
+        error.code = crate::store::codes::KEYRING_UNAVAILABLE.to_owned();
+        error.retryable = Some(true);
+        if !is_operator {
+            error.message = "the store keyring is temporarily unavailable".to_owned();
+            error.details = None;
+        }
+    }
+    result
 }
 
 /// What the plugin gate needs beyond the entries: the workspace (the spaces' readers) and the
@@ -1170,4 +1338,79 @@ fn index_state(value: &Value, spaces: &[String]) -> Option<Value> {
         })
         .collect();
     (!kept.is_empty()).then_some(Value::Object(kept))
+}
+
+#[cfg(test)]
+mod lift_move_error_tests {
+    use super::*;
+    use crate::moves::{MoveError, move_error_to_store_error};
+
+    #[test]
+    fn lift_move_store_error_pins_all_store_error_prefixes() {
+        #[cfg_attr(not(feature = "store-postgres"), allow(unused_mut))]
+        let mut cases: Vec<(MoveError, &str, bool)> = vec![
+            (
+                MoveError::Store(umbel_store::StoreError::Frozen),
+                crate::store::codes::SPACE_MOVING,
+                true,
+            ),
+            (
+                MoveError::Moved {
+                    to: "pg1".to_owned(),
+                    move_id: Some("mv-1".to_owned()),
+                },
+                crate::store::codes::SPACE_MOVED,
+                false,
+            ),
+            (
+                MoveError::Unsynced {
+                    move_id: Some("mv-1".to_owned()),
+                    reason: "source mismatch".to_owned(),
+                },
+                crate::store::codes::SPACE_BACKEND_UNSYNCED,
+                false,
+            ),
+            (
+                MoveError::TargetUnavailable {
+                    backend: "pg1".to_owned(),
+                    reason: "down".to_owned(),
+                },
+                crate::store::codes::STORE_UNAVAILABLE,
+                true,
+            ),
+        ];
+        #[cfg(feature = "store-postgres")]
+        cases.push((
+            MoveError::KeyringUnavailable {
+                reason: "locked".to_owned(),
+            },
+            crate::store::codes::KEYRING_UNAVAILABLE,
+            true,
+        ));
+
+        for (move_err, expected_code, expected_retryable) in cases {
+            let store_err = move_error_to_store_error(move_err);
+            let host_err = crate::store::host_error(store_err);
+            let wrapped = failure(CommandError::new(
+                crate::store::codes::STORE_IO,
+                format!("plugin failed: {host_err}"),
+            ));
+            let lifted = lift_move_store_error(wrapped, false);
+            let err = lifted.error.expect("error present");
+            assert_eq!(
+                err.code, expected_code,
+                "expected {expected_code} for wrapped `{host_err}`"
+            );
+            assert_eq!(err.retryable, Some(expected_retryable));
+        }
+
+        // Caller-supplied text mentioning a prefix mid-sentence must NOT be rewritten.
+        let benign = failure(CommandError::new(
+            crate::store::codes::STORE_IO,
+            "failed reading user document mentioning SPACE_MOVED: not a move error".to_owned(),
+        ));
+        let untouched = lift_move_store_error(benign, false);
+        let err = untouched.error.expect("error present");
+        assert_eq!(err.code, crate::store::codes::STORE_IO);
+    }
 }

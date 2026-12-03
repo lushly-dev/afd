@@ -750,6 +750,39 @@ pub fn lock_space_for_backup(
     Ok(SpaceBackupGuard { _lock: lock })
 }
 
+/// Exclusive `move.lock` guard held across D214 physical `store-restore` occupancy verification and
+/// file placement so no concurrent move preparation can publish `move.json` beside newly placed
+/// physical files (D240).
+pub struct SpacePhysicalRestoreGuard {
+    _lock: SpaceMoveLock,
+}
+
+/// Acquire an exclusive `move.lock` on `space_dir` for a D214 physical `store-restore` and verify
+/// under that lock that neither `move.json` nor legacy `moved.json` exists (D240).
+///
+/// # Errors
+/// [`StoreError::Conflict`] with `current: Some("move.json")` if `move.json` exists;
+/// [`StoreError::Corrupt`] if legacy `moved.json` exists;
+/// [`StoreError::Busy`] if the lock times out; [`StoreError::Io`] on I/O failure.
+pub fn lock_space_for_physical_restore(
+    space_dir: &Path,
+    timeout: Duration,
+) -> Result<SpacePhysicalRestoreGuard, StoreError> {
+    umbel_store::blocking::check()?;
+    let lock = lock_space_exclusive(space_dir, timeout)?;
+    if fs::symlink_metadata(space_dir.join(MOVE_FILE)).is_ok() {
+        return Err(StoreError::Conflict {
+            current: Some("move.json".to_owned()),
+        });
+    }
+    if fs::symlink_metadata(space_dir.join(LEGACY_MOVED_FILE)).is_ok() {
+        return Err(StoreError::Corrupt(
+            "legacy moved.json is not supported; use D240 move.json".to_owned(),
+        ));
+    }
+    Ok(SpacePhysicalRestoreGuard { _lock: lock })
+}
+
 fn open_lock_file(space_dir: &Path, name: &str) -> Result<File, StoreError> {
     let io = |e: std::io::Error| StoreError::Io(format!("{name}: {e}"));
     ensure_dir_private(space_dir).map_err(io)?;

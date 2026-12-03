@@ -989,23 +989,7 @@ pub fn is_space_empty_readonly_with(
             let ctx =
                 crate::move_gate::GateContext::new(space_dir, space, timeout, limit, verifier);
             crate::move_gate::check_unlocked(&ctx, crate::move_gate::GatePurpose::Open)?;
-            let store_dir = space_dir.join(STORE_DIR);
-            let store_path = store_dir.join(DATABASE_FILE);
-            if is_file_checked(&store_path)? {
-                let conn = open_readonly(&store_path, timeout)?;
-                let has_changes: bool = conn
-                    .query_row(
-                        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'changes')",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-                if has_changes && !is_store_tx_empty(&conn).map_err(StoreError::from)? {
-                    return Ok(false);
-                }
-            }
-            let mem_path = store_dir.join(MEMORY_FILE);
-            Ok(!is_file_checked(&mem_path)? || is_memory_empty(&mem_path, options)?)
+            is_space_empty_unlocked(space_dir, options)
         })();
         if existing_lock.is_none()
             && !had_lock
@@ -1017,6 +1001,122 @@ pub fn is_space_empty_readonly_with(
         }
         return res;
     }
+}
+
+/// Check emptiness of `space_dir` for `store-restore` under `move.lock` + `ConnectionLimit`
+/// without ever modifying or rolling forward a move target carrying `move.json` (D240).
+///
+/// # Errors
+/// [`StoreError::Conflict`] with `current: Some("move.json")` if `move.json` is present;
+/// [`StoreError::Frozen`] if the space is frozen; or as [`is_space_empty_readonly`].
+pub fn is_space_empty_for_restore_with(
+    space_dir: &Path,
+    space: &str,
+    options: StoreOptions,
+    limit: Option<&crate::ConnectionLimit>,
+    verifier: Option<&crate::MoveRecordVerifier>,
+) -> Result<bool, StoreError> {
+    umbel_store::blocking::check()?;
+    if !space_dir.exists() {
+        return Ok(true);
+    }
+    let timeout = Duration::from_millis(options.lock_timeout_ms);
+    let mut attempt = 0_u8;
+    loop {
+        let had_lock = space_dir.join("move.lock").exists();
+        let existing_lock = lock_existing_move_lock_shared(space_dir, timeout)?;
+        let step = (|| -> Result<Option<bool>, StoreError> {
+            let _turn = crate::limit::enter(limit, timeout)?;
+            if std::fs::symlink_metadata(space_dir.join(crate::move_state::MOVE_FILE)).is_ok() {
+                return Err(StoreError::Conflict {
+                    current: Some("move.json".to_owned()),
+                });
+            }
+            let ctx =
+                crate::move_gate::GateContext::new(space_dir, space, timeout, limit, verifier);
+            match crate::move_gate::observe_unlocked(&ctx)? {
+                crate::move_gate::MoveState::Active {
+                    frozen: false,
+                    move_id: None,
+                    ..
+                } => Ok(Some(is_space_empty_unlocked(space_dir, options)?)),
+                crate::move_gate::MoveState::Active { frozen: true, .. }
+                | crate::move_gate::MoveState::ImportInProgress { frozen: true, .. } => {
+                    Err(StoreError::Frozen)
+                }
+                crate::move_gate::MoveState::ImportInProgress {
+                    frozen: false,
+                    move_id: None,
+                    ..
+                } if attempt == 0 => Ok(None),
+                crate::move_gate::MoveState::ImportInProgress { move_id: None, .. } => {
+                    Err(StoreError::Busy)
+                }
+                crate::move_gate::MoveState::Active {
+                    move_id: Some(_), ..
+                }
+                | crate::move_gate::MoveState::ImportInProgress {
+                    move_id: Some(_), ..
+                }
+                | crate::move_gate::MoveState::TargetPreSwitch { .. }
+                | crate::move_gate::MoveState::Retired { .. } => Err(StoreError::Conflict {
+                    current: Some("move.json".to_owned()),
+                }),
+            }
+        })();
+        drop(existing_lock);
+        match step? {
+            None => {
+                // Crashed non-move archive import: take exclusive `move.lock`, re-verify
+                // `move.json` is still absent, clean up the interrupted import, and re-probe.
+                let _excl = crate::move_state::lock_space_exclusive(space_dir, timeout)?;
+                let _turn = crate::limit::enter(limit, timeout)?;
+                if std::fs::symlink_metadata(space_dir.join(crate::move_state::MOVE_FILE)).is_ok() {
+                    return Err(StoreError::Conflict {
+                        current: Some("move.json".to_owned()),
+                    });
+                }
+                crate::archive::checks::cleanup_interrupted_import_locked(
+                    space_dir, space, options, None, None, verifier,
+                )?;
+                attempt += 1;
+                continue;
+            }
+            Some(empty) => {
+                if !had_lock && space_dir.join("move.lock").exists() && attempt == 0 {
+                    attempt += 1;
+                    continue;
+                }
+                return Ok(empty);
+            }
+        }
+    }
+}
+
+/// Check emptiness of `space_dir`'s SQLite document and memory stores while the caller already
+/// holds `move.lock` (shared or exclusive) and a `ConnectionLimit` turn.
+pub(crate) fn is_space_empty_unlocked(
+    space_dir: &Path,
+    options: StoreOptions,
+) -> Result<bool, StoreError> {
+    let timeout = Duration::from_millis(options.lock_timeout_ms);
+    let store_dir = space_dir.join(STORE_DIR);
+    let store_path = store_dir.join(DATABASE_FILE);
+    if is_file_checked(&store_path)? {
+        let conn = open_readonly(&store_path, timeout)?;
+        let has_changes: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'changes')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        if has_changes && !is_store_tx_empty(&conn).map_err(StoreError::from)? {
+            return Ok(false);
+        }
+    }
+    let mem_path = store_dir.join(MEMORY_FILE);
+    Ok(!is_file_checked(&mem_path)? || is_memory_empty(&mem_path, options)?)
 }
 
 /// Path helper used by `admin.rs`.

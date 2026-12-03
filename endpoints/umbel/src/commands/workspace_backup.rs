@@ -19,7 +19,9 @@ use super::backup_files::{
     refusal, undo,
 };
 use super::store_backup::{SpaceCopy, copy_space, destination};
-use super::store_restore::{memory_keys, occupied, plan_space, read_manifest, restore_warnings};
+use super::store_restore::{
+    has_store_files, memory_keys, occupied, plan_space, read_manifest, restore_warnings,
+};
 use super::{Builtin, blocking, returns_object};
 use crate::doctor::CheckStatus;
 use crate::store::{Hub, codes, command_error};
@@ -109,7 +111,7 @@ fn kind_of(relative: &Path) -> Option<&'static str> {
         | ["locks", ..]
         | ["cache", ..]
         | ["keys", ..]
-        | ["spaces", _, "projection.lock"] => None,
+        | ["spaces", _, "projection.lock" | "move.lock" | "handle.lock"] => None,
         ["journal.jsonl"] => Some("journal"),
         ["journal", name] if crate::journal::parse_segment_name(name).is_some() => Some("journal"),
         ["projection.pending"] | ["spaces", _, "pending", _] => Some("pending"),
@@ -168,6 +170,43 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), CommandError> {
     let mut input = fs::File::open(from).map_err(|e| io_error(from, e))?;
     std::io::copy(&mut input, &mut out).map_err(|e| io_error(to, e))?;
     Ok(())
+}
+
+/// Copy a move/freeze marker file (`move.json` or `frozen.json`) without following symlinks,
+/// refusing non-regular files with `STORE_CORRUPT`. Returns `Ok(true)` when copied, `Ok(false)`
+/// when the marker file is absent.
+fn copy_marker_nofollow(from: &Path, to: &Path) -> Result<bool, CommandError> {
+    match fs::symlink_metadata(from) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => {
+            return Err(command_error(&umbel_store::StoreError::Corrupt(format!(
+                "{} is not a regular file",
+                from.display()
+            ))));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(io_error(from, err)),
+    }
+    let display = from
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("marker");
+    let mut input = crate::archive::open_regular_nofollow(from, display).map_err(|_| {
+        command_error(&umbel_store::StoreError::Corrupt(format!(
+            "{} is not a regular file",
+            from.display()
+        )))
+    })?;
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut out = options.open(to).map_err(|e| io_error(to, e))?;
+    std::io::copy(&mut input, &mut out).map_err(|e| io_error(to, e))?;
+    Ok(true)
 }
 
 fn backup(
@@ -257,40 +296,181 @@ fn write_backup(
             }
         }
     }
+    // Collect any undeclared space directories that carry `move.json` or `frozen.json` (checked
+    // via `symlink_metadata` independently of file type so even a lone symlinked marker reaches
+    // `copy_marker_nofollow` and is refused with `STORE_CORRUPT`, D240) while keeping undeclared
+    // store payloads excluded.
+    let mut undeclared_marker_spaces: BTreeSet<String> = BTreeSet::new();
     for relative in &everything {
         if let Some(kind @ ("shared" | "usage" | "state")) = kind_of(relative) {
+            // D240: `spaces/<space>/move.json` and `frozen.json` are copied below under each
+            // space's shared `move.lock` paired with its SQLite backup cut, never unlocked here.
+            if let Some(["spaces", _, "move.json" | "frozen.json"]) = relative
+                .components()
+                .map(|c| c.as_os_str().to_str())
+                .collect::<Option<Vec<_>>>()
+                .as_deref()
+            {
+                continue;
+            }
             copy(relative, kind)?;
         }
     }
-    // Each declared space's stores, as store-backup copies them.
-    let mut memory_spaces = Vec::new();
-    let mut spaces = Vec::new();
-    for space in &workspace.config().spaces {
-        let dir = layout.space_state_dir(&space.id);
-        // A space with any store on disk: a space that holds only memory has no store.sqlite3
-        // until its stores are opened, which the copy does.
-        if occupied(&dir).is_none() {
+    for entry in fs::read_dir(layout.space_states_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
             continue;
         }
-        let base = format!("spaces/{}", space.id);
-        let SpaceCopy {
-            files: copied,
-            memory,
-        } = copy_space(stores, space.id.as_str(), &target.join(&base))?;
-        for (name, file) in copied {
-            let kind = if name == "store.sqlite3" {
-                "store"
-            } else if name == umbel_store_embedded::MEMORY_FILE {
-                "memory"
-            } else {
-                "index"
-            };
-            files.push((format!("{base}/{name}"), kind, file));
+        let space_name = entry.file_name().to_string_lossy().into_owned();
+        if workspace.has_space(&space_name) {
+            continue;
         }
-        if memory {
-            memory_spaces.push(space.id.to_string());
+        let path = entry.path();
+        if fs::symlink_metadata(path.join("move.json")).is_ok()
+            || fs::symlink_metadata(path.join("frozen.json")).is_ok()
+        {
+            undeclared_marker_spaces.insert(space_name);
         }
-        spaces.push(space.id.to_string());
+    }
+    // Each declared space's stores, as store-backup copies them, paired with its `move.json` /
+    // `frozen.json` markers under one uninterrupted shared `move.lock` per space (D240).
+    let mut memory_spaces = Vec::new();
+    let mut spaces = Vec::new();
+    let move_lock_timeout =
+        std::time::Duration::from_millis(workspace.config().store.lock_timeout_ms);
+    let map_backup_lock_err = |space_name: &str, err: umbel_store::StoreError| match err {
+        umbel_store::StoreError::Busy => CommandError::new(
+            codes::SPACE_MOVING,
+            format!("space `{space_name}` is currently moving or busy"),
+        )
+        .with_suggestion("Retry `workspace-backup` once the move finishes or aborts.")
+        .with_retryable(true),
+        other => command_error(&other),
+    };
+    let store_opts = umbel_store_embedded::StoreOptions {
+        lock_timeout_ms: workspace.config().store.lock_timeout_ms,
+    };
+    for space in &workspace.config().spaces {
+        let dir = layout.space_state_dir(&space.id);
+        if !dir.exists() {
+            continue;
+        }
+        // D240: refuse transitioning `move.json` (`copying`, `verified`, `aborted`, `retiring`)
+        // BEFORE running reconciliation or opening stores so `workspace-backup` can never switch
+        // a `verified` target or advance an in-flight move.
+        let pre_probe = umbel_store_embedded::read_embedded_fast_probe_with_limit(
+            &dir,
+            store_opts,
+            Some(workspace.connection_limit()),
+        )
+        .map_err(|err| map_backup_lock_err(space.id.as_str(), err))?;
+        if pre_probe.move_file_transitioning {
+            return Err(map_backup_lock_err(
+                space.id.as_str(),
+                umbel_store::StoreError::Busy,
+            ));
+        }
+        // Complete any pending non-transitioning move reconciliation (e.g., `switched -> retired`
+        // CAS) AND any crashed `meta.import_in_progress` recovery BEFORE taking shared `move.lock`,
+        // using backup-safe paths that refuse transitioning states (`copying`, `verified`,
+        // `aborted`, `retiring`) UNDER the lock authorizing each mutation (D240).
+        let has_move_evidence = pre_probe.retired
+            || pre_probe.frozen
+            || pre_probe.move_record_json.is_some()
+            || pre_probe
+                .doc_store_id
+                .as_deref()
+                .or(pre_probe.move_file_store_id.as_deref())
+                .is_some_and(|s| crate::moves::record::parse_move_bound_store_id(s).is_some());
+        if has_store_files(&dir).is_some()
+            && (crate::backends::has_backend_config(workspace.config()) || has_move_evidence)
+        {
+            match stores.reconcile_space_for_backup(space.id.as_str()) {
+                Ok(()) => {}
+                Err(crate::moves::MoveError::Moved { .. }) => {}
+                Err(crate::moves::MoveError::Store(umbel_store::StoreError::Busy)) => {
+                    return Err(map_backup_lock_err(
+                        space.id.as_str(),
+                        umbel_store::StoreError::Busy,
+                    ));
+                }
+                Err(err) => {
+                    return Err(crate::moves::move_error_to_command_error(&err, true));
+                }
+            }
+        }
+        if has_store_files(&dir).is_some() {
+            let verifier = crate::store::embedded::build_move_record_verifier(
+                workspace.config().clone(),
+                workspace.root().to_path_buf(),
+            );
+            umbel_store_embedded::recover_import_only_for_backup(
+                &dir,
+                space.id.as_str(),
+                store_opts,
+                Some(workspace.connection_limit()),
+                Some(&verifier),
+            )
+            .map_err(|err| map_backup_lock_err(space.id.as_str(), err))?;
+        }
+        let _move_guard = umbel_store_embedded::lock_space_for_backup(&dir, move_lock_timeout)
+            .map_err(|err| map_backup_lock_err(space.id.as_str(), err))?;
+        // Re-check store presence under `_move_guard` so a retirement completed just before
+        // locking is copied as a tombstone marker only.
+        if has_store_files(&dir).is_some() {
+            let base = format!("spaces/{}", space.id);
+            let SpaceCopy {
+                files: copied,
+                memory,
+            } = copy_space(stores, space.id.as_str(), &target.join(&base), &_move_guard)?;
+            for (name, file) in copied {
+                let kind = if name == "store.sqlite3" {
+                    "store"
+                } else if name == umbel_store_embedded::MEMORY_FILE {
+                    "memory"
+                } else {
+                    "index"
+                };
+                files.push((format!("{base}/{name}"), kind, file));
+            }
+            if memory {
+                memory_spaces.push(space.id.to_string());
+            }
+            spaces.push(space.id.to_string());
+        }
+        for marker in ["move.json", "frozen.json"] {
+            let marker_path = dir.join(marker);
+            if let Ok(rel) = marker_path.strip_prefix(&state) {
+                let name = format!("state/{}", slash(rel));
+                let to = target.join(&name);
+                if copy_marker_nofollow(&marker_path, &to)? {
+                    files.push((name, "state", to));
+                }
+            }
+        }
+    }
+    // Preserve move tombstones/freeze markers for undeclared space directories under shared
+    // `move.lock` while keeping undeclared store payloads excluded (D240).
+    for space_name in &undeclared_marker_spaces {
+        let dir = layout.space_states_dir().join(space_name);
+        if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_dir()) {
+            continue;
+        }
+        let _move_guard = umbel_store_embedded::lock_space_for_backup(&dir, move_lock_timeout)
+            .map_err(|err| map_backup_lock_err(space_name, err))?;
+        for marker in ["move.json", "frozen.json"] {
+            let marker_path = dir.join(marker);
+            if let Ok(rel) = marker_path.strip_prefix(&state) {
+                let name = format!("state/{}", slash(rel));
+                let to = target.join(&name);
+                if copy_marker_nofollow(&marker_path, &to)? {
+                    files.push((name, "state", to));
+                }
+            }
+        }
     }
     // A space directory the configuration no longer declares: its events and cursors are copied,
     // its stores are not (no host opens them), and the backup says so.
@@ -300,8 +480,13 @@ fn write_backup(
         .flatten()
         .flatten()
     {
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if entry.path().join("store").is_dir() && !workspace.has_space(&name) {
+        if fs::symlink_metadata(entry.path().join("store")).is_ok_and(|m| m.file_type().is_dir())
+            && !workspace.has_space(&name)
+        {
             undeclared.push(name);
         }
     }
@@ -512,6 +697,7 @@ fn restore(
     let mut spaces = BTreeSet::new();
     let mut journal = false;
     let mut seen = BTreeSet::new();
+    let mut marker_only_spaces = BTreeSet::new();
     for entry in files {
         let (name, bytes, sha256) = manifest_file(entry)
             .ok_or_else(|| damaged("manifest.json", "has a malformed file entry"))?;
@@ -535,11 +721,36 @@ fn restore(
         // would put among the key files (`state/Keys/…`) is refused as they are.
         let kind = kind_of(Path::new(relative));
         // A space's events and cursors go back only into a space the workspace declares.
-        if let Some(space) = relative
-            .strip_prefix("spaces/")
-            .and_then(|rest| rest.split('/').next())
+        // Marker-only entries (`state/spaces/<space>/move.json` or `frozen.json`) may belong to
+        // a retired undeclared space (D240) and round-trip without requiring declaration.
+        let rel_parts: Vec<&str> = Path::new(relative)
+            .components()
+            .filter_map(|c| c.as_os_str().to_str())
+            .collect();
+        if rel_parts
+            .first()
+            .is_some_and(|first| first.eq_ignore_ascii_case("spaces"))
         {
-            spaces.insert(space.to_owned());
+            if rel_parts[0] != "spaces" {
+                return Err(damaged(name, "is a file a workspace backup never holds"));
+            }
+            match rel_parts.as_slice() {
+                ["spaces", space, "move.json" | "frozen.json"] => {
+                    marker_only_spaces.insert((*space).to_owned());
+                }
+                ["spaces", _, tail]
+                    if tail.eq_ignore_ascii_case("move.json")
+                        || tail.eq_ignore_ascii_case("frozen.json") =>
+                {
+                    return Err(damaged(name, "is a file a workspace backup never holds"));
+                }
+                ["spaces", space, ..] => {
+                    spaces.insert((*space).to_owned());
+                }
+                _ => {
+                    return Err(damaged(name, "is a file a workspace backup never holds"));
+                }
+            }
         }
         if kind.is_none()
             || kind_of(Path::new(&relative.to_lowercase())) != kind
@@ -568,6 +779,22 @@ fn restore(
             bytes,
             sha256: sha256.to_owned(),
         });
+    }
+    let mut marker_only_ids = Vec::new();
+    for space in &marker_only_spaces {
+        if spaces.contains(space) {
+            continue;
+        }
+        let id = SpaceId::parse(space).map_err(|e| damaged(space, &e.to_string()))?;
+        let dir = layout.space_state_dir(&id);
+        if let Some(present) = occupied(&dir) {
+            return Err(refusal(
+                codes::STORE_RESTORE_NOT_EMPTY,
+                format!("{} already exists", present.display()),
+                "A workspace restore writes only into a workspace that holds none of what it restores: restore into a new workspace, or move state/ aside (keep state/keys/ and each memory.keys).",
+            ));
+        }
+        marker_only_ids.push(id);
     }
     let mut ids = Vec::new();
     for space in &spaces {
@@ -606,6 +833,9 @@ fn restore(
     let lock = workspace.lock().map_err(|e| e.to_command_error())?;
     let timeout_ms = workspace.config().journal.lock_timeout_ms;
     let mut lock_ids: BTreeSet<SpaceId> = ids.iter().map(|(id, _)| id.clone()).collect();
+    for id in &marker_only_ids {
+        lock_ids.insert(id.clone());
+    }
     if journal {
         for space in workspace.spaces() {
             lock_ids.insert(space.id.clone());
@@ -616,9 +846,9 @@ fn restore(
     for id in &lock_ids {
         space_locks.push(lock_space(&log, id, timeout_ms)?);
     }
-    // Re-check destination state under lock so a concurrent rotation or store creation cannot slip
-    // between pre-flight checks and placement.
-    for (id, _) in &ids {
+    // Re-check destination state under lock (including marker-only spaces, D240) so a concurrent
+    // rotation or store creation cannot slip between pre-flight checks and placement.
+    for id in ids.iter().map(|(id, _)| id).chain(marker_only_ids.iter()) {
         let dir = layout.space_state_dir(id);
         if let Some(present) = occupied(&dir) {
             return Err(refusal(
@@ -941,6 +1171,10 @@ mod tests {
             ("shared/person.sqlite3", Some("shared")),
             ("usage/usage.sqlite3", Some("usage")),
             ("spaces/main/records/eval.json", Some("state")),
+            ("spaces/main/move.json", Some("state")),
+            ("spaces/main/frozen.json", Some("state")),
+            ("spaces/main/move.lock", None),
+            ("spaces/main/handle.lock", None),
             ("lock", None),
             ("keys/http.token", None),
             ("spaces/main/events.idx", None),
@@ -954,5 +1188,77 @@ mod tests {
         ] {
             assert_eq!(kind_of(Path::new(path)), kind, "{path}");
         }
+    }
+
+    #[test]
+    fn workspace_backup_refuses_transitioning_move_json_with_retryable_space_moving() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("umbel.toml"),
+            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
+        )
+        .expect("write umbel.toml");
+        let ws = Arc::new(Workspace::open(dir.path()).expect("open ws"));
+        let stores: Hub = Arc::new(crate::store::Stores::new(Arc::clone(&ws)));
+        let space_dir = ws
+            .layout()
+            .space_state_dir(&SpaceId::parse("main").unwrap());
+        fs::create_dir_all(&space_dir).expect("mkdir space");
+        fs::write(
+            space_dir.join("move.json"),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "state": "copying",
+                "moveId": "mv-bk-1",
+                "storeId": "mv:mv-bk-1:aaaa",
+                "moveRecord": "{}"
+            }))
+            .unwrap(),
+        )
+        .expect("write copying move.json");
+
+        let err = backup(&ws, &stores, "backups/b1", "2026-12-01T00:00:00.000Z")
+            .expect_err("workspace-backup must refuse transitioning move.json");
+        assert_eq!(err.code, codes::SPACE_MOVING);
+        assert_eq!(err.retryable, Some(true));
+        assert!(!dir.path().join("backups/b1").exists());
+    }
+
+    #[test]
+    fn workspace_backup_copies_retired_move_json_without_opening_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("umbel.toml"),
+            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
+        )
+        .expect("write umbel.toml");
+        let ws = Arc::new(Workspace::open(dir.path()).expect("open ws"));
+        let stores: Hub = Arc::new(crate::store::Stores::new(Arc::clone(&ws)));
+        let space_dir = ws
+            .layout()
+            .space_state_dir(&SpaceId::parse("main").unwrap());
+        fs::create_dir_all(&space_dir).expect("mkdir space");
+        fs::write(
+            space_dir.join("move.json"),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "state": "retired",
+                "moveId": "mv-bk-2",
+                "targetBackend": "pg1",
+                "retiredAt": "2026-12-01T00:01:00.000Z",
+                "aborted": false
+            }))
+            .unwrap(),
+        )
+        .expect("write retired move.json");
+
+        let res = backup(&ws, &stores, "backups/b2", "2026-12-01T00:02:00.000Z")
+            .expect("workspace-backup must copy retired move.json cleanly");
+        assert!(
+            dir.path()
+                .join("backups/b2/state/spaces/main/move.json")
+                .is_file()
+        );
+        assert_eq!(res["spaces"], json!([]));
     }
 }

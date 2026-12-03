@@ -375,12 +375,29 @@ pub(crate) async fn run_archive(
             BackendKind::Embedded => {
                 #[cfg(feature = "store-embedded")]
                 {
+                    crate::commands::refuse_if_embedded_move_json(
+                        &ws_blocking,
+                        &space_blocking,
+                    )?;
+                    stores_blocking
+                        .check_peer_backends_not_moving_for_restore(space_blocking.as_str())
+                        .map_err(|err| crate::moves::move_error_to_command_error(&err, true))?;
                     let space_dir = ws_blocking.layout().space_state_dir(&space_blocking);
                     let opts = umbel_store_embedded::StoreOptions {
                         lock_timeout_ms: ws_blocking.config().store.lock_timeout_ms,
                     };
-                    if !umbel_store_embedded::is_space_empty_readonly(&space_dir, opts)
-                        .map_err(|e| command_error(&e))?
+                    let verifier = crate::store::embedded::build_move_record_verifier(
+                        ws_blocking.config().clone(),
+                        ws_blocking.root().to_path_buf(),
+                    );
+                    if !umbel_store_embedded::is_space_empty_for_restore_with(
+                        &space_dir,
+                        space_blocking.as_str(),
+                        opts,
+                        Some(ws_blocking.connection_limit()),
+                        Some(&verifier),
+                    )
+                    .map_err(|e| map_embedded_restore_err(&ws_blocking, &space_blocking, e))?
                     {
                         return Err(restore_invalid(
                             format!("target space `{space_blocking}` is not empty"),
@@ -407,12 +424,30 @@ pub(crate) async fn run_archive(
         )?;
 
         // 4. Either bind pending memory rows on PostgreSQL, or open the target space and stream
-        //    the verified archive into the transactional backend importer.
+        //    the verified archive into the transactional backend importer. For embedded targets,
+        //    use the restore-specific admission path that checks `move.json` absence and emptiness
+        //    under `move.lock` without ever running move reconciliation (D240).
         let opened = match pre_opened {
             Some(opened) => opened,
-            None => stores_blocking
-                .space(space_blocking.as_str())
-                .map_err(|e| command_error(&e))?,
+            None => match target_kind {
+                BackendKind::Embedded => {
+                    #[cfg(feature = "store-embedded")]
+                    {
+                        stores_blocking
+                            .embedded_space_for_restore(space_blocking.as_str())
+                            .map_err(|e| map_embedded_restore_err(&ws_blocking, &space_blocking, e))?
+                    }
+                    #[cfg(not(feature = "store-embedded"))]
+                    {
+                        stores_blocking
+                            .space(space_blocking.as_str())
+                            .map_err(|e| command_error(&e))?
+                    }
+                }
+                BackendKind::Postgres => stores_blocking
+                    .space(space_blocking.as_str())
+                    .map_err(|e| command_error(&e))?,
+            },
         };
 
         let (
@@ -758,8 +793,36 @@ fn import_prepared_streaming(
     }
 }
 
+#[cfg(feature = "store-embedded")]
+fn map_embedded_restore_err(
+    workspace: &Workspace,
+    space: &SpaceId,
+    err: StoreError,
+) -> CommandError {
+    if matches!(
+        err,
+        StoreError::Conflict {
+            current: Some(ref cur),
+        } if cur == "move.json"
+    ) && let Err(move_err) = crate::commands::refuse_if_embedded_move_json(workspace, space)
+    {
+        return move_err;
+    }
+    map_import_error(err)
+}
+
 fn map_import_error(err: StoreError) -> CommandError {
     match err {
+        StoreError::Conflict {
+            current: Some(ref cur),
+        } if cur == "move.json" => CommandError::new(
+            crate::store::codes::STORE_RESTORE_NOT_EMPTY,
+            "target space carries move state (`move.json`)".to_owned(),
+        )
+        .with_suggestion(
+            "This space carries move state (`move.json`); finish or abort the move with `store-move` before restoring.",
+        )
+        .with_retryable(false),
         StoreError::Conflict { current } => restore_invalid(
             current.unwrap_or_else(|| "target space is not empty".to_owned()),
             None,

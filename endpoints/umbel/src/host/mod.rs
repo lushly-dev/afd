@@ -391,9 +391,10 @@ impl HostBuilder {
             Arc::new(OnceLock::new());
         let plan_cell: Arc<OnceLock<surfaces::FirstClassPlan>> = Arc::new(OnceLock::new());
         let loaded_cell: Arc<OnceLock<Arc<LoadedPlugins>>> = Arc::new(OnceLock::new());
-        let stores: Hub = Arc::new(Stores::new_with_read_only(
+        let stores: Hub = Arc::new(Stores::with_read_only_and_clock(
             Arc::clone(&workspace),
             self.read_only_state,
+            self.clock.clone(),
         ));
         crate::backends::state::check_single_mode_markers(&workspace)?;
         if workspace.is_shared_deployment() && self.journal.is_some() {

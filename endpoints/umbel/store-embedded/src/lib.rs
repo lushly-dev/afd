@@ -95,7 +95,12 @@ pub use memory::{
 };
 
 #[cfg(feature = "store")]
-pub use archive::{EmbeddedImportReport, is_space_empty_readonly, is_space_empty_readonly_with};
+pub use archive::checks::recover_import_only_for_backup;
+#[cfg(feature = "store")]
+pub use archive::{
+    EmbeddedImportReport, is_space_empty_for_restore_with, is_space_empty_readonly,
+    is_space_empty_readonly_with,
+};
 #[cfg(feature = "store")]
 pub use move_aux::{export_embedded_move_aux, import_embedded_move_aux_for_move};
 #[cfg(feature = "store")]
@@ -103,12 +108,16 @@ pub use move_retire::{
     resume_embedded_retire, retire_embedded_space_dir_with_record, thaw_embedded_space_dir_checked,
 };
 #[cfg(feature = "store")]
-pub use move_state::{SpaceBackupGuard, lock_space_for_backup};
+pub use move_state::{
+    SpaceBackupGuard, SpacePhysicalRestoreGuard, lock_space_for_backup,
+    lock_space_for_physical_restore,
+};
 #[cfg(feature = "store")]
 pub use move_target::{
-    EmbeddedMoveState, compute_embedded_move_content_digest, inspect_embedded_move_state,
-    inspect_embedded_move_state_with_limit, prepare_embedded_move_target,
-    prepare_embedded_move_target_with, read_embedded_graph_applied,
+    EmbeddedFastProbe, EmbeddedMoveState, compute_embedded_move_content_digest,
+    inspect_embedded_move_state, inspect_embedded_move_state_with_limit,
+    prepare_embedded_move_target, prepare_embedded_move_target_with,
+    read_embedded_fast_probe_with_limit, read_embedded_graph_applied,
     read_embedded_memory_store_id_fast, read_embedded_store_binding_fast,
     read_embedded_store_id_fast, set_embedded_graph_applied_for_move,
     transition_embedded_move_record_cas, transition_embedded_move_record_cas_with,
