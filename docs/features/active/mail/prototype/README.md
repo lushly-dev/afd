@@ -7,7 +7,7 @@ asks for before any specification is written. They are not the engine.
 | --- | --- | --- |
 | [`census.py`](census.py) | 0.1 and 0.2: counts from a real mailbox, and what the provider offers | Run on the owner's iCloud account 2026-11-10 and Gmail account 2026-11-11 |
 | [`store-bench/`](store-bench/src/main.rs) | 0.3: a local store at mailbox size | Run with a default shape and with the iCloud census's shape; every threshold met |
-| [`gmail_probe.py`](gmail_probe.py) | The engine's step B0: what Gmail's API does, read-only | Run on the owner's Gmail account 2026-11-24, and again 2026-12-01: the refresh token was refused after 183 hours |
+| [`gmail_probe.py`](gmail_probe.py) | The engine's step B0: what Gmail's API does (read-only by default, plus opt-in `write-probe`) | Read-only run on the owner's Gmail account 2026-11-24 and 2026-12-01 (refresh token refused after 183 hours); opt-in `write-probe` ready offline, awaiting live run on the machine holding the OAuth client file |
 
 ## The census
 
@@ -146,25 +146,58 @@ It signs in to one Gmail account with the person's own OAuth client and reads it
 Gmail API, then writes a file of counts. Python 3.10 or later, standard library only.
 
 ```sh
-# Once. Opens the system browser and receives Google's answer on a loopback port.
-# This starts the refresh token's clock.
+# Read-only (default): opens the system browser and receives Google's answer on a loopback port.
+# This starts the refresh token's clock in ~/.config/loam-mail/gmail-probe-token.json.
 python3 gmail_probe.py signin --client-file ~/.config/loam-mail/gmail-client.json
 # Then, and again seven days or more after signing in:
 python3 gmail_probe.py probe --client-file ~/.config/loam-mail/gmail-client.json --out gmail-probe.results.json
+
+# Opt-in write probe (owner approved 2026-12-03 UTC): uses a separate write token file by default
+# (~/.config/loam-mail/gmail-probe-write-token.json) and requests only allowlisted scopes.
+python3 gmail_probe.py signin --scopes modify,send --client-file ~/.config/loam-mail/gmail-client.json
+python3 gmail_probe.py write-probe --client-file ~/.config/loam-mail/gmail-client.json \
+    --message-id <id> --label <label-id-or-name> --probe-trash --send-to-self \
+    --out gmail-write-probe.results.json
 ```
 
-**The client.** A Desktop app client from Google's console, in a project whose consent screen is
-in testing status with the owner as a test user and `gmail.readonly` among its scopes. The client
-file and the token file (by default `~/.config/loam-mail/gmail-probe-token.json`, readable by the
-user alone) are read from disk, never from arguments. Signing in again over a kept token needs
-`--replace`, because it restarts the clock the second run measures. The probe makes its own folder
-private; a folder named with `--token-file` that others can open is refused before the browser
-opens.
+**The client.** A Desktop app client from Google's console. On 2026-12-03 UTC the owner decided to
+move the personal client from testing status to production (unverified, within Google's 100-user
+cap) to avoid the seven-day refresh-token expiry; whether tokens outlive seven days there remains to
+be verified on a live run. The client file and token files (`gmail-probe-token.json` for read-only,
+`gmail-probe-write-token.json` for write scopes, readable by the user alone) are read from disk,
+never from arguments. Signing in again over a kept token needs `--replace`, because it restarts the
+clock the second run measures. The probe makes its own folder private; a folder named with
+`--token-file` that others can open is refused before the browser opens.
 
-**What it cannot change.** It asks for `gmail.readonly` alone and refuses a grant of more. Its HTTP
-layer refuses any request to the Gmail API's host that is not a `GET` of the API, and any other
-request but a `POST` to Google's token endpoint, before it is sent. A client file that names a
-sign-in or token address other than Google's is refused, since the secret is sent there.
+**What it cannot change.** By default (`signin` and `probe`) it asks for `gmail.readonly` alone and
+refuses a grant of more, and its HTTP layer refuses any request to the Gmail API's host that is not
+a `GET` of the API and any other request but a `POST` to Google's token endpoint, before it is
+sent. A client file that names a sign-in or token address other than Google's is refused, since the
+secret is sent there.
+
+**The opt-in write probe (`write-probe`).** `signin --scopes` accepts only comma-separated names
+from `readonly`, `modify` (`gmail.modify`), and `send` (`gmail.send`) — never `mail.google.com/` —
+and still refuses any grant that does not match the exact scopes asked. `write-probe` constructs a
+per-run HTTP write allowlist limited to the exact endpoints enabled by its flags:
+
+- `--label <id-or-name>` with `--message-id <id>`: resolves the label, refuses protected system
+  labels (`INBOX`, `TRASH`, `SPAM`, `SENT`, `DRAFT`, `CHAT`), toggles the label via
+  `messages.modify`, checks `format=minimal`, and restores it in a `finally` block (including after
+  a dropped connection or 5xx on the forward call, falling back to restoring the exact starting
+  label set if Gmail altered sibling labels), recording `ended_as_started`.
+- `--probe-trash` with `--message-id <id>`: refuses messages already in `TRASH`, `SPAM`, `SENT`, or
+  `DRAFT`; tests `messages.batchModify` adding `TRASH` (the HTTP allowlist inspects the JSON body
+  and refuses any `ids` other than `[<id>]`), records which system labels were added/removed and
+  whether user labels stayed intact, and restores via `batchModify` (falling back to `untrash` +
+  `modify` if needed). If `batchModify` returns `400`, it probes `messages.trash` +
+  `messages.untrash` so one run answers both paths.
+- `--send-to-self`: reads `profile.emailAddress` and sends one clearly marked probe message only to
+  the account's own address (`messages.send`, never retried on error so it cannot duplicate mail),
+  then verifies via `messages.get` (`format=minimal`) and `messages.list` (`labelIds=SENT`) whether
+  the sent copy appears in `SENT` without an append. Use `--scopes modify,send` or `--scopes
+  readonly,send` so `profile` and `SENT` can be read.
+- Permanent delete endpoints (`DELETE`, `messages.delete`, `messages.batchDelete`) are never
+  allowlisted. Scope refusals (`403`) are recorded cleanly as observations without mutating mail.
 
 **What it answers.** The calls and the quota a sync spends, from Google's published cost of each
 method, since Gmail does not report one, and the rate listing and fetching reach (`--workers`
@@ -182,9 +215,10 @@ record and exit 4. An outage, a rate limit or an answer that cannot be read at t
 says nothing about the token: it exits 5 and records nothing. A failure after a good refresh
 writes what was learned, with `complete: false`, and exits 5.
 
-**What it leaves for later.** Which scopes a label change and a send need, whether a batch label
-change moves mail to trash, and whether a sent message lands in Sent without an append. Each
-changes the mailbox and waits for the owner's approval and the wider scopes.
+**What still awaits the live run.** Running `write-probe` on the owner's account (on the machine
+holding `~/.config/loam-mail/gmail-client.json`) to record live answers for label-change scope,
+`batchModify` to `TRASH`, and `messages.send` landing in `SENT`, plus checking >7-day refresh-token
+persistence once the OAuth client is switched to production in Google Cloud Console.
 
 **What it writes.** Counts, timings, status codes and error reasons. No address, subject, label
 name, message id, thread id or token.
@@ -218,7 +252,8 @@ been expired or revoked." The probe exited 4, read nothing more and wrote
 say whether the token expired or was revoked; it matches
 [Google's documented seven-day limit](https://developers.google.com/identity/protocols/oauth2#expiration)
 for a client in testing status. The engine reports such a refusal as `SIGN_IN_REQUIRED`
-(section 5.5); whether to put the client in production is the owner's decision.
+(section 5.5); on 2026-12-03 UTC the owner decided to move the personal client to production
+(unverified) to avoid weekly expiry.
 
 ## The store measurement
 
@@ -268,9 +303,13 @@ python3 -m unittest test_census test_gmail_probe -v
 ```
 
 The probe's tests run it against a fake Gmail API, a fake token endpoint and a fake browser on
-127.0.0.1: the sign-in with PKCE and its state, a broader grant refused and not kept, the read-only
-guard, the private token file, outages told apart from an expired token, rate limits retried,
-history too old, the large-message search, and no address, subject, label name, id or token in
+127.0.0.1: the sign-in with PKCE and its state (both read-only and `--scopes modify,send`, with
+separate default token files), a broader or partial grant refused and not kept, the read-only guard
+and the per-flag `write-probe` HTTP allowlist (including single-id enforcement on `batchModify`),
+the private token file, outages told apart from an expired token, rate limits retried (and
+`messages.send` never retried), history too old, the large-message search, label toggle/restore,
+`batchModify` to `TRASH` (both `204` success and `400` fallback to `trash`/`untrash`), self-send
+`SENT` verification, `403` scope refusals, and no address, subject, label name, id or token in
 the output. The census's tests cover the fingerprints, the response splitter, the aggregation, and whole runs against a fake
 connection: an iCloud-like and a Gmail-like account, a mailbox name sent as a literal, a dropped
 connection that recovers and one that does not, a mailbox that cannot be listed or opened,

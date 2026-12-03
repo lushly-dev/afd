@@ -870,11 +870,11 @@ at a time:
 - **Labels.** The account has 14 system labels (among them `INBOX`, `SENT`, `TRASH`, `SPAM` and
   the five categories) and 2 of the owner's.
 
-Not yet probed, because each changes the mailbox and needs a wider scope and the owner's
-approval: which scope a label change and a send each need (`gmail.modify` and `gmail.send` are
-expected; not verified), whether a batch label change can move messages to trash, and whether a
-sent message is kept in the sent mailbox without an append. They wait for the owner to approve
-the wider scopes and a message to change.
+Not yet observed live, though approved by the owner on 2026-12-03 UTC and implemented offline in
+`gmail_probe.py write-probe`: which scope a label change and a send each need (`gmail.modify` and
+`gmail.send` are expected; not verified), whether a batch label change can move messages to trash,
+and whether a sent message is kept in the sent mailbox without an append. They wait for the live
+write-probe run on the machine holding the OAuth client file.
 
 The design:
 
@@ -887,8 +887,9 @@ The design:
   Anything else (no connection, a `5xx`, an answer that cannot be read) is
   `PROVIDER_UNAVAILABLE`, so an outage never reads as an expired token. By Google's
   documentation, which the second run is consistent with, a client in testing status needs a
-  sign-in at least weekly. Whether a client in production avoids that, and what Google asks
-  before `gmail.readonly` runs in production, are not verified; that choice is the owner's
+  sign-in at least weekly. On 2026-12-03 UTC the owner decided to move the personal OAuth client to
+  production (unverified, within Google's 100-user cap) to avoid weekly expiry; whether a client in
+  production avoids that in practice remains not verified until observed on a live run
   ([16](#16-for-the-owner)).
 - **Identity in a mailbox.** Gmail's message id and thread id. Labels are mailboxes; a message
   has one observation per label.
@@ -2672,9 +2673,11 @@ this fully depends on the keychain point in [3.5](#35-commands-only-a-person-may
 not verified.
 
 Still needed from the owner: the account and period of the flood for step C3. The OAuth client
-for step B0 was created in Google's console on 2026-11-22; it is in testing status, whose refresh
-token Google refused after 183 hours, so whether to put it in production, with what Google asks
-of an app reading Gmail, is the owner's decision before step B6 syncs Gmail for good. Loam's L8 comes as step B1's pull request.
+for step B0 was created in Google's console on 2026-11-22 in testing status, whose refresh token
+Google refused after 183 hours; on 2026-12-03 UTC the owner decided to move the personal client to
+production (unverified, within Google's 100-user cap) and approved widening step B0's probe to
+`gmail.modify` and `gmail.send` so the live write-probe run and step B7's Gmail sync can proceed
+(with >7-day token persistence in production still to be verified live). Loam's L8 came in step B1.
 
 ## 17. Out of scope
 
