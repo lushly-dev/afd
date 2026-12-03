@@ -3,7 +3,14 @@
 //! MAC tamper detection, and child-kill crash recovery; phase 6 step 7, #3319).
 #![allow(dead_code)] // Shared helpers wired across move test modules in Parts 5-7.
 
+mod crash;
+mod edges;
 mod lifecycle;
+mod pass2;
+mod pass2b;
+mod pass3;
+mod pass4;
+mod pass5;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
