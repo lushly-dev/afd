@@ -836,6 +836,56 @@ where
     C: GenericClient,
     F: FnMut(ArchiveItem, Option<ContentHash>) -> Result<(), StoreError>,
 {
+    stream_memory_snapshot_to_channel(
+        client,
+        s,
+        space_id,
+        keys,
+        compute_plaintext_hashes,
+        &mut |item, ph| {
+            on_item(item, ph)?;
+            Ok(None)
+        },
+        None,
+    )
+    .await
+}
+
+/// Async-channel variant of [`stream_memory_snapshot`] that optionally sends each transformed item
+/// over a bounded `tokio::sync::mpsc::Sender` using `tx.send(...).await` so backpressure yields
+/// the PostgreSQL runtime worker instead of blocking it (`#204`).
+pub(crate) async fn stream_memory_snapshot_to_channel<C, F>(
+    client: &C,
+    s: &str,
+    space_id: &str,
+    keys: &EpochKeyMap,
+    compute_plaintext_hashes: bool,
+    on_item: &mut F,
+    channel_tx: Option<&tokio::sync::mpsc::Sender<Result<Option<ArchiveItem>, StoreError>>>,
+) -> Result<(), StoreError>
+where
+    C: GenericClient,
+    F: FnMut(ArchiveItem, Option<ContentHash>) -> Result<Option<ArchiveItem>, StoreError>,
+{
+    async fn deliver<F>(
+        item: ArchiveItem,
+        plain_hash: Option<ContentHash>,
+        on_item: &mut F,
+        channel_tx: Option<&tokio::sync::mpsc::Sender<Result<Option<ArchiveItem>, StoreError>>>,
+    ) -> Result<(), StoreError>
+    where
+        F: FnMut(ArchiveItem, Option<ContentHash>) -> Result<Option<ArchiveItem>, StoreError>,
+    {
+        if let Some(out) = on_item(item, plain_hash)?
+            && let Some(tx) = channel_tx
+        {
+            tx.send(Ok(Some(out)))
+                .await
+                .map_err(|_| StoreError::Io("move copy consumer stopped early".to_owned()))?;
+        }
+        Ok(())
+    }
+
     let plan = plan_memory_snapshot(client, s, space_id, keys).await?;
 
     // 1. memory.jsonl (live versions + tombstones in canonical `(id, version)` order).
@@ -850,7 +900,7 @@ where
         )
         .await?;
         for (item, plain_hash) in items {
-            on_item(item, plain_hash)?;
+            deliver(item, plain_hash, on_item, channel_tx).await?;
         }
     }
 
@@ -858,29 +908,62 @@ where
     for chunk in plan.key_entries.chunks(MEMORY_AUX_BATCH) {
         let items = fetch_memory_keys_batch(client, s, space_id, keys, chunk).await?;
         for item in items {
-            on_item(item, None)?;
+            deliver(item, None, on_item, channel_tx).await?;
         }
     }
 
     // 3. memory-changes.jsonl in canonical `rev` order (single-pass cursor).
     let ch_query = format!("SELECT {CHANGE_SELECT} FROM {s}.memory_changes ORDER BY rev ASC");
-    scan_cursor(
-        client,
-        "umbel_mem_ch_cur",
-        &ch_query,
-        MEMORY_CURSOR_BATCH,
-        |row| {
-            let item = decode_memory_change_item(row, space_id, keys)?;
-            on_item(item, None)
-        },
-    )
-    .await?;
+    client
+        .execute(
+            &format!("DECLARE umbel_mem_ch_cur NO SCROLL CURSOR FOR {ch_query}"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let fetch_sql = format!("FETCH {MEMORY_CURSOR_BATCH} FROM umbel_mem_ch_cur");
+    let mut scan_res = Ok(());
+    loop {
+        let rows = match client.query(&fetch_sql, &[]).await {
+            Ok(r) => r,
+            Err(e) => {
+                scan_res = Err(map_pg_error(&e));
+                break;
+            }
+        };
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            match decode_memory_change_item(&row, space_id, keys) {
+                Ok(item) => {
+                    if let Err(err) = deliver(item, None, on_item, channel_tx).await {
+                        scan_res = Err(err);
+                        break;
+                    }
+                }
+                Err(err) => {
+                    scan_res = Err(err);
+                    break;
+                }
+            }
+        }
+        if scan_res.is_err() {
+            break;
+        }
+    }
+    let close_res = client
+        .execute("CLOSE umbel_mem_ch_cur", &[])
+        .await
+        .map_err(|e| map_pg_error(&e));
+    scan_res?;
+    close_res?;
 
     // 4. memory.jsonl capture erasures in canonical `(owner, key_prefix)` order.
     for chunk in plan.erasures.chunks(MEMORY_AUX_BATCH) {
         let items = fetch_memory_erasures_batch(client, s, space_id, keys, chunk).await?;
         for item in items {
-            on_item(item, None)?;
+            deliver(item, None, on_item, channel_tx).await?;
         }
     }
 
@@ -888,7 +971,7 @@ where
     for chunk in plan.receipts.chunks(MEMORY_AUX_BATCH) {
         let items = fetch_memory_receipts_batch(client, s, space_id, keys, chunk).await?;
         for item in items {
-            on_item(item, None)?;
+            deliver(item, None, on_item, channel_tx).await?;
         }
     }
 
