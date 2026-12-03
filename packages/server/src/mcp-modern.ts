@@ -780,7 +780,7 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 				throw new ProtocolError(ProtocolErrorCode.InvalidRequest, error.message, {
 					code: error.code,
 					suggestion: error.suggestion,
-					scopes: decision.forbidden,
+					scopes: error.details?.scopes ?? decision.forbidden,
 				});
 			}
 			return { tools: deps.getToolsList(bindScopeView(scoped({}, state), view)) as never };

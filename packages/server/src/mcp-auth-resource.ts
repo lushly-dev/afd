@@ -1,6 +1,7 @@
 /**
  * @fileoverview The protected resource: its URI, the audience rule, the RFC 9728 metadata and the
- * challenges that point to it (`spec/authorization.md`, M3.1, M5 and M7).
+ * challenges that point to it (`spec/authorization.md`, M3.1, M5 and M7), and the scope qualifier
+ * every published scope carries (M3.2).
  */
 
 /** The well-known suffix of protected-resource metadata (RFC 9728 3.1). */
@@ -12,6 +13,25 @@ const SCOPE_TOKEN = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
 /** Whether `scope` is one OAuth scope token (RFC 6749 3.3). */
 export function isScopeToken(scope: unknown): scope is string {
 	return typeof scope === 'string' && SCOPE_TOKEN.test(scope);
+}
+
+/** The longest scope qualifier, in characters (`spec/authorization.md`, M3.2). */
+const MAX_SCOPE_QUALIFIER_CHARS = 255;
+
+/**
+ * `qualifier` unless it is not a scope qualifier (`spec/authorization.md`, M3.2 and M3.3): 1 to
+ * 255 characters, each `%x21 / %x23-5B / %x5D-7E`. `undefined` stays `undefined`.
+ *
+ * @throws Error naming `scopeQualifier` otherwise
+ */
+export function checkScopeQualifier(qualifier: unknown): string | undefined {
+	if (qualifier === undefined) return undefined;
+	if (!isScopeToken(qualifier) || qualifier.length > MAX_SCOPE_QUALIFIER_CHARS) {
+		throw new Error(
+			`[AFD] scopeQualifier ${JSON.stringify(qualifier)} must be 1 to ${MAX_SCOPE_QUALIFIER_CHARS} OAuth scope token characters`
+		);
+	}
+	return qualifier;
 }
 
 interface UrlParts {
@@ -115,11 +135,6 @@ export function assertHttpsUrl(what: string, url: unknown): asserts url is strin
 	}
 }
 
-/** The scope tokens of `scopes`, joined by single spaces; anything else is left out. */
-function joinedTokens(scopes: readonly string[]): string {
-	return scopes.filter((scope) => isScopeToken(scope)).join(' ');
-}
-
 /** What the protected-resource metadata publishes (`spec/authorization.md`, M7 and "Options"). */
 export interface ProtectedResourceOptions {
 	/** The MCP endpoint's absolute `https` URL, with no query or fragment: the token audience. */
@@ -132,6 +147,13 @@ export interface ProtectedResourceOptions {
 	resourceName?: string;
 	/** Whether only certificate-bound tokens are accepted. Default: `false`. */
 	requireBoundTokens?: boolean;
+	/**
+	 * Prefixed to every scope the server publishes (`scopes_supported`, the 401's and 403's
+	 * `scope`, the 403's and `INSUFFICIENT_SCOPE`'s suggestion and `details.scopes`), so a client
+	 * requests exactly what it names; scope decisions inside the server stay bare. 1 to 255
+	 * characters, each `%x21 / %x23-5B / %x5D-7E`. Default: none.
+	 */
+	scopeQualifier?: string;
 }
 
 /**
@@ -146,10 +168,12 @@ export interface ProtectedResource {
 	readonly metadataUrls: readonly string[];
 	/** The request paths of {@link metadataUrls}, served without authentication. */
 	readonly metadataPaths: readonly string[];
-	/** The published scopes. */
+	/** The configured scopes, bare: the document and the challenges qualify them. */
 	readonly scopesSupported: readonly string[];
 	/** Whether only certificate-bound tokens are accepted. */
 	readonly requireBoundTokens: boolean;
+	/** The scope qualifier prefixed to every published scope, when one is configured. */
+	readonly scopeQualifier?: string;
 	/** The metadata document. Nothing else is published. */
 	document(): Record<string, unknown>;
 	/** The 401's `WWW-Authenticate` value; `error="invalid_token"` when a token was sent. */
@@ -170,11 +194,25 @@ export interface ProtectedResource {
 }
 
 /**
+ * The scope tokens of `scopes` as `resource` publishes them (`spec/authorization.md`, M5 to M7):
+ * each prefixed with its `scopeQualifier` when one is configured. Anything that is not a scope
+ * token is left out.
+ */
+export function qualifyScopes(
+	resource: Pick<ProtectedResource, 'scopeQualifier'>,
+	scopes: readonly string[]
+): string[] {
+	const qualifier = resource.scopeQualifier ?? '';
+	return scopes.filter((scope) => isScopeToken(scope)).map((scope) => `${qualifier}${scope}`);
+}
+
+/**
  * The protected-resource metadata of `options.resource`.
  *
  * @throws Error when the resource or an authorization server is not an absolute `https` URL
  *   without user information, query or fragment, no authorization server is named or one is
- *   named twice, or a published scope is not a scope token or is published twice
+ *   named twice, a published scope is not a scope token or is published twice, or the scope
+ *   qualifier is not 1 to 255 scope token characters
  */
 export function createProtectedResource(options: ProtectedResourceOptions): ProtectedResource {
 	const { resource } = options;
@@ -205,6 +243,9 @@ export function createProtectedResource(options: ProtectedResourceOptions): Prot
 		throw new Error('[AFD] resourceName must be a string');
 	}
 	const requireBoundTokens = options.requireBoundTokens === true;
+	const qualifier = checkScopeQualifier(options.scopeQualifier);
+	const qualified = { scopeQualifier: qualifier };
+	const published = qualifyScopes(qualified, scopes);
 
 	const parts = splitUrl(resource) as UrlParts;
 	const bare = `${parts.origin}${PROTECTED_RESOURCE_WELL_KNOWN}`;
@@ -217,7 +258,7 @@ export function createProtectedResource(options: ProtectedResourceOptions): Prot
 	);
 	const metadata = metadataUrls[0] as string;
 	const suggestion = (missing: readonly string[], scopeSource?: string) => {
-		const joined = joinedTokens(missing);
+		const joined = qualifyScopes(qualified, missing).join(' ');
 		const source = scopeSource ?? `a token for ${resource}`;
 		return joined
 			? `Obtain ${source} that also grants ${joined}, then retry.`
@@ -230,11 +271,12 @@ export function createProtectedResource(options: ProtectedResourceOptions): Prot
 		metadataPaths,
 		scopesSupported: Object.freeze([...scopes]),
 		requireBoundTokens,
+		...(qualifier !== undefined ? { scopeQualifier: qualifier } : {}),
 		document() {
 			return {
 				resource,
 				authorization_servers: [...servers],
-				...(scopes.length ? { scopes_supported: [...scopes] } : {}),
+				...(published.length ? { scopes_supported: [...published] } : {}),
 				bearer_methods_supported: ['header'],
 				...(resourceName !== undefined ? { resource_name: resourceName } : {}),
 				tls_client_certificate_bound_access_tokens: requireBoundTokens,
@@ -242,7 +284,7 @@ export function createProtectedResource(options: ProtectedResourceOptions): Prot
 		},
 		unauthorizedChallenge(tokenSent: boolean) {
 			let challenge = `Bearer resource_metadata="${metadata}"`;
-			if (scopes.length) challenge += `, scope="${scopes.join(' ')}"`;
+			if (published.length) challenge += `, scope="${published.join(' ')}"`;
 			if (tokenSent) challenge += ', error="invalid_token"';
 			return challenge;
 		},
@@ -253,7 +295,7 @@ export function createProtectedResource(options: ProtectedResourceOptions): Prot
 			};
 		},
 		forbiddenChallenge(missing: readonly string[]) {
-			const joined = joinedTokens(missing);
+			const joined = qualifyScopes(qualified, missing).join(' ');
 			return joined
 				? `Bearer error="insufficient_scope", scope="${joined}", resource_metadata="${metadata}"`
 				: `Bearer error="insufficient_scope", resource_metadata="${metadata}"`;

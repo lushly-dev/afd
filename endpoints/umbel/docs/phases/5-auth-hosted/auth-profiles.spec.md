@@ -32,7 +32,7 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
 
   - A2, AFD Rust: merged in [#3857](https://github.com/lushly-dev/afd/pull/3857) ([#3623](https://github.com/lushly-dev/afd/issues/3623)): `ClaimProfile`, `TokenType`, `TokenIdClaim`, `ClientIdClaim`, `ScopeClaim`, `JwtIssuer::with_profile`, `check_jws_header_for`, `check_claims_for`, `parse_scope_claim_with_qualifier`, `TokenRules::with_scope_qualifier`, `ProtectedResource::with_scope_qualifier`, all 217 `spec/authorization.json` cases enabled (`tests/auth_canary.rs` unchanged).
 
-  - A3, AFD TypeScript: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
+  - A3, AFD TypeScript: merged in [#3972](https://github.com/lushly-dev/afd/pull/3972) ([#3623](https://github.com/lushly-dev/afd/issues/3623)): `createClaimProfile`, `ClaimProfile`, `ClaimProfileOptions`, `DEFAULT_CLAIM_PROFILE`, `TokenType`, `TokenIdClaim`, `ClientIdClaim`, `ScopeClaim`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, the `qualifier` argument of `parseScopeClaim`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`, all 217 `spec/authorization.json` cases enabled.
 
   - A4, AFD Python, added by step S0: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
 

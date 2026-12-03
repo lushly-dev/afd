@@ -699,7 +699,7 @@ export class TaskRuntime {
 			throw new ProtocolError(ProtocolErrorCode.InvalidRequest, error.message, {
 				code: error.code,
 				suggestion: error.suggestion,
-				scopes: forbidden,
+				scopes: error.details?.scopes ?? forbidden,
 			});
 		};
 

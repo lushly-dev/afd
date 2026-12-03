@@ -546,15 +546,15 @@
 			]
 		},
 		"mcp.auth.claim-profiles": {
-			"status": "planned",
-			"note": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3; cases skipped by name in `authorization-cases.test.ts` and `mcp-auth-host.test.ts`)",
+			"status": "yes",
+			"note": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3; `createClaimProfile`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`)",
 			"views": {
-				"auth-profiles": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3)"
+				"auth-profiles": "([#3623](https://github.com/lushly-dev/afd/issues/3623), step A3; `createClaimProfile`, `JwtIssuer.profile`, the `profile` argument of `checkJwsHeader` and `checkClaims`, `scopeQualifier` on `TokenRulesOptions`, `ProtectedResourceOptions` and `McpAuthOptions`)"
 			},
-			"issue": "#3623",
 			"evidence": [
 				"packages/server/src/authorization-cases.test.ts",
-				"packages/server/src/mcp-auth-host.test.ts"
+				"packages/server/src/mcp-auth-host.test.ts",
+				"packages/server/src/mcp-auth-profiles.test.ts"
 			]
 		},
 		"mcp.auth.combined": {

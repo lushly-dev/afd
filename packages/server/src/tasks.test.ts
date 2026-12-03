@@ -1371,6 +1371,74 @@ describe('MCP Tasks over HTTP', () => {
 		expect(cancelOk.status).toBe(200);
 	});
 
+	it('qualifies the missing scopes tasks/get names when a scope qualifier is set (#3623)', async () => {
+		const nowSec = Math.floor(NOW_MS / 1000);
+		const qualifier = 'https://api.example.test/';
+		const cmd = defineCommand({
+			name: 'job-qualified',
+			description: 'A task needing jobs:run',
+			expose: { mcp: true },
+			task: 'required',
+			scopes: ['jobs:run'],
+			input: z.object({}),
+			handler: async () => success({}),
+		});
+		const holding = (scopes: string[]): Credentials => ({
+			issuer: 'https://issuer.test',
+			subject: 'sub-1',
+			clientId: 'cli-1',
+			scopes,
+			resource: 'https://api.example.test',
+			issuedAt: nowSec,
+			expiresAt: nowSec + 60,
+		});
+		const tokens = new Map([
+			['tok-ok', holding(['mcp:use', 'jobs:run'])],
+			['tok-narrow', holding(['mcp:use'])],
+		]);
+		const http = await listenHandler(
+			createMcpHandler({
+				name: 'qualified-scope-tasks',
+				version: '1.0.0',
+				commands: [cmd],
+				toolStrategy: 'individual',
+				clock: fixedClock(NOW_MS),
+				taskOptions: { ttlMs: TTL_MS, pollIntervalMs: 15, checkIntervalMs: 5 },
+				auth: {
+					resource: 'https://api.example.test',
+					authorizationServers: ['https://issuer.test'],
+					requiredScopes: ['mcp:use'],
+					scopeQualifier: qualifier,
+					verifier: {
+						verify: async (token) => {
+							const creds = tokens.get(token);
+							return creds
+								? { ok: true, credentials: creds }
+								: { ok: false, rule: 'invalid_token' };
+						},
+					},
+				},
+			})
+		);
+		const created = await rpc(
+			http.url,
+			'tools/call',
+			{ name: 'job-qualified', arguments: {} },
+			{ tasks: true, headers: { Authorization: 'Bearer tok-ok' } }
+		);
+		const taskId = String((created.body.result as { taskId: string }).taskId);
+		const denied = await rpc(
+			http.url,
+			'tasks/get',
+			{ taskId },
+			{ tasks: true, headers: { Authorization: 'Bearer tok-narrow' } }
+		);
+		expect(denied.body.error).toMatchObject({
+			code: -32600,
+			data: { code: 'INSUFFICIENT_SCOPE', scopes: [`${qualifier}jobs:run`] },
+		});
+	});
+
 	it('enforces maxRunning and store limits with RATE_LIMITED and supports cross-process cancel', async () => {
 		const runs = { echo: 0, wait: 0, list: 0, aborted: 0 };
 		const waitStarted = deferred();

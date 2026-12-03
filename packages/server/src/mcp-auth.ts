@@ -42,6 +42,7 @@ export type { PreDispatch } from './mcp-auth-dispatch.js';
 
 import type { TokenVerifier } from './mcp-auth-jwt.js';
 import {
+	checkScopeQualifier,
 	createProtectedResource,
 	isScopeToken,
 	type ProtectedResource,
@@ -85,6 +86,13 @@ export interface McpAuthOptions {
 	verifier: TokenVerifier;
 	/** The metadata's `scopes_supported`, and the 401's `scope`. Default: none. */
 	scopesSupported?: readonly string[];
+	/**
+	 * Prefixed to every scope the server publishes (M5 to M7): `scopes_supported`, the 401's and
+	 * 403's `scope`, the 403's and `INSUFFICIENT_SCOPE`'s suggestion and `details.scopes`. Scope
+	 * decisions inside the server (`requiredScopes`, a command's `scopes`, the `resolver`) stay
+	 * bare. Default: the verifier's `rules.scopeQualifier`; it must agree with them.
+	 */
+	scopeQualifier?: string;
 	/** The metadata's `resource_name`. Default: none. */
 	resourceName?: string;
 	/**
@@ -381,12 +389,23 @@ export function checkAuthOptions(
 			'[AFD] the verifier and auth.requireBoundTokens disagree on whether certificate-bound tokens are required'
 		);
 	}
+	// Any value supplied is checked (M3.3); only one left out takes the verifier's.
+	const scopeQualifier =
+		options.scopeQualifier === undefined
+			? rules?.scopeQualifier
+			: checkScopeQualifier(options.scopeQualifier);
+	if (rules && rules.scopeQualifier !== scopeQualifier) {
+		throw new Error(
+			`[AFD] the verifier strips the scope qualifier ${JSON.stringify(rules.scopeQualifier)} but auth.scopeQualifier is ${JSON.stringify(scopeQualifier)}`
+		);
+	}
 	const resource = createProtectedResource({
 		resource: options.resource,
 		authorizationServers: options.authorizationServers,
 		scopesSupported: options.scopesSupported,
 		resourceName: options.resourceName,
 		requireBoundTokens,
+		...(scopeQualifier !== undefined ? { scopeQualifier } : {}),
 	});
 	const servers = new Set(options.authorizationServers ?? []);
 	for (const issuer of verifier.issuers ?? []) {
@@ -410,8 +429,9 @@ export function checkAuthOptions(
 /**
  * The authorization layer of one HTTP handler.
  *
- * @throws Error for invalid options: the resource, an authorization server or a published scope
- *   malformed; a verifier missing or whose rules name another resource or binding requirement;
+ * @throws Error for invalid options: the resource, an authorization server, a published scope or
+ *   the scope qualifier malformed; a verifier missing or whose rules name another resource,
+ *   binding requirement or scope qualifier;
  *   a required scope or a command's declared scope that is not a scope token; a resolver without
  *   `resolve` and `visible`
  */
