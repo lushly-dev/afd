@@ -16,12 +16,12 @@ Violet is moving toward:
 
 - semantic token registry remains the source of truth
 - generated runtime theme module exists
-- Storybook installs the shared runtime theme once at the shell
+- the story preview (`specimen/preview.ts`) installs the shared runtime theme once at the shell
 - validation now checks the generated runtime theme artifact
 - scoped root mechanism exists via `data-violet-theme-root`
 - optional `violet-theme` host exists as the first scoped wrapper
 - generated light and dark runtime theme presets now exist
-- Storybook can switch Violet runtime theme presets through a dedicated toolbar control
+- the story preview's theme toolbar switches Violet runtime theme presets (Specimen replaced Storybook)
 - shared token-default style modules now cover the button/icon-button family
 - shared token-default style modules now cover the text-field/text-area family
 - checkbox now builds on the shared field-token defaults
