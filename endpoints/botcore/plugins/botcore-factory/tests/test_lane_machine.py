@@ -72,6 +72,7 @@ class FakeLoamOsHost:
         self.extra_runs_total: dict[str, int] = {}
         self.machine_usage: dict[str, dict[str, float]] = {}
         self.log_lines: dict[str, list[str]] = {}
+        self.log_outcomes: dict[str, list[HostCallResult | Exception]] = {}
         self._mseq = 0
         self._rseq = 0
 
@@ -275,10 +276,22 @@ class FakeLoamOsHost:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> HostCallResult:
-        self.calls.append(("run-log", {"id": run_id, "step": step}))
-        return HostCallResult(
-            success=True, data={"lines": self.log_lines.get(run_id, [f"{run_id} failed"])}
-        )
+        self.calls.append(("run-log", {"id": run_id, "step": step, "cursor": cursor}))
+        queued = self.log_outcomes.get(run_id)
+        if queued:
+            nxt = queued.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+        # Pages by line, as runs.rs pages by byte position: at most ``limit`` lines (200 when
+        # none is given), and a ``nextCursor`` while more of the log follows.
+        lines = self.log_lines.get(run_id, [f"{run_id} failed"])
+        start = int(cursor) if cursor is not None else 0
+        end = start + (limit or 200)
+        data: dict[str, Any] = {"lines": lines[start:end]}
+        if end < len(lines):
+            data["nextCursor"] = str(end)
+        return HostCallResult(success=True, data=data)
 
 
 def _advance_clock(run, seconds: int) -> None:
@@ -1575,3 +1588,228 @@ def test_a_non_zero_validate_is_not_prefixed_with_an_unrelated_host_reason(
     assert not any(
         f"failed in Loam OS (run-1): {note}" in json.dumps(r) for r in run.store.read_records()
     )
+
+
+# ---------------------------------------------------------------------------
+# Flaky suites in a machine run (lushly-dev/afd#2997, #3313; the M1 step 13 review)
+# ---------------------------------------------------------------------------
+
+FLAKY_STEP = "loam.yml: pnpm test"
+# Verify prints its flaky lines at the end of a long log: past the run's tail and past the first
+# pages of run-log, so the lane has to read the validate step's whole log.
+FLAKY_LOG = [
+    *(f"[verify] line {n}" for n in range(2_500)),
+    "[verify] summary",
+    f"  pass  12s  {FLAKY_STEP} (failed, then passed on its one retry)",
+    f'botcore-factory-flaky: {{"step": "{FLAKY_STEP}"}}',
+    "[verify] recorded the pass; pre-push will accept it",
+]
+
+
+def _single_branch(run) -> None:
+    with run.store.update("single") as state:
+        state["queue"] = state["queue"][:1]
+
+
+def test_a_machine_run_whose_log_names_a_flaky_suite_records_it_wakes_the_foreman_and_notes_the_pr(
+    make_run, tmp_path: Path
+):
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    host.log_lines["run-1"] = FLAKY_LOG
+    _step_machine(run, host)
+    _step_machine(run, host, advance=15)
+
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert (validated["outcome"], validated["flaky"]) == ("passed", [FLAKY_STEP])
+    [event] = [e for e in run.state()["events"] if e["type"] == "flaky"]
+    assert (event["branch"], event["open"], event["steps"]) == (
+        "feat/export-csv",
+        True,
+        [FLAKY_STEP],
+    )
+    assert event["logPath"] == "/loam/logs/run-1.log"
+    body = run.world_data()["prs"]["600"]["body"]
+    assert f"passed only after a single retry: `{FLAKY_STEP}`" in body
+    # Read from the validate step's whole log, page by page, never only its tail.
+    reads = [args for name, args in host.calls if name == "run-log"]
+    assert {args["step"] for args in reads} == {"validate"}
+    assert len(reads) == 3 and reads[0]["cursor"] is None
+
+
+def test_a_machine_run_without_flaky_lines_records_no_flake(make_run, tmp_path: Path):
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    host.log_lines["run-1"] = ["[verify] summary", "  pass  40s  check (ci.yml)"]
+    _step_machine(run, host)
+    _step_machine(run, host, advance=15)
+
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert validated["outcome"] == "passed" and "flaky" not in validated
+    assert not [e for e in run.state()["events"] if e["type"] == "flaky"]
+    assert "retry" not in run.world_data()["prs"]["600"]["body"]
+    # A clean pass, not an unread one: the lane read the validate step's log before recording it.
+    assert [args["step"] for name, args in host.calls if name == "run-log"] == ["validate"]
+
+
+def test_a_validate_log_the_host_cannot_give_holds_the_pass_until_it_can(make_run, tmp_path: Path):
+    # A pass recorded without its log could be a silent flake: the branch waits for the read.
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    host.log_lines["run-1"] = FLAKY_LOG
+    host.log_outcomes["run-1"] = [WorldError("loopback reset")]
+    _step_machine(run, host)
+    actions = _step_machine(run, host, advance=15)
+    assert any("holding on Loam OS host: run-log run-1" in a for a in actions)
+    assert run.state()["queue"][0]["state"] == "validating"
+    assert not [r for r in run.store.read_records() if r["kind"] == "validated"]
+
+    _step_machine(run, host, advance=15)
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert validated["flaky"] == [FLAKY_STEP]
+    assert "machineLogHoldSince" not in run.state()["queue"][0]
+
+
+def test_a_validate_log_the_host_refuses_for_too_long_pauses_the_lane(make_run, tmp_path: Path):
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    unavailable = HostCallResult(
+        success=False, error_code="RUNTIME_UNAVAILABLE", error_message="runtime down"
+    )
+    host.log_outcomes["run-1"] = [unavailable] * 10
+    _step_machine(run, host)
+    _step_machine(run, host, advance=15)
+    _step_machine(run, host, advance=31 * 60)
+    lane = run.state()["lane"]
+    assert lane.get("paused") and "unavailable" in lane.get("pauseReason", "")
+    assert not [r for r in run.store.read_records() if r["kind"] == "validated"]
+
+
+def test_a_retryable_run_log_refusal_holds_the_pass_instead_of_pausing(make_run, tmp_path: Path):
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    host.log_lines["run-1"] = FLAKY_LOG
+    host.log_outcomes["run-1"] = [
+        HostCallResult(
+            success=False,
+            error_code="RECORDS_UNREADABLE",
+            error_message="the run's record could not be read",
+            retryable=True,
+        )
+    ]
+    _step_machine(run, host)
+    _step_machine(run, host, advance=15)
+    assert not run.state()["lane"].get("paused")
+    assert run.state()["queue"][0]["state"] == "validating"
+
+    _step_machine(run, host, advance=15)
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert validated["flaky"] == [FLAKY_STEP]
+
+
+def test_a_passed_run_whose_log_expired_validates_again(make_run, tmp_path: Path):
+    # Loam OS answers an expired log with success, no lines and a LOG_EXPIRED warning: the pass
+    # cannot be read for flakes, so the branch is validated again rather than passed unread.
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    host.log_outcomes["run-1"] = [
+        HostCallResult(success=True, data={"lines": []}, warnings=("LOG_EXPIRED",))
+    ]
+    _step_machine(run, host)
+    _step_machine(run, host, advance=15)
+    assert not [r for r in run.store.read_records() if r["kind"] == "validated"]
+    [rerun] = [r for r in run.store.read_records() if r["kind"] == "rerun"]
+    assert rerun["reason"] == "log-expired"
+    assert ("mach-1", "log-expired", True) in host.destroyed
+
+
+def test_a_failed_machine_run_records_the_suites_that_passed_on_their_retry(
+    make_run, tmp_path: Path
+):
+    # One suite passed on its retry and another failed its: verify printed the flaky line and
+    # exited non-zero. The slot path records the flake on the failed validation and wakes the
+    # foreman; so does the machine path.
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    host.log_lines["run-1"] = FLAKY_LOG
+    _step_machine(run, host)
+    host.runs["run-1"].update({"state": "failed", "fault": "branch", "failed": "validate"})
+    _step_machine(run, host, advance=15)
+
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert (validated["outcome"], validated["flaky"]) == ("failed", [FLAKY_STEP])
+    [event] = [e for e in run.state()["events"] if e["type"] == "flaky"]
+    assert event["steps"] == [FLAKY_STEP]
+    assert any(e["type"] == "ejected" for e in run.state()["events"])
+
+
+def test_the_host_client_keeps_a_success_s_warning_codes():
+    # run-log answers an expired log as a success with a LOG_EXPIRED warning (runs.rs).
+    result = loam_os._extract_command_result(
+        {
+            "success": True,
+            "data": {"lines": []},
+            "warnings": [{"code": "LOG_EXPIRED", "message": "removed"}, {"message": "no code"}],
+        }
+    )
+    assert (result.success, result.warnings) == (True, ("LOG_EXPIRED",))
+
+
+def test_a_failed_run_whose_log_is_refused_holds_then_ejects_once(make_run, tmp_path: Path):
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    host.log_lines["run-1"] = FLAKY_LOG
+    host.log_outcomes["run-1"] = [WorldError("loopback reset")]
+    _step_machine(run, host)
+    host.runs["run-1"].update({"state": "failed", "fault": "branch", "failed": "validate"})
+    _step_machine(run, host, advance=15)
+    assert not [r for r in run.store.read_records() if r["kind"] == "validated"]
+    assert not [e for e in run.state()["events"] if e["type"] == "ejected"]
+
+    _step_machine(run, host, advance=15)
+    _step_machine(run, host, advance=15)
+    [validated] = [r for r in run.store.read_records() if r["kind"] == "validated"]
+    assert (validated["outcome"], validated["flaky"]) == ("failed", [FLAKY_STEP])
+    assert len([e for e in run.state()["events"] if e["type"] == "ejected"]) == 1
+
+
+def test_a_failed_run_whose_log_expired_validates_again_rather_than_eject(make_run, tmp_path: Path):
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    host.log_outcomes["run-1"] = [
+        HostCallResult(success=True, data={"lines": []}, warnings=("LOG_EXPIRED",))
+    ]
+    _step_machine(run, host)
+    host.runs["run-1"].update({"state": "failed", "fault": "branch", "failed": "validate"})
+    _step_machine(run, host, advance=15)
+    assert not [e for e in run.state()["events"] if e["type"] == "ejected"]
+    [rerun] = [r for r in run.store.read_records() if r["kind"] == "rerun"]
+    assert rerun["reason"] == "log-expired"
+
+
+def test_a_failed_run_that_never_reached_validate_reads_no_validate_log(make_run, tmp_path: Path):
+    # run-get lists every step, run or not: a validate row with no exit and no time never ran.
+    run = make_run("running")
+    _single_branch(run)
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    host.runs["run-1"].update(
+        {
+            "state": "over-limit",
+            "limit": "memory",
+            "fault": "branch",
+            "steps": [{"label": "install", "code": 0}, {"label": "validate"}],
+        }
+    )
+    _step_machine(run, host, advance=15)
+    assert ("run-log", {"id": "run-1", "step": "validate", "cursor": None}) not in host.calls
+    assert any(e["type"] == "ejected" for e in run.state()["events"])

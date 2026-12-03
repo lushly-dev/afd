@@ -108,6 +108,23 @@ install = ["pnpm", "install", "--frozen-lockfile"]
 # validation's flaky and reports on the PR (scripts/verify-runs.mjs runs the retries and
 # scripts/verify-steps.mjs prints them; lushly-dev/afd#2997).
 validate = ["pnpm", "verify", "--keep-going", "--retry-failed"]
+# Validation and coverage run in Loam OS machines on the lane host (M1 step 13, lushly-dev/afd#2925;
+# docs/operations/loam-os.md): each job's steps go to the host's `loam-os serve` over loopback MCP,
+# in a machine of the `lane` size (8 CPU / 16 GB / 200 GB, the owner's caps of 2026-12-02). Every
+# step may reach the package registries and nothing else, GitHub included: install fetches only
+# pnpm's packages, and verify then syncs the uv projects and fetches the Cargo crates, which a cold
+# machine or a branch with a new Python or Rust dependency lacks (#3636 synced them before its
+# offline run). This is the fallback M1 step 6 names (docs/features/active/loam-os/m1.plan.md).
+# machine_workspace must be the --workspace the lane host's `loam-os serve` runs with, since the
+# lane reads its lock, server.json and token there. The runbook's example is ~/loam-os, the
+# default when neither this nor LOAM_OS_WORKSPACE is set.
+validate_in = "machine"
+machine_repository = "afd"
+machine_workspace = "/dev-work/loam-os/workspace"
+machine_size = "lane"
+machine_step_policies = { install = "registries", validate = "registries", coverage = "registries" }
+machine_step_timeouts = { install = 1800, validate = 21600, coverage = 21600 }
+machine_verify_record = ".git/afd-verify-record.json"
 # In a Loam OS machine (validate_in = "machine"), validate passes only when verify printed its
 # summary: an exit of 0 without it fails (lushly-dev/afd#3475).
 machine_step_pass_lines = { validate = "[verify] summary" }

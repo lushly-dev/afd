@@ -108,6 +108,7 @@ VALIDATION_FIELDS = (
     "machineRun",
     "lastMachinePollAt",
     "machineHoldSince",
+    "machineLogHoldSince",
 )
 
 
@@ -241,6 +242,21 @@ class StepBase:
     def event(self, kind: str, **fields: Any) -> dict[str, Any]:
         self.actions.append(f"event {kind} {fields.get('branch', '')}".rstrip())
         return emit(self.state, self.at, kind, **fields)
+
+    def flaky_event(self, entry: dict[str, Any], flaky: list[str], log_path: str | None) -> None:
+        """Wake the foreman: a suite that passed only on its single retry while validating
+        ``entry`` may flake on the next branch too (lushly-dev/afd#2997, #3313). The slot and the
+        machine paths both send it."""
+        self.event(
+            "flaky",
+            branch=entry["branch"],
+            steps=flaky,
+            detail=(
+                f"Validating {entry['validatedHead']}: {', '.join(flaky)} passed only "
+                + ("on their single retries" if len(flaky) > 1 else "on its single retry")
+            ),
+            logPath=log_path,
+        )
 
     def dial(self, key: str) -> Any:
         return dials.value(self.state["dials"], key)

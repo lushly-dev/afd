@@ -937,6 +937,8 @@ class HostCallResult:
     error_suggestion: str = ""
     error_details: dict[str, Any] = field(default_factory=dict)
     retryable: bool = False
+    #: The codes of a success's warnings, such as ``run-log``'s ``LOG_EXPIRED``.
+    warnings: tuple[str, ...] = ()
 
 
 @runtime_checkable
