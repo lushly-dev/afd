@@ -27,6 +27,7 @@ from pathlib import Path
 from botcore.context import ExecutionContext
 from botcore.host_surfaces import create_host_cli
 
+from botcore_factory.cell_env import CELL_MARKER_RELPATH, bind_cell_gateway_env
 from botcore_factory.hosts import build_factory_host
 
 TARGET_ENV = "BOTCORE_FACTORY_TARGET"
@@ -82,9 +83,29 @@ def prepare(argv: Sequence[str], cwd: Path | None = None) -> list[str]:
     return [*argv[:2], json.dumps(arguments)]
 
 
+#: The ``factory-cell`` commands that take ``session`` (an interactive session's hand-off).
+SESSION_COMMANDS = frozenset({"lane-handoff", "lane-enqueue"})
+
+
+def session_call(args: Sequence[str]) -> bool:
+    """Whether prepared ``call`` arguments are a hand-off with ``"session": true``."""
+    if len(args) < 3 or args[0] != "call" or args[1].replace("_", "-") not in SESSION_COMMANDS:
+        return False
+    try:
+        arguments = json.loads(args[2])
+    except ValueError:
+        return False
+    return isinstance(arguments, dict) and arguments.get("session") is True
+
+
 def _main(name: str, argv: Sequence[str] | None = None) -> None:
-    host = build_factory_host(name, ExecutionContext(checkout(), profile="trusted-local"))
     args = prepare(list(sys.argv[1:] if argv is None else argv))
+    root = checkout()
+    if name == "factory-cell" and args[:1] == ["call"]:
+        bind_cell_gateway_env(
+            session_call=session_call(args), cell=(root / CELL_MARKER_RELPATH).is_file()
+        )
+    host = build_factory_host(name, ExecutionContext(root, profile="trusted-local"))
     create_host_cli(host)(args=args, prog_name=name)
 
 
@@ -94,5 +115,7 @@ def factory_cli() -> None:
 
 
 def cell_cli() -> None:
-    """``factory-cell``: what a cell may call (lane-status, issue-check, lane-enqueue)."""
+    """``factory-cell``: what a cell may call (status, intake, enqueue and hand-off), on the
+    gateway's ``cell`` route whatever route a cell inherited (#3921;
+    ``cell_env.bind_cell_gateway_env`` says when an interactive session keeps its own)."""
     _main("factory-cell")

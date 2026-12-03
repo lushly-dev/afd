@@ -1500,10 +1500,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "f6a73787f3fd7c6c8ef9f45d20fd2b02a43c9d596e8243946b102711c01f0ee1",
+      "current_import_sha256": "a68954e0633983f2f0910aac6e6e3addee3b24e6a470eecbe624234f3f8ec1cb",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Factory gateway G1 (#3465): cell read-only token helper, cell-attach worktree binding, and live gateway-status ages.readOnlyToken reporting; Issue #3467: report lane-heartbeat on /heartbeat and accept authenticated /session hand-offs; Decouple botcore_factory.cell_env from extra-only httpx by moving private-file readers to botcore_factory.private_files (#3605)"
+      "import_reason": "Factory gateway G1 (#3465): cell read-only token helper, cell-attach worktree binding, and live gateway-status ages.readOnlyToken reporting; Issue #3467: report lane-heartbeat on /heartbeat and accept authenticated /session hand-offs; Decouple botcore_factory.cell_env from extra-only httpx by moving private-file readers to botcore_factory.private_files (#3605); factory-cell binds the gateway cell route over an inherited foreman or session route (#3921); factory-cell binds the gateway's cell route (#3921)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/cells.py",
@@ -1548,6 +1548,17 @@
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
       "import_reason": "Let a release end only its own branch's claim, so a session that loses a claim race leaves the winner's claim standing; Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot); Claim comments name the machine by a random alias kept per machine and the session by a hash, not their names (#2472); Readiness records and the lane host go by the machine's alias, not its host name (#3288); Implement lane-revert and cell-park factory commands (Jobs 11 & 16, #3508); Route botcore-factory real_world port through factory gateway (#3464); Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 2 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 3 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 4 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 5 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 6 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 7 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 8 review findings"
+    },
+    {
+      "path": "plugins/botcore-factory/src/botcore_factory/cli.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "9f0986d34de21afa455290cccbcb5f0e2c028201a5c50639431b5a4469f50355",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "factory-cell binds the gateway cell route over an inherited foreman or session route (#3921); factory-cell binds the gateway's cell route (#3921)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/commands.py",
@@ -2413,10 +2424,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "df4c5da7b82c6d6eeae0d337e9a9a6f6ee390543f30a4d8e26ead9c015019fc6",
+      "current_import_sha256": "b5abd729e87ddfb70b34a8291f58fef684280c13efbed95fb516800619842cf0",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Factory gateway G1 (#3465): cell read-only token helper, cell-attach worktree binding, and live gateway-status ages.readOnlyToken reporting; Issue #3467: report lane-heartbeat on /heartbeat and accept authenticated /session hand-offs; Decouple botcore_factory.cell_env from extra-only httpx by moving private-file readers to botcore_factory.private_files (#3605)"
+      "import_reason": "Factory gateway G1 (#3465): cell read-only token helper, cell-attach worktree binding, and live gateway-status ages.readOnlyToken reporting; Issue #3467: report lane-heartbeat on /heartbeat and accept authenticated /session hand-offs; Decouple botcore_factory.cell_env from extra-only httpx by moving private-file readers to botcore_factory.private_files (#3605); factory-cell binds the gateway cell route over an inherited foreman or session route (#3921); factory-cell binds the gateway's cell route (#3921)"
     },
     {
       "path": "plugins/botcore-factory/tests/test_claims.py",

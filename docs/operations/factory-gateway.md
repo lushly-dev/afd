@@ -291,7 +291,14 @@ credential control until G4/G5 removes the owner credential from cell hosts.
   worktree is recognized as a cell across branch switches and rebases. Note: T3 Code's
   `delegate_task` does not yet expose an `env` parameter to inject `build_cell_env` before child
   launch; cells without pre-injected env vars rely on `SessionStart` (`CLAUDE_ENV_FILE`) in Claude
-  Bash or use the gateway MCP read commands.
+  Bash or use the gateway MCP read commands. `factory-cell` binds its own route whatever a cell
+  inherited (#3921): it keeps `FACTORY_GATEWAY_ROUTE=cell` with a usable credential, and
+  otherwise clears the inherited token and points `FACTORY_GATEWAY_TOKEN_FILE` at
+  `FACTORY_GATEWAY_CELL_TOKEN_FILE` or `~/.config/factory-gateway/cell.token`, so a missing
+  cell token is refused rather than replaced by a foreman or lane token. An inherited `session`
+  or `owner` route is kept only for an interactive session: a `"session": true` hand-off, or a
+  machine with no cell token file, and never in a worktree with `.factory/cell.json` or under
+  `FACTORY_CELL`.
 - **Claude Code hooks (`.claude/settings.json`):**
   - Wrapped in a fail-closed `node -e` loader that verifies `.git` beside
     `scripts/factory-cell-hook.mjs` and exits `2` on any load or syntax error.
