@@ -20,8 +20,9 @@ owner's.
     this plan says about it comes from this repository's own references to it and from the
     public contract in `violet-core`.
   - Everything in [Direction](#5-direction). Nothing was built or run.
-- **Jobs:** nineteen, twelve of them as scenario files in [`scenarios/`](scenarios/), against
-  nine drafted commands and eight error codes. The scenario checks pass
+- **Jobs:** twenty, thirteen of them as scenario files in [`scenarios/`](scenarios/), against
+  ten drafted commands and eight error codes (job 20, scenario `13` and `violet-tree-record`
+  added on 2026-12-03 with phase E1). The scenario checks pass
   ([section 7](#7-what-writing-the-jobs-changed)), and readers who did not write them walked
   the paths twice ([section 8](#8-what-the-walks-changed)).
 - **Next:** all six decisions in [section 11](#11-for-the-owner) are recorded in
@@ -216,6 +217,9 @@ a file name is written as a scenario in [`scenarios/`](scenarios/); the others c
     that it can never be applied and its author learns why. `10-decline-a-proposal`
 13. When a change turns out wrong after it applied, I want to put the node back as it was, so
     that consumers return to the earlier values on their next sync. `11-put-a-change-back`
+20. When a hosted tree changes by command, I want its changes kept in a repository with what they
+    did to each node, so that I can see afterwards who changed what and what each consumer
+    received. Added on 2026-12-03 with phase E1. `13-keep-a-record-of-the-tree`
 
 **What it must refuse, and stay quiet about**
 
@@ -485,6 +489,30 @@ subtract, a reset or a copy, and proposals carry the first two. Phase E1 either 
 able to write any tree or records something else, such as each node's resolved export beside
 the audit log. Its specification chooses.
 
+Chosen on 2026-12-03 ([#3633](https://github.com/lushly-dev/afd/issues/3633)): another record.
+Writing any tree as files `import.tree` reads back is the restore that
+[section 12](#12-out-of-scope) leaves out, and a record needs none of it. `violet-tree-record`
+(`export.record`) writes one JSON file per node with the node's settings, every operation it
+stores in order with its author and time, its constraints and the values it resolves to. It
+refuses no tree and carries no time of export, so an unchanged tree gives the same bytes. A key
+bound to a node records its branch and is told a cross-branch copy's target, never its source.
+`violet cicd setup --templates record` writes the workflow that commits the files daily, and on a
+manual run, to a `violet-record` branch: one commit per run that finds the tree changed, so
+changes between two runs share a commit. The operations are the writes the tree still stores: a
+token removed with `token.remove` loses its operations, and node settings and constraints are
+recorded as they are, so their earlier states and the removals are in the audit log, not the
+record.
+
+A file, `<node>.record.json`, holds `format` (1; raised when a field changes meaning), `node`
+(id, name, parent, type, status, owner, deprecation plan, includes, tags, times), `operations`
+(in sequence: type, token, value, metadata, `fromNode`, `asTokenId`, `toAncestor`, reason, author,
+time, and `outsideScope: true` where a bound key may not see a copy's source), `constraints`, and
+`tokens`, the values the node resolves to. A node whose values cannot be resolved has
+`tokens: null` and `unresolved`, the reason. A removed node's file is deleted. For a bound key, a
+value that still holds a reference it could not follow is written `{ "unresolvedReference": true }`,
+whatever its origin, since a value copied from another branch can name that branch's tokens; the
+raw value of one the branch set itself is in that node's own operation.
+
 The two other options from [#3633](https://github.com/lushly-dev/afd/issues/3633):
 
 - **Files as the source.** Review stays in pull requests and the instance only serves. It needs
@@ -564,7 +592,7 @@ commands are added under today's naming and renamed with the rest.
 
 **Scenarios by phase.** Each file carries its phase as a tag: `b1` for
 `02-list-and-revoke-keys`; `b2` for `01`, `03`, `04`, `05`, `07` and `12`; `b3` for
-`06-a-key-for-a-page`; `e2` for `08` to `11`. The files tagged `slice` are the first slice, B1
+`06-a-key-for-a-page`; `e1` for `13-keep-a-record-of-the-tree`; `e2` for `08` to `11`. The files tagged `slice` are the first slice, B1
 and B2 together: keys that can be given out, taken back and bound to a branch. A phase is done
 when the files with its tag pass.
 
@@ -582,6 +610,13 @@ shown, and no command called that the plan does not draft. The repository's own 
 scenarios, `scripts/check-doc-scenarios.mjs`, passes too; it did not know a step's `scope`
 until the pull request that added this plan. Seven files are tagged `slice`
 ([section 6](#6-phases)).
+
+On 2026-12-03 phase E1 added job 20 as `13-keep-a-record-of-the-tree` (tag `e1`), calling
+`violet-tree-record` and `violet-tree-export` (`export.tree`) besides commands already used:
+13 of 13 valid and every drafted command used, checked the same way. A reviewer who did not
+write it walked it from a consumer's and a bound agent's seat; that walk added the author to the
+scenario's checks, a second record after a change to the base, and the record's fields and its
+bound-key marker to section 5.3.
 
 Writing them changed the plan in these places:
 
@@ -694,7 +729,8 @@ for the same commands and a check of the document against its own files.
 - **Reverting was overclaimed.** The plan said Loam's specification defines every inverse. It
   defines none for subtract. Revert is now drafted for overrides only.
 - **The scheduled export would fail on such a tree.** `export.tree` refuses a subtract, a reset
-  or a copy. Phase E1 now starts there.
+  or a copy. Phase E1 now starts there. (E1 chose a record that refuses nothing, 2026-12-03,
+  section 5.3.)
 - **Job 7's outcome could not happen.** It spoke of a node made later under a removed node's
   id; a removed node's id cannot be used again today. The job now ends at the keys.
 - **Removing a node with its descendants.** Keys bound to a descendant removed with it are

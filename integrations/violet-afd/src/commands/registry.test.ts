@@ -43,6 +43,7 @@ describe('CommandRegistry mutation metadata', () => {
 			'changes.impact',
 			'export',
 			'export.tree',
+			'export.record',
 			'import.validate',
 			'node.list',
 			'tokens.resolve',

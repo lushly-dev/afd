@@ -24,6 +24,8 @@ import {
 	CLI_PREVIEW_NOTE,
 	type CicdTemplate,
 	type CicdTemplateOptions,
+	RECORD_BRANCH,
+	RECORD_SCHEDULE_UTC,
 	SAFE_NODE_ID,
 	SAFE_TOKENS_DIR,
 	SYNC_SCHEDULE_UTC,
@@ -293,7 +295,9 @@ function addCicdCommands(program: Command, deps: HostCommandDeps): void {
 
 	cicd
 		.command('setup')
-		.description('Generate GitHub workflows that validate, release, sync or snapshot design tokens')
+		.description(
+			'Generate GitHub workflows that validate, release, sync, snapshot or record design tokens',
+		)
 		.option('-p, --platform <platform>', 'CI platform (only github is supported)', 'github')
 		.option(
 			'-t, --templates <templates>',
@@ -302,7 +306,7 @@ function addCicdCommands(program: Command, deps: HostCommandDeps): void {
 		)
 		.option(
 			'-n, --node <id>',
-			'Node the workflows validate, export, fetch or snapshot',
+			'Node the workflows validate, export, fetch, snapshot or record',
 			'global-base',
 		)
 		.option(
@@ -747,6 +751,13 @@ function cicdNextSteps(templates: CicdTemplate[], options: CicdTemplateOptions):
 			'Set the VIOLET_DB_PATH repository variable to the absolute path of the existing live SQLite database on that runner, outside its workspace; --from is not supported',
 			`After committing the workflow to the default branch, run Snapshot Design Token Rules manually in Actions, then check violet --db <path> trends --root ${options.node} --since 7d; it also runs daily at 03:17 UTC`,
 			'Snapshots are kept indefinitely in the database; back it up and monitor its size',
+		);
+	}
+	if (templates.includes('record')) {
+		steps.push(
+			'Set the VIOLET_API_URL repository variable to your Violet deployment URL (there is no default)',
+			'Add the VIOLET_API_KEY repository secret: a hosted API key with the export:read scope (violet apikeys create); a key bound to a node records only its branch',
+			`After committing the workflow to the default branch it records node '${options.node}' daily at ${RECORD_SCHEDULE_UTC} on the ${RECORD_BRANCH} branch; run Record Design Token Tree manually in Actions to record sooner`,
 		);
 	}
 	steps.push('Commit and push the workflow files');
