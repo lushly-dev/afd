@@ -263,6 +263,15 @@ impl PgStateKeyAdmin {
         })
     }
 
+    /// Return whether `@state`'s authenticated `host-keys:sealed` anchor supersedes `move_id`
+    /// after a subsequent `store-rekey hostKeys=true`.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] if anchor verification fails, or database/keyring errors.
+    pub fn is_move_receipt_superseded(&self, move_id: &str) -> Result<bool, StoreError> {
+        super::rotation_reconcile::is_move_receipt_superseded_impl(&self.ctx, move_id)
+    }
+
     /// Pin one dedicated authority-verified `@state` connection advancing and verifying
     /// `authority:fence` against `umbel_keyring.state_binding` (Class 2).
     ///
@@ -632,35 +641,41 @@ impl PgStateKeyAdmin {
             .current_epoch
             .checked_add(1)
             .ok_or_else(|| wrap(StoreError::Corrupt("state epoch overflow".to_owned())))?;
-        match auth.as_ref() {
-            Some(proof) => {
-                let _ = self
-                    .ctx
-                    .keyring()
-                    .ensure_epoch_key_in_allocation_bound_detailed(
-                        self.ctx.backend_id(),
-                        self.ctx.schema().as_str(),
-                        next,
-                        allocation,
-                        proof,
-                    )?;
-            }
-            None => {
-                let _ = self.ctx.keyring().ensure_epoch_key_in_allocation_detailed(
+        let alloc_out = match auth.as_ref() {
+            Some(proof) => self
+                .ctx
+                .keyring()
+                .ensure_epoch_key_in_allocation_bound_detailed(
                     self.ctx.backend_id(),
                     self.ctx.schema().as_str(),
                     next,
                     allocation,
-                )?;
-            }
-        }
+                    proof,
+                )?,
+            None => self.ctx.keyring().ensure_epoch_key_in_allocation_detailed(
+                self.ctx.backend_id(),
+                self.ctx.schema().as_str(),
+                next,
+                allocation,
+            )?,
+        };
+        let wrap_post = |error: StoreError| EpochAllocError {
+            commit_unknown: false,
+            allocated: alloc_out.published,
+            intent_recorded: false,
+            metadata_recovered: alloc_out.metadata_recovered,
+            cleanup_failed: false,
+            orphaned_handle: None,
+            cleanup_error: None,
+            error,
+        };
         self.record_meta_epoch_on(lease.conn(), next, "created", false)
-            .map_err(wrap)?;
+            .map_err(wrap_post)?;
 
         let schema = self.ctx.schema().clone();
         let clock_bg = Arc::clone(&self.clock);
         let next_i64 = i64::try_from(next)
-            .map_err(|_| wrap(StoreError::Corrupt("epoch exceeds i64".to_owned())))?;
+            .map_err(|_| wrap_post(StoreError::Corrupt("epoch exceeds i64".to_owned())))?;
         lease
             .conn()
             .with_client(move |client_mutex| async move {
@@ -700,7 +715,7 @@ impl PgStateKeyAdmin {
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
                 Ok(())
             })
-            .map_err(wrap)?;
+            .map_err(wrap_post)?;
 
         match auth.as_ref() {
             Some(proof) => self
@@ -712,13 +727,13 @@ impl PgStateKeyAdmin {
                     next,
                     proof,
                 )
-                .map_err(wrap)?,
+                .map_err(wrap_post)?,
             None => self
                 .ctx
                 .keyring()
                 .backend()
                 .mark_epoch_current(self.ctx.backend_id(), self.ctx.schema().as_str(), next)
-                .map_err(wrap)?,
+                .map_err(wrap_post)?,
         }
         Ok(next)
     }

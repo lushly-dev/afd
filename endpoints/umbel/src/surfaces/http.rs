@@ -31,6 +31,7 @@
 //! ([`person`], [`person_server`]), which browsers reach directly and never through the gateway
 //! (phase 5 step 5b).
 
+mod bearer;
 #[cfg(feature = "auth")]
 pub(crate) mod gateway;
 pub(crate) mod layers;
@@ -52,11 +53,14 @@ use crate::workspace::{Workspace, WorkspaceError};
 use afd::server::{HttpOptions, McpServer};
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::extract::Request;
+use axum::http::{StatusCode, header};
+use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+#[cfg(feature = "store-postgres")]
+pub(crate) use bearer::format_http_token_generation_marker;
+use bearer::{Bearer, load_startup_http_token, require_bearer};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::convert::Infallible;
@@ -718,7 +722,7 @@ fn router(
     bound_addr: Arc<OnceLock<SocketAddr>>,
     active: &Arc<ActiveDispatches>,
 ) -> Result<(Router, McpServer), HostError> {
-    let token = workspace.http_token()?;
+    let (token, pinned_keys_dir) = load_startup_http_token(workspace)?;
     let guarded = attach_task_guard(server.clone(), active);
     let service = guarded
         .try_streamable_http_service(options(workspace))
@@ -755,8 +759,9 @@ fn router(
             Ok(response)
         }
     });
-    let bearer = Arc::new(Bearer::new(
+    let bearer = Arc::new(Bearer::new_pinned(
         &token,
+        pinned_keys_dir,
         &workspace.layout().http_token(),
         bound_addr,
     ));
@@ -1086,97 +1091,10 @@ type Observed = Arc<crate::usage::observe::Observer>;
 #[cfg(not(feature = "auth"))]
 type Observed = std::convert::Infallible;
 
-/// The stored token as a digest, and the body of a refusal.
-struct Bearer {
-    digest: [u8; 32],
-    refusal: String,
-    bound_addr: Arc<OnceLock<SocketAddr>>,
-}
-
-impl Bearer {
-    fn new(
-        token: &str,
-        token_file: &std::path::Path,
-        bound_addr: Arc<OnceLock<SocketAddr>>,
-    ) -> Self {
-        Self {
-            digest: Sha256::digest(token.as_bytes()).into(),
-            refusal: json!({
-                "error": "UNAUTHORIZED",
-                "suggestion": format!(
-                    "Send Authorization: Bearer <token>; the token is in {}, readable by the workspace owner.",
-                    token_file.display()
-                ),
-            })
-            .to_string(),
-            bound_addr,
-        }
-    }
-
-    /// Whether the request carries the token. Both sides are hashed first, so the comparison's
-    /// time does not depend on how much of the token matches.
-    fn permits(&self, headers: &HeaderMap) -> bool {
-        let Some(value) = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-        else {
-            return false;
-        };
-        let Some((scheme, presented)) = value.split_once(' ') else {
-            return false;
-        };
-        if !scheme.eq_ignore_ascii_case("bearer") {
-            return false;
-        }
-        let presented: [u8; 32] = Sha256::digest(presented.trim().as_bytes()).into();
-        presented
-            .iter()
-            .zip(self.digest.iter())
-            .fold(0u8, |difference, (a, b)| difference | (a ^ b))
-            == 0
-    }
-
-    fn refuse(&self, headers: &HeaderMap) -> Response {
-        let mut response = json_response(StatusCode::UNAUTHORIZED, &self.refusal);
-        response.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            header::HeaderValue::from_static("Bearer realm=\"umbel\""),
-        );
-        // When a local caller sends a challenge nonce without a token, prove knowledge of the
-        // token's digest bound to this listener's socket address while still refusing with 401
-        // (D32, #3212).
-        if let Some(&addr) = self.bound_addr.get()
-            && let Some(nonce_hex) = headers
-                .get(LOOPBACK_CHALLENGE_HEADER)
-                .and_then(|value| value.to_str().ok())
-            && let Some(nonce) = decode_hex32(nonce_hex)
-        {
-            let proof = hex_lower(&challenge_mac(&self.digest, addr, &nonce));
-            if let Ok(value) = header::HeaderValue::from_str(&proof) {
-                response
-                    .headers_mut()
-                    .insert(LOOPBACK_CHALLENGE_PROOF_HEADER, value);
-            }
-        }
-        response
-    }
-}
-
-async fn require_bearer(
-    State(bearer): State<Arc<Bearer>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if bearer.permits(request.headers()) {
-        next.run(request).await
-    } else {
-        bearer.refuse(request.headers())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderMap;
     use std::path::Path;
 
     #[test]
@@ -1221,7 +1139,7 @@ mod tests {
         let addr: SocketAddr = "127.0.0.1:41009".parse().unwrap();
         let slot = Arc::new(OnceLock::new());
         let _ = slot.set(addr);
-        let bearer = Bearer::new("token-abc", Path::new("state/keys/http.token"), slot);
+        let bearer = Bearer::new_in_memory("token-abc", Path::new("state/keys/http.token"), slot);
 
         let nonce = loopback_challenge_nonce().unwrap();
         let mut headers = HeaderMap::new();

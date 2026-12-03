@@ -1,6 +1,6 @@
 use super::*;
 use crate::keyring::files::{StoredEpochLifecycle, StoredEpochRecord};
-use crate::keyring::files_ops::{load_state, long_lived_filename, save_state};
+use crate::keyring::files_ops::{load_state, save_state};
 use crate::keyring::{KeyringBackend, PeriodAllocation};
 
 #[test]
@@ -785,19 +785,19 @@ fn files_host_rotate_invalidates_backup_before_publish_and_recovers_pending_stat
         Some(1_700_000_000_000)
     );
 
-    // 1. Replace `host:alpha` with a non-empty directory so key replacement fails on the very
-    //    first key AFTER Phase 1 durably cleared `last_verified_at_ms` and bumped `generation`.
+    // 1. Make `long_lived/` read-only (0500) so logical validation of `host:alpha` succeeds,
+    //    Phase 1 durably clears `last_verified_at_ms` and bumps `generation`, and Phase 2 fails
+    //    on the very first replacement temp-file creation.
     let gen_before = kr.generation().expect("gen before");
-    let alpha_fname = long_lived_filename("host:alpha").expect("fname");
-    let alpha_path = dir.path().join("long_lived").join(&alpha_fname);
-    let orig_alpha = std::fs::read(&alpha_path).expect("read alpha");
-    std::fs::remove_file(&alpha_path).expect("rm alpha");
-    std::fs::create_dir(&alpha_path).expect("mkdir blocker");
-    std::fs::write(alpha_path.join("block"), b"x").expect("write block");
+    let long_lived_dir = dir.path().join("long_lived");
+    std::fs::set_permissions(&long_lived_dir, std::fs::Permissions::from_mode(0o500))
+        .expect("chmod long_lived 0500");
 
     let err = kr
         .rotate_host_keys_detailed()
-        .expect_err("first-key rename failure must error");
+        .expect_err("first-key write failure in read-only long_lived dir must error");
+    std::fs::set_permissions(&long_lived_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("restore long_lived 0700");
     assert!(err.rotated.is_empty());
     assert!(
         err.state_mutated,
@@ -811,11 +811,6 @@ fn files_host_rotate_invalidates_backup_before_publish_and_recovers_pending_stat
         "last_verified_at_ms must already be cleared before any replacement key is published"
     );
     assert_eq!(kr.generation().expect("gen after fail"), gen_before + 1);
-
-    // Restore `host:alpha` file.
-    std::fs::remove_dir_all(&alpha_path).expect("rm blocker");
-    std::fs::write(&alpha_path, &orig_alpha).expect("restore alpha");
-    std::fs::set_permissions(&alpha_path, std::fs::Permissions::from_mode(0o600)).expect("0600");
 
     // 2. Simulate a SIGKILL right after Phase 1 (`pendingHostRotation: true`, `lastVerifiedAtMs: null`):
     //    both `verify_files_keyring_copy_inner` and `record_backup_verified_if_current` must

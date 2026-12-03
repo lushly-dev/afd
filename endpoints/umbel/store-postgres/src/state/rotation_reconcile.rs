@@ -360,32 +360,84 @@ pub fn verify_migrated_keys_in_keyring_map(
     Ok(())
 }
 
+/// Parsed durable `@state` host-key anchor state (`host-keys:sealed` + every `move-receipt:*`).
+struct ParsedHostKeyAnchors {
+    sealed: Option<DeploymentInstanceMirror>,
+    receipts: Vec<(String, std::collections::BTreeMap<String, String>)>,
+}
+
 /// Authenticate every durable `move-receipt:*` AND `host-keys:sealed` anchor row in
-/// `@state.deployment_instances` and verify that the PostgreSQL keyring still holds every bound
-/// host key recorded in its authenticated mirror with its exact fingerprint. Runs on EVERY shared
-/// peer (even fresh machines with no local `state/state-moved.json` and zero live peers) BEFORE
-/// `load_host_keys` can bootstrap replacement keys (Astra B1 + B4 + Opus I2).
+/// `@state.deployment_instances` and verify that the PostgreSQL keyring holds the authoritative
+/// host-key generation (accounting for an authenticated in-flight or completed `store-rekey
+/// hostKeys=true` transition while still verifying every `move-receipt:*` AEAD mirror and
+/// enforcing every non-superseded receipt).
 pub(crate) fn verify_all_move_receipt_keys_impl(ctx: &PgStateContext) -> Result<(), StoreError> {
     umbel_store::blocking::check()?;
     let ctx_bg = ctx.clone();
-    let receipts: Vec<(String, std::collections::BTreeMap<String, String>)> =
-        ctx.pool().runtime().block_on(async move {
-            let mut client = ctx_bg.checkout_client().await?;
-            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
-            let out = read_move_receipt_and_anchor_keys_tx(&tx, &ctx_bg).await?;
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok::<_, StoreError>(out)
-        })?;
-    for (receipt_id, keys) in &receipts {
+    let anchors = ctx.pool().runtime().block_on(async move {
+        let mut client = ctx_bg.checkout_client().await?;
+        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+        let out = read_move_receipt_and_anchor_mirrors_tx(&tx, &ctx_bg).await?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok::<_, StoreError>(out)
+    })?;
+    verify_parsed_anchors_against_keyring(ctx, &anchors)
+}
+
+fn verify_parsed_anchors_against_keyring(
+    ctx: &PgStateContext,
+    anchors: &ParsedHostKeyAnchors,
+) -> Result<(), StoreError> {
+    let mut superseded: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    if let Some(sealed) = &anchors.sealed {
+        for id in &sealed.superseded_receipts {
+            superseded.insert(id.as_str());
+        }
+        if !sealed.pending_rotated_keys.is_empty() {
+            // Two-phase host-key rotation in flight (crash between Phase 1/2/3): live keyring MUST
+            // match EITHER the staged next generation (`pending_rotated_keys`, in which case
+            // `pending_superseded_receipts` also apply) OR the pre-rotation generation
+            // (`migrated_keys`). Any other mismatch fails closed with `StoreError::Corrupt`.
+            match verify_migrated_keys_in_keyring_map(
+                ctx,
+                &sealed.pending_rotated_keys,
+                "@state anchor `host-keys:sealed` (staged rotation)",
+            ) {
+                Ok(()) => {
+                    for id in &sealed.pending_superseded_receipts {
+                        superseded.insert(id.as_str());
+                    }
+                }
+                Err(StoreError::Corrupt(_)) => {
+                    verify_migrated_keys_in_keyring_map(
+                        ctx,
+                        &sealed.migrated_keys,
+                        "@state anchor `host-keys:sealed`",
+                    )?;
+                }
+                Err(other) => return Err(other),
+            }
+        } else {
+            verify_migrated_keys_in_keyring_map(
+                ctx,
+                &sealed.migrated_keys,
+                "@state anchor `host-keys:sealed`",
+            )?;
+        }
+    }
+    for (receipt_id, keys) in &anchors.receipts {
+        if superseded.contains(receipt_id.as_str()) {
+            continue;
+        }
         verify_migrated_keys_in_keyring_map(ctx, keys, &format!("@state anchor `{receipt_id}`"))?;
     }
     Ok(())
 }
 
-async fn read_move_receipt_and_anchor_keys_tx(
+async fn read_move_receipt_and_anchor_mirrors_tx(
     tx: &tokio_postgres::Transaction<'_>,
     ctx: &PgStateContext,
-) -> Result<Vec<(String, std::collections::BTreeMap<String, String>)>, StoreError> {
+) -> Result<ParsedHostKeyAnchors, StoreError> {
     let s = ctx.schema().as_str();
     let rows = tx
         .query(
@@ -401,25 +453,130 @@ async fn read_move_receipt_and_anchor_keys_tx(
         )
         .await
         .map_err(|e| map_pg_error(&e))?;
-    let mut out = Vec::new();
+    let mut sealed = None;
+    let mut receipts = Vec::new();
     for row in rows {
         let inst_id: String = row.get(0);
-        let mirror = if inst_id == HOST_KEYS_SEALED_INSTANCE_ID {
-            verify_deployment_marker_row(
+        if inst_id == HOST_KEYS_SEALED_INSTANCE_ID {
+            let mirror = verify_deployment_marker_row(
                 ctx,
                 &row,
                 HOST_KEYS_SEALED_INSTANCE_ID,
                 HOST_KEYS_SEALED_VERSION,
                 Some(HOST_KEYS_SEALED_INSTANCE_ID),
-            )?
+            )?;
+            sealed = Some(mirror);
         } else {
-            verify_deployment_marker_row(ctx, &row, &inst_id, "state-move-receipt", None)?
-        };
-        if !mirror.migrated_keys.is_empty() {
-            out.push((inst_id, mirror.migrated_keys));
+            let mirror =
+                verify_deployment_marker_row(ctx, &row, &inst_id, "state-move-receipt", None)?;
+            if !mirror.migrated_keys.is_empty() {
+                receipts.push((inst_id, mirror.migrated_keys));
+            }
         }
     }
-    Ok(out)
+    Ok(ParsedHostKeyAnchors { sealed, receipts })
+}
+
+async fn read_sealed_keys_anchor_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    ctx: &PgStateContext,
+) -> Result<Option<DeploymentInstanceMirror>, StoreError> {
+    let s = ctx.schema().as_str();
+    let row = tx
+        .query_opt(
+            &format!(
+                "SELECT instance_id, epoch, binary_version, config_digest, started_at, \
+                        heartbeat_at, wrapped_key, sealed_mirror \
+                 FROM {s}.{DEPLOYMENT_TABLE} \
+                 WHERE instance_id OPERATOR(pg_catalog.=) $1"
+            ),
+            &[&HOST_KEYS_SEALED_INSTANCE_ID],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    match row {
+        Some(r) => Ok(Some(verify_deployment_marker_row(
+            ctx,
+            &r,
+            HOST_KEYS_SEALED_INSTANCE_ID,
+            HOST_KEYS_SEALED_VERSION,
+            Some(HOST_KEYS_SEALED_INSTANCE_ID),
+        )?)),
+        None => Ok(None),
+    }
+}
+
+async fn upsert_sealed_keys_anchor_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    ctx: &PgStateContext,
+    migrated_keys: std::collections::BTreeMap<String, String>,
+    pending_rotated_keys: std::collections::BTreeMap<String, String>,
+    superseded_receipts: Vec<String>,
+    pending_superseded_receipts: Vec<String>,
+) -> Result<(), StoreError> {
+    let s = ctx.schema().as_str();
+    let head = share_state_head(tx, ctx.schema()).await?;
+    let db_now = query_clock_ms_tx(tx).await?;
+    let epoch_i64 = i64::try_from(head.current_epoch)
+        .map_err(|_| StoreError::Corrupt("state epoch overflow".to_owned()))?;
+    let mirror = DeploymentInstanceMirror {
+        instance_id: HOST_KEYS_SEALED_INSTANCE_ID.to_owned(),
+        binary_version: HOST_KEYS_SEALED_VERSION.to_owned(),
+        config_digest: HOST_KEYS_SEALED_INSTANCE_ID.to_owned(),
+        started_at: db_now,
+        heartbeat_at: db_now,
+        migrated_keys,
+        move_attempt_token: None,
+        pending_move_attempt_token: None,
+        sealed_keyring_token: None,
+        fence_seq: None,
+        fence_nonce: None,
+        pending_fence_nonce: None,
+        pending_rotated_keys,
+        superseded_receipts,
+        pending_superseded_receipts,
+    };
+    let ek = ctx.epoch_key(head.current_epoch)?;
+    let (wrapped, sealed_mirror, _) = seal_state_row(
+        &ek,
+        head.current_epoch,
+        DEPLOYMENT_TABLE,
+        HOST_KEYS_SEALED_INSTANCE_ID,
+        HOST_KEYS_SEALED_INSTANCE_ID,
+        "sealed_mirror",
+        &mirror,
+        b"",
+        PaddingBucket::Identifier,
+    )?;
+    tx.execute(
+        &format!(
+            "INSERT INTO {s}.{DEPLOYMENT_TABLE} \
+             (instance_id, epoch, binary_version, config_digest, started_at, \
+              heartbeat_at, wrapped_key, sealed_mirror) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             ON CONFLICT (instance_id) DO UPDATE SET \
+                 epoch = EXCLUDED.epoch, \
+                 binary_version = EXCLUDED.binary_version, \
+                 config_digest = EXCLUDED.config_digest, \
+                 started_at = EXCLUDED.started_at, \
+                 heartbeat_at = EXCLUDED.heartbeat_at, \
+                 wrapped_key = EXCLUDED.wrapped_key, \
+                 sealed_mirror = EXCLUDED.sealed_mirror"
+        ),
+        &[
+            &HOST_KEYS_SEALED_INSTANCE_ID,
+            &epoch_i64,
+            &HOST_KEYS_SEALED_VERSION,
+            &HOST_KEYS_SEALED_INSTANCE_ID,
+            &db_now,
+            &db_now,
+            &wrapped,
+            &sealed_mirror,
+        ],
+    )
+    .await
+    .map_err(|e| map_pg_error(&e))?;
+    Ok(())
 }
 
 async fn has_sealed_keys_anchor_tx(
@@ -442,18 +599,20 @@ async fn has_sealed_keys_anchor_tx(
     Ok(exists)
 }
 
-/// Check read-only whether `@state.deployment_instances` already holds the `host-keys:sealed`
-/// anchor row.
+/// Check read-only whether `@state.deployment_instances` already holds a settled (no pending
+/// host-key rotation) `host-keys:sealed` anchor row.
 pub(crate) fn has_sealed_keys_anchor_impl(ctx: &PgStateContext) -> Result<bool, StoreError> {
     umbel_store::blocking::check()?;
-    let s = ctx.schema().as_str().to_owned();
     let ctx_bg = ctx.clone();
     ctx.pool().runtime().block_on(async move {
         let mut client = ctx_bg.checkout_client().await?;
         let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
-        let exists = has_sealed_keys_anchor_tx(&tx, &s).await?;
+        let settled = match read_sealed_keys_anchor_tx(&tx, &ctx_bg).await? {
+            Some(mirror) => mirror.pending_rotated_keys.is_empty(),
+            None => false,
+        };
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
-        Ok(exists)
+        Ok(settled)
     })
 }
 
@@ -537,21 +696,280 @@ impl HostKeyBootstrapLock {
             ));
         };
         let ctx_bg = ctx.clone();
-        let receipts = conn.with_client(move |client_mutex| async move {
+        let anchors = conn.with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
-            let out = read_move_receipt_and_anchor_keys_tx(&tx, &ctx_bg).await?;
+            let out = read_move_receipt_and_anchor_mirrors_tx(&tx, &ctx_bg).await?;
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             Ok(out)
         })?;
-        for (receipt_id, keys) in &receipts {
-            verify_migrated_keys_in_keyring_map(
-                ctx,
-                keys,
-                &format!("@state anchor `{receipt_id}`"),
-            )?;
+        verify_parsed_anchors_against_keyring(ctx, &anchors)
+    }
+
+    /// Reconcile any interrupted two-phase `host-keys:sealed` rotation while holding the exclusive
+    /// `deployment-instances` lock: if the live keyring matches `pending_rotated_keys`, promote
+    /// `host-keys:sealed` to that new generation (merging `pending_superseded_receipts` and
+    /// clearing pending fields); if it still matches `migrated_keys`, clear the stale pending
+    /// fields; otherwise fail closed with [`StoreError::Corrupt`].
+    pub fn reconcile_pending_host_key_rotation(
+        &self,
+        ctx: &PgStateContext,
+    ) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        let Some(conn) = self.conn.as_ref() else {
+            return Err(StoreError::Invalid(
+                "bootstrap lock already released".to_owned(),
+            ));
+        };
+        let ctx_bg = ctx.clone();
+        let anchors = conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+            let out = read_move_receipt_and_anchor_mirrors_tx(&tx, &ctx_bg).await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(out)
+        })?;
+        let Some(sealed) = anchors.sealed.as_ref() else {
+            return Ok(());
+        };
+        if sealed.pending_rotated_keys.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let promote = match verify_migrated_keys_in_keyring_map(
+            ctx,
+            &sealed.pending_rotated_keys,
+            "@state anchor `host-keys:sealed` (staged rotation)",
+        ) {
+            Ok(()) => true,
+            Err(StoreError::Corrupt(_)) => {
+                verify_migrated_keys_in_keyring_map(
+                    ctx,
+                    &sealed.migrated_keys,
+                    "@state anchor `host-keys:sealed`",
+                )?;
+                false
+            }
+            Err(other) => return Err(other),
+        };
+        let (final_keys, mut final_superseded) = if promote {
+            let mut sup = sealed.superseded_receipts.clone();
+            for id in &sealed.pending_superseded_receipts {
+                if !sup.contains(id) {
+                    sup.push(id.clone());
+                }
+            }
+            (sealed.pending_rotated_keys.clone(), sup)
+        } else {
+            (
+                sealed.migrated_keys.clone(),
+                sealed.superseded_receipts.clone(),
+            )
+        };
+        final_superseded.sort();
+        final_superseded.dedup();
+        let peer_ip = conn.peer_ip();
+        let check_authority = ctx.key_namespace().is_none();
+        let ctx_bg = ctx.clone();
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+            upsert_sealed_keys_anchor_tx(
+                &tx,
+                &ctx_bg,
+                final_keys,
+                std::collections::BTreeMap::new(),
+                final_superseded,
+                Vec::new(),
+            )
+            .await?;
+            super::authority::commit_state_tx_under_authority_guard(
+                tx,
+                &ctx_bg,
+                peer_ip,
+                check_authority,
+                false,
+                || {},
+            )
+            .await
+        })
+    }
+
+    /// Phase 1 of shared-deployment host-key rotation: under the held exclusive lock, reconcile
+    /// any prior crashed rotation, verify all current anchors against the live keyring, and stage
+    /// `next_digests` + existing `move-receipt:*` IDs on `host-keys:sealed` BEFORE mutating the
+    /// PostgreSQL keyring.
+    pub fn stage_host_key_rotation(
+        &self,
+        ctx: &PgStateContext,
+        current_digests: &std::collections::BTreeMap<String, String>,
+        next_digests: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), StoreError> {
+        self.reconcile_pending_host_key_rotation(ctx)?;
+        self.verify_all_move_receipt_keys(ctx)?;
+        let Some(conn) = self.conn.as_ref() else {
+            return Err(StoreError::Invalid(
+                "bootstrap lock already released".to_owned(),
+            ));
+        };
+        let peer_ip = conn.peer_ip();
+        let check_authority = ctx.key_namespace().is_none();
+        let ctx_bg = ctx.clone();
+        let current_owned = current_digests.clone();
+        let next_owned = next_digests.clone();
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+            let anchors = read_move_receipt_and_anchor_mirrors_tx(&tx, &ctx_bg).await?;
+            if let Some(ref sealed) = anchors.sealed
+                && !sealed
+                    .migrated_keys
+                    .iter()
+                    .all(|(k, v)| current_owned.get(k) == Some(v))
+            {
+                return Err(StoreError::Conflict {
+                    current: Some(
+                        "host-keys:sealed changed concurrently before staging host-key rotation; retry store-rekey hostKeys=true"
+                            .to_owned(),
+                    ),
+                });
+            }
+            let existing_superseded = anchors
+                .sealed
+                .as_ref()
+                .map(|m| m.superseded_receipts.clone())
+                .unwrap_or_default();
+            let pending_superseded: Vec<String> = anchors
+                .receipts
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| !existing_superseded.contains(id))
+                .collect();
+            upsert_sealed_keys_anchor_tx(
+                &tx,
+                &ctx_bg,
+                current_owned,
+                next_owned,
+                existing_superseded,
+                pending_superseded,
+            )
+            .await?;
+            super::authority::commit_state_tx_under_authority_guard(
+                tx,
+                &ctx_bg,
+                peer_ip,
+                check_authority,
+                false,
+                || {},
+            )
+            .await
+        })
+    }
+
+    /// Phase 3 of shared-deployment host-key rotation: promote `host-keys:sealed` to the newly
+    /// committed `next_digests`, merge `pending_superseded_receipts`, clear pending fields, and
+    /// release the exclusive lock.
+    pub fn finalize_host_key_rotation_and_release(
+        mut self,
+        ctx: &PgStateContext,
+        next_digests: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), StoreError> {
+        let Some(conn) = self.conn.take() else {
+            return Ok(());
+        };
+        let (k1, k2) = self.key;
+        let peer_ip = conn.peer_ip();
+        let check_authority = ctx.key_namespace().is_none();
+        let ctx_bg = ctx.clone();
+        let next_owned = next_digests.clone();
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let write_res: Result<(), StoreError> = async {
+                let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+                let existing = read_sealed_keys_anchor_tx(&tx, &ctx_bg).await?;
+                let mut superseded = existing
+                    .as_ref()
+                    .map(|m| m.superseded_receipts.clone())
+                    .unwrap_or_default();
+                if let Some(m) = existing.as_ref() {
+                    for id in &m.pending_superseded_receipts {
+                        if !superseded.contains(id) {
+                            superseded.push(id.clone());
+                        }
+                    }
+                }
+                superseded.sort();
+                superseded.dedup();
+                upsert_sealed_keys_anchor_tx(
+                    &tx,
+                    &ctx_bg,
+                    next_owned,
+                    std::collections::BTreeMap::new(),
+                    superseded,
+                    Vec::new(),
+                )
+                .await?;
+                super::authority::commit_state_tx_under_authority_guard(
+                    tx,
+                    &ctx_bg,
+                    peer_ip,
+                    check_authority,
+                    false,
+                    || {},
+                )
+                .await
+            }
+            .await;
+            let _ = client
+                .query_one("SELECT pg_catalog.pg_advisory_unlock($1, $2)", &[&k1, &k2])
+                .await;
+            write_res
+        })
+    }
+
+    /// Best-effort rollback of Phase 1's staged `pending_rotated_keys` when Phase 2 failed BEFORE
+    /// committing to the PostgreSQL keyring, then release the exclusive lock.
+    pub fn abort_staged_host_key_rotation_and_release(mut self, ctx: &PgStateContext) {
+        let Some(conn) = self.conn.take() else {
+            return;
+        };
+        let (k1, k2) = self.key;
+        let peer_ip = conn.peer_ip();
+        let check_authority = ctx.key_namespace().is_none();
+        let ctx_bg = ctx.clone();
+        let _ = conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let _: Result<(), StoreError> = async {
+                let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+                if let Some(existing) = read_sealed_keys_anchor_tx(&tx, &ctx_bg).await?
+                    && !existing.pending_rotated_keys.is_empty()
+                {
+                    upsert_sealed_keys_anchor_tx(
+                        &tx,
+                        &ctx_bg,
+                        existing.migrated_keys,
+                        std::collections::BTreeMap::new(),
+                        existing.superseded_receipts,
+                        Vec::new(),
+                    )
+                    .await?;
+                    super::authority::commit_state_tx_under_authority_guard(
+                        tx,
+                        &ctx_bg,
+                        peer_ip,
+                        check_authority,
+                        false,
+                        || {},
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            .await;
+            let _ = client
+                .query_one("SELECT pg_catalog.pg_advisory_unlock($1, $2)", &[&k1, &k2])
+                .await;
+            Ok::<_, StoreError>(())
+        });
     }
 
     /// Check while holding the exclusive lock whether `@state` already holds `host-keys:sealed`.
@@ -668,6 +1086,9 @@ impl HostKeyBootstrapLock {
                     fence_seq: None,
                     fence_nonce: None,
                     pending_fence_nonce: None,
+                    pending_rotated_keys: std::collections::BTreeMap::new(),
+                    superseded_receipts: Vec::new(),
+                    pending_superseded_receipts: Vec::new(),
                 };
                 let ek = ctx_bg.epoch_key(head.current_epoch)?;
                 let (wrapped, sealed_mirror, _) = seal_state_row(
@@ -748,4 +1169,43 @@ impl Drop for HostKeyBootstrapLock {
     fn drop(&mut self) {
         self.unlock();
     }
+}
+
+/// Return `true` iff `@state`'s authenticated `host-keys:sealed` anchor records `move_id` as
+/// superseded by a subsequent `store-rekey hostKeys=true` (either finalized in
+/// `superseded_receipts`, or staged in `pending_superseded_receipts` while the live keyring
+/// already matches `pending_rotated_keys`).
+pub(crate) fn is_move_receipt_superseded_impl(
+    ctx: &PgStateContext,
+    move_id: &str,
+) -> Result<bool, StoreError> {
+    let ctx_bg = ctx.clone();
+    let anchors = ctx.pool().runtime().block_on(async move {
+        let mut client = ctx_bg.checkout_client().await?;
+        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+        let anchors = read_move_receipt_and_anchor_mirrors_tx(&tx, &ctx_bg).await?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok::<_, StoreError>(anchors)
+    })?;
+    let Some(sealed) = anchors.sealed else {
+        return Ok(false);
+    };
+    if sealed.superseded_receipts.iter().any(|id| id == move_id) {
+        return Ok(true);
+    }
+    if sealed
+        .pending_superseded_receipts
+        .iter()
+        .any(|id| id == move_id)
+        && !sealed.pending_rotated_keys.is_empty()
+        && verify_migrated_keys_in_keyring_map(
+            ctx,
+            &sealed.pending_rotated_keys,
+            "@state anchor `host-keys:sealed` (pending rotation)",
+        )
+        .is_ok()
+    {
+        return Ok(true);
+    }
+    Ok(false)
 }

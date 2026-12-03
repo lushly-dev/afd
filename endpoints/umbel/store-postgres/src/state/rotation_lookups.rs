@@ -1014,6 +1014,9 @@ async fn upsert_instance_inner_tx(
         fence_seq: None,
         fence_nonce: None,
         pending_fence_nonce: None,
+        pending_rotated_keys: std::collections::BTreeMap::new(),
+        superseded_receipts: Vec::new(),
+        pending_superseded_receipts: Vec::new(),
     };
     let (wk, sm, _) = super::seal_state_row(
         &ek,
@@ -1086,6 +1089,9 @@ pub(super) async fn update_instance_heartbeat_tx(
         fence_seq: None,
         fence_nonce: None,
         pending_fence_nonce: None,
+        pending_rotated_keys: std::collections::BTreeMap::new(),
+        superseded_receipts: Vec::new(),
+        pending_superseded_receipts: Vec::new(),
     };
     let (wk, sm, _) = super::seal_state_row(
         &ek,

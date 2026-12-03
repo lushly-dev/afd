@@ -647,9 +647,6 @@ pub trait KeyringBackend: Send + Sync {
     }
 
     /// Mark an epoch `'current'` while verifying `authority` against `state_binding`.
-    ///
-    /// # Errors
-    /// [`StoreError::Conflict`] if `authority` is stale, or backend errors.
     fn mark_epoch_current_bound(
         &self,
         backend_id: &str,
@@ -661,9 +658,6 @@ pub trait KeyringBackend: Send + Sync {
     }
 
     /// Mark an epoch `'retired'` while verifying `authority` against `state_binding`.
-    ///
-    /// # Errors
-    /// [`StoreError::Conflict`] if `authority` is stale, or backend errors.
     fn mark_epoch_retired_bound(
         &self,
         backend_id: &str,
@@ -675,9 +669,6 @@ pub trait KeyringBackend: Send + Sync {
     }
 
     /// Destroy an epoch key while verifying `authority` against `state_binding`.
-    ///
-    /// # Errors
-    /// [`StoreError::Conflict`] if `authority` is stale, or backend errors.
     fn destroy_epoch_key_bound(
         &self,
         backend_id: &str,
@@ -686,6 +677,15 @@ pub trait KeyringBackend: Send + Sync {
         _authority: &StateAuthorityProof,
     ) -> Result<u64, StoreError> {
         self.destroy_epoch_key(backend_id, schema_name, epoch)
+    }
+
+    /// Resume scoped pending destructions while verifying `authority` against `state_binding`.
+    fn resume_pending_destructions_bound_detailed(
+        &self,
+        scope: Option<(&str, &str)>,
+        _authority: &StateAuthorityProof,
+    ) -> Result<Vec<(String, String, u64)>, ResumeDestructionsError> {
+        self.resume_pending_destructions_detailed(scope)
     }
 
     /// Record a verified keyring backup timestamp (`store-keyring-verify`, section 4.7).

@@ -10,7 +10,7 @@ use crate::keyring::files::{
     MAX_STATE_JSON_BYTES, STATE_FILE, StoredEpochLifecycle, epoch_filename, epoch_map_key,
     wipe_and_unlink_epoch_file, wipe_and_unlink_file_in_dir,
 };
-use crate::seal::{KEY_BYTES, encode_hex, fill_random};
+use crate::seal::{KEY_BYTES, encode_hex};
 
 /// Error returned if [`FilesKeyring::rotate_host_keys_detailed`] fails partway through replacing
 /// `host:*` long-lived key files or saving the bumped `state.json` generation.
@@ -208,6 +208,29 @@ pub(super) fn rotate_files_host_keys_detailed(
             return Ok(());
         }
 
+        // Validate every existing logical `host:*` key (including extended `:len` + `:pN` chunks)
+        // and plan logical-unit replacements BEFORE mutating `state.json` or any key file.
+        let mut raw_entries: std::collections::BTreeMap<String, Zeroizing<[u8; KEY_BYTES]>> =
+            std::collections::BTreeMap::new();
+        for (name, fname) in &targets {
+            let (raw_vec, _) = dir.read_strict_file_with_id(fname, Some(64))?;
+            let raw_bytes = Zeroizing::new(raw_vec);
+            if raw_bytes.len() != KEY_BYTES {
+                return Err(StoreError::Corrupt(format!(
+                    "host keyring file `{name}` has invalid length {} (expected {KEY_BYTES})",
+                    raw_bytes.len()
+                )));
+            }
+            let mut arr = Zeroizing::new([0u8; KEY_BYTES]);
+            arr.copy_from_slice(&raw_bytes);
+            raw_entries.insert(name.clone(), arr);
+        }
+        let plans = crate::keyring::types::plan_logical_host_key_rotations_with_recovery(
+            &raw_entries,
+            None,
+            state.pending_host_rotation,
+        )?;
+
         // Phase 1: durably clear `last_verified_at_ms`, advance `generation`, and mark
         // `pending_host_rotation = true` BEFORE publishing any replacement key file.
         let had_prior_pending = state.pending_host_rotation;
@@ -225,32 +248,32 @@ pub(super) fn rotate_files_host_keys_detailed(
         }
         state_mutated = true;
 
-        // Phase 2: atomically replace every `host:*` key file.
-        for (name, fname) in targets {
-            let mut fresh = Zeroizing::new([0u8; KEY_BYTES]);
-            let step_res = match fill_random(&mut *fresh) {
-                Ok(()) => dir.atomic_replace_0600_detailed(&fname, &*fresh),
-                Err(err) => Err((false, err)),
-            };
-            match step_res {
-                Ok(()) => rotated.push(name),
-                Err((published, err)) => {
-                    if published {
-                        rotated.push(name);
+        // Phase 2: atomically replace every logical `host:*` key (including `:len` + `:pN` chunks).
+        for plan in plans {
+            let mut any_part_published = false;
+            for (slot_name, fresh) in plan.raw_updates {
+                let fname = format!("{}.key", crate::seal::encode_hex(slot_name.as_bytes()));
+                match dir.atomic_replace_0600_detailed(&fname, &*fresh) {
+                    Ok(()) => any_part_published = true,
+                    Err((published, err)) => {
+                        if published || any_part_published {
+                            rotated.push(plan.logical_name);
+                        }
+                        if !rotated.is_empty() {
+                            state.generation = state.generation.saturating_add(1);
+                        }
+                        // Keep `pending_host_rotation = true` whenever any host key was already
+                        // replaced so `record_backup_verified` continues refusing this partially
+                        // rotated keyring until a clean re-run replaces every `host:*` target.
+                        state.pending_host_rotation = had_prior_pending || !rotated.is_empty();
+                        state.last_verified_at_ms = None;
+                        generation_saved =
+                            save_state_for_cleanup(root_dir, &state, prev_len, true).is_ok();
+                        return Err(err);
                     }
-                    if !rotated.is_empty() {
-                        state.generation = state.generation.saturating_add(1);
-                    }
-                    // Keep `pending_host_rotation = true` whenever any host key was already
-                    // replaced so `record_backup_verified` continues refusing this partially
-                    // rotated keyring until a clean re-run replaces every `host:*` target.
-                    state.pending_host_rotation = had_prior_pending || !rotated.is_empty();
-                    state.last_verified_at_ms = None;
-                    generation_saved =
-                        save_state_for_cleanup(root_dir, &state, prev_len, true).is_ok();
-                    return Err(err);
                 }
             }
+            rotated.push(plan.logical_name);
         }
 
         // Phase 2b: now that every canonical `host:*` file has been atomically replaced with a

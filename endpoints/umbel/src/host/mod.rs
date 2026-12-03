@@ -599,6 +599,10 @@ impl HostBuilder {
         }
         builtins.push(commands::store_init(Arc::clone(&workspace)));
         builtins.push(commands::store_certify(Arc::clone(&workspace)));
+        builtins.push(commands::store_rekey(
+            Arc::clone(&workspace),
+            Arc::clone(&stores),
+        ));
         builtins.push(commands::store_rebind(Arc::clone(&workspace)));
         let builtin_names: HashSet<String> = builtins
             .iter()

@@ -700,3 +700,87 @@ fn state_binding_dump_rows_enforce_schema_v2_constraints() {
     assert!(parsed.saw_state_binding);
     assert!(parsed.saw_tables.contains("state_binding"));
 }
+
+#[test]
+fn files_keyring_rotates_extended_host_keys_and_rejects_orphans() {
+    use crate::keyring::KeyringBackend as _;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kr = FilesKeyring::open(dir.path()).expect("open files keyring");
+    let original = vec![0x5Au8; 70];
+    kr.import_extended_long_lived("host:approval", &original)
+        .expect("import 70-byte extended host key");
+    let fixed_32 = [0x33u8; 32];
+    kr.import_long_lived("host:relay", &fixed_32)
+        .expect("import 32-byte host key");
+
+    let rotated = kr
+        .rotate_host_keys_detailed()
+        .expect("rotate logical host keys");
+    assert_eq!(rotated, vec!["host:approval", "host:relay"]);
+
+    let after_ext = kr
+        .load_extended_long_lived("host:approval")
+        .expect("load rotated extended host key")
+        .expect("extended host key must remain readable");
+    assert_eq!(after_ext.len(), 70);
+    assert_ne!(&*after_ext, original.as_slice());
+
+    let after_32 = kr
+        .load_long_lived("host:relay")
+        .expect("load rotated 32-byte host key")
+        .expect("32-byte host key present");
+    assert_ne!(&*after_32, &fixed_32);
+
+    // Simulate a crash mid-extended-key-rotation: `pendingHostRotation = true` in `state.json`
+    // while `host:approval:p1` was overwritten with mismatched bytes (so `:len` digest mismatches).
+    // Re-running `rotate_host_keys_detailed()` MUST recover cleanly instead of failing closed.
+    let p1_path = dir.path().join("long_lived").join(format!(
+        "{}.key",
+        crate::seal::encode_hex(b"host:approval:p1")
+    ));
+    fs::write(&p1_path, [0xEEu8; 32])
+        .expect("simulate mixed extended chunk from mid-rotation crash");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&p1_path, fs::Permissions::from_mode(0o600)).expect("chmod p1 0600");
+    }
+    let state_path = dir.path().join("state.json");
+    let mut state_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state_path).expect("read state.json"))
+            .expect("parse state.json");
+    state_val["pendingHostRotation"] = serde_json::json!(true);
+    fs::write(
+        &state_path,
+        serde_json::to_vec(&state_val).expect("serialize state.json"),
+    )
+    .expect("write pendingHostRotation=true");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&state_path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+    }
+    let recovered = kr
+        .rotate_host_keys_detailed()
+        .expect("retry after mid-extended-key crash must recover cleanly");
+    assert_eq!(recovered, vec!["host:approval", "host:relay"]);
+    let after_recovery = kr
+        .load_extended_long_lived("host:approval")
+        .expect("load recovered extended host key")
+        .expect("recovered extended key present");
+    assert_eq!(after_recovery.len(), 70);
+    assert_ne!(&*after_recovery, &*after_ext);
+
+    // An orphan extended chunk (`host:orphan:p1` with no `:len`) must fail closed with Corrupt.
+    kr.import_long_lived("host:orphan:p1", &[0x99u8; 32])
+        .expect("seed orphan chunk");
+    let err = kr
+        .rotate_host_keys_detailed()
+        .expect_err("orphan extended chunk must fail rotation");
+    assert!(
+        matches!(err.error, StoreError::Corrupt(_)),
+        "expected Corrupt on orphan extended chunk, got: {:?}",
+        err.error
+    );
+}

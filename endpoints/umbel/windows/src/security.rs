@@ -8,25 +8,32 @@
 //! parse is an error, so that a caller judging the ACL fails closed rather than skip it.
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::fs::File;
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetLengthSid, GetTokenInformation,
     INHERIT_ONLY_ACE, IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    TOKEN_QUERY, TOKEN_USER, TokenUser,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+    GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, READ_CONTROL,
+    VOLUME_NAME_GUID, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -307,6 +314,265 @@ pub fn current_user() -> io::Result<String> {
     unsafe { sid_string(user.User.Sid) }
 }
 
+/// Whether `security` restricts a secret file's owner and DACL exclusively to `user_sid`,
+/// `SYSTEM`, and `Administrators` (no allow ACE grants any access to any other SID).
+#[must_use]
+pub fn is_owner_only_secret(security: &Security, user_sid: &str) -> bool {
+    let trusted = |sid: &str| sid == user_sid || sid == SYSTEM_SID || sid == ADMINISTRATORS_SID;
+    if !trusted(&security.owner) {
+        return false;
+    }
+    security
+        .aces
+        .iter()
+        .all(|ace| !ace.allow || ace.mask == 0 || trusted(&ace.sid))
+}
+
+/// Open an existing directory at `path` WITHOUT following a reparse point / symlink, verify it is
+/// a real directory, and return `(handle, (volume_serial, file_index))`.
+///
+/// # Errors
+/// Returns `NotFound` if absent, `InvalidInput` if `path` is a reparse point or not a directory,
+/// or the underlying OS error.
+pub fn open_dir_no_reparse(path: &Path) -> io::Result<(File, (u64, u64))> {
+    let file = std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let info = file_info_of(&file)?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is a reparse point or not a directory",
+        ));
+    }
+    let id = (
+        u64::from(info.dwVolumeSerialNumber),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    );
+    Ok((file, id))
+}
+
+/// Open an existing directory at `path` WITHOUT following a reparse point / symlink, requesting
+/// `FILE_LIST_DIRECTORY | READ_CONTROL` and WITHOUT `FILE_SHARE_DELETE`. Because
+/// `FILE_LIST_DIRECTORY` participates in Windows's `[MS-FSA]` sharing algorithm, omitting
+/// `FILE_SHARE_DELETE` pins the directory object in the kernel so it cannot be deleted, renamed,
+/// or swapped out for the entire lifetime of the returned [`File`] handle.
+///
+/// # Errors
+/// Returns `NotFound` if absent, `InvalidInput` if `path` is a reparse point or not a directory,
+/// or the underlying OS error.
+pub fn open_pinned_dir_no_reparse(path: &Path) -> io::Result<File> {
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY | READ_CONTROL)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let info = file_info_of(&file)?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is a reparse point or not a directory",
+        ));
+    }
+    Ok(file)
+}
+
+/// Resolve the canonical volume-GUID path (`\\?\Volume{...}\...`) of an already-opened directory
+/// handle via `GetFinalPathNameByHandleW`.
+///
+/// # Errors
+/// Returns the underlying OS error if the handle path cannot be resolved.
+pub fn final_path_of_dir(dir: &File) -> io::Result<PathBuf> {
+    let mut cap = 260usize;
+    loop {
+        let mut buf = vec![0u16; cap];
+        // SAFETY: `dir` owns a live OS handle and `buf` has length `cap`.
+        let written = unsafe {
+            GetFinalPathNameByHandleW(
+                dir.as_raw_handle() as HANDLE,
+                buf.as_mut_ptr(),
+                cap as u32,
+                VOLUME_NAME_GUID,
+            )
+        } as usize;
+        if written == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if written < cap {
+            buf.truncate(written);
+            return Ok(PathBuf::from(OsString::from_wide(&buf)));
+        }
+        cap = written.saturating_add(1);
+    }
+}
+
+/// Resolve a direct child filename inside a pinned open directory handle (`dir`), refusing path
+/// separators, drive prefixes, and `..` components.
+///
+/// # Errors
+/// Returns `InvalidInput` for non-single-component filenames or the underlying OS error.
+pub fn child_path_in_dir(dir: &File, filename: &str) -> io::Result<PathBuf> {
+    if filename.is_empty()
+        || filename == "."
+        || filename == ".."
+        || filename.contains(['/', '\\', ':', '\0'])
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "child name must be a single plain filename",
+        ));
+    }
+    Ok(final_path_of_dir(dir)?.join(filename))
+}
+
+/// Open a direct child subdirectory inside a pinned open parent directory handle WITHOUT following
+/// reparse points and WITHOUT `FILE_SHARE_DELETE`.
+///
+/// # Errors
+/// Returns `NotFound`, `InvalidInput`, or the underlying OS error.
+pub fn open_pinned_subdir_in_dir(parent: &File, subdir: &str) -> io::Result<File> {
+    let path = child_path_in_dir(parent, subdir)?;
+    open_pinned_dir_no_reparse(&path)
+}
+
+/// Open an existing secret file inside a pinned open directory handle WITHOUT following reparse
+/// points and verify it is a regular owner-only disk file.
+///
+/// # Errors
+/// Returns `NotFound`, `InvalidInput`, `PermissionDenied`, or the underlying OS error.
+pub fn open_regular_secret_in_dir(dir: &File, filename: &str) -> io::Result<File> {
+    let path = child_path_in_dir(dir, filename)?;
+    open_regular_secret_no_reparse(&path)
+}
+
+/// Atomically create a brand-new (`CREATE_NEW`) owner-only file inside a pinned open directory
+/// handle with a protected (`D:P`) DACL.
+///
+/// # Errors
+/// Returns `AlreadyExists`, `InvalidInput`, or the underlying OS error.
+pub fn create_owner_only_file_in_dir(dir: &File, filename: &str) -> io::Result<File> {
+    let path = child_path_in_dir(dir, filename)?;
+    create_owner_only_file(&path)
+}
+
+/// Open an existing secret file at `path` WITHOUT following reparse points, validating on the
+/// opened handle that it is a regular disk file (not a pipe, device, directory, or reparse point)
+/// whose owner and DACL restrict access exclusively to the current user, `SYSTEM`, and
+/// `Administrators`.
+///
+/// # Errors
+/// Returns `NotFound` if absent, `InvalidInput` / `PermissionDenied` on reparse-point, non-regular,
+/// or overly permissive ACLs, or the underlying OS error.
+pub fn open_regular_secret_no_reparse(path: &Path) -> io::Result<File> {
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ | READ_CONTROL)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    verify_regular_secret_handle(&file)?;
+    Ok(file)
+}
+
+/// Verify on an open handle that `file` is a regular non-reparse disk file with an owner-only ACL.
+///
+/// # Errors
+/// Returns `InvalidInput` / `PermissionDenied` or the underlying OS error.
+pub fn verify_regular_secret_handle(file: &File) -> io::Result<()> {
+    // SAFETY: `file` owns a live OS handle for the duration of the call.
+    if unsafe { GetFileType(file.as_raw_handle() as HANDLE) } != FILE_TYPE_DISK {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular disk file",
+        ));
+    }
+    let info = file_info_of(file)?;
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is a reparse point or directory",
+        ));
+    }
+    let me = current_user()?;
+    let sec = security_of(file)?;
+    if !is_owner_only_secret(&sec, &me) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "secret file owner or DACL permits access beyond owner, SYSTEM, and Administrators",
+        ));
+    }
+    Ok(())
+}
+
+/// Atomically create a brand-new (`CREATE_NEW`) file at `path` with a protected (`D:P`) DACL
+/// granting access exclusively to `SYSTEM`, `Administrators`, and the current user (never
+/// inheriting a wider parent-directory ACL).
+///
+/// # Errors
+/// Returns `AlreadyExists` if `path` exists, or the underlying OS error.
+pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::ffi::OsStrExt;
+    let me = current_user()?;
+    let sddl = format!("D:P(A;;FA;;;{SYSTEM_SID})(A;;FA;;;{ADMINISTRATORS_SID})(A;;FA;;;{me})");
+    let mut sddl_w: Vec<u16> = sddl.encode_utf16().collect();
+    sddl_w.push(0);
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: `sddl_w` is NUL-terminated UTF-16; `sd` receives a `LocalAlloc`ed descriptor.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_w.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let _sd_guard = Local(sd);
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
+    let mut path_w: Vec<u16> = path.as_os_str().encode_wide().collect();
+    path_w.push(0);
+    // SAFETY: `path_w` is NUL-terminated UTF-16 and `sa` points to the live `sd` above.
+    let handle = unsafe {
+        CreateFileW(
+            path_w.as_ptr(),
+            FILE_GENERIC_WRITE | READ_CONTROL | WRITE_DAC,
+            0,
+            &sa,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `CreateFileW` succeeded and returned a fresh owned file handle.
+    let owned = unsafe { OwnedHandle::from_raw_handle(handle.cast()) };
+    Ok(File::from(owned))
+}
+
+fn file_info_of(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    // SAFETY: `file` owns a live OS handle and `info` is properly aligned writable storage.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, info.as_mut_ptr()) } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandle` succeeded and initialized `info`.
+    Ok(unsafe { info.assume_init() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,5 +627,35 @@ mod tests {
             .find(|ace| ace.sid == "S-1-5-32-546")
             .unwrap();
         assert!(!guests.allow);
+        assert!(
+            !is_owner_only_secret(&security, &current_user().unwrap()),
+            "file with BUILTIN\\Users allow ACE must be rejected by is_owner_only_secret"
+        );
+    }
+
+    #[test]
+    fn create_owner_only_file_passes_strict_secret_check_and_pinned_dir_blocks_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let sub = temp.path().join("keys");
+        let renamed = temp.path().join("keys-moved");
+        std::fs::create_dir(&sub).unwrap();
+        let dir = open_pinned_dir_no_reparse(&sub).unwrap();
+        assert!(
+            std::fs::rename(&sub, &renamed).is_err(),
+            "pinned directory handle with FILE_LIST_DIRECTORY and no FILE_SHARE_DELETE must block rename"
+        );
+        let file = create_owner_only_file_in_dir(&dir, "owner-secret.key").unwrap();
+        let me = current_user().unwrap();
+        let sec = security_of(&file).unwrap();
+        assert!(
+            is_owner_only_secret(&sec, &me),
+            "expected owner-only ACL: {sec:?}"
+        );
+        drop(file);
+        let reopened = open_regular_secret_in_dir(&dir, "owner-secret.key").unwrap();
+        verify_regular_secret_handle(&reopened).unwrap();
+        drop(reopened);
+        drop(dir);
+        std::fs::rename(&sub, &renamed).unwrap();
     }
 }

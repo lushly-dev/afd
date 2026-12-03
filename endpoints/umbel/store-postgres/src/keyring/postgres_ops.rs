@@ -112,12 +112,35 @@ pub(super) async fn unlock_session_or_discard(
     k1: i32,
     k2: i32,
 ) {
-    let unlocked = client
-        .query_one("SELECT pg_catalog.pg_advisory_unlock($1, $2)", &[&k1, &k2])
-        .await
-        .ok()
-        .is_some_and(|r| r.get::<_, bool>(0));
-    if !unlocked {
+    unlock_session_locks_or_discard(client, Some((k1, k2)), None).await;
+}
+
+/// Release optional exclusive and shared session advisory locks on a pooled connection; if any
+/// unlock fails or returns `false`, discard the connection so a locked session is never recycled.
+pub(super) async fn unlock_session_locks_or_discard(
+    client: crate::connect::PooledPgClient,
+    exclusive: Option<(i32, i32)>,
+    shared: Option<(i32, i32)>,
+) {
+    let mut ok = true;
+    if let Some((k1, k2)) = exclusive {
+        ok &= client
+            .query_one("SELECT pg_catalog.pg_advisory_unlock($1, $2)", &[&k1, &k2])
+            .await
+            .ok()
+            .is_some_and(|r| r.get::<_, bool>(0));
+    }
+    if let Some((sk1, sk2)) = shared {
+        ok &= client
+            .query_one(
+                "SELECT pg_catalog.pg_advisory_unlock_shared($1, $2)",
+                &[&sk1, &sk2],
+            )
+            .await
+            .ok()
+            .is_some_and(|r| r.get::<_, bool>(0));
+    }
+    if !ok {
         let _ = crate::connect::PooledPgClient::take(client);
     }
 }
@@ -921,7 +944,8 @@ impl PostgresKeyring {
                         if let Some((b_id, p_i64, h)) = created_info {
                             #[cfg(feature = "testkit")]
                             self.run_before_abort_cleanup_hook();
-                            match self.destroy_period_under_item_lock(&b_id, p_i64, &h, true) {
+                            match self.destroy_period_under_item_lock(&b_id, p_i64, &h, true, None)
+                            {
                                 Ok(
                                     PeriodDestroyOutcome::Destroyed
                                     | PeriodDestroyOutcome::AlreadyDestroyed
@@ -1418,9 +1442,9 @@ impl PostgresKeyring {
                     if !should_destroy_hsm {
                         return Ok(new_gen);
                     }
-                    match self
-                        .destroy_period_under_item_lock(backend_id, period_i64, &pk_handle, false)
-                    {
+                    match self.destroy_period_under_item_lock(
+                        backend_id, period_i64, &pk_handle, false, authority,
+                    ) {
                         Ok(
                             PeriodDestroyOutcome::Destroyed
                             | PeriodDestroyOutcome::AlreadyDestroyed

@@ -14,10 +14,10 @@ use crate::keyring::pg_migrate::PERIOD_KEY_PREFIX;
 use crate::keyring::postgres::{PostgresKeyring, long_lived_aad, random_label};
 use crate::keyring::postgres_ops::{
     PeriodDestroyError, PeriodDestroyOutcome, alloc_intent_lock_key, period_item_lock_key,
-    unlock_session_or_discard,
+    unlock_session_locks_or_discard,
 };
 use crate::keyservice::{KeyHandle, KeyState};
-use crate::seal::{KEY_BYTES, fill_random};
+use crate::seal::fill_random;
 use crate::tx::{
     AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
 };
@@ -741,6 +741,17 @@ impl PostgresKeyring {
         &self,
         keyring_admin: &PgAdminConnection,
     ) -> Result<Vec<String>, PgHostRotateError> {
+        self.rotate_host_keys_with_replacements_partial(keyring_admin, None)
+    }
+
+    /// Rotate every logical `host:*` key (including extended `:len` + `:pN` keys as atomic units)
+    /// under `keyring_admin`, optionally using caller-supplied replacement bytes so `@state`'s
+    /// authenticated `host-keys:sealed` anchor can stage the exact next generation before commit.
+    pub fn rotate_host_keys_with_replacements_partial(
+        &self,
+        keyring_admin: &PgAdminConnection,
+        replacements: Option<&std::collections::BTreeMap<String, Zeroizing<Vec<u8>>>>,
+    ) -> Result<Vec<String>, PgHostRotateError> {
         if let Err(error) = self.verify_admin_matches_pool(keyring_admin) {
             return Err(PgHostRotateError {
                 committed: false,
@@ -752,6 +763,7 @@ impl PostgresKeyring {
         let ks = Arc::clone(self.key_service());
         let client_mutex = Arc::clone(keyring_admin.client());
         let now = self.now_ms();
+        let replacements_owned = replacements.cloned();
         type HostCommitMeta = (String, Vec<String>);
         let commit_attempted = Arc::new(AtomicBool::new(false));
         let commit_flag = Arc::clone(&commit_attempted);
@@ -799,9 +811,10 @@ impl PostgresKeyring {
                     .map_err(|e| map_pg_error(&e))?;
 
                 // Authenticate every existing `host:*` entry against the locked active root,
-                // name, and version BEFORE mutating any row so a tampered or runtime-injected
-                // invalid row fails closed instead of being laundered into a valid rotated key.
-                let mut entries = Vec::with_capacity(rows.len());
+                // name, and version, and validate all logical keys (including extended `:len` +
+                // `:pN` keys) BEFORE mutating any row.
+                let mut versions = std::collections::BTreeMap::new();
+                let mut raw_entries = std::collections::BTreeMap::new();
                 for row in rows {
                     let name: String = row.get(0);
                     let version_i64: i64 = row.get(1);
@@ -819,7 +832,7 @@ impl PostgresKeyring {
                     }
                     let existing_wrapped: Vec<u8> = row.get(3);
                     let existing_aad = long_lived_aad(&name, version);
-                    let _ = ks
+                    let plain = ks
                         .unwrap(&root_handle, &existing_wrapped, &existing_aad)
                         .map_err(|e| match e {
                             crate::keyservice::KeyServiceError::Unavailable(_) => {
@@ -829,34 +842,42 @@ impl PostgresKeyring {
                                 "failed to authenticate existing long_lived_keys.{name} before rotation: {other}"
                             )),
                         })?;
-                    entries.push((name, version));
+                    versions.insert(name.clone(), version);
+                    raw_entries.insert(name, plain);
                 }
 
-                let mut rotated = Vec::with_capacity(entries.len());
-                for (name, version) in entries {
-                    let next_version = version.checked_add(1).ok_or_else(|| {
-                        StoreError::Corrupt("long-lived key version overflow".to_owned())
-                    })?;
-                    let next_ver_i64 = i64::try_from(next_version).map_err(|_| {
-                        StoreError::Corrupt("long-lived key version exceeds i64".to_owned())
-                    })?;
-
-                    let mut fresh = Zeroizing::new([0u8; KEY_BYTES]);
-                    fill_random(&mut *fresh)?;
-                    let aad = long_lived_aad(&name, next_version);
-                    let wrapped = ks
-                        .wrap(&root_handle, &fresh, &aad)
-                        .map_err(|e| e.to_store_error())?;
-
-                    tx.execute(
-                        "UPDATE umbel_keyring.long_lived_keys \
-                         SET version = $1, root_key_handle = $2, wrapped_key = $3, updated_at = $4 \
-                         WHERE name OPERATOR(pg_catalog.=) $5",
-                        &[&next_ver_i64, &root_handle.as_str(), &wrapped, &now, &name],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                    rotated.push(name);
+                let plans = crate::keyring::types::plan_logical_host_key_rotations(
+                    &raw_entries,
+                    replacements_owned.as_ref(),
+                )?;
+                let mut rotated = Vec::with_capacity(plans.len());
+                for plan in plans {
+                    for (slot_name, fresh) in plan.raw_updates {
+                        let version = versions.get(&slot_name).copied().ok_or_else(|| {
+                            StoreError::Corrupt(format!(
+                                "missing long_lived_keys slot `{slot_name}` during rotation"
+                            ))
+                        })?;
+                        let next_version = version.checked_add(1).ok_or_else(|| {
+                            StoreError::Corrupt("long-lived key version overflow".to_owned())
+                        })?;
+                        let next_ver_i64 = i64::try_from(next_version).map_err(|_| {
+                            StoreError::Corrupt("long-lived key version exceeds i64".to_owned())
+                        })?;
+                        let aad = long_lived_aad(&slot_name, next_version);
+                        let wrapped = ks
+                            .wrap(&root_handle, &fresh, &aad)
+                            .map_err(|e| e.to_store_error())?;
+                        tx.execute(
+                            "UPDATE umbel_keyring.long_lived_keys \
+                             SET version = $1, root_key_handle = $2, wrapped_key = $3, updated_at = $4 \
+                             WHERE name OPERATOR(pg_catalog.=) $5",
+                            &[&next_ver_i64, &root_handle.as_str(), &wrapped, &now, &slot_name],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
+                    }
+                    rotated.push(plan.logical_name);
                 }
 
                 if !rotated.is_empty() {
@@ -1088,6 +1109,7 @@ impl PostgresKeyring {
         period_i64: i64,
         expected_handle: &KeyHandle,
         creating_only: bool,
+        authority: Option<&crate::keyring::StateAuthorityProof>,
     ) -> Result<PeriodDestroyOutcome, PeriodDestroyError> {
         let known_err = |error| PeriodDestroyError {
             commit_unknown: false,
@@ -1099,6 +1121,7 @@ impl PostgresKeyring {
         let handle = expected_handle.clone();
         let h_str = handle.as_str().to_owned();
         let now_fn_ms = self.now_ms();
+        let auth_owned = authority.cloned();
         let (pk1, pk2) = period_item_lock_key(&b_id, period_i64);
         #[cfg(feature = "testkit")]
         let finalize_fault_slot = Arc::clone(self.period_finalize_commit_fault_slot());
@@ -1113,27 +1136,54 @@ impl PostgresKeyring {
             .runtime()
             .block_on(async move {
                 let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-                if creating_only {
-                    let got: bool = client
+                // Strict lock order: acquire SESSION-scoped shared `umbel_keyring:root` BEFORE
+                // `period_item` and hold it across proof verification, `ks.destroy`, and `tx2`
+                // finalization so a concurrent `rebind_state_binding` cannot slip between proof
+                // verification and irreversible HSM destruction.
+                let root_shared_lock = if auth_owned.is_some() {
+                    let (rk1, rk2) =
+                        advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+                    client
+                        .query_one(
+                            "SELECT pg_catalog.pg_advisory_lock_shared($1, $2)",
+                            &[&rk1, &rk2],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
+                    Some((rk1, rk2))
+                } else {
+                    None
+                };
+                let got_item_res: Result<bool, StoreError> = if creating_only {
+                    client
                         .query_one(
                             "SELECT pg_catalog.pg_try_advisory_lock($1, $2)",
                             &[&pk1, &pk2],
                         )
                         .await
-                        .map_err(|e| map_pg_error(&e))?
-                        .get(0);
-                    if !got {
-                        return Ok(PeriodDestroyStep::Done(match ks.state(&handle) {
-                            Ok(KeyState::Destroyed) => PeriodDestroyOutcome::AlreadyDestroyed,
-                            Ok(KeyState::Destroying) => PeriodDestroyOutcome::DelayedDestroying,
-                            _ => PeriodDestroyOutcome::Contended,
-                        }));
-                    }
+                        .map(|r| r.get(0))
+                        .map_err(|e| map_pg_error(&e))
                 } else {
                     client
                         .query_one("SELECT pg_catalog.pg_advisory_lock($1, $2)", &[&pk1, &pk2])
                         .await
-                        .map_err(|e| map_pg_error(&e))?;
+                        .map(|_| true)
+                        .map_err(|e| map_pg_error(&e))
+                };
+                let got_item = match got_item_res {
+                    Ok(v) => v,
+                    Err(err) => {
+                        unlock_session_locks_or_discard(client, None, root_shared_lock).await;
+                        return Err(err);
+                    }
+                };
+                if !got_item {
+                    unlock_session_locks_or_discard(client, None, root_shared_lock).await;
+                    return Ok(PeriodDestroyStep::Done(match ks.state(&handle) {
+                        Ok(KeyState::Destroyed) => PeriodDestroyOutcome::AlreadyDestroyed,
+                        Ok(KeyState::Destroying) => PeriodDestroyOutcome::DelayedDestroying,
+                        _ => PeriodDestroyOutcome::Contended,
+                    }));
                 }
 
                 let res: Result<PeriodDestroyStep, StoreError> = async {
@@ -1143,6 +1193,10 @@ impl PostgresKeyring {
                         )));
                     }
                     let tx = begin_write_tx(&mut client, TxMode::Rotation).await?;
+                    if let Some(ref proof) = auth_owned {
+                        super::pg_state_authority::assert_state_binding_proof_tx(&tx, proof)
+                            .await?;
+                    }
                     let row = tx
                         .query_opt(
                             "SELECT state, key_handle FROM umbel_keyring.period_keys \
@@ -1269,7 +1323,7 @@ impl PostgresKeyring {
                 }
                 .await;
 
-                unlock_session_or_discard(client, pk1, pk2).await;
+                unlock_session_locks_or_discard(client, Some((pk1, pk2)), root_shared_lock).await;
                 res
             })
             .map_err(known_err)?;
@@ -1292,8 +1346,10 @@ impl PostgresKeyring {
         }
     }
 
-    pub(super) fn resume_pending_destructions_impl(
+    pub(super) fn resume_pending_destructions_scoped(
         &self,
+        scope: Option<(&str, &str)>,
+        authority: Option<&crate::keyring::StateAuthorityProof>,
     ) -> Result<usize, crate::keyring::ResumeDestructionsError> {
         let known_err = |error| crate::keyring::ResumeDestructionsError {
             completed_epochs: Vec::new(),
@@ -1302,21 +1358,40 @@ impl PostgresKeyring {
             error,
         };
         let pool = self.pool().inner().clone();
+        let scope_backend = scope.map(|(b, _)| b.to_owned());
+        let auth_owned = authority.cloned();
         let pending: Vec<(String, i64, KeyHandle, String)> = self
             .pool()
             .runtime()
             .block_on(async move {
                 let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Rotation, false).await?;
-                let rows = tx
-                    .query(
-                        "SELECT backend_id, period_id, key_handle, state \
-                         FROM umbel_keyring.period_keys \
-                         WHERE state IN ('destroying', 'creating')",
-                        &[],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
+                if let Some(ref proof) = auth_owned {
+                    crate::keyring::pg_state_authority::assert_state_binding_proof_tx(&tx, proof)
+                        .await?;
+                }
+                let rows = match scope_backend.as_deref() {
+                    Some(b_id) => {
+                        tx.query(
+                            "SELECT backend_id, period_id, key_handle, state \
+                             FROM umbel_keyring.period_keys \
+                             WHERE backend_id OPERATOR(pg_catalog.=) $1 \
+                               AND state IN ('destroying', 'creating')",
+                            &[&b_id],
+                        )
+                        .await
+                    }
+                    None => {
+                        tx.query(
+                            "SELECT backend_id, period_id, key_handle, state \
+                             FROM umbel_keyring.period_keys \
+                             WHERE state IN ('destroying', 'creating')",
+                            &[],
+                        )
+                        .await
+                    }
+                }
+                .map_err(|e| map_pg_error(&e))?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
                 let mut out = Vec::with_capacity(rows.len());
                 for r in rows {
@@ -1334,7 +1409,7 @@ impl PostgresKeyring {
         let mut finished = 0usize;
         for (b_id, p_id, handle, st) in pending {
             let outcome = self
-                .destroy_period_under_item_lock(&b_id, p_id, &handle, st == "creating")
+                .destroy_period_under_item_lock(&b_id, p_id, &handle, st == "creating", authority)
                 .map_err(|e| crate::keyring::ResumeDestructionsError {
                     completed_epochs: Vec::new(),
                     failed_epoch: None,
@@ -1344,6 +1419,9 @@ impl PostgresKeyring {
             if matches!(outcome, PeriodDestroyOutcome::Destroyed) {
                 finished += 1;
             }
+        }
+        if scope.is_some() {
+            return Ok(finished);
         }
         // Read ALL rows in `pending_key_destructions` (not only `destroyed_at IS NULL`) and verify
         // any stamped row against `key_service.state(&handle) == KeyState::Destroyed`, so a
