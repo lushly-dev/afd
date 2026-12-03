@@ -1575,7 +1575,7 @@ export const SUITES = [
 					"softhsm2-util"
 				],
 				"cwd": "endpoints/umbel",
-				"run": "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive::",
+				"run": "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive:: moves::",
 				"origin": {
 					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
 					"leg": null,

@@ -96,59 +96,57 @@ pub(crate) fn has_embedded_move_evidence(
     )
 }
 
-/// Directory-level variant of [`has_embedded_move_evidence`] for callers with only a [`Config`]
-/// and workspace root.
-#[allow(dead_code)] // Wired by `spaces.moves` doctor in Part 5.
-pub(crate) fn has_embedded_move_evidence_in_dir(
-    dir: &std::path::Path,
-    lock_timeout_ms: u64,
-) -> bool {
-    has_embedded_move_evidence_in_dir_with_limit(
-        dir,
-        lock_timeout_ms,
-        #[cfg(feature = "store-embedded")]
-        None,
-    )
-}
-
-fn has_embedded_move_evidence_in_dir_with_limit(
+/// Directory-level probe for embedded move evidence that enforces `limit` (D204) and propagates
+/// `StoreError` (notably `StoreError::Busy` when the host's `ConnectionLimit` is saturated) so
+/// diagnostics like `workspace-doctor` fail closed instead of silently omitting `spaces.moves`.
+pub(crate) fn probe_embedded_move_evidence_in_dir_with_limit(
     dir: &std::path::Path,
     lock_timeout_ms: u64,
     #[cfg(feature = "store-embedded")] limit: Option<&umbel_store_embedded::ConnectionLimit>,
-) -> bool {
+) -> Result<bool, StoreError> {
     if std::fs::symlink_metadata(dir.join("move.json")).is_ok()
         || std::fs::symlink_metadata(dir.join("moved.json")).is_ok()
         || std::fs::symlink_metadata(dir.join("frozen.json")).is_ok()
     {
-        return true;
+        return Ok(true);
     }
     #[cfg(feature = "store-embedded")]
     {
         let opts = umbel_store_embedded::StoreOptions { lock_timeout_ms };
-        match umbel_store_embedded::read_embedded_fast_probe_with_limit(dir, opts, limit) {
-            Ok(probe) => {
-                probe.retired
-                    || probe.frozen
-                    || probe.move_record_json.is_some()
-                    || probe
-                        .doc_store_id
-                        .as_deref()
-                        .or(probe.move_file_store_id.as_deref())
-                        .is_some_and(|s| {
-                            crate::moves::record::parse_move_bound_store_id(s).is_some()
-                        })
-            }
-            // No marker file exists and the SQLite probe failed (e.g. a corrupted non-moved
-            // `store.sqlite3` or an exclusive lock held elsewhere): let the command's normal
-            // store open surface its own fail-closed store error and recovery guidance.
-            Err(_) => false,
-        }
+        let probe = umbel_store_embedded::read_embedded_fast_probe_with_limit(dir, opts, limit)?;
+        Ok(probe.retired
+            || probe.frozen
+            || probe.move_record_json.is_some()
+            || probe
+                .doc_store_id
+                .as_deref()
+                .or(probe.move_file_store_id.as_deref())
+                .is_some_and(|s| crate::moves::record::parse_move_bound_store_id(s).is_some()))
     }
     #[cfg(not(feature = "store-embedded"))]
     {
         let _ = (dir, lock_timeout_ms);
-        false
+        Ok(false)
     }
+}
+
+/// Directory-level variant of [`has_embedded_move_evidence`] that enforces `limit` (D204) when
+/// probing SQLite metadata.
+pub(crate) fn has_embedded_move_evidence_in_dir_with_limit(
+    dir: &std::path::Path,
+    lock_timeout_ms: u64,
+    #[cfg(feature = "store-embedded")] limit: Option<&umbel_store_embedded::ConnectionLimit>,
+) -> bool {
+    // When no marker file exists and the SQLite probe fails (e.g. a corrupted non-moved
+    // `store.sqlite3` or an exclusive lock held elsewhere), let the command's normal store open
+    // surface its own fail-closed store error and recovery guidance.
+    probe_embedded_move_evidence_in_dir_with_limit(
+        dir,
+        lock_timeout_ms,
+        #[cfg(feature = "store-embedded")]
+        limit,
+    )
+    .unwrap_or(false)
 }
 
 /// The stores of every space of a workspace, routed per space to its configured backend
@@ -386,7 +384,7 @@ impl Stores {
     }
 
     /// Evict cached handles for `space` after a move or abort mutates its durable marks.
-    #[allow(dead_code)] // Wired by `store-move` in Part 5.
+    #[cfg(feature = "store-postgres")]
     pub(crate) fn evict_space(&self, space: &str) {
         self.clean_moves.evict(space);
         #[cfg(feature = "store-embedded")]
@@ -452,7 +450,6 @@ impl Stores {
     /// Open `space`'s embedded stores directly regardless of `spaces.<id>.backend` (used by
     /// `store-move` when moving between embedded and PostgreSQL).
     #[cfg(all(feature = "store-embedded", feature = "store-postgres"))]
-    #[allow(dead_code)] // Wired by `store-move` in Part 5.
     pub(crate) fn open_embedded_space_direct(
         &self,
         space: &str,
@@ -1033,7 +1030,7 @@ pub(crate) fn command_error(error: &StoreError) -> CommandError {
         ),
         StoreError::Invalid(msg) if msg.starts_with(codes::SPACE_BACKEND_UNSYNCED) => (
             codes::SPACE_BACKEND_UNSYNCED,
-            "Finish the space move or revert umbel.toml to the source backend and abort the in-progress move.",
+            "Finish the space move or revert umbel.toml and run `umbel call store-move-abort space=<space>`.",
             false,
         ),
         StoreError::Invalid(_) | StoreError::TooLarge(_) | StoreError::NotFound => (

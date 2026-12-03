@@ -19,6 +19,7 @@ mod preview;
 mod prompt;
 mod serve;
 mod stdin;
+mod store_flags;
 #[cfg(test)]
 mod suggested_commands;
 mod terminal;
@@ -27,6 +28,7 @@ mod terminal;
 mod test_env;
 
 pub use prompt::Console;
+use store_flags::{normalize_command_flags, rewrite_store_move_flags};
 
 use crate::host::{Host, HostBuilder, HostError};
 use crate::plugins::CompiledCatalog;
@@ -573,8 +575,33 @@ where
             .await;
         }
     }
+    let input = match input {
+        Input::Stdin if matches!(command.as_str(), "store-move" | "store-move-abort") => {
+            match stdin::read_object(environment.console.as_ref()) {
+                Ok(value) => Input::ReadyFromStdin(value),
+                Err(error) => return writers.exit_for(&afd::failure(*error)),
+            }
+        }
+        other => other,
+    };
+    if matches!(command.as_str(), "store-move" | "store-move-abort")
+        && let Input::Ready(ref value) | Input::ReadyFromStdin(ref value) = input
+        && value.get("state") == Some(&Value::Bool(true))
+        && value.get("space").is_some()
+    {
+        let suggestion = if command == "store-move" {
+            "Pass either `umbel call store-move state=true to=<backend>` or `umbel call store-move space=<space> to=<backend>`, not both."
+        } else {
+            "Pass either `umbel call store-move-abort state=true` or `umbel call store-move-abort space=<space>`, not both."
+        };
+        return writers.failure(
+            error_codes::VALIDATION_ERROR,
+            "state=true (--state) and space=<space> are mutually exclusive",
+            suggestion,
+        );
+    }
     let mut configure = Some(configure);
-    if is_direct_store_cli_command(&command)
+    if should_run_direct_cli(&command, &input)
         && let Some(code) = Box::pin(try_run_direct_cli_command(
             &cli.workspace,
             &cli.log,
@@ -614,45 +641,8 @@ where
     .await
 }
 
-/// Translate `umbel store move --state --to <backend>` (and `store move-abort --state`,
-/// `store rebind --state`) flags into `key=value` pairs (`state=true`, `to=<backend>`).
-fn rewrite_store_move_flags(words: Vec<String>) -> Vec<String> {
-    if !matches!(
-        words.as_slice(),
-        [d, a, ..] if d == "store" && (a == "move" || a == "move-abort" || a == "rebind")
-    ) {
-        return words;
-    }
-    let mut out = Vec::with_capacity(words.len());
-    let mut iter = words.into_iter();
-    if let Some(d) = iter.next() {
-        out.push(d);
-    }
-    if let Some(a) = iter.next() {
-        out.push(a);
-    }
-    while let Some(word) = iter.next() {
-        if word == "--state" {
-            out.push("state=true".to_owned());
-        } else if word == "--to" {
-            if let Some(val) = iter.next() {
-                out.push(format!("to={val}"));
-            } else {
-                out.push(word);
-            }
-        } else if let Some(val) = word.strip_prefix("--to=") {
-            out.push(format!("to={val}"));
-        } else {
-            out.push(word);
-        }
-    }
-    out
-}
-
-/// CLI-only, operator-only storage management commands that run outside a sealed [`Host`]
-/// (`UNPROJECTED_MUTATIONS`, refused inside CLI batches) in both `single` and `shared` modes so
-/// neither `Projector` nor `Usage` creates local state files or requires `@state` to be
-/// initialized/certified beforehand.
+/// CLI-only, operator-only storage management commands that are refused inside CLI batches
+/// (`UNPROJECTED_MUTATIONS`).
 fn is_direct_store_cli_command(command: &str) -> bool {
     matches!(
         command,
@@ -665,9 +655,29 @@ fn is_direct_store_cli_command(command: &str) -> bool {
     )
 }
 
+/// Whether `command` with `input` must bypass [`HostBuilder::seal`] and run directly against an
+/// opened workspace.
+///
+/// Any `store-move` or `store-move-abort` call carrying `space` stays on the sealed [`Host`] path
+/// so deployment admission (single-mode cutover fence, shared-mode `CertificationScope::Full` and
+/// authority checks), embedder `JournalPolicies`, and ordinary mutation audit journaling all apply.
+/// Calls without `space` (host-state `--state` migrations and bare selectorless probes) stay on
+/// the direct CLI path; `MoveHandler` and `AbortHandler` refuse to execute any space operation
+/// unless `space` is present.
+fn should_run_direct_cli(command: &str, input: &Input) -> bool {
+    match command {
+        "store-init" | "store-certify" | "store-rebind" | "store-rekey" => true,
+        "store-move" | "store-move-abort" => !matches!(
+            input,
+            Input::Ready(value) | Input::ReadyFromStdin(value) if value.get("space").is_some()
+        ),
+        _ => false,
+    }
+}
+
 /// Run CLI-only operator storage commands directly against an opened workspace without sealing a
-/// full [`Host`] in both `single` and `shared` modes (`store-init`, `store-certify`, `store-move`,
-/// `store-move-abort`, `store-rebind`).
+/// full [`Host`] in both `single` and `shared` modes (`store-init`, `store-certify`,
+/// `store-move --state`, `store-move-abort --state`, `store-rebind`, `store-rekey`).
 ///
 /// Still invokes the embedder's `configure` callback once the workspace opens so configured
 /// [`crate::JournalPolicies`] (including [`crate::JournalPolicy::Required`]) and custom clocks
@@ -684,7 +694,7 @@ async fn try_run_direct_cli_command<F>(
 where
     F: FnOnce(HostBuilder) -> HostBuilder,
 {
-    if !is_direct_store_cli_command(command) {
+    if !should_run_direct_cli(command, input) {
         return None;
     }
     let located = discover(
@@ -723,7 +733,7 @@ where
         )));
     }
     let input_value = match input {
-        Input::Ready(value) => value.clone(),
+        Input::Ready(value) | Input::ReadyFromStdin(value) => value.clone(),
         Input::Stdin => match stdin::read_object(environment.console.as_ref()) {
             Ok(value) => value,
             Err(error) => {
@@ -744,10 +754,13 @@ where
     )
     .with_policy_version(ws.config().policy_version.clone())
     .apply(&mut ctx);
-    if let Some(clock) = configured_clock.as_ref() {
+    let effective_clock: Option<Arc<dyn afd::Clock>> = configured_clock.clone().or_else(|| {
+        environment
+            .clock
+            .map(|at| Arc::new(afd::fixed_clock(at)) as Arc<dyn afd::Clock>)
+    });
+    if let Some(clock) = effective_clock.as_ref() {
         ctx.clock = Some(Arc::clone(clock));
-    } else if let Some(at) = environment.clock {
-        ctx.clock = Some(Arc::new(afd::fixed_clock(at)));
     }
     crate::authority::seal_cli(&mut ctx);
     let registry = afd::CommandRegistry::new();
@@ -767,9 +780,25 @@ where
     let builtin = match command {
         "store-init" => crate::commands::store_init(Arc::clone(&ws)),
         "store-certify" => crate::commands::store_certify(Arc::clone(&ws)),
-        "store-move" => crate::commands::store_move(Arc::clone(&ws)),
+        "store-move" => {
+            let stores = Arc::new(crate::store::Stores::with_read_only_and_clock(
+                Arc::clone(&ws),
+                false,
+                effective_clock.clone(),
+            ));
+            crate::commands::store_move(Arc::clone(&ws), stores)
+        }
         "store-move-abort" => {
-            crate::commands::store_move_abort_expected(Arc::clone(&ws), expected_abort_move_id)
+            let stores = Arc::new(crate::store::Stores::with_read_only_and_clock(
+                Arc::clone(&ws),
+                false,
+                effective_clock.clone(),
+            ));
+            crate::commands::store_move_abort_expected(
+                Arc::clone(&ws),
+                stores,
+                expected_abort_move_id,
+            )
         }
         "store-rebind" => crate::commands::store_rebind(Arc::clone(&ws)),
         "store-rekey" => {
@@ -869,6 +898,10 @@ enum Target {
 /// A parsed input, or `@-`: one JSON object to read from stdin once the command is known.
 enum Input {
     Ready(Value),
+    /// Already read from `@-` stdin so pre-dispatch can route `store-move` / `store-move-abort`
+    /// without reading stdin twice while keeping `from_stdin` intact for `require-human` and
+    /// `human-present` checks.
+    ReadyFromStdin(Value),
     Stdin,
 }
 
@@ -988,12 +1021,12 @@ async fn run_command(
         ));
     }
     // `@-` (phase 3 section 10.6): a require-human command's stdin is the prompt's.
-    let from_stdin = matches!(input, Input::Stdin);
+    let from_stdin = matches!(input, Input::Stdin | Input::ReadyFromStdin(_));
     if from_stdin && require_human {
         return writers.exit_for(&afd::failure(stdin::require_human_refusal(command)));
     }
     let input = match input {
-        Input::Ready(input) => input,
+        Input::Ready(input) | Input::ReadyFromStdin(input) => input,
         Input::Stdin => match stdin::read_object(environment.console.as_ref()) {
             Ok(input) => input,
             Err(error) => return writers.exit_for(&afd::failure(*error)),
@@ -1142,7 +1175,7 @@ async fn forward_command(
         );
     }
     let input = match input {
-        Input::Ready(input) => input,
+        Input::Ready(input) | Input::ReadyFromStdin(input) => input,
         Input::Stdin => match stdin::read_object(environment.console.as_ref()) {
             Ok(input) => input,
             Err(error) => return writers.exit_for(&afd::failure(*error)),
@@ -1237,32 +1270,6 @@ async fn run_certify_child_cli(workspace: Option<&Path>) -> i32 {
             1
         }
     }
-}
-
-/// Translate command-specific CLI flags into AFD `key=value` arguments before `args::parse_input`.
-///
-/// Currently normalizes `--keys <path>` and `--keys=<path>` on `store-restore` into `keys=<path>`
-/// so both the spec's flag spelling and standard AFD `keys=<path>` work identically.
-fn normalize_command_flags(command: &str, words: Vec<String>) -> Vec<String> {
-    if command != "store-restore" {
-        return words;
-    }
-    let mut out = Vec::with_capacity(words.len());
-    let mut iter = words.into_iter();
-    while let Some(word) = iter.next() {
-        if word == "--keys" {
-            if let Some(value) = iter.next() {
-                out.push(format!("keys={value}"));
-            } else {
-                out.push(word);
-            }
-        } else if let Some(value) = word.strip_prefix("--keys=") {
-            out.push(format!("keys={value}"));
-        } else {
-            out.push(word);
-        }
-    }
-    out
 }
 
 #[cfg(test)]

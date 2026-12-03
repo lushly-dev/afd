@@ -598,7 +598,6 @@ pub(crate) fn verify_freeze_timestamp_matches(
 /// the authenticated locked `frozenAt` AFTER acquiring the backend's transition locks (`#269`) so
 /// a lock wait crossing the freeze deadline never commits `verified` or stamps a stale `copiedAt`.
 #[cfg(feature = "store-postgres")]
-#[allow(dead_code)] // Wired by `store-move` in Part 5.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn persist_verified_move_record_cas(
     workspace: &Workspace,

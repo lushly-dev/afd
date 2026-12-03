@@ -1,5 +1,3 @@
-#![allow(dead_code)] // Streaming copy pipeline wired by `store-move` in Part 5.
-
 //! In-process streaming copy and memory key rewrapping channel between source and target backends
 //! during `store-move` (phase 6 specification, sections 4.9 and 6.3).
 //!
@@ -172,6 +170,9 @@ pub(crate) fn export_auxiliary_state(
     #[cfg_attr(not(feature = "store-embedded"), allow(unused_variables))] space: &SpaceId,
     backend_id: &str,
     stores: &SpaceStores,
+    #[cfg_attr(not(feature = "store-embedded"), allow(unused_variables))] move_target_guard: Option<
+        (&str, &str),
+    >,
     now_ms: i64,
 ) -> Result<umbel_store::archive::MoveAuxState, StoreError> {
     if backend_id == EMBEDDED_BACKEND {
@@ -190,7 +191,7 @@ pub(crate) fn export_auxiliary_state(
                 space.as_str(),
                 opts,
                 now_ms,
-                None,
+                move_target_guard.map(|(mid, sid)| (mid, sid, &["copying", "verified"][..])),
                 Some(workspace.connection_limit()),
                 Some(&verifier),
             )
@@ -285,7 +286,7 @@ fn copy_auxiliary_state(
     target: &SpaceStores,
     now_ms: i64,
 ) -> Result<umbel_store::archive::MoveAuxState, StoreError> {
-    let aux = export_auxiliary_state(workspace, space, source_backend, source, now_ms)?;
+    let aux = export_auxiliary_state(workspace, space, source_backend, source, None, now_ms)?;
     if target_backend == EMBEDDED_BACKEND {
         #[cfg(feature = "store-embedded")]
         {
@@ -483,14 +484,19 @@ fn copy_embedded_to_pg(
 
     #[cfg(feature = "store-embedded")]
     {
-        let keys_path = workspace
-            .layout()
-            .space_state_dir(space)
+        let space_dir = workspace.layout().space_state_dir(space);
+        let keys_path = space_dir
             .join("store")
             .join(umbel_store_embedded::KEYS_FILE);
         if keys_path.is_file() {
             let timeout = Duration::from_millis(workspace.config().store.lock_timeout_ms);
-            let keyfile = umbel_store_embedded::read_keyfile_entries(&keys_path, None, timeout)?;
+            let keyfile = umbel_store_embedded::read_keyfile_entries_with_limit(
+                &space_dir,
+                &keys_path,
+                None,
+                timeout,
+                Some(workspace.connection_limit()),
+            )?;
             // Pre-size once before inserting `DataKey`s so the map never rehashes and frees an
             // unzeroized intermediate table buffer.
             pg_keys.reserve(keyfile.entries.len());

@@ -160,6 +160,7 @@ impl CommandHandler for Handler {
                     .loaded
                     .get()
                     .map(|loaded| loaded.artifact_digests.clone()),
+                workspace: Some(Arc::clone(&self.workspace)),
             };
             #[cfg_attr(
                 not(any(feature = "store-embedded", feature = "store-postgres")),

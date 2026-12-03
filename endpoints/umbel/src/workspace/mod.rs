@@ -162,6 +162,17 @@ impl Workspace {
         )
     }
 
+    /// Clone this workspace with a freshly parsed [`Config`], preserving the host's shared
+    /// [`ConnectionLimit`] (D204) and compiled-plugin gate so live diagnostics like
+    /// `workspace-doctor` observe on-disk `umbel.toml` edits without bypassing the host's
+    /// SQLite connection cap.
+    #[must_use]
+    pub(crate) fn with_fresh_config(&self, config: Config) -> Self {
+        let mut next = self.clone();
+        next.config = config;
+        next
+    }
+
     /// Read and validate `umbel.toml`, apply `overrides`, and create any missing `state/`
     /// directory and approval or confirmation key.
     ///

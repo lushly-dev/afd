@@ -1,8 +1,10 @@
-//! Backend migration operations: host `@state` moves (`--state`) plus space move records,
-//! backend move operations, crash recovery, and open-time reconciliation (phase 6 specification,
-//! sections 2.3, 4.9, 6, 7.1, 7.2, 7.4; D144, D240).
+//! Backend migration operations: host `@state` moves (`--state`) plus per-space moves
+//! (`store-move <space> --to <backend>`, `store-move-abort`, configuration-driven switch,
+//! four-step keys-first source retirement, crash recovery, and the `spaces.moves` doctor check;
+//! phase 6 specification, sections 2.3, 4.9, 6, 7.1, 7.2, 7.4; D144, D240).
 
 pub(crate) mod channel;
+pub(crate) mod doctor;
 pub(crate) mod errors;
 #[cfg(all(test, feature = "store-embedded", feature = "store-postgres"))]
 mod guard_tests;
@@ -12,6 +14,7 @@ pub(crate) mod ops;
 pub(crate) mod reconcile;
 pub(crate) mod record;
 pub(crate) mod recovery;
+mod space_move;
 #[cfg(feature = "store-postgres")]
 pub(crate) mod state;
 #[cfg(feature = "store-postgres")]
@@ -19,6 +22,9 @@ pub(crate) mod state_abort;
 #[cfg(feature = "store-postgres")]
 mod verify;
 
+#[cfg(not(feature = "store-postgres"))]
+pub(crate) use doctor::SPACES_MOVES_CHECK;
+pub(crate) use doctor::{any_embedded_move_marks, check_spaces_moves_config};
 #[cfg(any(test, feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use reconcile::move_error_to_store_error;
 #[cfg(feature = "store-embedded")]
@@ -28,6 +34,8 @@ pub(crate) use reconcile::{
 };
 #[cfg(feature = "store-embedded")]
 pub(crate) use recovery::check_peer_backends_not_moving_for_restore;
+#[cfg(feature = "store-postgres")]
+pub(crate) use space_move::{MoveTarget, run_store_move, run_store_move_abort};
 
 /// Preflight for direct-CLI `store-move-abort --state`: creates no workspace, move, or serve
 /// locks, no marker, and no journal (PKCS#11 keyring authentication may create node-local

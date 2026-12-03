@@ -456,7 +456,7 @@ jobs:
   # PostgreSQL 16, 18 and 19 (released 2026-11-19) on Linux for every pull request and merge group,
   # and adds Homebrew PostgreSQL 18 + SoftHSM on macOS daily and on demand. Runs `umbel-testkit-pg`,
   # `umbel-store-postgres` (step 4a onward) and the host's PostgreSQL backend integration tests
-  # (`doctor_backends::`, `certify::`, `archive::`, steps 5–6); later phase 6 steps add the exit.
+  # (`doctor_backends::`, `certify::`, `archive::`, `moves::`, steps 5–7); later phase 6 steps add the exit.
   backends:
     name: Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})
     needs: scope
@@ -469,7 +469,7 @@ jobs:
           && '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"},{"os":"macos-latest","pg":"18"}]'
           || '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"}]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: endpoints/umbel
@@ -517,7 +517,7 @@ jobs:
       - name: Test (host backends, unit)
         run: cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib
       - name: Test (host backends)
-        run: "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive::"
+        run: "cargo test --locked --no-fail-fast -p umbel --features store-postgres --test it -- doctor_backends:: certify:: archive:: moves::"
       - name: Full 5,000-recall differential (scheduled/manual, release)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:

@@ -320,9 +320,10 @@ pub(crate) fn cert_error_to_command_error(error: &CertError, is_operator: bool) 
     }
 }
 
-/// Run the phase 6 doctor checks (`backends.*`, `keyring.*`, `store.epochs`, and for shared
-/// deployments `deployment.*`) when the workspace configures any backend or keyring; returns empty
-/// for all-embedded workspaces.
+/// Run the phase 6 doctor checks (`backends.*`, `keyring.*`, `store.epochs`, `spaces.moves`, and
+/// for shared deployments `deployment.*`) when the workspace configures any backend or keyring (or
+/// holds leftover embedded move marks); returns empty for clean all-embedded workspaces.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn doctor_checks(
     config: &Config,
     root: &Path,
@@ -330,27 +331,45 @@ pub(crate) fn doctor_checks(
     override_now_ms: Option<i64>,
     catalog: Option<&crate::plugins::CompiledCatalog>,
     loaded_plugin_digests: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+    workspace: Option<&Workspace>,
 ) -> Vec<Check> {
+    let now_ms = override_now_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     if !has_backend_config(config) {
+        if crate::moves::any_embedded_move_marks(config, root, workspace) {
+            return vec![crate::moves::check_spaces_moves_config(
+                config, root, now_ms, workspace,
+            )];
+        }
         return Vec::new();
     }
     #[cfg(feature = "store-postgres")]
     {
-        doctor::checks(
+        let mut checks = doctor::checks(
             config,
             root,
             call_limits,
             override_now_ms,
             catalog,
             loaded_plugin_digests,
-        )
+        );
+        checks.push(crate::moves::check_spaces_moves_config(
+            config, root, now_ms, workspace,
+        ));
+        checks
     }
     #[cfg(not(feature = "store-postgres"))]
     {
-        let _ = (call_limits, override_now_ms, catalog, loaded_plugin_digests);
+        let _ = (
+            call_limits,
+            override_now_ms,
+            catalog,
+            loaded_plugin_digests,
+            now_ms,
+            workspace,
+        );
         const WITHOUT: &str = "This build of umbel omits PostgreSQL backend support (built without `store-postgres`).";
         let mut checks = Vec::with_capacity(
-            BACKEND_CHECKS.len() + KEYRING_CHECKS.len() + 1 + DEPLOYMENT_CHECKS.len(),
+            BACKEND_CHECKS.len() + KEYRING_CHECKS.len() + 2 + DEPLOYMENT_CHECKS.len(),
         );
         for id in BACKEND_CHECKS {
             if id == "backends.reachable" {
@@ -391,6 +410,7 @@ pub(crate) fn doctor_checks(
             checks.push(Check::skip("deployment.config", WITHOUT));
             checks.push(Check::skip("deployment.clock", WITHOUT));
         }
+        checks.push(Check::skip(crate::moves::SPACES_MOVES_CHECK, WITHOUT));
         checks
     }
 }

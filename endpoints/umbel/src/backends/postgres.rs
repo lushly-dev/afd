@@ -806,7 +806,6 @@ impl PgBackendHub {
     /// Open a PostgreSQL move target bound to `(move_id, expected_store_id)` so index uploads and
     /// generation commits atomically verify `head.store_id == expected_store_id` and
     /// `umbel_meta.moves.state == 'copying'` before committing.
-    #[allow(dead_code)] // Wired by `store-move` in Part 5.
     pub(crate) fn open_space_on_backend_for_move(
         &self,
         space_id: &SpaceId,
