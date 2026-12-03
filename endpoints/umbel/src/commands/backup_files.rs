@@ -186,6 +186,9 @@ pub(crate) fn backup_destination(
 pub(crate) fn plain_relative(path: &str) -> bool {
     !path.is_empty()
         && !path.contains('\\')
+        && !path.contains("//")
+        && !path.starts_with('/')
+        && !path.ends_with('/')
         && Path::new(path)
             .components()
             .all(|c| matches!(c, Component::Normal(_)))

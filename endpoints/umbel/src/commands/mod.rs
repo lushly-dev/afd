@@ -87,6 +87,8 @@ pub(crate) use store_records_eval::{
     EVAL as STORE_RECORDS_EVAL, EVAL_KEPT as STORE_RECORDS_EVAL_KEPT, store_records_eval,
 };
 pub(crate) use store_rekey::store_rekey;
+#[cfg(feature = "store-embedded")]
+pub(crate) use store_restore::refuse_if_embedded_move_json;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use store_restore::store_restore;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]

@@ -48,14 +48,19 @@ pub(super) struct SpaceCopy {
 
 /// Copy an embedded `space`'s physical stores into `target`, a new directory: `store.sqlite3`
 /// with `VACUUM INTO`, memory's stripped copy, and the index's live files, all while holding the
-/// index writer so no indexer commits or merges meanwhile. Used by `workspace-backup` (D214).
+/// index writer so no indexer commits or merges meanwhile. Caller must have reconciled `space`
+/// before acquiring `lock_space_for_backup` so this path never triggers exclusive move transitions
+/// while holding shared `move.lock` (D214 / D240).
 #[cfg(feature = "store-embedded")]
 pub(super) fn copy_space(
     stores: &Hub,
     space: &str,
     target: &Path,
+    backup_guard: &umbel_store_embedded::SpaceBackupGuard,
 ) -> Result<SpaceCopy, CommandError> {
-    let opened = stores.space(space).map_err(|e| command_error(&e))?;
+    let opened = stores
+        .embedded_space_for_backup(space, backup_guard)
+        .map_err(|e| command_error(&e))?;
     let (Some(sqlite), Some(tantivy), Some(sqlite_memory)) = (
         opened.sqlite.as_ref(),
         opened.tantivy.as_ref(),

@@ -8,7 +8,7 @@ use afd::CommandError;
 use umbel_store::StoreError;
 
 #[cfg(feature = "store-embedded")]
-mod embedded;
+pub(crate) mod embedded;
 
 /// Run synchronous store or host-state I/O on Tokio's blocking pool with
 /// [`umbel_store::blocking::in_blocking`] set so `umbel_store::blocking::check()` admits it.
@@ -77,6 +77,80 @@ pub(crate) struct SpaceStores {
     pub(crate) pg_admin: Option<Arc<umbel_store_postgres::PgSpaceAdmin>>,
 }
 
+#[cfg(feature = "store-postgres")]
+type CachedPgSpaces = std::collections::BTreeMap<String, (Option<String>, Arc<SpaceStores>)>;
+
+/// Returns `true` when an embedded space directory carries any durable move mark (`move.json`,
+/// `frozen.json`, or a move-bound `meta.store_id`), even if `[backends]` has been removed from
+/// `umbel.toml`.
+pub(crate) fn has_embedded_move_evidence(
+    workspace: &crate::workspace::Workspace,
+    id: &crate::workspace::SpaceId,
+) -> bool {
+    let dir = workspace.layout().space_state_dir(id);
+    has_embedded_move_evidence_in_dir_with_limit(
+        &dir,
+        workspace.config().store.lock_timeout_ms,
+        #[cfg(feature = "store-embedded")]
+        Some(workspace.connection_limit()),
+    )
+}
+
+/// Directory-level variant of [`has_embedded_move_evidence`] for callers with only a [`Config`]
+/// and workspace root.
+#[allow(dead_code)] // Wired by `spaces.moves` doctor in Part 5.
+pub(crate) fn has_embedded_move_evidence_in_dir(
+    dir: &std::path::Path,
+    lock_timeout_ms: u64,
+) -> bool {
+    has_embedded_move_evidence_in_dir_with_limit(
+        dir,
+        lock_timeout_ms,
+        #[cfg(feature = "store-embedded")]
+        None,
+    )
+}
+
+fn has_embedded_move_evidence_in_dir_with_limit(
+    dir: &std::path::Path,
+    lock_timeout_ms: u64,
+    #[cfg(feature = "store-embedded")] limit: Option<&umbel_store_embedded::ConnectionLimit>,
+) -> bool {
+    if std::fs::symlink_metadata(dir.join("move.json")).is_ok()
+        || std::fs::symlink_metadata(dir.join("moved.json")).is_ok()
+        || std::fs::symlink_metadata(dir.join("frozen.json")).is_ok()
+    {
+        return true;
+    }
+    #[cfg(feature = "store-embedded")]
+    {
+        let opts = umbel_store_embedded::StoreOptions { lock_timeout_ms };
+        match umbel_store_embedded::read_embedded_fast_probe_with_limit(dir, opts, limit) {
+            Ok(probe) => {
+                probe.retired
+                    || probe.frozen
+                    || probe.move_record_json.is_some()
+                    || probe
+                        .doc_store_id
+                        .as_deref()
+                        .or(probe.move_file_store_id.as_deref())
+                        .is_some_and(|s| {
+                            crate::moves::record::parse_move_bound_store_id(s).is_some()
+                        })
+            }
+            // No marker file exists and the SQLite probe failed (e.g. a corrupted non-moved
+            // `store.sqlite3` or an exclusive lock held elsewhere): let the command's normal
+            // store open surface its own fail-closed store error and recovery guidance.
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(feature = "store-embedded"))]
+    {
+        let _ = (dir, lock_timeout_ms);
+        false
+    }
+}
+
 /// The stores of every space of a workspace, routed per space to its configured backend
 /// (`embedded` or a declared `[backends.<id>]` PostgreSQL instance).
 ///
@@ -84,10 +158,12 @@ pub(crate) struct SpaceStores {
 /// close before `PgBackendHub` removes its per-instance index cache directories.
 pub(crate) struct Stores {
     workspace: Arc<crate::workspace::Workspace>,
+    clock: Option<Arc<dyn afd::Clock>>,
+    clean_moves: crate::moves::CleanMoveCache,
     #[cfg(feature = "store-embedded")]
     embedded: embedded::EmbeddedStores,
     #[cfg(feature = "store-postgres")]
-    pg_opened: std::sync::Mutex<std::collections::BTreeMap<String, Arc<SpaceStores>>>,
+    pg_opened: std::sync::Mutex<CachedPgSpaces>,
     #[cfg(feature = "store-postgres")]
     pg: crate::backends::postgres::PgBackendHub,
 }
@@ -95,12 +171,29 @@ pub(crate) struct Stores {
 impl Stores {
     #[allow(dead_code)]
     pub(crate) fn new(workspace: Arc<crate::workspace::Workspace>) -> Self {
-        Self::new_with_read_only(workspace, false)
+        Self::with_read_only_and_clock(workspace, false, None)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn new_with_read_only(
         workspace: Arc<crate::workspace::Workspace>,
+        read_only: bool,
+    ) -> Self {
+        Self::with_read_only_and_clock(workspace, read_only, None)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn with_clock(
+        workspace: Arc<crate::workspace::Workspace>,
+        clock: Option<Arc<dyn afd::Clock>>,
+    ) -> Self {
+        Self::with_read_only_and_clock(workspace, false, clock)
+    }
+
+    pub(crate) fn with_read_only_and_clock(
+        workspace: Arc<crate::workspace::Workspace>,
         #[cfg_attr(not(feature = "store-postgres"), allow(unused_variables))] read_only: bool,
+        clock: Option<Arc<dyn afd::Clock>>,
     ) -> Self {
         Self {
             #[cfg(feature = "store-embedded")]
@@ -112,8 +205,19 @@ impl Stores {
             ),
             #[cfg(feature = "store-postgres")]
             pg_opened: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            clean_moves: crate::moves::CleanMoveCache::default(),
             workspace,
+            clock,
         }
+    }
+
+    pub(crate) fn host_now_fn(&self) -> Arc<dyn Fn() -> i64 + Send + Sync> {
+        let clock = self.clock.clone();
+        Arc::new(move || {
+            clock
+                .as_ref()
+                .map_or_else(crate::moves::record::now_ms, |c| c.now())
+        })
     }
 
     fn checked_space(&self, space: &str) -> Result<crate::workspace::SpaceId, StoreError> {
@@ -222,6 +326,140 @@ impl Stores {
         self.pg.space_schema_exists(space)
     }
 
+    /// Run open-time move reconciliation for `space` (phase 6 section 6.3).
+    pub(crate) fn reconcile_space_on_open(
+        &self,
+        space: &str,
+    ) -> Result<(), crate::moves::MoveError> {
+        let id = self
+            .checked_space(space)
+            .map_err(crate::moves::MoveError::Store)?;
+        let _ = crate::moves::reconcile_space_on_open(
+            &self.workspace,
+            #[cfg(feature = "store-postgres")]
+            &self.pg,
+            &self.clean_moves,
+            &id,
+            self.host_now_fn(),
+        )?;
+        Ok(())
+    }
+
+    /// Run backup-safe move reconciliation for `space`: completes `switched -> retired` without
+    /// ever switching a `verified` target or rolling forward transitioning states (D240).
+    #[cfg(feature = "store-embedded")]
+    pub(crate) fn reconcile_space_for_backup(
+        &self,
+        space: &str,
+    ) -> Result<(), crate::moves::MoveError> {
+        let id = self
+            .checked_space(space)
+            .map_err(crate::moves::MoveError::Store)?;
+        let _ = crate::moves::reconcile_space_for_backup(
+            &self.workspace,
+            #[cfg(feature = "store-postgres")]
+            &self.pg,
+            &self.clean_moves,
+            &id,
+            self.host_now_fn(),
+        )?;
+        Ok(())
+    }
+
+    /// Read-only peer-backend authority check for `store-restore` into an embedded space: refuses
+    /// if a peer backend is frozen targeting this space, authoritative elsewhere, or unreachable,
+    /// without advancing or mutating any move (D240).
+    #[cfg(feature = "store-embedded")]
+    pub(crate) fn check_peer_backends_not_moving_for_restore(
+        &self,
+        space: &str,
+    ) -> Result<(), crate::moves::MoveError> {
+        let id = self
+            .checked_space(space)
+            .map_err(crate::moves::MoveError::Store)?;
+        crate::moves::check_peer_backends_not_moving_for_restore(
+            &self.workspace,
+            #[cfg(feature = "store-postgres")]
+            &self.pg,
+            &id,
+        )
+    }
+
+    /// Evict cached handles for `space` after a move or abort mutates its durable marks.
+    #[allow(dead_code)] // Wired by `store-move` in Part 5.
+    pub(crate) fn evict_space(&self, space: &str) {
+        self.clean_moves.evict(space);
+        #[cfg(feature = "store-embedded")]
+        self.embedded.evict(space);
+        #[cfg(feature = "store-postgres")]
+        {
+            if let Ok(mut opened) = self.pg_opened.lock() {
+                opened.remove(space);
+            }
+            self.pg.evict_context(space);
+        }
+    }
+
+    /// Open an embedded space directly (completing interrupted-import cleanup if needed) without
+    /// running move reconciliation (D240).
+    #[cfg(all(test, feature = "store-embedded", feature = "store-postgres"))]
+    pub(crate) fn embedded_space_without_reconcile(
+        &self,
+        space: &str,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
+        let _ = self.checked_space(space)?;
+        self.embedded.space(space)
+    }
+
+    /// Open an embedded space for `workspace-backup` while the caller ALREADY holds a
+    /// [`umbel_store_embedded::SpaceBackupGuard`] (shared `move.lock`). Never requests exclusive
+    /// `move.lock` (D240).
+    #[cfg(feature = "store-embedded")]
+    pub(crate) fn embedded_space_for_backup(
+        &self,
+        space: &str,
+        guard: &umbel_store_embedded::SpaceBackupGuard,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
+        let _ = self.checked_space(space)?;
+        self.embedded.open_for_backup(space, guard)
+    }
+
+    /// Open an embedded space while the caller ALREADY holds
+    /// [`umbel_store_embedded::SpacePhysicalRestoreGuard`] (exclusive `move.lock`), so physical
+    /// restore validation and rollback stay atomic without running move recovery (D240).
+    #[cfg(feature = "store-embedded")]
+    pub(crate) fn embedded_space_under_physical_restore(
+        &self,
+        space: &str,
+        guard: &umbel_store_embedded::SpacePhysicalRestoreGuard,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
+        let _ = self.checked_space(space)?;
+        self.embedded.open_under_physical_restore(space, guard)
+    }
+
+    /// Open an embedded space for `store-restore` via the restore-specific admission path that
+    /// checks `move.json` absence and emptiness under `move.lock` without ever advancing or
+    /// rolling forward a move record (D240).
+    #[cfg(feature = "store-embedded")]
+    pub(crate) fn embedded_space_for_restore(
+        &self,
+        space: &str,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
+        let _ = self.checked_space(space)?;
+        self.embedded.open_for_restore(space)
+    }
+
+    /// Open `space`'s embedded stores directly regardless of `spaces.<id>.backend` (used by
+    /// `store-move` when moving between embedded and PostgreSQL).
+    #[cfg(all(feature = "store-embedded", feature = "store-postgres"))]
+    #[allow(dead_code)] // Wired by `store-move` in Part 5.
+    pub(crate) fn open_embedded_space_direct(
+        &self,
+        space: &str,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
+        self.embedded.open_for_move_admin(space)
+    }
+
     /// Open `space`'s stores, routing to embedded or PostgreSQL per `spaces.<id>.backend`.
     pub(crate) fn space(&self, space: &str) -> Result<Arc<SpaceStores>, StoreError> {
         let id = self.checked_space(space)?;
@@ -229,6 +467,19 @@ impl Stores {
         if backend_id == crate::workspace::EMBEDDED_BACKEND {
             #[cfg(feature = "store-embedded")]
             {
+                if crate::backends::has_backend_config(self.workspace.config())
+                    || has_embedded_move_evidence(&self.workspace, &id)
+                {
+                    let _ = crate::moves::reconcile_space_on_open(
+                        &self.workspace,
+                        #[cfg(feature = "store-postgres")]
+                        &self.pg,
+                        &self.clean_moves,
+                        &id,
+                        self.host_now_fn(),
+                    )
+                    .map_err(crate::moves::move_error_to_store_error)?;
+                }
                 return self.embedded.space(space);
             }
             #[cfg(not(feature = "store-embedded"))]
@@ -238,16 +489,66 @@ impl Stores {
         }
         #[cfg(feature = "store-postgres")]
         {
-            let mut opened = self
-                .pg_opened
-                .lock()
-                .map_err(|_| StoreError::Io("the postgres store table is poisoned".into()))?;
-            if let Some(stores) = opened.get(space) {
-                return Ok(Arc::clone(stores));
+            const MAX_RECONCILE_OPEN_RETRIES: usize = 3;
+            for attempt in 0..MAX_RECONCILE_OPEN_RETRIES {
+                let live_store_id = crate::moves::reconcile_space_on_open(
+                    &self.workspace,
+                    &self.pg,
+                    &self.clean_moves,
+                    &id,
+                    self.host_now_fn(),
+                )
+                .map_err(crate::moves::move_error_to_store_error)?;
+                let mut opened = self
+                    .pg_opened
+                    .lock()
+                    .map_err(|_| StoreError::Io("the postgres store table is poisoned".into()))?;
+                if let Some((cached_sid, stores)) = opened.get(space) {
+                    let stale = cached_sid != &live_store_id || cached_sid.is_none();
+                    if !stale {
+                        return Ok(Arc::clone(stores));
+                    }
+                    opened.remove(space);
+                    self.pg.evict_context(space);
+                }
+                // Pass the exact reconciled `store_id` into open so a concurrent retire +
+                // re-prepare cannot slip an unapproved replacement incarnation past reconciliation
+                // (`#197`). When reconciliation saw no schema yet (`None`), refuse any `mv:...`
+                // target and retry reconciliation.
+                if attempt == 0 {
+                    crate::moves::record::pause_point("pg-open-after-reconcile");
+                }
+                let opened_res = self.pg.open_space_checked(&id, live_store_id.as_deref());
+                match opened_res {
+                    Ok((stores, opened_sid)) => {
+                        let unapproved_mv =
+                            live_store_id.is_none() && opened_sid.starts_with("mv:");
+                        let mismatched = live_store_id
+                            .as_deref()
+                            .is_some_and(|exp| exp != opened_sid);
+                        if unapproved_mv || mismatched {
+                            opened.remove(space);
+                            self.pg.evict_context(space);
+                            drop(opened);
+                            self.clean_moves.evict(space);
+                            if attempt + 1 < MAX_RECONCILE_OPEN_RETRIES {
+                                continue;
+                            }
+                            return Err(StoreError::Busy);
+                        }
+                        opened.insert(space.to_owned(), (Some(opened_sid), Arc::clone(&stores)));
+                        return Ok(stores);
+                    }
+                    Err(StoreError::Busy) if attempt + 1 < MAX_RECONCILE_OPEN_RETRIES => {
+                        opened.remove(space);
+                        self.pg.evict_context(space);
+                        drop(opened);
+                        self.clean_moves.evict(space);
+                    }
+                    Err(err) => return Err(err),
+                }
             }
-            let stores = self.pg.open_space(&id)?;
-            opened.insert(space.to_owned(), Arc::clone(&stores));
-            Ok(stores)
+            Err(StoreError::Busy)
         }
         #[cfg(not(feature = "store-postgres"))]
         {
@@ -301,6 +602,19 @@ impl Stores {
         if self.workspace.config().backends.backend_of(&id) == crate::workspace::EMBEDDED_BACKEND {
             #[cfg(feature = "store-embedded")]
             {
+                if crate::backends::has_backend_config(self.workspace.config())
+                    || has_embedded_move_evidence(&self.workspace, &id)
+                {
+                    let _ = crate::moves::reconcile_space_on_open(
+                        &self.workspace,
+                        #[cfg(feature = "store-postgres")]
+                        &self.pg,
+                        &self.clean_moves,
+                        &id,
+                        self.host_now_fn(),
+                    )
+                    .map_err(crate::moves::move_error_to_store_error)?;
+                }
                 return Ok(self.embedded.memory(space)?);
             }
             #[cfg(not(feature = "store-embedded"))]
@@ -716,6 +1030,11 @@ pub(crate) fn command_error(error: &StoreError) -> CommandError {
             codes::STORE_UNAVAILABLE,
             "Check database connectivity and retry.",
             true,
+        ),
+        StoreError::Invalid(msg) if msg.starts_with(codes::SPACE_BACKEND_UNSYNCED) => (
+            codes::SPACE_BACKEND_UNSYNCED,
+            "Finish the space move or revert umbel.toml to the source backend and abort the in-progress move.",
+            false,
         ),
         StoreError::Invalid(_) | StoreError::TooLarge(_) | StoreError::NotFound => (
             afd::error_codes::VALIDATION_ERROR,

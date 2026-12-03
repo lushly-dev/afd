@@ -1,13 +1,33 @@
-//! Backend migration operations (phase 6 specification, section 6).
+//! Backend migration operations: host `@state` moves (`--state`) plus space move records,
+//! backend move operations, crash recovery, and open-time reconciliation (phase 6 specification,
+//! sections 2.3, 4.9, 6, 7.1, 7.2, 7.4; D144, D240).
 
+pub(crate) mod channel;
+pub(crate) mod errors;
+#[cfg(all(test, feature = "store-embedded", feature = "store-postgres"))]
+mod guard_tests;
 #[cfg(feature = "store-postgres")]
 mod inventory;
+pub(crate) mod ops;
+pub(crate) mod reconcile;
+pub(crate) mod record;
+pub(crate) mod recovery;
 #[cfg(feature = "store-postgres")]
 pub(crate) mod state;
 #[cfg(feature = "store-postgres")]
 pub(crate) mod state_abort;
 #[cfg(feature = "store-postgres")]
 mod verify;
+
+#[cfg(any(test, feature = "store-embedded", feature = "store-postgres"))]
+pub(crate) use reconcile::move_error_to_store_error;
+#[cfg(feature = "store-embedded")]
+pub(crate) use reconcile::reconcile_space_for_backup;
+pub(crate) use reconcile::{
+    CleanMoveCache, MoveError, move_error_to_command_error, reconcile_space_on_open,
+};
+#[cfg(feature = "store-embedded")]
+pub(crate) use recovery::check_peer_backends_not_moving_for_restore;
 
 /// Preflight for direct-CLI `store-move-abort --state`: creates no workspace, move, or serve
 /// locks, no marker, and no journal (PKCS#11 keyring authentication may create node-local

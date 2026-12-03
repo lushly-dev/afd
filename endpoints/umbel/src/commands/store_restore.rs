@@ -177,9 +177,9 @@ pub(super) fn plan_space(
     })
 }
 
-/// What would make an embedded space not empty for a D214 physical restore.
+/// Physical store/index files that make an embedded space non-empty.
 #[cfg(feature = "store-embedded")]
-pub(super) fn occupied(space_dir: &Path) -> Option<PathBuf> {
+pub(super) fn has_store_files(space_dir: &Path) -> Option<PathBuf> {
     let store = space_dir.join("store");
     let index = space_dir.join("index").join(INDEX_SCHEMA_DIR);
     [
@@ -200,6 +200,50 @@ pub(super) fn occupied(space_dir: &Path) -> Option<PathBuf> {
             .next()
             .map(|entry| entry.path())
     })
+}
+
+/// What would make an embedded space not empty for a D214 physical restore (D240: includes any
+/// existing `move.json` marker so retired tombstones and active move state are never overwritten).
+#[cfg(feature = "store-embedded")]
+pub(super) fn occupied(space_dir: &Path) -> Option<PathBuf> {
+    let move_file = space_dir.join("move.json");
+    if std::fs::symlink_metadata(&move_file).is_ok() {
+        return Some(move_file);
+    }
+    has_store_files(space_dir)
+}
+
+/// Refuse `store-restore` (both D214 physical and space-archive v1) when an embedded space carries
+/// `move.json` (retired tombstone or active move state) without advancing any move state (D240).
+#[cfg(feature = "store-embedded")]
+pub(crate) fn refuse_if_embedded_move_json(
+    workspace: &Workspace,
+    space: &SpaceId,
+) -> Result<(), CommandError> {
+    let space_dir = workspace.layout().space_state_dir(space);
+    let move_json = space_dir.join("move.json");
+    if std::fs::symlink_metadata(&move_json).is_err() {
+        return Ok(());
+    }
+    let opts = umbel_store_embedded::StoreOptions {
+        lock_timeout_ms: workspace.config().store.lock_timeout_ms,
+    };
+    let suggestion = if umbel_store_embedded::inspect_embedded_move_state_with_limit(
+        &space_dir,
+        opts,
+        Some(workspace.connection_limit()),
+    )
+    .is_ok_and(|st| st.retired.is_some())
+    {
+        "This space holds a retired move tombstone (`move.json`); finish or clean up the move with `store-move` before restoring."
+    } else {
+        "This space carries move state (`move.json`); finish or abort the move with `store-move` before restoring."
+    };
+    Err(refusal(
+        codes::STORE_RESTORE_NOT_EMPTY,
+        format!("{} already exists", move_json.display()),
+        suggestion,
+    ))
 }
 
 /// Restore a D214 physical embedded backup (`store-backup.v1.json`) into an embedded space only.
@@ -243,6 +287,10 @@ fn run_physical(
                 "Restore it into the space it was taken from (space=<that space>); a store records its space.",
             ));
         }
+        refuse_if_embedded_move_json(workspace, space)?;
+        stores
+            .check_peer_backends_not_moving_for_restore(space.as_str())
+            .map_err(|err| crate::moves::move_error_to_command_error(&err, true))?;
         let space_dir = workspace.layout().space_state_dir(space);
         if let Some(present) = occupied(&space_dir) {
             return Err(refusal(
@@ -256,18 +304,47 @@ fn run_physical(
             memory,
             index_retired,
         } = plan_space(manifest, backup, &space_dir, "")?;
-        let bytes = place(
-            &planned,
-            backup,
-            &workspace.layout().state_dir(),
-            &space_dir.join(".restore-staging"),
-        )?;
-        // Open the restored stores: an open that fails leaves the space empty again.
-        if let Err(error) = stores.space(space.as_str()) {
-            undo(&planned);
-            return Err(command_error(&error));
-        }
-        let checks = super::store_check::run(workspace, stores, space.as_str(), now_ms)?;
+        let lock_timeout =
+            std::time::Duration::from_millis(workspace.config().store.lock_timeout_ms);
+        // Hold exclusive `move.lock` across final occupancy re-check, physical file placement,
+        // guard-aware validation open, and rollback on failure so no concurrent move can publish
+        // `move.json` or trigger move recovery in between (D240).
+        let (bytes, opened) = {
+            let _restore_guard =
+                umbel_store_embedded::lock_space_for_physical_restore(&space_dir, lock_timeout)
+                    .map_err(|err| match err {
+                        umbel_store::StoreError::Conflict {
+                            current: Some(ref cur),
+                        } if cur == "move.json" => refuse_if_embedded_move_json(workspace, space)
+                            .err()
+                            .unwrap_or_else(|| command_error(&err)),
+                        other => command_error(&other),
+                    })?;
+            if let Some(present) = occupied(&space_dir) {
+                return Err(refusal(
+                    codes::STORE_RESTORE_NOT_EMPTY,
+                    format!("{} already exists", present.display()),
+                    "A restore writes only into an empty space: move state/spaces/<space>/store/store.sqlite3, memory.sqlite3 and the index aside first, and keep memory.keys where it is.",
+                ));
+            }
+            let bytes = place(
+                &planned,
+                backup,
+                &workspace.layout().state_dir(),
+                &space_dir.join(".restore-staging"),
+            )?;
+            let opened = match stores
+                .embedded_space_under_physical_restore(space.as_str(), &_restore_guard)
+            {
+                Ok(opened) => opened,
+                Err(error) => {
+                    undo(&planned);
+                    return Err(command_error(&error));
+                }
+            };
+            (bytes, opened)
+        };
+        let checks = super::store_check::run_opened(workspace, &opened, space.as_str(), now_ms)?;
         let keys = space_dir.join("store").join(KEYS_FILE);
         Ok(json!({
             "space": space.as_str(),
@@ -537,5 +614,68 @@ pub(crate) fn store_restore(
             "required": ["path"],
             "additionalProperties": false,
         }),
+    }
+}
+
+#[cfg(all(test, feature = "store-embedded"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn occupied_treats_move_json_as_occupied_and_run_physical_suggests_store_move() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("umbel.toml"),
+            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
+        )
+        .expect("write umbel.toml");
+        let ws = Arc::new(Workspace::open(dir.path()).expect("open ws"));
+        let stores: Hub = Arc::new(crate::store::Stores::new(Arc::clone(&ws)));
+        let space = SpaceId::parse("main").unwrap();
+        let space_dir = ws.layout().space_state_dir(&space);
+        fs::create_dir_all(&space_dir).expect("mkdir space");
+        let move_json = space_dir.join("move.json");
+        fs::write(
+            &move_json,
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "state": "retired",
+                "moveId": "mv-restore-1",
+                "targetBackend": "pg1",
+                "retiredAt": "2026-12-01T00:01:00.000Z",
+                "aborted": false
+            }))
+            .unwrap(),
+        )
+        .expect("write retired move.json");
+
+        assert_eq!(occupied(&space_dir), Some(move_json));
+        assert_eq!(has_store_files(&space_dir), None);
+
+        let backup_dir = dir.path().join("bk");
+        fs::create_dir_all(&backup_dir).expect("mkdir bk");
+        let manifest = json!({
+            "version": crate::versions::STORE_BACKUP_VERSION,
+            "space": "main",
+            "files": []
+        });
+        let err = run_physical(
+            &ws,
+            &stores,
+            &space,
+            "bk",
+            &backup_dir,
+            &manifest,
+            1_700_000_000_000,
+        )
+        .expect_err("physical store-restore must refuse space with retired move.json");
+        assert_eq!(err.code, codes::STORE_RESTORE_NOT_EMPTY);
+        assert!(
+            err.suggestion
+                .as_deref()
+                .is_some_and(|s| s.contains("store-move")),
+            "expected store-move suggestion, got: {:?}",
+            err.suggestion
+        );
     }
 }

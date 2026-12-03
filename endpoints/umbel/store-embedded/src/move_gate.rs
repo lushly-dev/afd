@@ -1470,6 +1470,17 @@ pub(crate) fn recover_aborted_or_retiring_if_present(
     Ok(())
 }
 
+/// Refuse with [`StoreError::Busy`] when `move.json` is in a transitioning state (`copying`,
+/// `verified`, `aborted`, `retiring`). Caller must hold `move.lock` (shared or exclusive) (D240).
+pub(crate) fn refuse_if_transitioning_move_file(space_dir: &Path) -> Result<(), StoreError> {
+    if let Some(mf) = read_move_file(space_dir)?
+        && mf.state.is_transitioning()
+    {
+        return Err(StoreError::Busy);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "move_gate_tests.rs"]
 mod tests;

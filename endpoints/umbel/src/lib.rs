@@ -31,7 +31,7 @@ mod logging;
 pub(crate) mod meaning;
 mod metrics;
 mod middleware;
-mod moves;
+pub(crate) mod moves;
 mod person;
 #[cfg(feature = "auth")]
 mod shared;
@@ -42,6 +42,8 @@ mod templates;
 mod usage;
 mod versions;
 
+#[cfg(feature = "testkit")]
+pub use moves::record::register_move_pause_hook;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 

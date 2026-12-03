@@ -157,19 +157,29 @@ pub(crate) fn run(
     space: &str,
     now_ms: i64,
 ) -> Result<Vec<Check>, CommandError> {
-    let mut checks = Vec::new();
-    let journaled = journaled_traces(workspace);
     let opened = match stores.space(space) {
         Ok(opened) => opened,
         Err(error) => {
-            checks.push(Check::fail(
+            return Ok(vec![Check::fail(
                 "store.open",
                 format!("the stores of `{space}` cannot be opened: {error}"),
                 STORE_OPEN_SUGGESTION,
-            ));
-            return Ok(checks);
+            )]);
         }
     };
+    run_opened(workspace, &opened, space, now_ms)
+}
+
+/// Run `store-check` against an already-opened [`crate::store::SpaceStores`] handle without
+/// re-entering `Stores::space` move reconciliation.
+pub(crate) fn run_opened(
+    workspace: &Workspace,
+    opened: &crate::store::SpaceStores,
+    space: &str,
+    now_ms: i64,
+) -> Result<Vec<Check>, CommandError> {
+    let mut checks = Vec::new();
+    let journaled = journaled_traces(workspace);
     let report = match opened.admin.check() {
         Ok(report) => report,
         Err(error) => {

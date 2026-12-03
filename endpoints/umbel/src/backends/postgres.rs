@@ -452,6 +452,11 @@ pub(crate) struct PgBackendHub {
 }
 
 impl PgBackendHub {
+    #[allow(dead_code)] // Used by move guard tests and wired by spaces.moves doctor in Part 5.
+    pub(crate) fn new(workspace: Arc<Workspace>) -> Self {
+        Self::new_with_read_only(workspace, false)
+    }
+
     pub(crate) fn new_with_read_only(workspace: Arc<Workspace>, read_only: bool) -> Self {
         Self {
             workspace,
@@ -671,6 +676,7 @@ impl PgBackendHub {
 
     /// Open a PostgreSQL-backed space after enforcing separation, schema version, server support,
     /// and `Space`-scope certification (including `mac` verification).
+    #[allow(dead_code)]
     pub(crate) fn open_space(&self, space_id: &SpaceId) -> Result<Arc<SpaceStores>, StoreError> {
         self.open_space_with_mode(space_id, self.read_only, true)
     }
@@ -693,16 +699,180 @@ impl PgBackendHub {
         cache_context: bool,
     ) -> Result<Arc<SpaceStores>, StoreError> {
         let backend_id = self.workspace.config().backends.backend_of(space_id);
+        self.open_space_on_backend_inner(
+            space_id,
+            backend_id,
+            read_only,
+            cache_context,
+            None,
+            None,
+            None,
+        )
+        .map(|(stores, _)| stores)
+    }
+
+    /// Like [`Self::open_space`], additionally verifying that the live `<schema>.head.store_id`
+    /// matches `expected_store_id` (when supplied by reconciliation) and refusing an unapproved
+    /// move-bound target (`mv:...`) when `expected_store_id` is `None` (`#197`). Returns the
+    /// opened handle together with the exact bound `store_id`.
+    pub(crate) fn open_space_checked(
+        &self,
+        space_id: &SpaceId,
+        expected_store_id: Option<&str>,
+    ) -> Result<(Arc<SpaceStores>, String), StoreError> {
+        let backend_id = self.workspace.config().backends.backend_of(space_id);
+        self.open_space_on_backend_inner(
+            space_id,
+            backend_id,
+            self.read_only,
+            !self.read_only,
+            None,
+            None,
+            expected_store_id,
+        )
+    }
+
+    /// Build a [`PgSpaceContext`] (and return the loaded `naming` key) for `(space_id, backend_id)`
+    /// without running `open_and_roll_forward` or opening `PgIndex` — used by `moves` to inspect
+    /// marks, prepare a target schema, or retire a source schema on an explicit backend id.
+    pub(crate) fn context_for_backend(
+        &self,
+        space_id: &SpaceId,
+        backend_id: &str,
+    ) -> Result<(PgSpaceContext, zeroize::Zeroizing<[u8; 32]>), StoreError> {
+        let backend = find_backend(self.workspace.config(), backend_id)?;
+        let pool = self.pool_for(backend_id)?;
+        let (keyring, _, _) = self.keyring().map_err(map_keyring_unavailable)?;
+        let naming_key = keyring
+            .load_long_lived_key(NAMING_KEY)
+            .map_err(map_keyring_unavailable)?;
+        let schema = SchemaName::for_space(&naming_key, space_id.as_str());
+        let cache_root = self.cache_root_for(backend_id)?;
+        let ctx = PgSpaceContext::new(
+            pool,
+            keyring,
+            backend_id.to_owned(),
+            space_id.as_str().to_owned(),
+            schema,
+            backend.rotate_hours,
+        )
+        .with_index_cache_root(&cache_root);
+        Ok((ctx, naming_key))
+    }
+
+    /// Open a PostgreSQL space on an explicit `backend_id` after verifying backend certification
+    /// (`Space` scope), keyring separation, and schema version. When `cache_context` is `true`,
+    /// records the context in `self.contexts` (for `store-show`).
+    pub(crate) fn open_space_on_backend(
+        &self,
+        space_id: &SpaceId,
+        backend_id: &str,
+        cache_context: bool,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
+        self.open_space_on_backend_inner(
+            space_id,
+            backend_id,
+            false,
+            cache_context,
+            None,
+            None,
+            None,
+        )
+        .map(|(stores, _)| stores)
+    }
+
+    /// Like [`Self::open_space_on_backend`], verifying `head.store_id == expected_store_id` when
+    /// supplied so callers such as `store-move` source freeze cannot silently bind a replacement
+    /// incarnation (`#198`).
+    pub(crate) fn open_space_on_backend_checked(
+        &self,
+        space_id: &SpaceId,
+        backend_id: &str,
+        cache_context: bool,
+        expected_store_id: Option<&str>,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
+        self.open_space_on_backend_inner(
+            space_id,
+            backend_id,
+            false,
+            cache_context,
+            None,
+            None,
+            expected_store_id,
+        )
+        .map(|(stores, _)| stores)
+    }
+
+    /// Open a PostgreSQL move target bound to `(move_id, expected_store_id)` so index uploads and
+    /// generation commits atomically verify `head.store_id == expected_store_id` and
+    /// `umbel_meta.moves.state == 'copying'` before committing.
+    #[allow(dead_code)] // Wired by `store-move` in Part 5.
+    pub(crate) fn open_space_on_backend_for_move(
+        &self,
+        space_id: &SpaceId,
+        backend_id: &str,
+        move_id: &str,
+        expected_store_id: &str,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
+        self.open_space_on_backend_inner(
+            space_id,
+            backend_id,
+            false,
+            false,
+            Some((move_id.to_owned(), expected_store_id.to_owned())),
+            None,
+            None,
+        )
+        .map(|(stores, _)| stores)
+    }
+
+    /// Open an explicit move-bound read-only verifier handle for `(move_id, expected_store_id)`,
+    /// permitting authenticated reads while `umbel_meta.moves.state` is `'copying'` or `'verified'`
+    /// (`#264`).
+    pub(crate) fn open_space_on_backend_for_move_verify(
+        &self,
+        space_id: &SpaceId,
+        backend_id: &str,
+        move_id: &str,
+        expected_store_id: &str,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
+        self.open_space_on_backend_inner(
+            space_id,
+            backend_id,
+            false,
+            false,
+            None,
+            Some((move_id.to_owned(), expected_store_id.to_owned())),
+            None,
+        )
+        .map(|(stores, _)| stores)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_space_on_backend_inner(
+        &self,
+        space_id: &SpaceId,
+        backend_id: &str,
+        read_only: bool,
+        cache_context: bool,
+        move_writer_guard: Option<(String, String)>,
+        move_reader_guard: Option<(String, String)>,
+        expected_store_id: Option<&str>,
+    ) -> Result<(Arc<SpaceStores>, String), StoreError> {
         let backend = find_backend(self.workspace.config(), backend_id)?;
         let (pool, keyring, _server, _cert) = self
             .verify_backend(backend_id, CertificationScope::Space)
             .map_err(cert_error_to_store_error)?;
-        let naming_key = keyring.load_long_lived_key(NAMING_KEY)?;
+        let naming_key = keyring
+            .load_long_lived_key(NAMING_KEY)
+            .map_err(map_keyring_unavailable)?;
         let schema = SchemaName::for_space(&naming_key, space_id.as_str());
-        let (ctx, index, admin): (
+        let is_move_guarded = move_writer_guard.is_some() || move_reader_guard.is_some();
+        let (ctx, index, admin, bound_store_id): (
             PgSpaceContext,
             Arc<dyn umbel_store::SearchIndex>,
             Arc<PgSpaceAdmin>,
+            String,
         ) = if read_only {
             let ctx = PgSpaceContext::new(
                 pool,
@@ -713,13 +883,22 @@ impl PgBackendHub {
                 backend.rotate_hours,
             );
             PgSpaceAdmin::new(ctx.clone()).verify_open_readonly()?;
+            let head = ctx.read_head_hint()?;
+            if let Some(expected) = expected_store_id {
+                if head.store_id != expected {
+                    return Err(StoreError::Busy);
+                }
+                ctx.bind_store_id(expected);
+            } else {
+                ctx.bind_store_id(&head.store_id);
+            }
             let index: Arc<dyn umbel_store::SearchIndex> =
                 Arc::new(PgReadOnlyIndex::new(ctx.clone()));
             let admin = Arc::new(PgSpaceAdmin::new(ctx.clone()));
-            (ctx, index, admin)
+            (ctx, index, admin, head.store_id)
         } else {
             let cache_root = self.cache_root_for(backend_id)?;
-            let ctx = PgSpaceContext::new(
+            let mut ctx = PgSpaceContext::new(
                 pool,
                 keyring,
                 backend_id.to_owned(),
@@ -728,16 +907,40 @@ impl PgBackendHub {
                 backend.rotate_hours,
             )
             .with_index_cache_root(&cache_root);
+            if let Some((mid, sid)) = move_writer_guard {
+                ctx = ctx.with_move_writer_guard(mid, sid);
+            } else if let Some((mid, sid)) = move_reader_guard {
+                ctx = ctx.with_move_reader_guard(mid, sid);
+            }
             // Roll forward any unfinished retire mark and verify current epoch key before serving.
             PgSpaceAdmin::new(ctx.clone()).open_and_roll_forward()?;
             ctx.key_admin().verify_current_epoch()?;
+            let bound_store_id = if !is_move_guarded {
+                let head = ctx.read_head_hint()?;
+                if let Some(expected) = expected_store_id {
+                    if head.store_id != expected {
+                        return Err(StoreError::Busy);
+                    }
+                    ctx.bind_store_id(expected);
+                } else {
+                    ctx.bind_store_id(&head.store_id);
+                }
+                head.store_id
+            } else {
+                ctx.read_head_hint()?.store_id
+            };
             let pg_index = Arc::new(PgIndex::open(
                 ctx.clone(),
                 &cache_root,
                 Duration::from_millis(self.workspace.config().store.lock_timeout_ms),
             )?);
             let admin = Arc::new(PgSpaceAdmin::new(ctx.clone()).with_index(Arc::clone(&pg_index)));
-            (ctx, pg_index as Arc<dyn umbel_store::SearchIndex>, admin)
+            (
+                ctx,
+                pg_index as Arc<dyn umbel_store::SearchIndex>,
+                admin,
+                bound_store_id,
+            )
         };
         let documents = Arc::new(PgDocumentStore::new(ctx.clone()));
         let graph = Arc::new(PgGraphStore::new(ctx.clone()));
@@ -745,22 +948,32 @@ impl PgBackendHub {
         if cache_context && let Ok(mut guard) = self.contexts.lock() {
             guard.insert(space_id.as_str().to_owned(), ctx);
         }
-        Ok(Arc::new(SpaceStores {
-            documents,
-            graph,
-            index,
-            memory,
-            admin: admin.clone(),
-            #[cfg(feature = "store-embedded")]
-            sqlite: None,
-            #[cfg(feature = "store-embedded")]
-            tantivy: None,
-            #[cfg(feature = "store-embedded")]
-            sqlite_memory: None,
-            #[cfg(feature = "store-embedded")]
-            embedded_admin: None,
-            pg_admin: Some(admin),
-        }))
+        Ok((
+            Arc::new(SpaceStores {
+                documents,
+                graph,
+                index,
+                memory,
+                admin: admin.clone(),
+                #[cfg(feature = "store-embedded")]
+                sqlite: None,
+                #[cfg(feature = "store-embedded")]
+                tantivy: None,
+                #[cfg(feature = "store-embedded")]
+                sqlite_memory: None,
+                #[cfg(feature = "store-embedded")]
+                embedded_admin: None,
+                pg_admin: Some(admin),
+            }),
+            bound_store_id,
+        ))
+    }
+
+    /// Evict any cached context for `space_id` after a move or abort changes its state.
+    pub(crate) fn evict_context(&self, space_id: &str) {
+        if let Ok(mut guard) = self.contexts.lock() {
+            guard.remove(space_id);
+        }
     }
 
     /// Operator-only backend details for `store-show` on a PostgreSQL space.
