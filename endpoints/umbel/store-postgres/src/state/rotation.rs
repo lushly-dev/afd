@@ -1,4 +1,5 @@
-//! `@state` epoch lifecycle ([`PgStateKeyAdmin`]) (phase 6 specification, sections 4.7, 5.3, and 5.4).
+//! `@state` epoch lifecycle ([`PgStateKeyAdmin`]) and live shared-deployment instance registry
+//! ([`PgDeploymentRegistry`]) (phase 6 specification, sections 4.7, 5.3, 5.4 and 5.6).
 
 use std::collections::HashMap;
 
@@ -6,19 +7,74 @@ use umbel_store::StoreError;
 use umbel_store::admin::{KeyEpochStatus, RotateStepResult};
 
 use crate::connect::{PgAdminConnection, PgDedicatedConnection};
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::keyring::{EpochState, PeriodAllocation};
 use crate::keyservice::now_ms;
 use crate::rotation::{MAX_ROTATE_BATCH, RotationLease};
 use crate::seal::{EpochKey, LookupKey};
-use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx};
+use crate::tx::{
+    AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
+};
 
-use super::rotation_lookups::{reindex_usage_lookups_on, retire_prev_state_lookup_impl};
+pub(super) use super::rotation_lookups::query_live_instances_tx;
+use super::rotation_lookups::{
+    reindex_usage_lookups_on_pinned, retire_prev_state_lookup_impl, update_instance_heartbeat_tx,
+    upsert_instance_tx, verify_peers_compatible,
+};
+pub use super::rotation_rows::StartupKeyLoadFence;
 use super::rotation_rows::{
     count_state_rows_below_epoch, count_state_rows_on_epoch, rewrap_state_batch,
 };
 use super::schema::verify_state_rotation_rls;
-use super::{PgStateContext, StateHeadRow, lock_state_head, read_state_head};
+use super::{
+    PgStateContext, StateHeadRow, lock_state_head, query_clock_ms_tx, read_state_head,
+    share_state_head,
+};
+
+/// Default TTL during which an instance's heartbeat counts as live in `<state>.deployment_instances`
+/// (2 minutes; instances refresh every 30 seconds).
+pub const DEFAULT_INSTANCE_LIVE_TTL_MS: i64 = 120_000;
+
+pub(super) const DEPLOYMENT_TABLE: &str = "deployment_instances";
+
+/// Live shared-deployment instance entry stored in `<state>.deployment_instances`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeploymentInstance {
+    /// Stable instance identifier (unique per running Umbel process).
+    pub instance_id: String,
+    /// Semver binary version string (e.g. `0.5.0`).
+    pub binary_version: String,
+    /// Canonical SHA-256 digest of the shared deployment configuration.
+    pub config_digest: String,
+    /// Instance start timestamp (epoch ms, PostgreSQL `clock_timestamp()`).
+    pub started_at: i64,
+    /// Most recent heartbeat timestamp (epoch ms, PostgreSQL `clock_timestamp()`).
+    pub heartbeat_at: i64,
+}
+
+/// Whether two semver binary versions are within one minor release of each other (section 5.6).
+#[must_use]
+pub fn versions_compatible(a: &str, b: &str) -> bool {
+    let Some((maj_a, min_a)) = parse_major_minor(a) else {
+        return false;
+    };
+    let Some((maj_b, min_b)) = parse_major_minor(b) else {
+        return false;
+    };
+    maj_a == maj_b && min_a.abs_diff(min_b) <= 1
+}
+
+fn parse_major_minor(raw: &str) -> Option<(u64, u64)> {
+    let core = raw
+        .trim()
+        .trim_start_matches('v')
+        .split(['-', '+'])
+        .next()?;
+    let mut parts = core.split('.');
+    let major: u64 = parts.next()?.parse().ok()?;
+    let minor: u64 = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
 
 /// Epoch initialization, crash-safe 4-step rotation, reference-checked destruction, and emptiness
 /// checks for the `@state` schema.
@@ -61,17 +117,11 @@ impl PgStateKeyAdmin {
 
     /// Strictly read-only verification that `@state`'s current epoch key is loadable, without
     /// resuming pending period destructions or mutating keyring/database state (safe for doctor).
-    ///
-    /// # Errors
-    /// [`StoreError::EpochMissing`] / database or keyring errors.
     pub fn verify_current_epoch_readonly(&self) -> Result<u64, StoreError> {
         super::rotation_reconcile::verify_current_epoch_readonly_impl(&self.ctx)
     }
 
     /// Strictly read-only epoch diagnostics for `@state` (safe for doctor).
-    ///
-    /// # Errors
-    /// [`StoreError`] on database or keyring failure.
     pub fn inspect_epochs(&self) -> Result<crate::SpaceEpochDiagnostics, StoreError> {
         super::rotation_reconcile::inspect_state_epochs_impl(&self.ctx)
     }
@@ -94,10 +144,10 @@ impl PgStateKeyAdmin {
     /// [`StoreError`] on database or keyring failure.
     pub fn status(&self) -> Result<KeyEpochStatus, StoreError> {
         umbel_store::blocking::check()?;
-        let inner = self.ctx.pool().inner().clone();
+        let ctx_bg = self.ctx.clone();
         let schema = self.ctx.schema().clone();
         let head = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_read_tx(&mut client, &TxAccess::Rotation, true).await?;
             let head = read_state_head(&tx, &schema).await?;
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
@@ -163,16 +213,16 @@ impl PgStateKeyAdmin {
         res
     }
 
-    /// Whether every user state table in `@state` is empty.
+    /// Whether every user state table in `@state` is empty (required before `store-move --state`).
     ///
     /// # Errors
     /// [`StoreError`] on database failure.
     pub fn is_empty(&self) -> Result<bool, StoreError> {
         umbel_store::blocking::check()?;
-        let inner = self.ctx.pool().inner().clone();
+        let ctx_bg = self.ctx.clone();
         let s = self.ctx.schema().as_str().to_owned();
         self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
             for table in super::rotation_rows::STATE_MOVE_DATA_TABLES {
                 let exists: bool = tx
@@ -190,13 +240,142 @@ impl PgStateKeyAdmin {
         })
     }
 
-    /// Reindex all retained `usage_events` rows to the current `state_lookup` key.
+    /// Pin one dedicated authority-verified `@state` connection advancing and verifying
+    /// `authority:fence` against `umbel_keyring.state_binding` (Class 2).
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Invalid`] / database or keyring errors.
+    pub fn pin_authority_connection(
+        &self,
+    ) -> Result<super::authority::AuthorityPinnedConn, StoreError> {
+        super::authority::AuthorityPinnedConn::connect_and_advance(&self.ctx)
+    }
+
+    /// Verify that this production `@state` context matches the keyring's authoritative
+    /// `umbel_keyring.state_binding` and monotonic writer fence (Astra B1 + B2 + B7).
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Invalid`] if schema or database is not authoritative.
+    pub fn verify_authoritative_state_database(&self) -> Result<(), StoreError> {
+        super::authority::verify_authority_fence_readonly_impl(&self.ctx).map(|_| ())
+    }
+
+    /// Explicitly re-bind `umbel_keyring.state_binding` to this production `@state` content
+    /// database under `keyring_admin` (for intentional disaster-recovery failover), serializing
+    /// against active leases and advancing the writer fence (Astra B1 + B2 + B6).
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] / [`StoreError::Conflict`] on mismatch or active move.
+    pub fn bind_state_database_admin(
+        &self,
+        keyring_admin: &PgAdminConnection,
+    ) -> Result<(), StoreError> {
+        self.bind_state_database_admin_report(keyring_admin)
+            .map(|_| ())
+    }
+
+    /// Administrative `@state` failover rebinding returning the newly bound primary identity and
+    /// monotonic `fence_seq` (Astra B1 + B2 + Claude I7).
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] / [`StoreError::Conflict`] on mismatch.
+    pub fn bind_state_database_admin_report(
+        &self,
+        keyring_admin: &PgAdminConnection,
+    ) -> Result<crate::keyring::StateRebindReport, StoreError> {
+        super::authority::bind_state_database_admin_impl(&self.ctx, keyring_admin)
+    }
+
+    /// Test-only helper exposing `persist_initial_authority_fence` directly so integration tests
+    /// can exercise a racing initializer finishing after an administrative rebind (Astra B4).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn finalize_initial_authority_fence_for_test(
+        &self,
+        initial_nonce: &str,
+    ) -> Result<(), StoreError> {
+        super::authority::persist_initial_authority_fence(&self.ctx, initial_nonce)
+    }
+
+    /// Test-only helper invoking strict-CAS Phase-3 fence promotion directly on a dedicated
+    /// connection so integration tests can verify refusal on missing/mismatched fences (Class 2).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn advance_phase3_for_test(
+        &self,
+        expected_cur_seq: u64,
+        expected_cur_nonce: &str,
+        next_seq: u64,
+        next_nonce: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.ctx.pool().connect_dedicated()?;
+        super::authority::advance_phase3_for_test_on(
+            &self.ctx,
+            &conn,
+            expected_cur_seq,
+            expected_cur_nonce,
+            next_seq,
+            next_nonce,
+        )
+    }
+
+    /// Verify every durable `move-receipt:*` and `host-keys:sealed` anchor row's host keys in
+    /// the keyring.
+    /// # Errors
+    /// [`StoreError::Corrupt`] on missing/mismatched host key or tampered anchor.
+    pub fn verify_all_move_receipt_keys(&self) -> Result<(), StoreError> {
+        super::rotation_reconcile::verify_all_move_receipt_keys_impl(&self.ctx)
+    }
+
+    /// Return whether `@state.deployment_instances` holds an authenticated `move-receipt:<move_id>`
+    /// row (read-only cutover verification).
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] on a tampered receipt mirror, or database/keyring failure.
+    pub fn has_verified_move_receipt(&self, move_id: &str) -> Result<bool, StoreError> {
+        umbel_store::blocking::check()?;
+        if move_id.is_empty() {
+            return Err(StoreError::invalid("move_id must not be empty"));
+        }
+        let receipt_id = format!("move-receipt:{move_id}");
+        let s = self.ctx.schema().as_str().to_owned();
+        let ctx_bg = self.ctx.clone();
+        self.ctx.pool().runtime().block_on(async move {
+            let mut client = ctx_bg.checkout_client().await?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+            let row = tx
+                .query_opt(
+                    &format!(
+                        "SELECT instance_id, epoch, binary_version, config_digest, started_at, \
+                                heartbeat_at, wrapped_key, sealed_mirror \
+                         FROM {s}.{DEPLOYMENT_TABLE} \
+                         WHERE instance_id OPERATOR(pg_catalog.=) $1"
+                    ),
+                    &[&receipt_id],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            if let Some(ref r) = row {
+                super::rotation_rows::verify_deployment_marker_row(
+                    &ctx_bg,
+                    r,
+                    &receipt_id,
+                    "state-move-receipt",
+                    None,
+                )?;
+            }
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(row.is_some())
+        })
+    }
+
+    /// Reindex all retained `usage_events` rows to the current `state_lookup` key on a pinned
+    /// authority connection (`AuthorityPinnedConn`), re-verifying the exact authority proof inside
+    /// every bounded batch transaction (Class 2).
     ///
     /// # Errors
     /// [`StoreError`] on database, keyring, or mirror failure.
     pub fn reindex_usage_lookups(&self) -> Result<u64, StoreError> {
-        let conn = self.ctx.pool().connect_dedicated()?;
-        reindex_usage_lookups_on(&self.ctx, &conn)
+        let pinned = super::authority::AuthorityPinnedConn::connect_and_advance(&self.ctx)?;
+        reindex_usage_lookups_on_pinned(&pinned)
     }
 
     /// Reindex all surviving `state_lookup`-keyed rows (`usage_events`, `tasks`, `limit_hits`,
@@ -225,9 +404,6 @@ impl PgStateKeyAdmin {
 
     /// Test-only helper that reindexes surviving `state_lookup`-keyed rows and retires
     /// `state_lookup_prev` with a shortened test retention window.
-    ///
-    /// # Errors
-    /// [`StoreError`] on database or keyring failure.
     #[cfg(any(test, feature = "testkit"))]
     pub fn retire_prev_state_lookup_key_unchecked(
         &self,
@@ -242,10 +418,7 @@ impl PgStateKeyAdmin {
     }
 
     /// Test-only helper invoking `before_delete` after reindexing and immediately before the final
-    /// `state_lookup_prev` delete transaction.
-    ///
-    /// # Errors
-    /// [`StoreError`] on database or keyring failure.
+    /// `state_lookup_prev` delete transaction (used to test concurrent rotation races; Astra B3).
     #[cfg(any(test, feature = "testkit"))]
     pub fn retire_prev_state_lookup_key_unchecked_with_hook(
         &self,
@@ -280,6 +453,18 @@ impl PgStateKeyAdmin {
     }
 
     fn initialize_epoch_locked(&self, lease: &RotationLease) -> Result<u64, StoreError> {
+        // Claim or verify authoritative `@state` binding BEFORE touching any epoch key on the
+        // keyring so a second database or stale restore can never re-mark a retired epoch current
+        // (Astra B2 + Claude I2).
+        let (auth, pending_init_nonce) = if self.ctx.key_namespace().is_none() {
+            let (proof, pending) = super::authority::claim_or_verify_authority_fence_pre_epoch_on(
+                &self.ctx,
+                lease.conn(),
+            )?;
+            (Some(proof), pending)
+        } else {
+            (None, None)
+        };
         let head = self.read_head_on(lease.conn())?;
         let current = head.current_epoch;
         let schema = self.ctx.schema().clone();
@@ -304,22 +489,56 @@ impl PgStateKeyAdmin {
             })?;
 
         if already_provisioned {
-            return self.verify_current_epoch_locked(lease);
+            let ep = self.verify_current_epoch_locked(lease)?;
+            if let Some(init_nonce) = pending_init_nonce {
+                super::authority::persist_initial_authority_fence_on(
+                    &self.ctx,
+                    lease.conn(),
+                    &init_nonce,
+                )?;
+            }
+            return Ok(ep);
         }
 
         let scheduled = self.scheduled_period_id(now_ms());
-        let _ = self.ctx.keyring().ensure_epoch_key_in_allocation(
-            self.ctx.backend_id(),
-            self.ctx.schema().as_str(),
-            current,
-            PeriodAllocation::ActiveOrNext { scheduled },
-        )?;
-        self.ctx.keyring().backend().mark_epoch_current(
-            self.ctx.backend_id(),
-            self.ctx.schema().as_str(),
-            current,
-        )?;
+        match auth.as_ref() {
+            Some(proof) => {
+                let _ = self.ctx.keyring().ensure_epoch_key_in_allocation_bound(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    current,
+                    PeriodAllocation::ActiveOrNext { scheduled },
+                    proof,
+                )?;
+                self.ctx.keyring().mark_epoch_current_bound(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    current,
+                    proof,
+                )?;
+            }
+            None => {
+                let _ = self.ctx.keyring().ensure_epoch_key_in_allocation(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    current,
+                    PeriodAllocation::ActiveOrNext { scheduled },
+                )?;
+                self.ctx.keyring().backend().mark_epoch_current(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    current,
+                )?;
+            }
+        }
         self.record_meta_epoch_on(lease.conn(), current, "current", true)?;
+        if let Some(init_nonce) = pending_init_nonce {
+            super::authority::persist_initial_authority_fence_on(
+                &self.ctx,
+                lease.conn(),
+                &init_nonce,
+            )?;
+        }
         Ok(current)
     }
 
@@ -340,6 +559,14 @@ impl PgStateKeyAdmin {
         lease: &RotationLease,
         allocation: PeriodAllocation,
     ) -> Result<u64, StoreError> {
+        let auth = if self.ctx.key_namespace().is_none() {
+            Some(super::authority::advance_and_verify_authority_fence_on(
+                &self.ctx,
+                lease.conn(),
+            )?)
+        } else {
+            None
+        };
         let _ = self.ctx.keyring().force_refresh()?;
         let _ = self.ctx.keyring().backend().resume_pending_destructions()?;
 
@@ -348,12 +575,25 @@ impl PgStateKeyAdmin {
             .current_epoch
             .checked_add(1)
             .ok_or_else(|| StoreError::Corrupt("state epoch overflow".to_owned()))?;
-        let _ = self.ctx.keyring().ensure_epoch_key_in_allocation(
-            self.ctx.backend_id(),
-            self.ctx.schema().as_str(),
-            next,
-            allocation,
-        )?;
+        match auth.as_ref() {
+            Some(proof) => {
+                let _ = self.ctx.keyring().ensure_epoch_key_in_allocation_bound(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    next,
+                    allocation,
+                    proof,
+                )?;
+            }
+            None => {
+                let _ = self.ctx.keyring().ensure_epoch_key_in_allocation(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    next,
+                    allocation,
+                )?;
+            }
+        }
         self.record_meta_epoch_on(lease.conn(), next, "created", false)?;
 
         let schema = self.ctx.schema().clone();
@@ -397,11 +637,19 @@ impl PgStateKeyAdmin {
             Ok(())
         })?;
 
-        self.ctx.keyring().backend().mark_epoch_current(
-            self.ctx.backend_id(),
-            self.ctx.schema().as_str(),
-            next,
-        )?;
+        match auth.as_ref() {
+            Some(proof) => self.ctx.keyring().mark_epoch_current_bound(
+                self.ctx.backend_id(),
+                self.ctx.schema().as_str(),
+                next,
+                proof,
+            )?,
+            None => self.ctx.keyring().backend().mark_epoch_current(
+                self.ctx.backend_id(),
+                self.ctx.schema().as_str(),
+                next,
+            )?,
+        }
         Ok(next)
     }
 
@@ -438,6 +686,14 @@ impl PgStateKeyAdmin {
         lease: &RotationLease,
         batch_limit: u32,
     ) -> Result<RotateStepResult, StoreError> {
+        let auth = if self.ctx.key_namespace().is_none() {
+            Some(super::authority::advance_and_verify_authority_fence_on(
+                &self.ctx,
+                lease.conn(),
+            )?)
+        } else {
+            None
+        };
         let _ = self.ctx.keyring().force_refresh()?;
         let _ = self.ctx.keyring().backend().resume_pending_destructions()?;
         let head = self.read_head_on(lease.conn())?;
@@ -445,6 +701,7 @@ impl PgStateKeyAdmin {
             &self.ctx,
             lease.conn(),
             head.current_epoch,
+            auth.as_ref(),
         )?;
         let target_epoch = head.current_epoch;
 
@@ -515,11 +772,19 @@ impl PgStateKeyAdmin {
             })?;
 
         for old_ep in retired {
-            self.ctx.keyring().backend().mark_epoch_retired(
-                self.ctx.backend_id(),
-                self.ctx.schema().as_str(),
-                old_ep,
-            )?;
+            match auth.as_ref() {
+                Some(proof) => self.ctx.keyring().mark_epoch_retired_bound(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    old_ep,
+                    proof,
+                )?,
+                None => self.ctx.keyring().backend().mark_epoch_retired(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    old_ep,
+                )?,
+            }
         }
 
         let still_old = self
@@ -536,6 +801,14 @@ impl PgStateKeyAdmin {
     }
 
     fn destroy_epoch_locked(&self, lease: &RotationLease, epoch: u64) -> Result<(), StoreError> {
+        let auth = if self.ctx.key_namespace().is_none() {
+            Some(super::authority::advance_and_verify_authority_fence_on(
+                &self.ctx,
+                lease.conn(),
+            )?)
+        } else {
+            None
+        };
         let _ = self.ctx.keyring().force_refresh()?;
         let finished_target_marker = self
             .ctx
@@ -552,6 +825,7 @@ impl PgStateKeyAdmin {
             &self.ctx,
             lease.conn(),
             head.current_epoch,
+            auth.as_ref(),
         )?;
         if finished_target_marker || replayed.contains(&epoch) {
             let _ = self.ctx.keyring().force_refresh()?;
@@ -566,9 +840,24 @@ impl PgStateKeyAdmin {
             .list_epochs(self.ctx.backend_id(), schema.as_str())?;
         let entry = keyring_entries.into_iter().find(|e| e.epoch == epoch);
 
-        lease.conn().with_client(move |client_mutex| async move {
+        let ctx_bg = self.ctx.clone();
+        let peer_ip = lease.conn().peer_ip();
+        let destroy_auth = lease.conn().with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
             let tx = begin_write_tx(&mut client, TxMode::Rotation).await?;
+            let is_prod = ctx_bg.key_namespace().is_none();
+            if is_prod {
+                let (k1, k2) = advisory_lock_key(
+                    AdvisoryNamespace::StateOp,
+                    &format!("{}:deployment-instances", schema.as_str()),
+                );
+                tx.query_one(
+                    "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+                    &[&k1, &k2],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            }
             verify_state_rotation_rls(&tx, &schema).await?;
             let head = lock_state_head(&tx, &schema).await?;
             if epoch == head.current_epoch || head.live_epochs.contains(&epoch) {
@@ -589,6 +878,13 @@ impl PgStateKeyAdmin {
             {
                 return Err(StoreError::EpochInUse { epoch, rows: 1 });
             }
+            // Bind the authority proof directly to THIS dedicated rotation connection and
+            // reference-checking transaction before marking `umbel_meta.epochs` destroyed (Astra B2).
+            let tx_auth = if is_prod {
+                Some(super::authority::verify_authority_fence_on_tx(&tx, &ctx_bg, peer_ip).await?)
+            } else {
+                None
+            };
             let s = schema.as_str();
             let now = now_ms();
             tx.execute(
@@ -601,14 +897,463 @@ impl PgStateKeyAdmin {
             .await
             .map_err(|e| map_pg_error(&e))?;
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(())
+            Ok(tx_auth)
         })?;
 
-        self.ctx.keyring().destroy_epoch_key(
-            self.ctx.backend_id(),
-            self.ctx.schema().as_str(),
-            epoch,
-        )?;
+        match destroy_auth.as_ref() {
+            Some(proof) => {
+                self.ctx.keyring().destroy_epoch_key_bound(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    epoch,
+                    proof,
+                )?;
+            }
+            None => {
+                self.ctx.keyring().destroy_epoch_key(
+                    self.ctx.backend_id(),
+                    self.ctx.schema().as_str(),
+                    epoch,
+                )?;
+            }
+        }
         Ok(())
+    }
+}
+
+/// Live instance registration, split-brain `deployment.config` guard, heartbeat, and clock skew
+/// helper backed by `<state>.deployment_instances` (sections 5.4 and 5.6).
+#[derive(Debug, Clone)]
+pub struct PgDeploymentRegistry {
+    ctx: PgStateContext,
+}
+
+impl PgDeploymentRegistry {
+    /// Construct a [`PgDeploymentRegistry`] over `ctx`.
+    #[must_use]
+    pub fn new(ctx: PgStateContext) -> Self {
+        Self { ctx }
+    }
+
+    /// Compare local wall-clock time against PostgreSQL `clock_timestamp()`, returning
+    /// `(local_ms, db_ms, skew_ms)` where `skew_ms = local_ms - db_ms` (section 5.4).
+    ///
+    /// # Errors
+    /// [`StoreError`] on database failure.
+    pub fn clock_skew_ms(&self) -> Result<(i64, i64, i64), StoreError> {
+        umbel_store::blocking::check()?;
+        let db_ms = self.ctx.query_db_clock_ms()?;
+        let local_ms = now_ms();
+        Ok((local_ms, db_ms, local_ms.saturating_sub(db_ms)))
+    }
+
+    /// Read all live instances (`heartbeat_at >= db_now - live_ttl_ms`).
+    ///
+    /// # Errors
+    /// [`StoreError`] on database or mirror corruption error.
+    pub fn list_live_instances(
+        &self,
+        live_ttl_ms: i64,
+    ) -> Result<Vec<DeploymentInstance>, StoreError> {
+        umbel_store::blocking::check()?;
+        let ctx_bg = self.ctx.clone();
+        self.ctx.pool().runtime().block_on(async move {
+            let mut client = ctx_bg.checkout_client().await?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+            let db_now = query_clock_ms_tx(&tx).await?;
+            let live = query_live_instances_tx(&tx, &ctx_bg, db_now, live_ttl_ms).await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(live)
+        })
+    }
+
+    /// Verify that no active `store-move --state` reservation (`move:*`) currently holds `@state`.
+    ///
+    /// Called during `open_for_seal` BEFORE creating any `host:*` keyring entries so a second
+    /// shared workspace can never mint conflicting host keys into a reserved destination.
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] if a `move:*` reservation is active, or database/mirror errors.
+    pub fn check_no_active_state_move(&self) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        let s = self.ctx.schema().as_str().to_owned();
+        let ctx_bg = self.ctx.clone();
+        self.ctx.pool().runtime().block_on(async move {
+            let mut client = ctx_bg.checkout_client().await?;
+            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+            let (k1, k2) = advisory_lock_key(
+                AdvisoryNamespace::StateOp,
+                &format!("{s}:deployment-instances"),
+            );
+            tx.query_one(
+                "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
+                &[&k1, &k2],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            let db_now = query_clock_ms_tx(&tx).await?;
+            let live = query_live_instances_tx(
+                &tx,
+                &ctx_bg,
+                db_now,
+                DEFAULT_INSTANCE_LIVE_TTL_MS,
+            )
+            .await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            for peer in &live {
+                if peer.instance_id.starts_with("move:") {
+                    return Err(StoreError::invalid(format!(
+                        "deployment.config mismatch: incomplete store-move --state reservation `{}` is active on @state; finish the migration before starting shared hosts",
+                        peer.instance_id
+                    )));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Check that every live peer agrees on `config_digest` and runs a compatible binary version,
+    /// without mutating `<state>.deployment_instances` (`doctor` `deployment.config`).
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] if any live peer disagrees on config digest or binary version.
+    pub fn check_peers_compatible(
+        &self,
+        binary_version: &str,
+        config_digest: &str,
+        live_ttl_ms: i64,
+    ) -> Result<Vec<DeploymentInstance>, StoreError> {
+        let peers = self.list_live_instances(live_ttl_ms)?;
+        verify_peers_compatible(None, binary_version, config_digest, &peers)?;
+        Ok(peers)
+    }
+
+    /// Atomically verify compatibility against all live peers and register `instance_id` in
+    /// `<state>.deployment_instances` (section 5.6).
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] if any live peer has a different `config_digest` or an incompatible
+    /// binary version (> 1 minor release apart).
+    pub fn register_instance(
+        &self,
+        instance_id: &str,
+        binary_version: &str,
+        config_digest: &str,
+        live_ttl_ms: i64,
+    ) -> Result<Vec<DeploymentInstance>, StoreError> {
+        self.register_instance_inner(
+            instance_id,
+            binary_version,
+            config_digest,
+            live_ttl_ms,
+            || {},
+        )
+    }
+
+    /// Test-only variant of [`Self::register_instance`] invoking `before_state_commit` while the
+    /// keyring `"umbel_keyring:authority-rebind"` SHARED guard is held right before committing the
+    /// `@state` registration transaction (Astra B5).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn register_instance_with_commit_hook(
+        &self,
+        instance_id: &str,
+        binary_version: &str,
+        config_digest: &str,
+        live_ttl_ms: i64,
+        before_state_commit: impl FnOnce() + Send + 'static,
+    ) -> Result<Vec<DeploymentInstance>, StoreError> {
+        self.register_instance_inner(
+            instance_id,
+            binary_version,
+            config_digest,
+            live_ttl_ms,
+            before_state_commit,
+        )
+    }
+
+    fn register_instance_inner(
+        &self,
+        instance_id: &str,
+        binary_version: &str,
+        config_digest: &str,
+        live_ttl_ms: i64,
+        before_state_commit: impl FnOnce() + Send + 'static,
+    ) -> Result<Vec<DeploymentInstance>, StoreError> {
+        umbel_store::blocking::check()?;
+        if instance_id.is_empty() {
+            return Err(StoreError::invalid("instance_id must not be empty"));
+        }
+        super::rotation_reconcile::reject_reserved_move_instance_id(instance_id)?;
+        let check_authority = self.ctx.key_namespace().is_none();
+        let conn = self.ctx.pool().connect_dedicated()?;
+        let peer_ip = conn.peer_ip();
+        if check_authority {
+            let _ = super::authority::advance_and_verify_authority_fence_on(&self.ctx, &conn)?;
+        }
+        let id = instance_id.to_owned();
+        let ver = binary_version.to_owned();
+        let dig = config_digest.to_owned();
+        let s = self.ctx.schema().as_str().to_owned();
+        let ctx_bg = self.ctx.clone();
+
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+            let (k1, k2) = advisory_lock_key(
+                AdvisoryNamespace::StateOp,
+                &format!("{s}:deployment-instances"),
+            );
+            tx.query_one(
+                "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
+                &[&k1, &k2],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            let head = share_state_head(&tx, ctx_bg.schema()).await?;
+
+            let db_now = query_clock_ms_tx(&tx).await?;
+            let stale_before = db_now.saturating_sub(live_ttl_ms.saturating_mul(4));
+            let (peers, stale_ids) = super::rotation_lookups::query_verified_instances_tx(
+                &tx,
+                &ctx_bg,
+                db_now,
+                live_ttl_ms,
+                Some(stale_before),
+            )
+            .await?;
+            verify_peers_compatible(Some(&id), &ver, &dig, &peers)?;
+
+            if !stale_ids.is_empty() {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM {s}.{DEPLOYMENT_TABLE} \
+                         WHERE instance_id OPERATOR(pg_catalog.=) ANY($1)"
+                    ),
+                    &[&stale_ids],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            }
+
+            upsert_instance_tx(
+                &tx,
+                &ctx_bg,
+                head.current_epoch,
+                &id,
+                &ver,
+                &dig,
+                db_now,
+                db_now,
+            )
+            .await?;
+            super::authority::commit_state_tx_under_authority_guard(
+                tx,
+                &ctx_bg,
+                peer_ip,
+                check_authority,
+                false,
+                before_state_commit,
+            )
+            .await?;
+            Ok(peers)
+        })
+    }
+
+    /// Refresh `heartbeat_at` for an already-registered, still-live instance using PostgreSQL
+    /// `clock_timestamp()`, re-verifying peer compatibility under the registry lock. Never
+    /// recreates a missing or expired row — missing/expired registration is returned as
+    /// [`StoreError::Invalid`] (lease loss; section 5.6).
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] if the instance row is missing/expired/mismatched or any live peer
+    /// disagrees on config digest or binary version; [`StoreError`] on database or keyring failure.
+    pub fn heartbeat_instance(
+        &self,
+        instance_id: &str,
+        binary_version: &str,
+        config_digest: &str,
+        live_ttl_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.heartbeat_instance_inner(
+            instance_id,
+            binary_version,
+            config_digest,
+            live_ttl_ms,
+            || {},
+        )
+    }
+
+    /// Test-only variant of [`Self::heartbeat_instance`] invoking `before_state_commit` while the
+    /// keyring `"umbel_keyring:authority-rebind"` SHARED guard is held right before committing the
+    /// `@state` heartbeat renewal transaction (Astra B5).
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn heartbeat_instance_with_commit_hook(
+        &self,
+        instance_id: &str,
+        binary_version: &str,
+        config_digest: &str,
+        live_ttl_ms: i64,
+        before_state_commit: impl FnOnce() + Send + 'static,
+    ) -> Result<(), StoreError> {
+        self.heartbeat_instance_inner(
+            instance_id,
+            binary_version,
+            config_digest,
+            live_ttl_ms,
+            before_state_commit,
+        )
+    }
+
+    fn heartbeat_instance_inner(
+        &self,
+        instance_id: &str,
+        binary_version: &str,
+        config_digest: &str,
+        live_ttl_ms: i64,
+        before_state_commit: impl FnOnce() + Send + 'static,
+    ) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        super::rotation_reconcile::reject_reserved_move_instance_id(instance_id)?;
+        let check_authority = self.ctx.key_namespace().is_none();
+        let conn = self.ctx.pool().connect_dedicated()?;
+        let peer_ip = conn.peer_ip();
+        let id = instance_id.to_owned();
+        let ver = binary_version.to_owned();
+        let dig = config_digest.to_owned();
+        let s = self.ctx.schema().as_str().to_owned();
+        let ctx_bg = self.ctx.clone();
+
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+            let (k1, k2) = advisory_lock_key(
+                AdvisoryNamespace::StateOp,
+                &format!("{s}:deployment-instances"),
+            );
+            tx.query_one(
+                "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
+                &[&k1, &k2],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            let head = share_state_head(&tx, ctx_bg.schema()).await?;
+
+            let db_now = query_clock_ms_tx(&tx).await?;
+            let peers = query_live_instances_tx(&tx, &ctx_bg, db_now, live_ttl_ms).await?;
+            verify_peers_compatible(Some(&id), &ver, &dig, &peers)?;
+
+            let existing = tx
+                .query_opt(
+                    &format!(
+                        "SELECT started_at, heartbeat_at, binary_version, config_digest \
+                         FROM {s}.{DEPLOYMENT_TABLE} \
+                         WHERE instance_id OPERATOR(pg_catalog.=) $1"
+                    ),
+                    &[&id],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?
+                .ok_or_else(|| {
+                    StoreError::invalid(format!(
+                        "shared deployment instance `{id}` registration is missing; lease lost"
+                    ))
+                })?;
+            let started_at: i64 = existing.get(0);
+            let prev_hb: i64 = existing.get(1);
+            let row_ver: String = existing.get(2);
+            let row_dig: String = existing.get(3);
+            if db_now.saturating_sub(prev_hb) > live_ttl_ms {
+                return Err(StoreError::invalid(format!(
+                    "shared deployment instance `{id}` lease expired; lease lost"
+                )));
+            }
+            if row_ver != ver || row_dig != dig {
+                return Err(StoreError::invalid(format!(
+                    "shared deployment instance `{id}` registration changed externally; lease lost"
+                )));
+            }
+            update_instance_heartbeat_tx(
+                &tx,
+                &ctx_bg,
+                head.current_epoch,
+                &id,
+                &ver,
+                &dig,
+                started_at,
+                db_now,
+            )
+            .await?;
+            super::authority::commit_state_tx_under_authority_guard(
+                tx,
+                &ctx_bg,
+                peer_ip,
+                check_authority,
+                true,
+                before_state_commit,
+            )
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// Acquire a shared session-level advisory lock on `@state` blocking `move:*` reservations
+    /// while loading/bootstrapping `host:*` keys.
+    pub fn acquire_startup_key_fence(&self) -> Result<StartupKeyLoadFence, StoreError> {
+        umbel_store::blocking::check()?;
+        StartupKeyLoadFence::acquire(&self.ctx)
+    }
+
+    /// Acquire the exclusive `deployment-instances` advisory lock for host-key bootstrap/anchor.
+    pub fn acquire_host_key_bootstrap_lock(
+        &self,
+    ) -> Result<super::rotation_reconcile::HostKeyBootstrapLock, StoreError> {
+        umbel_store::blocking::check()?;
+        super::rotation_reconcile::HostKeyBootstrapLock::acquire(&self.ctx)
+    }
+
+    /// Whether `@state` already holds the `host-keys:sealed` anchor row.
+    pub fn has_sealed_keys_anchor(&self) -> Result<bool, StoreError> {
+        super::rotation_reconcile::has_sealed_keys_anchor_impl(&self.ctx)
+    }
+
+    /// Remove `instance_id` on clean shutdown under the `deployment-instances` advisory lock.
+    pub fn deregister_instance(&self, instance_id: &str) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        super::rotation_reconcile::reject_reserved_move_instance_id(instance_id)?;
+        let check_authority = self.ctx.key_namespace().is_none();
+        let conn = self.ctx.pool().connect_dedicated()?;
+        let peer_ip = conn.peer_ip();
+        let id = instance_id.to_owned();
+        let s = self.ctx.schema().as_str().to_owned();
+        let ctx_bg = self.ctx.clone();
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+            let (k1, k2) = advisory_lock_key(
+                AdvisoryNamespace::StateOp,
+                &format!("{s}:deployment-instances"),
+            );
+            tx.query_one(
+                "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
+                &[&k1, &k2],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            if check_authority {
+                let _ =
+                    super::authority::verify_authority_fence_on_tx(&tx, &ctx_bg, peer_ip).await?;
+            }
+            tx.execute(
+                &format!(
+                    "DELETE FROM {s}.{DEPLOYMENT_TABLE} \
+                     WHERE instance_id OPERATOR(pg_catalog.=) $1"
+                ),
+                &[&id],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(())
+        })
     }
 }

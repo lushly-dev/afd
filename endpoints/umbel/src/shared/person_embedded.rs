@@ -2,9 +2,9 @@
 //! [`umbel_store_embedded::state::SqlitePerson`] (`umbel_store::state::PersonStore`).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use afd::ActorKind;
-use umbel_store::state::PersonStore as _;
 
 use super::person::{
     Action, Choice, Decided, Decision, Login, LoginStart, LoginStatus, NewDecision, NewListLogin,
@@ -14,17 +14,31 @@ use super::{SharedError, from_state_error};
 use crate::auth::ChainEntry;
 use crate::person::{ActorRef, DecisionFor};
 
-/// SQLite person store backed by [`umbel_store_embedded::state::SqlitePerson`].
-#[derive(Debug)]
+/// Host [`PersonStore`] adapter backed by any [`umbel_store::state::PersonStore`] (embedded SQLite
+/// in `single` mode; PostgreSQL `@state` in `shared` mode).
 pub(crate) struct SqlitePerson {
-    inner: umbel_store_embedded::state::SqlitePerson,
+    inner: Arc<dyn umbel_store::state::PersonStore>,
+}
+
+impl std::fmt::Debug for SqlitePerson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlitePerson").finish_non_exhaustive()
+    }
 }
 
 impl SqlitePerson {
     pub(crate) fn new(path: &Path, lock_timeout_ms: u64) -> Self {
         Self {
-            inner: umbel_store_embedded::state::SqlitePerson::new(path, lock_timeout_ms),
+            inner: Arc::new(umbel_store_embedded::state::SqlitePerson::new(
+                path,
+                lock_timeout_ms,
+            )),
         }
+    }
+
+    #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
+    pub(crate) fn from_store(inner: Arc<dyn umbel_store::state::PersonStore>) -> Self {
+        Self { inner }
     }
 }
 

@@ -33,6 +33,11 @@ tracing = "0.1"
 # `core` file where the child ran (#2898). Only that feature pulls it in.
 umbel-process = { path = "../process", optional = true }
 
+# Unix-only `O_DIRECTORY | O_NOFOLLOW` lock opens in `state` so shared/exclusive locks never
+# follow a symlinked `state/` or `state/locks/` directory outside the workspace.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+
 # The Time Machine exclusion of memory's files (section 5.4, D87): `setxattr` and its kin, in one
 # macOS-only module.
 [target.'cfg(target_os = "macos")'.dependencies]

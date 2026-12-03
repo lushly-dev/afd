@@ -12,6 +12,8 @@ mod hosted;
 mod journal_config;
 mod keys;
 mod layout;
+#[cfg(feature = "store-postgres")]
+mod peer_digest;
 mod person;
 mod plugins_config;
 mod record_limits;
@@ -21,9 +23,14 @@ mod space;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+#[cfg(feature = "store-postgres")]
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use afd::{FileJournalSink, JournalFileLock, JournalLockError};
+#[cfg(feature = "store-postgres")]
+use zeroize::Zeroizing;
 
 pub use crate::auth::presets::Preset;
 pub use crate::journal::WorkspaceJournalSink;
@@ -85,6 +92,39 @@ pub use space::SpaceId;
 pub(crate) use hosted::{check_person_origin, check_public_url};
 pub(crate) use keys::{read_key, read_token};
 
+/// In-memory zeroizing bundle of the six symmetric host keys loaded once from the keyring at
+/// start in a `shared` deployment (phase 6 specification, section 5.5).
+#[cfg(feature = "store-postgres")]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SharedHostKeys {
+    pub(crate) approval: Zeroizing<Vec<u8>>,
+    pub(crate) confirmation: Zeroizing<Vec<u8>>,
+    pub(crate) limits: Zeroizing<Vec<u8>>,
+    pub(crate) cursor: Zeroizing<Vec<u8>>,
+    pub(crate) person: Zeroizing<Vec<u8>>,
+    pub(crate) relay: Zeroizing<Vec<u8>>,
+}
+
+#[cfg(feature = "store-postgres")]
+impl std::fmt::Debug for SharedHostKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedHostKeys").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "store-postgres")]
+#[derive(Clone, Default)]
+struct SharedEventLogSlot(Arc<OnceLock<Arc<dyn umbel_store::state::EventLog>>>);
+
+#[cfg(feature = "store-postgres")]
+impl std::fmt::Debug for SharedEventLogSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedEventLogSlot")
+            .field("initialized", &self.0.get().is_some())
+            .finish()
+    }
+}
+
 /// An opened workspace: a validated configuration over a directory whose `state/` and keys exist.
 #[derive(Debug, Clone)]
 pub struct Workspace {
@@ -94,10 +134,15 @@ pub struct Workspace {
     /// `limits.compiled_calls`, `limits.compiled_timeout_ms` and `store.max_connections` (D204).
     calls: CallLimits,
     /// The bound and the deadline of the compiled-plugin calls of the host over this workspace.
-    compiled: std::sync::Arc<crate::plugins::CompiledGate>,
+    compiled: Arc<crate::plugins::CompiledGate>,
     /// `store.max_connections`: the cap the SQLite stores of the host over this workspace share.
     #[cfg(feature = "store-embedded")]
     connections: umbel_store_embedded::ConnectionLimit,
+    /// In-memory host keys loaded from the keyring in `deployment.instances = "shared"` mode.
+    #[cfg(feature = "store-postgres")]
+    shared_keys: Arc<OnceLock<SharedHostKeys>>,
+    #[cfg(feature = "store-postgres")]
+    shared_event_log: SharedEventLogSlot,
 }
 
 impl Workspace {
@@ -125,6 +170,27 @@ impl Workspace {
     /// `WORKSPACE_CONFIG_UNSUPPORTED` for the file; `WORKSPACE_STATE_UNWRITABLE` when `state/`
     /// cannot be created; `WORKSPACE_KEY_INVALID` for a key under 32 bytes.
     pub fn open_located(located: &Located, overrides: &Overrides) -> Result<Self, WorkspaceError> {
+        let workspace = Self::open_located_inner(located, overrides)?;
+        workspace.ensure_state()?;
+        Ok(workspace)
+    }
+
+    /// Open a located workspace WITHOUT initializing `state/` directories or host keys. Used by
+    /// direct CLI storage commands (`store-init`, `store-certify`, `store-move`, `store-move-abort`)
+    /// so opening an unmigrated workspace never creates keys or cursor directories through a
+    /// pre-existing symlink before migration validates `state/`.
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))]
+    pub(crate) fn open_located_without_state_init(
+        located: &Located,
+        overrides: &Overrides,
+    ) -> Result<Self, WorkspaceError> {
+        Self::open_located_inner(located, overrides)
+    }
+
+    fn open_located_inner(
+        located: &Located,
+        overrides: &Overrides,
+    ) -> Result<Self, WorkspaceError> {
         let layout = Layout::new(&located.root);
         let text =
             fs::read_to_string(layout.config_file()).map_err(|error| match error.kind() {
@@ -137,19 +203,21 @@ impl Workspace {
         let file = ConfigFile::parse(&text)?;
         let calls = file.call_limits()?;
         let config = file.into_config(&located.root)?.with_overrides(overrides)?;
-        let workspace = Self {
+        Ok(Self {
             layout,
             config,
             found_by: located.found_by,
             calls,
-            compiled: std::sync::Arc::new(crate::plugins::CompiledGate::of(calls)),
+            compiled: Arc::new(crate::plugins::CompiledGate::of(calls)),
             #[cfg(feature = "store-embedded")]
             connections: umbel_store_embedded::ConnectionLimit::new(
                 usize::try_from(calls.max_connections).unwrap_or(usize::MAX),
             ),
-        };
-        workspace.ensure_state()?;
-        Ok(workspace)
+            #[cfg(feature = "store-postgres")]
+            shared_keys: Arc::new(OnceLock::new()),
+            #[cfg(feature = "store-postgres")]
+            shared_event_log: SharedEventLogSlot::default(),
+        })
     }
 
     /// Create a workspace in `dir` (made when missing): `umbel.toml` holding only
@@ -238,6 +306,10 @@ impl Workspace {
             connections: umbel_store_embedded::ConnectionLimit::new(
                 usize::try_from(calls.max_connections).unwrap_or(usize::MAX),
             ),
+            #[cfg(feature = "store-postgres")]
+            shared_event_log: SharedEventLogSlot::default(),
+            #[cfg(feature = "store-postgres")]
+            shared_keys: std::sync::Arc::new(std::sync::OnceLock::new()),
         })
     }
 
@@ -314,11 +386,70 @@ impl Workspace {
             .any(|space| space.id.as_str() == id)
     }
 
-    /// The approval key (at least 32 bytes), created at open.
+    /// Whether this workspace runs in `deployment.instances = "shared"` mode (section 5.1).
+    #[must_use]
+    pub fn is_shared_deployment(&self) -> bool {
+        self.config.backends.instances == Instances::Shared
+    }
+
+    /// Reset shared-deployment runtime slots when sealing a fresh `Host` from a possibly-cloned
+    /// `Workspace` so two sealed hosts never share a `SharedHostKeys` or `EventLog` slot (Astra B1).
+    #[cfg(feature = "store-postgres")]
+    pub(crate) fn reset_shared_slots(&mut self) {
+        self.shared_keys = Arc::new(OnceLock::new());
+        self.shared_event_log = SharedEventLogSlot::default();
+    }
+
+    /// Populate the in-memory host keys loaded once at start from the keyring in `shared` mode,
+    /// failing closed if the slot was already populated with a different key bundle.
+    #[cfg(feature = "store-postgres")]
+    pub(crate) fn set_shared_keys(&self, keys: SharedHostKeys) -> Result<(), WorkspaceError> {
+        if let Err(new_keys) = self.shared_keys.set(keys)
+            && self.shared_keys.get() != Some(&new_keys)
+        {
+            return Err(WorkspaceError::unwritable(
+                &self.layout.keys_dir(),
+                "shared host keys slot is already populated with a different signing bundle; open a fresh Workspace per Host",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "store-postgres")]
+    fn shared_key(
+        &self,
+        name: &str,
+        pick: impl FnOnce(&SharedHostKeys) -> &[u8],
+    ) -> Result<Vec<u8>, WorkspaceError> {
+        let keys = self.shared_keys.get().ok_or_else(|| {
+            WorkspaceError::unwritable(
+                &self.layout.keys_dir().join(format!("{name}.key")),
+                format!("shared host key `{name}` has not been loaded from the keyring yet"),
+            )
+        })?;
+        Ok(pick(keys).to_vec())
+    }
+
+    #[cfg(not(feature = "store-postgres"))]
+    fn shared_key_unavailable(&self, name: &str) -> WorkspaceError {
+        WorkspaceError::unwritable(
+            &self.layout.keys_dir().join(format!("{name}.key")),
+            "deployment.instances = \"shared\" requires the `store-postgres` feature",
+        )
+    }
+
+    /// The approval key (at least 32 bytes), created at open (or loaded from the keyring in
+    /// `shared` mode).
     ///
     /// # Errors
     /// `WORKSPACE_KEY_INVALID` for a key under 32 bytes.
     pub fn approval_key(&self) -> Result<Vec<u8>, WorkspaceError> {
+        if self.is_shared_deployment() {
+            #[cfg(feature = "store-postgres")]
+            return self.shared_key("approval", |k| &k.approval);
+            #[cfg(not(feature = "store-postgres"))]
+            return Err(self.shared_key_unavailable("approval"));
+        }
         keys::read_key(&self.layout.approval_key())
     }
 
@@ -327,6 +458,12 @@ impl Workspace {
     /// # Errors
     /// `WORKSPACE_KEY_INVALID` for a key under 32 bytes.
     pub fn confirmation_key(&self) -> Result<Vec<u8>, WorkspaceError> {
+        if self.is_shared_deployment() {
+            #[cfg(feature = "store-postgres")]
+            return self.shared_key("confirmation", |k| &k.confirmation);
+            #[cfg(not(feature = "store-postgres"))]
+            return Err(self.shared_key_unavailable("confirmation"));
+        }
         keys::read_key(&self.layout.confirmation_key())
     }
 
@@ -337,6 +474,12 @@ impl Workspace {
     /// `WORKSPACE_KEY_INVALID` for a key under 32 bytes; `WORKSPACE_STATE_UNWRITABLE` when it
     /// cannot be created.
     pub fn limits_key(&self) -> Result<Vec<u8>, WorkspaceError> {
+        if self.is_shared_deployment() {
+            #[cfg(feature = "store-postgres")]
+            return self.shared_key("limits", |k| &k.limits);
+            #[cfg(not(feature = "store-postgres"))]
+            return Err(self.shared_key_unavailable("limits"));
+        }
         keys::ensure_key(&self.layout.limits_key())
     }
 
@@ -347,6 +490,12 @@ impl Workspace {
     /// `WORKSPACE_KEY_INVALID` for a key under 32 bytes; `WORKSPACE_STATE_UNWRITABLE` when it
     /// cannot be created.
     pub fn cursor_key(&self) -> Result<Vec<u8>, WorkspaceError> {
+        if self.is_shared_deployment() {
+            #[cfg(feature = "store-postgres")]
+            return self.shared_key("cursor", |k| &k.cursor);
+            #[cfg(not(feature = "store-postgres"))]
+            return Err(self.shared_key_unavailable("cursor"));
+        }
         keys::ensure_key(&self.layout.cursor_key())
     }
 
@@ -356,6 +505,12 @@ impl Workspace {
     /// # Errors
     /// As [`Self::cursor_key`].
     pub fn person_key(&self) -> Result<Vec<u8>, WorkspaceError> {
+        if self.is_shared_deployment() {
+            #[cfg(feature = "store-postgres")]
+            return self.shared_key("person", |k| &k.person);
+            #[cfg(not(feature = "store-postgres"))]
+            return Err(self.shared_key_unavailable("person"));
+        }
         keys::ensure_key(&self.layout.person_key())
     }
 
@@ -365,6 +520,12 @@ impl Workspace {
     /// # Errors
     /// As [`Self::cursor_key`].
     pub fn relay_key(&self) -> Result<Vec<u8>, WorkspaceError> {
+        if self.is_shared_deployment() {
+            #[cfg(feature = "store-postgres")]
+            return self.shared_key("relay", |k| &k.relay);
+            #[cfg(not(feature = "store-postgres"))]
+            return Err(self.shared_key_unavailable("relay"));
+        }
         keys::ensure_key(&self.layout.relay_key())
     }
 
@@ -376,12 +537,37 @@ impl Workspace {
         keys::ensure_token(&self.layout.http_token())
     }
 
+    /// Install the shared PostgreSQL [`umbel_store::state::EventLog`] once `HostBuilder::seal`
+    /// opens `@state` so `journal_sink()` and `store-check` route to PostgreSQL without touching
+    /// local disk.
+    #[cfg(feature = "store-postgres")]
+    pub(crate) fn set_shared_event_log(&self, log: Arc<dyn umbel_store::state::EventLog>) {
+        let _ = self.shared_event_log.0.set(log);
+    }
+
+    /// Return the installed shared PostgreSQL [`umbel_store::state::EventLog`], if sealed in
+    /// `shared` mode.
+    #[cfg(feature = "store-postgres")]
+    pub(crate) fn shared_event_log(&self) -> Option<Arc<dyn umbel_store::state::EventLog>> {
+        self.shared_event_log.0.get().map(Arc::clone)
+    }
+
     /// The segmented journal sink for this workspace, locked through `state/lock` and waiting
-    /// `journal.lock_timeout_ms`. Appends continue monotonic sequences across closed segments and
-    /// honor `[journal]` rotation and retention; reads stream across closed segments plus the
-    /// active `state/journal.jsonl`. An entry that becomes an event of a declared space marks
-    /// that space pending, so its next read catches the stream up.
+    /// `journal.lock_timeout_ms`. In `deployment.instances = "shared"`, routes to the PostgreSQL
+    /// `@state` event log when sealed (or refuses local file I/O if unsealed).
     pub fn journal_sink(&self) -> crate::journal::WorkspaceJournalSink {
+        if self.is_shared_deployment() {
+            #[cfg(feature = "store-postgres")]
+            let shared_log = self.shared_event_log();
+            #[cfg(not(feature = "store-postgres"))]
+            let shared_log = None;
+            return crate::journal::WorkspaceJournalSink::new_shared(
+                self.layout.clone(),
+                self.config.journal.clone(),
+                self.spaces().iter().map(|space| space.id.clone()).collect(),
+                shared_log,
+            );
+        }
         crate::journal::WorkspaceJournalSink::new(
             self.layout.clone(),
             self.config.journal.clone(),
@@ -400,6 +586,42 @@ impl Workspace {
     }
 
     fn ensure_state(&self) -> Result<(), WorkspaceError> {
+        // Shared deployments keep all host state and host keys in PostgreSQL `@state` and the
+        // keyring (sections 5.3, 5.5, 5.6); never create `state/keys/` or `state/spaces/` on disk.
+        if self.is_shared_deployment() {
+            return Ok(());
+        }
+        let state_dir = self.layout.state_dir();
+        if let Ok(meta) = fs::symlink_metadata(&state_dir)
+            && !meta.file_type().is_dir()
+        {
+            return Err(WorkspaceError::unwritable(
+                &state_dir,
+                std::io::Error::new(
+                    ErrorKind::AlreadyExists,
+                    "state path exists and is not a directory",
+                ),
+            ));
+        }
+        // Never recreate deleted local keys or cursor directories while `store-move --state` is in
+        // progress (`state/state-move.json`) or after cutover completed (`state/state-moved.json`);
+        // `HostBuilder::seal` also refuses to open the workspace in `single` mode.
+        if umbel_store_embedded::state::state_move_fenced(&state_dir) {
+            return Ok(());
+        }
+        fs::create_dir_all(&state_dir)
+            .map_err(|error| WorkspaceError::unwritable(&state_dir, error))?;
+        let _move_guard =
+            match umbel_store_embedded::state::acquire_state_write_guard(&state_dir, "workspace") {
+                Ok(guard) => guard,
+                Err(umbel_store::state::StateError::Timeout { .. }) => {
+                    if umbel_store_embedded::state::state_move_fenced(&state_dir) {
+                        return Ok(());
+                    }
+                    return Err(WorkspaceError::lock_timeout(0));
+                }
+                Err(error) => return Err(WorkspaceError::unwritable(&state_dir, error)),
+            };
         let mut dirs = vec![self.layout.keys_dir()];
         dirs.extend(
             self.config

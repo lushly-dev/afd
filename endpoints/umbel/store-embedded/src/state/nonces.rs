@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use rusqlite::{Connection, TransactionBehavior, params};
-use umbel_store::state::{MAX_KEEP_MS, MAX_KEY_BYTES, NonceStore, StateResult};
+use umbel_store::state::{MAX_KEEP_MS, MAX_KEY_BYTES, NonceStore, StateError, StateResult};
 
 use super::{check_blocking, map_sql_state, open_patiently, state_failed};
 use crate::files::{ensure_dir_private, ensure_file_private};
@@ -89,11 +89,70 @@ impl SqliteNonces {
         }
         Ok(conn)
     }
+
+    /// Export all rows `(key, at_ms, expires_ms)` sorted by `key` for `store-move --state`.
+    /// Returns empty when the file does not exist yet.
+    ///
+    /// # Errors
+    /// [`StateError`] on SQLite read failure.
+    pub fn export_all(&self) -> StateResult<Vec<(String, i64, i64)>> {
+        check_blocking(STORE)?;
+        if !self.path.exists() {
+            return Ok(Vec::new());
+        }
+        let conn = super::open_readonly(STORE, &self.path, self.lock_timeout_ms)?;
+        Self::export_from_conn(&conn)
+    }
+
+    pub(crate) fn export_from_conn(conn: &Connection) -> StateResult<Vec<(String, i64, i64)>> {
+        let version = super::read_user_version(STORE, conn)?;
+        let has_spent = super::table_exists(STORE, conn, "spent")?;
+        match (version, has_spent) {
+            (0, false) => {
+                super::ensure_empty_v0(STORE, conn)?;
+                return Ok(Vec::new());
+            }
+            (SCHEMA_VERSION, true) => {
+                super::ensure_exact_schema(
+                    STORE,
+                    conn,
+                    &[("spent", &["key", "at_ms", "expires_ms"])],
+                    &[],
+                )?;
+            }
+            (0, true) | (SCHEMA_VERSION, false) => {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "inconsistent nonces schema (version {version}, spent table present={has_spent})"
+                    ),
+                });
+            }
+            (other, _) => {
+                return Err(state_failed(
+                    STORE,
+                    format!(
+                        "the store has schema version {other}; this host reads {SCHEMA_VERSION}"
+                    ),
+                ));
+            }
+        }
+        let mut stmt = conn
+            .prepare("SELECT key, at_ms, expires_ms FROM spent ORDER BY key ASC")
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|e| map_sql_state(STORE, &e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        Ok(rows)
+    }
 }
 
 impl NonceStore for SqliteNonces {
     fn consume(&self, key: &str, expires_ms: i64, now_ms: i64) -> StateResult<bool> {
         check_blocking(STORE)?;
+        let _move_guard = super::acquire_sqlite_write_guard(&self.path, STORE)?;
         if key.is_empty() || key.len() > MAX_KEY_BYTES {
             return Ok(false);
         }

@@ -52,6 +52,8 @@ mod contexts_pipelines;
 mod cursor_v1;
 mod cursors;
 mod default_tools;
+#[cfg(all(feature = "store-postgres", feature = "cli"))]
+mod deployment;
 mod doctor;
 mod doctor_auth;
 #[cfg(all(feature = "store-postgres", feature = "cli"))]

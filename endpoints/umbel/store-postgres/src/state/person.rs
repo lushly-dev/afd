@@ -13,7 +13,7 @@ use umbel_store::state::{
     PersonStore, RenderPage, RenderedPage, SeenPage, StateResult, VerifiedLogin,
 };
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::seal::{LookupDomain, lookup_value};
 use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx};
 
@@ -186,11 +186,10 @@ impl PgPersonStore {
     pub fn read_login_record(&self, id: &str) -> StateResult<Option<StoredLoginRecord>> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let id_owned = id.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
         let res: Result<Option<StoredLoginRecord>, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                 let row = read_login_tx(&tx, &ctx_bg, &id_owned, false).await?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
@@ -210,11 +209,10 @@ impl PgPersonStore {
         let decision_id = decision_id.to_owned();
         let login_owned = login.map(|(l, b)| (l.to_owned(), b.to_owned()));
         let choice_owned = choice.clone();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<DecidedPage, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -347,11 +345,10 @@ impl PersonStore for PgPersonStore {
     fn create(&self, decision: &NewDecision, caller_now_ms: i64) -> StateResult<()> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let new = decision.clone();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<(), StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -411,12 +408,11 @@ impl PersonStore for PgPersonStore {
     fn decision(&self, id: &str) -> StateResult<Option<Decision>> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let id_owned = id.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<Option<Decision>, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                 let found = read_decision_tx(&tx, &ctx_bg, &id_owned, false).await?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
@@ -429,12 +425,11 @@ impl PersonStore for PgPersonStore {
     fn start_login(&self, login: &NewLogin, caller_now_ms: i64) -> StateResult<LoginStart> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let new = login.clone();
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<LoginStart, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -523,12 +518,11 @@ impl PersonStore for PgPersonStore {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let id_owned = id.to_owned();
         let browser_owned = browser_hash.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<Option<Login>, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -564,11 +558,10 @@ impl PersonStore for PgPersonStore {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let id_owned = id.to_owned();
         let verified_owned = verified.cloned();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<bool, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -611,12 +604,11 @@ impl PersonStore for PgPersonStore {
     ) -> StateResult<LoginStart> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let new = login.clone();
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<LoginStart, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -688,11 +680,10 @@ impl PersonStore for PgPersonStore {
     fn clear_pages(&self, decision: &str) -> StateResult<()> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let dec_id = decision.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<(), StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
             if let Some((d_pk, mut row)) = read_decision_tx(&tx, &ctx_bg, &dec_id, true).await?
@@ -721,11 +712,10 @@ impl PersonStore for PgPersonStore {
         let dec_id = decision.to_owned();
         let log_id = login.to_owned();
         let browser = browser_hash.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<bool, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
             let now_ms = effective_now_tx(&tx, ctx_bg.clock_mode(), caller_now_ms).await?;
             let Some((_, l_rec)) = read_login_tx(&tx, &ctx_bg, &log_id, false).await? else {
@@ -749,12 +739,11 @@ impl PersonStore for PgPersonStore {
     fn render(&self, render: &RenderPage, caller_now_ms: i64) -> StateResult<RenderedPage> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let req = render.clone();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<RenderedPage, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -844,13 +833,12 @@ impl PersonStore for PgPersonStore {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let cmd = command.to_owned();
         let dig = input_digest.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<Vec<Decision>, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                 let head = read_state_head(&tx, ctx_bg.schema()).await?;
                 let pair = pair_bytes(&cmd, &dig);
@@ -901,13 +889,12 @@ impl PersonStore for PgPersonStore {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let ns = namespace.to_owned();
         let sub = subject.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<Vec<Decision>, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                 let head = read_state_head(&tx, ctx_bg.schema()).await?;
                 let now_ms = effective_now_tx(&tx, ctx_bg.clock_mode(), caller_now_ms).await?;

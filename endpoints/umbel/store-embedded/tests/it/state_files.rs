@@ -227,3 +227,82 @@ fn a_cursor_space_and_key_are_never_paths() {
     ));
     assert!(names(dir.path()).is_empty());
 }
+
+#[test]
+fn file_keys_refuse_creation_while_state_move_marker_is_present() {
+    let dir = tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    let keys_dir = state_dir.join("keys");
+    std::fs::create_dir_all(&keys_dir).unwrap();
+    std::fs::write(
+        state_dir.join(umbel_store_embedded::state::STATE_MOVE_MARKER_REL),
+        "{}",
+    )
+    .unwrap();
+    let keys = FileKeys::new(&keys_dir);
+    assert!(matches!(
+        keys.ensure_key("cursor"),
+        Err(StateError::Timeout { store: "keys" })
+    ));
+    assert!(matches!(
+        keys.ensure_token("http"),
+        Err(StateError::Timeout { store: "keys" })
+    ));
+    assert!(
+        !keys_dir.join("cursor.key").exists(),
+        "refused ensure_key must not create cursor.key"
+    );
+    assert!(
+        !keys_dir.join("http.token").exists(),
+        "refused ensure_token must not create http.token"
+    );
+}
+
+#[test]
+fn file_event_log_catch_up_and_rebuild_refuse_without_creating_space_lock_during_state_move() {
+    use umbel_store::state::{EventLog, EventView, JournalEntryView, LineError, Projection};
+    use umbel_store_embedded::state::{FileEventLog, JournalOptions, JournalSync};
+
+    struct NoopProjection;
+    impl Projection for NoopProjection {
+        fn entry(&self, _: &[u8]) -> Result<Box<dyn JournalEntryView>, String> {
+            Err("unused".to_owned())
+        }
+        fn event(&self, _: &[u8]) -> Result<Box<dyn EventView>, LineError> {
+            Err(LineError::Unreadable("unused".to_owned()))
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(
+        state_dir.join(umbel_store_embedded::state::STATE_MOVE_MARKER_REL),
+        "{}",
+    )
+    .unwrap();
+    let log = FileEventLog::new(
+        &state_dir,
+        JournalOptions {
+            lock_timeout_ms: 1_000,
+            segment_bytes: 1_000_000,
+            max_segments: 0,
+            max_age_days: 0,
+            sync: JournalSync::None,
+        },
+        Arc::new(NoopProjection),
+        None,
+    );
+    assert!(matches!(
+        log.catch_up("main"),
+        Err(StateError::Timeout { store: "events" })
+    ));
+    assert!(matches!(
+        log.rebuild(&["main".to_owned()], &["main".to_owned()]),
+        Err(StateError::Timeout { store: "events" })
+    ));
+    assert!(
+        !state_dir.join("spaces").exists(),
+        "refused catch_up/rebuild must not create state/spaces/ or projection.lock"
+    );
+}

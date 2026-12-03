@@ -155,10 +155,23 @@ impl HostVerifier {
     /// `WORKSPACE_CONFIG_INVALID` naming the key that cannot be served: a rule AFD refuses, an
     /// algorithm it cannot verify, an introspection secret that is unset or empty, or a `ca_file`
     /// that cannot be read, holds no certificate, or holds one expired or not yet valid.
+    #[cfg(test)]
     pub(crate) fn from_config(
         config: &Config,
         root: &std::path::Path,
         environment: &AuthEnvironment,
+    ) -> Result<Self, WorkspaceError> {
+        Self::from_config_with_cas(config, root, environment, None)
+    }
+
+    /// Like [`Self::from_config`], reusing a pre-validated [`super::fetch::PreloadedIssuerCas`]
+    /// snapshot so shared-deployment OAuth verifiers trust the exact CA roots hashed into
+    /// `deployment_config_digest` without reopening `ca_file` from disk.
+    pub(crate) fn from_config_with_cas(
+        config: &Config,
+        root: &std::path::Path,
+        environment: &AuthEnvironment,
+        preloaded_cas: Option<&super::fetch::PreloadedIssuerCas>,
     ) -> Result<Self, WorkspaceError> {
         let rules = token_rules(config)?;
         let platform =
@@ -174,8 +187,14 @@ impl HostVerifier {
         let mut introspection = None;
         for issuer in &accepted {
             let key = format!("auth.issuers.{}", issuer.alias);
-            let fetcher = super::fetch::for_issuer(issuer, root, environment, &platform)
-                .map_err(|problem| invalid(&format!("{key}.ca_file"), problem))?;
+            let fetcher = super::fetch::for_issuer_with_cas(
+                issuer,
+                root,
+                environment,
+                &platform,
+                preloaded_cas,
+            )
+            .map_err(|problem| invalid(&format!("{key}.ca_file"), problem))?;
             match issuer.verify {
                 TokenCheck::Jwt => {
                     let algorithms = issuer

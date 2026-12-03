@@ -1,11 +1,11 @@
 //! Embedded [`LimitStore`] over SQLite (`state/shared/limits.sqlite3`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use umbel_store::state::{Admission, LimitStore, StateResult};
+use umbel_store::state::{Admission, LimitStore, StateError, StateResult};
 
 use super::{check_blocking, map_sql_state, state_failed};
 use crate::files::{ensure_dir_private, ensure_file_private};
@@ -16,6 +16,7 @@ const PURGE_BATCH: i64 = 64;
 
 /// SQLite sliding-window request and read-byte limit store (WAL, mode 0600).
 pub struct SqliteLimits {
+    path: PathBuf,
     connection: Mutex<Connection>,
 }
 
@@ -33,6 +34,7 @@ impl SqliteLimits {
     /// holds an unknown schema version.
     pub fn open(path: &Path, lock_timeout_ms: u64) -> StateResult<Self> {
         check_blocking(STORE)?;
+        let _move_guard = super::acquire_sqlite_write_guard(path, STORE)?;
         if let Some(dir) = path.parent() {
             ensure_dir_private(dir).map_err(|e| state_failed(STORE, e))?;
         }
@@ -102,6 +104,7 @@ impl SqliteLimits {
             .execute("DELETE FROM bytes WHERE expires_ms <= ?1", params![now])
             .map_err(|e| map_sql_state(STORE, &e))?;
         Ok(Self {
+            path: path.to_path_buf(),
             connection: Mutex::new(connection),
         })
     }
@@ -112,6 +115,7 @@ impl SqliteLimits {
         limit: u64,
         window_ms: i64,
     ) -> StateResult<Vec<Admission>> {
+        let _move_guard = super::acquire_sqlite_write_guard(&self.path, STORE)?;
         let mut connection = self
             .connection
             .lock()
@@ -176,6 +180,119 @@ fn count(
         .prepare_cached("INSERT INTO hits (key, at_ms, expires_ms) VALUES (?1, ?2, ?3)")?
         .execute(params![key, now_ms, now_ms.saturating_add(window_ms)])?;
     Ok(Admission::Allowed)
+}
+
+impl SqliteLimits {
+    /// Export all `hits` `(key, at_ms, expires_ms)` and `bytes` `(key, at_ms, amount, expires_ms)`
+    /// sorted deterministically directly from `path` using a read-only SQLite connection (safe
+    /// while [`super::SqliteWriteFreeze`] holds `BEGIN IMMEDIATE`).
+    ///
+    /// # Errors
+    /// [`StateError`] on SQLite read failure.
+    #[allow(clippy::type_complexity)]
+    pub fn export_all_from_path(
+        path: &Path,
+        lock_timeout_ms: u64,
+    ) -> StateResult<(Vec<(String, i64, i64)>, Vec<(String, i64, i64, i64)>)> {
+        check_blocking(STORE)?;
+        if !path.exists() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let conn = super::open_readonly(STORE, path, lock_timeout_ms)?;
+        Self::export_from_conn(&conn)
+    }
+
+    /// Export all `hits` `(key, at_ms, expires_ms)` and `bytes` `(key, at_ms, amount, expires_ms)`
+    /// sorted deterministically for `store-move --state`.
+    ///
+    /// # Errors
+    /// [`StateError`] on SQLite read failure.
+    #[allow(clippy::type_complexity)]
+    pub fn export_all(
+        &self,
+    ) -> StateResult<(Vec<(String, i64, i64)>, Vec<(String, i64, i64, i64)>)> {
+        check_blocking(STORE)?;
+        let conn = self
+            .connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::export_from_conn(&conn)
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn export_from_conn(
+        conn: &Connection,
+    ) -> StateResult<(Vec<(String, i64, i64)>, Vec<(String, i64, i64, i64)>)> {
+        let version = super::read_user_version(STORE, conn)?;
+        let has_hits = super::table_exists(STORE, conn, "hits")?;
+        let has_bytes = super::table_exists(STORE, conn, "bytes")?;
+        match (version, has_hits, has_bytes) {
+            (0, false, false) => {
+                super::ensure_empty_v0(STORE, conn)?;
+                return Ok((Vec::new(), Vec::new()));
+            }
+            (1, true, false) => {
+                super::ensure_exact_schema(
+                    STORE,
+                    conn,
+                    &[("hits", &["key", "at_ms", "expires_ms"])],
+                    &[],
+                )?;
+            }
+            (1 | SCHEMA_VERSION, true, true) => {
+                super::ensure_exact_schema(
+                    STORE,
+                    conn,
+                    &[
+                        ("hits", &["key", "at_ms", "expires_ms"]),
+                        ("bytes", &["key", "at_ms", "amount", "expires_ms"]),
+                    ],
+                    &[],
+                )?;
+            }
+            (0 | 1 | SCHEMA_VERSION, _, _) => {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "inconsistent limits schema (version {version}, hits={has_hits}, bytes={has_bytes})"
+                    ),
+                });
+            }
+            (other, _, _) => {
+                return Err(state_failed(
+                    STORE,
+                    format!(
+                        "the store has schema version {other}; this host reads {SCHEMA_VERSION}"
+                    ),
+                ));
+            }
+        }
+        let mut h_stmt = conn
+            .prepare("SELECT key, at_ms, expires_ms FROM hits")
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        let mut hits: Vec<(String, i64, i64)> = h_stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|e| map_sql_state(STORE, &e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        let mut bytes = if has_bytes {
+            let mut b_stmt = conn
+                .prepare("SELECT key, at_ms, amount, expires_ms FROM bytes")
+                .map_err(|e| map_sql_state(STORE, &e))?;
+            b_stmt
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .map_err(|e| map_sql_state(STORE, &e))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| map_sql_state(STORE, &e))?
+        } else {
+            Vec::new()
+        };
+        hits.sort();
+        bytes.sort();
+        Ok((hits, bytes))
+    }
 }
 
 impl LimitStore for SqliteLimits {
@@ -245,6 +362,7 @@ impl LimitStore for SqliteLimits {
 
     fn bytes_add(&self, key: &str, bytes: u64, window_ms: i64, now_ms: i64) -> StateResult<()> {
         check_blocking(STORE)?;
+        let _move_guard = super::acquire_sqlite_write_guard(&self.path, STORE)?;
         let mut connection = self
             .connection
             .lock()

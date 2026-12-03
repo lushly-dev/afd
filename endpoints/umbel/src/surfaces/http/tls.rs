@@ -43,7 +43,18 @@ use crate::workspace::{ClientAuth, TlsConfig, WorkspaceError};
 /// file that cannot be read, holds no PEM item of its kind, or a key that does not match the
 /// certificate.
 pub(crate) fn acceptor(root: &Path, tls: &TlsConfig) -> Result<TlsAcceptor, HostError> {
-    acceptor_at(root, tls, "http.tls")
+    acceptor_at_with_client_ca(root, tls, "http.tls", None)
+}
+
+/// [`acceptor`] reusing pre-validated client-CA DER trust roots captured at host seal time so a
+/// CA file rotation between `Host::open` and listener bind cannot diverge from the shared
+/// deployment config digest.
+pub(crate) fn acceptor_with_client_ca(
+    root: &Path,
+    tls: &TlsConfig,
+    preloaded_client_ca_der: Option<&[Vec<u8>]>,
+) -> Result<TlsAcceptor, HostError> {
+    acceptor_at_with_client_ca(root, tls, "http.tls", preloaded_client_ca_der)
 }
 
 /// [`acceptor`] for the TLS table at `table` (`http.tls`, or `http.person.tls` for the person
@@ -55,6 +66,15 @@ pub(crate) fn acceptor_at(
     root: &Path,
     tls: &TlsConfig,
     table: &str,
+) -> Result<TlsAcceptor, HostError> {
+    acceptor_at_with_client_ca(root, tls, table, None)
+}
+
+fn acceptor_at_with_client_ca(
+    root: &Path,
+    tls: &TlsConfig,
+    table: &str,
+    preloaded_client_ca_der: Option<&[Vec<u8>]>,
 ) -> Result<TlsAcceptor, HostError> {
     let at = |name: &str| format!("{table}.{name}");
     let provider = Arc::new(aws_lc_rs::default_provider());
@@ -68,20 +88,35 @@ pub(crate) fn acceptor_at(
     let builder = match tls.client_auth {
         ClientAuth::None => builder.with_no_client_auth(),
         ClientAuth::Ca => {
-            let Some(client_ca) = &tls.client_ca else {
-                return Err(invalid(
-                    &at("client_ca"),
-                    "is required with client_auth = \"ca\"",
-                ));
-            };
             let mut roots = RootCertStore::empty();
-            for certificate in certificates(&resolve(root, client_ca), &at("client_ca"))? {
-                roots.add(certificate).map_err(|error| {
-                    invalid(
+            if let Some(der_certs) = preloaded_client_ca_der {
+                for der in der_certs {
+                    roots
+                        .add(CertificateDer::from(der.clone()))
+                        .map_err(|error| {
+                            invalid(
+                                &at("client_ca"),
+                                format!(
+                                    "holds a certificate that cannot be a trust anchor: {error}"
+                                ),
+                            )
+                        })?;
+                }
+            } else {
+                let Some(client_ca) = &tls.client_ca else {
+                    return Err(invalid(
                         &at("client_ca"),
-                        format!("holds a certificate that cannot be a trust anchor: {error}"),
-                    )
-                })?;
+                        "is required with client_auth = \"ca\"",
+                    ));
+                };
+                for certificate in certificates(&resolve(root, client_ca), &at("client_ca"))? {
+                    roots.add(certificate).map_err(|error| {
+                        invalid(
+                            &at("client_ca"),
+                            format!("holds a certificate that cannot be a trust anchor: {error}"),
+                        )
+                    })?;
+                }
             }
             let verifier =
                 WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))

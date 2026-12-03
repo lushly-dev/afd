@@ -635,3 +635,260 @@ async fn a_policy_for_a_command_the_host_does_not_register_is_refused() {
         error.message()
     );
 }
+
+#[tokio::test]
+async fn direct_cli_store_init_honors_embedder_required_journal_policy() {
+    let dir = support::minimal();
+    let storage = Faulty::default();
+    storage.ahead_down.store(true, Ordering::SeqCst);
+    let storage_for_cli = storage.clone();
+
+    let mut env = umbel::cli::Environment::from_process();
+    env.cwd = dir.path().to_path_buf();
+    env.workspace = None;
+    let mut out = Vec::new();
+    let code = umbel::cli::run(
+        [
+            "umbel",
+            "--workspace",
+            &dir.path().display().to_string(),
+            "call",
+            "store-init",
+        ],
+        &env,
+        &mut out,
+        move |builder| {
+            builder.with_journal_policies(
+                JournalPolicies::new()
+                    .with("store-init", JournalPolicy::Required)
+                    .with_storage(storage_for_cli),
+            )
+        },
+    )
+    .await;
+    assert_eq!(
+        code, 1,
+        "unavailable required journal must refuse store-init"
+    );
+    let body: Value = serde_json::from_slice(&out).expect("JSON result");
+    assert_eq!(body["success"], json!(false), "{body}");
+    assert_eq!(body["error"]["code"], json!(JOURNAL_UNAVAILABLE), "{body}");
+    assert!(
+        storage.records().is_empty(),
+        "failed intent leaves no record"
+    );
+
+    // Ordinary default CLI `store-init` on an unmoved single-mode workspace (no embedder journal
+    // policies) still records its audit entry in `state/journal.jsonl` (Astra B2), even when
+    // `store-init` itself returns a failure on a minimal embedded-only workspace.
+    let mut out_default = Vec::new();
+    let _code_default = umbel::cli::run(
+        [
+            "umbel",
+            "--workspace",
+            &dir.path().display().to_string(),
+            "call",
+            "store-init",
+        ],
+        &env,
+        &mut out_default,
+        |builder| builder,
+    )
+    .await;
+    let entries = journaled(dir.path());
+    assert!(
+        entries.iter().any(|(cmd, _)| cmd == "store-init"),
+        "ordinary CLI store-init must record a journal audit entry: {entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_required_call_with_file_storage_is_fenced_after_cutover_and_under_move_lock() {
+    // Astra B2: a `Host` sealed with real `FileStorage` BEFORE cutover must fail closed with
+    // `JOURNAL_UNAVAILABLE` — and never create `state/journal.ahead.jsonl` — both while a live
+    // `store-move --state` holds the exclusive `state/locks/state-move.lock` and once
+    // `state/state-moved.json` has been written.
+    let dir = support::minimal();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let host = builder(dir.path(), &runs, policies()).seal().unwrap();
+    assert!(!ahead_path(dir.path()).exists());
+
+    // 1. Exclusive OS lock on `state/locks/state-move.lock` blocks `FileStorage::append_ahead`.
+    let lock_path = dir.path().join("state/locks/state-move.lock");
+    std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let move_lock = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    move_lock.try_lock().expect("acquire exclusive move lock");
+
+    let refused_locked = support::call(&host, ada(), MAKE, json!({ "id": "m-lock" })).await;
+    assert_eq!(
+        refused_locked.error.as_ref().unwrap().code,
+        JOURNAL_UNAVAILABLE,
+        "{refused_locked:?}"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert!(
+        !ahead_path(dir.path()).exists(),
+        "fenced append under exclusive move lock must not create state/journal.ahead.jsonl"
+    );
+
+    // 2. Writing `state/state-moved.json` (completed cutover) fences the already-sealed host
+    //    even after the exclusive lock is released.
+    std::fs::write(
+        dir.path().join("state/state-moved.json"),
+        r#"{"moveId":"m-1","target":"pg"}"#,
+    )
+    .unwrap();
+    drop(move_lock);
+
+    let refused_cutover = support::call(&host, ada(), MAKE, json!({ "id": "m-cut" })).await;
+    assert_eq!(
+        refused_cutover.error.as_ref().unwrap().code,
+        JOURNAL_UNAVAILABLE,
+        "{refused_cutover:?}"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert!(
+        !ahead_path(dir.path()).exists(),
+        "fenced append after cutover must not recreate state/journal.ahead.jsonl"
+    );
+}
+
+#[tokio::test]
+async fn direct_cli_store_init_with_default_file_storage_initializes_absent_state_dir() {
+    // Astra B3: a fresh single-mode workspace with ONLY `umbel.toml` and no `state/` directory
+    // yet must still be able to run direct CLI `store-init` under `JournalPolicy::Required` with
+    // the default `FileStorage` (never failing with `ENOENT` before creating `state/`).
+    let fresh = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        fresh.path().join("umbel.toml"),
+        "config_version = 1\ndefault_space = \"main\"\n\n[principal]\nlocal_id = \"local/user\"\n\n[spaces.main]\n",
+    )
+    .expect("write umbel.toml");
+    assert!(
+        !fresh.path().join("state").exists(),
+        "precondition: fresh workspace has no state/ directory"
+    );
+
+    let mut env = umbel::cli::Environment::from_process();
+    env.cwd = fresh.path().to_path_buf();
+    env.workspace = None;
+    let mut out = Vec::new();
+    let _code = umbel::cli::run(
+        [
+            "umbel",
+            "--workspace",
+            &fresh.path().display().to_string(),
+            "call",
+            "store-init",
+        ],
+        &env,
+        &mut out,
+        |builder| {
+            builder.with_journal_policies(
+                JournalPolicies::new().with("store-init", JournalPolicy::Required),
+            )
+        },
+    )
+    .await;
+    let body: Value = serde_json::from_slice(&out).expect("JSON result");
+    assert_ne!(
+        body["error"]["code"],
+        json!(JOURNAL_UNAVAILABLE),
+        "default FileStorage must create missing state/ instead of returning JOURNAL_UNAVAILABLE: {body}"
+    );
+    let ahead = ahead_path(fresh.path());
+    assert!(
+        ahead.exists(),
+        "default FileStorage must write state/journal.ahead.jsonl on first required direct CLI call"
+    );
+    let raw = std::fs::read_to_string(&ahead).expect("read journal.ahead.jsonl");
+    let kinds: Vec<String> = raw
+        .lines()
+        .map(|line| {
+            let v: Value = serde_json::from_str(line).expect("valid JSONL");
+            v["kind"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["intent".to_owned(), "outcome".to_owned()],
+        "required direct CLI store-init must settle both intent and outcome: {raw}"
+    );
+}
+
+#[tokio::test]
+async fn direct_cli_required_policy_fails_closed_when_move_or_cutover_marker_exists() {
+    // Claude B2 / Astra B1: in single mode, when either `state/state-move.json` or
+    // `state/state-moved.json` exists, `JournalPolicy::Required` on `store-init`, `store-certify`,
+    // or `store-move` MUST fail closed with `JOURNAL_UNAVAILABLE` BEFORE running the handler and
+    // WITHOUT creating `state/journal.ahead.jsonl` or `state/journal.jsonl`.
+    for (marker_name, marker_body) in [
+        (
+            "state-move.json",
+            r#"{"moveId":"m-1","target":"pg","phase":"copy"}"#,
+        ),
+        (
+            "state-moved.json",
+            r#"{"moveId":"m-1","target":"pg","completed":true}"#,
+        ),
+    ] {
+        for command in ["store-init", "store-certify", "store-rebind"] {
+            let dir = support::minimal();
+            std::fs::create_dir_all(dir.path().join("state")).unwrap();
+            std::fs::write(dir.path().join("state").join(marker_name), marker_body).unwrap();
+
+            let mut env = umbel::cli::Environment::from_process();
+            env.cwd = dir.path().to_path_buf();
+            env.workspace = None;
+            let mut out = Vec::new();
+            let code = umbel::cli::run(
+                [
+                    "umbel",
+                    "--workspace",
+                    &dir.path().display().to_string(),
+                    "call",
+                    command,
+                ],
+                &env,
+                &mut out,
+                |builder| {
+                    builder.with_journal_policies(
+                        JournalPolicies::new().with(command, JournalPolicy::Required),
+                    )
+                },
+            )
+            .await;
+            assert_eq!(
+                code,
+                1,
+                "{command} under {marker_name} with Required policy must fail closed: {}",
+                String::from_utf8_lossy(&out)
+            );
+            let body: Value = serde_json::from_slice(&out).expect("JSON refusal");
+            assert_eq!(
+                body["error"]["code"],
+                json!(JOURNAL_UNAVAILABLE),
+                "{command} under {marker_name} must return JOURNAL_UNAVAILABLE: {body}"
+            );
+            assert_eq!(
+                body["error"]["retryable"],
+                json!(marker_name == "state-move.json"),
+                "{command} under {marker_name} retryable hint mismatch: {body}"
+            );
+            assert!(
+                !ahead_path(dir.path()).exists(),
+                "{command} under {marker_name} must not create state/journal.ahead.jsonl"
+            );
+            assert!(
+                !dir.path().join("state/journal.jsonl").exists(),
+                "{command} under {marker_name} must not create state/journal.jsonl"
+            );
+        }
+    }
+}

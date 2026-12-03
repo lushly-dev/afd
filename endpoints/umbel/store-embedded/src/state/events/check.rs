@@ -223,7 +223,7 @@ pub(super) fn check_streams(
             })
             .collect();
         let mut behind = 0usize;
-        let _ = log.stream_journal(
+        if let Err(err) = log.stream_journal(
             0,
             |entry| {
                 if let Some(space) = entry.space()
@@ -232,11 +232,14 @@ pub(super) fn check_streams(
                 {
                     behind += 1;
                 }
-                Ok::<(), ()>(())
+                Ok::<(), String>(())
             },
-            |_, _| (),
-            |_, _| (),
-        );
+            |path, io_err| format!("{} cannot be read: {io_err}", path.display()),
+            |path, msg| format!("{}: {msg}", path.display()),
+        ) {
+            check.failure = Some(err);
+            return check;
+        }
         check.behind = behind;
     }
     check.pending = paths.legacy_marker().exists() || any_space_pending(paths);

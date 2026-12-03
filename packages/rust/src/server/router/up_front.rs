@@ -197,6 +197,7 @@ impl Call<'_> {
             if let Some(hold) = channel.held() {
                 return round
                     .ask_approval(&hold)
+                    .await
                     .map_or(UpFrontOutcome::Internal, UpFrontOutcome::Ask);
             }
             return finished(&up_front, result);

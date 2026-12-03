@@ -16,6 +16,7 @@ use crate::workspace::{Layout, SpaceId};
 use afd::Actor;
 use sha2::{Digest, Sha256};
 use umbel_store::state::{CursorActor, CursorRecord, CursorStore, StateError, StoredCursor};
+#[cfg(test)]
 use umbel_store_embedded::state::FileCursors;
 
 /// A cursor consumer name: `^[a-z0-9][a-z0-9._-]{0,63}$`.
@@ -57,6 +58,7 @@ fn key_of(kind: &str, id: &str, consumer: &str) -> String {
 }
 
 /// The workspace's cursor store, `state/spaces/`.
+#[cfg(test)]
 fn store(layout: &Layout) -> FileCursors {
     FileCursors::new(&layout.space_states_dir())
 }
@@ -99,11 +101,25 @@ pub(crate) fn read(
 }
 
 /// The cursor `actor` acknowledged for `consumer` in `space`, consulting the legacy principals
-/// it stands for (phase 5 section 4.6, `[principal.equivalents]`): its own file when there is
+/// it stands for (phase 5 section 4.6, `[principal.equivalents]`): its own entry when there is
 /// one (keyed with `person` when the caller's positions are sealed), else the first legacy
 /// principal's in `legacy`'s order. Writing stays its own, so its first acknowledgement takes
 /// over from the legacy cursor, which is never changed.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn read_as(
+    layout: &Layout,
+    space: &SpaceId,
+    who: (&Actor, &str, Option<&str>),
+    consumer: &str,
+    legacy: &[String],
+) -> Result<Option<Cursor>, EventsError> {
+    read_as_in(&store(layout), layout, space, who, consumer, legacy)
+}
+
+/// [`read_as`] backed by a caller-supplied [`CursorStore`] (`FileCursors` or `PgCursorStore`).
+pub(crate) fn read_as_in(
+    cursors: &dyn CursorStore,
     layout: &Layout,
     space: &SpaceId,
     (actor, id, person): (&Actor, &str, Option<&str>),
@@ -115,7 +131,8 @@ pub(crate) fn read_as(
         .filter_map(|principal| principal.split_once(':'))
         .map(|(kind, legacy_id)| key_of(kind, legacy_id, consumer))
         .collect();
-    read_keys(
+    read_keys_in(
+        cursors,
         layout,
         space,
         &key_for(actor, id, person, consumer),
@@ -125,20 +142,30 @@ pub(crate) fn read_as(
 
 /// The first cursor stored under `key` or, when it has none, under `legacy` in order, checked
 /// against this host's cursor file version and against `space`.
+#[cfg(test)]
 fn read_keys(
     layout: &Layout,
     space: &SpaceId,
     key: &str,
     legacy: &[String],
 ) -> Result<Option<Cursor>, EventsError> {
-    let found =
-        umbel_store::blocking::in_blocking(|| store(layout).read(space.as_str(), key, legacy))
-            .map_err(|error| {
-                let keys: Vec<&str> = std::iter::once(key)
-                    .chain(legacy.iter().map(String::as_str))
-                    .collect();
-                events_error(layout, space, &keys, error)
-            })?;
+    read_keys_in(&store(layout), layout, space, key, legacy)
+}
+
+fn read_keys_in(
+    cursors: &dyn CursorStore,
+    layout: &Layout,
+    space: &SpaceId,
+    key: &str,
+    legacy: &[String],
+) -> Result<Option<Cursor>, EventsError> {
+    let found = crate::store::run_off_runtime(|| cursors.read(space.as_str(), key, legacy))
+        .map_err(|error| {
+            let keys: Vec<&str> = std::iter::once(key)
+                .chain(legacy.iter().map(String::as_str))
+                .collect();
+            events_error(layout, space, &keys, error)
+        })?;
     let Some(StoredCursor { key, record }) = found else {
         return Ok(None);
     };
@@ -163,7 +190,20 @@ fn read_keys(
 
 /// Store `cursor` for `actor` and `consumer`: a temporary file in the same directory, then a
 /// rename over the target.
+#[cfg(test)]
 pub(crate) fn write(
+    layout: &Layout,
+    who: (&Actor, &str, Option<&str>),
+    consumer: &str,
+    cursor: &Cursor,
+    updated_at: &str,
+) -> Result<(), EventsError> {
+    write_in(&store(layout), layout, who, consumer, cursor, updated_at)
+}
+
+/// [`write`] backed by a caller-supplied [`CursorStore`] (`FileCursors` or `PgCursorStore`).
+pub(crate) fn write_in(
+    cursors: &dyn CursorStore,
     layout: &Layout,
     (actor, id, person): (&Actor, &str, Option<&str>),
     consumer: &str,
@@ -182,7 +222,7 @@ pub(crate) fn write(
         cursor: cursor.to_string(),
         updated_at: updated_at.to_owned(),
     };
-    umbel_store::blocking::in_blocking(|| store(layout).write(space.as_str(), &key, &record))
+    crate::store::run_off_runtime(|| cursors.write(space.as_str(), &key, &record))
         .map_err(|error| events_error(layout, space, &[&key], error))
 }
 

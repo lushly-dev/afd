@@ -5,90 +5,18 @@
 //! (Class 2 / Astra B4 + #6).
 
 use std::net::IpAddr;
-#[cfg(unix)]
-use std::pin::Pin;
 
 use rustls::ClientConfig;
 use tokio::net::TcpStream;
-#[cfg(unix)]
-use tokio::task::JoinHandle;
 use tokio_postgres::Client;
-#[cfg(unix)]
-use tokio_postgres::NoTls;
 use tokio_postgres::tls::MakeTlsConnect;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::error::map_pg_error;
 use umbel_store::StoreError;
 
-/// Minimal failing AsyncRead/AsyncWrite adapter used on Unix to surface pre-handshake socket
-/// errors through `deadpool_postgres::Connect`'s `tokio_postgres::Error` return type.
-#[cfg(unix)]
-struct FailingIo {
-    err: Option<std::io::Error>,
-}
-
-#[cfg(unix)]
-impl FailingIo {
-    fn take_err(&mut self) -> std::io::Error {
-        self.err
-            .take()
-            .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "tcp failed"))
-    }
-}
-
-#[cfg(unix)]
-impl tokio::io::AsyncRead for FailingIo {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-        _buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Err(self.take_err()))
-    }
-}
-
-#[cfg(unix)]
-impl tokio::io::AsyncWrite for FailingIo {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-        _buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::task::Poll::Ready(Err(self.take_err()))
-    }
-
-    fn poll_flush(
-        mut self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Err(self.take_err()))
-    }
-
-    fn poll_shutdown(
-        mut self: Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Err(self.take_err()))
-    }
-}
-
 fn strip_ipv6_brackets(host: &str) -> &str {
     host.trim().trim_start_matches('[').trim_end_matches(']')
-}
-
-#[cfg(unix)]
-pub(crate) async fn fail_as_pg_error(
-    pg_config: &tokio_postgres::Config,
-    io_err: std::io::Error,
-) -> Result<(Client, JoinHandle<()>), tokio_postgres::Error> {
-    let (client, connection) = pg_config
-        .connect_raw(FailingIo { err: Some(io_err) }, NoTls)
-        .await?;
-    let handle = tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    Ok((client, handle))
 }
 
 /// Connect one raw dedicated TCP+TLS PostgreSQL client, returning both the `Client` and the actual

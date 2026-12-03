@@ -261,6 +261,7 @@ fn list(
 
         let acknowledged = match &caller {
             Some((actor, id)) => read_cursor_as(
+                projector.cursors(),
                 workspace.layout(),
                 &space,
                 (actor, id, person_of(actor, &presenter)),

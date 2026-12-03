@@ -16,7 +16,7 @@ use umbel_store::state::{
     TaskUpdate, task_lost_result,
 };
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::seal::{LookupDomain, PaddingBucket, encode_hex, lookup_value};
 use crate::tx::{
     AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
@@ -918,12 +918,11 @@ impl PgTaskStore {
     pub fn read_task_record(&self, id: &str) -> StateResult<Option<TaskRecord>> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let id_owned = id.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
         let res: Result<Option<TaskRecord>, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                 let (cur, prev) = ctx_bg.state_lookup_keys_consistent()?;
                 let (_, cands) = state_key_candidates(
@@ -970,7 +969,6 @@ impl TaskStore for PgTaskStore {
             return Err(StateError::invalid("a new task is working"));
         }
         let mut rec = record.clone();
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
 
@@ -978,7 +976,7 @@ impl TaskStore for PgTaskStore {
             self.ctx.pool().runtime(),
             clock,
             move |caller_clock| async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
                 lock_tasks_op(&tx, &s, "create").await?;
@@ -1065,12 +1063,11 @@ impl TaskStore for PgTaskStore {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let id_owned = id.to_owned();
         let owner_owned = owner_digest.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<Option<String>, StoreError> =
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                 let head = read_state_head(&tx, ctx_bg.schema()).await?;
                 // Authenticate ONLY the mirror (`space`) without decrypting or deserializing
@@ -1108,7 +1105,6 @@ impl TaskStore for PgTaskStore {
         for _attempt in 0..4 {
             let id_owned = id.to_owned();
             let owner_owned = owner_digest.to_owned();
-            let inner = self.ctx.pool().inner().clone();
             let ctx_bg = self.ctx.clone();
 
             // Read ONLY the authenticated mirror first without taking any write lock or decoding
@@ -1116,7 +1112,7 @@ impl TaskStore for PgTaskStore {
             // a body decode error where `Ok(None)` is required (Astra B2).
             let initial: Result<Option<OpenedTaskHeader>, StoreError> =
                 self.ctx.pool().runtime().block_on(async move {
-                    let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                    let mut client = ctx_bg.checkout_client().await?;
                     let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                     let head = read_state_head(&tx, ctx_bg.schema()).await?;
                     let found = read_task_header_tx(
@@ -1160,10 +1156,9 @@ impl TaskStore for PgTaskStore {
             };
 
             if gone(&row, now) {
-                let inner = self.ctx.pool().inner().clone();
                 let ctx_bg = self.ctx.clone();
                 let res: Result<(), StoreError> = self.ctx.pool().runtime().block_on(async move {
-                    let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                    let mut client = ctx_bg.checkout_client().await?;
                     let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                     let purge_at = effective_now_tx(&tx, ctx_bg.clock_mode(), now).await?;
                     purge_tx(&tx, &ctx_bg, purge_at).await?;
@@ -1193,11 +1188,10 @@ impl TaskStore for PgTaskStore {
             // (Astra B5).
             let id_owned = id.to_owned();
             let owner_owned = owner_digest.to_owned();
-            let inner = self.ctx.pool().inner().clone();
             let ctx_bg = self.ctx.clone();
             let settled: Result<SettleOutcome, StoreError> =
                 self.ctx.pool().runtime().block_on(async move {
-                    let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                    let mut client = ctx_bg.checkout_client().await?;
                     let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                     let head = share_state_head(&tx, ctx_bg.schema()).await?;
                     let Some(locked_header) = read_task_header_tx(
@@ -1264,14 +1258,13 @@ impl TaskStore for PgTaskStore {
         let id_owned = id.to_owned();
         let owner_owned = owner_digest.to_owned();
         let change_owned = change.clone();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<bool, StoreError> = block_on_with_clock(
             self.ctx.pool().runtime(),
             clock,
             move |caller_clock| async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -1380,11 +1373,10 @@ impl TaskStore for PgTaskStore {
         let id_owned = id.to_owned();
         let owner_owned = owner_digest.to_owned();
         let process_owned = process.to_owned();
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<bool, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -1424,11 +1416,10 @@ impl TaskStore for PgTaskStore {
 
     fn purge_expired(&self, caller_now_ms: i64) -> StateResult<u64> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<u64, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let now_ms = effective_now_tx(&tx, ctx_bg.clock_mode(), caller_now_ms).await?;
             let removed = purge_tx(&tx, &ctx_bg, now_ms).await?;

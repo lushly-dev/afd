@@ -12,28 +12,28 @@ mod embedded;
 
 /// Run synchronous store or host-state I/O on Tokio's blocking pool with
 /// [`umbel_store::blocking::in_blocking`] set so `umbel_store::blocking::check()` admits it.
+///
+/// Propagates any active [`afd::server::current_lifecycle_guard`] (covering inline MCP dispatches,
+/// background task runners, middleware, WASM components, compiled plugins, and journal/projector
+/// appends) onto the blocking worker so shared-deployment teardown cannot deregister while an
+/// in-flight blocking store call is still running.
 pub(crate) fn store_blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
-    tokio::task::spawn_blocking(move || umbel_store::blocking::in_blocking(work))
+    let lifecycle_guard = afd::server::current_lifecycle_guard();
+    tokio::task::spawn_blocking(move || {
+        let _lifecycle_guard = lifecycle_guard;
+        umbel_store::blocking::in_blocking(work)
+    })
 }
 
-/// Run synchronous store or host-state setup off any active Tokio worker thread (spawning a
-/// scoped OS thread with [`umbel_store::blocking::in_blocking`] when called from a Tokio task, or
-/// running directly otherwise).
-///
-/// On a multi-thread runtime it runs `work` under `block_in_place`, so the worker hands its other
-/// tasks to the rest of the pool instead of stalling them; on a current-thread runtime (a test,
-/// a CLI command), where that is not allowed, it runs on a scoped thread and waits for it.
+/// Run synchronous store or host-state I/O off any active Tokio runtime context: spawns a scoped
+/// OS thread with [`umbel_store::blocking::in_blocking`] when called from a Tokio thread (including
+/// a `LocalSet` on a multi-threaded runtime, where `block_in_place` panics, and keeping the
+/// thread free of an entered runtime so PostgreSQL's own dedicated runtime can `block_on` safely),
+/// or runs directly otherwise.
 pub(crate) fn run_off_runtime<T: Send>(work: impl FnOnce() -> T + Send) -> T {
-    let handle = tokio::runtime::Handle::try_current();
-    if let Ok(handle) = &handle
-        && !umbel_store::blocking::is_in_blocking()
-        && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
-    {
-        return tokio::task::block_in_place(|| umbel_store::blocking::in_blocking(work));
-    }
-    if handle.is_ok() && !umbel_store::blocking::is_in_blocking() {
+    if tokio::runtime::Handle::try_current().is_ok() && !umbel_store::blocking::is_in_blocking() {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| umbel_store::blocking::in_blocking(work))
@@ -93,12 +93,23 @@ pub(crate) struct Stores {
 }
 
 impl Stores {
+    #[allow(dead_code)]
     pub(crate) fn new(workspace: Arc<crate::workspace::Workspace>) -> Self {
+        Self::new_with_read_only(workspace, false)
+    }
+
+    pub(crate) fn new_with_read_only(
+        workspace: Arc<crate::workspace::Workspace>,
+        #[cfg_attr(not(feature = "store-postgres"), allow(unused_variables))] read_only: bool,
+    ) -> Self {
         Self {
             #[cfg(feature = "store-embedded")]
             embedded: embedded::EmbeddedStores::new(Arc::clone(&workspace)),
             #[cfg(feature = "store-postgres")]
-            pg: crate::backends::postgres::PgBackendHub::new(Arc::clone(&workspace)),
+            pg: crate::backends::postgres::PgBackendHub::new_with_read_only(
+                Arc::clone(&workspace),
+                read_only,
+            ),
             #[cfg(feature = "store-postgres")]
             pg_opened: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             workspace,
@@ -202,6 +213,15 @@ impl Stores {
         self.pg.space_show_info(&id).map(Some)
     }
 
+    /// Check whether a PostgreSQL space's schema is initialized on its backend.
+    #[cfg(feature = "store-postgres")]
+    pub(crate) fn pg_space_schema_exists(
+        &self,
+        space: &crate::workspace::SpaceId,
+    ) -> Result<bool, StoreError> {
+        self.pg.space_schema_exists(space)
+    }
+
     /// Open `space`'s stores, routing to embedded or PostgreSQL per `spaces.<id>.backend`.
     pub(crate) fn space(&self, space: &str) -> Result<Arc<SpaceStores>, StoreError> {
         let id = self.checked_space(space)?;
@@ -228,6 +248,36 @@ impl Stores {
             let stores = self.pg.open_space(&id)?;
             opened.insert(space.to_owned(), Arc::clone(&stores));
             Ok(stores)
+        }
+        #[cfg(not(feature = "store-postgres"))]
+        {
+            Err(StoreError::Io(format!(
+                "space `{space}` uses backend `{backend_id}`, which requires the `store-postgres` feature"
+            )))
+        }
+    }
+
+    /// Open `space`'s stores strictly read-only for diagnostic inspection (`workspace-doctor`),
+    /// bypassing the writable PostgreSQL store cache so even a mixed CLI batch (e.g.
+    /// `workspace-doctor` + `afd-help`) never initializes a PostgreSQL index or resumes pending
+    /// epoch destruction.
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
+    pub(crate) fn space_readonly(&self, space: &str) -> Result<Arc<SpaceStores>, StoreError> {
+        let id = self.checked_space(space)?;
+        let backend_id = self.workspace.config().backends.backend_of(&id);
+        if backend_id == crate::workspace::EMBEDDED_BACKEND {
+            #[cfg(feature = "store-embedded")]
+            {
+                return self.embedded.space(space);
+            }
+            #[cfg(not(feature = "store-embedded"))]
+            {
+                return Err(StoreError::Unavailable { retryable: false });
+            }
+        }
+        #[cfg(feature = "store-postgres")]
+        {
+            self.pg.open_space_readonly(&id)
         }
         #[cfg(not(feature = "store-postgres"))]
         {
@@ -651,6 +701,16 @@ pub(crate) fn command_error(error: &StoreError) -> CommandError {
             codes::KEYRING_UNAVAILABLE,
             "Check keyring and key-service availability and retry.",
             true,
+        ),
+        StoreError::Invalid(msg) if msg.starts_with(codes::STORE_SCHEMA_OUTDATED) => (
+            codes::STORE_SCHEMA_OUTDATED,
+            "Run `umbel call store-init` with admin credentials to initialize or upgrade the backend schema.",
+            false,
+        ),
+        StoreError::NotProvisioned => (
+            codes::STORE_SCHEMA_OUTDATED,
+            "Run `umbel call store-init` to initialize the store before opening it.",
+            false,
         ),
         StoreError::Invalid(msg) if msg.starts_with(codes::STORE_UNAVAILABLE) => (
             codes::STORE_UNAVAILABLE,

@@ -53,20 +53,24 @@ pub(crate) const META_TOOLS: &[&str] = &[
 ];
 
 /// How one host records usage: its clock (the system's unless a test sets one), the queue's
-/// bounds, and a test's stall.
+/// bounds, a test's stall, and optional shared-deployment store + DB clock overrides.
 #[derive(Clone)]
 pub(crate) struct Setup {
     pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) shared_clock: Option<crate::backends::state::SharedClockFn>,
     pub(crate) limits: Limits,
     pub(crate) stall: Option<Stall>,
+    pub(crate) store: Option<Arc<dyn crate::shared::usage::UsageStore>>,
 }
 
 impl Default for Setup {
     fn default() -> Self {
         Self {
             clock: Arc::new(afd::SYSTEM_CLOCK),
+            shared_clock: None,
             limits: Limits::default(),
             stall: None,
+            store: None,
         }
     }
 }

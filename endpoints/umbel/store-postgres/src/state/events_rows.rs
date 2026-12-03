@@ -8,7 +8,7 @@ use tokio_postgres::Transaction;
 use umbel_store::state::{JournalEntryView, LineError, Projection, StateError, event_readable};
 use umbel_store::{ReaderFilter, StoreError};
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::mirrors::composite_row_pk;
 use crate::seal::{EpochKey, LookupDomain, LookupKey, PaddingBucket, encode_hex, lookup_value};
 use crate::tx::{TxAccess, begin_read_tx};
@@ -416,14 +416,13 @@ pub(super) fn verify_consistency_snapshot(
     spaces: Option<&[String]>,
     validate_journal: impl Fn(Box<dyn JournalEntryView>) -> Result<(), String> + Send + 'static,
 ) -> Result<EventConsistencyReport, StoreError> {
-    let inner = ctx.pool().inner().clone();
     let s = ctx.schema().as_str().to_owned();
     let ctx_bg = ctx.clone();
     let proj = Arc::clone(projection);
     let spaces_owned: Option<Vec<String>> = spaces.map(<[String]>::to_vec);
 
     ctx.pool().runtime().block_on(async move {
-        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let mut client = ctx_bg.checkout_client().await?;
         let tx = begin_read_tx(&mut client, &TxAccess::Derivation, true).await?;
         let head = read_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -916,7 +915,6 @@ pub(super) fn rebuild_spaces_impl(
 
     let target_owned = target_spaces.to_vec();
     let proj = Arc::clone(projection);
-    let inner = ctx.pool().inner().clone();
     let s = ctx.schema().as_str().to_owned();
     let ctx_bg = ctx.clone();
     #[cfg(feature = "testkit")]
@@ -983,7 +981,7 @@ pub(super) fn rebuild_spaces_impl(
         let mut entries: Vec<DecodedJournalRow> = Vec::new();
         let snapshot_jseq: u64;
         {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
             let snap_head = read_state_head(&tx, ctx_bg.schema()).await?;
             snapshot_jseq = snap_head.journal_seq;
@@ -1032,7 +1030,7 @@ pub(super) fn rebuild_spaces_impl(
         }
 
         // ---- Phase 2: Per-space advisory-locked replacement (`FOR KEY SHARE` on head) ----
-        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let mut client = ctx_bg.checkout_client().await?;
         let tx = begin_write_tx(&mut client, TxMode::Derivation).await?;
         for sp in &sorted_unique {
             lock_space_events_op(&tx, &ctx_bg, sp).await?;

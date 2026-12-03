@@ -159,7 +159,7 @@ impl Gate {
             return UpFrontPlan::Refuse(split_error(up_front.tool, step.index, &step.command));
         }
 
-        let now = self.clock().now();
+        let now = self.clock_now().await;
         let actor = actor_json(context.actor.as_ref());
         let mut gated = Vec::new();
         for step in &up_front.steps {

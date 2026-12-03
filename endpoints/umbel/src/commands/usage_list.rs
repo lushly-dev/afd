@@ -58,7 +58,9 @@ const MAX_LIMIT: u64 = 200;
 struct Handler {
     workspace: Arc<Workspace>,
     clock: Arc<dyn Clock>,
+    shared_clock: Option<crate::backends::state::SharedClockFn>,
     policy: Arc<OnceLock<Weak<ScopePolicy>>>,
+    store: Option<Arc<dyn UsageStore>>,
 }
 
 /// What a caller who gets section 5.4's one answer (a hosted caller other than the operator) may
@@ -177,8 +179,14 @@ impl CommandHandler for Handler {
         };
         let workspace = Arc::clone(&self.workspace);
         let policy = self.policy.get().and_then(Weak::upgrade);
-        let now = self.clock.now();
+        let shared_store = self.store.clone();
+        let shared_clock = self.shared_clock.clone();
+        let clock = Arc::clone(&self.clock);
         let answer = blocking(move || {
+            let now = match shared_clock {
+                Some(clock_fn) => clock_fn().map_err(|err| crate::store::command_error(&err))?,
+                None => clock.now(),
+            };
             let config = workspace.config();
             let caller = Caller::of(config, &context);
             let everyone = caller.is_operator() || reads_everyones_usage(config, &caller);
@@ -199,10 +207,13 @@ impl CommandHandler for Handler {
             };
             let days = i64::try_from(config.usage.retention_days).unwrap_or(i64::MAX);
             let keep_from_ms = now.saturating_sub(days.saturating_mul(DAY_MS));
-            let store = SqliteUsage::new(
-                &workspace.layout().usage_store(),
-                config.store.lock_timeout_ms,
-            );
+            let store: Arc<dyn UsageStore> = match shared_store {
+                Some(store) => store,
+                None => Arc::new(SqliteUsage::new(
+                    &workspace.layout().usage_store(),
+                    config.store.lock_timeout_ms,
+                )),
+            };
             if caller.is_operator()
                 && let Err(error) = store.purge(keep_from_ms)
             {
@@ -273,7 +284,9 @@ impl CommandHandler for Handler {
 pub(crate) fn usage_list(
     workspace: Arc<Workspace>,
     clock: Arc<dyn Clock>,
+    shared_clock: Option<crate::backends::state::SharedClockFn>,
     policy: Arc<OnceLock<Weak<ScopePolicy>>>,
+    store: Option<Arc<dyn UsageStore>>,
 ) -> Builtin {
     let definition = CommandDefinition::new(
         "usage-list",
@@ -282,7 +295,9 @@ pub(crate) fn usage_list(
         Handler {
             workspace,
             clock,
+            shared_clock,
             policy,
+            store,
         },
     )
     .with_category("workspace")

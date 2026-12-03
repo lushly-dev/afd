@@ -15,10 +15,11 @@ use umbel_store_postgres::{
     ATTEST_KEY, FilesKeyring, InstanceCacheRoot, KeyService, KeyServiceDescriptor, Keyring,
     KeyringBackend, KeyringSeparationReport, MigrationStatus, NAMING_KEY, PgAdminConnection,
     PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore, PgIndex, PgKeyAdmin, PgMemoryStore,
-    PgPool, PgRoleCredentials, PgSpaceAdmin, PgSpaceContext, Pkcs11Config, Pkcs11KeyService,
-    PostgresKeyring, SCHEMA_VERSION, STATE_LOOKUP_KEY, SchemaName, SpaceEpochDiagnostics,
-    check_schema_version, check_server_support, encode_hex, fill_random, inspect_space_epochs,
-    migrate_keyring, migrate_meta, migrate_space, register_space, today_utc,
+    PgPool, PgReadOnlyIndex, PgRoleCredentials, PgSpaceAdmin, PgSpaceContext, PgStateContext,
+    PgStateKeyAdmin, Pkcs11Config, Pkcs11KeyService, PostgresKeyring, SCHEMA_VERSION,
+    STATE_LOOKUP_KEY, STATE_SPACE_NAME, SchemaName, SpaceEpochDiagnostics, check_schema_version,
+    check_server_support, encode_hex, fill_random, inspect_space_epochs, migrate_keyring,
+    migrate_meta, migrate_space, migrate_state, register_space, today_utc,
 };
 
 use super::cert::{CertFailure, VerifiedCertification, verify_backend_certification};
@@ -424,6 +425,7 @@ fn is_keyring_unavailable_store_error(err: &StoreError) -> Option<&str> {
 /// handles close before their private `inst-*` cache directories are removed.
 pub(crate) struct PgBackendHub {
     workspace: Arc<Workspace>,
+    read_only: bool,
     pools: Mutex<BTreeMap<String, PgPool>>,
     keyring: Mutex<Option<OpenedKeyring>>,
     contexts: Mutex<BTreeMap<String, PgSpaceContext>>,
@@ -431,9 +433,10 @@ pub(crate) struct PgBackendHub {
 }
 
 impl PgBackendHub {
-    pub(crate) fn new(workspace: Arc<Workspace>) -> Self {
+    pub(crate) fn new_with_read_only(workspace: Arc<Workspace>, read_only: bool) -> Self {
         Self {
             workspace,
+            read_only,
             pools: Mutex::new(BTreeMap::new()),
             keyring: Mutex::new(None),
             contexts: Mutex::new(BTreeMap::new()),
@@ -606,9 +609,42 @@ impl PgBackendHub {
         Ok(())
     }
 
+    /// Check whether a PostgreSQL space's schema is already initialized (purely read-only,
+    /// used by `store_doctor` so diagnostic checks inspect live PostgreSQL spaces without skipping
+    /// them for lacking local `store.sqlite3` files).
+    pub(crate) fn space_schema_exists(&self, space_id: &SpaceId) -> Result<bool, StoreError> {
+        let backend_id = self.workspace.config().backends.backend_of(space_id);
+        let (pool, keyring, _server, _cert) = self
+            .verify_backend(backend_id, CertificationScope::Space)
+            .map_err(cert_error_to_store_error)?;
+        let naming_key = keyring.load_long_lived_key(NAMING_KEY)?;
+        let schema = SchemaName::for_space(&naming_key, space_id.as_str());
+        umbel_store_postgres::space_schema_exists(&pool, &schema)
+    }
+
     /// Open a PostgreSQL-backed space after enforcing separation, schema version, server support,
     /// and `Space`-scope certification (including `mac` verification).
     pub(crate) fn open_space(&self, space_id: &SpaceId) -> Result<Arc<SpaceStores>, StoreError> {
+        self.open_space_with_mode(space_id, self.read_only, true)
+    }
+
+    /// Open a PostgreSQL-backed space strictly read-only (never rolling forward, never verifying
+    /// epochs with pending destruction resumption, never creating a lexical index, and never
+    /// populating the writable context cache), regardless of whether the enclosing host was sealed
+    /// in read-only mode (used by `workspace-doctor`, including mixed CLI batches).
+    pub(crate) fn open_space_readonly(
+        &self,
+        space_id: &SpaceId,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
+        self.open_space_with_mode(space_id, true, false)
+    }
+
+    fn open_space_with_mode(
+        &self,
+        space_id: &SpaceId,
+        read_only: bool,
+        cache_context: bool,
+    ) -> Result<Arc<SpaceStores>, StoreError> {
         let backend_id = self.workspace.config().backends.backend_of(space_id);
         let backend = find_backend(self.workspace.config(), backend_id)?;
         let (pool, keyring, _server, _cert) = self
@@ -616,29 +652,50 @@ impl PgBackendHub {
             .map_err(cert_error_to_store_error)?;
         let naming_key = keyring.load_long_lived_key(NAMING_KEY)?;
         let schema = SchemaName::for_space(&naming_key, space_id.as_str());
-        let cache_root = self.cache_root_for(backend_id)?;
-        let ctx = PgSpaceContext::new(
-            pool,
-            keyring,
-            backend_id.to_owned(),
-            space_id.as_str().to_owned(),
-            schema,
-            backend.rotate_hours,
-        )
-        .with_index_cache_root(&cache_root);
-        // Roll forward any unfinished retire mark and verify current epoch key before serving.
-        PgSpaceAdmin::new(ctx.clone()).open_and_roll_forward()?;
-        ctx.key_admin().verify_current_epoch()?;
-        let index = Arc::new(PgIndex::open(
-            ctx.clone(),
-            &cache_root,
-            Duration::from_millis(self.workspace.config().store.lock_timeout_ms),
-        )?);
-        let admin = Arc::new(PgSpaceAdmin::new(ctx.clone()).with_index(Arc::clone(&index)));
+        let (ctx, index, admin): (
+            PgSpaceContext,
+            Arc<dyn umbel_store::SearchIndex>,
+            Arc<PgSpaceAdmin>,
+        ) = if read_only {
+            let ctx = PgSpaceContext::new(
+                pool,
+                keyring,
+                backend_id.to_owned(),
+                space_id.as_str().to_owned(),
+                schema,
+                backend.rotate_hours,
+            );
+            PgSpaceAdmin::new(ctx.clone()).verify_open_readonly()?;
+            let index: Arc<dyn umbel_store::SearchIndex> =
+                Arc::new(PgReadOnlyIndex::new(ctx.clone()));
+            let admin = Arc::new(PgSpaceAdmin::new(ctx.clone()));
+            (ctx, index, admin)
+        } else {
+            let cache_root = self.cache_root_for(backend_id)?;
+            let ctx = PgSpaceContext::new(
+                pool,
+                keyring,
+                backend_id.to_owned(),
+                space_id.as_str().to_owned(),
+                schema,
+                backend.rotate_hours,
+            )
+            .with_index_cache_root(&cache_root);
+            // Roll forward any unfinished retire mark and verify current epoch key before serving.
+            PgSpaceAdmin::new(ctx.clone()).open_and_roll_forward()?;
+            ctx.key_admin().verify_current_epoch()?;
+            let pg_index = Arc::new(PgIndex::open(
+                ctx.clone(),
+                &cache_root,
+                Duration::from_millis(self.workspace.config().store.lock_timeout_ms),
+            )?);
+            let admin = Arc::new(PgSpaceAdmin::new(ctx.clone()).with_index(Arc::clone(&pg_index)));
+            (ctx, pg_index as Arc<dyn umbel_store::SearchIndex>, admin)
+        };
         let documents = Arc::new(PgDocumentStore::new(ctx.clone()));
         let graph = Arc::new(PgGraphStore::new(ctx.clone()));
         let memory = Arc::new(PgMemoryStore::new(ctx.clone()));
-        if let Ok(mut guard) = self.contexts.lock() {
+        if cache_context && let Ok(mut guard) = self.contexts.lock() {
             guard.insert(space_id.as_str().to_owned(), ctx);
         }
         Ok(Arc::new(SpaceStores {
@@ -711,22 +768,40 @@ fn cert_error_to_store_error(err: CertError) -> StoreError {
     }
 }
 
-/// Startup verification for `umbel serve` and embedder servers (sections 4.2, 4.7, 4.10, 4.11 and
-/// D235).
+/// Startup verification for `umbel serve` and embedder servers (sections 4.2, 4.7, 4.10, 4.11,
+/// 5.5, 5.6 and D235).
 ///
 /// Always checks runtime-role keyring separation for **every** declared PostgreSQL content backend
-/// (including backends not yet assigned to a space), then enforces required certification scope
+/// (including backends not yet assigned to a space), enforces required certification scope
 /// (`Space` for space backends, `Full` for `deployment.state`) and session-level pooling on every
-/// assigned backend.
+/// assigned backend, and in `deployment.instances = "shared"` mode enforces `deployment.local_state`
+/// (no local state files) and registers this instance in `<state>.deployment_instances` after
+/// verifying `deployment.config` compatibility with all live peers.
 pub(crate) fn check_at_start(
     workspace: &Workspace,
     stores: &crate::store::Hub,
+    shared_state: Option<&Arc<super::state::SharedStateHub>>,
 ) -> Result<(), HostError> {
     let config = workspace.config();
     if config.backends.backends.is_empty() {
         return Ok(());
     }
     let pg = stores.pg_hub();
+
+    // 0. Shared-deployment local state emptiness guard (section 5.5, 5.6: `deployment.local_state`).
+    if workspace.is_shared_deployment() {
+        let leftovers = super::state::check_local_state_empty(workspace.root());
+        if !leftovers.is_empty() {
+            return Err(HostError::new(
+                crate::workspace::codes::WORKSPACE_UNHEALTHY,
+                format!(
+                    "deployment.local_state failed: local state files present in shared deployment ({})",
+                    leftovers.join(", ")
+                ),
+                "Remove stale local state files before starting in shared mode, or keep `deployment.instances = \"single\"` until local state has been migrated.".to_owned(),
+            ));
+        }
+    }
 
     // 1. Check keyring separation under the runtime role for EVERY declared content backend when a
     //    PostgreSQL keyring is configured, even if a backend currently serves no spaces.
@@ -859,6 +934,54 @@ pub(crate) fn check_at_start(
                 format!("Backend `{backend_id}` failed pooling check at start: {err}"),
                 "Connect directly to PostgreSQL or through session-mode pooling (section 4.2)."
                     .to_owned(),
+            )
+            .with_retryable(retryable)
+        })?;
+    }
+
+    // 3. In `shared` mode, verify `@state` epoch health and atomically verify peer config digest /
+    //    binary version compatibility while registering this instance (`deployment.config`).
+    if workspace.is_shared_deployment() {
+        let Some(shared) = shared_state else {
+            return Err(HostError::new(
+                codes::STORE_UNAVAILABLE,
+                "Shared deployment state hub is not initialized".to_owned(),
+                "Run `umbel call store-init` and `umbel call store-certify` on the state backend, then restart.".to_owned(),
+            ));
+        };
+        shared
+            .context()
+            .key_admin()
+            .verify_current_epoch_readonly()
+            .map_err(|err| {
+                let cmd = crate::store::command_error(&err);
+                HostError::new(
+                    &cmd.code,
+                    format!(
+                        "Shared state backend epoch check failed at start: {}",
+                        cmd.message
+                    ),
+                    cmd.suggestion.unwrap_or_else(|| {
+                        "Run `umbel call workspace-doctor` to inspect @state epoch health."
+                            .to_owned()
+                    }),
+                )
+                .with_retryable(cmd.retryable.unwrap_or(false))
+            })?;
+        // Preflight checks peer compatibility without registering a live instance row;
+        // `SharedStateHub::acquire_serving_lease` owns registration once serving starts so
+        // constructing and dropping an unserved `HttpServer` never leaves a live peer behind.
+        shared.check_peers_compatible().map_err(|err| {
+            let retryable = matches!(err, StoreError::Unavailable { .. });
+            let code = if retryable {
+                codes::STORE_UNAVAILABLE
+            } else {
+                crate::workspace::codes::WORKSPACE_UNHEALTHY
+            };
+            HostError::new(
+                code,
+                format!("Shared deployment startup check failed: {err}"),
+                "Ensure every instance in this shared deployment runs the same umbel.toml configuration and a binary version within one minor release (section 5.6).".to_owned(),
             )
             .with_retryable(retryable)
         })?;
@@ -1046,14 +1169,47 @@ pub(crate) fn init_workspace_backends(
                 "currentEpoch": epoch,
             }));
         }
-        backend_reports.push(json!({
+        let state_report = if config.backends.state.as_deref() == Some(backend.id.as_str()) {
+            let state_schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
+            let mut rand = [0u8; 8];
+            fill_random(&mut rand)?;
+            let store_id = format!("st-{}", encode_hex(&rand));
+            let st_report =
+                migrate_state(&admin, &state_schema, &backend.connection.user, &store_id)?;
+            register_space(
+                &runtime_pool,
+                naming_key.clone(),
+                STATE_SPACE_NAME,
+                &state_schema,
+            )?;
+            let state_ctx = PgStateContext::new(
+                runtime_pool.clone(),
+                Arc::clone(&opened_kr.keyring),
+                backend.id.clone(),
+                state_schema.clone(),
+                backend.rotate_hours,
+            );
+            let state_epoch = PgStateKeyAdmin::new(state_ctx).initialize_epoch()?;
+            Some(json!({
+                "schema": state_schema.as_str(),
+                "status": migration_status_str(st_report.status),
+                "currentEpoch": state_epoch,
+            }))
+        } else {
+            None
+        };
+        let mut entry = json!({
             "id": backend.id,
             "kind": "postgres",
             "schemaVersion": SCHEMA_VERSION,
             "metaStatus": migration_status_str(meta_report.status),
             "server": server,
             "spaces": space_reports,
-        }));
+        });
+        if let Some(state_obj) = state_report {
+            entry["state"] = state_obj;
+        }
+        backend_reports.push(entry);
     }
 
     Ok(json!({

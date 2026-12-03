@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use super::oidc::Provider;
 use super::{DecisionFor, PersonMark, Surface, unavailable};
 use crate::access::{Caller, reader_filter};
-use crate::auth::fetch::{AuthEnvironment, Fetcher, for_issuer};
+use crate::auth::fetch::{AuthEnvironment, Fetcher, for_issuer_with_cas};
 use crate::plugins::Assurance;
 use crate::principal::{HumanPresent, PRINCIPAL_KEY, Principal};
 use crate::shared::SharedError;
@@ -218,6 +218,7 @@ pub(crate) struct PersonService {
     commands: BTreeMap<String, PersonCommand>,
     mcp: HashSet<String>,
     pub(crate) clock: Arc<dyn Clock>,
+    shared_clock: Option<crate::backends::state::SharedClockFn>,
     projector: Arc<crate::events::Projector>,
     pub(crate) person_key: Vec<u8>,
     relay_key: Vec<u8>,
@@ -323,6 +324,7 @@ impl PersonService {
         projector: &Arc<crate::events::Projector>,
         commands: BTreeMap<String, PersonCommand>,
         environment: &AuthEnvironment,
+        overrides: &crate::backends::state::BackendStateOverrides,
     ) -> Result<Option<Arc<Self>>, crate::host::HostError> {
         let config = workspace.config();
         let local = crate::plugins::loader::local_page_served(config);
@@ -359,7 +361,13 @@ impl PersonService {
             // The login issuer's own client: its `ca_file`'s roots alone when it has one, as
             // for every issuer (step 2c's follow-up); a file that cannot be used serves nothing.
             let fetcher = match &platform {
-                Ok(platform) => for_issuer(issuer, workspace.root(), environment, platform),
+                Ok(platform) => for_issuer_with_cas(
+                    issuer,
+                    workspace.root(),
+                    environment,
+                    platform,
+                    overrides.issuer_cas.as_deref(),
+                ),
                 Err(problem) => Err(problem.clone()),
             };
             let fetcher = match fetcher {
@@ -395,7 +403,6 @@ impl PersonService {
                 ),
             );
         }
-        let layout = workspace.layout();
         let mcp = commands
             .iter()
             .filter(|(_, command)| command.verified_on(Surface::Mcp))
@@ -404,19 +411,14 @@ impl PersonService {
         Ok(Some(Arc::new(Self {
             workspace: Arc::clone(workspace),
             registry: Arc::clone(registry),
-            store: Arc::new(crate::shared::person::SqlitePerson::new(
-                &layout.person_store(),
-                config.store.lock_timeout_ms,
-            )),
-            nonces: Arc::new(crate::shared::nonces::SqliteNonces::new(
-                &layout.nonces_store(),
-                config.store.lock_timeout_ms,
-            )),
-            limits: Arc::new(Mutex::new(None)),
+            store: overrides.person_for(workspace),
+            nonces: overrides.nonces_for(workspace),
+            limits: Arc::new(Mutex::new(overrides.limits.clone())),
             providers,
             commands,
             mcp,
             clock: Arc::clone(&environment.clock),
+            shared_clock: overrides.shared_clock.clone(),
             projector: Arc::clone(projector),
             person_key: workspace.person_key()?,
             relay_key: workspace.relay_key()?,
@@ -436,8 +438,31 @@ impl PersonService {
         self.workspace.config()
     }
 
-    pub(crate) fn now(&self) -> i64 {
-        self.clock.now()
+    pub(crate) async fn now(&self) -> Result<i64, CommandError> {
+        match &self.shared_clock {
+            Some(db_clock) => {
+                let db_clock = Arc::clone(db_clock);
+                let res = crate::store::store_blocking(move || db_clock())
+                    .await
+                    .map_err(|err| {
+                        tracing::error!(
+                            target: "umbel::person",
+                            %err,
+                            "shared database clock task failed; failing closed on person decision operation"
+                        );
+                        crate::shared::read_limit::store_failed()
+                    })?;
+                res.map_err(|err| {
+                    tracing::error!(
+                        target: "umbel::person",
+                        %err,
+                        "shared database clock failed; failing closed on person decision operation"
+                    );
+                    crate::store::command_error(&err)
+                })
+            }
+            None => Ok(self.clock.now()),
+        }
     }
 
     /// The commands served over MCP to verified persons.
@@ -664,7 +689,7 @@ impl PersonService {
         // decide), with the plugin's own answer, and nothing is written. It counts as a begin
         // under `person_pages_per_hour`, so repeated checks are limited as begins are.
         self.check(command, spec, &properties, &request).await?;
-        let now = self.clock.now();
+        let now = self.now().await?;
         let id = random_id().ok_or_else(crate::shared::read_limit::store_failed)?;
         let new = NewDecision {
             id,
@@ -813,15 +838,47 @@ impl PersonService {
     }
 
     /// Spend a decided decision once for its call (7.2, step 5): `person:<id>`.
-    pub(crate) async fn spend(&self, id: &str) -> Result<bool, SharedError> {
-        self.consume(format!("person:{id}")).await
+    ///
+    /// When `valid_until_ms` is `Some` (every `Status::Approved` spend), enforces the decision's
+    /// expiry deadline atomically via `NonceStore::consume_before` using the shared database clock
+    /// when configured (Astra B2), so a decision expiring during the spend wait never reports
+    /// approval.
+    pub(crate) async fn spend(
+        &self,
+        id: &str,
+        valid_until_ms: Option<i64>,
+    ) -> Result<bool, SharedError> {
+        self.consume(format!("person:{id}"), valid_until_ms).await
     }
 
-    async fn consume(&self, key: String) -> Result<bool, SharedError> {
+    async fn consume(&self, key: String, valid_until_ms: Option<i64>) -> Result<bool, SharedError> {
         let nonces = Arc::clone(&self.nonces);
-        crate::store::store_blocking(move || {
-            let now = crate::shared::nonces::now_ms();
-            nonces.consume(&key, now.saturating_add(SPENT_KEEP_MS), now)
+        let shared_clock = self.shared_clock.clone();
+        let auth_now = self.clock.now();
+        crate::store::store_blocking(move || match shared_clock {
+            Some(db_clock) => {
+                let now = db_clock().map_err(|err| SharedError::Failed {
+                    store: "nonces",
+                    message: format!("shared database clock unavailable: {err}"),
+                })?;
+                let keep_until = now.saturating_add(SPENT_KEEP_MS);
+                match valid_until_ms {
+                    Some(deadline) => nonces.consume_before(&key, deadline, keep_until, now),
+                    None => nonces.consume(&key, keep_until, now),
+                }
+            }
+            None => {
+                // Single mode: enforce the decision's expiry against the service clock (matching
+                // `decision.expires_ms` even under test clocks), while keeping the nonce row timed
+                // by real wall time (`shared/nonces.rs`, matching `Ledger::admit`).
+                if let Some(deadline) = valid_until_ms
+                    && deadline <= auth_now
+                {
+                    return Ok(false);
+                }
+                let spend_now = crate::shared::nonces::now_ms();
+                nonces.consume(&key, spend_now.saturating_add(SPENT_KEEP_MS), spend_now)
+            }
         })
         .await
         .unwrap_or_else(|_| {
@@ -1098,7 +1155,7 @@ impl PersonService {
             .map_err(|why| unavailable(command, why))?;
         let digest = afd::input_digest(input).map_err(|_| super::not_decided(command))?;
         let found = self.for_call(command, &digest).await?;
-        let now = self.clock.now();
+        let now = self.now().await?;
         use crate::shared::person::Status;
         for decision in found
             .into_iter()
@@ -1116,14 +1173,17 @@ impl PersonService {
                 }
                 Status::Approved if live => {
                     if !self
-                        .spend(&decision.id)
+                        .spend(&decision.id, Some(decision.expires_ms))
                         .await
                         .map_err(|error| store_failure(&error))?
                     {
                         continue;
                     }
                     let run = self
-                        .consume(format!("person-run:{}", decision.id))
+                        .consume(
+                            format!("person-run:{}", decision.id),
+                            Some(decision.expires_ms),
+                        )
                         .await
                         .map_err(|error| store_failure(&error))?;
                     if !run {
@@ -1150,7 +1210,7 @@ impl PersonService {
                 }
                 Status::Declined => {
                     if self
-                        .spend(&decision.id)
+                        .spend(&decision.id, None)
                         .await
                         .map_err(|error| store_failure(&error))?
                     {
@@ -1159,7 +1219,7 @@ impl PersonService {
                 }
                 Status::Pending => {
                     if self
-                        .spend(&decision.id)
+                        .spend(&decision.id, None)
                         .await
                         .map_err(|error| store_failure(&error))?
                     {
@@ -1236,22 +1296,23 @@ pub(crate) struct Ledger {
     store: Arc<dyn PersonStore>,
     nonces: Arc<dyn NonceStore>,
     clock: Arc<dyn Clock>,
+    shared_clock: Option<crate::backends::state::SharedClockFn>,
 }
 
 impl Ledger {
-    /// The ledger of `workspace`, reading decisions' expiry on `clock` (the person page's).
-    pub(crate) fn new(workspace: &Workspace, clock: Arc<dyn Clock>) -> Self {
-        let config = workspace.config();
+    /// The ledger of `workspace`, reading decisions' expiry on `clock` (or PostgreSQL
+    /// `clock_timestamp()` in `shared` deployments so skewed instance clocks cannot admit an
+    /// expired approval).
+    pub(crate) fn new(
+        workspace: &Workspace,
+        clock: Arc<dyn Clock>,
+        overrides: &crate::backends::state::BackendStateOverrides,
+    ) -> Self {
         Self {
             clock,
-            store: Arc::new(crate::shared::person::SqlitePerson::new(
-                &workspace.layout().person_store(),
-                config.store.lock_timeout_ms,
-            )),
-            nonces: Arc::new(crate::shared::nonces::SqliteNonces::new(
-                &workspace.layout().nonces_store(),
-                config.store.lock_timeout_ms,
-            )),
+            shared_clock: overrides.shared_clock.clone(),
+            store: overrides.person_for(workspace),
+            nonces: overrides.nonces_for(workspace),
         }
     }
 }
@@ -1270,11 +1331,15 @@ impl super::DecisionLedger for Ledger {
             .decision(&mark.id)
             .map_err(|error| store_failure(&error))?
             .ok_or_else(refuse)?;
+        let now = match &self.shared_clock {
+            Some(db_clock) => db_clock().map_err(|err| crate::store::command_error(&err))?,
+            None => self.clock.now(),
+        };
         // A decision of the local page is never admitted as `verified` (the Ideas host-review
         // specification, section 6.5): only the local arm spends it, as `local`.
         let covers = decision.status == crate::shared::person::Status::Approved
             && !decision.is_local()
-            && decision.live(self.clock.now())
+            && decision.live(now)
             && decision.preview_hash.is_some()
             && decision.for_ == *who
             && decision.command == command
@@ -1282,15 +1347,29 @@ impl super::DecisionLedger for Ledger {
         if !covers {
             return Err(refuse());
         }
-        let now = crate::shared::nonces::now_ms();
-        let spent = self
-            .nonces
-            .consume(
-                &format!("person-run:{}", mark.id),
-                now.saturating_add(SPENT_KEEP_MS),
-                now,
-            )
-            .map_err(|error| store_failure(&error))?;
+        let spent = if self.shared_clock.is_some() {
+            // In shared PostgreSQL deployments, enforce the decision's actual validity deadline
+            // (`decision.expires_ms`) atomically against PostgreSQL `clock_timestamp()` inside
+            // the spend transaction while keeping the spent-nonce row for `SPENT_KEEP_MS`
+            // (Astra B4).
+            self.nonces
+                .consume_before(
+                    &format!("person-run:{}", mark.id),
+                    decision.expires_ms,
+                    now.saturating_add(SPENT_KEEP_MS),
+                    now,
+                )
+                .map_err(|error| store_failure(&error))?
+        } else {
+            let spend_now = crate::shared::nonces::now_ms();
+            self.nonces
+                .consume(
+                    &format!("person-run:{}", mark.id),
+                    spend_now.saturating_add(SPENT_KEEP_MS),
+                    spend_now,
+                )
+                .map_err(|error| store_failure(&error))?
+        };
         if spent { Ok(()) } else { Err(refuse()) }
     }
 }

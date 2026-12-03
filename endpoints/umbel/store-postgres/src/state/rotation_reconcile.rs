@@ -1,4 +1,4 @@
-//! Keyring-epoch crash reconciliation and read-only epoch diagnostics for
+//! Keyring-epoch crash reconciliation and insert-once `move-receipt:<id>` recording for
 //! [`super::PgStateKeyAdmin`].
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -6,24 +6,52 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use umbel_store::StoreError;
 
 use crate::connect::PgDedicatedConnection;
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::keyring::EpochState;
 use crate::meta::SpaceEpochDiagnostics;
-use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx};
+use crate::seal::PaddingBucket;
+use crate::tx::{
+    AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
+};
 
-use super::rotation_rows::{count_state_rows_below_epoch, count_state_rows_on_epoch};
+use super::mirrors::DeploymentInstanceMirror;
+use super::rotation::DEPLOYMENT_TABLE;
+use super::rotation_rows::{
+    count_state_rows_below_epoch, count_state_rows_on_epoch, verify_deployment_marker_row,
+};
 use super::schema::verify_state_rotation_rls;
-use super::{PgStateContext, lock_state_head};
+use super::{PgStateContext, lock_state_head, query_clock_ms_tx, seal_state_row, share_state_head};
+
+/// Reserved instance id anchoring the sealed SHA-256 digests of all six shared `host:*` signing
+/// keys in `@state.deployment_instances` once a shared deployment bootstraps them.
+pub(crate) const HOST_KEYS_SEALED_INSTANCE_ID: &str = "host-keys:sealed";
+const HOST_KEYS_SEALED_VERSION: &str = "host-keys-sealed";
+
+/// Reject reserved migration, host-key, and authority marker prefixes (`move:`, `move-receipt:`,
+/// `host-keys:`, and `authority:`) on public [`super::PgDeploymentRegistry`] registration,
+/// heartbeat, and deregistration operations.
+pub(crate) fn reject_reserved_move_instance_id(instance_id: &str) -> Result<(), StoreError> {
+    if instance_id.starts_with("move:")
+        || instance_id.starts_with("move-receipt:")
+        || instance_id.starts_with("host-keys:")
+        || instance_id.starts_with("authority:")
+    {
+        return Err(StoreError::invalid(format!(
+            "instance_id `{instance_id}` uses a reserved prefix (`move:`, `move-receipt:`, `host-keys:`, or `authority:`)"
+        )));
+    }
+    Ok(())
+}
 
 /// Strictly read-only check that `@state`'s current epoch exists and its keyring epoch key is
 /// loadable. Does NOT resume pending period destructions or take write leases, so diagnostic
 /// commands like `workspace-doctor` never trigger irreversible key destructions.
 pub(crate) fn verify_current_epoch_readonly_impl(ctx: &PgStateContext) -> Result<u64, StoreError> {
     umbel_store::blocking::check()?;
-    let inner = ctx.pool().inner().clone();
+    let ctx_bg = ctx.clone();
     let schema = ctx.schema().clone();
     let current = ctx.pool().runtime().block_on(async move {
-        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let mut client = ctx_bg.checkout_client().await?;
         let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
         let head = super::read_state_head(&tx, &schema).await?;
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
@@ -57,10 +85,10 @@ pub(crate) fn inspect_state_epochs_impl(
         .find(|e| e.state == EpochState::Current)
         .map(|e| e.switched_at.unwrap_or(e.created_at));
 
-    let inner = ctx.pool().inner().clone();
+    let ctx_bg = ctx.clone();
     let schema = ctx.schema().clone();
     ctx.pool().runtime().block_on(async move {
-        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+        let mut client = ctx_bg.checkout_client().await?;
         let tx = begin_read_tx(&mut client, &TxAccess::Rotation, true).await?;
         let head = super::read_state_head(&tx, &schema).await?;
         let s = schema.as_str();
@@ -137,7 +165,16 @@ pub(crate) fn reconcile_state_keyring_epochs_from_meta(
     ctx: &PgStateContext,
     conn: &PgDedicatedConnection,
     current_epoch: u64,
+    authority: Option<&crate::keyring::StateAuthorityProof>,
 ) -> Result<HashSet<u64>, StoreError> {
+    let owned_auth = if authority.is_none() && ctx.key_namespace().is_none() {
+        Some(super::authority::verify_authority_fence_readonly_on(
+            ctx, conn,
+        )?)
+    } else {
+        None
+    };
+    let eff_auth = authority.or(owned_auth.as_ref());
     let schema = ctx.schema().clone();
     let meta_rows: Vec<(u64, String)> = conn.with_client(move |client_mutex| async move {
         let mut client = client_mutex.lock().await;
@@ -185,11 +222,16 @@ pub(crate) fn reconcile_state_keyring_epochs_from_meta(
                 "current @state epoch {current_epoch} is marked retired in keyring"
             )));
         }
-        Some(EpochState::Created) => {
-            ctx.keyring()
+        Some(EpochState::Created) => match eff_auth {
+            Some(auth) => {
+                ctx.keyring()
+                    .mark_epoch_current_bound(backend_id, s, current_epoch, auth)?
+            }
+            None => ctx
+                .keyring()
                 .backend()
-                .mark_epoch_current(backend_id, s, current_epoch)?;
-        }
+                .mark_epoch_current(backend_id, s, current_epoch)?,
+        },
         Some(EpochState::Current) => {}
     }
 
@@ -202,19 +244,33 @@ pub(crate) fn reconcile_state_keyring_epochs_from_meta(
                     "@state meta epoch {ep} is current but keyring marks it retired"
                 )));
             }
-            ("current", Some(EpochState::Created)) => {
-                ctx.keyring()
+            ("current", Some(EpochState::Created)) => match eff_auth {
+                Some(auth) => ctx
+                    .keyring()
+                    .mark_epoch_current_bound(backend_id, s, ep, auth)?,
+                None => ctx
+                    .keyring()
                     .backend()
-                    .mark_epoch_current(backend_id, s, ep)?;
-            }
-            ("retired", Some(EpochState::Created | EpochState::Current)) => {
-                ctx.keyring()
+                    .mark_epoch_current(backend_id, s, ep)?,
+            },
+            ("retired", Some(EpochState::Created | EpochState::Current)) => match eff_auth {
+                Some(auth) => ctx
+                    .keyring()
+                    .mark_epoch_retired_bound(backend_id, s, ep, auth)?,
+                None => ctx
+                    .keyring()
                     .backend()
-                    .mark_epoch_retired(backend_id, s, ep)?;
-            }
+                    .mark_epoch_retired(backend_id, s, ep)?,
+            },
             ("destroyed", Some(_)) => {
                 verify_state_epoch_unreferenced_for_replay(ctx, conn, ep)?;
-                match ctx.keyring().destroy_epoch_key(backend_id, s, ep) {
+                let destroy_res = match eff_auth {
+                    Some(auth) => ctx
+                        .keyring()
+                        .destroy_epoch_key_bound(backend_id, s, ep, auth),
+                    None => ctx.keyring().destroy_epoch_key(backend_id, s, ep),
+                };
+                match destroy_res {
                     Ok(_) => {
                         replayed_destroyed.insert(ep);
                     }
@@ -252,4 +308,444 @@ fn verify_state_epoch_unreferenced_for_replay(
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
         Ok(())
     })
+}
+
+/// Verify that every migrated host key recorded in `expected_keys` (`name -> sha256:<hex>`) is
+/// present in the PostgreSQL keyring with its exact SHA-256 fingerprint, preserving storage error
+/// classifications (Astra B1 + Opus I2).
+///
+/// # Errors
+/// [`StoreError::Corrupt`] if any migrated key is missing or has a mismatched digest; storage errors.
+pub fn verify_migrated_keys_in_keyring_map(
+    ctx: &PgStateContext,
+    expected_keys: &std::collections::BTreeMap<String, String>,
+    source_desc: &str,
+) -> Result<(), StoreError> {
+    use sha2::Digest as _;
+    use umbel_store::state::KeyStore as _;
+    use zeroize::Zeroizing;
+
+    if expected_keys.is_empty() {
+        return Ok(());
+    }
+    let key_store = super::PgKeyStore::new(std::sync::Arc::clone(ctx.keyring()));
+    for (name, expected_sha256) in expected_keys {
+        let got = key_store.read_key(name).map_err(|e| match e {
+            umbel_store::state::StateError::Corrupt { message, .. } => StoreError::Corrupt(message),
+            umbel_store::state::StateError::Conflict(msg) => {
+                StoreError::Conflict { current: Some(msg) }
+            }
+            umbel_store::state::StateError::Invalid(m) => StoreError::Invalid(m),
+            umbel_store::state::StateError::Timeout { .. } => StoreError::Busy,
+            umbel_store::state::StateError::Unavailable { retryable, .. } => {
+                StoreError::Unavailable { retryable }
+            }
+            umbel_store::state::StateError::Failed { message, .. } => StoreError::Io(message),
+            other => StoreError::Io(other.to_string()),
+        })?;
+        let Some(bytes) = got else {
+            return Err(StoreError::Corrupt(format!(
+                "{source_desc} records migrated host key `{name}` that is missing from the keyring (the keyring database may have been restored to a pre-migration snapshot); refusing to continue or bootstrap a replacement key"
+            )));
+        };
+        let bytes = Zeroizing::new(bytes);
+        let digest = sha2::Sha256::digest(&bytes);
+        let actual = format!("sha256:{}", crate::seal::encode_hex(&digest));
+        if actual != *expected_sha256 {
+            return Err(StoreError::Corrupt(format!(
+                "{source_desc} records migrated host key `{name}` with digest `{expected_sha256}`, but keyring holds `{actual}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Authenticate every durable `move-receipt:*` AND `host-keys:sealed` anchor row in
+/// `@state.deployment_instances` and verify that the PostgreSQL keyring still holds every bound
+/// host key recorded in its authenticated mirror with its exact fingerprint. Runs on EVERY shared
+/// peer (even fresh machines with no local `state/state-moved.json` and zero live peers) BEFORE
+/// `load_host_keys` can bootstrap replacement keys (Astra B1 + B4 + Opus I2).
+pub(crate) fn verify_all_move_receipt_keys_impl(ctx: &PgStateContext) -> Result<(), StoreError> {
+    umbel_store::blocking::check()?;
+    let ctx_bg = ctx.clone();
+    let receipts: Vec<(String, std::collections::BTreeMap<String, String>)> =
+        ctx.pool().runtime().block_on(async move {
+            let mut client = ctx_bg.checkout_client().await?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+            let out = read_move_receipt_and_anchor_keys_tx(&tx, &ctx_bg).await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok::<_, StoreError>(out)
+        })?;
+    for (receipt_id, keys) in &receipts {
+        verify_migrated_keys_in_keyring_map(ctx, keys, &format!("@state anchor `{receipt_id}`"))?;
+    }
+    Ok(())
+}
+
+async fn read_move_receipt_and_anchor_keys_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    ctx: &PgStateContext,
+) -> Result<Vec<(String, std::collections::BTreeMap<String, String>)>, StoreError> {
+    let s = ctx.schema().as_str();
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT instance_id, epoch, binary_version, config_digest, started_at, \
+                        heartbeat_at, wrapped_key, sealed_mirror \
+                 FROM {s}.{DEPLOYMENT_TABLE} \
+                 WHERE pg_catalog.starts_with(instance_id, 'move-receipt:') \
+                    OR instance_id OPERATOR(pg_catalog.=) $1 \
+                 ORDER BY instance_id ASC"
+            ),
+            &[&HOST_KEYS_SEALED_INSTANCE_ID],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let inst_id: String = row.get(0);
+        let mirror = if inst_id == HOST_KEYS_SEALED_INSTANCE_ID {
+            verify_deployment_marker_row(
+                ctx,
+                &row,
+                HOST_KEYS_SEALED_INSTANCE_ID,
+                HOST_KEYS_SEALED_VERSION,
+                Some(HOST_KEYS_SEALED_INSTANCE_ID),
+            )?
+        } else {
+            verify_deployment_marker_row(ctx, &row, &inst_id, "state-move-receipt", None)?
+        };
+        if !mirror.migrated_keys.is_empty() {
+            out.push((inst_id, mirror.migrated_keys));
+        }
+    }
+    Ok(out)
+}
+
+async fn has_sealed_keys_anchor_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    schema: &str,
+) -> Result<bool, StoreError> {
+    let exists: bool = tx
+        .query_one(
+            &format!(
+                "SELECT EXISTS (\
+                    SELECT 1 FROM {schema}.{DEPLOYMENT_TABLE} \
+                    WHERE instance_id OPERATOR(pg_catalog.=) $1\
+                )"
+            ),
+            &[&HOST_KEYS_SEALED_INSTANCE_ID],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?
+        .get(0);
+    Ok(exists)
+}
+
+/// Check read-only whether `@state.deployment_instances` already holds the `host-keys:sealed`
+/// anchor row.
+pub(crate) fn has_sealed_keys_anchor_impl(ctx: &PgStateContext) -> Result<bool, StoreError> {
+    umbel_store::blocking::check()?;
+    let s = ctx.schema().as_str().to_owned();
+    let ctx_bg = ctx.clone();
+    ctx.pool().runtime().block_on(async move {
+        let mut client = ctx_bg.checkout_client().await?;
+        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+        let exists = has_sealed_keys_anchor_tx(&tx, &s).await?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(exists)
+    })
+}
+
+/// Exclusive session-level lock serializing first-time shared `host:*` key bootstrap and anchor
+/// reconciliation against [`super::PgDeploymentRegistry::register_instance`], `heartbeat_instance`,
+/// and `deregister_instance` (using the exact same `deployment-instances` advisory lock key).
+pub struct HostKeyBootstrapLock {
+    conn: Option<PgDedicatedConnection>,
+    key: (i32, i32),
+}
+
+impl std::fmt::Debug for HostKeyBootstrapLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostKeyBootstrapLock")
+            .field("active", &self.conn.is_some())
+            .finish()
+    }
+}
+
+impl HostKeyBootstrapLock {
+    /// Acquire the exclusive `deployment-instances` advisory lock on a dedicated connection AND
+    /// verify `@state` primary authority + `authority:fence` directly on that lock-owning
+    /// connection before returning (PR 2 review Blocker #2).
+    ///
+    /// Callers MUST re-verify anchors on this same lock-owning connection
+    /// ([`Self::verify_all_move_receipt_keys`]) and re-read `host:*` keys while holding this lock
+    /// BEFORE calling [`Self::assert_can_bootstrap_missing_keys`] so two concurrent cold-starting
+    /// peers never false-fail against each other (Opus B1 + Astra B3).
+    pub(crate) fn acquire(ctx: &PgStateContext) -> Result<Self, StoreError> {
+        let s = ctx.schema().as_str().to_owned();
+        let key = advisory_lock_key(
+            AdvisoryNamespace::StateOp,
+            &format!("{s}:deployment-instances"),
+        );
+        let (k1, k2) = key;
+        let check_authority = ctx.key_namespace().is_none();
+        let conn = ctx.pool().connect_dedicated()?;
+        let peer_ip = conn.peer_ip();
+        let ctx_bg = ctx.clone();
+        let res: Result<(), StoreError> = conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            client
+                .query_one("SELECT pg_catalog.pg_advisory_lock($1, $2)", &[&k1, &k2])
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            if check_authority {
+                let auth_res: Result<(), StoreError> = async {
+                    let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+                    let _ = super::authority::verify_authority_fence_on_tx(&tx, &ctx_bg, peer_ip)
+                        .await?;
+                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                    Ok(())
+                }
+                .await;
+                if let Err(err) = auth_res {
+                    let _ = client
+                        .query_one("SELECT pg_catalog.pg_advisory_unlock($1, $2)", &[&k1, &k2])
+                        .await;
+                    return Err(err);
+                }
+            }
+            Ok(())
+        });
+        res?;
+        Ok(Self {
+            conn: Some(conn),
+            key,
+        })
+    }
+
+    /// Re-verify all durable `move-receipt:*` and `host-keys:sealed` anchor rows directly on this
+    /// authority-verified lock-owning connection (PR 2 review Blocker #2).
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] on missing/mismatched host key or tampered anchor, or DB errors.
+    pub fn verify_all_move_receipt_keys(&self, ctx: &PgStateContext) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        let Some(conn) = self.conn.as_ref() else {
+            return Err(StoreError::Invalid(
+                "bootstrap lock already released".to_owned(),
+            ));
+        };
+        let ctx_bg = ctx.clone();
+        let receipts = conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+            let out = read_move_receipt_and_anchor_keys_tx(&tx, &ctx_bg).await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(out)
+        })?;
+        for (receipt_id, keys) in &receipts {
+            verify_migrated_keys_in_keyring_map(
+                ctx,
+                keys,
+                &format!("@state anchor `{receipt_id}`"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Check while holding the exclusive lock whether `@state` already holds `host-keys:sealed`.
+    ///
+    /// # Errors
+    /// [`StoreError`] on database failure.
+    pub fn has_sealed_keys_anchor(&self, ctx: &PgStateContext) -> Result<bool, StoreError> {
+        let Some(conn) = self.conn.as_ref() else {
+            return Err(StoreError::Invalid(
+                "bootstrap lock already released".to_owned(),
+            ));
+        };
+        let s = ctx.schema().as_str().to_owned();
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+            let exists = has_sealed_keys_anchor_tx(&tx, &s).await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(exists)
+        })
+    }
+
+    /// Verify while holding the exclusive lock that (a) no live peer is registered and (b) no
+    /// `host-keys:sealed` anchor already exists before bootstrapping missing `host:*` keys.
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] if live peers or `host-keys:sealed` exist; [`StoreError`] on DB
+    /// failure.
+    pub fn assert_can_bootstrap_missing_keys(
+        &self,
+        ctx: &PgStateContext,
+        live_ttl_ms: i64,
+    ) -> Result<(), StoreError> {
+        let Some(conn) = self.conn.as_ref() else {
+            return Err(StoreError::Invalid(
+                "bootstrap lock already released".to_owned(),
+            ));
+        };
+        let s = ctx.schema().as_str().to_owned();
+        let ctx_bg = ctx.clone();
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+            let db_now = query_clock_ms_tx(&tx).await?;
+            let live_peers =
+                super::rotation::query_live_instances_tx(&tx, &ctx_bg, db_now, live_ttl_ms).await?;
+            if !live_peers.is_empty() {
+                let ids: Vec<&str> = live_peers
+                    .iter()
+                    .map(|peer| peer.instance_id.as_str())
+                    .collect();
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                return Err(StoreError::Corrupt(format!(
+                    "shared deployment already has live serving peer(s) ({}), \
+                     but one or more `host:*` keys are missing from the keyring \
+                     (the keyring database may be incomplete or rolled back); \
+                     refusing to mint replacement signing keys",
+                    ids.join(", ")
+                )));
+            }
+            let already_sealed = has_sealed_keys_anchor_tx(&tx, &s).await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            if already_sealed {
+                return Err(StoreError::Corrupt(
+                    "@state already recorded sealed host-key anchor `host-keys:sealed`, \
+                     but one or more `host:*` keys are missing from the keyring \
+                     (the keyring database may be incomplete or rolled back); \
+                     refusing to mint replacement signing keys"
+                        .to_owned(),
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    /// Persist the AEAD-authenticated `host-keys:sealed` anchor binding all six `host:*` key
+    /// digests while STILL holding the exclusive `deployment-instances` lock, then release the
+    /// lock.
+    ///
+    /// # Errors
+    /// [`StoreError`] on database or keyring failure.
+    pub fn record_sealed_keys_and_release(
+        mut self,
+        ctx: &PgStateContext,
+        key_digests: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), StoreError> {
+        let Some(conn) = self.conn.take() else {
+            return Ok(());
+        };
+        let (k1, k2) = self.key;
+        let peer_ip = conn.peer_ip();
+        let check_authority = ctx.key_namespace().is_none();
+        let s = ctx.schema().as_str().to_owned();
+        let ctx_bg = ctx.clone();
+        let keys_owned = key_digests.clone();
+        let res: Result<(), StoreError> = conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let write_res: Result<(), StoreError> = async {
+                let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+                let head = share_state_head(&tx, ctx_bg.schema()).await?;
+                let db_now = query_clock_ms_tx(&tx).await?;
+                let epoch_i64 = i64::try_from(head.current_epoch)
+                    .map_err(|_| StoreError::Corrupt("state epoch overflow".to_owned()))?;
+                let mirror = DeploymentInstanceMirror {
+                    instance_id: HOST_KEYS_SEALED_INSTANCE_ID.to_owned(),
+                    binary_version: HOST_KEYS_SEALED_VERSION.to_owned(),
+                    config_digest: HOST_KEYS_SEALED_INSTANCE_ID.to_owned(),
+                    started_at: db_now,
+                    heartbeat_at: db_now,
+                    migrated_keys: keys_owned,
+                    move_attempt_token: None,
+                    pending_move_attempt_token: None,
+                    sealed_keyring_token: None,
+                    fence_seq: None,
+                    fence_nonce: None,
+                    pending_fence_nonce: None,
+                };
+                let ek = ctx_bg.epoch_key(head.current_epoch)?;
+                let (wrapped, sealed_mirror, _) = seal_state_row(
+                    &ek,
+                    head.current_epoch,
+                    DEPLOYMENT_TABLE,
+                    HOST_KEYS_SEALED_INSTANCE_ID,
+                    HOST_KEYS_SEALED_INSTANCE_ID,
+                    "sealed_mirror",
+                    &mirror,
+                    b"",
+                    PaddingBucket::Identifier,
+                )?;
+                tx.execute(
+                    &format!(
+                        "INSERT INTO {s}.{DEPLOYMENT_TABLE} \
+                         (instance_id, epoch, binary_version, config_digest, started_at, \
+                          heartbeat_at, wrapped_key, sealed_mirror) \
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+                         ON CONFLICT (instance_id) DO NOTHING"
+                    ),
+                    &[
+                        &HOST_KEYS_SEALED_INSTANCE_ID,
+                        &epoch_i64,
+                        &HOST_KEYS_SEALED_VERSION,
+                        &HOST_KEYS_SEALED_INSTANCE_ID,
+                        &db_now,
+                        &db_now,
+                        &wrapped,
+                        &sealed_mirror,
+                    ],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+                // Commit ONLY while holding `"umbel_keyring:authority-rebind"` + `"umbel_keyring:root"`
+                // SHARED after re-verifying this lock-owning connection's primary identity +
+                // `authority:fence` against `umbel_keyring.state_binding` (PR 2 review Blocker #2).
+                super::authority::commit_state_tx_under_authority_guard(
+                    tx,
+                    &ctx_bg,
+                    peer_ip,
+                    check_authority,
+                    false,
+                    || {},
+                )
+                .await?;
+                Ok(())
+            }
+            .await;
+            let _ = client
+                .query_one("SELECT pg_catalog.pg_advisory_unlock($1, $2)", &[&k1, &k2])
+                .await;
+            write_res
+        });
+        res
+    }
+
+    /// Release the exclusive advisory lock explicitly.
+    pub fn release(mut self) {
+        self.unlock();
+    }
+
+    fn unlock(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            let (k1, k2) = self.key;
+            let _ = conn.with_client(move |client_mutex| async move {
+                let client = client_mutex.lock().await;
+                let _ = client
+                    .query_one("SELECT pg_catalog.pg_advisory_unlock($1, $2)", &[&k1, &k2])
+                    .await;
+                Ok::<_, StoreError>(())
+            });
+        }
+    }
+}
+
+impl Drop for HostKeyBootstrapLock {
+    fn drop(&mut self) {
+        self.unlock();
+    }
 }

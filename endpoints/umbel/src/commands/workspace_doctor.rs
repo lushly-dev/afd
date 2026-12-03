@@ -154,8 +154,12 @@ impl CommandHandler for Handler {
                 #[cfg(feature = "auth")]
                 environment: self.auth_environment.clone(),
                 person_mcp: self.loaded.get().map(|loaded| person_mcp(loaded)),
-                now_ms: Some(context.clock().now()),
+                now_ms: context.clock.as_ref().map(|clock| clock.now()),
                 hide_backends: !is_operator,
+                loaded_plugin_digests: self
+                    .loaded
+                    .get()
+                    .map(|loaded| loaded.artifact_digests.clone()),
             };
             #[cfg_attr(
                 not(any(feature = "store-embedded", feature = "store-postgres")),

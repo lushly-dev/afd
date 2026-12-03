@@ -252,13 +252,15 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
     };
     match args.transport {
         Transport::Stdio => {
-            tokio::select! {
-                result = host.mcp_server().serve_stdio() => match result {
-                    Ok(()) => 0,
-                    Err(message) => failed("SERVER_START_FAILED", &format!("the MCP stdio server failed: {message}"), "Run loam-os serve --http instead, or check standard input and output."),
-                },
-                () = supervising => 0,
-                () = stop_signal() => 0,
+            let shutdown = async {
+                tokio::select! {
+                    () = supervising => {}
+                    () = stop_signal() => {}
+                }
+            };
+            match host.serve_stdio_until(shutdown).await {
+                Ok(()) => 0,
+                Err(error) => failed_error(error.to_command_error()),
             }
         }
         Transport::Http { print_token, .. } => {

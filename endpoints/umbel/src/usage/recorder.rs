@@ -136,24 +136,13 @@ impl Shared {
 pub(crate) struct Recorder {
     sender: Mutex<Option<Sender<Entry>>>,
     shared: Arc<Shared>,
+    pending: Mutex<Option<(Writer, Receiver<Entry>)>>,
     writer: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        self.sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(handle) = self
-            .writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            && handle.thread().id() != std::thread::current().id()
-        {
-            let _ = handle.join();
-        }
+        self.shutdown_and_join();
     }
 }
 
@@ -167,11 +156,23 @@ impl std::fmt::Debug for Recorder {
 pub(crate) struct Writer {
     pub(crate) store: Arc<dyn UsageStore>,
     pub(crate) clock: Arc<dyn afd::Clock>,
+    pub(crate) shared_clock: Option<crate::backends::state::SharedClockFn>,
     pub(crate) retention_days: u64,
     pub(crate) stall: Option<Stall>,
 }
 
 impl Writer {
+    fn current_now_ms(&self) -> Result<i64, crate::shared::SharedError> {
+        if let Some(clock_fn) = &self.shared_clock {
+            clock_fn().map_err(|err| crate::shared::SharedError::Failed {
+                store: crate::shared::usage::STORE,
+                message: format!("shared database clock unavailable: {err}"),
+            })
+        } else {
+            Ok(self.clock.now())
+        }
+    }
+
     fn keep_from(&self, now_ms: i64) -> i64 {
         let days = i64::try_from(self.retention_days).unwrap_or(i64::MAX);
         now_ms.saturating_sub(days.saturating_mul(DAY_MS))
@@ -180,7 +181,13 @@ impl Writer {
     /// Purge everything past the retention, a batch at a time.
     fn purge(&self) {
         loop {
-            let now = self.clock.now();
+            let now = match self.current_now_ms() {
+                Ok(ms) => ms,
+                Err(error) => {
+                    tracing::warn!(target: "umbel::usage", ?error, "shared database clock unavailable; skipping usage retention purge");
+                    return;
+                }
+            };
             match self.store.purge(self.keep_from(now)) {
                 Ok(purged)
                     if purged >= u64::try_from(crate::shared::usage::PURGE_BATCH).unwrap_or(0) => {}
@@ -273,15 +280,16 @@ impl Writer {
                 .as_ref()
                 .map_or(Ok(()), |stall| stall(records.len()));
             let dropped = shared.dropped.swap(0, Ordering::SeqCst);
-            let now = self.clock.now();
-            let written = stalled.map_err(|message| crate::shared::SharedError::Failed {
-                store: crate::shared::usage::STORE,
-                message,
-            });
-            let written = written.and_then(|()| {
-                self.store
-                    .append(&records, dropped, now, self.keep_from(now))
-            });
+            let written = stalled
+                .map_err(|message| crate::shared::SharedError::Failed {
+                    store: crate::shared::usage::STORE,
+                    message,
+                })
+                .and_then(|()| self.current_now_ms())
+                .and_then(|now| {
+                    self.store
+                        .append(&records, dropped, now, self.keep_from(now))
+                });
             if let Err(error) = written {
                 tracing::warn!(target: "umbel::usage", ?error, records = records.len(), "appending usage records failed; they are counted as dropped");
                 shared.dropped.fetch_add(dropped, Ordering::SeqCst);
@@ -293,8 +301,10 @@ impl Writer {
 }
 
 impl Recorder {
-    /// A recorder whose writer thread runs `writer`.
-    pub(crate) fn start(writer: Writer, limits: Limits) -> Arc<Self> {
+    /// A recorder whose writer thread is NOT spawned until [`Self::start_writer`] is called, so
+    /// building an unserved [`crate::HttpServer`] never performs initial purges or writes outside
+    /// a serving lease.
+    pub(crate) fn new_deferred(writer: Writer, limits: Limits) -> Arc<Self> {
         let (sender, receiver) = std::sync::mpsc::channel();
         let shared = Arc::new(Shared {
             limits,
@@ -302,22 +312,79 @@ impl Recorder {
             dropped: AtomicU64::new(0),
             last_warning_ms: AtomicI64::new(i64::MIN / 2),
         });
-        let thread_shared = Arc::clone(&shared);
-        let spawned = std::thread::Builder::new()
-            .name("umbel-usage".to_owned())
-            .spawn(move || writer.run(receiver, thread_shared));
-        let writer = match spawned {
-            Ok(handle) => Some(handle),
-            Err(error) => {
-                tracing::error!(target: "umbel::usage", %error, "the usage writer could not start; every usage record is dropped and counted");
-                None
-            }
-        };
         Arc::new(Self {
             sender: Mutex::new(Some(sender)),
             shared,
-            writer: Mutex::new(writer),
+            pending: Mutex::new(Some((writer, receiver))),
+            writer: Mutex::new(None),
         })
+    }
+
+    /// Spawn the writer thread for a deferred recorder (idempotent). Holds `lease_hold` (e.g., an
+    /// `Arc<SharedLeaseHolder>`) for the entire lifetime of the writer thread so even an aborted
+    /// serving future cannot deregister its shared lease while a usage purge or append is running.
+    pub(crate) fn start_writer(&self, lease_hold: Option<Arc<dyn std::any::Any + Send + Sync>>) {
+        let Some((writer, receiver)) = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
+            return;
+        };
+        let thread_shared = Arc::clone(&self.shared);
+        let spawned = std::thread::Builder::new()
+            .name("umbel-usage".to_owned())
+            .spawn(move || {
+                let _lease_hold = lease_hold;
+                writer.run(receiver, thread_shared);
+            });
+        match spawned {
+            Ok(handle) => {
+                *self
+                    .writer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
+            }
+            Err(error) => {
+                tracing::error!(target: "umbel::usage", %error, "the usage writer could not start; every usage record is dropped and counted");
+            }
+        }
+    }
+
+    /// Close the entry channel without blocking so the writer thread exits as soon as queued
+    /// records finish draining (safe to call from async drop paths).
+    pub(crate) fn close_channel(&self) {
+        self.sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
+    /// Close the entry channel and join the writer thread until all queued writes finish.
+    pub(crate) fn shutdown_and_join(&self) {
+        self.close_channel();
+        if let Some(handle) = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
+        }
+    }
+
+    /// A recorder whose writer thread runs `writer` immediately.
+    #[cfg(test)]
+    pub(crate) fn start(writer: Writer, limits: Limits) -> Arc<Self> {
+        let recorder = Self::new_deferred(writer, limits);
+        recorder.start_writer(None);
+        recorder
     }
 
     /// Queue `entry` for the writer, or drop and count it. Never waits on the store.
@@ -460,6 +527,7 @@ mod tests {
             Writer {
                 store: Arc::clone(&store) as Arc<dyn UsageStore>,
                 clock: Arc::new(afd::fixed_clock(0)),
+                shared_clock: None,
                 retention_days: 400,
                 stall: Some(stall),
             },
@@ -521,6 +589,7 @@ mod tests {
             Writer {
                 store: Arc::clone(&store) as Arc<dyn UsageStore>,
                 clock: Arc::new(afd::fixed_clock(0)),
+                shared_clock: None,
                 retention_days: 400,
                 stall: Some(stall),
             },
@@ -549,6 +618,7 @@ mod tests {
             Writer {
                 store: Arc::clone(&store) as Arc<dyn UsageStore>,
                 clock: Arc::new(afd::fixed_clock(0)),
+                shared_clock: None,
                 retention_days: 400,
                 stall: None,
             },
@@ -590,6 +660,7 @@ mod tests {
             Writer {
                 store: Arc::clone(&store) as Arc<dyn UsageStore>,
                 clock: Arc::new(afd::fixed_clock(1_793_700_000_000)),
+                shared_clock: None,
                 retention_days: 400,
                 stall: Some(stall),
             },

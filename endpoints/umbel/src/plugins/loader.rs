@@ -1,12 +1,8 @@
 //! The load sequence (specification section 6), for the kinds this build loads.
 //!
-//! Per instance, in `plugins.enabled` order: resolve the source, read and validate the manifest,
-//! validate the configuration, decide the grants, check the spaces, prepare the kind, check
-//! every name, and only then register. A failing instance never leaves part of itself in the
-//! registry, because registration runs only after every earlier step succeeded for it.
-//!
-//! An instance that fails and is `required` (the default) fails `seal`; an optional one is
-//! skipped and reported `failed` by `plugin-list`.
+//! Per instance, in `plugins.enabled` order: resolve source, validate manifest & config, decide
+//! grants, check spaces, prepare kind, check names, then register atomically. A failing `required`
+//! instance fails `seal`; an optional one is skipped and reported `failed` by `plugin-list`.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
@@ -24,7 +20,13 @@ use super::compiled_gate::gated;
 #[cfg(feature = "component")]
 use super::component::ComponentRuntime;
 use super::config;
-use super::files::{AssetFiles, DirFiles, PluginFiles};
+#[cfg(feature = "mounted")]
+use super::files::compute_mounted_plugin_digest;
+pub(crate) use super::files::embedded_id;
+use super::files::{
+    PluginFiles, compute_loaded_plugin_digest, failed_plugin_digest, load_compiled_recorded,
+    load_directory_recorded,
+};
 use super::grants::{ALLOW_REQUIRED, CommandPolicy, Services, Shared, needs_allow};
 use super::manifest::{
     CommandDecl, Effect, JournalMode, Manifest, PluginKind, TaskMode, Transport,
@@ -64,32 +66,28 @@ pub(crate) enum Status {
 /// What a mounted instance's server offered, and what became of it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MountReport {
-    /// The prefix the tools are renamed under (the instance's, else the manifest's).
     pub prefix: String,
     pub transport: Transport,
-    /// Whether a bearer token is configured (`bearer_env` is set and its variable was read). The
-    /// value is never kept.
     pub bearer_configured: bool,
-    /// The tools that became commands, in the server's order.
     pub tools: Vec<MountToolReport>,
-    /// Tools the server listed that were not mounted.
     pub skipped: Vec<SkippedTool>,
-    /// Descriptions the `description-injection` rule matched.
     pub warnings: Vec<ScanWarning>,
 }
 
 /// One mounted tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MountToolReport {
-    /// The server's name for the tool.
+    /// Upstream MCP tool name.
     pub tool: String,
-    /// The registered command name.
+    /// Exposed Umbel command name (`<prefix>-<tool>`).
     pub command: String,
     pub description: String,
     pub effects: Vec<Effect>,
     pub mutation: bool,
     pub bind_space: bool,
     pub first_class: bool,
+    /// Unnarrowed upstream `outputSchema` JSON for shared deployment config digesting.
+    pub raw_output_schema: Option<Value>,
 }
 
 /// A tool the server listed that was not mounted: a diagnostic, not a result.
@@ -219,6 +217,8 @@ pub(crate) struct LoadedPlugins {
     pub config_checks: Vec<ConfigCheck>,
     /// Every loaded compiled instance that sweeps erasures (phase 5 section 8.5).
     pub sweepers: Vec<super::ErasureSweeper>,
+    /// Artifact digest entries computed from the exact bytes read during load, by instance id.
+    pub artifact_digests: BTreeMap<String, Value>,
 }
 
 impl LoadedPlugins {
@@ -239,7 +239,7 @@ impl Catalog {
         let mut manifests = CompiledCatalog::new();
         for plugin in plugins {
             let id = embedded_id(plugin.manifest())?;
-            manifests = manifests.with(id.clone(), plugin.manifest());
+            manifests = manifests.with_assets(id.clone(), plugin.manifest(), plugin.assets());
             by_id.insert(id, Arc::clone(plugin));
         }
         Ok(Self {
@@ -251,26 +251,6 @@ impl Catalog {
     pub(crate) fn manifests(&self) -> &CompiledCatalog {
         &self.manifests
     }
-}
-
-/// The `plugin.id` of an embedded manifest, read leniently: the catalog is keyed by it even
-/// when the rest of the manifest is invalid, which loading an instance reports.
-pub(crate) fn embedded_id(text: &str) -> Result<String, PluginError> {
-    let table: toml::Table = text.parse().map_err(|error: toml::de::Error| {
-        PluginError::manifest_invalid(
-            "compiled plugin manifest",
-            "umbel-plugin.toml",
-            format!("is not valid TOML: {}", error.message()),
-        )
-    })?;
-    table
-        .get("plugin")
-        .and_then(|plugin| plugin.get("id"))
-        .and_then(toml::Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            PluginError::manifest_invalid("compiled plugin manifest", "plugin.id", "is required")
-        })
 }
 
 pub(crate) struct Inputs<'a> {
@@ -300,6 +280,8 @@ pub(crate) struct Inputs<'a> {
 /// An instance past steps 1 and 2.
 struct Resolved {
     manifest: Manifest,
+    manifest_bytes: Vec<u8>,
+    compiled_id: Option<String>,
     files: Arc<dyn PluginFiles + Send + Sync>,
     compiled: Option<Arc<dyn CompiledPlugin>>,
     source: String,
@@ -312,6 +294,7 @@ struct Resolved {
 struct Prepared {
     report: InstanceReport,
     manifest: Manifest,
+    artifact_digest: Value,
     commands: Vec<(CommandDefinition, Value)>,
     /// The schema a command advertises, where it differs from the one it validates with.
     advertised: BTreeMap<String, Value>,
@@ -401,6 +384,9 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<LoadedPlugins, PluginError> {
     for slot in slots {
         let mut prepared = match slot {
             Slot::Failed(report) => {
+                loaded
+                    .artifact_digests
+                    .insert(report.id.clone(), failed_plugin_digest(&report.id));
                 loaded.instances.push(*report);
                 continue;
             }
@@ -481,6 +467,7 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<LoadedPlugins, PluginError> {
         loaded.live_packs.insert(id.clone(), prepared.live_packs);
         loaded.config_checks.extend(prepared.config_check);
         loaded.sweepers.extend(prepared.sweeper);
+        loaded.artifact_digests.insert(id, prepared.artifact_digest);
         loaded.instances.push(prepared.report);
     }
     Ok(loaded)
@@ -736,28 +723,20 @@ fn resolve(
                     false,
                 ));
             };
-            let manifest = Manifest::parse(&manifest, &format!("compiled:{id}"))
-                .map_err(|error| (error, false))?;
-            let files = AssetFiles::new(plugin.assets());
-            manifest
-                .validate_files(&files)
-                .map_err(|error| (error, manifest.is_http_mount()))?;
+            let (manifest, manifest_bytes, files) =
+                load_compiled_recorded(&id, &manifest, plugin.assets())?;
             Resolved {
                 manifest,
-                files: Arc::new(files),
+                manifest_bytes,
+                compiled_id: Some(id.clone()),
+                files,
                 compiled: Some(plugin),
                 source: format!("compiled:{id}"),
                 root: None,
             }
         }
         ResolvedSource::Directory { dir } => {
-            let manifest = Manifest::load(&dir).map_err(|error| (error, false))?;
-            let files = DirFiles::new(&dir).map_err(|error| {
-                (
-                    PluginError::not_found(&instance.id, error),
-                    manifest.is_http_mount(),
-                )
-            })?;
+            let (manifest, manifest_bytes, files) = load_directory_recorded(&instance.id, &dir)?;
             let relative = dir
                 .strip_prefix(std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
                 .map_or_else(
@@ -766,7 +745,9 @@ fn resolve(
                 );
             Resolved {
                 manifest,
-                files: Arc::new(files),
+                manifest_bytes,
+                compiled_id: None,
+                files,
                 compiled: None,
                 source: relative,
                 root: Some(dir),
@@ -936,6 +917,15 @@ fn prepare(
             .filter(|tool| tool.first_class)
             .map(|tool| tool.command.clone())
             .collect();
+        let artifact_digest = compute_mounted_plugin_digest(
+            &instance.id,
+            &resolved.manifest_bytes,
+            manifest,
+            files,
+            &built.report,
+            &built.commands,
+            &built.advertised,
+        )?;
         return Ok(Prepared {
             report: InstanceReport {
                 id: instance.id.clone(),
@@ -957,6 +947,7 @@ fn prepare(
                 status: Status::Loaded,
             },
             manifest: manifest.clone(),
+            artifact_digest,
             commands: built.commands,
             advertised: built.advertised,
             gate: built.gate,
@@ -1131,6 +1122,13 @@ fn prepare(
         .filter(|command| command.first_class && mcp_registered(command, served))
         .map(|command| command.name.clone())
         .collect();
+    let artifact_digest = compute_loaded_plugin_digest(
+        &instance.id,
+        resolved.compiled_id.as_deref(),
+        &resolved.manifest_bytes,
+        manifest,
+        files,
+    )?;
     Ok(Prepared {
         report: InstanceReport {
             id: instance.id.clone(),
@@ -1147,6 +1145,7 @@ fn prepare(
             status: Status::Loaded,
         },
         manifest: manifest.clone(),
+        artifact_digest,
         commands: definitions,
         advertised: BTreeMap::new(),
         gate,

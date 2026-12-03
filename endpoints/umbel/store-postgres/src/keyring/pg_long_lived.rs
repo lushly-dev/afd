@@ -388,13 +388,19 @@ pub(crate) fn check_prev_state_lookup_retirable_pg(
     keyring_admin: &PgAdminConnection,
     min_retention_ms: i64,
     expected_keyring: &PgKeyringIdentity,
+    authority: Option<&super::StateAuthorityProof>,
 ) -> Result<Option<PrevStateLookupIdentity>, StoreError> {
     if min_retention_ms < DEFAULT_STATE_LOOKUP_RETENTION_MS {
         return Err(StoreError::invalid(format!(
             "min_retention_ms ({min_retention_ms}) must be at least DEFAULT_STATE_LOOKUP_RETENTION_MS ({DEFAULT_STATE_LOOKUP_RETENTION_MS})"
         )));
     }
-    check_prev_state_lookup_retirable_impl(keyring_admin, min_retention_ms, expected_keyring)
+    check_prev_state_lookup_retirable_impl(
+        keyring_admin,
+        min_retention_ms,
+        expected_keyring,
+        authority,
+    )
 }
 
 /// Test-only pre-check variant allowing shorter retention windows before reindexing `usage_events`.
@@ -403,20 +409,28 @@ pub(crate) fn check_prev_state_lookup_retirable_pg_unchecked(
     keyring_admin: &PgAdminConnection,
     min_retention_ms: i64,
     expected_keyring: &PgKeyringIdentity,
+    authority: Option<&super::StateAuthorityProof>,
 ) -> Result<Option<PrevStateLookupIdentity>, StoreError> {
     if min_retention_ms < 0 {
         return Err(StoreError::invalid("min_retention_ms must not be negative"));
     }
-    check_prev_state_lookup_retirable_impl(keyring_admin, min_retention_ms, expected_keyring)
+    check_prev_state_lookup_retirable_impl(
+        keyring_admin,
+        min_retention_ms,
+        expected_keyring,
+        authority,
+    )
 }
 
 fn check_prev_state_lookup_retirable_impl(
     keyring_admin: &PgAdminConnection,
     min_retention_ms: i64,
     expected_keyring: &PgKeyringIdentity,
+    authority: Option<&super::StateAuthorityProof>,
 ) -> Result<Option<PrevStateLookupIdentity>, StoreError> {
     let client_mutex = Arc::clone(keyring_admin.client());
     let expected = expected_keyring.clone();
+    let auth_owned = authority.cloned();
     keyring_admin.runtime().block_on(async move {
         let mut client = client_mutex.lock().await;
         let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
@@ -436,6 +450,9 @@ fn check_prev_state_lookup_retirable_impl(
             return Err(StoreError::invalid(
                 "keyring_admin does not match the PgStateContext's keyring; refusing to retire state_lookup_prev",
             ));
+        }
+        if let Some(ref proof) = auth_owned {
+            super::pg_state_authority::assert_state_binding_proof_tx(&tx, proof).await?;
         }
         let Some(prev_row) = tx
             .query_opt(
@@ -502,6 +519,7 @@ pub(crate) fn retire_prev_state_lookup_pg(
     min_retention_ms: i64,
     expected_keyring: &PgKeyringIdentity,
     expected_prev: &PrevStateLookupIdentity,
+    authority: Option<&super::StateAuthorityProof>,
 ) -> Result<bool, StoreError> {
     if min_retention_ms < DEFAULT_STATE_LOOKUP_RETENTION_MS {
         return Err(StoreError::invalid(format!(
@@ -513,6 +531,7 @@ pub(crate) fn retire_prev_state_lookup_pg(
         min_retention_ms,
         expected_keyring,
         expected_prev,
+        authority,
     )
 }
 
@@ -524,6 +543,7 @@ pub(crate) fn retire_prev_state_lookup_pg_unchecked(
     min_retention_ms: i64,
     expected_keyring: &PgKeyringIdentity,
     expected_prev: &PrevStateLookupIdentity,
+    authority: Option<&super::StateAuthorityProof>,
 ) -> Result<bool, StoreError> {
     if min_retention_ms < 0 {
         return Err(StoreError::invalid("min_retention_ms must not be negative"));
@@ -533,6 +553,7 @@ pub(crate) fn retire_prev_state_lookup_pg_unchecked(
         min_retention_ms,
         expected_keyring,
         expected_prev,
+        authority,
     )
 }
 
@@ -541,10 +562,12 @@ fn retire_prev_state_lookup_pg_impl(
     min_retention_ms: i64,
     expected_keyring: &PgKeyringIdentity,
     expected_prev: &PrevStateLookupIdentity,
+    authority: Option<&super::StateAuthorityProof>,
 ) -> Result<bool, StoreError> {
     let client_mutex = Arc::clone(keyring_admin.client());
     let expected = expected_keyring.clone();
     let expected_prev_owned = expected_prev.clone();
+    let auth_owned = authority.cloned();
     keyring_admin.runtime().block_on(async move {
         let mut client = client_mutex.lock().await;
         let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
@@ -564,6 +587,9 @@ fn retire_prev_state_lookup_pg_impl(
             return Err(StoreError::invalid(
                 "keyring_admin does not match the PgStateContext's keyring; refusing to retire state_lookup_prev",
             ));
+        }
+        if let Some(ref proof) = auth_owned {
+            super::pg_state_authority::assert_state_binding_proof_tx(&tx, proof).await?;
         }
         let Some(prev_row) = tx
             .query_opt(

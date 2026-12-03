@@ -46,12 +46,14 @@ pub(super) async fn serve(
     // the workspace lock, before a client can ask for events. It runs before the runtime is busy
     // with any request, so blocking here is brief.
     host.repair_events()?;
-    match options.mode {
+    let result = match options.mode {
         Mode::Stdio => Box::pin(serve_stdio(host, options.metrics, signals)).await,
         Mode::Http { print_token } => {
             Box::pin(serve_http(host, print_token, options.metrics, signals, out)).await
         }
-    }
+    };
+    let _ = host.deregister_shared_instance();
+    result
 }
 
 /// Bind the metrics listener (D217) when one is asked for: after the transport's own checks and
@@ -96,14 +98,11 @@ async fn serve_stdio(
     signals: Signals,
 ) -> Result<(), HostError> {
     let metrics = bind_metrics(metrics).await?;
-    let mut server = Box::pin(host.mcp_server().serve_stdio());
     let mut exposition = Box::pin(exposition(host, metrics, std::future::pending()));
+    let mut stdio = Box::pin(host.serve_stdio_after_preflight(signals.wait()));
     tokio::select! {
-        result = &mut server => {
-            result.map_err(|message| start_failed("MCP stdio server", message))
-        }
+        result = &mut stdio => result,
         result = &mut exposition => result,
-        () = signals.wait() => Ok(()),
     }
 }
 
@@ -189,26 +188,155 @@ async fn serve_http(
     let until = |mut stopped: tokio::sync::watch::Receiver<bool>| async move {
         let _ = stopped.wait_for(|stop| *stop).await;
     };
-    let mut serving = Box::pin(server.serve(listener, until(stopped.clone())));
-    // The person listener beside it, stopped by the same signal; without one, never ending.
-    let mut page = Box::pin(async {
-        match person {
-            Some((server, listener, _, _)) => server.serve(listener, until(stopped.clone())).await,
-            None => std::future::pending().await,
+    let serving = server.serve(listener, until(stopped.clone()));
+    let page =
+        person.map(|(server, listener, _, _)| server.serve(listener, until(stopped.clone())));
+    let metrics_srv = metrics.map(|listener| {
+        let registry = host.metrics();
+        let stop_rx = until(stopped.clone());
+        async move {
+            crate::metrics::serve(listener, registry, stop_rx)
+                .await
+                .map_err(|error| start_failed("The metrics listener", error))
         }
     });
-    let mut exposition = Box::pin(exposition(host, metrics, until(stopped.clone())));
-    let interrupted = async {
-        signals.wait().await;
-        let _ = stop.send(true);
-        tokio::time::sleep(GRACE).await;
+    Box::pin(drive_http_listeners(
+        async move {
+            serving
+                .await
+                .map_err(|error| start_failed("The HTTP server", error))
+        },
+        page.map(|fut| async move {
+            fut.await
+                .map_err(|error| start_failed("The person page's server", error))
+        }),
+        metrics_srv,
+        signals.wait(),
+        stop,
+        GRACE,
+    ))
+    .await
+}
+
+/// Coordinate the main HTTP server, optional person-page server, optional metrics listener, and
+/// shutdown signal:
+/// - When any listener exits (with error or cleanly) or the signal fires, broadcast `stop = true`.
+/// - Drain all remaining active listeners up to `grace` so an idle sibling listener can never cut
+///   short the main HTTP server's in-flight drain, usage flush, and shared-deployment lease
+///   deregistration.
+/// - Always preserve any captured listener error (e.g., shared deployment lease loss), even if
+///   another listener hits `grace` during shutdown.
+async fn drive_http_listeners<S, P, M, Sig>(
+    serving: S,
+    page: Option<P>,
+    metrics: Option<M>,
+    signal: Sig,
+    stop: tokio::sync::watch::Sender<bool>,
+    grace: Duration,
+) -> Result<(), HostError>
+where
+    S: std::future::Future<Output = Result<(), HostError>>,
+    P: std::future::Future<Output = Result<(), HostError>>,
+    M: std::future::Future<Output = Result<(), HostError>>,
+    Sig: std::future::Future<Output = ()>,
+{
+    let mut serving = Box::pin(serving);
+    let mut page = page.map(Box::pin);
+    let mut metrics = metrics.map(Box::pin);
+
+    let mut serving_done: Option<Result<(), HostError>> = None;
+    let mut page_done: Option<Result<(), HostError>> =
+        if page.is_none() { Some(Ok(())) } else { None };
+    let mut metrics_done: Option<Result<(), HostError>> = if metrics.is_none() {
+        Some(Ok(()))
+    } else {
+        None
     };
+
     tokio::select! {
-        result = &mut serving => result.map_err(|error| start_failed("The HTTP server", error)),
-        result = &mut page => result.map_err(|error| start_failed("The person page's server", error)),
-        result = &mut exposition => result,
-        () = interrupted => Ok(()),
+        result = &mut serving => {
+            serving_done = Some(result);
+        }
+        result = async {
+            match page.as_mut() {
+                Some(fut) => fut.await,
+                None => std::future::pending().await,
+            }
+        } => {
+            page_done = Some(result);
+        }
+        result = async {
+            match metrics.as_mut() {
+                Some(fut) => fut.await,
+                None => std::future::pending().await,
+            }
+        } => {
+            metrics_done = Some(result);
+        }
+        () = signal => {}
     }
+    let _ = stop.send(true);
+
+    let serving_slot = std::sync::Mutex::new(serving_done);
+    let page_slot = std::sync::Mutex::new(page_done);
+    let metrics_slot = std::sync::Mutex::new(metrics_done);
+
+    let drain = async {
+        let s_fut = async {
+            if serving_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+            {
+                let r = serving.await;
+                *serving_slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
+            }
+        };
+        let p_fut = async {
+            if page_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+                && let Some(fut) = page
+            {
+                let r = fut.await;
+                *page_slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
+            }
+        };
+        let m_fut = async {
+            if metrics_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+                && let Some(fut) = metrics
+            {
+                let r = fut.await;
+                *metrics_slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
+            }
+        };
+        tokio::join!(s_fut, p_fut, m_fut);
+    };
+    let _ = tokio::time::timeout(grace, drain).await;
+
+    let s_res = serving_slot
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or(Ok(()));
+    let p_res = page_slot
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or(Ok(()));
+    let m_res = metrics_slot
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or(Ok(()));
+    s_res.and(p_res).and(m_res)
 }
 
 fn start_failed(what: &str, error: impl Display) -> HostError {
@@ -295,5 +423,65 @@ mod tests {
                 "{name} future is {size} bytes; keep inner serve futures boxed so Windows debug builds do not overflow the 1 MiB main thread stack"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn drive_http_listeners_exits_promptly_on_signal_and_drains_main_past_idle_sibling() {
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let mut stopped_page = stopped.clone();
+        let main_drained = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let md = std::sync::Arc::clone(&main_drained);
+
+        let started = tokio::time::Instant::now();
+        let res = drive_http_listeners(
+            async move {
+                let _ = stopped.wait_for(|v| *v).await;
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                md.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+            Some(async move {
+                // Idle person listener exits immediately on stop; MUST NOT cancel main drain!
+                let _ = stopped_page.wait_for(|v| *v).await;
+                Ok(())
+            }),
+            None::<std::future::Pending<Result<(), HostError>>>,
+            async { tokio::time::sleep(Duration::from_millis(10)).await },
+            stop,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert!(res.is_ok(), "clean shutdown must succeed: {res:?}");
+        assert!(
+            main_drained.load(std::sync::atomic::Ordering::SeqCst),
+            "main HTTP server must complete drain even when idle person listener stops first"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "clean shutdown must exit promptly without waiting for GRACE ({:?})",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn drive_http_listeners_preserves_http_error_even_if_sibling_hits_grace_timeout() {
+        let (stop, _stopped) = tokio::sync::watch::channel(false);
+        let res = drive_http_listeners(
+            async { Err(start_failed("The HTTP server", "shared lease lost")) },
+            Some(async {
+                // Sibling hangs past grace timeout.
+                std::future::pending::<Result<(), HostError>>().await
+            }),
+            None::<std::future::Pending<Result<(), HostError>>>,
+            std::future::pending::<()>(),
+            stop,
+            Duration::from_millis(30),
+        )
+        .await;
+        let err = res.expect_err("main HTTP lease-loss error MUST be preserved across grace");
+        assert!(
+            err.message().contains("shared lease lost"),
+            "unexpected error: {err:?}"
+        );
     }
 }

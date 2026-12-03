@@ -54,6 +54,7 @@ impl SourceSpec {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompiledCatalog {
     manifests: BTreeMap<String, String>,
+    assets: BTreeMap<String, &'static [super::Asset]>,
 }
 
 impl CompiledCatalog {
@@ -66,6 +67,20 @@ impl CompiledCatalog {
     #[must_use]
     pub fn with(mut self, id: impl Into<String>, manifest: impl Into<String>) -> Self {
         self.manifests.insert(id.into(), manifest.into());
+        self
+    }
+
+    /// Add the compiled plugin `id` with its embedded manifest and embedded static assets.
+    #[must_use]
+    pub fn with_assets(
+        mut self,
+        id: impl Into<String>,
+        manifest: impl Into<String>,
+        assets: &'static [super::Asset],
+    ) -> Self {
+        let id = id.into();
+        self.manifests.insert(id.clone(), manifest.into());
+        self.assets.insert(id, assets);
         self
     }
 
@@ -82,6 +97,11 @@ impl CompiledCatalog {
     /// The ids of the compiled plugins, sorted.
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.manifests.keys().map(String::as_str)
+    }
+
+    /// The embedded static assets of `id` (empty slice if none were registered).
+    pub fn assets(&self, id: &str) -> &'static [super::Asset] {
+        self.assets.get(id).copied().unwrap_or(&[])
     }
 }
 

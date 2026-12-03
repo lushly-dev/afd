@@ -50,6 +50,7 @@ use crate::auth::caller::{CallerBook, CallerSlot};
 use crate::auth::gateway::{self, GatewayVerifier, Refusal, Rule};
 use crate::host::HostError;
 use crate::shared::SharedError;
+use crate::surfaces::lifecycle::{ActiveDispatches, attach_task_guard, http_admission_middleware};
 use crate::workspace::{Workspace, WorkspaceError};
 
 /// A body for a response the gateway layer makes itself.
@@ -282,6 +283,7 @@ fn authorization(
 /// `WORKSPACE_CONFIG_INVALID` naming `auth.gateway.keys` when the pinned key set cannot be used,
 /// `http.allowed_hosts` when it is empty, or `mcp.first_class_tools`; the errors of opening
 /// `state/shared/limits.sqlite3` and reading `state/keys/limits.key`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn router(
     server: &McpServer,
     workspace: &Workspace,
@@ -289,15 +291,20 @@ pub(crate) fn router(
     environment: &crate::auth::fetch::AuthEnvironment,
     clock: Option<&Arc<dyn afd::Clock>>,
     observer: Arc<crate::usage::observe::Observer>,
-) -> Result<Router, HostError> {
+    overrides: &crate::backends::state::BackendStateOverrides,
+    active: &Arc<ActiveDispatches>,
+) -> Result<(Router, McpServer), HostError> {
     let config = workspace.config();
     let lock_timeout = std::time::Duration::from_millis(config.store.lock_timeout_ms);
-    let nonces: Arc<dyn crate::shared::nonces::NonceStore> =
-        Arc::new(crate::shared::nonces::SqliteNonces::new(
-            &workspace.layout().nonces_store(),
-            config.store.lock_timeout_ms,
-        ));
-    let verifier = GatewayVerifier::from_config(config, workspace.root(), environment, nonces)?;
+    let nonces = overrides.nonces_for(workspace);
+    let verifier = GatewayVerifier::from_config_with_overrides(
+        config,
+        workspace.root(),
+        environment,
+        nonces,
+        overrides.gateway_keys.clone(),
+        overrides.shared_clock.clone(),
+    )?;
     // As in mode `oauth`: only the configured public names, never an empty list.
     if config.http.allowed_hosts.is_empty() {
         return Err(super::not_served(
@@ -321,9 +328,19 @@ pub(crate) fn router(
     // The check and the service from one authorized server, so the check decides exactly the
     // credentials the service accepts.
     // Tasks in the shared store (section 12.2); a gateway caller's task ends with its assertion
-    // (step 8's amendment).
-    let authorized = crate::shared::tasks::serve(server.clone(), workspace, policy, clock)?
-        .with_authorization(authorization.clone());
+    // (step 8's amendment), and every runner holds a lifecycle guard from `active`.
+    let authorized = attach_task_guard(
+        crate::shared::tasks::serve(
+            server.clone(),
+            workspace,
+            policy,
+            clock,
+            overrides.tasks(),
+            overrides.shared_clock.clone(),
+        )?
+        .with_authorization(authorization.clone()),
+        active,
+    );
     let check = authorized
         .pre_dispatch_check()
         .map_err(super::invalid_surface)?
@@ -331,11 +348,7 @@ pub(crate) fn router(
     let service = authorized
         .try_streamable_http_service(options)
         .map_err(super::invalid_surface)?;
-    let limits: Arc<dyn crate::shared::limits::LimitStore> =
-        Arc::new(crate::shared::limits::SqliteLimits::open(
-            &workspace.layout().limits_store(),
-            config.store.lock_timeout_ms,
-        )?);
+    let limits = overrides.limits_for(workspace)?;
     // Layer 6, between the gateway layer and the service.
     let gated = layers::TokenGate::new(
         service,
@@ -373,12 +386,13 @@ pub(crate) fn router(
         let slot = CallerSlot::default();
         request.extensions_mut().insert(slot.clone());
         let entry = book.enter(slot.clone());
-        // Usage (section 12.1), on the MCP path.
-        let watch = at_path.then(|| observer.begin(&mut request)).flatten();
+        let observer = Arc::clone(&observer);
         async move {
             if !at_path {
                 return Ok::<Response, Infallible>(StatusCode::NOT_FOUND.into_response());
             }
+            // Usage (section 12.1), on the MCP path.
+            let watch = observer.begin(&mut request).await;
             let response = match service.oneshot(request).await {
                 Ok(response) => response.map(Body::new),
                 Err(never) => match never {},
@@ -409,14 +423,21 @@ pub(crate) fn router(
         config.http.public_url.as_deref().unwrap_or_default()
     );
     // `layer` wraps what is already there, so the last one added is the outermost.
-    Ok(Router::new()
-        .route("/health", get(super::health))
-        .fallback_service(mcp)
-        .layer(from_fn_with_state(ip, limit_ip_unless_pinned))
-        .layer(from_fn_with_state(
-            super::max_body_bytes(workspace),
-            layers::cap_body,
-        )))
+    Ok((
+        Router::new()
+            .route("/health", get(super::health))
+            .fallback_service(mcp)
+            .layer(from_fn_with_state(ip, limit_ip_unless_pinned))
+            .layer(from_fn_with_state(
+                super::max_body_bytes(workspace),
+                layers::cap_body,
+            ))
+            .layer(from_fn_with_state(
+                Arc::clone(active),
+                http_admission_middleware,
+            )),
+        authorized,
+    ))
 }
 
 #[cfg(test)]

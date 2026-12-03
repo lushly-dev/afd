@@ -135,6 +135,7 @@ impl SqliteUsage {
         create: bool,
         work: impl FnOnce(&mut Connection) -> StateResult<T>,
     ) -> StateResult<Option<T>> {
+        let _move_guard = super::acquire_sqlite_write_guard(&self.path, STORE)?;
         let mut guard = self
             .connection
             .lock()
@@ -223,6 +224,232 @@ impl SqliteUsage {
             }
         }
         Ok(conn)
+    }
+
+    /// Export all usage event `(seq, record)` pairs (in `seq ASC` order) and drop buckets
+    /// `(minute_ms, count)` (in `minute_ms ASC` order) for `store-move --state`.
+    ///
+    /// # Errors
+    /// [`StateError`] on SQLite read or JSON parse failure.
+    #[allow(clippy::type_complexity)]
+    pub fn export_all(&self) -> StateResult<(Vec<(i64, Value)>, Vec<(i64, i64)>)> {
+        check_blocking(STORE)?;
+        if !self.path.exists() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let conn = super::open_readonly(STORE, &self.path, self.lock_timeout_ms)?;
+        Self::export_from_conn(&conn)
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn export_from_conn(
+        conn: &Connection,
+    ) -> StateResult<(Vec<(i64, Value)>, Vec<(i64, i64)>)> {
+        let version = super::read_user_version(STORE, conn)?;
+        let has_usage = super::table_exists(STORE, conn, "usage")?;
+        let has_drops = super::table_exists(STORE, conn, "drops")?;
+        match (version, has_usage, has_drops) {
+            (0, false, false) => {
+                super::ensure_empty_v0(STORE, conn)?;
+                return Ok((Vec::new(), Vec::new()));
+            }
+            (SCHEMA_VERSION, true, true) => {
+                super::ensure_exact_schema(
+                    STORE,
+                    conn,
+                    &[
+                        (
+                            "usage",
+                            &[
+                                "seq",
+                                "id",
+                                "at_ms",
+                                "principal",
+                                "actor",
+                                "method",
+                                "task",
+                                "command",
+                                "record",
+                            ],
+                        ),
+                        ("drops", &["minute_ms", "count"]),
+                    ],
+                    &[],
+                )?;
+            }
+            (0, _, _) | (SCHEMA_VERSION, _, _) => {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "inconsistent usage schema (version {version}, usage={has_usage}, drops={has_drops})"
+                    ),
+                });
+            }
+            (other, _, _) => {
+                return Err(state_failed(
+                    STORE,
+                    format!(
+                        "the store has schema version {other}; this host reads {SCHEMA_VERSION}"
+                    ),
+                ));
+            }
+        }
+        let mut u_stmt = conn
+            .prepare(
+                "SELECT seq, id, at_ms, principal, actor, method, task, command, record \
+                 FROM usage ORDER BY seq ASC",
+            )
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        struct ExportedUsageRow {
+            seq: i64,
+            id: String,
+            at_ms: i64,
+            principal: Option<String>,
+            actor: Option<String>,
+            method: String,
+            task: Option<String>,
+            command: Option<String>,
+            raw: String,
+        }
+        let raw_rows = u_stmt
+            .query_map([], |row| {
+                Ok(ExportedUsageRow {
+                    seq: row.get(0)?,
+                    id: row.get(1)?,
+                    at_ms: row.get(2)?,
+                    principal: row.get(3)?,
+                    actor: row.get(4)?,
+                    method: row.get(5)?,
+                    task: row.get(6)?,
+                    command: row.get(7)?,
+                    raw: row.get(8)?,
+                })
+            })
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        let mut records = Vec::new();
+        for row in raw_rows {
+            let row = row.map_err(|e| map_sql_state(STORE, &e))?;
+            let val: Value = serde_json::from_str(&row.raw).map_err(|e| StateError::Corrupt {
+                store: STORE,
+                message: format!("malformed usage record JSON: {e}"),
+            })?;
+            // Verify every indexed filter column agrees with the JSON body so moving to
+            // PostgreSQL (which indexes from the body) can never change principal/task/time
+            // visibility or silently accept tampered rows.
+            if text(&val, "id") != Some(row.id.as_str()) {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "usage row seq {} column `id` disagrees with record body",
+                        row.seq
+                    ),
+                });
+            }
+            if at_ms(&val) != Some(row.at_ms) {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "usage row seq {} column `at_ms` disagrees with record body",
+                        row.seq
+                    ),
+                });
+            }
+            if text(&val, "principal") != row.principal.as_deref() {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "usage row seq {} column `principal` disagrees with record body",
+                        row.seq
+                    ),
+                });
+            }
+            if text(&val, "actor") != row.actor.as_deref() {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "usage row seq {} column `actor` disagrees with record body",
+                        row.seq
+                    ),
+                });
+            }
+            if text(&val, "method") != Some(row.method.as_str()) {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "usage row seq {} column `method` disagrees with record body",
+                        row.seq
+                    ),
+                });
+            }
+            if text(&val, "task") != row.task.as_deref() {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "usage row seq {} column `task` disagrees with record body",
+                        row.seq
+                    ),
+                });
+            }
+            if text(&val, "command") != row.command.as_deref() {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "usage row seq {} column `command` disagrees with record body",
+                        row.seq
+                    ),
+                });
+            }
+            records.push((row.seq, val));
+        }
+        let mut d_stmt = conn
+            .prepare("SELECT minute_ms, count FROM drops ORDER BY minute_ms ASC")
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        let drops: Vec<(i64, i64)> = d_stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| map_sql_state(STORE, &e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| map_sql_state(STORE, &e))?;
+        Ok((records, drops))
+    }
+
+    /// Export SQLite's `sqlite_sequence` high-water `seq` for `usage` (falling back to `MAX(seq)`
+    /// or `0` if empty/absent) so `store-move --state` preserves previously issued sequence numbers
+    /// even after retention has pruned the tail.
+    ///
+    /// # Errors
+    /// [`StateError`] on SQLite read failure.
+    pub fn export_high_water_seq(&self) -> StateResult<i64> {
+        check_blocking(STORE)?;
+        if !self.path.exists() {
+            return Ok(0);
+        }
+        let conn = super::open_readonly(STORE, &self.path, self.lock_timeout_ms)?;
+        Self::export_high_water_seq_from_conn(&conn)
+    }
+
+    pub(crate) fn export_high_water_seq_from_conn(conn: &Connection) -> StateResult<i64> {
+        let from_seq = if super::table_exists(STORE, conn, "sqlite_sequence")? {
+            conn.query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'usage'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| map_sql_state(STORE, &e))?
+            .unwrap_or(0)
+        } else {
+            0
+        };
+        let from_table = if super::table_exists(STORE, conn, "usage")? {
+            conn.query_row("SELECT MAX(seq) FROM usage", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .map_err(|e| map_sql_state(STORE, &e))?
+            .unwrap_or(0)
+        } else {
+            0
+        };
+        Ok(from_seq.max(from_table))
     }
 }
 

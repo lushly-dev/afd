@@ -10,7 +10,7 @@ use umbel_store::state::{
     UsageStore,
 };
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::error::map_pg_error;
 use crate::seal::{LookupDomain, PaddingBucket, encode_hex, lookup_value};
 use crate::tx::{
     AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
@@ -691,12 +691,11 @@ impl UsageStore for PgUsageStore {
         }
 
         let res: Result<(), StoreError> = {
-            let inner = self.ctx.pool().inner().clone();
             let s = self.ctx.schema().as_str().to_owned();
             let ctx_bg = self.ctx.clone();
             let lock_ids: BTreeSet<String> = prepared.iter().map(|p| p.id.clone()).collect();
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
                 let epoch = head.current_epoch;
@@ -909,11 +908,10 @@ impl UsageStore for PgUsageStore {
             let (cur_lk, prev_lk) = self.ctx.state_lookup_keys_consistent()?;
             let (_, candidates) =
                 state_key_candidates(&cur_lk, prev_lk.as_ref(), LookupDomain::UsageTask, &raw_key);
-            let inner = self.ctx.pool().inner().clone();
             let s = self.ctx.schema().as_str().to_owned();
             let ctx_bg = self.ctx.clone();
             self.ctx.pool().runtime().block_on(async move {
-                let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+                let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                 let rows = tx
                     .query(
@@ -979,12 +977,11 @@ impl UsageStore for PgUsageStore {
         let keep_from_ms = query.keep_from_ms;
         let limit = query.limit;
         let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
 
         let res: Result<UsagePage, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
             let head = read_state_head(&tx, ctx_bg.schema()).await?;
 
@@ -1071,11 +1068,10 @@ impl UsageStore for PgUsageStore {
 
     fn dropped(&self, keep_from_ms: i64) -> StateResult<u64> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
-        let inner = self.ctx.pool().inner().clone();
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
         let res: Result<u64, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
             let rows = tx
                 .query(
@@ -1102,10 +1098,9 @@ impl UsageStore for PgUsageStore {
 
     fn purge(&self, keep_from_ms: i64) -> StateResult<u64> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
-        let inner = self.ctx.pool().inner().clone();
         let ctx_bg = self.ctx.clone();
         let res: Result<u64, StoreError> = self.ctx.pool().runtime().block_on(async move {
-            let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let removed = purge_in_tx(&tx, &ctx_bg, keep_from_ms).await?;
             tx.commit().await.map_err(|e| map_pg_error(&e))?;

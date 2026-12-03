@@ -99,7 +99,7 @@ impl UmbelRelay {
             .service
             .binding_of(call)
             .ok_or_else(crate::shared::read_limit::store_failed)?;
-        let now = self.service.now();
+        let now = self.service.now().await?;
         let found: Vec<_> = self
             .service
             .for_call(&call.command, &call.input_digest)
@@ -114,16 +114,19 @@ impl UmbelRelay {
         // A decided decision first, newest first, so a newer pending one never hides it. Spent
         // already (an identical call won it, here or on another process): look further.
         for decision in &found {
-            let answer = match decision.status {
-                Status::Approved => PendingListOutcome::Approved {
-                    decision_id: decision.id.clone(),
-                },
-                Status::Declined => PendingListOutcome::Declined,
+            let (answer, deadline) = match decision.status {
+                Status::Approved => (
+                    PendingListOutcome::Approved {
+                        decision_id: decision.id.clone(),
+                    },
+                    Some(decision.expires_ms),
+                ),
+                Status::Declined => (PendingListOutcome::Declined, None),
                 Status::Pending => continue,
             };
             let spent = self
                 .service
-                .spend(&decision.id)
+                .spend(&decision.id, deadline)
                 .await
                 .map_err(|error| super::service::store_failure(&error))?;
             if spent {
@@ -248,7 +251,10 @@ impl HumanRelay for UmbelRelay {
             return RelayOutcome::Invalid;
         }
         // Decided and unexpired: an expired decision, decided or not, is asked again.
-        if !decision.live(self.service.now()) {
+        let Ok(now) = self.service.now().await else {
+            return RelayOutcome::Invalid;
+        };
+        if !decision.live(now) {
             return RelayOutcome::Invalid;
         }
         match decision.status {
@@ -256,7 +262,11 @@ impl HumanRelay for UmbelRelay {
                 .prompt(&decision, call)
                 .map_or(RelayOutcome::Invalid, RelayOutcome::Pending),
             Status::Declined => RelayOutcome::Declined,
-            Status::Approved => match self.service.spend(&decision.id).await {
+            Status::Approved => match self
+                .service
+                .spend(&decision.id, Some(decision.expires_ms))
+                .await
+            {
                 Ok(true) => RelayOutcome::Approved {
                     decision_id: decision.id,
                 },

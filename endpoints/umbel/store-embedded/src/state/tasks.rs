@@ -326,6 +326,7 @@ impl SqliteTasks {
 
     fn with<T>(&self, work: impl FnOnce(&mut Connection) -> StateResult<T>) -> StateResult<T> {
         check_blocking(STORE)?;
+        let _move_guard = super::acquire_sqlite_write_guard(&self.path, STORE)?;
         let mut guard = self
             .connection
             .lock()
@@ -515,6 +516,160 @@ fn settle(
     read(connection, &row.id, &row.owner_digest)
 }
 
+impl SqliteTasks {
+    /// Export all task rows sorted by `id` for `store-move --state`.
+    /// Returns empty when the file does not exist yet.
+    ///
+    /// # Errors
+    /// [`StateError`] on SQLite read failure.
+    pub fn export_all(&self) -> StateResult<Vec<TaskRecord>> {
+        check_blocking(STORE)?;
+        if !self.path.exists() {
+            return Ok(Vec::new());
+        }
+        let connection = super::open_readonly(STORE, &self.path, self.lock_timeout_ms)?;
+        Self::export_from_conn(&connection)
+    }
+
+    pub(crate) fn export_from_conn(connection: &Connection) -> StateResult<Vec<TaskRecord>> {
+        let version = super::read_user_version(STORE, connection)?;
+        let has_tasks3 = super::table_exists(STORE, connection, "tasks3")?;
+        match (version, has_tasks3) {
+            (0 | 1 | 2 | SCHEMA_VERSION, true) => {
+                // `tasks3` is present (including the documented mixed-version case where an older
+                // host stamped `user_version` 1 or 2 after migration to v3): refuse any unexpected
+                // tables/objects (including unmigrated legacy `tasks`/`tasks2` tables) before
+                // exporting `tasks3` so cleanup never deletes unverified data.
+                super::ensure_exact_schema(
+                    STORE,
+                    connection,
+                    &[(
+                        "tasks3",
+                        &[
+                            "id",
+                            "owner_key",
+                            "owner_json",
+                            "command",
+                            "space",
+                            "readers",
+                            "mutation",
+                            "status",
+                            "status_message",
+                            "created_ms",
+                            "updated_ms",
+                            "ttl_ms",
+                            "expires_ms",
+                            "poll_ms",
+                            "cancel_requested",
+                            "lease_process",
+                            "lease_until_ms",
+                            "result",
+                            "error",
+                        ],
+                    )],
+                    &["tasks2", "tasks"],
+                )?;
+            }
+            (0, false) => {
+                super::ensure_empty_v0(STORE, connection)?;
+                return Ok(Vec::new());
+            }
+            (1 | 2, false) => {
+                // Pre-v3 task schemas drop legacy rows upon open, ONLY if the database matches
+                // the exact recognized legacy `tasks` (v1) or `tasks2` (v2, or v1 rewound over v2)
+                // table layout including column types, nullability, PK, and `hidden == 0`, with
+                // zero unrelated user objects (Astra B6 / Opus I1).
+                const LEGACY_TASKS_DEFS: &[(&str, &str, bool, bool)] = &[
+                    ("id", "TEXT", true, true),
+                    ("owner_key", "TEXT", true, false),
+                    ("owner_json", "TEXT", true, false),
+                    ("command", "TEXT", true, false),
+                    ("space", "TEXT", true, false),
+                    ("mutation", "INTEGER", true, false),
+                    ("status", "TEXT", true, false),
+                    ("status_message", "TEXT", false, false),
+                    ("created_ms", "INTEGER", true, false),
+                    ("updated_ms", "INTEGER", true, false),
+                    ("ttl_ms", "INTEGER", true, false),
+                    ("expires_ms", "INTEGER", true, false),
+                    ("content_until_ms", "INTEGER", true, false),
+                    ("poll_ms", "INTEGER", true, false),
+                    ("cancel_requested", "INTEGER", true, false),
+                    ("lease_process", "TEXT", false, false),
+                    ("lease_until_ms", "INTEGER", false, false),
+                    ("result", "TEXT", false, false),
+                    ("error", "TEXT", false, false),
+                ];
+                let col_names: Vec<&str> = LEGACY_TASKS_DEFS.iter().map(|(n, ..)| *n).collect();
+                let has_tasks2 = super::table_exists(STORE, connection, "tasks2")?;
+                if has_tasks2 {
+                    super::ensure_exact_schema(
+                        STORE,
+                        connection,
+                        &[("tasks2", col_names.as_slice())],
+                        &["tasks"],
+                    )?;
+                    super::ensure_exact_legacy_column_defs(
+                        STORE,
+                        connection,
+                        "tasks2",
+                        LEGACY_TASKS_DEFS,
+                    )?;
+                } else if version == 1 {
+                    super::ensure_exact_schema(
+                        STORE,
+                        connection,
+                        &[("tasks", col_names.as_slice())],
+                        &[],
+                    )?;
+                    super::ensure_exact_legacy_column_defs(
+                        STORE,
+                        connection,
+                        "tasks",
+                        LEGACY_TASKS_DEFS,
+                    )?;
+                } else {
+                    return Err(StateError::Corrupt {
+                        store: STORE,
+                        message: format!(
+                            "version-{version} tasks database without tasks2 or tasks3 has unrecognized schema"
+                        ),
+                    });
+                }
+                return Ok(Vec::new());
+            }
+            (SCHEMA_VERSION, false) => {
+                return Err(StateError::Corrupt {
+                    store: STORE,
+                    message: format!(
+                        "inconsistent tasks schema (version {version}, tasks3={has_tasks3})"
+                    ),
+                });
+            }
+            (other, _) => {
+                return Err(state_failed(
+                    STORE,
+                    format!(
+                        "the store has schema version {other}; this host reads {SCHEMA_VERSION}"
+                    ),
+                ));
+            }
+        }
+        let mut stmt = connection
+            .prepare(
+                "SELECT id, owner_key, owner_json, command, space, readers, mutation, status,
+                        status_message, created_ms, updated_ms, ttl_ms, expires_ms, poll_ms,
+                        cancel_requested, lease_process, lease_until_ms, result, error
+                 FROM tasks3 ORDER BY id ASC",
+            )
+            .map_err(|e| sql(&e))?;
+        stmt.query_map([], read_row)
+            .map_err(|e| sql(&e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| sql(&e))
+    }
+}
+
 impl TaskStore for SqliteTasks {
     fn create(
         &self,
@@ -635,11 +790,12 @@ impl TaskStore for SqliteTasks {
         clock: TaskClock<'_>,
     ) -> StateResult<bool> {
         self.with(|connection| {
-            // Read before the write lock is waited for, as the host always did.
-            let now_ms = clock();
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|error| sql(&error))?;
+            // Sample `clock` once the SQLite write lock (`BEGIN IMMEDIATE`) is held so tasks that
+            // expire while waiting for another writer are purged consistently with PostgreSQL.
+            let now_ms = clock();
             let Some(row) = read(&transaction, id, owner_digest)? else {
                 return Ok(false);
             };

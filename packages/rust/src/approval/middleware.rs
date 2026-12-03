@@ -549,10 +549,10 @@ struct Accepted {
 }
 
 impl Gate {
-    fn clock(&self) -> &dyn Clock {
+    pub(crate) async fn clock_now(&self) -> i64 {
         match &self.options.clock {
-            Some(clock) => clock.as_ref(),
-            None => &SYSTEM_CLOCK,
+            Some(clock) => crate::clock::read_clock(clock).await,
+            None => SYSTEM_CLOCK.now(),
         }
     }
 
@@ -707,7 +707,7 @@ impl Gate {
             return next(context).await;
         }
 
-        let now = self.clock().now();
+        let now = self.clock_now().await;
         // No token, relay or form answer can bind an input with no canonical JSON. A call is held
         // only by a policy that gates it, so `verified` was computed.
         let Some(Ok(input_binding)) = verified else {

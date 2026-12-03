@@ -124,7 +124,11 @@ impl CommandHandler for Handler {
             let workspace = Arc::clone(&self.workspace);
             let service_for_server = Arc::clone(service);
             let server = match crate::store::store_blocking(move || {
-                crate::surfaces::http::local_person_server(&workspace, &service_for_server)
+                crate::surfaces::http::local_person_server(
+                    &workspace,
+                    &service_for_server,
+                    &crate::backends::state::BackendStateOverrides::default(),
+                )
             })
             .await
             {

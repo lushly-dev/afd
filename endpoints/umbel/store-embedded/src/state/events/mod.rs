@@ -37,7 +37,7 @@ use umbel_store::state::{
 };
 
 pub use check::StreamsCheck;
-pub use journal::{JournalStats, SegmentInfo, parse_segment_name};
+pub use journal::{JournalStats, SegmentInfo, parse_pending_name, parse_segment_name};
 
 use super::{check_blocking, valid_space};
 use journal::SegmentedJournal;
@@ -392,6 +392,19 @@ impl FileEventLog {
     #[must_use]
     pub fn check_streams(&self, spaces: &[String], journal_readable: bool) -> StreamsCheck {
         check::check_streams(self, spaces, journal_readable)
+    }
+
+    /// Catch up pending space projections while the caller already holds the exclusive
+    /// `store-move --state` workspace and move locks (`state/state-move.json` present).
+    ///
+    /// # Errors
+    /// [`StateError`] on invalid space name or projection I/O / corruption error.
+    pub fn catch_up_pending_for_state_move(&self, spaces: &[String]) -> StateResult<()> {
+        check_blocking(STORE)?;
+        for space in spaces {
+            valid_space(space)?;
+        }
+        Ok(self.catch_up_all_pending_inner(spaces, true)?)
     }
 
     fn checked(space: &str) -> StateResult<()> {

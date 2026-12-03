@@ -96,24 +96,14 @@ use std::sync::Arc;
 /// Streamable HTTP callers can use [`McpHttpService`] without naming `rmcp` types.
 pub use rmcp;
 
-use rmcp::model::{
-    CacheScope, CallToolRequestParams, CallToolResponse, CancelTaskParams, CustomRequest,
-    CustomResult, DiscoverResult, GetSkillRequestParams, GetSkillResult, GetTaskParams,
-    GetTaskResult, InitializeRequestParams, InitializeResult, ListResourceTemplatesResult,
-    ListResourcesResult, ListSkillsResult, ListToolsResult, MetaObject, PaginatedRequestParams,
-    ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
-    ReadResourceResponse, ResourcesCapability, ServerCapabilities, ServerConfig, Tool,
-    ToolsCapability, UpdateTaskParams,
-};
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
-use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
+use rmcp::{ErrorData, RoleServer, ServiceExt};
 use serde_json::{json, Value};
 
 use crate::commands::{ToolSurface, Visibility};
-use crate::context_fields::AFD_CONTEXT_FIELDS_META_KEY;
 use crate::contexts::{ContextConfig, ContextScope, ContextStack, AFD_CONTEXT_META_KEY};
 use crate::{
     with_context_defaults, Actor, ActorKind, Clock, CommandContext, CommandDefinition,
@@ -137,6 +127,7 @@ mod authz;
 pub mod confirmations;
 pub mod context_hook;
 mod encoding;
+mod handler;
 pub mod human_relay;
 mod instance_state;
 mod meta_argument;
@@ -208,9 +199,55 @@ struct Inner {
     /// The task store, options and running tasks (`spec/tasks.md`), shared
     /// by every clone.
     tasks: Arc<tasks::TaskRuntime>,
+    /// Optional clock dedicated to MCP task lifecycle/TTL checks (`McpServer::with_task_clock`),
+    /// leaving `context_defaults.clock` untouched for inline tool calls and journal recording.
+    task_clock: Option<Arc<dyn Clock>>,
+    /// Stacked lifecycle guard factories for spawned background tasks (`McpServer::with_task_guard`).
+    task_guards: Vec<TaskGuardFactory>,
+    /// Stacked lifecycle guard factories for incoming MCP `ServerHandler` requests when no guard
+    /// is already scoped on the current Tokio task (for example across `StreamableHttpService`'s
+    /// internal `tokio::spawn` boundary).
+    request_guards: Vec<TaskGuardFactory>,
+    /// Stacked serving guard factories invoked by [`McpServer::serve_stdio`],
+    /// [`McpServer::try_streamable_http_service`], every guarded `ServerHandler` request, and
+    /// background task admission ([`McpServer::with_serve_guard`]).
+    serve_guards: Vec<ServeGuardFactory>,
     /// Server-level default per-command deadline in milliseconds (`spec/execution-controls.md`).
     /// Default: `Some(30_000)`; `None` disables the default deadline.
     default_timeout_ms: Option<u64>,
+}
+
+type TaskGuardFactory = Arc<dyn Fn() -> Option<Box<dyn std::any::Any + Send + Sync>> + Send + Sync>;
+type ServeGuardFactory =
+    Arc<dyn Fn() -> Result<Box<dyn std::any::Any + Send + Sync>, String> + Send + Sync>;
+
+tokio::task_local! {
+    /// Task-local lifecycle guard active on the current Tokio task (installed by
+    /// [`scope_lifecycle_guard`] and by the MCP background task runner for the entire execution
+    /// including middleware, handlers, and journal recording).
+    static CURRENT_LIFECYCLE_GUARD: Arc<dyn std::any::Any + Send + Sync>;
+}
+
+/// Clone the lifecycle guard currently scoped on this Tokio task, if any.
+///
+/// Embedders that offload work onto a blocking thread pool or a spawned helper task can capture
+/// this handle so shutdown/deregistration waits until the offloaded worker exits even if the
+/// originating async future is cancelled or aborted.
+#[must_use]
+pub fn current_lifecycle_guard() -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+    CURRENT_LIFECYCLE_GUARD.try_with(Arc::clone).ok()
+}
+
+/// Run `future` with `guard` installed as [`current_lifecycle_guard`] when `Some`.
+pub async fn scope_lifecycle_guard<F: std::future::Future>(
+    guard: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    future: F,
+) -> F::Output {
+    let future = Box::pin(future);
+    match guard {
+        Some(guard) => CURRENT_LIFECYCLE_GUARD.scope(guard, future).await,
+        None => future.await,
+    }
 }
 
 /// An MCP server for the MCP-exposed commands of a [`CommandRegistry`].
@@ -226,6 +263,10 @@ pub struct McpServer {
     /// This connection's id: the idempotency step keeps an anonymous connection's keys apart
     /// from every other's (`spec/idempotency.md`, S3). Shared by clones, as the session is.
     connection: Arc<str>,
+    /// Connection-lifetime serving guard pinned on first guarded request of a non-HTTP transport
+    /// (`rmcp::ServiceExt::serve`) so idle connected transports retain the host serving guard
+    /// until disconnect. Fresh per [`Self::for_new_connection`].
+    connection_guard: Arc<std::sync::Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>>,
 }
 
 impl McpServer {
@@ -264,10 +305,15 @@ impl McpServer {
                 trusted_transport: false,
                 serves_http: false,
                 tasks: Arc::new(tasks::TaskRuntime::default()),
+                task_clock: None,
+                task_guards: Vec::new(),
+                request_guards: Vec::new(),
+                serve_guards: Vec::new(),
                 default_timeout_ms: Some(crate::DEFAULT_COMMAND_TIMEOUT_MS),
             }),
             session: Some(ContextStack::new()),
             connection: new_connection_id(),
+            connection_guard: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -297,6 +343,10 @@ impl McpServer {
             trusted_transport: shared.trusted_transport,
             serves_http: shared.serves_http,
             tasks: Arc::clone(&shared.tasks),
+            task_clock: shared.task_clock.clone(),
+            task_guards: shared.task_guards.clone(),
+            request_guards: shared.request_guards.clone(),
+            serve_guards: shared.serve_guards.clone(),
             default_timeout_ms: shared.default_timeout_ms,
         });
         change(&mut inner);
@@ -304,6 +354,7 @@ impl McpServer {
             inner: Arc::new(inner),
             session: self.session,
             connection: self.connection,
+            connection_guard: self.connection_guard,
         }
     }
 
@@ -512,6 +563,15 @@ impl McpServer {
         self.with(|inner| inner.context_defaults.clock = Some(clock))
     }
 
+    /// The clock MCP tasks (`tasks/get`, `tasks/list`, `tasks/cancel`, and background task
+    /// expiry/TTL checks) are timed by, without changing the command context clock used by
+    /// inline tool calls and journal recording ([`Self::with_clock`]). Defaults to the server's
+    /// [`Self::with_clock`] (or [`SYSTEM_CLOCK`](crate::SYSTEM_CLOCK)).
+    pub fn with_task_clock(self, clock: impl Clock + 'static) -> Self {
+        let clock: Arc<dyn Clock> = Arc::new(clock);
+        self.with(|inner| inner.task_clock = Some(clock))
+    }
+
     /// The random source on every tool call's context. Default:
     /// [`SYSTEM_RANDOM`](crate::SYSTEM_RANDOM).
     pub fn with_random(self, random: impl RandomSource + 'static) -> Self {
@@ -635,6 +695,208 @@ impl McpServer {
         self.with(|inner| {
             inner.tasks = Arc::new(inner.tasks.with_options(options));
         })
+    }
+
+    /// Attach a lifecycle guard factory for background tasks spawned by this server.
+    ///
+    /// Guards compose (stack) rather than replace previously installed guards: every installed
+    /// guard must succeed before a task is recorded or spawned, and all returned guards stay alive
+    /// inside the spawned runner until the task finishes or stops (including its final store
+    /// update) and drop only when the runner exits.
+    pub fn with_task_guard<F>(self, acquire: F) -> Self
+    where
+        F: Fn() -> Option<Box<dyn std::any::Any + Send + Sync>> + Send + Sync + 'static,
+    {
+        let factory: TaskGuardFactory = Arc::new(acquire);
+        self.with(|inner| inner.task_guards.push(factory))
+    }
+
+    /// Attach a lifecycle guard factory invoked at the start of every MCP `ServerHandler` method
+    /// (including when an unrelated ambient guard is already scoped on the current Tokio task, or
+    /// across `StreamableHttpService`'s internal `tokio::spawn` boundary). Guards compose (stack)
+    /// rather than replace earlier guards; if any returns `None` the request is refused
+    /// immediately, otherwise all acquired guards are composed into [`current_lifecycle_guard`]
+    /// for the entire dispatch (propagating into offloaded blocking workers).
+    pub fn with_request_guard<F>(self, acquire: F) -> Self
+    where
+        F: Fn() -> Option<Box<dyn std::any::Any + Send + Sync>> + Send + Sync + 'static,
+    {
+        let factory: TaskGuardFactory = Arc::new(acquire);
+        self.with(|inner| inner.request_guards.push(factory))
+    }
+
+    /// Attach a serving guard invoked by [`Self::serve_stdio`], [`Self::try_streamable_http_service`],
+    /// every MCP `ServerHandler` request, and background task admission. Guards compose (stack)
+    /// rather than replace earlier guards so a host-installed guard cannot be overwritten by
+    /// downstream builders. Returning `Err(message)` refuses serving immediately with `message`
+    /// (even if an unrelated lifecycle guard is already scoped on the current Tokio task);
+    /// returning `Ok(guard)` keeps `guard` alive for the lifetime of `serve_stdio`, the
+    /// `McpHttpService`, a connected non-HTTP transport (released on transport termination even if
+    /// `rmcp::service::RunningService::close` or handler clones retain the `McpServer`), and every
+    /// guarded request/worker dispatch (composed into [`current_lifecycle_guard`]).
+    pub fn with_serve_guard<F>(self, acquire: F) -> Self
+    where
+        F: Fn() -> Result<Box<dyn std::any::Any + Send + Sync>, String> + Send + Sync + 'static,
+    {
+        let factory: ServeGuardFactory = Arc::new(acquire);
+        self.with(|inner| inner.serve_guards.push(factory))
+    }
+
+    fn acquire_serve_guard(&self) -> Result<Option<Box<dyn std::any::Any + Send + Sync>>, String> {
+        if self.inner.serve_guards.is_empty() {
+            return Ok(None);
+        }
+        let mut guards = Vec::with_capacity(self.inner.serve_guards.len());
+        for factory in &self.inner.serve_guards {
+            guards.push((factory)()?);
+        }
+        Ok(collapse_boxed_guards(guards))
+    }
+
+    fn acquire_request_guard(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        if self.inner.request_guards.is_empty() {
+            return None;
+        }
+        let mut guards = Vec::with_capacity(self.inner.request_guards.len());
+        for factory in &self.inner.request_guards {
+            guards.push((factory)()?);
+        }
+        collapse_boxed_guards(guards)
+    }
+
+    pub(crate) fn acquire_task_guard(
+        &self,
+    ) -> Result<Option<Arc<dyn std::any::Any + Send + Sync>>, String> {
+        let mut guards: Vec<Box<dyn std::any::Any + Send + Sync>> =
+            Vec::with_capacity(self.inner.serve_guards.len() + self.inner.task_guards.len());
+        for factory in &self.inner.serve_guards {
+            guards.push((factory)()?);
+        }
+        for factory in &self.inner.task_guards {
+            let Some(guard) = (factory)() else {
+                return Err("The server is shutting down, so nothing ran".to_owned());
+            };
+            guards.push(guard);
+        }
+        // Use `Arc::from(guard)` for a single guard so the concrete type stays directly
+        // downcastable via `Arc::downcast_ref`; when multiple guards stack, keep all alive.
+        Ok(collapse_boxed_guards(guards).map(Arc::from))
+    }
+
+    async fn run_guarded<T, F>(
+        &self,
+        context: &RequestContext<RoleServer>,
+        future: F,
+    ) -> Result<T, ErrorData>
+    where
+        F: std::future::Future<Output = Result<T, ErrorData>>,
+    {
+        let future = Box::pin(future);
+        let serve_guard: Option<Arc<dyn std::any::Any + Send + Sync>> = self
+            .acquire_serve_guard()
+            .map_err(|message| ErrorData::internal_error(message, None))?
+            .map(Arc::from);
+        // Pin the serve guard onto non-HTTP connections (`rmcp::ServiceExt::serve`) so an idle
+        // connected transport retains the host serving guard until transport termination, and
+        // release it automatically when the transport closes (even if `RunningService::close()`
+        // or extra handler clones keep `McpServer` alive) while active workers keep their own
+        // `Arc` clones via `CURRENT_LIFECYCLE_GUARD`.
+        if self.session.is_some() {
+            if let Some(ref sg) = serve_guard {
+                if !context.peer.is_transport_closed() {
+                    let mut slot = self
+                        .connection_guard
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if slot.is_none() {
+                        *slot = Some(Arc::clone(sg));
+                        let weak_slot = Arc::downgrade(&self.connection_guard);
+                        let peer = context.peer.clone();
+                        let ct = context.ct.clone();
+                        drop(slot);
+                        tokio::spawn(async move {
+                            loop {
+                                if peer.is_transport_closed() {
+                                    if let Some(slot) = weak_slot.upgrade() {
+                                        let mut guard = slot
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                        *guard = None;
+                                    }
+                                    break;
+                                }
+                                if weak_slot.strong_count() == 0 {
+                                    break;
+                                }
+                                tokio::select! {
+                                    () = ct.cancelled() => {
+                                        tokio::task::yield_now().await;
+                                        if peer.is_transport_closed() {
+                                            if let Some(slot) = weak_slot.upgrade() {
+                                                let mut guard = slot
+                                                    .lock()
+                                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                                *guard = None;
+                                            }
+                                            break;
+                                        }
+                                        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                                    }
+                                    () = tokio::time::sleep(std::time::Duration::from_millis(15)) => {}
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        let ambient = current_lifecycle_guard();
+        // Always enforce installed `request_guards`, even when an unrelated ambient guard is
+        // already scoped on this Tokio task (Astra B7).
+        let req_guard: Option<Arc<dyn std::any::Any + Send + Sync>> =
+            if !self.inner.request_guards.is_empty() {
+                let Some(guard) = self.acquire_request_guard() else {
+                    return Err(ErrorData::internal_error("Server is shutting down", None));
+                };
+                Some(Arc::from(guard))
+            } else {
+                None
+            };
+        // Compose ALL active guards (ambient + request_guard + serve_guard) into one Arc scoped
+        // into `CURRENT_LIFECYCLE_GUARD` so offloaded blocking workers retain every guard until
+        // they return even if the request future is cancelled.
+        let mut active: Vec<Arc<dyn std::any::Any + Send + Sync>> = Vec::with_capacity(3);
+        if let Some(g) = ambient {
+            active.push(g);
+        }
+        if let Some(g) = req_guard {
+            active.push(g);
+        }
+        if let Some(g) = serve_guard {
+            active.push(g);
+        }
+        match active.len() {
+            0 => future.await,
+            1 => {
+                let only = active.pop().expect("single guard");
+                CURRENT_LIFECYCLE_GUARD.scope(only, future).await
+            }
+            _ => {
+                let composite: Arc<dyn std::any::Any + Send + Sync> = Arc::new(active);
+                CURRENT_LIFECYCLE_GUARD.scope(composite, future).await
+            }
+        }
+    }
+
+    /// Signal every background task currently running in this server's task runtime to cancel.
+    ///
+    /// Clones produced by [`Self::for_new_connection`] share the same task runtime (and therefore
+    /// the same cancellation scope) unless given their own task store via [`Self::with_task_store`].
+    /// Callers serving independent connections on one base `McpServer` should attach a per-connection
+    /// task store (for example `.for_new_connection().with_task_store(InMemoryTaskStore::new())`)
+    /// so cancelling one connection's tasks never cancels another connection's tasks.
+    pub fn cancel_running_tasks(&self) {
+        self.inner.tasks.cancel_all_running();
     }
 
     /// Advertise a top-level `outputSchema` on tools whose command declares `returns` (the
@@ -1047,17 +1309,19 @@ impl McpServer {
     /// HTTP server (for example `axum::Router::nest_service("/mcp", ...)`).
     ///
     /// # Panics
-    /// When [`Self::validate`] fails. Use [`Self::try_streamable_http_service`] to handle that.
+    /// When [`Self::validate`] fails or a configured [`Self::with_serve_guard`] refuses serving.
+    /// Use [`Self::try_streamable_http_service`] to handle both errors without panicking.
     pub fn streamable_http_service(&self, options: HttpOptions) -> McpHttpService {
         self.try_streamable_http_service(options)
             .unwrap_or_else(|message| panic!("{message}"))
     }
 
     /// [`Self::streamable_http_service`], refusing to start when the server's configuration is
-    /// invalid.
+    /// invalid or a configured [`Self::with_serve_guard`] refuses serving.
     ///
     /// # Errors
-    /// Returns [`ServerError`] from [`Self::validate`].
+    /// Returns [`ServerError`] from [`Self::validate`] or [`ServerError::Transport`] when a
+    /// [`Self::with_serve_guard`] refuses serving.
     pub fn try_streamable_http_service(
         &self,
         options: HttpOptions,
@@ -1069,6 +1333,10 @@ impl McpServer {
         self.validate_task_commands()?;
         let warning = self.validate_instances()?;
         instance_state::warn_instances_once(warning.as_deref());
+        let serve_guard: Option<Arc<dyn std::any::Any + Send + Sync>> = self
+            .acquire_serve_guard()
+            .map_err(ServerError::Transport)?
+            .map(Arc::from);
         let mut config = StreamableHttpServerConfig::default()
             .with_legacy_session_mode(false)
             .with_json_response(true)
@@ -1084,10 +1352,29 @@ impl McpServer {
         });
         server.session = None;
         Ok(McpHttpService::new(StreamableHttpService::new(
-            move || Ok(server.clone()),
+            move || {
+                let _keep_serve_guard = &serve_guard;
+                Ok(server.clone())
+            },
             Arc::new(LocalSessionManager::default()),
             config,
         )))
+    }
+
+    /// Clone this server for a new non-HTTP connection with a fresh MCP context stack and
+    /// connection identifier (the same per-connection isolation [`Self::serve_stdio`] applies).
+    ///
+    /// Note that this clone shares the underlying task runtime with `self`. Call
+    /// [`Self::with_task_store`] on the returned server when each connection needs an isolated
+    /// task store and isolated [`Self::cancel_running_tasks`] scope.
+    #[must_use]
+    pub fn for_new_connection(&self) -> Self {
+        Self {
+            session: Some(ContextStack::new()),
+            connection: new_connection_id(),
+            connection_guard: Arc::new(std::sync::Mutex::new(None)),
+            ..self.clone()
+        }
     }
 
     /// Serve MCP over the process's stdin and stdout until the client disconnects.
@@ -1097,13 +1384,12 @@ impl McpServer {
     /// be established or stops with an error.
     pub async fn serve_stdio(self) -> Result<(), ServerError> {
         self.validate()?;
+        let _serve_guard = self.acquire_serve_guard().map_err(ServerError::Transport)?;
         // One connection, one context stack. The process boundary is stdio's trust boundary, so
         // an authorized server serves it without credentials (`spec/authorization.md`, M1).
-        let server = Self {
-            session: Some(ContextStack::new()),
-            connection: new_connection_id(),
-            ..self.with(|inner| inner.trusted_transport = true)
-        };
+        let server = self
+            .for_new_connection()
+            .with(|inner| inner.trusted_transport = true);
         let service = server
             .serve(rmcp::transport::stdio())
             .await
@@ -1144,284 +1430,19 @@ fn new_connection_id() -> Arc<str> {
     }
 }
 
+fn collapse_boxed_guards(
+    mut guards: Vec<Box<dyn std::any::Any + Send + Sync>>,
+) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+    match guards.len() {
+        0 => None,
+        1 => guards.pop(),
+        _ => Some(Box::new(guards)),
+    }
+}
+
 fn internal(error: impl std::fmt::Display) -> ErrorData {
     ErrorData::internal_error(error.to_string(), None)
 }
 
-impl ServerHandler for McpServer {
-    fn get_info(&self) -> ServerConfig {
-        let mut capabilities = ServerCapabilities::builder().enable_tools();
-        // The Tasks extension (SEP-2663), when an MCP-exposed command may run as a task and the
-        // server can tell its callers apart: never on the Streamable HTTP service without
-        // authorization or the hook's declaration (see `tasks`). `rmcp` reads this declaration to
-        // route `tasks/get`, `tasks/update` and `tasks/cancel`; `discover` and `initialize` also
-        // decide it per request.
-        if self.serves_tasks() && (!self.inner.serves_http || self.identifies_http_callers()) {
-            capabilities = capabilities.enable_tasks();
-        }
-        // The Skills extension (S1): `{}`, or `{ "directoryRead": true }`. `rmcp` reads this
-        // declaration to route `skills/list`, `skills/get` and `resources/directory/read`.
-        if let Some(catalog) = &self.inner.skills {
-            capabilities = if catalog.directory_read() {
-                capabilities.enable_skills_with_directory_read()
-            } else {
-                capabilities.enable_skills()
-            };
-        }
-        let mut capabilities = capabilities.build();
-        // No strategy sends `notifications/tools/list_changed`.
-        capabilities.tools = Some({
-            let mut tools = ToolsCapability::default();
-            tools.list_changed = Some(false);
-            tools
-        });
-        if self.serves_resources() {
-            // No subscriptions and no list-changed notifications: AFD servers push nothing.
-            capabilities.resources = Some(ResourcesCapability::default());
-        }
-        let mut info = ServerConfig::new(capabilities);
-        info.server_info.name = self.inner.name.clone();
-        info.server_info.version = self.inner.version.clone();
-        info.instructions = Some(
-            self.inner
-                .instructions
-                .clone()
-                .unwrap_or_else(|| self.default_instructions()),
-        );
-        info
-    }
-
-    async fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        panic_guard::guard_request(async {
-            let credentials = authz::check_request(self, &context)?;
-            self.validate_strategy().map_err(internal)?;
-            self.validate_task_commands().map_err(internal)?;
-            self.check_request_instances().map_err(internal)?;
-            let active = self
-                .request_scope(&context)?
-                .and_then(|scope| scope.active());
-            // The context hook does not run here, so filtering reads the credentials the bearer
-            // layer verified (`spec/authorization.md`, M6, "Listing").
-            let visible = authz::visibility(self, credentials.as_ref());
-            let mut listed = self.tools_in(active.as_deref(), visible.as_ref());
-            // A command's `requires` names only commands that exist for the caller
-            // (`spec/authorization.md`, M6, "Hidden commands").
-            if let Some(known) = authz::known(self, credentials.as_ref()) {
-                admit_requires(&mut listed, &known);
-            }
-            let tools: Vec<Tool> =
-                serde_json::from_value(Value::Array(listed)).map_err(internal)?;
-            let ttl_ms = self.tools_list_ttl_ms();
-            // A list filtered by scope varies by authorization: private, in every strategy.
-            let cache_scope = if authz::filters_listing(self) {
-                "private"
-            } else {
-                "public"
-            };
-            serde_json::from_value(json!({
-                "resultType": "complete",
-                "tools": tools,
-                "ttlMs": ttl_ms,
-                "cacheScope": cache_scope,
-            }))
-            .map_err(internal)
-        })
-        .await
-    }
-
-    async fn initialize(
-        &self,
-        request: InitializeRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<InitializeResult, ErrorData> {
-        authz::check_request(self, &context)?;
-        context.peer.set_peer_info(request.clone());
-        let mut result = self.negotiate_initialize(&request)?;
-        if !self.declares_tasks_to(&context) {
-            tasks::without_tasks(&mut result.capabilities);
-        }
-        let contract = serde_json::to_value(self.server_contract(&context)).map_err(internal)?;
-        result
-            .meta
-            .get_or_insert_with(MetaObject::new)
-            .insert(crate::CONTRACT_META_KEY.to_owned(), contract);
-        Ok(result)
-    }
-
-    async fn discover(
-        &self,
-        context: RequestContext<RoleServer>,
-    ) -> Result<DiscoverResult, ErrorData> {
-        authz::check_request(self, &context)?;
-        self.validate_strategy().map_err(internal)?;
-        self.validate_task_commands().map_err(internal)?;
-        self.check_request_instances().map_err(internal)?;
-        let mut info = self.get_info();
-        if !self.declares_tasks_to(&context) {
-            tasks::without_tasks(&mut info.capabilities);
-        }
-        let mut result =
-            DiscoverResult::from_server_info(self.supported_protocol_versions().into_owned(), info)
-                .with_ttl_ms(self.tools_list_ttl_ms())
-                .with_cache_scope(CacheScope::Public);
-        let contract = serde_json::to_value(self.server_contract(&context)).map_err(internal)?;
-        result
-            .meta
-            .get_or_insert_with(MetaObject::new)
-            .insert(crate::CONTRACT_META_KEY.to_owned(), contract);
-        // The declared context fields (`spec/context-fields.md`, "Discovery"), next to the
-        // `serverInfo` that `from_server_info` puts in `_meta`. Not in `initialize`, as in
-        // TypeScript.
-        let fields = self.inner.registry.context_fields();
-        if !fields.is_empty() {
-            let described = serde_json::to_value(fields).map_err(internal)?;
-            result
-                .meta
-                .get_or_insert_with(MetaObject::new)
-                .insert(AFD_CONTEXT_FIELDS_META_KEY.to_owned(), described);
-        }
-        Ok(result)
-    }
-
-    async fn list_resources(
-        &self,
-        request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<ListResourcesResult, ErrorData> {
-        let caller = ResourceCaller::new(authz::check_request(self, &context)?);
-        self.serve_list_resources(request, &context, &caller).await
-    }
-
-    async fn list_resource_templates(
-        &self,
-        request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<ListResourceTemplatesResult, ErrorData> {
-        authz::check_request(self, &context)?;
-        self.serve_list_resource_templates(request, &context).await
-    }
-
-    async fn read_resource(
-        &self,
-        request: ReadResourceRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResponse, ErrorData> {
-        let caller = ResourceCaller::new(authz::check_request(self, &context)?);
-        self.serve_read_resource(request, &context, &caller).await
-    }
-
-    async fn list_skills(
-        &self,
-        request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<ListSkillsResult, ErrorData> {
-        authz::check_request(self, &context)?;
-        let cursor = request.as_ref().and_then(|request| request.cursor.as_ref());
-        self.serve_list_skills(cursor, &context)
-    }
-
-    async fn get_skill(
-        &self,
-        request: GetSkillRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<GetSkillResult, ErrorData> {
-        authz::check_request(self, &context)?;
-        self.serve_get_skill(&request.uri, &context)
-    }
-
-    async fn read_resource_directory(
-        &self,
-        request: ReadResourceDirectoryRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceDirectoryResult, ErrorData> {
-        authz::check_request(self, &context)?;
-        self.serve_read_directory(&request.uri, &context)
-    }
-
-    async fn on_custom_request(
-        &self,
-        request: CustomRequest,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CustomResult, ErrorData> {
-        authz::check_request(self, &context)?;
-        self.serve_custom_request(request, &context).await
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        if let Err(message) = self
-            .validate_strategy()
-            .and_then(|()| self.validate_task_commands())
-            .and_then(|()| self.check_request_instances())
-        {
-            return Err(internal(message));
-        }
-        panic_guard::guard_call(router::route(self, &request, &context)).await
-    }
-
-    async fn get_task(
-        &self,
-        request: GetTaskParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<GetTaskResult, ErrorData> {
-        panic_guard::guard_request(self.serve_get_task(request, &context)).await
-    }
-
-    async fn update_task(
-        &self,
-        request: UpdateTaskParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<(), ErrorData> {
-        panic_guard::guard_request(self.serve_update_task(request, &context)).await
-    }
-
-    async fn cancel_task(
-        &self,
-        request: CancelTaskParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<(), ErrorData> {
-        panic_guard::guard_request(self.serve_cancel_task(request, &context)).await
-    }
-}
-
-/// Drop from every `requires` in `tools` (a tool's `_meta.requires` and each grouped action's)
-/// the commands `known` does not admit, and the member when nothing is left.
-fn admit_requires(tools: &mut [Value], known: &Visibility) {
-    fn admit(entry: &mut Value, known: &Visibility) {
-        let Some(object) = entry.as_object_mut() else {
-            return;
-        };
-        let Some(Value::Array(names)) = object.get("requires") else {
-            return;
-        };
-        let names: Vec<String> = names
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        let admitted = known.admitted(&names);
-        if admitted.is_empty() {
-            object.remove("requires");
-        } else {
-            object.insert("requires".into(), json!(admitted));
-        }
-    }
-    for tool in tools {
-        let Some(meta) = tool.get_mut("_meta") else {
-            continue;
-        };
-        admit(meta, known);
-        if let Some(Value::Array(actions)) = meta.get_mut("actions") {
-            for action in actions {
-                admit(action, known);
-            }
-        }
-    }
-}
+#[cfg(test)]
+mod connection_tests;

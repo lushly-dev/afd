@@ -68,7 +68,7 @@ store-embedded = ["umbel-store-embedded/store", "dep:umbel-scan"]
 # The PostgreSQL backend (phase 6 specification, sections 4 and 7): feature-gated off by default
 # so the default, `--no-default-features`, `mounted` and `component` builds never pull in
 # PostgreSQL or PKCS#11 drivers. Enables `umbel-store/conformance` for `store-certify`.
-store-postgres = ["dep:umbel-store-postgres", "dep:umbel-scan", "dep:zeroize", "umbel-store/conformance"]
+store-postgres = ["dep:umbel-store-postgres", "dep:umbel-scan", "dep:umbel-windows", "dep:zeroize", "umbel-store/conformance"]
 
 # Optional embedding providers for record lanes (records host specification, sections 1 and 9.2).
 # None is in `default`; `umbel-first-party` enables none.

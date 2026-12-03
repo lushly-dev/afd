@@ -9,9 +9,12 @@
 #[cfg(feature = "store-postgres")]
 pub(crate) mod cert;
 #[cfg(feature = "store-postgres")]
+pub(crate) mod config_digest;
+#[cfg(feature = "store-postgres")]
 pub(crate) mod doctor;
 #[cfg(feature = "store-postgres")]
 pub(crate) mod postgres;
+pub(crate) mod state;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -55,6 +58,13 @@ pub const KEYRING_CHECKS: [&str; 5] = [
 
 /// The doctor's epoch rotation health check (phase 6 specification, section 7.2).
 pub const STORE_EPOCHS_CHECK: &str = "store.epochs";
+
+/// The doctor's shared-deployment checks (phase 6 specification, sections 5.4, 5.5, 5.6 and 7.2).
+pub const DEPLOYMENT_CHECKS: [&str; 3] = [
+    "deployment.local_state",
+    "deployment.config",
+    "deployment.clock",
+];
 
 /// Whether `config` configures any PostgreSQL backend, keyring, or non-embedded space/state.
 #[must_use]
@@ -299,21 +309,38 @@ pub(crate) fn cert_error_to_command_error(error: &CertError, is_operator: bool) 
     }
 }
 
-/// Run the phase 6 doctor checks (`backends.*`, `keyring.*`, `store.epochs`) when the workspace
-/// configures any backend or keyring; returns empty for all-embedded workspaces.
-pub(crate) fn doctor_checks(config: &Config, root: &Path, now_ms: i64) -> Vec<Check> {
+/// Run the phase 6 doctor checks (`backends.*`, `keyring.*`, `store.epochs`, and for shared
+/// deployments `deployment.*`) when the workspace configures any backend or keyring; returns empty
+/// for all-embedded workspaces.
+pub(crate) fn doctor_checks(
+    config: &Config,
+    root: &Path,
+    call_limits: Result<crate::workspace::CallLimits, String>,
+    override_now_ms: Option<i64>,
+    catalog: Option<&crate::plugins::CompiledCatalog>,
+    loaded_plugin_digests: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Vec<Check> {
     if !has_backend_config(config) {
         return Vec::new();
     }
     #[cfg(feature = "store-postgres")]
     {
-        doctor::checks(config, root, now_ms)
+        doctor::checks(
+            config,
+            root,
+            call_limits,
+            override_now_ms,
+            catalog,
+            loaded_plugin_digests,
+        )
     }
     #[cfg(not(feature = "store-postgres"))]
     {
-        let _ = (root, now_ms);
+        let _ = (call_limits, override_now_ms, catalog, loaded_plugin_digests);
         const WITHOUT: &str = "This build of umbel omits PostgreSQL backend support (built without `store-postgres`).";
-        let mut checks = Vec::with_capacity(BACKEND_CHECKS.len() + KEYRING_CHECKS.len() + 1);
+        let mut checks = Vec::with_capacity(
+            BACKEND_CHECKS.len() + KEYRING_CHECKS.len() + 1 + DEPLOYMENT_CHECKS.len(),
+        );
         for id in BACKEND_CHECKS {
             if id == "backends.reachable" {
                 checks.push(Check::fail(
@@ -329,26 +356,52 @@ pub(crate) fn doctor_checks(config: &Config, root: &Path, now_ms: i64) -> Vec<Ch
             checks.push(Check::skip(id, WITHOUT));
         }
         checks.push(Check::skip(STORE_EPOCHS_CHECK, WITHOUT));
+        if config.backends.instances == crate::workspace::Instances::Shared
+            || config.backends.state.is_some()
+        {
+            let leftovers = state::check_local_state_empty(root);
+            if config.backends.instances == crate::workspace::Instances::Shared
+                && !leftovers.is_empty()
+            {
+                checks.push(Check::fail(
+                    "deployment.local_state",
+                    format!(
+                        "local state files present in shared deployment: {}",
+                        leftovers.join(", ")
+                    ),
+                    "Remove stale local state files before starting in shared mode, or keep `deployment.instances = \"single\"` until local state has been migrated.",
+                ));
+            } else {
+                checks.push(Check::pass(
+                    "deployment.local_state",
+                    "no disallowed local state files present",
+                ));
+            }
+            checks.push(Check::skip("deployment.config", WITHOUT));
+            checks.push(Check::skip("deployment.clock", WITHOUT));
+        }
         checks
     }
 }
 
 /// Verify all configured PostgreSQL backends at `serve` startup (reachability, server major/EOL,
-/// pooling proxy, schema version, runtime-role keyring separation, and certification with `Space`
-/// for spaces and `Full` for `deployment.state`).
+/// pooling proxy, schema version, runtime-role keyring separation, certification with `Space`
+/// for spaces and `Full` for `deployment.state`, and for `shared` deployments local-state
+/// emptiness and peer instance compatibility).
 ///
 /// # Errors
-/// [`HostError`] refusing to start if any configured backend fails verification.
+/// [`HostError`] refusing to start if any configured backend or shared-deployment check fails.
 pub(crate) fn check_at_start(
     workspace: &Workspace,
     stores: &crate::store::Hub,
+    #[cfg(feature = "store-postgres")] shared_state: Option<&std::sync::Arc<state::SharedStateHub>>,
 ) -> Result<(), HostError> {
     if !has_backend_config(workspace.config()) {
         return Ok(());
     }
     #[cfg(feature = "store-postgres")]
     {
-        postgres::check_at_start(workspace, stores)
+        postgres::check_at_start(workspace, stores, shared_state)
     }
     #[cfg(not(feature = "store-postgres"))]
     {
@@ -358,6 +411,31 @@ pub(crate) fn check_at_start(
             "This workspace configures PostgreSQL backends, but this build omits the `store-postgres` feature".to_owned(),
             "Rebuild umbel with `--features store-postgres`.".to_owned(),
         ))
+    }
+}
+
+/// Shared-mode `journal.readable` and `events.consistent` doctor checks inspecting PostgreSQL
+/// `@state` directly instead of local files.
+pub(crate) fn shared_journal_and_events_checks(
+    config: &Config,
+    root: &Path,
+    spaces: Option<&[crate::workspace::SpaceId]>,
+) -> [Check; 2] {
+    #[cfg(feature = "store-postgres")]
+    {
+        doctor::shared_journal_and_events_checks(config, root, spaces)
+    }
+    #[cfg(not(feature = "store-postgres"))]
+    {
+        let _ = (config, root, spaces);
+        [
+            Check::fail(
+                "journal.readable",
+                "shared deployment requires the `store-postgres` feature",
+                "Rebuild umbel with `--features store-postgres`.",
+            ),
+            Check::skip("events.consistent", "built without store-postgres feature"),
+        ]
     }
 }
 

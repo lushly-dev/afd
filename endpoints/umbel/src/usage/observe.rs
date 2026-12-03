@@ -54,18 +54,22 @@ impl std::fmt::Debug for Observer {
 }
 
 impl Observer {
-    /// The observer of a surface over `workspace`. Its writer starts at once, and purges what
-    /// passed the retention even when `usage.enabled` is false; then no request is watched.
-    pub(crate) fn start(workspace: &Workspace, setup: &Setup) -> Arc<Self> {
+    /// Build an observer whose writer thread is deferred until [`Self::start_writer`] is called
+    /// (after [`crate::HttpServer::serve`] acquires its serving lease or single-serve guard).
+    pub(crate) fn new_deferred(workspace: &Workspace, setup: &Setup) -> Arc<Self> {
         let config = workspace.config();
-        let store = crate::shared::usage::SqliteUsage::new(
-            &workspace.layout().usage_store(),
-            config.store.lock_timeout_ms,
-        );
-        let recorder = Recorder::start(
+        let store: Arc<dyn crate::shared::usage::UsageStore> = match &setup.store {
+            Some(store) => Arc::clone(store),
+            None => Arc::new(crate::shared::usage::SqliteUsage::new(
+                &workspace.layout().usage_store(),
+                config.store.lock_timeout_ms,
+            )),
+        };
+        let recorder = Recorder::new_deferred(
             Writer {
-                store: Arc::new(store),
+                store,
                 clock: Arc::clone(&setup.clock),
+                shared_clock: setup.shared_clock.clone(),
                 retention_days: config.usage.retention_days,
                 stall: setup.stall.clone(),
             },
@@ -79,13 +83,45 @@ impl Observer {
         })
     }
 
+    /// Start the deferred writer thread (idempotent), optionally holding an opaque lease guard
+    /// for the entire lifetime of the writer thread.
+    pub(crate) fn start_writer(&self, lease_hold: Option<Arc<dyn std::any::Any + Send + Sync>>) {
+        self.recorder.start_writer(lease_hold);
+    }
+
+    /// Close the entry queue without blocking (used on async drop/abort paths).
+    pub(crate) fn close_channel(&self) {
+        self.recorder.close_channel();
+    }
+
+    /// Close the entry queue and join the writer thread until all queued writes complete.
+    pub(crate) fn shutdown_and_join(&self) {
+        self.recorder.shutdown_and_join();
+    }
+
     /// Watch `request`, a request for the MCP endpoint: a `POST`, when usage is enabled. Puts the
     /// request's usage slot in its extensions (replacing any) and taps its body.
-    pub(crate) fn begin(self: &Arc<Self>, request: &mut Request) -> Option<Watch> {
+    ///
+    /// Samples the configured clock (offloading to the blocking pool when [`Clock::may_block`] is
+    /// `true`, as for `SharedDbClock`) so each request captures its own occurrence timestamp in
+    /// the shared clock domain without blocking the Tokio HTTP worker.
+    pub(crate) async fn begin(self: &Arc<Self>, request: &mut Request) -> Option<Watch> {
         if !self.enabled || request.method() != HttpMethod::POST {
             return None;
         }
         let slot = UsageSlot::new()?;
+        let at_ms = if self.clock.may_block() {
+            let clock = Arc::clone(&self.clock);
+            match crate::store::store_blocking(move || clock.now()).await {
+                Ok(ms) => ms,
+                Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+                Err(err) => {
+                    panic!("blocking usage clock worker cancelled before returning: {err}")
+                }
+            }
+        } else {
+            self.clock.now()
+        };
         request.extensions_mut().insert(slot.clone());
         let tapped = Arc::new(Tapped::default());
         let body = std::mem::take(request.body_mut());
@@ -98,7 +134,7 @@ impl Observer {
             slot,
             tapped,
             started: Instant::now(),
-            at_ms: self.clock.now(),
+            at_ms,
         })
     }
 }

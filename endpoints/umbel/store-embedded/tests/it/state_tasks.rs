@@ -490,3 +490,106 @@ fn wal_truncation_retries_after_a_held_snapshot_releases() {
         "WAL must not retain dropped v2 bytes after retry"
     );
 }
+
+#[test]
+fn update_samples_clock_after_acquiring_write_lock() {
+    // Astra B5: `TaskStore::update` samples `clock()` AFTER acquiring SQLite's `BEGIN IMMEDIATE`
+    // write lock, so a task expiring while another writer holds the lock is purged on commit.
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("tasks.sqlite3");
+    let store = Arc::new(SqliteTasks::new(&path, 5_000));
+    let t_live = task("t-live", "ada", 1_000, false);
+    let mut t_expiring = task("t-exp", "ada", 1_000, false);
+    t_expiring.ttl_ms = 5_000;
+    t_expiring.expires_ms = 6_000;
+    assert_eq!(
+        store.create(&t_live, LIMITS, &at(1_000)).unwrap(),
+        TaskCreateOutcome::Created
+    );
+    assert_eq!(
+        store.create(&t_expiring, LIMITS, &at(1_000)).unwrap(),
+        TaskCreateOutcome::Created
+    );
+    done(&store, "t-exp", "ada", 1_500);
+
+    // Hold SQLite's write lock on a separate connection while `store.update` starts.
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+    // Before the lock is released, the clock reads 2_000 (before `t-exp` expires at 6_000).
+    let clock_ms = Arc::new(AtomicI64::new(2_000));
+    let store_bg = Arc::clone(&store);
+    let clock_bg = Arc::clone(&clock_ms);
+    let handle = std::thread::spawn(move || {
+        let change = TaskUpdate::Progress {
+            message: Some("halfway".to_owned()),
+            updated_ms: 2_500,
+        };
+        store_bg
+            .update("t-live", "ada", &change, &|| {
+                clock_bg.load(Ordering::SeqCst)
+            })
+            .unwrap()
+    });
+
+    // Give the background thread time to enter `BEGIN IMMEDIATE` and wait on the write lock,
+    // then advance the clock past `t-exp`'s expiry (6_000) BEFORE releasing the write lock.
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    clock_ms.store(10_000, Ordering::SeqCst);
+    holder.execute_batch("COMMIT;").unwrap();
+    drop(holder);
+
+    assert!(handle.join().unwrap(), "working task update must succeed");
+    assert!(
+        store.read_any_owner("t-exp").unwrap().is_none(),
+        "t-exp expired while waiting for write lock and must be purged using post-lock clock"
+    );
+}
+
+#[test]
+fn acquire_state_cutover_guard_allows_move_marker_and_blocks_cutover_and_exclusive_lock() {
+    // Claude B3: unit test for `acquire_state_cutover_guard` in `umbel-store-embedded`.
+    let dir = tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+
+    // 1. Fresh absent `state/` initializes `state/locks/state-move.lock` and succeeds.
+    {
+        let _guard = umbel_store_embedded::state::acquire_state_cutover_guard(&state_dir, "test")
+            .expect("fresh absent state/ must acquire cutover guard");
+    }
+
+    // 2. In-progress `state/state-move.json` is permitted by `acquire_state_cutover_guard`
+    //    (unlike `acquire_state_write_guard`).
+    std::fs::write(state_dir.join("state-move.json"), r#"{"phase":"copy"}"#).unwrap();
+    {
+        let _guard = umbel_store_embedded::state::acquire_state_cutover_guard(&state_dir, "test")
+            .expect("state-move.json must be permitted by acquire_state_cutover_guard");
+    }
+    assert!(
+        umbel_store_embedded::state::acquire_state_write_guard(&state_dir, "test").is_err(),
+        "acquire_state_write_guard must still block when state-move.json exists"
+    );
+
+    // 3. Exclusive OS lock on `state/locks/state-move.lock` blocks `acquire_state_cutover_guard`.
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(state_dir.join("locks/state-move.lock"))
+        .unwrap();
+    lock_file.try_lock().expect("exclusive move lock");
+    assert!(
+        umbel_store_embedded::state::acquire_state_cutover_guard(&state_dir, "test").is_err(),
+        "exclusive lock must block acquire_state_cutover_guard"
+    );
+    drop(lock_file);
+
+    // 4. Completed cutover (`state/state-moved.json`) blocks `acquire_state_cutover_guard`.
+    std::fs::write(state_dir.join("state-moved.json"), r#"{"completed":true}"#).unwrap();
+    assert!(
+        umbel_store_embedded::state::acquire_state_cutover_guard(&state_dir, "test").is_err(),
+        "state-moved.json must block acquire_state_cutover_guard"
+    );
+}

@@ -82,6 +82,10 @@ impl EventView for HostEvent {
         }
     }
 
+    fn space(&self) -> Option<&str> {
+        Some(self.0.space.as_str())
+    }
+
     fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
         self
     }

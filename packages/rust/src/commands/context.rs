@@ -277,6 +277,10 @@ pub(crate) struct ServerCall {
     /// Who the transport says the caller is, for the idempotency step (`spec/idempotency.md`,
     /// S3). Only the MCP server sets it.
     pub(crate) idempotency_caller: Option<crate::idempotency::step::IdempotencyCaller>,
+    /// Shared lifecycle guard attached by [`McpServer::with_task_guard`](crate::server::McpServer::with_task_guard)
+    /// so handlers that offload work onto a blocking thread can retain the guard until that worker
+    /// returns even if the task runner future is cancelled and dropped.
+    pub(crate) lifecycle_guard: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl fmt::Debug for ServerCall {
@@ -298,6 +302,10 @@ impl fmt::Debug for ServerCall {
             .field("before_task_handler", &self.before_task_handler)
             .field("instance_guard", &self.instance_guard)
             .field("idempotency_caller", &self.idempotency_caller)
+            .field(
+                "lifecycle_guard",
+                &self.lifecycle_guard.as_ref().map(|_| ".."),
+            )
             .finish()
     }
 }
@@ -318,6 +326,7 @@ static NO_SERVER_CALL: ServerCall = ServerCall {
     before_task_handler: None,
     instance_guard: None,
     idempotency_caller: None,
+    lifecycle_guard: None,
 };
 
 impl fmt::Debug for CommandContext {
@@ -493,6 +502,15 @@ impl CommandContext {
     #[cfg_attr(not(feature = "server"), allow(dead_code))]
     pub(crate) fn server_mut(&mut self) -> &mut ServerCall {
         Arc::make_mut(self.server.get_or_insert_with(Default::default))
+    }
+
+    /// Shared lifecycle guard attached by the host's server for this background task, if any.
+    ///
+    /// Handlers that offload synchronous work onto a blocking worker thread that cannot be aborted
+    /// when the handler's future is dropped can clone this guard into the worker closure so host
+    /// shutdown/deregistration waits until the worker exits.
+    pub fn lifecycle_guard(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        self.server.as_ref().and_then(|s| s.lifecycle_guard.clone())
     }
 
     /// The id of this dispatch (`spec/dispatch.md`, "The dispatch id"): 22 characters of

@@ -309,12 +309,21 @@ impl Call<'_> {
     }
 
     /// The round of this call, which runs `steps`: the answers its retry carries.
-    fn round(&self, steps: &[Step], principal: Option<&str>) -> Arc<Round> {
+    async fn round(&self, steps: &[Step], principal: Option<&str>) -> Arc<Round> {
         let channel = self.channel(principal);
-        Arc::new(Round::new(
+        let (clock, clock_now_ms) = match self.server.inner.task_clock.as_ref() {
+            Some(clock) if confirmations::is_modern(self.context) => {
+                let now = crate::clock::read_clock(clock).await;
+                (Some(Arc::clone(clock)), Some(now))
+            }
+            _ => (None, None),
+        };
+        Arc::new(Round::new_with_clock(
             Arc::clone(&self.server.inner.confirmations),
             &channel,
             steps,
+            clock,
+            clock_now_ms,
         ))
     }
 
@@ -439,7 +448,7 @@ impl Call<'_> {
             } else if tasks::declares_tasks(self.context) {
                 let principal = self.principal();
                 let steps = [Step::new(name, input.clone())];
-                let round = self.round(&steps, principal.as_deref());
+                let round = self.round(&steps, principal.as_deref()).await;
                 return self
                     .server
                     .start_task(tasks::StartTaskCall {
@@ -490,7 +499,7 @@ impl Call<'_> {
         }
         let principal = self.principal();
         let steps = [Step::new(name, input.clone())];
-        let round = self.round(&steps, principal.as_deref());
+        let round = self.round(&steps, principal.as_deref()).await;
         match self
             .confirm(
                 &steps,
@@ -570,7 +579,10 @@ impl Call<'_> {
                             crate::approval::relay::input_not_canonical(name),
                         ))
                     } else {
-                        round.ask_approval(&hold).ok_or_else(confirmation_internal)
+                        round
+                            .ask_approval(&hold)
+                            .await
+                            .ok_or_else(confirmation_internal)
                     }
                 }
                 None => command_result(&result),
@@ -768,7 +780,7 @@ impl Call<'_> {
             return batch_failure(error);
         }
         let principal = self.principal();
-        let round = self.round(&steps, principal.as_deref());
+        let round = self.round(&steps, principal.as_deref()).await;
         match self
             .confirm(
                 &steps,
@@ -845,7 +857,7 @@ impl Call<'_> {
             return tool_result(&pipeline_failure(&error), true);
         }
         let principal = self.principal();
-        let round = self.round(&steps, principal.as_deref());
+        let round = self.round(&steps, principal.as_deref()).await;
         match self
             .confirm(
                 &steps,

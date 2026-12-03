@@ -159,12 +159,15 @@ pub(crate) fn confirm_question(steps: &[Step]) -> Result<String, crate::canonica
     )))
 }
 
-/// The signed `requestState`: the questions just asked (`p`) and those accepted in earlier rounds
-/// (`a`).
+/// The signed `requestState`: the questions just asked (`p`), those accepted in earlier rounds
+/// (`a`), and an optional shared-clock envelope deadline (`e`) when the server runs on a
+/// configured shared clock (`McpServer::with_task_clock`) instead of host wall time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct RoundState {
     p: Vec<Asked>,
     a: Vec<Asked>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    e: Option<i64>,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -192,12 +195,34 @@ pub(crate) struct Round {
     binding: RoundBinding,
     state: Option<String>,
     responses: Value,
+    /// Shared-clock handle when `McpServer::with_task_clock` is configured; sampled freshly when
+    /// issuing a new question so slow middleware never yields an already-expired form.
+    clock: Option<Arc<dyn crate::Clock>>,
+    /// Shared-clock timestamp sampled at round start for reading previously carried answers;
+    /// `None` uses the host wall clock and `rmcp`'s envelope TTL.
+    clock_now_ms: Option<i64>,
     answers: OnceLock<Option<Arc<RoundAnswers>>>,
 }
 
 impl Round {
-    /// The round of a call that runs `steps` (every command, with its input as sent).
+    /// The round of a call that runs `steps` (every command, with its input as sent), using the
+    /// host wall clock.
+    #[cfg(test)]
     pub(crate) fn new(gate: Arc<Gate>, channel: &Channel<'_>, steps: &[Step]) -> Self {
+        Self::new_with_clock(gate, channel, steps, None, None)
+    }
+
+    /// The round of a call with an optional shared clock (`clock`) and its pre-sampled round-start
+    /// timestamp (`clock_now_ms`). When `Some`, verification uses `clock_now_ms`, issuance samples
+    /// `clock` freshly after any middleware delay, and the signed envelope deadline uses that
+    /// shared clock domain so peers with skewed host clocks agree on expiry.
+    pub(crate) fn new_with_clock(
+        gate: Arc<Gate>,
+        channel: &Channel<'_>,
+        steps: &[Step],
+        clock: Option<Arc<dyn crate::Clock>>,
+        clock_now_ms: Option<i64>,
+    ) -> Self {
         let binding = match channel.principal {
             None => RoundBinding::IncompletePrincipal,
             Some(principal) => match steps_binding(steps, principal) {
@@ -216,7 +241,24 @@ impl Round {
                 .as_ref()
                 .and_then(|responses| serde_json::to_value(responses).ok())
                 .unwrap_or(Value::Null),
+            clock,
+            clock_now_ms,
             answers: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn uses_shared_clock(&self) -> bool {
+        self.clock_now_ms.is_some()
+    }
+
+    fn now(&self) -> i64 {
+        self.clock_now_ms.unwrap_or_else(now_ms)
+    }
+
+    async fn issue_now(&self) -> i64 {
+        match &self.clock {
+            Some(clock) => crate::clock::read_clock(clock).await,
+            None => self.now(),
         }
     }
 
@@ -249,7 +291,12 @@ impl Round {
         };
         // An answer carried from an earlier round lapses with its own question, so re-minting the
         // state never extends it.
-        let now = now_ms();
+        let now = self.now();
+        if let Some(envelope_deadline) = round.e {
+            if envelope_deadline <= now {
+                return none;
+            }
+        }
         let mut answers = RoundAnswers {
             accepted: round.a.into_iter().filter(|item| item.t > now).collect(),
             declined: Vec::new(),
@@ -277,7 +324,7 @@ impl Round {
     /// shared input key: one answer covers them all. The state carries the answers accepted so
     /// far, except earlier answers to the same questions (`replaces`, their bindings under every
     /// key). `None` when the call's credentials cannot be bound: no state is minted for it.
-    fn ask(
+    async fn ask(
         &self,
         questions: Vec<Asked>,
         message: String,
@@ -289,13 +336,17 @@ impl Round {
         };
         let answers = self.answers()?;
         let key = questions.first()?.k.clone();
+        // Sample the shared clock freshly at question issuance so slow middleware never produces
+        // an already-expired form, while keeping each previously accepted answer's original
+        // deadline (and dropping any that already lapsed before issuance).
+        let issue_now = self.issue_now().await;
         let kept: Vec<Asked> = answers
             .accepted
             .iter()
-            .filter(|item| item.k != key || !replaces.contains(&item.b))
+            .filter(|item| item.t > issue_now && (item.k != key || !replaces.contains(&item.b)))
             .cloned()
             .collect();
-        let deadline = now_ms().saturating_add(STATE_TTL.as_millis() as i64);
+        let deadline = issue_now.saturating_add(STATE_TTL.as_millis() as i64);
         let payload = serde_json::to_vec(&RoundState {
             p: questions
                 .into_iter()
@@ -305,12 +356,17 @@ impl Round {
                 })
                 .collect(),
             a: kept,
+            e: self.clock_now_ms.map(|_| deadline),
         })
         .ok()?;
-        let state = self.gate.codec.seal_with(
-            &payload,
-            &SealOptions::new().associated_data(binding).ttl(STATE_TTL),
-        );
+        let seal_options = if self.clock_now_ms.is_some() {
+            // Shared clock mode: expiry is authenticated inside `RoundState` (`e`, `p[*].t`,
+            // `a[*].t`) under the shared clock rather than host wall time (`rmcp` envelope TTL).
+            SealOptions::new().associated_data(binding)
+        } else {
+            SealOptions::new().associated_data(binding).ttl(STATE_TTL)
+        };
+        let state = self.gate.codec.seal_with(&payload, &seal_options);
         let result: InputRequiredResult = serde_json::from_value(json!({
             "resultType": "input_required",
             "inputRequests": {
@@ -327,7 +383,7 @@ impl Round {
 
     /// The `input_required` result asking for the approval the middleware held: one command's,
     /// or every gated step's of an up-front batch or pipeline.
-    pub(crate) fn ask_approval(&self, hold: &ApprovalHold) -> Option<CallToolResponse> {
+    pub(crate) async fn ask_approval(&self, hold: &ApprovalHold) -> Option<CallToolResponse> {
         self.ask(
             hold.questions
                 .iter()
@@ -337,6 +393,7 @@ impl Round {
             approval_requested_schema(),
             &hold.bindings(),
         )
+        .await
     }
 }
 
@@ -592,12 +649,15 @@ pub(crate) async fn check(
                 x: None,
                 m: None,
             };
-            return match round.ask(
-                vec![asked],
-                message,
-                confirm_requested_schema(),
-                &[question],
-            ) {
+            return match round
+                .ask(
+                    vec![asked],
+                    message,
+                    confirm_requested_schema(),
+                    &[question],
+                )
+                .await
+            {
                 Some(response) => Decision::Ask(response),
                 None => Decision::Internal,
             };

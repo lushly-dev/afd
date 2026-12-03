@@ -143,17 +143,37 @@ pub struct WorkspaceJournalSink {
     layout: Layout,
     lock_timeout_ms: u64,
     spaces: Arc<[SpaceId]>,
-    log: Arc<FileEventLog>,
+    log: Option<Arc<dyn EventLog>>,
+    shared_mode: bool,
 }
 
 impl WorkspaceJournalSink {
     pub(crate) fn new(layout: Layout, config: JournalConfig, spaces: Vec<SpaceId>) -> Self {
         Self {
             path: layout.journal_file(),
-            log: Arc::new(file_log(&layout, &config, None)),
+            log: Some(Arc::new(file_log(&layout, &config, None))),
             lock_timeout_ms: config.lock_timeout_ms,
             spaces: spaces.into(),
             layout,
+            shared_mode: false,
+        }
+    }
+
+    /// Construct a journal sink for a `shared` deployment, routing writes/reads to the selected
+    /// shared [`EventLog`] when sealed, or refusing local file I/O when unsealed.
+    pub(crate) fn new_shared(
+        layout: Layout,
+        config: JournalConfig,
+        spaces: Vec<SpaceId>,
+        shared_log: Option<Arc<dyn EventLog>>,
+    ) -> Self {
+        Self {
+            path: layout.journal_file(),
+            log: shared_log,
+            lock_timeout_ms: config.lock_timeout_ms,
+            spaces: spaces.into(),
+            layout,
+            shared_mode: true,
         }
     }
 
@@ -165,8 +185,15 @@ impl WorkspaceJournalSink {
     /// Acquire the workspace journal lock (`state/lock`), waiting up to `journal.lock_timeout_ms`.
     ///
     /// # Errors
-    /// Returns [`JournalLockError`] if the lock times out or cannot be opened.
+    /// Returns [`JournalLockError`] if the lock times out, cannot be opened, or the workspace is a
+    /// shared deployment (which does not use a local file lock).
     pub fn lock(&self) -> Result<JournalFileLock, JournalLockError> {
+        if self.shared_mode {
+            return Err(JournalLockError::Io(
+                "shared deployment keeps the journal in PostgreSQL @state, not local state/lock"
+                    .to_owned(),
+            ));
+        }
         shared_sink(&self.layout, self.lock_timeout_ms).lock()
     }
 }
@@ -174,7 +201,11 @@ impl WorkspaceJournalSink {
 #[async_trait]
 impl JournalSink for WorkspaceJournalSink {
     async fn append(&self, record: JournalRecord) -> Result<JournalEntry, JournalError> {
-        let log = Arc::clone(&self.log);
+        let Some(log) = self.log.as_ref().map(Arc::clone) else {
+            return Err(JournalError::io(
+                "shared deployment does not use a local file journal sink; open a sealed Host to append to PostgreSQL @state",
+            ));
+        };
         let timeout = self.lock_timeout_ms;
         let space = candidate_space(&record.result).filter(|space| self.spaces.contains(space));
         crate::store::store_blocking(move || append(log.as_ref(), record, space.as_ref(), timeout))
@@ -186,7 +217,11 @@ impl JournalSink for WorkspaceJournalSink {
     }
 
     async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
-        let log = Arc::clone(&self.log);
+        let Some(log) = self.log.as_ref().map(Arc::clone) else {
+            return Err(JournalError::io(
+                "shared deployment does not use a local file journal sink; open a sealed Host to read from PostgreSQL @state",
+            ));
+        };
         let timeout = self.lock_timeout_ms;
         crate::store::store_blocking(move || read_range(log.as_ref(), range, timeout))
             .await

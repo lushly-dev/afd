@@ -220,7 +220,7 @@ pub const AUTH_CHECKS: [&str; 14] = [
     "auth.confirmations",
 ];
 
-pub use crate::backends::{BACKEND_CHECKS, KEYRING_CHECKS, STORE_EPOCHS_CHECK};
+pub use crate::backends::{BACKEND_CHECKS, DEPLOYMENT_CHECKS, KEYRING_CHECKS, STORE_EPOCHS_CHECK};
 
 /// What the hosted profile's checks take from a sealed host: the outbound client's test seams,
 /// the commands with `person.mcp`, and the clock time for epoch/root-key age checks. The default
@@ -236,6 +236,8 @@ pub(crate) struct AuthInputs {
     pub(crate) now_ms: Option<i64>,
     /// Omit operator-only backend, keyring, and epoch diagnostics (`true` for non-operators).
     pub(crate) hide_backends: bool,
+    /// Live plugin artifact & mount digests from a sealed host's `LoadedPlugins` (when available).
+    pub(crate) loaded_plugin_digests: Option<std::collections::BTreeMap<String, Value>>,
 }
 
 /// Inspect the workspace at `path` as if `--workspace` named it. Needs no registry and no
@@ -350,12 +352,40 @@ pub(crate) fn inspect_with(
         config.journal.lock_timeout_ms
     });
 
+    let is_shared = config
+        .as_ref()
+        .is_some_and(|cfg| cfg.backends.instances == crate::workspace::Instances::Shared);
     checks.push(state_writable(&layout, &space_ids));
-    checks.push(state_lock(&layout, lock_timeout_ms));
-    checks.push(keys_present(&layout));
-    let journal = read_journal(&layout);
-    checks.push(journal_readable(&journal));
-    checks.push(events_consistent(&layout, spaces.as_ref(), &journal));
+    if is_shared {
+        checks.push(Check::pass(
+            "state.lock",
+            "shared deployment keeps state in PostgreSQL; no local workspace lock required",
+        ));
+        checks.push(Check::pass(
+            "keys.present",
+            "shared deployment keeps host keys in the keyring, not state/keys/",
+        ));
+    } else {
+        checks.push(state_lock(&layout, lock_timeout_ms));
+        checks.push(keys_present(&layout));
+    }
+    if is_shared {
+        if let Some(cfg) = config.as_ref() {
+            let declared_spaces = matches!(spaces, Some(Ok(_))).then_some(space_ids.as_slice());
+            checks.extend(crate::backends::shared_journal_and_events_checks(
+                cfg,
+                &located.root,
+                declared_spaces,
+            ));
+        } else {
+            checks.push(Check::skip("journal.readable", NEEDS_CONFIG));
+            checks.push(Check::skip("events.consistent", NEEDS_CONFIG));
+        }
+    } else {
+        let journal = read_journal(&layout);
+        checks.push(journal_readable(&journal));
+        checks.push(events_consistent(&layout, spaces.as_ref(), &journal));
+    }
     checks.push(http_config(file.as_ref()));
     checks.extend(auth_checks(
         file.as_ref(),
@@ -366,10 +396,18 @@ pub(crate) fn inspect_with(
     if !auth.hide_backends
         && let Some(cfg) = config.as_ref()
     {
-        let now_ms = auth
-            .now_ms
-            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-        checks.extend(crate::backends::doctor_checks(cfg, &located.root, now_ms));
+        let call_limits = match file.as_ref() {
+            Some(f) => f.call_limits().map_err(|e| e.message().to_owned()),
+            None => Err("umbel.toml could not be parsed".to_owned()),
+        };
+        checks.extend(crate::backends::doctor_checks(
+            cfg,
+            &located.root,
+            call_limits,
+            auth.now_ms,
+            catalog,
+            auth.loaded_plugin_digests.as_ref(),
+        ));
     }
     checks.push(person_local(config.as_ref()));
     checks.push(Check::skip_sealed("mcp.surface"));

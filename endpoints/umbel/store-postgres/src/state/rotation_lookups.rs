@@ -9,11 +9,11 @@
 use tokio_postgres::Transaction;
 use umbel_store::StoreError;
 
-use crate::connect::PgDedicatedConnection;
 use crate::error::map_pg_error;
 use crate::seal::{LookupDomain, encode_hex, lookup_value};
-use crate::tx::{TxMode, begin_write_tx};
+use crate::tx::{AdvisoryNamespace, TxMode, advisory_lock_key, begin_write_tx};
 
+use super::authority::AuthorityPinnedConn;
 use super::mirrors::{
     LimitByteMirror, LimitHitMirror, PersonDecisionCols, PersonDecisionMirror, PersonLoginCols,
     PersonLoginMirror, TaskCols, TaskMirror, UsageEventMirror,
@@ -25,12 +25,26 @@ use super::{
     pk_hex,
 };
 
-async fn begin_reindex_tx<'a>(
+async fn begin_pinned_reindex_tx<'a>(
     client: &'a mut tokio_postgres::Client,
-    ctx: &PgStateContext,
+    pinned: &AuthorityPinnedConn,
 ) -> Result<Transaction<'a>, StoreError> {
     let tx = begin_write_tx(client, TxMode::Rotation).await?;
-    let _head = lock_state_head(&tx, ctx.schema()).await?;
+    let s = pinned.ctx().schema().as_str();
+    let (k1, k2) = advisory_lock_key(
+        AdvisoryNamespace::StateOp,
+        &format!("{s}:deployment-instances"),
+    );
+    tx.query_one(
+        "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+        &[&k1, &k2],
+    )
+    .await
+    .map_err(|e| map_pg_error(&e))?;
+    // Canonical lock order: `{s}:deployment-instances` SHARED -> `<state>.head` FOR UPDATE ->
+    // re-verify the exact pinned authority proof on this dedicated connection (Class 2).
+    let _head = lock_state_head(&tx, pinned.ctx().schema()).await?;
+    let _ = pinned.reverify_exact_proof_on_tx(&tx).await?;
     Ok(tx)
 }
 
@@ -135,14 +149,14 @@ pub(crate) async fn reindex_usage_state_lookups_batch_tx(
     Ok((updated, last_seq, scanned))
 }
 
-/// Reindex all retained `usage_events` rows on `conn`.
-pub(crate) fn reindex_usage_lookups_on(
-    ctx: &PgStateContext,
-    conn: &PgDedicatedConnection,
+/// Reindex all retained `usage_events` rows on `pinned`, re-verifying the exact pinned authority
+/// proof inside every bounded batch transaction (including the final zero-update pass; Class 2).
+pub(crate) fn reindex_usage_lookups_on_pinned(
+    pinned: &AuthorityPinnedConn,
 ) -> Result<u64, StoreError> {
     umbel_store::blocking::check()?;
-    let ctx_bg = ctx.clone();
-    conn.with_client(move |client_mutex| async move {
+    let pinned_bg = pinned.clone();
+    pinned.conn().with_client(move |client_mutex| async move {
         let mut client = client_mutex.lock().await;
         let batch_limit = i64::from(crate::rotation::MAX_ROTATE_BATCH);
         let batch_usize = usize::try_from(crate::rotation::MAX_ROTATE_BATCH).unwrap_or(500);
@@ -151,9 +165,10 @@ pub(crate) fn reindex_usage_lookups_on(
             let mut cursor: i64 = 0;
             let mut pass_updated = 0_u64;
             loop {
-                let tx = begin_reindex_tx(&mut client, &ctx_bg).await?;
+                let tx = begin_pinned_reindex_tx(&mut client, &pinned_bg).await?;
                 let (updated, last_seq, scanned) =
-                    reindex_usage_state_lookups_batch_tx(&tx, &ctx_bg, cursor, batch_limit).await?;
+                    reindex_usage_state_lookups_batch_tx(&tx, pinned_bg.ctx(), cursor, batch_limit)
+                        .await?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
                 pass_updated = pass_updated.saturating_add(updated);
                 total_updated = total_updated.saturating_add(updated);
@@ -174,29 +189,26 @@ pub(crate) fn reindex_usage_lookups_on(
 }
 
 /// Reindex all surviving `tasks`, `limit_hits`, `limit_bytes`, `person_decisions`, and
-/// `person_logins` rows to the current `state_lookup` key on `conn` before retiring
-/// `state_lookup_prev`.
-pub(crate) fn reindex_non_usage_state_lookups_on(
-    ctx: &PgStateContext,
-    conn: &PgDedicatedConnection,
+/// `person_logins` rows to the current `state_lookup` key on `pinned` before retiring
+/// `state_lookup_prev` (Class 2).
+pub(crate) fn reindex_non_usage_state_lookups_on_pinned(
+    pinned: &AuthorityPinnedConn,
 ) -> Result<u64, StoreError> {
     let mut total = 0_u64;
-    total = total.saturating_add(reindex_task_state_lookups(ctx, conn)?);
-    total = total.saturating_add(reindex_limit_hits_state_lookups(ctx, conn)?);
-    total = total.saturating_add(reindex_limit_bytes_state_lookups(ctx, conn)?);
-    total = total.saturating_add(reindex_person_decisions_state_lookups(ctx, conn)?);
-    total = total.saturating_add(reindex_person_logins_state_lookups(ctx, conn)?);
+    total = total.saturating_add(reindex_task_state_lookups(pinned)?);
+    total = total.saturating_add(reindex_limit_hits_state_lookups(pinned)?);
+    total = total.saturating_add(reindex_limit_bytes_state_lookups(pinned)?);
+    total = total.saturating_add(reindex_person_decisions_state_lookups(pinned)?);
+    total = total.saturating_add(reindex_person_logins_state_lookups(pinned)?);
     Ok(total)
 }
 
-fn reindex_task_state_lookups(
-    ctx: &PgStateContext,
-    conn: &PgDedicatedConnection,
-) -> Result<u64, StoreError> {
+fn reindex_task_state_lookups(pinned: &AuthorityPinnedConn) -> Result<u64, StoreError> {
     umbel_store::blocking::check()?;
-    let ctx_bg = ctx.clone();
-    conn.with_client(move |client_mutex| async move {
+    let pinned_bg = pinned.clone();
+    pinned.conn().with_client(move |client_mutex| async move {
         let mut client = client_mutex.lock().await;
+        let ctx_bg = pinned_bg.ctx();
         let batch_limit = i64::from(crate::rotation::MAX_ROTATE_BATCH);
         let batch_usize = usize::try_from(crate::rotation::MAX_ROTATE_BATCH).unwrap_or(500);
         let s = ctx_bg.schema().as_str().to_owned();
@@ -205,7 +217,7 @@ fn reindex_task_state_lookups(
             let mut cursor: Option<Vec<u8>> = None;
             let mut pass_updated = 0_u64;
             loop {
-                let tx = begin_reindex_tx(&mut client, &ctx_bg).await?;
+                let tx = begin_pinned_reindex_tx(&mut client, &pinned_bg).await?;
                 let (cur_state_lk, _) = ctx_bg.state_lookup_keys_consistent()?;
                 let rows = tx
                     .query(
@@ -239,7 +251,7 @@ fn reindex_task_state_lookups(
                     let sm: Vec<u8> = r.get(9);
                     let old_pk = pk_hex(&old_id_lk);
                     let (dk, mut mirror) = open_state_mirror::<TaskMirror>(
-                        &ctx_bg, row_ep, "tasks", &old_pk, &wk, &sm,
+                        ctx_bg, row_ep, "tasks", &old_pk, &wk, &sm,
                     )?;
                     mirror.verify(TaskCols {
                         id_lookup: &old_id_lk,
@@ -291,14 +303,12 @@ fn reindex_task_state_lookups(
     })
 }
 
-fn reindex_limit_hits_state_lookups(
-    ctx: &PgStateContext,
-    conn: &PgDedicatedConnection,
-) -> Result<u64, StoreError> {
+fn reindex_limit_hits_state_lookups(pinned: &AuthorityPinnedConn) -> Result<u64, StoreError> {
     umbel_store::blocking::check()?;
-    let ctx_bg = ctx.clone();
-    conn.with_client(move |client_mutex| async move {
+    let pinned_bg = pinned.clone();
+    pinned.conn().with_client(move |client_mutex| async move {
         let mut client = client_mutex.lock().await;
+        let ctx_bg = pinned_bg.ctx();
         let batch_limit = i64::from(crate::rotation::MAX_ROTATE_BATCH);
         let batch_usize = usize::try_from(crate::rotation::MAX_ROTATE_BATCH).unwrap_or(500);
         let s = ctx_bg.schema().as_str().to_owned();
@@ -307,7 +317,7 @@ fn reindex_limit_hits_state_lookups(
             let mut cursor: i64 = 0;
             let mut pass_updated = 0_u64;
             loop {
-                let tx = begin_reindex_tx(&mut client, &ctx_bg).await?;
+                let tx = begin_pinned_reindex_tx(&mut client, &pinned_bg).await?;
                 let (cur_state_lk, _) = ctx_bg.state_lookup_keys_consistent()?;
                 let rows = tx
                     .query(
@@ -338,7 +348,7 @@ fn reindex_limit_hits_state_lookups(
                     let sk: Vec<u8> = r.get(7);
                     let row_pk = row_id.to_string();
                     let (dk, mut mirror) = open_state_mirror::<LimitHitMirror>(
-                        &ctx_bg,
+                        ctx_bg,
                         row_ep,
                         "limit_hits",
                         &row_pk,
@@ -385,14 +395,12 @@ fn reindex_limit_hits_state_lookups(
     })
 }
 
-fn reindex_limit_bytes_state_lookups(
-    ctx: &PgStateContext,
-    conn: &PgDedicatedConnection,
-) -> Result<u64, StoreError> {
+fn reindex_limit_bytes_state_lookups(pinned: &AuthorityPinnedConn) -> Result<u64, StoreError> {
     umbel_store::blocking::check()?;
-    let ctx_bg = ctx.clone();
-    conn.with_client(move |client_mutex| async move {
+    let pinned_bg = pinned.clone();
+    pinned.conn().with_client(move |client_mutex| async move {
         let mut client = client_mutex.lock().await;
+        let ctx_bg = pinned_bg.ctx();
         let batch_limit = i64::from(crate::rotation::MAX_ROTATE_BATCH);
         let batch_usize = usize::try_from(crate::rotation::MAX_ROTATE_BATCH).unwrap_or(500);
         let s = ctx_bg.schema().as_str().to_owned();
@@ -401,7 +409,7 @@ fn reindex_limit_bytes_state_lookups(
             let mut cursor: i64 = 0;
             let mut pass_updated = 0_u64;
             loop {
-                let tx = begin_reindex_tx(&mut client, &ctx_bg).await?;
+                let tx = begin_pinned_reindex_tx(&mut client, &pinned_bg).await?;
                 let (cur_state_lk, _) = ctx_bg.state_lookup_keys_consistent()?;
                 let rows = tx
                     .query(
@@ -433,7 +441,7 @@ fn reindex_limit_bytes_state_lookups(
                     let sk: Vec<u8> = r.get(7);
                     let row_pk = row_id.to_string();
                     let (dk, mut mirror) = open_state_mirror::<LimitByteMirror>(
-                        &ctx_bg,
+                        ctx_bg,
                         row_ep,
                         "limit_bytes",
                         &row_pk,
@@ -480,14 +488,12 @@ fn reindex_limit_bytes_state_lookups(
     })
 }
 
-fn reindex_person_decisions_state_lookups(
-    ctx: &PgStateContext,
-    conn: &PgDedicatedConnection,
-) -> Result<u64, StoreError> {
+fn reindex_person_decisions_state_lookups(pinned: &AuthorityPinnedConn) -> Result<u64, StoreError> {
     umbel_store::blocking::check()?;
-    let ctx_bg = ctx.clone();
-    conn.with_client(move |client_mutex| async move {
+    let pinned_bg = pinned.clone();
+    pinned.conn().with_client(move |client_mutex| async move {
         let mut client = client_mutex.lock().await;
+        let ctx_bg = pinned_bg.ctx();
         let batch_limit = i64::from(crate::rotation::MAX_ROTATE_BATCH);
         let batch_usize = usize::try_from(crate::rotation::MAX_ROTATE_BATCH).unwrap_or(500);
         let s = ctx_bg.schema().as_str().to_owned();
@@ -496,7 +502,7 @@ fn reindex_person_decisions_state_lookups(
             let mut cursor: Option<Vec<u8>> = None;
             let mut pass_updated = 0_u64;
             loop {
-                let tx = begin_reindex_tx(&mut client, &ctx_bg).await?;
+                let tx = begin_pinned_reindex_tx(&mut client, &pinned_bg).await?;
                 let (cur_state_lk, _) = ctx_bg.state_lookup_keys_consistent()?;
                 let rows = tx
                     .query(
@@ -530,7 +536,7 @@ fn reindex_person_decisions_state_lookups(
                     let sm: Vec<u8> = r.get(9);
                     let old_pk = pk_hex(&old_id_lk);
                     let (dk, mut mirror) = open_state_mirror::<PersonDecisionMirror>(
-                        &ctx_bg,
+                        ctx_bg,
                         row_ep,
                         "person_decisions",
                         &old_pk,
@@ -590,14 +596,12 @@ fn reindex_person_decisions_state_lookups(
     })
 }
 
-fn reindex_person_logins_state_lookups(
-    ctx: &PgStateContext,
-    conn: &PgDedicatedConnection,
-) -> Result<u64, StoreError> {
+fn reindex_person_logins_state_lookups(pinned: &AuthorityPinnedConn) -> Result<u64, StoreError> {
     umbel_store::blocking::check()?;
-    let ctx_bg = ctx.clone();
-    conn.with_client(move |client_mutex| async move {
+    let pinned_bg = pinned.clone();
+    pinned.conn().with_client(move |client_mutex| async move {
         let mut client = client_mutex.lock().await;
+        let ctx_bg = pinned_bg.ctx();
         let batch_limit = i64::from(crate::rotation::MAX_ROTATE_BATCH);
         let batch_usize = usize::try_from(crate::rotation::MAX_ROTATE_BATCH).unwrap_or(500);
         let s = ctx_bg.schema().as_str().to_owned();
@@ -606,7 +610,7 @@ fn reindex_person_logins_state_lookups(
             let mut cursor: Option<Vec<u8>> = None;
             let mut pass_updated = 0_u64;
             loop {
-                let tx = begin_reindex_tx(&mut client, &ctx_bg).await?;
+                let tx = begin_pinned_reindex_tx(&mut client, &pinned_bg).await?;
                 let (cur_state_lk, _) = ctx_bg.state_lookup_keys_consistent()?;
                 let rows = tx
                     .query(
@@ -642,7 +646,7 @@ fn reindex_person_logins_state_lookups(
                     let sb: Vec<u8> = r.get(10);
                     let old_pk = pk_hex(&old_id_lk);
                     let (dk, mut mirror) = open_state_mirror::<PersonLoginMirror>(
-                        &ctx_bg,
+                        ctx_bg,
                         row_ep,
                         "person_logins",
                         &old_pk,
@@ -727,6 +731,78 @@ fn reindex_person_logins_state_lookups(
     })
 }
 
+/// Read and authenticate every ordinary (and `move:`) row in `deployment_instances` BEFORE
+/// classifying rows as live or stale so a corrupted `heartbeat_at` column can never hide a
+/// live incompatible peer or cause a still-serving peer's registration row to be deleted.
+pub(super) async fn query_verified_instances_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    ctx: &PgStateContext,
+    db_now: i64,
+    live_ttl_ms: i64,
+    stale_before: Option<i64>,
+) -> Result<(Vec<super::rotation::DeploymentInstance>, Vec<String>), StoreError> {
+    let s = ctx.schema().as_str();
+    let cutoff = db_now.saturating_sub(live_ttl_ms);
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT instance_id, epoch, binary_version, config_digest, started_at, \
+                        heartbeat_at, wrapped_key, sealed_mirror \
+                 FROM {s}.deployment_instances \
+                 WHERE NOT pg_catalog.starts_with(instance_id, 'move-receipt:') \
+                   AND NOT pg_catalog.starts_with(instance_id, 'host-keys:') \
+                   AND NOT pg_catalog.starts_with(instance_id, 'authority:') \
+                 ORDER BY instance_id ASC"
+            ),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let mut live = Vec::with_capacity(rows.len());
+    let mut stale_ids = Vec::new();
+    for r in rows {
+        let instance_id: String = r.get(0);
+        let ep = u64::try_from(r.get::<_, i64>(1))
+            .map_err(|_| StoreError::Corrupt("negative deployment_instances epoch".to_owned()))?;
+        let binary_version: String = r.get(2);
+        let config_digest: String = r.get(3);
+        let started_at: i64 = r.get(4);
+        let heartbeat_at: i64 = r.get(5);
+        let wk: Vec<u8> = r.get(6);
+        let sm: Vec<u8> = r.get(7);
+        let (_dk, mirror) = open_state_mirror::<super::mirrors::DeploymentInstanceMirror>(
+            ctx,
+            ep,
+            "deployment_instances",
+            &instance_id,
+            &wk,
+            &sm,
+        )?;
+        mirror.verify(
+            &instance_id,
+            &binary_version,
+            &config_digest,
+            started_at,
+            heartbeat_at,
+        )?;
+        let is_move = instance_id.starts_with("move:");
+        if is_move || heartbeat_at >= cutoff {
+            live.push(super::rotation::DeploymentInstance {
+                instance_id,
+                binary_version,
+                config_digest,
+                started_at,
+                heartbeat_at,
+            });
+        } else if let Some(stale_cut) = stale_before
+            && heartbeat_at < stale_cut
+        {
+            stale_ids.push(instance_id);
+        }
+    }
+    Ok((live, stale_ids))
+}
+
 /// Verify that `ctx` is a production (non-scratch) `@state` context whose schema matches the
 /// naming-key-derived production `@state` schema (using load-only `load_long_lived_key` so a
 /// missing `naming` key is never synthesized; Astra B2 + B7), and return its content database
@@ -774,10 +850,12 @@ pub(crate) fn verify_prod_state_schema_and_keyring(
 }
 
 /// Shared implementation of `retire_prev_state_lookup_key` (and testkit unchecked / hooked
-/// variants): validates the production `@state` schema and PostgreSQL keyring identity,
-/// pre-checks `state_lookup_prev` (capturing its exact row identity), reindexes all surviving
-/// `@state` rows on one dedicated connection, invokes `before_delete`, and deletes only that
-/// exact `state_lookup_prev` generation under the keyring root lock.
+/// variants): validates the production `@state` schema and PostgreSQL keyring identity, pins ONE
+/// dedicated [`AuthorityPinnedConn`] advancing and verifying the authority fence, pre-checks
+/// `state_lookup_prev` (capturing its exact row identity; Astra B3), reindexes all surviving
+/// `@state` rows on THAT SAME pinned connection (re-verifying the exact authority proof inside
+/// every batch transaction), invokes `before_delete`, and deletes only that exact
+/// `state_lookup_prev` generation under the keyring root lock (Class 2).
 pub(crate) fn retire_prev_state_lookup_impl(
     ctx: &PgStateContext,
     keyring_admin: &crate::connect::PgAdminConnection,
@@ -786,19 +864,22 @@ pub(crate) fn retire_prev_state_lookup_impl(
     before_delete: impl FnOnce(),
 ) -> Result<bool, StoreError> {
     let expected_keyring = verify_prod_state_schema_and_keyring(ctx)?;
-    let conn = ctx.pool().connect_dedicated()?;
+    let pinned = AuthorityPinnedConn::connect_and_advance(ctx)?;
+    let authority = pinned.proof();
     #[cfg(any(test, feature = "testkit"))]
     let maybe_prev = if unchecked {
         crate::keyring::check_prev_state_lookup_retirable_pg_unchecked(
             keyring_admin,
             min_retention_ms,
             &expected_keyring,
+            Some(authority),
         )?
     } else {
         crate::keyring::check_prev_state_lookup_retirable_pg(
             keyring_admin,
             min_retention_ms,
             &expected_keyring,
+            Some(authority),
         )?
     };
     #[cfg(not(any(test, feature = "testkit")))]
@@ -806,12 +887,13 @@ pub(crate) fn retire_prev_state_lookup_impl(
         keyring_admin,
         min_retention_ms,
         &expected_keyring,
+        Some(authority),
     )?;
     let Some(expected_prev) = maybe_prev else {
         return Ok(false);
     };
-    let _ = reindex_usage_lookups_on(ctx, &conn)?;
-    let _ = reindex_non_usage_state_lookups_on(ctx, &conn)?;
+    let _ = reindex_usage_lookups_on_pinned(&pinned)?;
+    let _ = reindex_non_usage_state_lookups_on_pinned(&pinned)?;
     before_delete();
     #[cfg(any(test, feature = "testkit"))]
     if unchecked {
@@ -820,6 +902,7 @@ pub(crate) fn retire_prev_state_lookup_impl(
             min_retention_ms,
             &expected_keyring,
             &expected_prev,
+            Some(authority),
         );
     }
     crate::keyring::retire_prev_state_lookup_pg(
@@ -827,5 +910,210 @@ pub(crate) fn retire_prev_state_lookup_impl(
         min_retention_ms,
         &expected_keyring,
         &expected_prev,
+        Some(authority),
     )
+}
+
+pub(super) fn verify_peers_compatible(
+    self_id: Option<&str>,
+    binary_version: &str,
+    config_digest: &str,
+    peers: &[super::rotation::DeploymentInstance],
+) -> Result<(), StoreError> {
+    for peer in peers {
+        if self_id.is_some_and(|me| me == peer.instance_id) {
+            continue;
+        }
+        if peer.instance_id.starts_with("move:") {
+            return Err(StoreError::invalid(format!(
+                "deployment.config mismatch: incomplete store-move --state reservation `{}` is active on @state; finish the migration before starting shared hosts",
+                peer.instance_id
+            )));
+        }
+        if peer.config_digest != config_digest {
+            return Err(StoreError::invalid(format!(
+                "deployment.config mismatch: live peer `{}` has config digest {}, this instance has {}",
+                peer.instance_id, peer.config_digest, config_digest
+            )));
+        }
+        if !super::rotation::versions_compatible(&peer.binary_version, binary_version) {
+            return Err(StoreError::invalid(format!(
+                "deployment.config version mismatch: live peer `{}` runs {}, this instance runs {} (must be within one minor release)",
+                peer.instance_id, peer.binary_version, binary_version
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn query_live_instances_tx(
+    tx: &Transaction<'_>,
+    ctx: &PgStateContext,
+    db_now: i64,
+    live_ttl_ms: i64,
+) -> Result<Vec<super::rotation::DeploymentInstance>, StoreError> {
+    let (live, _) = query_verified_instances_tx(tx, ctx, db_now, live_ttl_ms, None).await?;
+    Ok(live)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn upsert_instance_tx(
+    tx: &Transaction<'_>,
+    ctx: &PgStateContext,
+    epoch: u64,
+    instance_id: &str,
+    binary_version: &str,
+    config_digest: &str,
+    started_at: i64,
+    heartbeat_at: i64,
+) -> Result<(), StoreError> {
+    upsert_instance_inner_tx(
+        tx,
+        ctx,
+        epoch,
+        instance_id,
+        binary_version,
+        config_digest,
+        started_at,
+        heartbeat_at,
+        None,
+        None,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn upsert_instance_inner_tx(
+    tx: &Transaction<'_>,
+    ctx: &PgStateContext,
+    epoch: u64,
+    instance_id: &str,
+    binary_version: &str,
+    config_digest: &str,
+    started_at: i64,
+    heartbeat_at: i64,
+    move_attempt_token: Option<String>,
+    pending_move_attempt_token: Option<String>,
+    sealed_keyring_token: Option<String>,
+) -> Result<(), StoreError> {
+    let s = ctx.schema().as_str();
+    let epoch_i64 =
+        i64::try_from(epoch).map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
+    let ek = ctx.epoch_key(epoch)?;
+    let mirror = super::mirrors::DeploymentInstanceMirror {
+        instance_id: instance_id.to_owned(),
+        binary_version: binary_version.to_owned(),
+        config_digest: config_digest.to_owned(),
+        started_at,
+        heartbeat_at,
+        migrated_keys: std::collections::BTreeMap::new(),
+        move_attempt_token,
+        pending_move_attempt_token,
+        sealed_keyring_token,
+        fence_seq: None,
+        fence_nonce: None,
+        pending_fence_nonce: None,
+    };
+    let (wk, sm, _) = super::seal_state_row(
+        &ek,
+        epoch,
+        super::rotation::DEPLOYMENT_TABLE,
+        instance_id,
+        instance_id,
+        "sealed_mirror",
+        &mirror,
+        b"",
+        crate::seal::PaddingBucket::Identifier,
+    )?;
+    tx.execute(
+        &format!(
+            "INSERT INTO {s}.{} \
+             (instance_id, epoch, binary_version, config_digest, started_at, heartbeat_at, \
+              wrapped_key, sealed_mirror) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             ON CONFLICT (instance_id) DO UPDATE SET \
+                 epoch = EXCLUDED.epoch, \
+                 binary_version = EXCLUDED.binary_version, \
+                 config_digest = EXCLUDED.config_digest, \
+                 started_at = EXCLUDED.started_at, \
+                 heartbeat_at = EXCLUDED.heartbeat_at, \
+                 wrapped_key = EXCLUDED.wrapped_key, \
+                 sealed_mirror = EXCLUDED.sealed_mirror",
+            super::rotation::DEPLOYMENT_TABLE
+        ),
+        &[
+            &instance_id,
+            &epoch_i64,
+            &binary_version,
+            &config_digest,
+            &started_at,
+            &heartbeat_at,
+            &wk,
+            &sm,
+        ],
+    )
+    .await
+    .map_err(|e| map_pg_error(&e))?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn update_instance_heartbeat_tx(
+    tx: &Transaction<'_>,
+    ctx: &PgStateContext,
+    epoch: u64,
+    instance_id: &str,
+    binary_version: &str,
+    config_digest: &str,
+    started_at: i64,
+    heartbeat_at: i64,
+) -> Result<(), StoreError> {
+    let s = ctx.schema().as_str();
+    let epoch_i64 =
+        i64::try_from(epoch).map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
+    let ek = ctx.epoch_key(epoch)?;
+    let mirror = super::mirrors::DeploymentInstanceMirror {
+        instance_id: instance_id.to_owned(),
+        binary_version: binary_version.to_owned(),
+        config_digest: config_digest.to_owned(),
+        started_at,
+        heartbeat_at,
+        migrated_keys: std::collections::BTreeMap::new(),
+        move_attempt_token: None,
+        pending_move_attempt_token: None,
+        sealed_keyring_token: None,
+        fence_seq: None,
+        fence_nonce: None,
+        pending_fence_nonce: None,
+    };
+    let (wk, sm, _) = super::seal_state_row(
+        &ek,
+        epoch,
+        super::rotation::DEPLOYMENT_TABLE,
+        instance_id,
+        instance_id,
+        "sealed_mirror",
+        &mirror,
+        b"",
+        crate::seal::PaddingBucket::Identifier,
+    )?;
+    let updated = tx
+        .execute(
+            &format!(
+                "UPDATE {s}.{} \
+                 SET epoch = $2, heartbeat_at = $3, wrapped_key = $4, sealed_mirror = $5 \
+                 WHERE instance_id OPERATOR(pg_catalog.=) $1",
+                super::rotation::DEPLOYMENT_TABLE
+            ),
+            &[&instance_id, &epoch_i64, &heartbeat_at, &wk, &sm],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    if updated == 0 {
+        return Err(StoreError::invalid(format!(
+            "shared deployment instance `{instance_id}` registration is missing; lease lost"
+        )));
+    }
+    Ok(())
 }

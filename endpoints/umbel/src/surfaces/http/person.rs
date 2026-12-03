@@ -35,6 +35,7 @@ use axum::routing::get;
 use super::{HttpServer, layers};
 use crate::host::HostError;
 use crate::person::service::PersonService;
+use crate::surfaces::lifecycle::{ActiveDispatches, http_admission_middleware};
 use crate::workspace::{AuthMode, Workspace};
 
 /// `Strict-Transport-Security` on every answer of the listener: it is HTTPS only, and browsers
@@ -55,6 +56,7 @@ const IP_PREFIX: &str = "person-listener:";
 pub(crate) fn server(
     workspace: &Workspace,
     person: Option<&Arc<PersonService>>,
+    overrides: &crate::backends::state::BackendStateOverrides,
 ) -> Result<Option<HttpServer>, HostError> {
     let config = workspace.config();
     let (Some(listener), Some(service)) = (&config.http.person, person) else {
@@ -65,11 +67,7 @@ pub(crate) fn server(
     }
     let tls = super::tls::acceptor_at(workspace.root(), &listener.tls, "http.person.tls")?;
     let lock_timeout = std::time::Duration::from_millis(config.store.lock_timeout_ms);
-    let limits: Arc<dyn crate::shared::limits::LimitStore> =
-        Arc::new(crate::shared::limits::SqliteLimits::open(
-            &workspace.layout().limits_store(),
-            config.store.lock_timeout_ms,
-        )?);
+    let limits = overrides.limits_for(workspace)?;
     // The page at the origin's root: `/d/<id>`, `/d/return`, `/d/style.css`.
     let Some(page) = super::person_page(Some(service), "", &limits, lock_timeout) else {
         return Ok(None);
@@ -96,19 +94,31 @@ pub(crate) fn server(
         listener.public_url
     );
     // `layer` wraps what is already there, so the last one added is the outermost.
+    let active = ActiveDispatches::new_unbound();
     let router = Router::new()
         .route("/health", get(super::health))
         .fallback_service(pages)
         .layer(from_fn_with_state(hosts, check_host))
         .layer(from_fn_with_state(ip, limit_ip))
         .layer(from_fn_with_state(MAX_BODY_BYTES, layers::cap_body))
-        .layer(axum::middleware::from_fn(strict_transport));
+        .layer(axum::middleware::from_fn(strict_transport))
+        .layer(from_fn_with_state(
+            Arc::clone(&active),
+            http_admission_middleware,
+        ));
     Ok(Some(HttpServer {
         router,
         tls: Some(tls),
         person: None,
+        usage_observer: None,
         proxies: Arc::from(Vec::new()),
         bound_addr: None,
+        #[cfg(feature = "store-postgres")]
+        shared_state: None,
+        active,
+        mcp_control: None,
+        single_serve_state_dir: (!workspace.is_shared_deployment())
+            .then(|| workspace.layout().state_dir()),
     }))
 }
 
@@ -126,14 +136,11 @@ pub(crate) fn server(
 pub(crate) fn local_server(
     workspace: &Workspace,
     service: &Arc<PersonService>,
+    overrides: &crate::backends::state::BackendStateOverrides,
 ) -> Result<HttpServer, HostError> {
     let config = workspace.config();
     let lock_timeout = std::time::Duration::from_millis(config.store.lock_timeout_ms);
-    let limits: Arc<dyn crate::shared::limits::LimitStore> =
-        Arc::new(crate::shared::limits::SqliteLimits::open(
-            &workspace.layout().limits_store(),
-            config.store.lock_timeout_ms,
-        )?);
+    let limits = overrides.limits_for(workspace)?;
     let page = super::person_page(Some(service), "", &limits, lock_timeout).ok_or_else(|| {
         HostError::from(crate::workspace::WorkspaceError::config_invalid(
             "person.local.bind",
@@ -150,15 +157,27 @@ pub(crate) fn local_server(
             }
         }
     });
+    let active = ActiveDispatches::new_unbound();
     let router = Router::new()
         .fallback_service(pages)
-        .layer(from_fn_with_state(MAX_BODY_BYTES, layers::cap_body));
+        .layer(from_fn_with_state(MAX_BODY_BYTES, layers::cap_body))
+        .layer(from_fn_with_state(
+            Arc::clone(&active),
+            http_admission_middleware,
+        ));
     Ok(HttpServer {
         router,
         tls: None,
         person: None,
+        usage_observer: None,
         proxies: Arc::from(Vec::new()),
         bound_addr: None,
+        #[cfg(feature = "store-postgres")]
+        shared_state: None,
+        active,
+        mcp_control: None,
+        single_serve_state_dir: (!workspace.is_shared_deployment())
+            .then(|| workspace.layout().state_dir()),
     })
 }
 

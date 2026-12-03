@@ -40,6 +40,11 @@ pub(crate) mod person;
 #[cfg(feature = "auth")]
 pub(crate) mod tls;
 
+use super::lifecycle::{
+    ActiveDispatches, ServeScopeGuard, attach_task_guard, http_admission_middleware,
+};
+#[cfg(feature = "store-postgres")]
+use super::lifecycle::{SharedLeaseHolder, spawn_revocation_watcher};
 use crate::host::HostError;
 #[cfg(feature = "auth")]
 use crate::workspace::AuthMode;
@@ -200,11 +205,30 @@ pub struct HttpServer {
     /// The person page's service, whose logins are checked when serving starts.
     #[cfg(feature = "auth")]
     person: Option<Arc<crate::person::service::PersonService>>,
+    /// Deferred usage observer whose background writer thread starts only when [`Self::serve`]
+    /// acquires its serving lease (or single-serve guard) and drains before deregistration.
+    #[cfg(feature = "auth")]
+    usage_observer: Option<Arc<crate::usage::observe::Observer>>,
     /// `http.trusted_proxies`: the peers whose connections open with a PROXY protocol header.
     proxies: Arc<[IpAddr]>,
     /// Populated from `listener.local_addr()` in [`Self::serve`] so mode-`none` challenge proofs
     /// bind to the actual bound socket endpoint (#3212).
     bound_addr: Option<Arc<OnceLock<SocketAddr>>>,
+    /// Shared-deployment state hub attached by [`Host::http_server`] so [`Self::serve`] acquires
+    /// a ref-counted serving lease, maintains the heartbeat, terminates on lease loss, and
+    /// deregisters only when the last active server exits (dropping an unserved `HttpServer`
+    /// never deregisters another active listener).
+    #[cfg(feature = "store-postgres")]
+    shared_state: Option<Arc<crate::backends::state::SharedStateHub>>,
+    /// Admission, cancellation, and work-lifetime tracker shared across every HTTP request,
+    /// spawned background task runner, startup login probe, and `store_blocking` worker.
+    active: Arc<ActiveDispatches>,
+    /// The served MCP server whose background task runtime is cancelled on shutdown/revocation
+    /// (`None` for person-only listeners that do not serve MCP).
+    mcp_control: Option<McpServer>,
+    /// Workspace `state/` directory for `single`-mode servers so [`Self::serve`] holds the shared
+    /// `state/locks/single-serve.lock` fence against `store-move --state` (`None` in `shared` mode).
+    single_serve_state_dir: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for HttpServer {
@@ -216,6 +240,15 @@ impl std::fmt::Debug for HttpServer {
 }
 
 impl HttpServer {
+    /// Attach the shared-deployment hub so [`Self::serve`] maintains the instance lease.
+    #[cfg(feature = "store-postgres")]
+    pub(crate) fn attach_shared_state(
+        &mut self,
+        shared: Arc<crate::backends::state::SharedStateHub>,
+    ) {
+        self.shared_state = Some(shared);
+    }
+
     /// Whether the surface terminates TLS itself (`[http.tls]`).
     pub fn is_tls(&self) -> bool {
         #[cfg(feature = "auth")]
@@ -224,18 +257,18 @@ impl HttpServer {
         false
     }
 
-    /// Serve connections from `listener` until `shutdown` completes, then give the requests in
-    /// flight up to ten seconds before dropping their connections. At most 1024 connections are
-    /// served at once; a TLS handshake has ten seconds, a request's headers thirty, and its body
-    /// thirty more. Each connection's peer address, and its TLS client certificate when it
-    /// presented one, reach every request it carries; nothing a request sends can stand in for
-    /// them.
+    /// Serve connections from `listener` until `shutdown` completes (or, in a shared deployment,
+    /// until the instance's registration lease is lost), then give the requests in flight up to
+    /// ten seconds before dropping their connections. At most 1024 connections are served at once;
+    /// a TLS handshake has ten seconds, a request's headers thirty, and its body thirty more. Each
+    /// connection's peer address, and its TLS client certificate when it presented one, reach
+    /// every request it carries; nothing a request sends can stand in for them.
     ///
     /// # Errors
-    /// None today: a connection that fails its handshake or its HTTP exchange is dropped and
-    /// logged at `debug`, and the server goes on.
+    /// Returns [`std::io::Error`] if a shared-deployment instance loses its registration lease
+    /// (for example due to a `deployment.config` conflict or expired heartbeat TTL).
     pub async fn serve(
-        self,
+        mut self,
         listener: tokio::net::TcpListener,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
@@ -245,17 +278,194 @@ impl HttpServer {
             let _ = slot.set(addr);
         }
         #[cfg(feature = "auth")]
-        let tls = self.tls;
+        let tls = self.tls.take();
         #[cfg(not(feature = "auth"))]
         let tls = None;
         // Each person login's provider is checked at start (step 2c's follow-up), so its
         // namespace's verified commands are served as soon as it passes, and again before its
-        // cache ends.
+        // cache ends. Guarded by `self.active` so it cannot outlive lease deregistration.
         #[cfg(feature = "auth")]
-        if let Some(person) = self.person {
-            tokio::spawn(async move { person.check_logins().await });
+        let person_probe = self.person.take();
+        #[cfg(feature = "auth")]
+        let usage_observer = self.usage_observer.take();
+        #[cfg(feature = "auth")]
+        let (probe_cancel_tx, mut probe_cancel_rx) = tokio::sync::watch::channel(false);
+        #[cfg(feature = "store-postgres")]
+        if let Some(shared) = self.shared_state.take() {
+            let (lease, mut revoked_rx) = shared.acquire_serving_lease().await.map_err(|err| {
+                std::io::Error::other(format!(
+                    "shared deployment serving registration failed: {err}"
+                ))
+            })?;
+            let lease_holder = SharedLeaseHolder::new(lease);
+            self.active.bind_lease(Arc::clone(&lease_holder));
+            spawn_revocation_watcher(
+                revoked_rx.clone(),
+                Arc::clone(&self.active),
+                self.mcp_control.clone(),
+            );
+            #[cfg_attr(not(feature = "auth"), allow(unused_mut))]
+            let mut scope = ServeScopeGuard::new(
+                Arc::clone(&self.active),
+                self.mcp_control.clone(),
+                Some(Arc::clone(&lease_holder)),
+            );
+            #[cfg(feature = "auth")]
+            {
+                if let Some(ref observer) = usage_observer {
+                    observer.start_writer(Some(
+                        Arc::clone(&lease_holder) as Arc<dyn std::any::Any + Send + Sync>
+                    ));
+                    let obs_drain = Arc::clone(observer);
+                    scope.post_drain = Some(Box::new(move || obs_drain.shutdown_and_join()));
+                    let obs_abort = Arc::clone(observer);
+                    scope.on_abort = Some(Box::new(move || obs_abort.close_channel()));
+                }
+                let probe_tx_drop = probe_cancel_tx.clone();
+                scope.cancel = Some(Box::new(move || {
+                    let _ = probe_tx_drop.send(true);
+                }));
+            }
+            drop(lease_holder);
+            #[cfg(feature = "auth")]
+            if let Some(person) = person_probe
+                && let Some(guard) = self.active.try_enter()
+            {
+                tokio::spawn(afd::server::scope_lifecycle_guard(
+                    Some(Arc::new(guard) as Arc<dyn std::any::Any + Send + Sync>),
+                    async move {
+                        tokio::select! {
+                            () = person.check_logins() => {}
+                            _ = probe_cancel_rx.wait_for(|cancelled| *cancelled) => {}
+                        }
+                    },
+                ));
+            }
+            let lost_reason: Arc<std::sync::Mutex<Option<String>>> =
+                Arc::new(std::sync::Mutex::new(None));
+            let reason_slot = Arc::clone(&lost_reason);
+            let active_shutdown = Arc::clone(&self.active);
+            let mcp_shutdown = self.mcp_control.clone();
+            let combined_shutdown = async move {
+                let wait_revoked = async move {
+                    loop {
+                        if let Some(reason) = revoked_rx.borrow().clone() {
+                            return reason;
+                        }
+                        if revoked_rx.changed().await.is_err() {
+                            return "shared deployment heartbeat task exited unexpectedly"
+                                .to_owned();
+                        }
+                    }
+                };
+                tokio::select! {
+                    () = shutdown => {}
+                    reason = wait_revoked => {
+                        if let Ok(mut guard) = reason_slot.lock() {
+                            *guard = Some(reason);
+                        }
+                    }
+                }
+                // Close HTTP/task admission, cancel startup probes and running background tasks
+                // immediately so no new work is admitted while connections drain.
+                #[cfg(feature = "auth")]
+                let _ = probe_cancel_tx.send(true);
+                active_shutdown.begin_shutdown();
+                if let Some(mcp) = &mcp_shutdown {
+                    mcp.cancel_running_tasks();
+                }
+            };
+            listener::serve(
+                listener,
+                self.router.clone(),
+                tls,
+                Arc::clone(&self.proxies),
+                combined_shutdown,
+            )
+            .await;
+            // Wait for EVERY admitted HTTP request (including detached hyper connection handlers
+            // that outlived `SHUTDOWN_GRACE`), every OAuth/gateway background task runner, every
+            // `store_blocking` worker, AND the usage writer thread before deregistering the
+            // shared instance lease.
+            scope.finish().await;
+            if let Ok(mut guard) = lost_reason.lock()
+                && let Some(reason) = guard.take()
+            {
+                return Err(std::io::Error::other(reason));
+            }
+            return Ok(());
         }
-        listener::serve(listener, self.router, tls, self.proxies, shutdown).await;
+        let single_serve_guard = self
+            .single_serve_state_dir
+            .take()
+            .map(|dir| {
+                umbel_store_embedded::state::acquire_single_serve_guard(&dir)
+                    .map(Arc::new)
+                    .map_err(|err| std::io::Error::other(err.to_string()))
+            })
+            .transpose()?;
+        if let Some(ref guard) = single_serve_guard {
+            self.active.bind_single_guard(Arc::clone(guard));
+        }
+        #[cfg(feature = "store-postgres")]
+        let mut scope =
+            ServeScopeGuard::new(Arc::clone(&self.active), self.mcp_control.clone(), None);
+        #[cfg(not(feature = "store-postgres"))]
+        let mut scope = ServeScopeGuard::new(Arc::clone(&self.active), self.mcp_control.clone());
+        scope.single_guard = single_serve_guard.clone();
+        #[cfg(feature = "auth")]
+        {
+            if let Some(ref observer) = usage_observer {
+                observer.start_writer(
+                    single_serve_guard
+                        .clone()
+                        .map(|guard| guard as Arc<dyn std::any::Any + Send + Sync>),
+                );
+                let obs_drain = Arc::clone(observer);
+                scope.post_drain = Some(Box::new(move || obs_drain.shutdown_and_join()));
+                let obs_abort = Arc::clone(observer);
+                scope.on_abort = Some(Box::new(move || obs_abort.close_channel()));
+            }
+            let probe_tx_drop = probe_cancel_tx.clone();
+            scope.cancel = Some(Box::new(move || {
+                let _ = probe_tx_drop.send(true);
+            }));
+        }
+        drop(single_serve_guard);
+        #[cfg(feature = "auth")]
+        if let Some(person) = person_probe
+            && let Some(guard) = self.active.try_enter()
+        {
+            tokio::spawn(afd::server::scope_lifecycle_guard(
+                Some(Arc::new(guard) as Arc<dyn std::any::Any + Send + Sync>),
+                async move {
+                    tokio::select! {
+                        () = person.check_logins() => {}
+                        _ = probe_cancel_rx.wait_for(|cancelled| *cancelled) => {}
+                    }
+                },
+            ));
+        }
+        let active_shutdown = Arc::clone(&self.active);
+        let mcp_shutdown = self.mcp_control.clone();
+        let tracked_shutdown = async move {
+            shutdown.await;
+            #[cfg(feature = "auth")]
+            let _ = probe_cancel_tx.send(true);
+            active_shutdown.begin_shutdown();
+            if let Some(mcp) = &mcp_shutdown {
+                mcp.cancel_running_tasks();
+            }
+        };
+        listener::serve(
+            listener,
+            self.router.clone(),
+            tls,
+            Arc::clone(&self.proxies),
+            tracked_shutdown,
+        )
+        .await;
+        scope.finish().await;
         Ok(())
     }
 }
@@ -282,27 +492,47 @@ pub(crate) fn server(
     #[cfg(feature = "auth")] person: Option<&Arc<crate::person::service::PersonService>>,
     #[cfg(feature = "auth")] clock: Option<&Arc<dyn afd::Clock>>,
     #[cfg(feature = "auth")] usage: &crate::usage::Setup,
+    #[cfg(feature = "auth")] overrides: &crate::backends::state::BackendStateOverrides,
 ) -> Result<HttpServer, HostError> {
     #[cfg(not(feature = "auth"))]
     {
         refuse_without_auth(workspace)?;
+        let active = ActiveDispatches::new_unbound();
         let bound_addr = Arc::new(OnceLock::new());
+        let (router, mcp_control) =
+            router(server, workspace, None, Arc::clone(&bound_addr), &active)?;
         Ok(HttpServer {
-            router: router(server, workspace, None, Arc::clone(&bound_addr))?,
+            router,
             proxies: Arc::from(Vec::new()),
             bound_addr: Some(bound_addr),
+            #[cfg(feature = "store-postgres")]
+            shared_state: None,
+            active,
+            mcp_control: Some(mcp_control),
+            single_serve_state_dir: (!workspace.is_shared_deployment())
+                .then(|| workspace.layout().state_dir()),
         })
     }
     #[cfg(feature = "auth")]
     {
         let config = workspace.config();
-        // Usage events (section 12.1): one observer, and one writer, per surface.
-        let observer = crate::usage::observe::Observer::start(workspace, usage);
+        let active = ActiveDispatches::new_unbound();
+        // Usage events (section 12.1): one observer, and one writer, per surface. The writer
+        // thread is deferred until `HttpServer::serve` acquires its serving lease (or single-serve
+        // guard) so building an unserved `HttpServer` never writes or purges `@state`.
+        let observer = crate::usage::observe::Observer::new_deferred(workspace, usage);
+        let observer_ctrl = Arc::clone(&observer);
         let mut bound_addr = None;
-        let router = match config.auth.mode {
+        let (router, mcp_control) = match config.auth.mode {
             AuthMode::None => {
                 let slot = Arc::new(OnceLock::new());
-                let built = router(server, workspace, Some(observer), Arc::clone(&slot))?;
+                let built = router(
+                    server,
+                    workspace,
+                    Some(observer),
+                    Arc::clone(&slot),
+                    &active,
+                )?;
                 bound_addr = Some(slot);
                 built
             }
@@ -313,32 +543,54 @@ pub(crate) fn server(
                         // Every disclosure control mode `oauth` waited for is in: the doctor's
                         // hosted answers (step 2c), one answer and the listings (step 3), and
                         // exact filtering (step 7), so a shipped build serves it.
-                        let verifier = crate::auth::verifier::HostVerifier::from_config(
+                        let verifier = crate::auth::verifier::HostVerifier::from_config_with_cas(
                             config,
                             workspace.root(),
                             environment,
+                            overrides.issuer_cas.as_deref(),
                         )?;
                         Arc::new(verifier)
                     }
                 };
-                oauth_router(server, workspace, policy, verifier, person, clock, observer)?
+                oauth_router(
+                    server, workspace, policy, verifier, person, clock, observer, overrides,
+                    &active,
+                )?
             }
-            AuthMode::Gateway => {
-                gateway::router(server, workspace, policy, environment, clock, observer)?
-            }
+            AuthMode::Gateway => gateway::router(
+                server,
+                workspace,
+                policy,
+                environment,
+                clock,
+                observer,
+                overrides,
+                &active,
+            )?,
         };
+        #[cfg(feature = "auth")]
+        let preloaded_client_ca = overrides.http_client_ca_der.as_deref().map(Vec::as_slice);
+        #[cfg(not(feature = "auth"))]
+        let preloaded_client_ca: Option<&[Vec<u8>]> = None;
         let tls = config
             .http
             .tls
             .as_ref()
-            .map(|tls| tls::acceptor(workspace.root(), tls))
+            .map(|tls| tls::acceptor_with_client_ca(workspace.root(), tls, preloaded_client_ca))
             .transpose()?;
         Ok(HttpServer {
             router,
             tls,
             person: person.filter(|_| config.auth.mode.is_hosted()).cloned(),
+            usage_observer: Some(observer_ctrl),
             proxies: Arc::from(config.http.trusted_proxies.clone()),
             bound_addr,
+            #[cfg(feature = "store-postgres")]
+            shared_state: None,
+            active,
+            mcp_control: Some(mcp_control),
+            single_serve_state_dir: (!workspace.is_shared_deployment())
+                .then(|| workspace.layout().state_dir()),
         })
     }
 }
@@ -352,8 +604,9 @@ pub(crate) fn server(
 pub(crate) fn person_server(
     workspace: &Workspace,
     person: Option<&Arc<crate::person::service::PersonService>>,
+    overrides: &crate::backends::state::BackendStateOverrides,
 ) -> Result<Option<HttpServer>, HostError> {
-    person::server(workspace, person)
+    person::server(workspace, person, overrides)
 }
 
 /// The local person page (`[person.local]`, mode `none`; the Ideas host-review specification,
@@ -365,8 +618,9 @@ pub(crate) fn person_server(
 pub(crate) fn local_person_server(
     workspace: &Workspace,
     service: &Arc<crate::person::service::PersonService>,
+    overrides: &crate::backends::state::BackendStateOverrides,
 ) -> Result<HttpServer, HostError> {
-    person::local_server(workspace, service)
+    person::local_server(workspace, service, overrides)
 }
 
 /// A `WORKSPACE_CONFIG_INVALID` naming `key`, with `details.key`.
@@ -409,11 +663,40 @@ pub(crate) fn plain_router(
     } else if config.http.tls.is_some() {
         "http.tls"
     } else {
+        let single_serve_guard = Arc::new(
+            umbel_store_embedded::state::acquire_single_serve_guard(
+                &workspace.layout().state_dir(),
+            )
+            .map_err(|err| {
+                HostError::from(WorkspaceError::unwritable(
+                    &workspace
+                        .layout()
+                        .state_dir()
+                        .join(umbel_store_embedded::state::SINGLE_SERVE_LOCK_REL),
+                    err.to_string(),
+                ))
+            })?,
+        );
         #[cfg(feature = "auth")]
-        let observer = Some(crate::usage::observe::Observer::start(workspace, usage));
+        let observer = {
+            let obs = crate::usage::observe::Observer::new_deferred(workspace, usage);
+            obs.start_writer(Some(
+                Arc::clone(&single_serve_guard) as Arc<dyn std::any::Any + Send + Sync>
+            ));
+            Some(obs)
+        };
         #[cfg(not(feature = "auth"))]
         let observer = None;
-        return router(server, workspace, observer, Arc::new(OnceLock::new()));
+        let active = ActiveDispatches::new_unbound();
+        active.bind_single_guard(Arc::clone(&single_serve_guard));
+        return router(
+            server,
+            workspace,
+            observer,
+            Arc::new(OnceLock::new()),
+            &active,
+        )
+        .map(|(router, _)| router.layer(axum::Extension(single_serve_guard)));
     };
     Err(not_served(
         key,
@@ -433,9 +716,11 @@ fn router(
     workspace: &Workspace,
     observer: Option<Observed>,
     bound_addr: Arc<OnceLock<SocketAddr>>,
-) -> Result<Router, HostError> {
+    active: &Arc<ActiveDispatches>,
+) -> Result<(Router, McpServer), HostError> {
     let token = workspace.http_token()?;
-    let service = server
+    let guarded = attach_task_guard(server.clone(), active);
+    let service = guarded
         .try_streamable_http_service(options(workspace))
         .map_err(invalid_surface)?;
     let path = workspace.config().http.path.clone();
@@ -446,16 +731,18 @@ fn router(
         let at_path = request.uri().path() == path;
         // The token layer is outside: only a request that carries the token is metered.
         #[cfg(feature = "auth")]
-        let watch = observer
-            .as_ref()
-            .filter(|_| at_path)
-            .and_then(|observer| observer.begin(&mut request));
+        let observer = observer.clone();
         #[cfg(not(feature = "auth"))]
         let _ = (&observer, &mut request);
         async move {
             if !at_path {
                 return Ok::<Response, Infallible>(StatusCode::NOT_FOUND.into_response());
             }
+            #[cfg(feature = "auth")]
+            let watch = match observer.as_ref() {
+                Some(observer) => observer.begin(&mut request).await,
+                None => None,
+            };
             let response = match service.call(request).await {
                 Ok(response) => response.into_response(),
                 Err(never) => match never {},
@@ -473,14 +760,21 @@ fn router(
         &workspace.layout().http_token(),
         bound_addr,
     ));
-    Ok(Router::new()
-        .route("/health", get(health))
-        .fallback_service(mcp)
-        .layer(from_fn_with_state(bearer, require_bearer))
-        .layer(from_fn_with_state(
-            max_body_bytes(workspace),
-            layers::cap_body,
-        )))
+    Ok((
+        Router::new()
+            .route("/health", get(health))
+            .fallback_service(mcp)
+            .layer(from_fn_with_state(bearer, require_bearer))
+            .layer(from_fn_with_state(
+                max_body_bytes(workspace),
+                layers::cap_body,
+            ))
+            .layer(from_fn_with_state(
+                Arc::clone(active),
+                http_admission_middleware,
+            )),
+        guarded,
+    ))
 }
 
 pub(crate) fn invalid_surface(message: impl std::fmt::Display) -> HostError {
@@ -587,6 +881,7 @@ pub(crate) fn base_authorization(
 /// Mode `oauth`: layers 2 to 7 of section 6.3 around the MCP service, which the bearer layer and
 /// the service share through one authorized server.
 #[cfg(feature = "auth")]
+#[allow(clippy::too_many_arguments)]
 fn oauth_router(
     server: &McpServer,
     workspace: &Workspace,
@@ -595,7 +890,9 @@ fn oauth_router(
     person: Option<&Arc<crate::person::service::PersonService>>,
     clock: Option<&Arc<dyn afd::Clock>>,
     observer: Observed,
-) -> Result<Router, HostError> {
+    overrides: &crate::backends::state::BackendStateOverrides,
+    active: &Arc<ActiveDispatches>,
+) -> Result<(Router, McpServer), HostError> {
     let config = workspace.config();
     let metadata = protected_resource(workspace)?;
     // The bearer layer serves these itself, without authentication (M7), before any token work.
@@ -642,18 +939,25 @@ fn oauth_router(
         allowed_origins: config.http.allowed_origins.clone(),
         max_body_bytes: max_body_bytes(workspace),
     };
-    // Tasks in the shared store (section 12.2), so any process behind the URL answers for them.
-    let authorized = crate::shared::tasks::serve(server.clone(), workspace, policy, clock)?
-        .with_authorization(authorization);
+    // Tasks in the shared store (section 12.2), so any process behind the URL answers for them,
+    // guarded by `active` so task runners cannot outlive shutdown or lease revocation.
+    let authorized = attach_task_guard(
+        crate::shared::tasks::serve(
+            server.clone(),
+            workspace,
+            policy,
+            clock,
+            overrides.tasks(),
+            overrides.shared_clock.clone(),
+        )?
+        .with_authorization(authorization),
+        active,
+    );
     let bearer = authorized.bearer_layer().map_err(invalid_surface)?;
     let service = authorized
         .try_streamable_http_service(options)
         .map_err(invalid_surface)?;
-    let limits: Arc<dyn crate::shared::limits::LimitStore> =
-        Arc::new(crate::shared::limits::SqliteLimits::open(
-            &workspace.layout().limits_store(),
-            config.store.lock_timeout_ms,
-        )?);
+    let limits = overrides.limits_for(workspace)?;
     let lock_timeout = std::time::Duration::from_millis(config.store.lock_timeout_ms);
     // Layer 6, between the bearer layer and the service.
     let gated = layers::TokenGate::new(
@@ -690,10 +994,8 @@ fn oauth_router(
         let slot = crate::auth::caller::CallerSlot::default();
         request.extensions_mut().insert(slot.clone());
         let entry = page.is_none().then(|| book.enter(slot.clone()));
-        // Usage (section 12.1): the MCP path's requests, the metadata's never.
-        let watch = (page.is_none() && request.uri().path() == mcp_path)
-            .then(|| observer.begin(&mut request))
-            .flatten();
+        let on_mcp_path = page.is_none() && request.uri().path() == mcp_path;
+        let observer = Arc::clone(&observer);
         async move {
             if let Some(page) = page {
                 return Ok::<Response, Infallible>(page.handle(request).await);
@@ -701,6 +1003,12 @@ fn oauth_router(
             if !at_path {
                 return Ok::<Response, Infallible>(StatusCode::NOT_FOUND.into_response());
             }
+            // Usage (section 12.1): the MCP path's requests, the metadata's never.
+            let watch = if on_mcp_path {
+                observer.begin(&mut request).await
+            } else {
+                None
+            };
             let response = match service.oneshot(request).await {
                 Ok(response) => response.map(Body::new),
                 Err(never) => match never {},
@@ -723,14 +1031,21 @@ fn oauth_router(
         config.http.public_url.as_deref().unwrap_or_default()
     );
     // `layer` wraps what is already there, so the last one added is the outermost.
-    Ok(Router::new()
-        .route("/health", get(health))
-        .fallback_service(mcp)
-        .layer(from_fn_with_state(ip, layers::limit_ip))
-        .layer(from_fn_with_state(
-            max_body_bytes(workspace),
-            layers::cap_body,
-        )))
+    Ok((
+        Router::new()
+            .route("/health", get(health))
+            .fallback_service(mcp)
+            .layer(from_fn_with_state(ip, layers::limit_ip))
+            .layer(from_fn_with_state(
+                max_body_bytes(workspace),
+                layers::cap_body,
+            ))
+            .layer(from_fn_with_state(
+                Arc::clone(active),
+                http_admission_middleware,
+            )),
+        authorized,
+    ))
 }
 
 /// The person page's routes under `path`, in a hosted mode with a person service.

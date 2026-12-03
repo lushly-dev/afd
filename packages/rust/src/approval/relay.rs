@@ -148,8 +148,14 @@ pub(crate) enum RelayAnswer {
 /// Builds a fresh approval hold (nonce + prompt message) and returns it alongside the approval
 /// middleware's current clock reading (`hold_now`) so the task runtime can project remaining TTL
 /// onto its own task clock (`spec/tasks.md`).
-pub(crate) type TaskHoldBuilder =
-    Arc<dyn Fn(Option<&str>) -> Result<(ApprovalHold, i64), Box<CommandError>> + Send + Sync>;
+pub(crate) type TaskHoldBuilder = Arc<
+    dyn Fn(
+            Option<String>,
+        )
+            -> crate::commands::BoxFuture<'static, Result<(ApprovalHold, i64), Box<CommandError>>>
+        + Send
+        + Sync,
+>;
 
 /// Checks and spends a single-use approval nonce for a task approval step.
 pub(crate) type TaskApprovalAdmit =

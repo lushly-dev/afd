@@ -37,8 +37,47 @@ pub(super) struct JournalTraceWindow {
     pub(super) retained_since_ms: Option<i64>,
 }
 
-/// Stream the retained journal segments to gather trace ids and retention floor.
+/// Stream the retained journal segments (or PostgreSQL `@state` event log in shared deployments)
+/// to gather trace ids and retention floor.
 fn journaled_traces(workspace: &Workspace) -> Result<JournalTraceWindow, String> {
+    if workspace.is_shared_deployment() {
+        #[cfg(feature = "store-postgres")]
+        {
+            let Some(log) = workspace.shared_event_log() else {
+                return Err(
+                    "shared deployment event log is not initialized on workspace".to_owned(),
+                );
+            };
+            let mut traces = HashSet::new();
+            let mut first_seq: Option<u64> = None;
+            let mut earliest_ms: Option<i64> = None;
+            log.read_journal(0, &mut |view| {
+                if first_seq.is_none() {
+                    first_seq = Some(view.seq());
+                }
+                if let Ok(entry) = crate::events::entry_of(view) {
+                    if let Some(trace) = entry.trace_id.as_deref() {
+                        traces.insert(trace.to_owned());
+                    }
+                    if let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&entry.timestamp) {
+                        let ms = ts.timestamp_millis();
+                        earliest_ms = Some(earliest_ms.map_or(ms, |cur| cur.min(ms)));
+                    }
+                }
+                Ok(())
+            })
+            .map_err(|error| format!("the shared journal cannot be read: {error}"))?;
+            let retained_since_ms = first_seq.filter(|first| *first > 1).and(earliest_ms);
+            return Ok(JournalTraceWindow {
+                traces,
+                retained_since_ms,
+            });
+        }
+        #[cfg(not(feature = "store-postgres"))]
+        {
+            return Err("shared deployment requires the `store-postgres` feature".to_owned());
+        }
+    }
     let mut traces = HashSet::new();
     let stats = crate::journal::reader(workspace.layout()).stream_journal(
         0,

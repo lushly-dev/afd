@@ -21,14 +21,53 @@ use umbel_store::memory::{KeyFileState, Retention};
 pub(crate) fn checks(workspace: &Workspace, stores: &Hub) -> [Check; 3] {
     let mut opened = Vec::new();
     let mut version = None;
+    let mut uninspected: Vec<String> = Vec::new();
     for space in workspace.spaces() {
-        let dir = workspace.layout().space_state_dir(&space.id);
-        if !dir.join("store").join("store.sqlite3").is_file() && !dir.join("index").is_dir() {
-            continue;
+        let is_embedded =
+            workspace.config().backends.backend_of(&space.id) == crate::workspace::EMBEDDED_BACKEND;
+        if is_embedded {
+            let dir = workspace.layout().space_state_dir(&space.id);
+            if !dir.join("store").join("store.sqlite3").is_file() && !dir.join("index").is_dir() {
+                continue;
+            }
+        } else {
+            #[cfg(feature = "store-postgres")]
+            match stores.pg_space_schema_exists(&space.id) {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(error) => {
+                    uninspected.push(format!("{}: {error}", space.id));
+                    version = Some(Check::fail(
+                        "stores.version",
+                        format!("the stores of `{}` cannot be probed: {error}", space.id),
+                        "Run store-check for the space.",
+                    ));
+                    continue;
+                }
+            }
+            #[cfg(not(feature = "store-postgres"))]
+            {
+                let backend_id = workspace.config().backends.backend_of(&space.id);
+                let msg = format!(
+                    "{}: uses backend `{backend_id}`, which requires the `store-postgres` feature",
+                    space.id
+                );
+                uninspected.push(msg.clone());
+                version = Some(Check::fail(
+                    "stores.version",
+                    format!("the stores of `{}` cannot be inspected: {msg}", space.id),
+                    "Rebuild umbel with `--features store-postgres` to inspect PostgreSQL spaces.",
+                ));
+                continue;
+            }
         }
-        match stores.space(space.id.as_str()) {
+        match stores.space_readonly(space.id.as_str()) {
             Ok(space_stores) => opened.push((space.id.to_string(), space_stores)),
             Err(StoreError::VersionUnsupported { found, supported }) => {
+                uninspected.push(format!(
+                    "{}: unsupported version {found} (served up to {supported})",
+                    space.id
+                ));
                 version = Some(Check::fail(
                     "stores.version",
                     format!(
@@ -39,6 +78,7 @@ pub(crate) fn checks(workspace: &Workspace, stores: &Hub) -> [Check; 3] {
                 ));
             }
             Err(error) => {
+                uninspected.push(format!("{}: {error}", space.id));
                 version = Some(Check::fail(
                     "stores.version",
                     format!("the stores of `{}` cannot be opened: {error}", space.id),
@@ -57,37 +97,86 @@ pub(crate) fn checks(workspace: &Workspace, stores: &Hub) -> [Check; 3] {
             },
         )
     });
-    #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
+    #[cfg_attr(
+        not(any(feature = "store-embedded", feature = "store-postgres")),
+        allow(unused_mut)
+    )]
     let mut broken: Vec<String> = Vec::new();
+    let mut access_errors: Vec<String> = uninspected.clone();
     let mut behind = Vec::new();
+    let mut lag_errors = uninspected;
     for (space, stores) in &opened {
         #[cfg(feature = "store-embedded")]
         if let Some(sqlite) = &stores.sqlite {
             match sqlite.access_problems() {
                 Ok(problems) if problems.is_empty() => {}
                 Ok(problems) => broken.push(format!("{space}: {}", problems.join(", "))),
-                Err(error) => broken.push(format!("{space}: {error}")),
+                Err(error) => access_errors.push(format!("{space}: {error}")),
             }
         }
-        let head = stores.documents.head().unwrap_or(0);
-        let index = stores.index.applied().unwrap_or(0);
-        let graph = stores.graph.applied().unwrap_or(0);
-        if index < head || graph < head {
-            behind.push(format!(
-                "{space}: index {index}, graph {graph}, head {head}"
-            ));
+        #[cfg(feature = "store-postgres")]
+        if let Some(pg_admin) = &stores.pg_admin {
+            match pg_admin.access_problems() {
+                Ok(problems) if problems.is_empty() => {}
+                Ok(problems) => broken.push(format!("{space}: {}", problems.join(", "))),
+                Err(error) => access_errors.push(format!("{space}: {error}")),
+            }
+        }
+        match (
+            stores.documents.head(),
+            stores.index.applied(),
+            stores.graph.applied(),
+        ) {
+            (Ok(head), Ok(index), Ok(graph)) => {
+                if index < head || graph < head {
+                    behind.push(format!(
+                        "{space}: index {index}, graph {graph}, head {head}"
+                    ));
+                }
+            }
+            (head, index, graph) => {
+                let mut errs = Vec::new();
+                if let Err(error) = head {
+                    errs.push(format!("head: {error}"));
+                }
+                if let Err(error) = index {
+                    errs.push(format!("index: {error}"));
+                }
+                if let Err(error) = graph {
+                    errs.push(format!("graph: {error}"));
+                }
+                lag_errors.push(format!("{space}: {}", errs.join(", ")));
+            }
         }
     }
-    let access = if broken.is_empty() {
-        Check::pass("stores.access", "every stored row has an access token")
-    } else {
+    let access = if !broken.is_empty() {
         Check::fail(
             "stores.access",
-            format!("rows without an access token: {}", broken.join("; ")),
+            format!(
+                "rows with missing or mismatched access tokens: {}",
+                broken.join("; ")
+            ),
             "Run store-check for the space and restore from a store-backup.",
         )
+    } else if !access_errors.is_empty() {
+        Check::fail(
+            "stores.access",
+            format!(
+                "could not inspect store access tokens: {}",
+                access_errors.join("; ")
+            ),
+            "Run store-check for the space.",
+        )
+    } else {
+        Check::pass("stores.access", "every stored row has an access token")
     };
-    let lag = if behind.is_empty() {
+    let lag = if !lag_errors.is_empty() {
+        Check::fail(
+            "stores.lag",
+            format!("could not read store revisions: {}", lag_errors.join("; ")),
+            "Run store-check for the space.",
+        )
+    } else if behind.is_empty() {
         Check::pass(
             "stores.lag",
             "every index and graph reflects its store's head",

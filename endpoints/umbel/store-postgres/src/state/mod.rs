@@ -6,6 +6,7 @@
 //! Poly1305 sealing + mirrors, `state_lookup` (+ `state_lookup_prev`) lookups for random keys,
 //! and PostgreSQL `clock_timestamp()` for shared time comparisons.
 
+pub mod authority;
 pub mod cursors;
 pub mod events;
 mod events_rows;
@@ -39,13 +40,18 @@ use crate::seal::{
     wrap_data_key,
 };
 
+pub use authority::AuthorityPinnedConn;
 pub use cursors::PgCursorStore;
 pub use events::{EventConsistencyReport, PgEventLog};
 pub use keys::PgKeyStore;
 pub use limits::PgLimitStore;
 pub use nonces::PgNonceStore;
 pub use person::PgPersonStore;
-pub use rotation::PgStateKeyAdmin;
+pub use rotation::{
+    DEFAULT_INSTANCE_LIVE_TTL_MS, DeploymentInstance, PgDeploymentRegistry, PgStateKeyAdmin,
+    StartupKeyLoadFence, versions_compatible,
+};
+pub use rotation_reconcile::{HostKeyBootstrapLock, verify_migrated_keys_in_keyring_map};
 pub use schema::{
     STATE_ACCESS_TABLES, STATE_EPOCH_TABLES, STATE_SHARED_TABLES, all_state_tables,
     check_state_rls, migrate_state,
@@ -78,6 +84,34 @@ pub struct StateHeadRow {
     pub store_id: String,
 }
 
+/// Checked-out PostgreSQL client guard for `@state` transactions: either a normal pooled client
+/// (from an authority-verified pool when serving) or the exclusive mutex guard of a pinned
+/// [`AuthorityPinnedConn`] (Class 2).
+pub(crate) enum StateClientGuard {
+    Pooled(Box<crate::connect::PooledPgClient>),
+    Pinned(tokio::sync::OwnedMutexGuard<tokio_postgres::Client>),
+}
+
+impl std::ops::Deref for StateClientGuard {
+    type Target = tokio_postgres::Client;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Pooled(c) => c,
+            Self::Pinned(c) => c,
+        }
+    }
+}
+
+impl std::ops::DerefMut for StateClientGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Pooled(c) => c,
+            Self::Pinned(c) => c,
+        }
+    }
+}
+
 /// Shared context passed to all PostgreSQL host-state stores.
 #[derive(Clone)]
 pub struct PgStateContext {
@@ -88,6 +122,8 @@ pub struct PgStateContext {
     rotate_hours: u64,
     clock_mode: StateClockMode,
     key_namespace: Option<String>,
+    pinned: Option<Box<AuthorityPinnedConn>>,
+    bound_primary: Option<Arc<std::sync::OnceLock<crate::keyring::StatePrimaryIdentity>>>,
 }
 
 impl std::fmt::Debug for PgStateContext {
@@ -119,16 +155,123 @@ impl PgStateContext {
             rotate_hours,
             clock_mode: StateClockMode::Database,
             key_namespace: None,
+            pinned: None,
+            bound_primary: None,
         }
     }
 
-    /// Check out a pooled runtime client for this context.
-    pub(crate) async fn checkout_client(&self) -> Result<deadpool_postgres::Object, StoreError> {
-        self.pool
+    /// Return a clone of this context backed by a [`PgPool`] that runs a read-only authority
+    /// check (`authority::verify_readonly_on_client`) on every newly created or reconnected
+    /// physical connection BEFORE its first use, binding BOTH the pool and its serving lease
+    /// (`PgDeploymentRegistry`) to the exact [`crate::keyring::StatePrimaryIdentity`] verified on
+    /// the initial pool connection (Astra #1 + PR 2 review Blocker #1).
+    ///
+    /// Recycled connections incur zero extra roundtrips (`!client.is_closed()` only), preserving
+    /// serving throughput while ensuring:
+    /// - No newly created physical connection to an unbound, wrong, or superseded `@state`
+    ///   primary can ever acknowledge a journal or state write.
+    /// - If failover promotes a replica and rebinds `umbel_keyring.state_binding` to it, even a
+    ///   healthy heartbeat connection that reaches the new primary detects the primary-identity
+    ///   change against `bound_primary()`, revokes the serving lease, and closes the old pool so
+    ///   no already-open pooled connection to the former primary survives failover.
+    ///
+    /// Scratch certification contexts (`key_namespace().is_some()`) are returned unchanged.
+    ///
+    /// # Errors
+    /// [`StoreError`] if constructing the wrapped pool or verifying the initial connection fails.
+    pub fn with_authority_verified_pool(self) -> Result<Self, StoreError> {
+        if self.key_namespace.is_some() {
+            return Ok(self);
+        }
+        let bound_primary = Arc::new(std::sync::OnceLock::new());
+        let bound_bg = Arc::clone(&bound_primary);
+        let check_ctx = Self {
+            pinned: None,
+            bound_primary: None,
+            ..self.clone()
+        };
+        let check: crate::connect::ConnectionAuthorityCheck = Arc::new(move |client, peer_ip| {
+            let ctx_bg = check_ctx.clone();
+            let bound_inner = Arc::clone(&bound_bg);
+            Box::pin(async move {
+                let proof = authority::verify_readonly_on_client(client, &ctx_bg, peer_ip).await?;
+                let expected = bound_inner.get_or_init(|| proof.primary.clone());
+                if *expected != proof.primary {
+                    return Err(StoreError::Conflict {
+                        current: Some(format!(
+                            "@state primary identity changed after pool binding (bound {}:{}, observed {}:{}); close this pool and restart",
+                            expected.system_identifier,
+                            expected.timeline_id,
+                            proof.primary.system_identifier,
+                            proof.primary.timeline_id,
+                        )),
+                    });
+                }
+                Ok(())
+            })
+        });
+        let verified_pool = self.pool.with_authority_check(check)?;
+        Ok(Self {
+            pool: verified_pool,
+            bound_primary: Some(bound_primary),
+            ..self
+        })
+    }
+
+    /// The authoritative primary identity to which this serving context's pool is bound
+    /// (`Some` after [`Self::with_authority_verified_pool`]).
+    pub(crate) fn bound_primary(&self) -> Option<&crate::keyring::StatePrimaryIdentity> {
+        self.bound_primary
+            .as_deref()
+            .and_then(std::sync::OnceLock::get)
+    }
+
+    /// Test-only helper pinning `bound_primary` to an explicit [`crate::keyring::StatePrimaryIdentity`]
+    /// so integration tests can verify failover detection when a heartbeat reaches a promoted
+    /// replica while the serving pool was bound to the former primary.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_bound_primary_for_test(
+        mut self,
+        primary: crate::keyring::StatePrimaryIdentity,
+    ) -> Self {
+        let cell = Arc::new(std::sync::OnceLock::new());
+        let _ = cell.set(primary);
+        self.bound_primary = Some(cell);
+        self
+    }
+
+    /// Return a clone of the primary identity bound by [`Self::with_authority_verified_pool`].
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn bound_primary_for_test(&self) -> Option<crate::keyring::StatePrimaryIdentity> {
+        self.bound_primary().cloned()
+    }
+
+    /// Bind this context to an already authority-verified [`AuthorityPinnedConn`] so every store
+    /// checkout reuses that exact physical PostgreSQL connection (Class 2).
+    #[must_use]
+    pub fn with_pinned_connection(mut self, pinned: AuthorityPinnedConn) -> Self {
+        self.pinned = Some(Box::new(pinned));
+        self
+    }
+
+    /// Check out a runtime client for this context: reuses the pinned [`AuthorityPinnedConn`]
+    /// when bound, or checks out from the pool (whose connection factory verifies authority per
+    /// physical connection when constructed via [`Self::with_authority_verified_pool`]).
+    pub(crate) async fn checkout_client(&self) -> Result<StateClientGuard, StoreError> {
+        if let Some(ref pinned) = self.pinned {
+            return Ok(StateClientGuard::Pinned(
+                Arc::clone(pinned.conn().client()).lock_owned().await,
+            ));
+        }
+        let client = self
+            .pool
             .inner()
             .get()
             .await
-            .map_err(|e| map_pool_error(&e))
+            .map_err(|e| map_pool_error(&e))?;
+        Ok(StateClientGuard::Pooled(Box::new(client)))
     }
 
     /// Override the clock mode (testkit and unit tests only; live production stores always use
@@ -248,14 +391,21 @@ impl PgStateContext {
         PgStateKeyAdmin::new(self.clone())
     }
 
+    /// Open a [`PgDeploymentRegistry`] for shared-deployment instance registration, heartbeat,
+    /// peer compatibility, and PostgreSQL clock-skew checks (sections 5.4 and 5.6).
+    #[must_use]
+    pub fn deployment_registry(&self) -> PgDeploymentRegistry {
+        PgDeploymentRegistry::new(self.clone())
+    }
+
     /// Query PostgreSQL's current `clock_timestamp()` in Unix epoch milliseconds (section 5.4).
     ///
     /// # Errors
     /// [`StoreError`] on database error.
     pub fn query_db_clock_ms(&self) -> Result<i64, StoreError> {
-        let inner = self.pool.inner().clone();
+        let ctx_bg = self.clone();
         self.pool.runtime().block_on(async move {
-            let client = inner.get().await.map_err(|e| map_pool_error(&e))?;
+            let client = ctx_bg.checkout_client().await?;
             query_clock_ms_client(&client).await
         })
     }

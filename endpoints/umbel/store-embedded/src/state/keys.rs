@@ -39,6 +39,16 @@ impl FileKeys {
         }
     }
 
+    fn acquire_move_guard(&self) -> StateResult<Option<crate::state::StateMoveWriteGuard>> {
+        if self.dir.file_name().is_some_and(|n| n == "keys")
+            && let Some(state_dir) = self.dir.parent()
+            && state_dir.is_dir()
+        {
+            return crate::state::acquire_state_write_guard(state_dir, STORE).map(Some);
+        }
+        Ok(None)
+    }
+
     /// The file that holds the key `name`: `<dir>/<name>.key`.
     ///
     /// # Errors
@@ -177,9 +187,12 @@ impl KeyStore for FileKeys {
         check_blocking(STORE)?;
         let path = self.key_path(name)?;
         if !path.exists() {
-            let mut bytes = [0u8; KEY_BYTES];
-            random(&mut bytes, &path)?;
-            create_once(&path, &bytes)?;
+            let _move_guard = self.acquire_move_guard()?;
+            if !path.exists() {
+                let mut bytes = [0u8; KEY_BYTES];
+                random(&mut bytes, &path)?;
+                create_once(&path, &bytes)?;
+            }
         }
         read_key_at(&path)?.ok_or_else(|| failed(&path, "it was removed as it was created"))
     }
@@ -193,9 +206,12 @@ impl KeyStore for FileKeys {
         check_blocking(STORE)?;
         let path = self.token_path(name)?;
         if !path.exists() {
-            let mut bytes = [0u8; KEY_BYTES];
-            random(&mut bytes, &path)?;
-            create_once(&path, hex(&bytes).as_bytes())?;
+            let _move_guard = self.acquire_move_guard()?;
+            if !path.exists() {
+                let mut bytes = [0u8; KEY_BYTES];
+                random(&mut bytes, &path)?;
+                create_once(&path, hex(&bytes).as_bytes())?;
+            }
         }
         read_token_at(&path)?.ok_or_else(|| failed(&path, "it was removed as it was created"))
     }
