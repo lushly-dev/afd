@@ -286,6 +286,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 				ports,
 				commands,
 				owners,
+				relayed: deployment.host?.kind === 'hosted',
 			});
 			hosts.push(record.mounted);
 			records.set(record.instance, record);

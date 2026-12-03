@@ -7,6 +7,8 @@
 
 import { isAfdBuiltinName } from '@lushly-dev/afd-core';
 import {
+	appCallGranted,
+	type CallsV1,
 	type CatalogCommandV1,
 	decideAccess,
 	type InstanceCatalogV1,
@@ -21,6 +23,16 @@ import type { ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import { isRecord, type ParsedMessage, type RpcId } from './message.js';
 import { isRefusal, type RelayRefusal, refusal } from './refusals.js';
 
+/** What the server knows of a calling app instance from its on-disk manifest and live `workspace-app` record (#3836). */
+export interface RelayAppCaller {
+	instance: string;
+	enabled: boolean;
+	/** True when the app's `requires_experiment` gate is closed by an unenableable (`hidden`/`removed`/unknown) stage. */
+	gated?: boolean;
+	grants: ReadonlySet<string>;
+	calls: CallsV1;
+}
+
 /** What the route read for this request: the server's records, never the page's. */
 export interface DecideContext {
 	workspace: string;
@@ -32,6 +44,12 @@ export interface DecideContext {
 	projects: readonly ProjectV1[];
 	/** The instance's catalog as the relay last discovered it, or none yet. */
 	catalog: InstanceCatalogV1 | undefined;
+	/** The callee's effective scope levels (`scopeLevelsOf`), so project-only mounts without `projects` refuse workspace calls. */
+	calleeScopeLevels?: readonly ('workspace' | 'project')[];
+	/** True when the callee's `requires_experiment` gate is closed by an unenableable stage. */
+	calleeGated?: boolean;
+	/** The calling app's server-verified grant record when the message named `dev.loam/caller` (#3836). */
+	caller?: RelayAppCaller;
 }
 
 /** A tool call the relay will forward, decided. */
@@ -52,6 +70,8 @@ export type ToolDecision =
 			scope?: ScopeV1;
 			/** The project's slug the scope's id names, for the record. */
 			slug?: string;
+			/** The client-cited calling app instance whose server-side grant admitted an `expose.apps`-only call (#3836). */
+			claimedCaller?: string;
 	  };
 
 export type Decision = { kind: 'workspace' } | { kind: 'cancel'; requestId: RpcId } | ToolDecision;
@@ -106,10 +126,13 @@ function visible(context: DecideContext, slug: string): boolean {
  */
 export function decideWorkspaceLevel(
 	context: DecideContext,
-	scope: ScopeV1 | undefined
+	scope: ScopeV1 | undefined,
+	caller?: string
 ): RelayRefusal | undefined {
 	if (scope !== undefined)
 		return refusal('REQUEST_INVALID', 'Discovery and session messages carry no scope');
+	if (caller !== undefined)
+		return refusal('REQUEST_INVALID', 'Discovery and session messages carry no caller');
 	const refused = access(context, { workspace: context.workspace });
 	if (refused) return refused;
 	const listed = context.entry.projects;
@@ -301,7 +324,7 @@ function decideToolCall(
 	const args = message.arguments ?? {};
 	// Discovery: `afd-help` and `afd-detail`, by exact name only, at workspace level (step 10).
 	if (name === 'afd-help' || name === 'afd-detail') {
-		const refused = decideWorkspaceLevel(context, message.scope);
+		const refused = decideWorkspaceLevel(context, message.scope, message.caller);
 		if (refused) return refused;
 		const rebuilt = discoveryArguments(name, args);
 		if (isRefusal(rebuilt)) return rebuilt;
@@ -333,10 +356,23 @@ function decideToolCall(
 		input = args;
 		via = 'first-class';
 	}
-	// Exposure, as discovery computed it: never recomputed from annotations (D65). A command the entry lets apps alone
-	// call (`expose.apps`, phase 5's 7.5) is not reachable here: the relay cannot see an app's grant, and phase 5 keeps
-	// app calls to mounts off the hosted lane until its milestone C (step 6's merge with phase 5's step 4, its review).
-	if (!command.expose.palette && !command.expose.agent) return notExposed();
+	// Exposure, as discovery computed it: never recomputed from annotations (D65). A command the entry
+	// lets apps alone call (`expose.apps`, phase 5's 7.5; #3836) passes only when the server's own records
+	// confirm the calling app instance is enabled, holds the served `calls` grant, and lists this command
+	// under `[[calls]]` for this callee app.
+	const appGranted =
+		command.expose.apps === true &&
+		context.calleeGated !== true &&
+		context.caller?.enabled === true &&
+		context.caller.gated !== true &&
+		appCallGranted(
+			{ app: context.entry.app, instance: context.entry.instance, apps: true },
+			command.name,
+			context.caller.instance,
+			context.caller.grants,
+			context.caller.calls
+		);
+	if (!command.expose.palette && !command.expose.agent && !appGranted) return notExposed();
 	// Step 11: the command at the message's scope, or at workspace level (11.0); no step skipped for want of a scope.
 	const scope = message.scope;
 	const refused = access(context, scope ?? { workspace: context.workspace });
@@ -350,6 +386,18 @@ function decideToolCall(
 	// trust review, Opus).
 	if (project?.status === 'archived' && command.mutation)
 		return refusal('PROJECT_ARCHIVED', 'This project is archived, so nothing in it changes');
+	// Callee scope levels (`opensIn` parity, #3836): a project-only mount without an explicit `projects` list
+	// still refuses workspace-level calls, and an unreadable manifest (`[]`) fails closed.
+	if (
+		context.calleeScopeLevels !== undefined &&
+		(context.calleeScopeLevels.length === 0 ||
+			(slug === undefined && !context.calleeScopeLevels.includes('workspace')))
+	)
+		return refusal(
+			'MOUNT_PROJECT_NOT_LISTED',
+			'This instance is available only inside a project',
+			'Run scope-set to open a project first'
+		);
 	const unlisted = unlistedProject(context.entry, slug, (listed) => visible(context, listed));
 	if (unlisted)
 		return refusal(
@@ -366,6 +414,9 @@ function decideToolCall(
 		via,
 		...(scope ? { scope } : {}),
 		...(slug ? { slug } : {}),
+		...(appGranted && !command.expose.palette && !command.expose.agent && context.caller
+			? { claimedCaller: context.caller.instance }
+			: {}),
 	};
 }
 
@@ -380,7 +431,7 @@ export function decideMessage(
 	const member = access(context, { workspace: context.workspace });
 	if (member) return member;
 	if (message.method === 'tools/call') return decideToolCall(message, context);
-	const refused = decideWorkspaceLevel(context, message.scope);
+	const refused = decideWorkspaceLevel(context, message.scope, message.caller);
 	if (refused) return refused;
 	if (message.method === 'notifications/cancelled')
 		return { kind: 'cancel', requestId: message.cancelled as RpcId };

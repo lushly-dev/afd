@@ -37,8 +37,14 @@ import {
 	type ServerKernel,
 } from '@lushly-dev/loam-identity';
 import type { KernelEnvironment, KernelPorts } from '@lushly-dev/loam-kernel';
-import type { ProjectV1, WorkspaceAppV1 } from '@lushly-dev/loam-kernel/mounted';
-import type { IdentityV1, ManifestV4, ProjectionV4, ProjectionV5 } from '@lushly-dev/loam-manifest';
+import type { CallsV1, ProjectV1, WorkspaceAppV1 } from '@lushly-dev/loam-kernel/mounted';
+import {
+	type IdentityV1,
+	type ManifestV4,
+	type ProjectionV4,
+	type ProjectionV5,
+	SERVED_GRANTS_V2,
+} from '@lushly-dev/loam-manifest';
 import type { ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
 import { readManifest } from '@lushly-dev/loam-manifest/validate';
 import { SqliteAdapter } from '@lushly-dev/local-db/sqlite';
@@ -659,6 +665,91 @@ export async function openHostedMcp(options: {
 }
 
 /**
+ * Server-side lookup of deployed apps' served grants, `[[calls]]`, and experiment-gate stages from
+ * the written site (#3836): reads each non-refused app's `app-manifest.json` on disk once and
+ * caches against the immutable site directory. An app whose `app.requires_experiment` names an
+ * experiment that is undeclared, `hidden`, or `removed` cannot be enabled by any person or
+ * workspace and is marked `gated: true`.
+ */
+export function createRelayCallerLookup(
+	projection: Pick<ProjectionV4 | ProjectionV5, 'apps'>,
+	ports: Pick<KernelPorts, 'fetchJson'>,
+	baseUrl: string
+): {
+	caller: (
+		instance: string
+	) => Promise<{ grants: ReadonlySet<string>; calls: CallsV1; gated?: boolean } | undefined>;
+	calleeGated: (instance: string) => Promise<boolean>;
+} {
+	const servedGrants: ReadonlySet<string> = new Set(SERVED_GRANTS_V2);
+	const entries = new Map(
+		projection.apps
+			.filter((entry) => entry.boot?.refusal == null)
+			.map((entry) => [entry.instance, entry])
+	);
+	let loaded:
+		| Promise<{
+				manifests: Map<string, ManifestV4>;
+				experimentStages: Map<string, string>;
+		  }>
+		| undefined;
+	const loadAll = () => {
+		if (!loaded) {
+			loaded = (async () => {
+				const manifests = new Map<string, ManifestV4>();
+				const experimentStages = new Map<string, string>();
+				await Promise.all(
+					[...entries.entries()].map(async ([instance, entry]) => {
+						try {
+							const url = new URL('app-manifest.json', new URL(entry.package, baseUrl)).href;
+							const read = readManifest(await ports.fetchJson(url));
+							if (!read.ok || read.manifest.plugin.id !== entry.app) return;
+							manifests.set(instance, read.manifest);
+							for (const exp of read.manifest.ui?.experiments ?? []) {
+								experimentStages.set(`${read.manifest.plugin.id}.${exp.id}`, exp.stage);
+							}
+						} catch {
+							// Unreadable manifest stays absent (fail closed).
+						}
+					})
+				);
+				return { manifests, experimentStages };
+			})();
+		}
+		return loaded;
+	};
+	const isUnenableableGate = (
+		manifest: ManifestV4,
+		stages: ReadonlyMap<string, string>
+	): boolean => {
+		const req = manifest.app?.requires_experiment;
+		if (req === undefined) return false;
+		const stage = stages.get(req);
+		return stage !== 'visible' && stage !== 'graduated';
+	};
+	return {
+		async caller(instance) {
+			if (!entries.has(instance)) return undefined;
+			const { manifests, experimentStages } = await loadAll();
+			const manifest = manifests.get(instance);
+			if (!manifest || manifest.plugin.kind === 'mounted') return undefined;
+			const grants = new Set(
+				(manifest.grants ?? []).map((grant) => grant.name).filter((name) => servedGrants.has(name))
+			);
+			const gated = isUnenableableGate(manifest, experimentStages);
+			return { grants, calls: manifest.calls, ...(gated ? { gated: true } : {}) };
+		},
+		async calleeGated(instance) {
+			if (!entries.has(instance)) return true;
+			const { manifests, experimentStages } = await loadAll();
+			const manifest = manifests.get(instance);
+			if (!manifest) return true;
+			return isUnenableableGate(manifest, experimentStages);
+		},
+	};
+}
+
+/**
  * The hosted relay over the server kernel's store and journal (section 8): each of the projection's mounted `http`
  * entries with the URL and bearer only the server holds, its manifest read from the written site, the session read as
  * the trust-record transport reads it, and membership and the records read for each request.
@@ -698,12 +789,15 @@ function openRelay(options: {
 		];
 	});
 	const workspace = provider.workspace;
+	const { caller, calleeGated } = createRelayCallerLookup(options.projection, ports, baseUrl);
 	return createRelay({
 		origin: options.origin,
 		workspace,
 		limits: options.limits,
 		...(options.messageBytes ? { messageBytes: options.messageBytes } : {}),
 		instances,
+		caller,
+		calleeGated,
 		async session(incoming) {
 			const read = await sessionOf(provider, incoming);
 			if (read === 'none') return { refused: 'UNAUTHORIZED' };

@@ -861,6 +861,8 @@ export interface MountedHostOptions {
 	/** The runtime's live list and map, which the kernel's registries read from. */
 	commands: ZodCommandDefinition[];
 	owners: Map<string, CommandOwner>;
+	/** True only when this mount reaches its instance through `loam-host`'s hosted relay (#3836). */
+	relayed?: boolean;
 }
 
 /**
@@ -873,7 +875,7 @@ const looseInput = z.looseObject({}).refine((input) => !holdsApprovalKey(input),
 });
 
 export function createMountedHost(options: MountedHostOptions): MountedHost {
-	const { record, entry, manifest, host, ports, commands, owners } = options;
+	const { record, entry, manifest, host, ports, commands, owners, relayed = false } = options;
 	const { instance, app } = record;
 	let transport: MountTransport | undefined;
 	let running:
@@ -995,7 +997,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		holder?: string
 	): Promise<CommandResult> {
 		// The effective scope, after the middleware's lines 1 to 6: ids, never a name (9.2).
-		const { scope } = context as KernelFieldContext;
+		const { scope, caller } = context as KernelFieldContext;
 		const slug = scope?.project && host.scope.projects.get(scope.project)?.slug;
 		// Through the runtime, so this chunk imports nothing of first paint's and the bundler parts its
 		// shared chunks as before. The call's whole actor: the person it is for, and its agent member (3.3).
@@ -1037,8 +1039,27 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			...(releasing ? [releasing.signal] : []),
 		]);
 		// A claim the shell makes on every call of a command, `afd-call` too, and on no discovery. A server
-		// that declares the field reads it; one that does not drops it (`spec/context-fields.md`).
-		const meta = scope ? { 'dev.loam/scope': scope } : undefined;
+		// that declares the field reads it; one that does not drops it (`spec/context-fields.md`). For an
+		// `expose.apps`-only command called by another app, also carry `dev.loam/caller` so the hosted relay
+		// can check that caller's server-side `calls` grant (phase 5, 7.5; #3836); the relay strips it before
+		// forwarding upstream.
+		const appCaller =
+			relayed &&
+			entry.transport === 'http' &&
+			context.interface === 'apps' &&
+			typeof caller === 'string' &&
+			command.expose.apps === true &&
+			!command.expose.palette &&
+			!command.expose.agent
+				? caller
+				: undefined;
+		const meta =
+			scope || appCaller
+				? {
+						...(scope ? { 'dev.loam/scope': scope } : {}),
+						...(appCaller ? { 'dev.loam/caller': appCaller } : {}),
+					}
+				: undefined;
 		const send = (extra?: Record<string, unknown>): Promise<McpToolCallResult> => {
 			const sent = extra ? { ...meta, ...extra } : meta;
 			return raced(

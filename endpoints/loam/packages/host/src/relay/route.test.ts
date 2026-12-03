@@ -11,7 +11,7 @@ import { type JournalRecord, success } from '@lushly-dev/afd-core';
 import { createMcpHandler, defineCommand } from '@lushly-dev/afd-server';
 import type { LoamKernelErrorCode } from '@lushly-dev/loam-kernel';
 import type { MountFailureCode, ProjectV1, WorkspaceAppV1 } from '@lushly-dev/loam-kernel/mounted';
-import type { ProjectionAppV1 } from '@lushly-dev/loam-manifest';
+import type { ProjectionAppV1, ProjectionAppV4 } from '@lushly-dev/loam-manifest';
 import { SERVER_LIMITS_V1, type ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -84,7 +84,7 @@ async function recordingFetch(
 	return fetch(input, init);
 }
 
-const entry = (extra: Partial<ProjectionAppV1> = {}): ProjectionAppV1 =>
+const entry = (extra: Partial<ProjectionAppV4> = {}): ProjectionAppV1 =>
 	({
 		instance: 'work',
 		app: 'notes',
@@ -1120,6 +1120,322 @@ describe("P6-E5: the re-check's fixes on the route", () => {
 			expect(ok.status).toBe(200);
 		} finally {
 			await bounded.close();
+			relay = prev;
+		}
+	});
+
+	it('#3836: forwards expose.apps-only mounted commands for a granted enabled caller, strips dev.loam/caller, and fails closed once disabled', async () => {
+		let callerEnabled = true;
+		const appsOnlyEntry = entry({
+			projects: ['atlas'],
+			commands: {
+				'work-delete': { expose: { palette: false, agent: false, apps: true } },
+			},
+		});
+		const grantedRelay = createRelay({
+			origin: ORIGIN,
+			workspace: WORKSPACE,
+			limits: SERVER_LIMITS_V1,
+			instances: [
+				{
+					entry: appsOnlyEntry,
+					url: fixtureUrl,
+					bearer: BEARER,
+					manifest: async () => ({ plugin: { id: 'notes', kind: 'mounted' } }) as never,
+				},
+			],
+			caller: async (instance) =>
+				instance === 'viewer'
+					? {
+							grants: new Set(['calls']),
+							calls: [{ app: 'notes', commands: ['work-delete'] }],
+						}
+					: undefined,
+			async session(incoming) {
+				const person = incoming.headers['x-test-person'];
+				return typeof person === 'string' ? { person } : { refused: 'UNAUTHORIZED' };
+			},
+			membership: async (person) => ({
+				mode: 'provider',
+				members: people.has(person)
+					? new Map([[person, people.get(person) as 'member']])
+					: new Map(),
+				digest: 'd',
+			}),
+			workspaceApp: async (instance) => {
+				if (instance === 'work')
+					return { id: 'work', listed: 'g1', overrides: {} } as WorkspaceAppV1;
+				if (instance === 'viewer')
+					return {
+						id: 'viewer',
+						listed: 'g1',
+						overrides: callerEnabled ? {} : { enabled: false },
+					} as WorkspaceAppV1;
+				return null;
+			},
+			projects: async () => [ATLAS, VAULT],
+			journal: async (record) => journal.push(record),
+			fetch: recordingFetch as typeof fetch,
+			scheduleDiscovery: false,
+		});
+		const prev = relay;
+		relay = grantedRelay;
+		try {
+			await relay.catalogs.rediscover('work');
+			sent.length = 0;
+			journal.length = 0;
+
+			// Without dev.loam/caller: refused (403 MOUNT_COMMAND_NOT_EXPOSED), nothing forwarded upstream.
+			const direct = await send({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/call',
+				params: {
+					name: 'afd-call',
+					arguments: { command: 'notes-delete', input: {} },
+					_meta: { 'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id } },
+				},
+			});
+			expect(direct.status).toBe(403);
+			expect(refusalOf(direct).code).toBe('MOUNT_COMMAND_NOT_EXPOSED');
+			expect(sent).toHaveLength(0);
+
+			// With unknown caller: refused.
+			const unknown = await send({
+				jsonrpc: '2.0',
+				id: 2,
+				method: 'tools/call',
+				params: {
+					name: 'afd-call',
+					arguments: { command: 'notes-delete', input: {} },
+					_meta: {
+						'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
+						'dev.loam/caller': 'rogue',
+					},
+				},
+			});
+			expect(unknown.status).toBe(403);
+			expect(refusalOf(unknown).code).toBe('MOUNT_COMMAND_NOT_EXPOSED');
+			expect(sent).toHaveLength(0);
+
+			// With granted, enabled caller: forwarded cleanly with dev.loam/caller stripped upstream and journaled.
+			const granted = await send({
+				jsonrpc: '2.0',
+				id: 3,
+				method: 'tools/call',
+				params: {
+					name: 'afd-call',
+					arguments: { command: 'notes-delete', input: { id: 'n1' } },
+					_meta: {
+						'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
+						'dev.loam/caller': 'viewer',
+					},
+				},
+			});
+			expect(granted.status, granted.body).toBe(200);
+			expect(sent).toHaveLength(1);
+			const upstreamBody = JSON.parse(sent[0]?.body ?? '{}');
+			expect(upstreamBody.params._meta).toEqual({
+				'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
+			});
+			expect(upstreamBody.params._meta['dev.loam/caller']).toBeUndefined();
+			expect(journal.at(-1)?.input).toMatchObject({
+				instance: 'work',
+				command: 'notes-delete',
+			});
+
+			// Disabling the caller takes effect immediately on the next request.
+			callerEnabled = false;
+			sent.length = 0;
+			const disabled = await send({
+				jsonrpc: '2.0',
+				id: 4,
+				method: 'tools/call',
+				params: {
+					name: 'afd-call',
+					arguments: { command: 'notes-delete', input: { id: 'n1' } },
+					_meta: {
+						'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
+						'dev.loam/caller': 'viewer',
+					},
+				},
+			});
+			expect(disabled.status).toBe(403);
+			expect(refusalOf(disabled).code).toBe('MOUNT_COMMAND_NOT_EXPOSED');
+			expect(sent).toHaveLength(0);
+		} finally {
+			await grantedRelay.close();
+			relay = prev;
+		}
+	});
+
+	it('journals expose.apps calls under claimedCaller rather than verified caller', async () => {
+		const appsOnlyEntry = entry({
+			projects: ['atlas'],
+			commands: {
+				'work-delete': { expose: { palette: false, agent: false, apps: true } },
+			},
+		});
+		const grantedRelay = createRelay({
+			origin: ORIGIN,
+			workspace: WORKSPACE,
+			limits: SERVER_LIMITS_V1,
+			instances: [
+				{
+					entry: appsOnlyEntry,
+					url: fixtureUrl,
+					bearer: BEARER,
+					manifest: async () => ({ plugin: { id: 'notes', kind: 'mounted' } }) as never,
+				},
+			],
+			caller: async (instance) =>
+				instance === 'viewer'
+					? {
+							grants: new Set(['calls']),
+							calls: [{ app: 'notes', commands: ['work-delete'] }],
+						}
+					: undefined,
+			async session(incoming) {
+				const person = incoming.headers['x-test-person'];
+				return typeof person === 'string' ? { person } : { refused: 'UNAUTHORIZED' };
+			},
+			membership: async (person) => ({
+				mode: 'provider',
+				members: people.has(person)
+					? new Map([[person, people.get(person) as 'member']])
+					: new Map(),
+				digest: 'd',
+			}),
+			workspaceApp: async (instance) => {
+				if (instance === 'work' || instance === 'viewer')
+					return { id: instance, listed: 'g1', overrides: {} } as WorkspaceAppV1;
+				return null;
+			},
+			projects: async () => [ATLAS, VAULT],
+			journal: async (record) => journal.push(record),
+			fetch: recordingFetch as typeof fetch,
+			scheduleDiscovery: false,
+		});
+		const prev = relay;
+		relay = grantedRelay;
+		try {
+			await relay.catalogs.rediscover('work');
+			journal.length = 0;
+			const granted = await send({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/call',
+				params: {
+					name: 'afd-call',
+					arguments: { command: 'notes-delete', input: { id: 'n1' } },
+					_meta: {
+						'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
+						'dev.loam/caller': 'viewer',
+					},
+				},
+			});
+			expect(granted.status, granted.body).toBe(200);
+			const input = journal.at(-1)?.input as Record<string, unknown>;
+			expect(input.claimedCaller).toBe('viewer');
+			expect(input.caller).toBeUndefined();
+		} finally {
+			await grantedRelay.close();
+			relay = prev;
+		}
+	});
+
+	it('caches callee scope_levels across requests, refuses workspace calls to project-only mounts, and fails closed when manifest() rejects', async () => {
+		let manifestCalls = 0;
+		let failManifest = false;
+		const projectOnlyEntry = entry({ projects: undefined });
+		const scopedRelay = createRelay({
+			origin: ORIGIN,
+			workspace: WORKSPACE,
+			limits: SERVER_LIMITS_V1,
+			instances: [
+				{
+					entry: projectOnlyEntry,
+					url: fixtureUrl,
+					bearer: BEARER,
+					manifest: async () => {
+						manifestCalls += 1;
+						if (failManifest) throw new Error('EIO');
+						return {
+							plugin: { id: 'notes', kind: 'mounted' },
+							app: { scope_levels: ['project'] },
+						} as never;
+					},
+				},
+			],
+			async session(incoming) {
+				const person = incoming.headers['x-test-person'];
+				return typeof person === 'string' ? { person } : { refused: 'UNAUTHORIZED' };
+			},
+			membership: async (person) => ({
+				mode: 'provider',
+				members: people.has(person)
+					? new Map([[person, people.get(person) as 'member']])
+					: new Map(),
+				digest: 'd',
+			}),
+			workspaceApp: async (instance) =>
+				instance === 'work'
+					? ({ id: 'work', listed: 'g1', overrides: {} } as WorkspaceAppV1)
+					: null,
+			projects: async () => [ATLAS, VAULT],
+			journal: async (record) => journal.push(record),
+			fetch: recordingFetch as typeof fetch,
+			scheduleDiscovery: false,
+		});
+		const prev = relay;
+		relay = scopedRelay;
+		try {
+			await relay.catalogs.rediscover('work');
+			manifestCalls = 0;
+			sent.length = 0;
+
+			// Workspace-level call fails closed on a project-only mount even without `entry.projects`.
+			failManifest = true;
+			const unreadable = await send({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/call',
+				params: { name: 'afd-call', arguments: { command: 'notes-get', input: {} } },
+			});
+			expect(unreadable.status).toBe(403);
+			expect(refusalOf(unreadable).code).toBe('MOUNT_PROJECT_NOT_LISTED');
+			expect(sent).toHaveLength(0);
+			expect(manifestCalls).toBe(1);
+
+			// Transient manifest error did not poison the cache: recovery reads once and caches across requests.
+			failManifest = false;
+			const workspaceCall = await send({
+				jsonrpc: '2.0',
+				id: 2,
+				method: 'tools/call',
+				params: { name: 'afd-call', arguments: { command: 'notes-get', input: {} } },
+			});
+			expect(workspaceCall.status).toBe(403);
+			expect(refusalOf(workspaceCall).code).toBe('MOUNT_PROJECT_NOT_LISTED');
+			expect(sent).toHaveLength(0);
+			expect(manifestCalls).toBe(2);
+
+			const projectCall = await send({
+				jsonrpc: '2.0',
+				id: 3,
+				method: 'tools/call',
+				params: {
+					name: 'afd-call',
+					arguments: { command: 'notes-get', input: {} },
+					_meta: { 'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id } },
+				},
+			});
+			expect(projectCall.status, projectCall.body).toBe(200);
+			expect(sent).toHaveLength(1);
+			// Still 2: second request reused the cached scope_levels promise.
+			expect(manifestCalls).toBe(2);
+		} finally {
+			await scopedRelay.close();
 			relay = prev;
 		}
 	});

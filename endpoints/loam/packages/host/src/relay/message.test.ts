@@ -189,4 +189,41 @@ describe('P6-E5: the parse (8.1 steps 5 to 8)', () => {
 				'REQUEST_INVALID'
 			);
 	});
+
+	it('#3836: reads dev.loam/caller from _meta and afd-call arguments.meta, and refuses malformed or conflicting callers', () => {
+		expect(parse(call({ name: 'x', _meta: { 'dev.loam/caller': 'notes' } }))).toMatchObject({
+			caller: 'notes',
+		});
+		expect(
+			parse(
+				call({
+					name: 'afd-call',
+					arguments: { command: 'x', meta: { 'dev.loam/caller': 'notes' } },
+				})
+			)
+		).toMatchObject({ caller: 'notes' });
+		expect(
+			parse(
+				call({
+					name: 'afd-call',
+					arguments: { command: 'x', meta: { 'dev.loam/caller': 'notes' } },
+					_meta: { 'dev.loam/caller': 'notes' },
+				})
+			)
+		).toMatchObject({ caller: 'notes' });
+		expect(
+			codeOf(
+				call({
+					name: 'afd-call',
+					arguments: { command: 'x', meta: { 'dev.loam/caller': 'notes' } },
+					_meta: { 'dev.loam/caller': 'tasks' },
+				})
+			)
+		).toBe('REQUEST_INVALID');
+		for (const bad of ['', 'Notes', '../x', 'a-b', 42, {}]) {
+			expect(codeOf(call({ name: 'x', _meta: { 'dev.loam/caller': bad } }))).toBe(
+				'REQUEST_INVALID'
+			);
+		}
+	});
 });

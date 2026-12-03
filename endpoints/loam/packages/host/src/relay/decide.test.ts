@@ -633,3 +633,240 @@ describe('P6-E5: the rebuilt message (8.1 steps 12 to 14)', () => {
 		expect(headers['mcp-session-id']).toBeUndefined();
 	});
 });
+
+describe('#3836: expose.apps-only mounted commands with server-verified caller grant', () => {
+	const appsOnlyCatalog: InstanceCatalogV1 = {
+		...CATALOG,
+		commands: [
+			...CATALOG.commands,
+			command('notes-internal', {
+				mutation: true,
+				expose: { palette: false, agent: false, apps: true },
+			}),
+		],
+	};
+
+	const grantedCaller = {
+		instance: 'notes',
+		enabled: true,
+		grants: new Set(['calls']),
+		calls: [{ app: 'umbel', commands: ['work-notes-internal'] }],
+	};
+
+	it('admits an expose.apps-only command for a granted, enabled caller and strips dev.loam/caller before forwarding', () => {
+		const parsed = message({
+			name: 'afd-call',
+			arguments: { command: 'notes-internal', input: { text: 'ok' } },
+			_meta: {
+				'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
+				'dev.loam/caller': 'notes',
+			},
+		});
+		const decision = decideMessage(
+			parsed,
+			context({ catalog: appsOnlyCatalog, caller: grantedCaller })
+		);
+		expect(decision).toMatchObject({
+			kind: 'command',
+			claimedCaller: 'notes',
+			command: { tool: 'notes-internal', name: 'work-notes-internal' },
+		});
+		const rebuilt = rebuildMessage(parsed, decision as Decision);
+		const body = JSON.parse(rebuilt.body);
+		expect(body.params._meta).toEqual({
+			'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
+		});
+		expect(body.params._meta['dev.loam/caller']).toBeUndefined();
+	});
+
+	it('refuses expose.apps-only commands without a valid, enabled, matching server-side grant', () => {
+		const callMsg = message({
+			name: 'afd-call',
+			arguments: { command: 'notes-internal', input: {} },
+			_meta: { 'dev.loam/caller': 'notes' },
+		});
+		// Missing caller record
+		expect(decideMessage(callMsg, context({ catalog: appsOnlyCatalog }))).toMatchObject({
+			code: 'MOUNT_COMMAND_NOT_EXPOSED',
+		});
+		// Disabled caller
+		expect(
+			decideMessage(
+				callMsg,
+				context({ catalog: appsOnlyCatalog, caller: { ...grantedCaller, enabled: false } })
+			)
+		).toMatchObject({ code: 'MOUNT_COMMAND_NOT_EXPOSED' });
+		// Missing `calls` grant
+		expect(
+			decideMessage(
+				callMsg,
+				context({ catalog: appsOnlyCatalog, caller: { ...grantedCaller, grants: new Set() } })
+			)
+		).toMatchObject({ code: 'MOUNT_COMMAND_NOT_EXPOSED' });
+		// Command not listed in `[[calls]]`
+		expect(
+			decideMessage(
+				callMsg,
+				context({
+					catalog: appsOnlyCatalog,
+					caller: { ...grantedCaller, calls: [{ app: 'umbel', commands: ['work-other'] }] },
+				})
+			)
+		).toMatchObject({ code: 'MOUNT_COMMAND_NOT_EXPOSED' });
+		// Wrong callee app in `[[calls]]`
+		expect(
+			decideMessage(
+				callMsg,
+				context({
+					catalog: appsOnlyCatalog,
+					caller: {
+						...grantedCaller,
+						calls: [{ app: 'other', commands: ['work-notes-internal'] }],
+					},
+				})
+			)
+		).toMatchObject({ code: 'MOUNT_COMMAND_NOT_EXPOSED' });
+		// Self-call (caller === callee instance)
+		expect(
+			decideMessage(
+				callMsg,
+				context({
+					catalog: appsOnlyCatalog,
+					caller: { ...grantedCaller, instance: 'work' },
+				})
+			)
+		).toMatchObject({ code: 'MOUNT_COMMAND_NOT_EXPOSED' });
+		// Unexposed command (`expose.apps` false/absent) stays refused even with a granted caller
+		const unexposedMsg = message({
+			name: 'afd-call',
+			arguments: { command: 'notes-delete', input: {} },
+			_meta: { 'dev.loam/caller': 'notes' },
+		});
+		expect(
+			decideMessage(
+				unexposedMsg,
+				context({
+					catalog: appsOnlyCatalog,
+					caller: { ...grantedCaller, calls: [{ app: 'umbel', commands: ['work-notes-delete'] }] },
+				})
+			)
+		).toMatchObject({ code: 'MOUNT_COMMAND_NOT_EXPOSED' });
+	});
+
+	it('refuses experiment-gated callers or callees and workspace-level calls to project-only mounts', () => {
+		const callMsg = message({
+			name: 'afd-call',
+			arguments: { command: 'notes-internal', input: {} },
+			_meta: { 'dev.loam/caller': 'notes' },
+		});
+		expect(
+			decideMessage(
+				callMsg,
+				context({
+					catalog: appsOnlyCatalog,
+					caller: { ...grantedCaller, gated: true },
+				})
+			)
+		).toMatchObject({ code: 'MOUNT_COMMAND_NOT_EXPOSED' });
+		expect(
+			decideMessage(
+				callMsg,
+				context({
+					catalog: appsOnlyCatalog,
+					calleeGated: true,
+					caller: grantedCaller,
+				})
+			)
+		).toMatchObject({ code: 'MOUNT_COMMAND_NOT_EXPOSED' });
+		expect(
+			decideMessage(
+				callMsg,
+				context({
+					catalog: appsOnlyCatalog,
+					calleeScopeLevels: ['project'],
+					caller: grantedCaller,
+				})
+			)
+		).toMatchObject({ code: 'MOUNT_PROJECT_NOT_LISTED' });
+		expect(
+			decideMessage(
+				message({
+					name: 'afd-call',
+					arguments: { command: 'notes-internal', input: {} },
+					_meta: {
+						'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
+						'dev.loam/caller': 'notes',
+					},
+				}),
+				context({
+					catalog: appsOnlyCatalog,
+					calleeScopeLevels: ['project'],
+					caller: grantedCaller,
+				})
+			)
+		).toMatchObject({ kind: 'command', claimedCaller: 'notes' });
+	});
+
+	it('still enforces scope access, archived project, unlisted project, and space pin on app-granted calls', () => {
+		const callIn = (projectId: string, extraInput: Record<string, unknown> = {}) =>
+			message({
+				name: 'afd-call',
+				arguments: { command: 'notes-internal', input: extraInput },
+				_meta: {
+					'dev.loam/scope': { workspace: WORKSPACE, project: projectId },
+					'dev.loam/caller': 'notes',
+				},
+			});
+		// Restricted project the person cannot enter
+		expect(
+			decideMessage(callIn(VAULT.id), context({ catalog: appsOnlyCatalog, caller: grantedCaller }))
+		).toMatchObject({ code: 'PROJECT_NOT_FOUND' });
+		// Archived project mutation
+		const archivedAtlas: ProjectV1 = { ...ATLAS, status: 'archived' };
+		expect(
+			decideMessage(
+				callIn(ATLAS.id),
+				context({
+					catalog: appsOnlyCatalog,
+					caller: grantedCaller,
+					projects: [archivedAtlas, BEACON, VAULT],
+				})
+			)
+		).toMatchObject({ code: 'PROJECT_ARCHIVED' });
+		// Space pin violation
+		expect(
+			decideMessage(
+				callIn(ATLAS.id, { space: 'other' }),
+				context({
+					catalog: appsOnlyCatalog,
+					caller: grantedCaller,
+					entry: entry({ projects: ['atlas'], space: { atlas: 'pinned' } }),
+				})
+			)
+		).toMatchObject({ code: 'MOUNT_SPACE_PINNED' });
+	});
+
+	it('refuses dev.loam/caller on discovery and session messages', () => {
+		for (const msg of [
+			message({ name: 'afd-help', arguments: {}, _meta: { 'dev.loam/caller': 'notes' } }),
+			message({
+				name: 'afd-detail',
+				arguments: { command: 'notes-get' },
+				_meta: { 'dev.loam/caller': 'notes' },
+			}),
+			parseMessage(
+				JSON.stringify({
+					jsonrpc: '2.0',
+					id: 1,
+					method: 'ping',
+					params: { _meta: { 'dev.loam/caller': 'notes' } },
+				}),
+				{ depth: 64, workspace: WORKSPACE }
+			) as ParsedMessage,
+		]) {
+			expect(
+				decideMessage(msg, context({ catalog: appsOnlyCatalog, caller: grantedCaller }))
+			).toMatchObject({ code: 'REQUEST_INVALID' });
+		}
+	});
+});

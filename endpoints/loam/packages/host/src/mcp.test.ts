@@ -1023,4 +1023,182 @@ describe('Phase 5 step 12: serverPorts pack-manifest serving, traversal refusal,
 			})
 		).rejects.toThrow(/aborted/);
 	});
+
+	it('#3836: createRelayCallerLookup reads served grants and calls from on-disk manifests and rejects refused, mounted, or mismatched entries', async () => {
+		const { createRelayCallerLookup } = await import('./mcp.js');
+		const root = await temporaryDirectory();
+		const site = join(root, 'site');
+		const writeApp = async (dir: string, manifest: unknown) => {
+			await mkdir(join(site, 'apps', dir), { recursive: true });
+			await writeFile(join(site, 'apps', dir, 'app-manifest.json'), JSON.stringify(manifest));
+		};
+		const nativeManifest = (id: string, extra: Record<string, unknown> = {}) => ({
+			manifest_version: 3,
+			protocol: 1,
+			plugin: {
+				id,
+				title: id,
+				version: '1.0.0',
+				description: `App ${id}`,
+				kind: 'native',
+				domains: [id],
+			},
+			native: { entry: 'dist/native.js' },
+			app: { scope_levels: ['workspace'] },
+			grants: [{ name: 'calls', reason: 'Calls a mounted command.' }],
+			calls: [{ app: 'mail', commands: ['mail-send'] }],
+			commands: [
+				{
+					name: `${id}-noop`,
+					title: 'Noop',
+					description: 'Does nothing.',
+					effects: ['inspect'],
+					input_schema: { type: 'object', properties: {}, additionalProperties: false },
+				},
+			],
+			ui: { surfaces: { main: { element: `${id}-main` } } },
+			...extra,
+		});
+		await writeApp('viewer', nativeManifest('viewer'));
+		await writeApp(
+			'gated',
+			nativeManifest('gated', {
+				app: { scope_levels: ['workspace'], requires_experiment: 'gated.secret' },
+				ui: {
+					surfaces: { main: { element: 'gated-main' } },
+					experiments: [
+						{
+							id: 'secret',
+							title: 'Secret',
+							stage: 'hidden',
+							changes: 'Hidden experiment.',
+							ends: '2099-01-01',
+						},
+					],
+				},
+			})
+		);
+		await writeApp('refused', nativeManifest('refused'));
+		await writeApp('mismatch', nativeManifest('other'));
+		await writeApp('mounted', {
+			manifest_version: 1,
+			protocol: 1,
+			plugin: {
+				id: 'mounted',
+				title: 'Mounted',
+				version: '1.0.0',
+				description: 'Mounted app',
+				kind: 'mounted',
+				domains: ['mounted'],
+			},
+			mount: { prefix: 'mounted', transport: 'http' },
+		});
+
+		const baseUrl = 'https://loam.example/acme/';
+		const lookup = createRelayCallerLookup(
+			{
+				apps: [
+					{ instance: 'viewer', app: 'viewer', package: 'apps/viewer/' },
+					{ instance: 'gated', app: 'gated', package: 'apps/gated/' },
+					{
+						instance: 'refused',
+						app: 'refused',
+						package: 'apps/refused/',
+						boot: { refusal: { code: 'MANIFEST_INVALID', message: 'bad' } },
+					},
+					{ instance: 'mismatch', app: 'mismatch', package: 'apps/mismatch/' },
+					{ instance: 'mounted', app: 'mounted', package: 'apps/mounted/' },
+					{ instance: 'missing', app: 'missing', package: 'apps/missing/' },
+				] as never,
+			},
+			serverPorts(site, baseUrl),
+			baseUrl
+		);
+
+		const viewer = await lookup.caller('viewer');
+		expect(viewer?.grants.has('calls')).toBe(true);
+		expect(viewer?.calls).toEqual([{ app: 'mail', commands: ['mail-send'] }]);
+		expect(await lookup.caller('refused')).toBeUndefined();
+		expect(await lookup.caller('mismatch')).toBeUndefined();
+		expect(await lookup.caller('mounted')).toBeUndefined();
+		expect(await lookup.caller('missing')).toBeUndefined();
+		expect(await lookup.caller('unknown')).toBeUndefined();
+	});
+
+	it('createRelayCallerLookup flags experiment-gated callers and callees', async () => {
+		const { createRelayCallerLookup } = await import('./mcp.js');
+		const root = await temporaryDirectory();
+		const site = join(root, 'site');
+		const writeApp = async (dir: string, manifest: unknown) => {
+			await mkdir(join(site, 'apps', dir), { recursive: true });
+			await writeFile(join(site, 'apps', dir, 'app-manifest.json'), JSON.stringify(manifest));
+		};
+		await writeApp('gated', {
+			manifest_version: 3,
+			protocol: 1,
+			plugin: {
+				id: 'gated',
+				title: 'gated',
+				version: '1.0.0',
+				description: 'Gated app',
+				kind: 'native',
+				domains: ['gated'],
+			},
+			native: { entry: 'dist/native.js' },
+			app: { scope_levels: ['workspace'], requires_experiment: 'gated.secret' },
+			grants: [{ name: 'calls', reason: 'Calls a mounted command.' }],
+			calls: [{ app: 'mail', commands: ['mail-send'] }],
+			commands: [
+				{
+					name: 'gated-noop',
+					title: 'Noop',
+					description: 'Does nothing.',
+					effects: ['inspect'],
+					input_schema: { type: 'object', properties: {}, additionalProperties: false },
+				},
+			],
+			ui: {
+				surfaces: { main: { element: 'gated-main' } },
+				experiments: [
+					{
+						id: 'secret',
+						title: 'Secret',
+						stage: 'hidden',
+						changes: 'Hidden experiment.',
+						ends: '2099-01-01',
+					},
+				],
+			},
+		});
+		await writeApp('mounted', {
+			manifest_version: 1,
+			protocol: 1,
+			plugin: {
+				id: 'mounted',
+				title: 'Mounted',
+				version: '1.0.0',
+				description: 'Mounted app',
+				kind: 'mounted',
+				domains: ['mounted'],
+			},
+			mount: { prefix: 'mounted', transport: 'http' },
+		});
+
+		const baseUrl = 'https://loam.example/acme/';
+		const lookup = createRelayCallerLookup(
+			{
+				apps: [
+					{ instance: 'gated', app: 'gated', package: 'apps/gated/' },
+					{ instance: 'mounted', app: 'mounted', package: 'apps/mounted/' },
+					{ instance: 'missing', app: 'missing', package: 'apps/missing/' },
+				] as never,
+			},
+			serverPorts(site, baseUrl),
+			baseUrl
+		);
+
+		expect((await lookup.caller('gated'))?.gated).toBe(true);
+		expect(await lookup.calleeGated('mounted')).toBe(false);
+		expect(await lookup.calleeGated('missing')).toBe(true);
+	});
 });

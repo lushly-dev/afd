@@ -29,8 +29,11 @@ export const PROTOCOL_VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
 export const CLIENT_INFO_KEY = 'io.modelcontextprotocol/clientInfo';
 export const CLIENT_CAPABILITIES_KEY = 'io.modelcontextprotocol/clientCapabilities';
 
-/** The kernel's context field (phase 2 specification, 3.1). */
+/** The kernel's context fields (phase 2 specification, 3.1; phase 5, 7.5; #3836). */
 export const SCOPE_KEY = 'dev.loam/scope';
+export const CALLER_KEY = 'dev.loam/caller';
+
+const CALLER_ID = /^[a-z][a-z0-9]{0,31}$/;
 
 /** The meta-tools whose `arguments.meta` AFD lifts, and the relay reads scope from (`meta-argument.ts:65`). */
 const META_LIFTED: ReadonlySet<string> = new Set(['afd-call', 'afd-detail']);
@@ -59,6 +62,8 @@ export interface ParsedMessage {
 	cancelled?: RpcId;
 	/** The message's scope (step 8), or none. */
 	scope?: ScopeV1;
+	/** The calling app instance for an `expose.apps`-only command (#3836), or none. */
+	caller?: string;
 }
 
 export const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -101,6 +106,14 @@ function scopeOf(value: unknown, workspace: string): ScopeV1 | undefined | Relay
 
 const sameScope = (a: ScopeV1, b: ScopeV1) =>
 	a.workspace === b.workspace && a.project === b.project;
+
+/** One caller instance id, or undefined when absent; anything else is refused as invalid (#3836). */
+function callerOf(value: unknown): string | undefined | RelayRefusal {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value !== 'string' || !CALLER_ID.test(value))
+		return invalid('The caller is not an instance id');
+	return value;
+}
 
 /**
  * Steps 5 to 8 on a request body already bounded by `request_body_bytes` (step 5's `413` is the route's): the message,
@@ -204,5 +217,18 @@ export function parseMessage(
 		return invalid('The scope in `_meta` and in `arguments.meta` differ');
 	const scope = fromMeta ?? fromArguments;
 	if (scope) message.scope = scope;
+	const callerFromMeta = callerOf(meta?.[CALLER_KEY]);
+	if (isRefusal(callerFromMeta)) return callerFromMeta;
+	let callerFromArguments: string | undefined;
+	if (message.name !== undefined && META_LIFTED.has(message.name)) {
+		const lifted = message.arguments?.meta;
+		const read = isRecord(lifted) ? callerOf(lifted[CALLER_KEY]) : undefined;
+		if (isRefusal(read)) return read;
+		callerFromArguments = read;
+	}
+	if (callerFromMeta && callerFromArguments && callerFromMeta !== callerFromArguments)
+		return invalid('The caller in `_meta` and in `arguments.meta` differ');
+	const caller = callerFromMeta ?? callerFromArguments;
+	if (caller) message.caller = caller;
 	return message;
 }
