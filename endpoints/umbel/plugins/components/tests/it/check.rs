@@ -110,6 +110,49 @@ async fn an_undeclared_attribute_and_an_unknown_tag_on_the_default_pack() {
     );
 }
 
+/// A library of patterns alone, as Loam's (#3890): its own tags are never unknown and not counted, its
+/// copy markers are still read, and a library with components still reports a misspelled tag beside it.
+#[tokio::test]
+async fn a_library_of_patterns_alone_reports_no_unknown_tag() {
+    let mut pack = Pack::example();
+    let revision = pack.add_patterns_only("app");
+    let fx = pack.host();
+    let source = format!(
+        "<app-sidebar open data-pattern-copy=\"app/side-part/side-empty {revision}\"></app-sidebar>\n<example-feild></example-feild>"
+    );
+    let both = check_on(&fx.host, json!({ "source": source })).await;
+    assert_eq!(
+        findings(&both),
+        [finding("unknown-tag", "example-feild", None, 2)]
+    );
+    assert_eq!(data(&both)["checked"]["elements"], 1);
+    assert_eq!(data(&both)["libraries"].as_array().unwrap().len(), 2);
+    assert_eq!(data(&both)["copies"][0]["state"], "current", "{both}");
+
+    let alone = check_on(&fx.host, json!({ "source": source, "library": "app" })).await;
+    assert_eq!(findings(&alone), []);
+    assert_eq!(data(&alone)["checked"]["elements"], 0);
+    assert_eq!(data(&alone)["libraries"][0]["library"], "app");
+    assert_eq!(data(&alone)["copies"][0]["state"], "current", "{alone}");
+}
+
+/// `components-brief` reads `source` for unknown tags the same way (#3890).
+#[tokio::test]
+async fn a_brief_lists_no_tag_of_a_library_of_patterns_alone_as_unknown() {
+    let mut pack = Pack::example();
+    pack.add_patterns_only("app");
+    let fx = pack.host();
+    let result = fx
+        .brief(json!({
+            "source": "<app-sidebar></app-sidebar><example-field></example-field><example-feild></example-feild>"
+        }))
+        .await;
+    assert_eq!(tags(&result), ["example-field"]);
+    let unknown = data(&result)["unknown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1, "{result}");
+    assert_eq!(unknown[0]["tag"], "example-feild");
+}
+
 #[tokio::test]
 async fn a_clean_page_has_no_findings_and_still_says_it_rendered_nothing() {
     let host = default_host();

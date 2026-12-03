@@ -372,7 +372,9 @@ the real check.
 **What it flags, and only this:**
 
 1. `unknown-tag`: a name in element position (directly after `<`) that starts with a touched library's prefix and is
-   in no touched catalog.
+   in no touched catalog. Amended 2026-12-02 ([#3890](https://github.com/lushly-dev/afd/issues/3890)): the prefix of
+   a library that lists no component, such as one of patterns alone, does not count, since none of its tags could be
+   known.
 2. `unknown-attribute`: an attribute on a start tag of a known component that the component's record does not
    declare and that is not a global attribute.
 
@@ -476,7 +478,8 @@ attributes `minimum_basis` serves (5.5); a weaker attribute still counts as decl
 
 - **`read`, `rendered` and `note`** are fixed: the same values and the same English sentence on every answer
   (one with `copies` has a second fixed `note`, A31.7), and the reasoning begins "Read the source as text and rendered nothing" and ends by naming Specimen's story checks.
-- **`checked`** counts what the pass compared: `elements`, the start tags of a touched prefix, known or not;
+- **`checked`** counts what the pass compared: `elements`, the start tags of a touched prefix, known or not (a tag
+  of a library that lists no component is in no count);
   `attributes`, the names compared; `skipped`, the names steps 1, 3, 6 and 7 left uncompared and the unknown tags
   the scan dropped; `unclosed`, the known
   start tags whose attributes were not checked. A clean answer with a large `skipped` says how much it did not see.
@@ -1346,7 +1349,9 @@ hidden-text check finds what the format allows: zero-width characters, U+2060, U
    `nearest`, up to three tags from the touched catalogs within an edit distance of 3 (a banded Levenshtein over
    bytes), nearest first, then by name.
 3. Tags `source` names in element position that start with a touched library's prefix and are not in its catalog
-   are listed in `unknown` with `reason: "not-found"` (section 7).
+   are listed in `unknown` with `reason: "not-found"` (section 7). Amended 2026-12-02
+   ([#3890](https://github.com/lushly-dev/afd/issues/3890)): not those of a library that lists no component, such as
+   one of patterns alone.
 4. A deprecated component is answered like any other; its `replacedBy` is in its floor, and its replacement is not
    added unless it was requested.
 
@@ -1560,7 +1565,7 @@ nothing.
    is one run and is not also a hit for `example-option`. A name in a comment is found too; it costs a little budget
    and misleads no one.
 3. **Unknown names, in element position only.** A candidate directly after `<` or `</`, starting with a touched
-   library's prefix, and in no catalog, is listed in `unknown`. The source's own text is the caller's, and the name has
+   library's prefix (one that lists a component, as 6.2 says), and in no catalog, is listed in `unknown`. The source's own text is the caller's, and the name has
    passed the tag pattern, so it may appear outside the content part.
 
 One pass over the bytes, with no regular expression over the source; the 262 144-byte cap bounds it.

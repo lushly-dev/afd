@@ -7,7 +7,8 @@ The design is in the [plugin specification](../../docs/plugins/components/spec.m
 `components-brief` answers for the components a page uses in one call: pass `tags`, the page's
 `source`, or both. `components-list` lists a library's tags, and `components-open` returns one
 component's whole record. `components-check` reads markup an agent has written, as text, for tags
-of a served prefix that no catalog has and attributes a known component does not declare (see
+of a served prefix that no catalog has (a library of patterns alone, with no component, is left out)
+and attributes a known component does not declare (see
 [Checking markup](#checking-markup)). `components-pattern-list` and `components-pattern-open`
 discover and inspect portable UI patterns and their cross-library implementations.
 

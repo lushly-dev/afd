@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use crate::pack::Library;
+
 /// Largest edit distance a nearest name may have.
 const MAX_DISTANCE: usize = 3;
 /// At most this many nearest names.
@@ -68,8 +70,18 @@ fn in_alphabet(byte: u8) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Found {
     pub(crate) tag: String,
-    /// In no catalog: a name in element position that starts with a touched library's prefix.
+    /// In no catalog: a name in element position that starts with one of [`prefixes`].
     pub(crate) unknown: bool,
+}
+
+/// The prefixes whose unknown tags `source` can name: those of libraries that list a component. One
+/// of patterns alone declares no tag, so it cannot say that a tag is unknown (#3890).
+pub(crate) fn prefixes(libraries: &[Library]) -> Vec<&str> {
+    libraries
+        .iter()
+        .filter(|library| !library.catalog.components.is_empty())
+        .map(|library| library.catalog.prefix.as_str())
+        .collect()
 }
 
 /// The names `source` asks for, in the order first found, each once: every whole run that is a
