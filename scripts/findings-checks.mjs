@@ -12,7 +12,7 @@ import { SUITES } from './affected/suites.generated.mjs';
 import { readWorkspace } from './affected/workspace.mjs';
 import { planSuites, pnpmArgs } from './affected.mjs';
 import { cmakeTestTarget } from './findings-cpp.mjs';
-import { modulePath } from './findings-rust.mjs';
+import { integrationTarget, modulePath, packageName } from './findings-rust.mjs';
 
 /** Whether `path` is `dir` or inside it; the empty folder is the repository. */
 export const inside = (path, dir) =>
@@ -474,10 +474,19 @@ export function checkFor(
 		const module = integration ? null : modulePath(within);
 		if (!integration && module === null)
 			return { reason: `${path} is not under its crate's src/ or tests/` };
-		return {
-			...check,
-			rust: { crate, integration, module, binaries: binariesOf(worktree, crate, within) },
-		};
+		const rust = { crate, integration, module, binaries: binariesOf(worktree, crate, within) };
+		if (integration) {
+			// A module of `tests/<target>/main.rs` is named by that file in cargo's output (#3910).
+			const target = integrationTarget(within, (source) =>
+				existsSync(join(worktree, crate, source))
+			);
+			let manifest = null;
+			try {
+				manifest = readFileSync(join(worktree, crate, 'Cargo.toml'), 'utf8');
+			} catch {}
+			if (target) Object.assign(rust, { target, package: packageName(manifest) });
+		}
+		return { ...check, rust };
 	}
 	if (path.endsWith('.py')) {
 		const entries = plan();

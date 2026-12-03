@@ -3,6 +3,7 @@
  * Kept separate from worktree orchestration and subprocess execution so each module stays focused.
  */
 import { checkPath } from './findings.mjs';
+import { targetOwns } from './findings-rust.mjs';
 
 const MAX_CASES = 50;
 const MAX_NAME = 200;
@@ -41,6 +42,20 @@ export function belongsTo(name, rels) {
 }
 
 /**
+ * Whether a reader's name is one of a pair's cases: a Rust integration file's by its target and
+ * module (cargo names a module of `tests/it/main.rs` by that file, #3910), any other by its path.
+ */
+const pairOwns = (name, pair) =>
+	pair.target ? targetOwns(name, pair.target) : belongsTo(name, pair.rels);
+
+/** Whether a reader's name is one of a job's own cases (`pairOwns` for each of its files). */
+export function jobOwns(name, job) {
+	return job.pairs?.some((pair) => pair.target)
+		? job.pairs.some((pair) => pairOwns(name, pair))
+		: belongsTo(name, job.rels);
+}
+
+/**
  * A case's own title in a reader's name: after the file and node:test's location, the last part of
  * a vitest path (`suite > case`) or a pytest node id (`Class::test`), without a project or
  * parameters.
@@ -62,8 +77,8 @@ export function caseTitle(name, rel) {
 export function wasThere(title, reviewed) {
 	if (!reviewed || !title) return false;
 	const plain = title.replace(/\[.*\]$/, '');
-	return [`'${title}'`, `"${title}"`, `\`${title}\``, `def ${plain}(`].some((form) =>
-		reviewed.includes(form)
+	return [`'${title}'`, `"${title}"`, `\`${title}\``, `def ${plain}(`, `fn ${plain}(`].some(
+		(form) => reviewed.includes(form)
 	);
 }
 
@@ -119,7 +134,7 @@ export function classifyFailure(job, reader, { errors = new Set(), includeAll = 
 	// A Rust module's added cases are known by name and crate, so only they count; elsewhere a file's.
 	const own = reader.tests
 		.map(slashed)
-		.filter((name) => (job.cases ? rustOwn(name, job) : belongsTo(name, job.rels)));
+		.filter((name) => (job.cases ? rustOwn(name, job) : jobOwns(name, job)));
 	const setup = [...errors].map(slashed);
 	const loads = job.cases
 		? []
@@ -135,12 +150,24 @@ export function classifyFailure(job, reader, { errors = new Set(), includeAll = 
 		job.cases || job.covered
 			? failed
 			: failed.filter((name) => {
-					const pair = job.pairs?.find((entry) => belongsTo(name, entry.rels));
+					const pair = job.pairs?.find((entry) => pairOwns(name, entry));
 					if (!pair) return true;
-					const rel = pair.rels.find((candidate) => belongsTo(name, [candidate]));
-					return !wasThere(caseTitle(name, rel), job.reviewed?.get(pair.path));
+					const title = pair.target
+						? testName(name).split('::').at(-1)
+						: caseTitle(
+								name,
+								pair.rels.find((candidate) => belongsTo(name, [candidate]))
+							);
+					return !wasThere(title, job.reviewed?.get(pair.path));
 				});
 	const extra = includeAll ? { failedAll: failed, addedAll: added } : {};
+	// A step cargo ran across a workspace names a case by its crate-relative source alone, which
+	// another crate may share: such a case cannot be told for this finding's.
+	if (failed.length && job.unnarrowed)
+		return {
+			result: 'could-not-replay',
+			why: "cargo ran more than this file's crate and names a case by its source alone, which another crate may share: give the finding a --command that runs its crate (`cargo test -p <crate> --test <target>`)",
+		};
 	if (added.length) return { result: 'failed-as-expected', cases: bounded(added), ...extra };
 	if (loads.length)
 		return {

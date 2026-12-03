@@ -57,6 +57,7 @@ import {
 	commandResult,
 	ended,
 	gitPath,
+	jobOwns,
 	loadFailure,
 	namesFile,
 	pytestErrors,
@@ -77,8 +78,10 @@ import {
 } from './findings-prove-step.mjs';
 import {
 	declaresTestFile,
+	externalModules,
 	fileCases,
 	moduleCases,
+	narrowCargo,
 	parentFiles,
 	spliceTests,
 	testModule,
@@ -794,10 +797,25 @@ async function runGroup(
 		if (jobs.length === 0) return { items, steps, clockIndependent: isolatedCpp };
 		if (mayBuild) await stamp(worktree, written, Date.now(), { sleep });
 		for (const job of jobs) {
-			job.pairs = job.tests.map((path) => ({
-				path,
-				rels: [...new Set([path, posix.relative(group.cwd || '.', path)])],
-			}));
+			job.pairs = job.tests.map((path) => {
+				const rust = job.checks?.find((check) => check.path === path)?.rust;
+				return {
+					path,
+					rels: [...new Set([path, posix.relative(group.cwd || '.', path)])],
+					...(rust?.integration && rust.target && rust.package
+						? {
+								target: {
+									...rust.target,
+									externals: externalModules(
+										job.files?.get(path)?.toString('utf8') ?? job.reviewed?.get(path) ?? ''
+									),
+								},
+								crate: rust.crate,
+								package: rust.package,
+							}
+						: {}),
+				};
+			});
 			job.rels = job.pairs.flatMap((pair) => pair.rels);
 		}
 		if (jobs.some((job) => job.cpp)) {
@@ -829,6 +847,21 @@ async function runGroup(
 		}
 		const rustModules = jobs.every((job) => job.cases);
 		const filters = rustModules ? [...new Set(jobs.flatMap((job) => job.prefixes))] : [];
+		// Rust integration files of one crate: each cargo step runs only that crate's targets (#3910).
+		const targetPairs = jobs.flatMap((job) => job.pairs.filter((pair) => pair.target));
+		const integration =
+			targetPairs.length > 0 &&
+			jobs.every((job) => job.pairs.every((pair) => pair.target)) &&
+			new Set(targetPairs.map((pair) => pair.package)).size === 1
+				? {
+						pkg: targetPairs[0].package,
+						crate: targetPairs[0].crate,
+						targets: [...new Set(targetPairs.map((pair) => pair.target.target))],
+						filters: targetPairs.every((pair) => pair.target.module)
+							? [...new Set(targetPairs.map((pair) => `${pair.target.module}::`))]
+							: [],
+					}
+				: null;
 		const tooling = group.tooling ? [...new Set(jobs.flatMap((job) => job.tests))] : [];
 		const pending = new Set(jobs);
 		const seen = new Set(); // cargo cases that ran
@@ -836,7 +869,17 @@ async function runGroup(
 		for (const [n, step] of rest.entries()) {
 			if (pending.size === 0) break;
 			let run = step;
-			if (tooling.length)
+			let narrowed = false;
+			if (integration && /^cargo\s+test\b/.test(step.shell ?? '')) {
+				const narrow = narrowCargo(step.shell, {
+					...integration,
+					crateIsCwd: integration.crate === (step.cwd ?? group.cwd ?? ''),
+				});
+				// A step that never runs these targets is not run.
+				if (narrow === null) continue;
+				narrowed = narrow.narrowed;
+				run = { ...step, shell: narrow.shell };
+			} else if (tooling.length)
 				run = {
 					...step,
 					args: [...step.args, ...tooling],
@@ -869,8 +912,19 @@ async function runGroup(
 			const bytes = readFileSync(file);
 			const text = bytes.toString('utf8');
 			if (step.kind === 'test') {
-				for (const name of cargoCasesRun(text)) seen.add(name);
-				for (const job of pending) if (namesFile(text, job.rels)) shown.add(job);
+				const ranHere = cargoCasesRun(text);
+				for (const name of ranHere) seen.add(name);
+				for (const job of pending) {
+					if (!job.pairs.some((pair) => pair.target)) {
+						if (namesFile(text, job.rels)) shown.add(job);
+						continue;
+					}
+					// A Rust integration file ran only when a case of its own did (#3910): its target's
+					// binary running none, or another crate's binary of the same source, is not it.
+					if (![...ranHere].some((name) => jobOwns(name, job))) continue;
+					if (narrowed) shown.add(job);
+					else job.uncertainRun = true;
+				}
 			}
 			const allRan = (job) =>
 				job.cases.every((name) => [...seen].some((run) => rustOwn(run, { ...job, cases: [name] })));
@@ -907,6 +961,11 @@ async function runGroup(
 			const reader = await readFailures(botcore, bytes, ran);
 			const errors = pytestErrors(text);
 			for (const job of [...pending]) {
+				// A cargo step not narrowed to the crate may name another crate's case by the same source.
+				job.unnarrowed =
+					!narrowed &&
+					job.pairs.some((pair) => pair.target) &&
+					/^cargo\s+test\b/.test(run.shell ?? '');
 				const result = classifyFailure(job, reader, {
 					errors,
 					includeAll: job.source === 'added',
@@ -944,7 +1003,13 @@ async function runGroup(
 							}
 						: passed(job, group)
 				);
-			} else settle(job, tooling.length || shown.has(job) ? passed(job, group) : notRun(job));
+			} else if (tooling.length || shown.has(job)) settle(job, passed(job, group));
+			else if (job.uncertainRun)
+				settle(job, {
+					result: 'could-not-replay',
+					why: "its cases ran only in a cargo step over more than its crate, whose output does not name a case's crate: give the finding a --command that runs its crate (`cargo test -p <crate> --test <target>`)",
+				});
+			else settle(job, notRun(job));
 		}
 		return { items, steps };
 	} finally {
