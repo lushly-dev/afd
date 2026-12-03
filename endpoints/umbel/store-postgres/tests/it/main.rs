@@ -57,6 +57,7 @@ mod state;
 mod state_authority;
 mod state_hardening;
 mod tamper;
+mod verify_backup;
 
 pub(crate) mod support {
     use std::path::PathBuf;

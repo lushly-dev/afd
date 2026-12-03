@@ -1001,6 +1001,14 @@ impl KeyringBackend for PostgresKeyring {
         })
     }
 
+    fn record_backup_verified_if_current(
+        &self,
+        verified_at_ms: i64,
+        snapshot: &crate::keyring::VerifiedBackupSnapshot,
+    ) -> Result<(), StoreError> {
+        self.record_backup_verified_if_current_impl(verified_at_ms, snapshot)
+    }
+
     fn copy_epoch_keys(
         &self,
         backend_id: &str,

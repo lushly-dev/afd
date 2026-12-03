@@ -103,11 +103,12 @@ pub use keyring::{
     EpochAllocError, EpochAllocOutcome, EpochEntryMeta, EpochState, ErasureHorizon,
     FilesHostRotateError, FilesKeyring, HOST_KEY_NAMES, KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION,
     KEYRING_TABLES, Keyring, KeyringBackend, KeyringCache, KeyringKind, KeyringSeparationReport,
-    MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY, PgHostRotateError, PgKeyringIdentity,
-    PostgresKeyring, RootKeyInfo, RootRotatePartialError, RootRotateReport, STATE_LOOKUP_KEY,
-    STATE_LOOKUP_PREV_KEY, StateAuthorityProof, StatePrimaryIdentity, StateRebindReport,
-    check_keyring_separation, cleanup_certify_long_lived_keys, has_certify_long_lived_keys,
-    host_key_name, migrate_keyring,
+    KeyringVerifyReport, LivePgVerifyContext, MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY,
+    PgHostRotateError, PgKeyringIdentity, PostgresKeyring, RootKeyInfo, RootRotatePartialError,
+    RootRotateReport, STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY, StateAuthorityProof,
+    StatePrimaryIdentity, StateRebindReport, VerifiedBackupSnapshot, check_keyring_separation,
+    cleanup_certify_long_lived_keys, has_certify_long_lived_keys, host_key_name, migrate_keyring,
+    verify_files_keyring_copy, verify_pg_keyring_dump, verify_pg_keyring_pool,
 };
 #[cfg(feature = "testkit")]
 pub use keyservice::TestKeyService;

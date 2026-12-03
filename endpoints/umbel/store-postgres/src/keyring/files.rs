@@ -1069,6 +1069,18 @@ impl KeyringBackend for FilesKeyring {
         save_state_for_cleanup(guard.root_dir, &state, prev_len, true)
     }
 
+    fn record_backup_verified_if_current(
+        &self,
+        verified_at_ms: i64,
+        snapshot: &crate::keyring::VerifiedBackupSnapshot,
+    ) -> Result<(), StoreError> {
+        crate::keyring::files_verify::record_files_backup_verified_if_current(
+            self,
+            verified_at_ms,
+            snapshot,
+        )
+    }
+
     fn copy_epoch_keys(
         &self,
         backend_id: &str,
