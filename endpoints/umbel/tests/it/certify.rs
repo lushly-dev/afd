@@ -12,8 +12,8 @@ use umbel_testkit_pg::PgCluster;
 
 use crate::backends_pg::{
     PgTomlOptions, assert_no_secrets_leaked, collect_secrets, find_check, pg_keyring_fingerprint,
-    render_pg_toml, run_umbel_json, run_with_isolated_softhsm, seed_signed_certification,
-    write_workspace,
+    render_pg_toml, run_umbel_json, run_with_isolated_softhsm, seed_pg_scratch_epochs,
+    seed_signed_certification, write_workspace,
 };
 use crate::support::store::StoreProbe;
 use crate::support::{self, Scripted};
@@ -363,19 +363,20 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                     ),
                 )
                 .expect("bind abandoned scratch rows to live keyring fingerprint");
+            // Seed genuine HSM-wrapped scratch epoch keys under `old-alias` so AEAD-authenticated
+            // epoch destruction (`destroy_epoch_key`) authenticates and destroys them during cleanup.
+            seed_pg_scratch_epochs(
+                &keyring,
+                &hsm,
+                "old-alias",
+                &[abandoned_space, abandoned_legacy],
+            );
             keyring
                 .run_sql_socket(
                     keyring.superuser(),
                     keyring.database(),
                     &format!(
-                        "INSERT INTO umbel_keyring.period_keys \
-                           (backend_id, period_id, key_handle, state, created_at) \
-                         VALUES ('old-alias', 1, 'umbel-p-old-alias-1', 'active', 1); \
-                         INSERT INTO umbel_keyring.epoch_keys \
-                           (backend_id, schema_name, epoch, period_id, state, wrapped_key, created_at) \
-                         VALUES ('old-alias', '{abandoned_space}', 1, 1, 'current', E'\\\\x00'::bytea, 1), \
-                                ('old-alias', '{abandoned_legacy}', 1, 1, 'current', E'\\\\x00'::bytea, 1); \
-                         INSERT INTO umbel_keyring.long_lived_keys \
+                        "INSERT INTO umbel_keyring.long_lived_keys \
                            (name, version, root_key_handle, wrapped_key, created_at, updated_at) \
                          SELECT 'certify:{abandoned_state}:host:approval', 1, root_key_handle, E'\\\\x00'::bytea, 1, 1 \
                          FROM umbel_keyring.state WHERE id = 1; \
@@ -385,7 +386,7 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                          FROM umbel_keyring.state WHERE id = 1;"
                     ),
                 )
-                .expect("seed abandoned certify keyring epoch & long-lived keys");
+                .expect("seed abandoned certify keyring long-lived keys");
 
             // 4. `store-certify` via real `umbel` binary (spawns `umbel store certify --child`).
             let (cert_out, cert_json) =

@@ -1034,7 +1034,11 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
             {
                 let ka = pg_key_admin(&content, Arc::clone(&keyring), "main");
-                let ep = ka.begin_epoch_now().expect("add epoch 2 to live_epochs");
+                // Activate the keyring's existing epoch 2 (`begin_epoch_now` uses `FreshNext` and
+                // refuses to reuse a pre-existing materialized epoch key).
+                let ep = ka
+                    .begin_epoch_scheduled()
+                    .expect("add existing epoch 2 to live_epochs");
                 assert_eq!(ep, 2);
             }
             let (p2p_out, p2p_json) = run_umbel_json(
@@ -1209,9 +1213,11 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             {
                 use umbel_store::KeyAdmin;
                 let key_admin = pg_key_admin(&content, Arc::clone(&keyring), "main");
+                // Activate the keyring's existing epoch 2 (`begin_epoch_now` uses `FreshNext` and
+                // refuses to reuse a pre-existing materialized epoch key).
                 let ep = key_admin
-                    .begin_epoch_now()
-                    .expect("advance empty space to epoch 2");
+                    .begin_epoch_scheduled()
+                    .expect("advance empty space to existing epoch 2");
                 assert_eq!(ep, 2);
                 let _ = key_admin
                     .rotate_step(1000)

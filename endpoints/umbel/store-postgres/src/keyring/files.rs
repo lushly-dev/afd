@@ -10,45 +10,64 @@
 //! group or other permissions before reading or writing. File-level copies outside Umbel are not
 //! bounded by deletion (section 4.7).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
 use std::io::Write;
-use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use umbel_store::StoreError;
 use zeroize::Zeroizing;
 
+use crate::clock::{PgClock, system_clock};
 use crate::keyring::{
-    EpochEntryMeta, EpochState, KeyringBackend, KeyringKind, PeriodAllocation, RootKeyInfo,
+    EpochAllocError, EpochAllocOutcome, EpochEntryMeta, EpochState, FORCED_PERIOD_BASE,
+    KeyringBackend, KeyringKind, PeriodAllocation, RootKeyInfo,
 };
-
 #[path = "files_dir.rs"]
 mod dir;
 #[path = "files_extended.rs"]
 mod extended;
-use crate::keyservice::now_ms;
 use crate::seal::{EpochKey, KEY_BYTES, encode_hex, fill_random};
-use dir::{DirHandle, verify_regular_0600};
+pub(super) use dir::{DirHandle, verify_regular_0600};
 
-const STATE_FILE: &str = "state.json";
+pub use crate::keyring::files_ops::FilesHostRotateError;
+use crate::keyring::files_ops::{
+    load_epoch_key_in_root, load_state, load_state_with_len, long_lived_filename,
+    next_forced_period_id, open_epoch_dir, open_long_lived_dir, read_key_in_dir, save_state,
+    save_state_detailed, save_state_for_cleanup, save_state_for_cleanup_detailed,
+    save_state_with_headroom, sync_epoch_ancestors, validate_path_segment,
+};
+
+pub(super) const STATE_FILE: &str = "state.json";
 const LOCK_FILE: &str = "keyring.lock";
+pub(super) const MAX_KEY_FILE_BYTES: u64 = KEY_BYTES as u64;
+/// Maximum serialized `state.json` size allowed for normal (growing) writes. Reading `state.json`
+/// stays uncapped (matching `origin/main`) so any pre-existing oversized v1 keyring opens cleanly
+/// and can shrink back below this limit via cleanup.
+pub(super) const MAX_STATE_JSON_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct FilesKeyringState {
-    version: u32,
-    generation: u64,
-    created_at_ms: i64,
-    last_verified_at_ms: Option<i64>,
+pub(super) struct FilesKeyringState {
+    pub(super) version: u32,
+    pub(super) generation: u64,
+    pub(super) created_at_ms: i64,
+    pub(super) last_verified_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) pending_host_rotation: bool,
+    /// Long-lived key names whose first-use publication has been accounted for in `generation`,
+    /// so a crash between `create_once_0600` and `save_state` still bumps `generation` on retry.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) long_lived_keys: BTreeSet<String>,
     /// Keyed by `"<backend_id>/<schema_name>/<epoch>"`.
-    epochs: BTreeMap<String, StoredEpochRecord>,
+    pub(super) epochs: BTreeMap<String, StoredEpochRecord>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum StoredEpochLifecycle {
+pub(super) enum StoredEpochLifecycle {
     PendingCreate,
     Created,
     Current,
@@ -57,7 +76,7 @@ enum StoredEpochLifecycle {
 }
 
 impl StoredEpochLifecycle {
-    fn as_live(self) -> Option<EpochState> {
+    pub(super) fn as_live(self) -> Option<EpochState> {
         match self {
             Self::Created => Some(EpochState::Created),
             Self::Current => Some(EpochState::Current),
@@ -69,15 +88,15 @@ impl StoredEpochLifecycle {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredEpochRecord {
-    backend_id: String,
-    schema_name: String,
-    epoch: u64,
-    period_id: u64,
-    state: StoredEpochLifecycle,
-    created_at: i64,
-    switched_at: Option<i64>,
-    retired_at: Option<i64>,
+pub(super) struct StoredEpochRecord {
+    pub(super) backend_id: String,
+    pub(super) schema_name: String,
+    pub(super) epoch: u64,
+    pub(super) period_id: u64,
+    pub(super) state: StoredEpochLifecycle,
+    pub(super) created_at: i64,
+    pub(super) switched_at: Option<i64>,
+    pub(super) retired_at: Option<i64>,
 }
 
 /// Guard holding the in-process mutex, the cross-process `keyring.lock` file lock, and a borrow
@@ -93,6 +112,7 @@ pub struct FilesKeyring {
     root: PathBuf,
     root_dir: DirHandle,
     lock: Mutex<()>,
+    clock: Arc<dyn PgClock>,
 }
 
 impl std::fmt::Debug for FilesKeyring {
@@ -112,6 +132,17 @@ impl FilesKeyring {
     /// [`StoreError::Invalid`] if `root` (or any traversed component) is a symlink or not a
     /// directory; [`StoreError::Io`] on filesystem error.
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        Self::open_with_clock(root, system_clock())
+    }
+
+    /// Open or initialize a file keyring directory using an explicit [`PgClock`].
+    ///
+    /// # Errors
+    /// Same as [`Self::open`].
+    pub fn open_with_clock(
+        root: impl Into<PathBuf>,
+        clock: Arc<dyn PgClock>,
+    ) -> Result<Self, StoreError> {
         umbel_store::blocking::check()?;
         let root = root.into();
         let root_dir = DirHandle::open_or_create_root(&root)?;
@@ -120,6 +151,7 @@ impl FilesKeyring {
             root,
             root_dir,
             lock: Mutex::new(()),
+            clock,
         };
         {
             let guard = keyring.acquire_lock()?;
@@ -127,8 +159,10 @@ impl FilesKeyring {
                 let initial = FilesKeyringState {
                     version: 1,
                     generation: 1,
-                    created_at_ms: now_ms(),
+                    created_at_ms: keyring.clock.now_ms(),
                     last_verified_at_ms: None,
+                    pending_host_rotation: false,
+                    long_lived_keys: BTreeSet::new(),
                     epochs: BTreeMap::new(),
                 };
                 save_state(guard.root_dir, &initial)?;
@@ -137,6 +171,38 @@ impl FilesKeyring {
             }
         }
         Ok(keyring)
+    }
+
+    /// Rotate every `host:*` long-lived key file stored inside `<root>/long_lived/` with fresh
+    /// OS-random 32-byte material, bumping `state.json` `generation`.
+    ///
+    /// On partial failure after one or more files were already replaced, still persists the bumped
+    /// `generation` when possible and returns every committed key name in [`FilesHostRotateError`].
+    ///
+    /// # Errors
+    /// [`FilesHostRotateError`] reporting any committed key replacements and whether `generation`
+    /// was durably saved.
+    pub fn rotate_host_keys_detailed(&self) -> Result<Vec<String>, FilesHostRotateError> {
+        crate::keyring::files_ops::rotate_files_host_keys_detailed(self)
+    }
+
+    /// Rotate every `host:*` long-lived key file, discarding partial details on error.
+    ///
+    /// # Errors
+    /// [`StoreError::Io`] / [`StoreError::Corrupt`] / [`StoreError::Invalid`].
+    pub fn rotate_host_keys(&self) -> Result<Vec<String>, StoreError> {
+        self.rotate_host_keys_detailed().map_err(|e| e.error)
+    }
+
+    /// Run a read closure under `keyring.lock` with access to the keyring root path and anchored
+    /// root directory handle (used by `files_verify` to snapshot live key materials).
+    pub(super) fn with_locked_root<T>(
+        &self,
+        f: impl FnOnce(&Path, &DirHandle) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        umbel_store::blocking::check()?;
+        let guard = self.acquire_lock()?;
+        f(&self.root, guard.root_dir)
     }
 
     fn acquire_lock(&self) -> Result<KeyringLock<'_>, StoreError> {
@@ -165,110 +231,198 @@ impl FilesKeyring {
         schema_name: &str,
         epoch: u64,
         allocation: PeriodAllocation,
-    ) -> Result<(EpochKey, u64), StoreError> {
-        umbel_store::blocking::check()?;
+    ) -> Result<EpochAllocOutcome, EpochAllocError> {
+        let mut allocated = false;
+        let wrap_err =
+            |allocated: bool, intent_recorded: bool, error: StoreError| EpochAllocError {
+                commit_unknown: false,
+                allocated,
+                intent_recorded,
+                metadata_recovered: false,
+                cleanup_failed: false,
+                orphaned_handle: None,
+                cleanup_error: None,
+                error,
+            };
+        umbel_store::blocking::check().map_err(|e| wrap_err(false, false, e))?;
         if epoch == 0 {
-            return Err(StoreError::invalid("epoch must be >= 1"));
+            return Err(wrap_err(
+                false,
+                false,
+                StoreError::invalid("epoch must be >= 1"),
+            ));
         }
-        let guard = self.acquire_lock()?;
-        let mut state = load_state(guard.root_dir)?;
+        let guard = self.acquire_lock().map_err(|e| wrap_err(false, false, e))?;
+        let (mut state, prev_len) =
+            load_state_with_len(guard.root_dir).map_err(|e| wrap_err(false, false, e))?;
         let map_key = epoch_map_key(backend_id, schema_name, epoch);
         let filename = epoch_filename(epoch);
-        let dir_opt = open_epoch_dir(guard.root_dir, backend_id, schema_name, false)?;
+        let dir_opt = open_epoch_dir(guard.root_dir, backend_id, schema_name, false)
+            .map_err(|e| wrap_err(false, false, e))?;
         let file_exists = match &dir_opt {
-            Some(d) => d.exists_no_follow(&filename)?,
+            Some(d) => d
+                .exists_no_follow(&filename)
+                .map_err(|e| wrap_err(false, false, e))?,
             None => false,
         };
 
         if let Some(rec) = state.epochs.get(&map_key).cloned() {
             match rec.state {
                 StoredEpochLifecycle::Destroying => {
-                    return Err(StoreError::EpochMissing { epoch });
+                    return Err(wrap_err(false, false, StoreError::EpochMissing { epoch }));
                 }
                 StoredEpochLifecycle::PendingCreate => {
                     // Resume interrupted creation recorded in `state.json` before publication.
-                    let dir = open_epoch_dir(guard.root_dir, backend_id, schema_name, true)?
+                    let dir = open_epoch_dir(guard.root_dir, backend_id, schema_name, true)
+                        .map_err(|e| wrap_err(false, false, e))?
                         .ok_or_else(|| {
-                            StoreError::Corrupt("failed to open epoch directory".to_owned())
+                            wrap_err(
+                                false,
+                                false,
+                                StoreError::Corrupt("failed to open epoch directory".to_owned()),
+                            )
                         })?;
-                    // Ensure every ancestor directory entry (`root`, `epochs`, `<backend_id>`,
-                    // `<schema_name>`) is durably synced before promoting `state.json`, covering a
-                    // prior crash right after `mkdirat` or `linkat` before parent `fsync`.
-                    sync_epoch_ancestors(guard.root_dir, backend_id, schema_name)?;
-                    let key = if dir.exists_no_follow(&filename)? {
-                        EpochKey::from_zeroizing(read_key_in_dir(&dir, &filename)?)
+                    sync_epoch_ancestors(guard.root_dir, backend_id, schema_name)
+                        .map_err(|e| wrap_err(false, false, e))?;
+                    let (key, effective_period_id, upgraded_forced) = if dir
+                        .exists_no_follow(&filename)
+                        .map_err(|e| wrap_err(false, false, e))?
+                    {
+                        (
+                            EpochKey::from_zeroizing(
+                                read_key_in_dir(&dir, &filename)
+                                    .map_err(|e| wrap_err(false, false, e))?,
+                            ),
+                            rec.period_id,
+                            false,
+                        )
                     } else {
-                        let generated = EpochKey::generate()?;
-                        if !dir.create_once_0600(&filename, generated.as_bytes())? {
-                            dir.sync_dir()?;
-                            EpochKey::from_zeroizing(read_key_in_dir(&dir, &filename)?)
+                        let (eff_pid, is_forced_upgrade) =
+                            if matches!(allocation, PeriodAllocation::FreshNext) {
+                                (
+                                    next_forced_period_id(&state, backend_id)
+                                        .map_err(|e| wrap_err(false, false, e))?,
+                                    true,
+                                )
+                            } else {
+                                (rec.period_id, false)
+                            };
+                        let generated =
+                            EpochKey::generate().map_err(|e| wrap_err(false, false, e))?;
+                        let k = if !dir
+                            .create_once_0600_detailed(&filename, generated.as_bytes())
+                            .map_err(|(published, e)| wrap_err(allocated || published, false, e))?
+                        {
+                            dir.sync_dir().map_err(|e| wrap_err(false, false, e))?;
+                            EpochKey::from_zeroizing(
+                                read_key_in_dir(&dir, &filename)
+                                    .map_err(|e| wrap_err(false, false, e))?,
+                            )
                         } else {
+                            allocated = true;
                             generated
-                        }
+                        };
+                        (k, eff_pid, is_forced_upgrade && allocated)
                     };
                     if let Some(entry) = state.epochs.get_mut(&map_key) {
                         entry.state = StoredEpochLifecycle::Created;
+                        if upgraded_forced {
+                            entry.period_id = effective_period_id;
+                            entry.created_at = self.clock.now_ms();
+                        }
                     }
-                    save_state(guard.root_dir, &state)?;
-                    return Ok((key, rec.period_id));
+                    save_state_for_cleanup_detailed(guard.root_dir, &state, prev_len, true)
+                        .map_err(|(published, e)| EpochAllocError {
+                            commit_unknown: false,
+                            allocated,
+                            intent_recorded: false,
+                            metadata_recovered: !allocated && published,
+                            cleanup_failed: false,
+                            orphaned_handle: None,
+                            cleanup_error: None,
+                            error: e,
+                        })?;
+                    return Ok(EpochAllocOutcome {
+                        key,
+                        period_id: effective_period_id,
+                        created: upgraded_forced,
+                        published: allocated,
+                        metadata_recovered: !allocated,
+                    });
                 }
                 StoredEpochLifecycle::Created
                 | StoredEpochLifecycle::Current
                 | StoredEpochLifecycle::Retired => {
                     if !file_exists {
-                        // Recorded epoch whose key file disappeared: fail closed instead of
-                        // silently regenerating mismatched key material.
-                        return Err(StoreError::EpochMissing { epoch });
+                        return Err(wrap_err(false, false, StoreError::EpochMissing { epoch }));
                     }
                     let dir = dir_opt.ok_or_else(|| {
-                        StoreError::Corrupt(
-                            "epoch directory missing after positive probe".to_owned(),
+                        wrap_err(
+                            false,
+                            false,
+                            StoreError::Corrupt(
+                                "epoch directory missing after positive probe".to_owned(),
+                            ),
                         )
                     })?;
-                    let bytes = read_key_in_dir(&dir, &filename)?;
-                    return Ok((EpochKey::from_zeroizing(bytes), rec.period_id));
+                    let bytes =
+                        read_key_in_dir(&dir, &filename).map_err(|e| wrap_err(false, false, e))?;
+                    return Ok(EpochAllocOutcome {
+                        key: EpochKey::from_zeroizing(bytes),
+                        period_id: rec.period_id,
+                        created: false,
+                        published: false,
+                        metadata_recovered: false,
+                    });
                 }
             }
         }
 
         if file_exists {
-            // Unrecorded key file already exists on disk without a `PendingCreate` marker:
-            // never adopt or overwrite unexplained key material.
-            return Err(StoreError::Corrupt(format!(
-                "epoch {epoch} key file `{filename}` exists without a state.json entry"
-            )));
+            return Err(wrap_err(
+                false,
+                false,
+                StoreError::Corrupt(format!(
+                    "epoch {epoch} key file `{filename}` exists without a state.json entry"
+                )),
+            ));
         }
 
-        // Include all persisted reservations (`PendingCreate`, live, `Destroying`) when
-        // computing `FreshNext` so another space cannot collide with an interrupted creation's
-        // reserved period id; `ActiveOrNext` uses live entries clamped against `scheduled`.
-        let max_reserved_period = state
-            .epochs
-            .values()
-            .filter(|e| e.backend_id == backend_id)
-            .map(|e| e.period_id)
-            .max()
-            .unwrap_or(0);
-        let max_live_period = state
-            .epochs
-            .values()
-            .filter(|e| e.backend_id == backend_id && e.state.as_live().is_some())
-            .map(|e| e.period_id)
-            .max()
-            .unwrap_or(0);
-        // `FilesKeyring` stores standalone epoch key files with no period-level wrapping keys to
-        // destroy, so `ActiveOrNext` clamps to `max_live_period.max(scheduled)` while `FreshNext`
-        // allocates `max_reserved_period + 1` atomically under `keyring.lock`.
+        // Separate forced periods (`>= FORCED_PERIOD_BASE`) from wall-clock scheduled buckets
+        // (`< FORCED_PERIOD_BASE`), matching `PostgresKeyring`.
+        let allocate_forced = || next_forced_period_id(&state, backend_id);
         let period_id = match allocation {
             PeriodAllocation::Exact(exact) => exact,
-            PeriodAllocation::ActiveOrNext { scheduled } => max_live_period.max(scheduled),
-            PeriodAllocation::FreshNext => max_reserved_period
-                .checked_add(1)
-                .ok_or_else(|| StoreError::Corrupt("period_id overflow".to_owned()))?,
+            PeriodAllocation::ActiveOrNext {
+                scheduled,
+                window_start_ms,
+            } => {
+                if scheduled >= FORCED_PERIOD_BASE {
+                    return Err(wrap_err(
+                        false,
+                        false,
+                        StoreError::invalid("scheduled period_id exceeds scheduled range"),
+                    ));
+                }
+                let has_legacy_early = state.epochs.values().any(|e| {
+                    e.backend_id == backend_id
+                        && e.period_id == scheduled
+                        && e.created_at < window_start_ms
+                });
+                if has_legacy_early {
+                    allocate_forced().map_err(|e| wrap_err(false, false, e))?
+                } else {
+                    scheduled
+                }
+            }
+            PeriodAllocation::FreshNext => {
+                allocate_forced().map_err(|e| wrap_err(false, false, e))?
+            }
         };
 
         // Phase 1: durably record creation intent in `state.json` BEFORE publishing the immutable
-        // key file so a crash between publication and promotion can resume cleanly.
+        // key file. Track intent persistence separately from key publication so `allocated` is
+        // true ONLY once `epoch-<n>.key` is actually linked on disk.
         state.epochs.insert(
             map_key.clone(),
             StoredEpochRecord {
@@ -277,33 +431,78 @@ impl FilesKeyring {
                 epoch,
                 period_id,
                 state: StoredEpochLifecycle::PendingCreate,
-                created_at: now_ms(),
+                created_at: self.clock.now_ms(),
                 switched_at: None,
                 retired_at: None,
             },
         );
-        save_state(guard.root_dir, &state)?;
+        save_state_detailed(guard.root_dir, &state)
+            .map_err(|(published, e)| wrap_err(false, published, e))?;
+        let intent_recorded = true;
 
         // Phase 2: publish the immutable key file via `linkat` + dir `fsync`.
-        let dir = open_epoch_dir(guard.root_dir, backend_id, schema_name, true)?
-            .ok_or_else(|| StoreError::Corrupt("failed to open epoch directory".to_owned()))?;
-        let key = EpochKey::generate()?;
-        if !dir.create_once_0600(&filename, key.as_bytes())? {
-            return Err(StoreError::Corrupt(format!(
-                "epoch {epoch} key file `{filename}` already exists on disk"
-            )));
+        let dir = open_epoch_dir(guard.root_dir, backend_id, schema_name, true)
+            .map_err(|e| wrap_err(false, intent_recorded, e))?
+            .ok_or_else(|| {
+                wrap_err(
+                    false,
+                    intent_recorded,
+                    StoreError::Corrupt("failed to open epoch directory".to_owned()),
+                )
+            })?;
+        let key = EpochKey::generate().map_err(|e| wrap_err(false, intent_recorded, e))?;
+        if !dir
+            .create_once_0600_detailed(&filename, key.as_bytes())
+            .map_err(|(published, e)| wrap_err(published, intent_recorded && !published, e))?
+        {
+            return Err(wrap_err(
+                false,
+                intent_recorded,
+                StoreError::Corrupt(format!(
+                    "epoch {epoch} key file `{filename}` already exists on disk"
+                )),
+            ));
         }
+        allocated = true;
 
         // Phase 3: promote `PendingCreate` -> `Created` in `state.json`.
         if let Some(entry) = state.epochs.get_mut(&map_key) {
             entry.state = StoredEpochLifecycle::Created;
         }
-        save_state(guard.root_dir, &state)?;
-        Ok((key, period_id))
+        save_state_detailed(guard.root_dir, &state)
+            .map_err(|(_, e)| wrap_err(allocated, false, e))?;
+        Ok(EpochAllocOutcome {
+            key,
+            period_id,
+            created: true,
+            published: true,
+            metadata_recovered: false,
+        })
     }
 }
 
-fn wipe_and_unlink_epoch_file(
+pub(super) fn wipe_and_unlink_file_in_dir(
+    dir: &DirHandle,
+    filename: &str,
+) -> Result<(), StoreError> {
+    if dir.exists_no_follow(filename)? {
+        // Verify regular file + 0600 on the opened descriptor before best-effort overwrite.
+        if let Ok(mut file) = dir.open_write_no_follow(filename)
+            && verify_regular_0600(&file, filename).is_ok()
+        {
+            let _ = file.write_all(&[0u8; KEY_BYTES]);
+            let _ = file.sync_all();
+        }
+        dir.unlink_file(filename)?;
+    } else {
+        // A crash between `unlinkat` and directory `fsync` leaves the directory entry removal
+        // un-synced; fsync the directory before clearing any marker.
+        dir.sync_dir()?;
+    }
+    Ok(())
+}
+
+pub(super) fn wipe_and_unlink_epoch_file(
     root_dir: &DirHandle,
     backend_id: &str,
     schema_name: &str,
@@ -311,106 +510,19 @@ fn wipe_and_unlink_epoch_file(
 ) -> Result<(), StoreError> {
     let filename = epoch_filename(epoch);
     if let Some(dir) = open_epoch_dir(root_dir, backend_id, schema_name, false)? {
-        if dir.exists_no_follow(&filename)? {
-            // Verify regular file + 0600 on the opened descriptor before best-effort overwrite.
-            if let Ok(mut file) = dir.open_write_no_follow(&filename)
-                && verify_regular_0600(&file, &filename).is_ok()
-            {
-                let _ = file.write_all(&[0u8; KEY_BYTES]);
-                let _ = file.sync_all();
-            }
-            dir.unlink_file(&filename)?;
-        } else {
-            // A crash between `unlinkat` and directory `fsync` leaves the directory entry removal
-            // un-synced; fsync the epoch directory before clearing the `Destroying` marker.
-            dir.sync_dir()?;
-        }
+        wipe_and_unlink_file_in_dir(&dir, &filename)?;
     }
     Ok(())
 }
 
-fn load_state(root_dir: &DirHandle) -> Result<FilesKeyringState, StoreError> {
-    let bytes = root_dir.read_strict_file(STATE_FILE)?;
-    let state: FilesKeyringState = serde_json::from_slice(&bytes)
-        .map_err(|err| StoreError::Corrupt(format!("corrupt keyring state.json: {err}")))?;
-    if state.version != 1 {
-        return Err(StoreError::SchemaMismatch {
-            found: state.version,
-            supported: 1,
-        });
-    }
-    Ok(state)
-}
+pub(super) type FileId = (u64, u64);
+pub(super) type KeyWithId = (Zeroizing<[u8; KEY_BYTES]>, Option<FileId>);
 
-fn save_state(root_dir: &DirHandle, state: &FilesKeyringState) -> Result<(), StoreError> {
-    let bytes = serde_json::to_vec_pretty(state)
-        .map_err(|err| StoreError::Io(format!("cannot serialize keyring state: {err}")))?;
-    root_dir.atomic_replace_0600(STATE_FILE, &bytes)
-}
-
-fn open_epoch_dir(
-    root_dir: &DirHandle,
-    backend_id: &str,
-    schema_name: &str,
-    create: bool,
-) -> Result<Option<DirHandle>, StoreError> {
-    validate_path_segment("backend_id", backend_id)?;
-    validate_path_segment("schema_name", schema_name)?;
-    let parts = ["epochs", backend_id, schema_name];
-    root_dir.walk_dirs(&parts, create)
-}
-
-/// Fsync `root_dir`, `epochs`, `epochs/<backend_id>`, and `epochs/<backend_id>/<schema_name>` so
-/// recovery after a crash between `mkdirat`/`linkat` and parent `fsync` guarantees durability of
-/// every directory entry along the epoch path before advancing `state.json`.
-fn sync_epoch_ancestors(
-    root_dir: &DirHandle,
-    backend_id: &str,
-    schema_name: &str,
-) -> Result<(), StoreError> {
-    validate_path_segment("backend_id", backend_id)?;
-    validate_path_segment("schema_name", schema_name)?;
-    root_dir.sync_dir()?;
-    if let Some(d1) = root_dir.walk_dirs(&["epochs"], false)? {
-        d1.sync_dir()?;
-        if let Some(d2) = d1.walk_dirs(&[backend_id], false)? {
-            d2.sync_dir()?;
-            if let Some(d3) = d2.walk_dirs(&[schema_name], false)? {
-                d3.sync_dir()?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn open_long_lived_dir(
-    root_dir: &DirHandle,
-    create: bool,
-) -> Result<Option<DirHandle>, StoreError> {
-    root_dir.walk_dirs(&["long_lived"], create)
-}
-
-fn read_key_in_dir(
-    dir: &DirHandle,
-    filename: &str,
-) -> Result<Zeroizing<[u8; KEY_BYTES]>, StoreError> {
-    let bytes = Zeroizing::new(dir.read_strict_file(filename)?);
-    if bytes.len() != KEY_BYTES {
-        return Err(StoreError::Corrupt(format!(
-            "key file `{filename}` has length {} (expected {KEY_BYTES})",
-            bytes.len()
-        )));
-    }
-    let mut out = Zeroizing::new([0u8; KEY_BYTES]);
-    out.copy_from_slice(&bytes);
-    Ok(out)
-}
-
-fn epoch_map_key(backend_id: &str, schema_name: &str, epoch: u64) -> String {
+pub(super) fn epoch_map_key(backend_id: &str, schema_name: &str, epoch: u64) -> String {
     format!("{backend_id}/{schema_name}/{epoch}")
 }
 
-fn epoch_filename(epoch: u64) -> String {
+pub(super) fn epoch_filename(epoch: u64) -> String {
     format!("epoch-{epoch}.key")
 }
 
@@ -438,6 +550,7 @@ impl KeyringBackend for FilesKeyring {
             created_at_ms: state.created_at_ms,
             generation: state.generation,
             last_verified_at_ms: state.last_verified_at_ms,
+            pending_host_rotation: state.pending_host_rotation,
         })
     }
 
@@ -454,7 +567,8 @@ impl KeyringBackend for FilesKeyring {
             epoch,
             PeriodAllocation::Exact(period_id),
         )
-        .map(|(key, _)| key)
+        .map(|o| o.key)
+        .map_err(|e| e.error)
     }
 
     fn ensure_epoch_key_in_allocation(
@@ -464,6 +578,18 @@ impl KeyringBackend for FilesKeyring {
         epoch: u64,
         allocation: PeriodAllocation,
     ) -> Result<(EpochKey, u64), StoreError> {
+        self.ensure_epoch_key_impl(backend_id, schema_name, epoch, allocation)
+            .map(|o| (o.key, o.period_id))
+            .map_err(|e| e.error)
+    }
+
+    fn ensure_epoch_key_in_allocation_detailed(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        allocation: PeriodAllocation,
+    ) -> Result<EpochAllocOutcome, EpochAllocError> {
         self.ensure_epoch_key_impl(backend_id, schema_name, epoch, allocation)
     }
 
@@ -476,21 +602,13 @@ impl KeyringBackend for FilesKeyring {
         umbel_store::blocking::check()?;
         let guard = self.acquire_lock()?;
         let state = load_state(guard.root_dir)?;
-        let map_key = epoch_map_key(backend_id, schema_name, epoch);
-        let Some(rec) = state.epochs.get(&map_key) else {
-            return Err(StoreError::EpochMissing { epoch });
-        };
-        if rec.state.as_live().is_none() {
-            return Err(StoreError::EpochMissing { epoch });
-        }
-        let Some(dir) = open_epoch_dir(guard.root_dir, backend_id, schema_name, false)? else {
-            return Err(StoreError::EpochMissing { epoch });
-        };
-        let filename = epoch_filename(epoch);
-        if !dir.exists_no_follow(&filename)? {
-            return Err(StoreError::EpochMissing { epoch });
-        }
-        Ok(EpochKey::from_zeroizing(read_key_in_dir(&dir, &filename)?))
+        Ok(EpochKey::from_zeroizing(load_epoch_key_in_root(
+            guard.root_dir,
+            &state,
+            backend_id,
+            schema_name,
+            epoch,
+        )?))
     }
 
     fn mark_epoch_current(
@@ -501,7 +619,7 @@ impl KeyringBackend for FilesKeyring {
     ) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         let guard = self.acquire_lock()?;
-        let mut state = load_state(guard.root_dir)?;
+        let (mut state, prev_len) = load_state_with_len(guard.root_dir)?;
         let map_key = epoch_map_key(backend_id, schema_name, epoch);
         let entry = state
             .epochs
@@ -512,9 +630,9 @@ impl KeyringBackend for FilesKeyring {
         }
         entry.state = StoredEpochLifecycle::Current;
         if entry.switched_at.is_none() {
-            entry.switched_at = Some(now_ms());
+            entry.switched_at = Some(self.clock.now_ms());
         }
-        save_state(guard.root_dir, &state)
+        save_state_for_cleanup(guard.root_dir, &state, prev_len, true)
     }
 
     fn mark_epoch_retired(
@@ -523,9 +641,19 @@ impl KeyringBackend for FilesKeyring {
         schema_name: &str,
         epoch: u64,
     ) -> Result<(), StoreError> {
+        self.mark_epoch_retired_at(backend_id, schema_name, epoch, self.clock.now_ms())
+    }
+
+    fn mark_epoch_retired_at(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        retired_at_ms: i64,
+    ) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         let guard = self.acquire_lock()?;
-        let mut state = load_state(guard.root_dir)?;
+        let (mut state, prev_len) = load_state_with_len(guard.root_dir)?;
         let map_key = epoch_map_key(backend_id, schema_name, epoch);
         let entry = state
             .epochs
@@ -536,9 +664,9 @@ impl KeyringBackend for FilesKeyring {
         }
         entry.state = StoredEpochLifecycle::Retired;
         if entry.retired_at.is_none() {
-            entry.retired_at = Some(now_ms());
+            entry.retired_at = Some(retired_at_ms);
         }
-        save_state(guard.root_dir, &state)
+        save_state_for_cleanup(guard.root_dir, &state, prev_len, true)
     }
 
     fn destroy_epoch_key(
@@ -549,7 +677,7 @@ impl KeyringBackend for FilesKeyring {
     ) -> Result<u64, StoreError> {
         umbel_store::blocking::check()?;
         let guard = self.acquire_lock()?;
-        let mut state = load_state(guard.root_dir)?;
+        let (mut state, prev_len) = load_state_with_len(guard.root_dir)?;
         let map_key = epoch_map_key(backend_id, schema_name, epoch);
         let Some(entry) = state.epochs.get_mut(&map_key) else {
             return Err(StoreError::EpochMissing { epoch });
@@ -561,7 +689,7 @@ impl KeyringBackend for FilesKeyring {
         if entry.state != StoredEpochLifecycle::Destroying {
             entry.state = StoredEpochLifecycle::Destroying;
             state.generation = state.generation.saturating_add(1);
-            save_state(guard.root_dir, &state)?;
+            save_state_for_cleanup(guard.root_dir, &state, prev_len, true)?;
         }
         let new_gen = state.generation;
 
@@ -570,38 +698,21 @@ impl KeyringBackend for FilesKeyring {
 
         // Phase 3: remove the `Destroying` marker once unlink + dir fsync have succeeded.
         state.epochs.remove(&map_key);
-        save_state(guard.root_dir, &state)?;
+        save_state_for_cleanup(guard.root_dir, &state, prev_len, false)?;
         Ok(new_gen)
     }
 
     fn resume_pending_destructions(&self) -> Result<usize, StoreError> {
-        umbel_store::blocking::check()?;
-        let guard = self.acquire_lock()?;
-        let mut state = load_state(guard.root_dir)?;
-        let pending: Vec<(String, String, String, u64)> = state
-            .epochs
-            .iter()
-            .filter(|(_, rec)| rec.state == StoredEpochLifecycle::Destroying)
-            .map(|(k, rec)| {
-                (
-                    k.clone(),
-                    rec.backend_id.clone(),
-                    rec.schema_name.clone(),
-                    rec.epoch,
-                )
-            })
-            .collect();
-        if pending.is_empty() {
-            return Ok(0);
-        }
-        let mut finished = 0usize;
-        for (map_key, backend_id, schema_name, epoch) in pending {
-            wipe_and_unlink_epoch_file(guard.root_dir, &backend_id, &schema_name, epoch)?;
-            state.epochs.remove(&map_key);
-            finished += 1;
-        }
-        save_state(guard.root_dir, &state)?;
-        Ok(finished)
+        self.resume_pending_destructions_detailed(None)
+            .map(|v| v.len())
+            .map_err(|e| e.error)
+    }
+
+    fn resume_pending_destructions_detailed(
+        &self,
+        scope: Option<(&str, &str)>,
+    ) -> Result<Vec<(String, String, u64)>, crate::keyring::ResumeDestructionsError> {
+        crate::keyring::files_ops::resume_files_pending_destructions_detailed(self, scope)
     }
 
     fn finish_pending_epoch_destruction(
@@ -612,7 +723,7 @@ impl KeyringBackend for FilesKeyring {
     ) -> Result<bool, StoreError> {
         umbel_store::blocking::check()?;
         let guard = self.acquire_lock()?;
-        let mut state = load_state(guard.root_dir)?;
+        let (mut state, prev_len) = load_state_with_len(guard.root_dir)?;
         let map_key = epoch_map_key(backend_id, schema_name, epoch);
         if state
             .epochs
@@ -623,8 +734,16 @@ impl KeyringBackend for FilesKeyring {
         }
         wipe_and_unlink_epoch_file(guard.root_dir, backend_id, schema_name, epoch)?;
         state.epochs.remove(&map_key);
-        save_state(guard.root_dir, &state)?;
+        save_state_for_cleanup(guard.root_dir, &state, prev_len, false)?;
         Ok(true)
+    }
+
+    fn purge_pending_creates(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+    ) -> Result<usize, StoreError> {
+        crate::keyring::files_ops::purge_files_pending_creates(self, backend_id, schema_name)
     }
 
     fn list_epochs(
@@ -689,16 +808,47 @@ impl KeyringBackend for FilesKeyring {
         let guard = self.acquire_lock()?;
         let dir = open_long_lived_dir(guard.root_dir, true)?
             .ok_or_else(|| StoreError::Corrupt("failed to open long_lived directory".to_owned()))?;
+        let (mut state, prev_len) = load_state_with_len(guard.root_dir)?;
         if dir.exists_no_follow(&filename)? {
-            return read_key_in_dir(&dir, &filename);
+            let bytes = read_key_in_dir(&dir, &filename)?;
+            // If a prior process crashed between `linkat` and syncing `long_lived/` or updating
+            // `state.json`, fsync `long_lived/` BEFORE recording the name in `state.json` and
+            // returning the key so a subsequent power loss cannot lose the directory entry.
+            if state.long_lived_keys.insert(name.to_owned()) {
+                dir.sync_dir()?;
+                state.generation = state.generation.saturating_add(1);
+                // Allow bounded headroom for backfilling an already-existing v1 key name so
+                // existing keys stay readable and durably bump `generation` even at 16 MiB.
+                let headroom = u64::try_from(name.len()).unwrap_or(0).saturating_add(64);
+                save_state_with_headroom(guard.root_dir, &state, prev_len, headroom)?;
+            }
+            return Ok(bytes);
+        }
+        // Check `MAX_STATE_JSON_BYTES` capacity BEFORE creating a brand-new key file on disk so a
+        // `TooLarge` refusal can never leave an untracked file in `long_lived/`.
+        state.long_lived_keys.insert(name.to_owned());
+        state.generation = state.generation.saturating_add(1);
+        let prospective_bytes = serde_json::to_vec_pretty(&state)
+            .map_err(|err| StoreError::Io(format!("cannot serialize keyring state: {err}")))?;
+        if prospective_bytes.len() as u64 > MAX_STATE_JSON_BYTES {
+            return Err(StoreError::TooLarge(format!(
+                "keyring state.json would exceed the {MAX_STATE_JSON_BYTES}-byte limit ({} bytes)",
+                prospective_bytes.len()
+            )));
         }
         let mut bytes = Zeroizing::new([0u8; KEY_BYTES]);
         fill_random(&mut *bytes)?;
-        if dir.create_once_0600(&filename, &*bytes)? {
-            Ok(bytes)
+        let created = dir.create_once_0600(&filename, &*bytes)?;
+        let result = if created {
+            bytes
         } else {
-            read_key_in_dir(&dir, &filename)
-        }
+            dir.sync_dir()?;
+            read_key_in_dir(&dir, &filename)?
+        };
+        guard
+            .root_dir
+            .atomic_replace_0600(STATE_FILE, &prospective_bytes)?;
+        Ok(result)
     }
 
     fn load_long_lived(
@@ -906,9 +1056,17 @@ impl KeyringBackend for FilesKeyring {
     fn record_backup_verified(&self, verified_at_ms: i64) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         let guard = self.acquire_lock()?;
-        let mut state = load_state(guard.root_dir)?;
+        let (mut state, prev_len) = load_state_with_len(guard.root_dir)?;
+        if state.pending_host_rotation {
+            return Err(StoreError::Conflict {
+                current: Some(
+                    "live files keyring has an interrupted host-key rotation; complete host-key rotation before verifying backups"
+                        .to_owned(),
+                ),
+            });
+        }
         state.last_verified_at_ms = Some(verified_at_ms);
-        save_state(guard.root_dir, &state)
+        save_state_for_cleanup(guard.root_dir, &state, prev_len, true)
     }
 
     fn copy_epoch_keys(
@@ -920,81 +1078,15 @@ impl KeyringBackend for FilesKeyring {
     ) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         let guard = self.acquire_lock()?;
-        let mut state = load_state(guard.root_dir)?;
-        let Some(src_dir) = open_epoch_dir(guard.root_dir, backend_id, src_schema, false)? else {
-            return Err(StoreError::EpochMissing {
-                epoch: epochs.first().copied().unwrap_or(1),
-            });
-        };
-        let dst_dir =
-            open_epoch_dir(guard.root_dir, backend_id, dst_schema, true)?.ok_or_else(|| {
-                StoreError::Corrupt("failed to open destination epoch dir".to_owned())
-            })?;
-        let now = now_ms();
-        for &ep in epochs {
-            let src_key = epoch_map_key(backend_id, src_schema, ep);
-            let src_rec = state
-                .epochs
-                .get(&src_key)
-                .cloned()
-                .ok_or(StoreError::EpochMissing { epoch: ep })?;
-            if src_rec.state.as_live().is_none() {
-                return Err(StoreError::EpochMissing { epoch: ep });
-            }
-            let filename = epoch_filename(ep);
-            if !src_dir.exists_no_follow(&filename)? {
-                return Err(StoreError::EpochMissing { epoch: ep });
-            }
-            let raw = read_key_in_dir(&src_dir, &filename)?;
-            dst_dir.atomic_replace_0600(&filename, &*raw)?;
-            let dst_key = epoch_map_key(backend_id, dst_schema, ep);
-            state.epochs.insert(
-                dst_key,
-                StoredEpochRecord {
-                    backend_id: backend_id.to_owned(),
-                    schema_name: dst_schema.to_owned(),
-                    epoch: ep,
-                    period_id: src_rec.period_id,
-                    state: src_rec.state,
-                    created_at: now,
-                    switched_at: src_rec.switched_at,
-                    retired_at: src_rec.retired_at,
-                },
-            );
-        }
-        state.generation = state.generation.saturating_add(1);
-        save_state(guard.root_dir, &state)
+        crate::keyring::files_ops::copy_files_epoch_keys(
+            guard.root_dir,
+            self.clock.now_ms(),
+            backend_id,
+            src_schema,
+            dst_schema,
+            epochs,
+        )
     }
-}
-
-fn validate_path_segment(label: &str, value: &str) -> Result<(), StoreError> {
-    if value.is_empty()
-        || value.len() > 64
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err(StoreError::invalid(format!(
-            "invalid {label} `{value}` for file keyring"
-        )));
-    }
-    Ok(())
-}
-
-/// Bijective filename encoding (`<lowercase-hex>.key`) for validated long-lived key names so no
-/// two distinct names can ever alias onto the same file.
-fn long_lived_filename(name: &str) -> Result<String, StoreError> {
-    if name.is_empty()
-        || name.len() > 96
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
-    {
-        return Err(StoreError::invalid(format!(
-            "invalid long-lived key name `{name}`"
-        )));
-    }
-    Ok(format!("{}.key", encode_hex(name.as_bytes())))
 }
 
 #[cfg(test)]

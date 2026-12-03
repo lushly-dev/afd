@@ -186,6 +186,8 @@ pub struct RootKeyInfo {
     pub generation: u64,
     /// Last verified backup timestamp (`store-keyring-verify` / `keyring.backup`).
     pub last_verified_at_ms: Option<i64>,
+    /// True when a `files` host-key rotation was interrupted before completion.
+    pub pending_host_rotation: bool,
 }
 
 /// Honest erasure-horizon statement for a space (section 4.7, D138, D149).
@@ -289,11 +291,15 @@ fn annotate_control_system_err(which: &str, role: &str, err: StoreError) -> Stor
 pub enum PeriodAllocation {
     /// Use this exact period id (must be absent or `active`).
     Exact(u64),
-    /// Use `scheduled` if above all existing periods or currently `active`, otherwise reuse the
-    /// highest `active` period or allocate `max_period_id + 1`.
+    /// Use `scheduled` (in `0 .. FORCED_PERIOD_BASE`) when absent or currently `active` with
+    /// `created_at >= window_start_ms`. Otherwise (already destroying/destroyed, or a pre-upgrade
+    /// legacy forced period created before `window_start_ms`) fall back to a fresh forced period
+    /// (`>= FORCED_PERIOD_BASE`) so an earlier key's lifetime is never extended.
     ActiveOrNext {
         /// Scheduled period bucket computed from wall clock and `rotate_hours`.
         scheduled: u64,
+        /// Start timestamp (Unix epoch ms) of the `scheduled` bucket (`scheduled * interval_ms`).
+        window_start_ms: i64,
     },
     /// Allocate a brand-new period strictly above every existing period (`max_period_id + 1`)
     /// under the backend's period lock (`store-rekey --now`).

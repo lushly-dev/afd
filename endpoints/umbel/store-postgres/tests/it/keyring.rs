@@ -810,3 +810,384 @@ fn test_key_service_delayed_destruction_unavailability_and_extractable_refusal()
         StoreError::Unavailable { retryable: true }
     ));
 }
+
+#[test]
+fn root_and_host_key_rotation_clears_last_verified_at_and_preserves_rollback_cleanup() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use umbel_store_postgres::keyservice::{
+        Destroyed, KeyHandle, KeyServiceDescriptor, KeyServiceError,
+    };
+
+    struct FailNthDestroyKeyService {
+        inner: Arc<TestKeyService>,
+        destroy_calls: AtomicUsize,
+        fail_on_destroy: usize,
+    }
+
+    impl KeyService for FailNthDestroyKeyService {
+        fn descriptor(&self) -> KeyServiceDescriptor {
+            self.inner.descriptor()
+        }
+        fn create(&self, label: &str) -> Result<KeyHandle, KeyServiceError> {
+            self.inner.create(label)
+        }
+        fn wrap(
+            &self,
+            key: &KeyHandle,
+            secret: &[u8; 32],
+            aad: &[u8],
+        ) -> Result<Vec<u8>, KeyServiceError> {
+            self.inner.wrap(key, secret, aad)
+        }
+        fn unwrap(
+            &self,
+            key: &KeyHandle,
+            wrapped: &[u8],
+            aad: &[u8],
+        ) -> Result<zeroize::Zeroizing<[u8; 32]>, KeyServiceError> {
+            self.inner.unwrap(key, wrapped, aad)
+        }
+        fn destroy(&self, key: &KeyHandle) -> Result<Destroyed, KeyServiceError> {
+            let n = self.destroy_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == self.fail_on_destroy {
+                return Err(KeyServiceError::Unavailable(
+                    "simulated HSM destroy failure".to_owned(),
+                ));
+            }
+            self.inner.destroy(key)
+        }
+        fn state(&self, key: &KeyHandle) -> Result<KeyState, KeyServiceError> {
+            self.inner.state(key)
+        }
+    }
+
+    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let (kr_pool, kr_admin) = open_runtime_and_admin(&keyring_cluster);
+    migrate_keyring(&kr_admin, keyring_cluster.runtime().user()).expect("migrate keyring");
+
+    let ks = Arc::new(TestKeyService::new());
+    let ks_dyn: Arc<dyn KeyService> = ks.clone();
+    let pg_kr = PostgresKeyring::new(kr_pool, ks_dyn);
+
+    let naming = pg_kr.get_or_create_long_lived(NAMING_KEY).expect("naming");
+    let attest = pg_kr.get_or_create_long_lived(ATTEST_KEY).expect("attest");
+    let state_lk = pg_kr
+        .get_or_create_long_lived(STATE_LOOKUP_KEY)
+        .expect("state_lookup");
+    let host_name = host_key_name("http.token");
+    let host_before = pg_kr
+        .get_or_create_long_lived(&host_name)
+        .expect("create host key");
+    let old_root = pg_kr
+        .root_key_info()
+        .expect("root info before")
+        .handle
+        .expect("root handle");
+
+    // Seed last_verified_at, then verify host-key rotation rotates `host:*`, bumps generation,
+    // and clears `last_verified_at = NULL`.
+    pg_kr
+        .record_backup_verified(1_700_000_000_000)
+        .expect("record verified");
+    let gen_before = pg_kr.generation().expect("gen before host rotate");
+    let rotated_hosts = pg_kr
+        .rotate_host_keys(&kr_admin)
+        .expect("clean host rotation succeeds");
+    assert_eq!(rotated_hosts, vec![host_name.clone()]);
+    assert_eq!(pg_kr.generation().expect("gen bumped"), gen_before + 1);
+    assert_eq!(
+        pg_kr
+            .root_key_info()
+            .expect("info after host rotate")
+            .last_verified_at_ms,
+        None,
+        "host-key rotation must clear last_verified_at"
+    );
+    let host_after = pg_kr
+        .get_or_create_long_lived(&host_name)
+        .expect("host key after rotate");
+    assert_ne!(*host_after, *host_before);
+    assert_eq!(
+        *pg_kr.get_or_create_long_lived(NAMING_KEY).expect("naming"),
+        *naming
+    );
+
+    // Seed last_verified_at again, then prove root rotation rewraps all long-lived keys, clears
+    // `last_verified_at = NULL`, destroys the old root, and preserves key material.
+    pg_kr
+        .record_backup_verified(1_700_000_010_000)
+        .expect("record verified before root rotate");
+    let report = pg_kr
+        .rotate_root_key_detailed(&kr_admin)
+        .expect("root rotation succeeds");
+    assert_eq!(report.rewrapped_count, 4);
+    assert_eq!(report.previous_handle, old_root);
+    assert_eq!(
+        ks.state(&old_root).expect("old root destroyed"),
+        KeyState::Destroyed
+    );
+    assert_eq!(
+        pg_kr
+            .root_key_info()
+            .expect("info after root rotate")
+            .last_verified_at_ms,
+        None,
+        "root rotation must clear last_verified_at"
+    );
+    assert_eq!(
+        *pg_kr.get_or_create_long_lived(ATTEST_KEY).expect("attest"),
+        *attest
+    );
+    assert_eq!(
+        *pg_kr
+            .get_or_create_long_lived(STATE_LOOKUP_KEY)
+            .expect("state_lookup"),
+        *state_lk
+    );
+
+    // Prove mixed-root `long_lived_keys` fails closed before mutating any row, and when
+    // rollback HSM cleanup fails, `rotate_root_key_with_partial` preserves `attempted_new_handle`,
+    // `cleanup_error`, `committed: None`, `commit_unknown: false`, and primary `StoreError::Corrupt`.
+    keyring_cluster
+        .run_sql_socket(
+            keyring_cluster.superuser(),
+            keyring_cluster.database(),
+            "UPDATE umbel_keyring.long_lived_keys \
+             SET root_key_handle = 'umbel-root-foreign' WHERE name = 'attest';",
+        )
+        .expect("seed mixed root row");
+    let fail_ks_root: Arc<dyn KeyService> = Arc::new(FailNthDestroyKeyService {
+        inner: Arc::clone(&ks),
+        destroy_calls: AtomicUsize::new(0),
+        fail_on_destroy: 1,
+    });
+    let (kr_pool2, _) = open_runtime_and_admin(&keyring_cluster);
+    let pg_kr_fail_root = PostgresKeyring::new(kr_pool2, fail_ks_root);
+    let root_cleanup_err = pg_kr_fail_root
+        .rotate_root_key_with_partial(&kr_admin)
+        .expect_err("mixed root + HSM cleanup failure must error");
+    assert!(root_cleanup_err.committed.is_none());
+    assert!(!root_cleanup_err.commit_unknown);
+    assert!(
+        root_cleanup_err.attempted_new_handle.is_some(),
+        "root rollback cleanup failure must preserve attempted_new_handle: {root_cleanup_err:?}"
+    );
+    assert!(
+        root_cleanup_err
+            .cleanup_error
+            .as_deref()
+            .is_some_and(|m| m.contains("failed to destroy rolled-back root handle")),
+        "root rollback cleanup failure must populate cleanup_error: {root_cleanup_err:?}"
+    );
+    assert!(
+        matches!(root_cleanup_err.error, StoreError::Corrupt(_)),
+        "root rollback cleanup failure must preserve primary StoreError::Corrupt intact: {:?}",
+        root_cleanup_err.error
+    );
+    assert_eq!(
+        ks.state(&report.new_handle).expect("active root intact"),
+        KeyState::Active
+    );
+}
+
+#[test]
+fn pr1_review_regressions_cluster_match_period_refs_host_auth_and_files_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // 1. Cross-cluster `keyring_admin` refusal on root & host rotation (Astra Blocker #2).
+    let kr_cluster_a = PgCluster::start().expect("keyring cluster A");
+    let kr_cluster_b = PgCluster::start().expect("keyring cluster B");
+    let (kr_pool_a, kr_admin_a) = open_runtime_and_admin(&kr_cluster_a);
+    let (_kr_pool_b, kr_admin_b) = open_runtime_and_admin(&kr_cluster_b);
+    migrate_keyring(&kr_admin_a, kr_cluster_a.runtime().user()).expect("migrate A");
+    migrate_keyring(&kr_admin_b, kr_cluster_b.runtime().user()).expect("migrate B");
+
+    let ks = Arc::new(TestKeyService::new());
+    let ks_dyn: Arc<dyn KeyService> = ks.clone();
+    let pg_kr = PostgresKeyring::new(kr_pool_a, ks_dyn);
+    let _ = pg_kr.get_or_create_long_lived(NAMING_KEY).expect("naming");
+    let host_k = host_key_name("http.token");
+    let _ = pg_kr.get_or_create_long_lived(&host_k).expect("host key");
+    let root_before = pg_kr
+        .root_key_info()
+        .expect("root info")
+        .handle
+        .expect("root handle");
+
+    let root_mismatch = pg_kr
+        .rotate_root_key_with_partial(&kr_admin_b)
+        .expect_err("root rotation with mismatched admin cluster must fail");
+    assert!(
+        matches!(root_mismatch.error, StoreError::Invalid(_)),
+        "expected Invalid on mismatched cluster, got {:?}",
+        root_mismatch.error
+    );
+    assert!(root_mismatch.attempted_new_handle.is_none());
+    assert_eq!(
+        pg_kr.root_key_info().expect("root info").handle.as_ref(),
+        Some(&root_before)
+    );
+    let host_mismatch = pg_kr
+        .rotate_host_keys_with_partial(&kr_admin_b)
+        .expect_err("host rotation with mismatched admin cluster must fail");
+    assert!(
+        matches!(host_mismatch.error, StoreError::Invalid(_)),
+        "expected Invalid on mismatched cluster for host rotate, got {:?}",
+        host_mismatch.error
+    );
+
+    // 2. `resume_pending_destructions` must NOT destroy a `destroying` period still referenced by
+    //    `epoch_keys` (Astra Blocker #3: runtime role has UPDATE on `period_keys`).
+    let _ = pg_kr
+        .ensure_epoch_key("main", "s_ref_guard", 1, 7)
+        .expect("provision epoch 1 in period 7");
+    let period_handle_raw = kr_cluster_a
+        .run_sql_socket(
+            kr_cluster_a.runtime(),
+            kr_cluster_a.database(),
+            "BEGIN; \
+             SELECT pg_catalog.set_config('umbel.mode', 'rotation', true); \
+             UPDATE umbel_keyring.period_keys SET state = 'destroying' \
+             WHERE backend_id = 'main' AND period_id = 7 \
+             RETURNING key_handle; \
+             COMMIT;",
+        )
+        .expect("runtime marks period 7 destroying");
+    let period_handle_str = period_handle_raw
+        .lines()
+        .find(|l| l.trim().starts_with("umbel-p-"))
+        .expect("period handle line")
+        .trim()
+        .to_owned();
+    let period_handle =
+        umbel_store_postgres::keyservice::KeyHandle::parse(period_handle_str).expect("parse");
+    let resume_err = pg_kr.resume_pending_destructions().expect_err(
+        "resume_pending_destructions must refuse period still referenced by epoch_keys",
+    );
+    assert!(
+        matches!(resume_err, StoreError::Corrupt(_)),
+        "expected Corrupt when destroying period still has epoch_keys, got {resume_err:?}"
+    );
+    assert_eq!(
+        ks.state(&period_handle).expect("period state"),
+        KeyState::Active,
+        "HSM period key must remain Active while still referenced by epoch_keys"
+    );
+
+    // 3. `rotate_host_keys` must authenticate existing `host:*` wrap before replacing it
+    //    (Astra Blocker #4: runtime role has INSERT on `long_lived_keys`).
+    kr_cluster_a
+        .run_sql_socket(
+            kr_cluster_a.runtime(),
+            kr_cluster_a.database(),
+            &format!(
+                "BEGIN; \
+                 SELECT pg_catalog.set_config('umbel.mode', 'admin', true); \
+                 INSERT INTO umbel_keyring.long_lived_keys \
+                   (name, version, root_key_handle, wrapped_key, created_at, updated_at) \
+                 VALUES ('host:tampered', 1, '{}', '\\xdeadbeef'::bytea, 1000, 1000); \
+                 COMMIT;",
+                root_before.as_str()
+            ),
+        )
+        .expect("runtime inserts bogus host:* row");
+    let auth_err = pg_kr
+        .rotate_host_keys_with_partial(&kr_admin_a)
+        .expect_err("host rotation must fail closed on unauthenticated host:* row");
+    assert!(!auth_err.committed);
+    assert!(
+        matches!(auth_err.error, StoreError::Corrupt(_)),
+        "expected Corrupt on tampered host:* wrap, got {:?}",
+        auth_err.error
+    );
+
+    // 4. `FilesKeyring::rotate_host_keys_detailed` partial failure must KEEP
+    //    `pending_host_rotation = true` (Astra Blocker #7 / Opus #3).
+    let kr_dir = tempfile::tempdir().expect("files keyring dir");
+    let fkr = FilesKeyring::open(kr_dir.path()).expect("open files keyring");
+    let _ = fkr
+        .get_or_create_long_lived(&host_key_name("alpha"))
+        .expect("host:alpha");
+    let _ = fkr
+        .get_or_create_long_lived(&host_key_name("beta"))
+        .expect("host:beta");
+    // Replace `host:beta`'s key file with a non-empty directory so `host:alpha` rotates and
+    // `host:beta` fails on `renameat` with EISDIR.
+    let beta_hex: String = host_key_name("beta")
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let beta_path = kr_dir
+        .path()
+        .join("long_lived")
+        .join(format!("{beta_hex}.key"));
+    std::fs::remove_file(&beta_path).expect("remove beta key");
+    std::fs::create_dir(&beta_path).expect("dir at beta key");
+    std::fs::write(beta_path.join("blocker"), b"x").expect("make dir non-empty");
+
+    let partial_err = fkr
+        .rotate_host_keys_detailed()
+        .expect_err("partial host rotation must fail on beta");
+    assert_eq!(partial_err.rotated, vec![host_key_name("alpha")]);
+    assert!(partial_err.state_mutated);
+    assert!(
+        fkr.root_key_info()
+            .expect("root info")
+            .pending_host_rotation,
+        "partial host rotation failure must leave pending_host_rotation = true"
+    );
+    assert!(
+        matches!(
+            fkr.record_backup_verified(1_700_000_000_000),
+            Err(StoreError::Conflict { .. })
+        ),
+        "record_backup_verified must refuse partially rotated files keyring"
+    );
+    // Clean up blocker dir, re-seed beta, and confirm clean re-run clears pending_host_rotation.
+    std::fs::remove_dir_all(&beta_path).expect("rm beta dir");
+    let _ = fkr
+        .get_or_create_long_lived(&host_key_name("beta"))
+        .expect("recreate beta");
+    let rotated = fkr
+        .rotate_host_keys_detailed()
+        .expect("recovery host rotation succeeds");
+    assert_eq!(rotated, vec![host_key_name("alpha"), host_key_name("beta")]);
+    assert!(
+        !fkr.root_key_info()
+            .expect("root info")
+            .pending_host_rotation,
+        "completed host rotation must clear pending_host_rotation"
+    );
+
+    // 5. `FilesKeyring::get_or_create_long_lived` crash between file creation and `save_state`
+    //    must still advance `state.generation` on retry (Astra Blocker #8).
+    let kr_dir2 = tempfile::tempdir().expect("files keyring dir 2");
+    let fkr2 = FilesKeyring::open(kr_dir2.path()).expect("open fkr2");
+    let _ = fkr2
+        .get_or_create_long_lived(NAMING_KEY)
+        .expect("init long_lived dir");
+    let gen_before_crash = fkr2.generation().expect("gen before");
+    // Simulate a crash after `create_once_0600` wrote `attest`'s key file before `save_state`
+    // updated `state.json` (leaving `attest` absent from `state.json` generation tracking).
+    let attest_hex: String = ATTEST_KEY
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let attest_path = kr_dir2
+        .path()
+        .join("long_lived")
+        .join(format!("{attest_hex}.key"));
+    std::fs::write(&attest_path, [0xABu8; 32]).expect("simulate published key before crash");
+    std::fs::set_permissions(&attest_path, std::fs::Permissions::from_mode(0o600))
+        .expect("chmod 0600");
+    let loaded = fkr2
+        .get_or_create_long_lived(ATTEST_KEY)
+        .expect("retry get_or_create_long_lived");
+    assert_eq!(*loaded, [0xABu8; 32]);
+    assert!(
+        fkr2.generation().expect("gen after retry") > gen_before_crash,
+        "retrying get_or_create_long_lived after pre-save_state crash must advance generation"
+    );
+}

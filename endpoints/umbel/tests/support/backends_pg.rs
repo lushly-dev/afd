@@ -14,9 +14,10 @@ use umbel_store::conformance::{
 };
 use umbel_store::{BackendKind, STORE_TRAITS_VERSION};
 use umbel_store_postgres::{
-    ATTEST_KEY, CRATE_NAME, CRATE_VERSION, Keyring, KeyringKind, NAMING_KEY, PgConnectConfig,
-    PgEndpoint, PgPool, PgRoleCredentials, Pkcs11Config, Pkcs11KeyService, PostgresKeyring,
-    SCHEMA_VERSION, StoredCertification, certify_keyring_fingerprint, record_certification,
+    ATTEST_KEY, CRATE_NAME, CRATE_VERSION, Keyring, KeyringBackend, KeyringKind, NAMING_KEY,
+    PgConnectConfig, PgEndpoint, PgPool, PgRoleCredentials, Pkcs11Config, Pkcs11KeyService,
+    PostgresKeyring, SCHEMA_VERSION, StoredCertification, certify_keyring_fingerprint,
+    record_certification,
 };
 use umbel_testkit_pg::{PgCluster, SoftHsmToken};
 use zeroize::Zeroizing;
@@ -381,4 +382,30 @@ pub fn pg_keyring_fingerprint(keyring: &PgCluster, hsm: &SoftHsmEnv) -> String {
         .expect("query pg keyring identity");
     certify_keyring_fingerprint(KeyringKind::Postgres, &naming_key, pg_identity.as_ref())
         .expect("compute pg certify keyring fingerprint")
+}
+
+/// Seed genuine HSM-wrapped scratch epoch keys under `backend_id` (period 1, epoch 1) so
+/// AEAD-authenticated epoch destruction (`destroy_epoch_key`) succeeds during scratch cleanup.
+pub fn seed_pg_scratch_epochs(
+    keyring: &PgCluster,
+    hsm: &SoftHsmEnv,
+    backend_id: &str,
+    schemas: &[&str],
+) {
+    let kr_pool = runtime_pool(keyring);
+    let ks = Pkcs11KeyService::open(Pkcs11Config {
+        module_path: hsm.module_path.clone(),
+        token_label: hsm.token_label.clone(),
+        pin: Zeroizing::new(hsm.pin.clone()),
+        deletion_delay_days: 7,
+    })
+    .expect("open pkcs11 key service");
+    let kr = PostgresKeyring::new(kr_pool, Arc::new(ks));
+    for schema in schemas {
+        let _ = kr
+            .ensure_epoch_key(backend_id, schema, 1, 1)
+            .expect("seed scratch epoch key");
+        kr.mark_epoch_current(backend_id, schema, 1)
+            .expect("mark scratch epoch current");
+    }
 }

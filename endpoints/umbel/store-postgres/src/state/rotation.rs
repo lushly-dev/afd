@@ -500,14 +500,21 @@ impl PgStateKeyAdmin {
             return Ok(ep);
         }
 
+        let interval_ms = self.ctx.rotate_hours().saturating_mul(3_600_000).max(1);
         let scheduled = self.scheduled_period_id(now_ms());
+        let window_start_ms =
+            i64::try_from(scheduled.saturating_mul(interval_ms)).unwrap_or(i64::MAX);
+        let alloc = PeriodAllocation::ActiveOrNext {
+            scheduled,
+            window_start_ms,
+        };
         match auth.as_ref() {
             Some(proof) => {
                 let _ = self.ctx.keyring().ensure_epoch_key_in_allocation_bound(
                     self.ctx.backend_id(),
                     self.ctx.schema().as_str(),
                     current,
-                    PeriodAllocation::ActiveOrNext { scheduled },
+                    alloc,
                     proof,
                 )?;
                 self.ctx.keyring().mark_epoch_current_bound(
@@ -522,7 +529,7 @@ impl PgStateKeyAdmin {
                     self.ctx.backend_id(),
                     self.ctx.schema().as_str(),
                     current,
-                    PeriodAllocation::ActiveOrNext { scheduled },
+                    alloc,
                 )?;
                 self.ctx.keyring().backend().mark_epoch_current(
                     self.ctx.backend_id(),
