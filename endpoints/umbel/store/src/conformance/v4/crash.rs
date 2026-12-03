@@ -212,32 +212,35 @@ fn killed(
     Ok(Some((dir, stores, told)))
 }
 
+/// The document, graph, index and memory heads.
+type Heads = (Rev, Rev, Option<Rev>, Option<Rev>);
+
+fn heads(stores: &Stores) -> Result<Heads, String> {
+    let documents = stores.documents.head().ctx("head")?;
+    let graph = stores.graph.applied().ctx("graph applied")?;
+    let index = match &stores.index {
+        Some(index) => Some(index.applied().ctx("index applied")?),
+        None => None,
+    };
+    // A memory store nothing has written to yet has no head to answer; that reads as none.
+    let memory = match stores.memory.as_ref().map(|memory| memory.head()) {
+        None | Some(Err(crate::StoreError::NotProvisioned)) => None,
+        Some(head) => Some(head.ctx("memory head")?),
+    };
+    Ok((documents, graph, index, memory))
+}
+
 /// Wait until the heads stop moving. Killing the child reaps only the client; on a client-server
 /// backend a `COMMIT` it had already sent can still land on the server a moment later, between
-/// two of the checks' reads. The document, graph, index and memory heads are read every 50 ms until
-/// three intervals in a row leave them unchanged, bounded at about five seconds, so the checks see
-/// one settled state.
+/// two of the checks' reads. The heads are read every 50 ms until three intervals in a row leave
+/// them unchanged, bounded at about five seconds. On a loaded machine a commit can land later
+/// still, so the read-only checks run through [`settled_checks`].
 fn settle(stores: &Stores) -> Result<(), String> {
-    type Heads = (Rev, Rev, Option<Rev>, Option<Rev>);
-    let heads = || -> Result<Heads, String> {
-        let documents = stores.documents.head().ctx("head")?;
-        let graph = stores.graph.applied().ctx("graph applied")?;
-        let index = match &stores.index {
-            Some(index) => Some(index.applied().ctx("index applied")?),
-            None => None,
-        };
-        // A memory store nothing has written to yet has no head to answer; that reads as none.
-        let memory = match stores.memory.as_ref().map(|memory| memory.head()) {
-            None | Some(Err(crate::StoreError::NotProvisioned)) => None,
-            Some(head) => Some(head.ctx("memory head")?),
-        };
-        Ok((documents, graph, index, memory))
-    };
-    let mut last = heads()?;
+    let mut last = heads(stores)?;
     let mut still = 0;
     for _ in 0..100 {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let now = heads()?;
+        let now = heads(stores)?;
         if now == last {
             still += 1;
             if still == 3 {
@@ -249,6 +252,31 @@ fn settle(stores: &Stores) -> Result<(), String> {
         }
     }
     Err("the heads kept moving for five seconds after the kill".to_owned())
+}
+
+/// Run the read-only checks of a reopened store. When the heads moved while they ran, the killed
+/// child's last `COMMIT` landed mid-check, so what they saw (or captured, passing) may be torn: the
+/// stores settle again and the checks run once more, up to four times. A failure on heads that did
+/// not move is the backend's.
+fn settled_checks<T>(
+    stores: &Stores,
+    mut checks: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut tries = 1;
+    loop {
+        let before = heads(stores)?;
+        let result = checks();
+        let keep = |e: String| match &result {
+            Err(failure) => format!("{failure} (and then: {e})"),
+            Ok(_) => e,
+        };
+        let moved = heads(stores).map_err(keep)? != before;
+        if !moved || tries == 4 {
+            return result;
+        }
+        tries += 1;
+        settle(stores).map_err(keep)?;
+    }
 }
 
 /// Every document the child began, by number, with the revision it took.
@@ -340,8 +368,10 @@ fn documents(env: &Env<'_>) -> CaseResult {
         let Some((_dir, stores, told)) = killed(env, "documents", after)? else {
             return skip("the backend supplied no spawn_writer");
         };
-        whole_documents(&stores, &told)?;
-        healthy(&stores, "after a document write was killed")?;
+        settled_checks(&stores, || {
+            whole_documents(&stores, &told)?;
+            healthy(&stores, "after a document write was killed")
+        })?;
         // The next writer writes.
         stores
             .documents
@@ -359,38 +389,41 @@ fn graph(env: &Env<'_>) -> CaseResult {
         let Some((_dir, stores, told)) = killed(env, "graph", after)? else {
             return skip("the backend supplied no spawn_writer");
         };
-        let head = whole_documents(&stores, &told)?;
-        let applied = stores.graph.applied().ctx("applied")?;
-        ensure(applied <= head, "the graph is not past the head")?;
-        let nodes = stores.graph.subgraph(&everyone()).ctx("subgraph")?.nodes;
-        let mut per_doc: BTreeMap<String, usize> = BTreeMap::new();
-        for node in &nodes {
-            let n = node.id.split(':').nth(1).unwrap_or_default().to_owned();
-            *per_doc.entry(n).or_default() += 1;
-        }
-        ensure(
-            per_doc.values().all(|count| *count == 4),
-            &format!("a graph apply left part of its batch: {per_doc:?}"),
-        )?;
-        // Each document's batch is in the graph exactly when the graph's revision covers it,
-        // the one the kill interrupted included.
-        for (n, rev) in documents_written(&stores)? {
-            ensure_eq(
-                per_doc.get(&n.to_string()).copied().unwrap_or(0),
-                if rev <= applied { 4 } else { 0 },
-                &format!(
-                    "a graph apply left part of its batch: document {n} (revision {rev}) against \
-                     the graph's revision {applied}"
-                ),
+        let head = settled_checks(&stores, || {
+            let head = whole_documents(&stores, &told)?;
+            let applied = stores.graph.applied().ctx("applied")?;
+            ensure(applied <= head, "the graph is not past the head")?;
+            let nodes = stores.graph.subgraph(&everyone()).ctx("subgraph")?.nodes;
+            let mut per_doc: BTreeMap<String, usize> = BTreeMap::new();
+            for node in &nodes {
+                let n = node.id.split(':').nth(1).unwrap_or_default().to_owned();
+                *per_doc.entry(n).or_default() += 1;
+            }
+            ensure(
+                per_doc.values().all(|count| *count == 4),
+                &format!("a graph apply left part of its batch: {per_doc:?}"),
             )?;
-        }
-        for n in told.keys() {
-            ensure_eq(
-                per_doc.get(&n.to_string()).copied(),
-                Some(4),
-                "a graph apply the child was told of",
-            )?;
-        }
+            // Each document's batch is in the graph exactly when the graph's revision covers it,
+            // the one the kill interrupted included.
+            for (n, rev) in documents_written(&stores)? {
+                ensure_eq(
+                    per_doc.get(&n.to_string()).copied().unwrap_or(0),
+                    if rev <= applied { 4 } else { 0 },
+                    &format!(
+                        "a graph apply left part of its batch: document {n} (revision {rev}) against \
+                         the graph's revision {applied}"
+                    ),
+                )?;
+            }
+            for n in told.keys() {
+                ensure_eq(
+                    per_doc.get(&n.to_string()).copied(),
+                    Some(4),
+                    "a graph apply the child was told of",
+                )?;
+            }
+            Ok(head)
+        })?;
         // The next apply goes on from where the graph stands.
         stores
             .graph
@@ -409,22 +442,27 @@ fn index(env: &Env<'_>) -> CaseResult {
         let Some(index) = stores.index.clone() else {
             return skip("this backend has no search index");
         };
-        let head = whole_documents(&stores, &told)?;
-        let applied = index.applied().ctx("applied")?;
-        ensure(applied <= head, "the index is not past the head")?;
-        for rev in told.values() {
-            ensure(*rev <= applied, "a commit the child was told of is applied")?;
-        }
-        // Before any other writer: each document has its chunk exactly when the index's
-        // revision covers it, the commit the kill interrupted included.
-        for (n, rev) in documents_written(&stores)? {
-            let chunks = index.chunks(&doc_id(n), &everyone()).ctx("chunks")?;
-            ensure_eq(
-                chunks.len(),
-                usize::from(rev <= applied),
-                &format!("document {n} (revision {rev}) against the index's revision {applied}"),
-            )?;
-        }
+        let (head, applied) = settled_checks(&stores, || {
+            let head = whole_documents(&stores, &told)?;
+            let applied = index.applied().ctx("applied")?;
+            ensure(applied <= head, "the index is not past the head")?;
+            for rev in told.values() {
+                ensure(*rev <= applied, "a commit the child was told of is applied")?;
+            }
+            // Before any other writer: each document has its chunk exactly when the index's
+            // revision covers it, the commit the kill interrupted included.
+            for (n, rev) in documents_written(&stores)? {
+                let chunks = index.chunks(&doc_id(n), &everyone()).ctx("chunks")?;
+                ensure_eq(
+                    chunks.len(),
+                    usize::from(rev <= applied),
+                    &format!(
+                        "document {n} (revision {rev}) against the index's revision {applied}"
+                    ),
+                )?;
+            }
+            Ok((head, applied))
+        })?;
         // Whatever the kill left, the next writer takes the index and commits.
         let mut writer = index.writer().ctx("the next writer")?;
         ensure_eq(
