@@ -7,7 +7,12 @@ use sha2::{Digest, Sha256};
 use umbel_bench::heldout::{self, HeldOutRun, RUN_FORMAT};
 
 /// The SHA-256 of each line of `held-out-runs.jsonl`, its newline left out, in order. Append only.
-const RECORDED: &[&str] = &[];
+const RECORDED: &[&str] = &[
+    // memory-recall on longmemeval-s v1, at 8446911c5 (slice 4 of #3697).
+    "a397bac25b911a89f65689be535c1ba7eaa8ef1f76e70cc2c2a102f3b61a5198",
+    // ideas-match on paws-wiki v1, at 2976346a3 (slice 4 of #3697).
+    "25e209f11811d2633bdfa26872222dc3aa717aa639517c911b97ecc3e04e8c8a",
+];
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
