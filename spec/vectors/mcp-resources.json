@@ -56,7 +56,7 @@
 				"files": [
 					{
 						"path": "SKILL.md",
-						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nwhen: {?ci: always}\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
+						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nwhen: {?ci: always}\nchecks: [? format, lint]\nsteps: run the linter\n  - then fix\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
 					}
 				]
 			}
@@ -99,14 +99,16 @@
 						"scope": { "paths": ["src", "tests -"] },
 						"note": "fix\tevery error",
 						"when": { "?ci": "always" },
+						"checks": [{ "format": null }, "lint"],
+						"steps": "run the linter - then fix",
 						"owners": "lint-team",
 						"example": " keep this line indented\n"
 					},
 					"resources": [
 						{
 							"uri": "skill://acme/lint-rules/SKILL.md",
-							"digest": "sha256:77a346543bdca0b26f9b52e65da211309ad87f7f64a592ce1079661e8f9b6cbb",
-							"size": 291
+							"digest": "sha256:5ce073e47a1b44900b59b6cacfbbfa581dd2069da2d80a584d4181252ba9ac92",
+							"size": 351
 						}
 					]
 				}
@@ -147,9 +149,9 @@
 					"name": "lint-rules",
 					"description": "Team lint rules. Use before committing.",
 					"mimeType": "text/markdown",
-					"size": 291,
+					"size": 351,
 					"_meta": {
-						"dev.afd/digest": "sha256:77a346543bdca0b26f9b52e65da211309ad87f7f64a592ce1079661e8f9b6cbb"
+						"dev.afd/digest": "sha256:5ce073e47a1b44900b59b6cacfbbfa581dd2069da2d80a584d4181252ba9ac92"
 					}
 				}
 			]
@@ -181,7 +183,7 @@
 					{
 						"uri": "skill://acme/lint-rules/SKILL.md",
 						"mimeType": "text/markdown",
-						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nwhen: {?ci: always}\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
+						"text": "---\nname: lint-rules\ndescription: Team lint rules. Use before committing.\nupdated: 2026-11-01\nseverity:\terror\nscope: {?\tpaths: [src,\ttests -]}\nnote: fix\tevery error\nwhen: {?ci: always}\nchecks: [? format, lint]\nsteps: run the linter\n  - then fix\nowners:\n  \tlint-team\nexample:\n  \t|2\n   keep this line indented\n---\n\nRun the linter, then fix every error.\n"
 					}
 				]
 			}
@@ -304,6 +306,36 @@
 						{
 							"path": "SKILL.md",
 							"text": "---\nname: hello\ndescription: Greets.\nnotes:\n|\n  Greets.\n---\n"
+						}
+					]
+				}
+			],
+			"entry": "hello"
+		},
+		{
+			"name": "a flow collection's line not indented past its key in frontmatter",
+			"skills": [
+				{
+					"path": "hello",
+					"files": [
+						{
+							"path": "SKILL.md",
+							"text": "---\nname: hello\ndescription: Greets.\ntags: [a,\nb]\n---\n"
+						}
+					]
+				}
+			],
+			"entry": "hello"
+		},
+		{
+			"name": "a quoted scalar's line not indented past its key in frontmatter",
+			"skills": [
+				{
+					"path": "hello",
+					"files": [
+						{
+							"path": "SKILL.md",
+							"text": "---\nname: hello\ndescription: Greets.\nnotes: 'Greets\npeople'\n---\n"
 						}
 					]
 				}
