@@ -1,8 +1,8 @@
 //! `components-check` (specification, amendment A30; Component Briefs step D1, #1154): a page's
 //! source read as text against the pack, for two mistakes only: a tag in element position that
-//! starts with a touched library's prefix and is in no catalog, and an attribute on a known tag
-//! that its record does not declare. It renders nothing and runs nothing, and says so in every
-//! answer; Specimen's story checks are the real check.
+//! starts with the prefix of a touched library that lists components and is in no catalog, and an
+//! attribute on a known tag that its record does not declare. It renders nothing and runs nothing,
+//! and says so in every answer; Specimen's story checks are the real check.
 //!
 //! The source is read in one pass with no regular expression, bounded by section 6.1's 262 144
 //! bytes. Only a start tag of a touched library is tokenized: its attribute names, `=`, values in
@@ -432,7 +432,7 @@ pub(crate) struct Report {
     pub(crate) findings: Vec<Finding>,
     /// Every finding, kept or not.
     pub(crate) count: usize,
-    /// Start tags of a touched library's prefix, known or not.
+    /// Start tags of one of [`select::prefixes`], known or not.
     pub(crate) elements: usize,
     /// Names compared with a record's attributes and the global ones.
     pub(crate) attributes: usize,
@@ -708,10 +708,7 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let declared = declarations(&libraries, &settings);
-    let prefixes: Vec<&str> = libraries
-        .iter()
-        .map(|library| library.catalog.prefix.as_str())
-        .collect();
+    let prefixes = select::prefixes(&libraries);
     let mut tags: Vec<&str> = declared.keys().copied().collect();
     tags.sort_unstable();
     let scan_copies = libraries.iter().any(|library| library.format >= 2);

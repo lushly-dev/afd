@@ -1148,10 +1148,7 @@ fn requested(
         }
     }
     if let Some(source) = input.get("source").and_then(Value::as_str) {
-        let prefixes: Vec<&str> = libraries
-            .iter()
-            .map(|library| library.catalog.prefix.as_str())
-            .collect();
+        let prefixes = select::prefixes(libraries);
         for found in select::read_source(source, |tag| holders.contains_key(tag), &prefixes) {
             if seen.insert(found.tag.clone()) {
                 requested.push(found.tag);

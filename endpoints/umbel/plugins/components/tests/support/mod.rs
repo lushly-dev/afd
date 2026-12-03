@@ -419,6 +419,63 @@ impl Pack {
         self.regenerate(library);
     }
 
+    /// Adds a library that lists no component, with the pattern `side-part` and its one copy
+    /// `side-empty`, whose revision this returns.
+    pub fn add_patterns_only(&mut self, library: &str) -> String {
+        let revision = format!("sha256:{}", "1".repeat(64));
+        self.set_json(
+            &format!("rules/{library}.json"),
+            &json!({ "format": 2, "library": library, "rules": [] }),
+        );
+        self.set_json(
+            &format!("data/{library}/patterns/side-part.json"),
+            &json!({
+                "format": 2,
+                "pattern": "side-part",
+                "summary": "A part beside the page.",
+                "status": "stable",
+                "scope": "composition",
+                "facets": {},
+                "useWhen": [],
+                "avoidWhen": [],
+                "keep": [{ "id": "side-part.keep.named", "text": "The part is named." }],
+                "customize": [],
+                "setups": {},
+                "gates": {},
+                "implementations": [{ "kind": "copy", "name": "side-empty", "linkage": "copy" }]
+            }),
+        );
+        self.set_json(
+            &format!("data/{library}/patterns/side-part/side-empty.json"),
+            &json!({
+                "format": 2,
+                "pattern": "side-part",
+                "name": "side-empty",
+                "status": "stable",
+                "html": format!("<{library}-sidebar></{library}-sidebar>\n"),
+                "css": "",
+                "dependencies": [],
+                "tokens": [],
+                "revision": revision,
+                "fingerprint": format!("sha256:{}", "a".repeat(64)),
+                "origin": { "id": "side--empty" },
+                "keep": []
+            }),
+        );
+        let catalog = export_catalog(
+            &self.files,
+            library,
+            &json!({
+                "title": format!("{library} patterns"),
+                "package": { "name": format!("{library}-patterns"), "version": "1.0.0" },
+                "prefix": format!("{library}-"),
+            }),
+        );
+        self.files
+            .insert(format!("data/{library}/library.json"), catalog);
+        revision
+    }
+
     /// Writes the pack, with the host's `pack.toml`, into `dir`.
     pub fn write(&self, dir: &Path) {
         std::fs::create_dir_all(dir).unwrap();
