@@ -350,6 +350,239 @@ pub(crate) async fn fetch_lane_standings_batch<C: GenericClient>(
     Ok(out)
 }
 
+/// Load only the small `record_kinds` catalog for streaming export (no lane, evidence, vector, or
+/// decision payloads are loaded upfront).
+pub(crate) async fn load_record_kinds_catalog(
+    tx: &Transaction<'_>,
+    schema: &SchemaName,
+) -> Result<HashMap<(String, String), (Value, bool)>, StoreError> {
+    let s = schema.as_str();
+    let kind_rows = tx
+        .query(
+            &format!("SELECT ns, kind, decl_json, stale FROM {s}.record_kinds"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let mut kinds: HashMap<(String, String), (Value, bool)> = HashMap::new();
+    for row in kind_rows {
+        let ns: String = row.get(0);
+        let kind: String = row.get(1);
+        let decl_json: String = row.get(2);
+        let stale: bool = row.get(3);
+        if decl_json.is_empty() {
+            continue;
+        }
+        let decl_val: Value = serde_json::from_str(&decl_json)
+            .map_err(|e| StoreError::Corrupt(format!("record_kinds decl_json: {e}")))?;
+        kinds.insert((ns, kind), (decl_val, stale));
+    }
+    Ok(kinds)
+}
+
+/// Fetch `record_lane`, `record_evidence`, `record_vectors`, and `record_decisions` strictly for
+/// one bounded batch of `records` (at most 64 `rec_uid`s), keeping peak lane memory O(batch_size).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn fetch_lane_standings_for_batch(
+    tx: &Transaction<'_>,
+    schema: &SchemaName,
+    space_id: &str,
+    keys: &EpochKeyMap,
+    live_epochs: &[u64],
+    kinds: &HashMap<(String, String), (Value, bool)>,
+    batch_rec_uids: &[i64],
+    batch_keys: &[(String, String, String)],
+) -> Result<HashMap<(String, String, String), Value>, StoreError> {
+    if batch_rec_uids.is_empty() || kinds.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let s = schema.as_str();
+
+    let lane_rows = tx
+        .query(
+            &format!(
+                "SELECT {RECORD_LANE_SELECT} FROM {s}.record_lane \
+                 WHERE rec_uid = ANY($1)"
+            ),
+            &[&batch_rec_uids],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+
+    let mut opened_lanes = Vec::with_capacity(lane_rows.len());
+    let mut lane_ids: Vec<i64> = Vec::with_capacity(lane_rows.len());
+    for row in lane_rows {
+        let opened = open_record_lane_row(&row, space_id, keys)?;
+        lane_ids.push(opened.mirror.lane);
+        opened_lanes.push(opened);
+    }
+
+    let mut ev_by_lane = HashMap::new();
+    let mut vecs_by_lane: HashMap<i64, Vec<Value>> = HashMap::new();
+    if !lane_ids.is_empty() {
+        let ev_rows = tx
+            .query(
+                &format!(
+                    "SELECT {RECORD_EVIDENCE_SELECT} FROM {s}.record_evidence \
+                     WHERE lane = ANY($1)"
+                ),
+                &[&lane_ids],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        ev_by_lane.reserve(ev_rows.len());
+        for row in ev_rows {
+            let opened = open_record_evidence_row(&row, space_id, keys)?;
+            ev_by_lane.insert(opened.mirror.lane, opened.payload);
+        }
+
+        let vec_rows = tx
+            .query(
+                &format!(
+                    "SELECT {RECORD_VECTOR_SELECT} FROM {s}.record_vectors \
+                     WHERE lane = ANY($1) ORDER BY lane ASC, model COLLATE \"C\" ASC"
+                ),
+                &[&lane_ids],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        for row in vec_rows {
+            let opened = open_record_vector_row(&row, space_id, keys)?;
+            vecs_by_lane
+                .entry(opened.mirror.lane)
+                .or_default()
+                .push(json!({
+                    "model": opened.mirror.model,
+                    "vector": base64url_encode(&opened.vector_bytes),
+                }));
+        }
+    }
+
+    // Fetch `record_decisions` strictly for the `(ns, kind, id)` tuples in this batch.
+    let mut wanted: std::collections::HashSet<(&str, &str, &str)> =
+        std::collections::HashSet::with_capacity(batch_keys.len());
+    let mut ns_set: Vec<String> = Vec::new();
+    let mut kind_set: Vec<String> = Vec::new();
+    let mut id_lookups: Vec<Vec<u8>> = Vec::new();
+    for (ns, kind, id) in batch_keys {
+        if !kinds.contains_key(&(ns.clone(), kind.clone())) {
+            continue;
+        }
+        wanted.insert((ns.as_str(), kind.as_str(), id.as_str()));
+        if !ns_set.contains(ns) {
+            ns_set.push(ns.clone());
+        }
+        if !kind_set.contains(kind) {
+            kind_set.push(kind.clone());
+        }
+        id_lookups.extend(all_epoch_lookups(
+            LookupDomain::RecordId,
+            id.as_bytes(),
+            live_epochs,
+            keys,
+        )?);
+    }
+
+    let mut decs_by_rec: HashMap<(String, String, String), Vec<Value>> = HashMap::new();
+    if !wanted.is_empty() && !id_lookups.is_empty() {
+        let dec_rows = tx
+            .query(
+                &format!(
+                    "SELECT {RECORD_DECISION_SELECT} FROM {s}.record_decisions \
+                     WHERE ns = ANY($1) AND kind = ANY($2) AND id_lookup = ANY($3) \
+                     ORDER BY seq ASC"
+                ),
+                &[&ns_set, &kind_set, &id_lookups],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        for row in dec_rows {
+            let opened = open_record_decision_row(&row, space_id, keys)?;
+            if !wanted.contains(&(
+                opened.mirror.ns.as_str(),
+                opened.mirror.kind.as_str(),
+                opened.mirror.id.as_str(),
+            )) {
+                continue;
+            }
+            let assurance_val = serde_json::to_value(&opened.payload.assurance)
+                .map_err(|e| StoreError::Corrupt(format!("decision assurance json: {e}")))?;
+            decs_by_rec
+                .entry((
+                    opened.mirror.ns.clone(),
+                    opened.mirror.kind.clone(),
+                    opened.mirror.id.clone(),
+                ))
+                .or_default()
+                .push(json!({
+                    "seq": opened.mirror.seq,
+                    "decision": opened.payload.decision,
+                    "wordingHash": opened.payload.wording_hash,
+                    "by": opened.payload.by,
+                    "at": opened.payload.at,
+                    "assurance": assurance_val,
+                    "traceId": opened.payload.trace_id,
+                }));
+        }
+    }
+
+    let mut out = HashMap::with_capacity(opened_lanes.len() + decs_by_rec.len());
+    for opened in opened_lanes {
+        let Some((decl_val, stale)) =
+            kinds.get(&(opened.mirror.ns.clone(), opened.mirror.kind.clone()))
+        else {
+            continue;
+        };
+        let evidence = ev_by_lane.remove(&opened.mirror.lane).map(|ev| {
+            json!({
+                "doc": ev.doc,
+                "docHash": ev.doc_hash,
+                "units": ev.units,
+                "rule": ev.rule,
+                "speaker": ev.speaker,
+                "verbatim": ev.verbatim,
+            })
+        });
+        let vectors = vecs_by_lane.remove(&opened.mirror.lane).unwrap_or_default();
+        let rec_key = (
+            opened.mirror.ns.clone(),
+            opened.mirror.kind.clone(),
+            opened.mirror.id.clone(),
+        );
+        let decisions = decs_by_rec.remove(&rec_key).unwrap_or_default();
+        let flags_val = json!(opened.payload.flags);
+
+        let standing_obj = json!({
+            "decl": decl_val,
+            "kindStale": stale,
+            "createdRev": opened.mirror.created_rev,
+            "createdAt": opened.payload.created_at,
+            "flags": flags_val,
+            "affirmedSeq": opened.mirror.affirmed_seq,
+            "evidence": evidence,
+            "vectors": vectors,
+            "decisions": decisions,
+            "laneWordingHash": opened.payload.wording_hash,
+            "laneMatchDigest": opened.mirror.match_digest.as_ref().map(|d| base64url_encode(d)),
+        });
+        out.insert(rec_key, standing_obj);
+    }
+
+    for (rec_key, decisions) in decs_by_rec {
+        if decisions.is_empty() {
+            continue;
+        }
+        let Some((decl_val, stale)) = kinds.get(&(rec_key.0.clone(), rec_key.1.clone())) else {
+            continue;
+        };
+        out.insert(
+            rec_key,
+            unindexed_standing_json(decl_val, *stale, decisions),
+        );
+    }
+    Ok(out)
+}
+
 /// Validate an archived `standing` object's shape and declaration before writing anything.
 pub(crate) fn check_standing(kind: &str, standing: &Value) -> Result<RecordDecl, StoreError> {
     let decl = RecordDecl::from_json(member(standing, "decl")?)?;

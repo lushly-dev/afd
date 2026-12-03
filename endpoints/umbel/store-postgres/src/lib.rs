@@ -51,7 +51,10 @@ pub mod memory;
 pub mod meta;
 pub mod migrate;
 pub mod mirrors;
+pub mod move_check;
 mod move_prepare;
+pub mod move_stream;
+pub mod move_stream_import;
 pub mod moves;
 mod records;
 pub mod rotation;
@@ -147,8 +150,19 @@ pub use mirrors::{
     MemoryPartitionMirror, MemoryRecordMirror, MemoryRecordRowColumns, MemoryVersionMirror,
     MemoryVersionRowColumns, RecordMirror, RecordRowColumns, composite_row_pk,
 };
+pub use move_check::{
+    check_pg_space_streaming, check_pg_space_streaming_with_index, export_pg_move_aux,
+    import_pg_move_aux_for_move,
+};
 #[cfg(feature = "testkit")]
 pub use move_prepare::test_rollback_created_epoch_if_abandoned;
+pub use move_stream::{
+    PgMoveDigestMode, compute_pg_move_content_digest, stream_pg_frozen_export,
+    stream_pg_frozen_export_channel,
+};
+pub use move_stream_import::{
+    import_pg_move_stream, import_pg_move_stream_channel, reseal_archived_memory_v1_to_v2,
+};
 #[cfg(any(test, feature = "testkit"))]
 pub use moves::{transition_move_record_cas, upsert_move_record};
 /// Advisory lock key `(classid, objid)` used by [`RotationLease`] and move-record CAS transactions

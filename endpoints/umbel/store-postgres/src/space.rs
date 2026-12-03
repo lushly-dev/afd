@@ -753,6 +753,22 @@ impl PgSpaceContext {
         Err(StoreError::Busy)
     }
 
+    /// Read `<schema>.head` without rejecting unswitched `copying` targets (for internal
+    /// streaming move-target consistency checks in `move_check.rs`).
+    pub(crate) fn read_head_hint_raw(&self) -> Result<HeadRow, StoreError> {
+        let pool = self.pool.inner().clone();
+        let schema = self.schema.clone();
+        let head = self.pool.runtime().block_on(async move {
+            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), false).await?;
+            let head = check_readable_head(&tx, &schema).await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(head)
+        })?;
+        self.verify_bound_store_id(&head)?;
+        Ok(head)
+    }
+
     pub(crate) fn needs_move_auth_preload(&self) -> bool {
         self.seen_mv_store
             .load(std::sync::atomic::Ordering::Relaxed)

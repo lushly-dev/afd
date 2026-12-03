@@ -95,6 +95,16 @@ impl PgSpaceAdmin {
         &self.ctx
     }
 
+    /// Run a bounded-memory streaming integrity check using 64-row server-side cursors plus the
+    /// same deferred-purge and live lexical index segment checksum verification as [`Self::check`]
+    /// (section 6.3, `#196`).
+    ///
+    /// # Errors
+    /// [`StoreError::Retired`], [`StoreError::Busy`], [`StoreError::Unavailable`], or keyring/DB errors.
+    pub fn check_streaming(&self) -> Result<CheckReport, StoreError> {
+        crate::move_check::check_pg_space_streaming_with_index(&self.ctx, self.index.as_deref())
+    }
+
     /// Number of non-expired entries currently held in this instance's 60-second sorted-id cache
     /// (section 4.6).
     #[must_use]
@@ -1152,52 +1162,11 @@ impl StoreAdmin for PgSpaceAdmin {
 
             match outcome {
                 Ok((mut report, index_seal_errors)) => {
-                    const INDEX_ADVICE: &str =
-                        "The index is derived data: run knowledge-index rebuild=true.";
-                    if !index_seal_errors.is_empty() {
-                        report.findings.push(finding_fail(
-                            "store.index",
-                            format!(
-                                "sealed index rows failed verification: {}",
-                                index_seal_errors.join("; ")
-                            ),
-                            INDEX_ADVICE,
-                        ));
-                    } else if let Some(idx) = &self.index {
-                        if let Some(purge_err) = idx.last_purge_error() {
-                            report.findings.push(finding_fail(
-                                "store.index",
-                                format!("deferred index purge verification failed: {purge_err}"),
-                                INDEX_ADVICE,
-                            ));
-                        } else {
-                            match idx.check() {
-                                Ok(check) if check.damaged.is_empty() => {
-                                    report.findings.push(finding_pass(
-                                        "store.index",
-                                        "every live lexical index segment checksum verified",
-                                    ));
-                                }
-                                Ok(check) => {
-                                    report.findings.push(finding_fail(
-                                        "store.index",
-                                        format!(
-                                            "damaged index segment files: {}",
-                                            check.damaged.join(", ")
-                                        ),
-                                        INDEX_ADVICE,
-                                    ));
-                                }
-                                Err(err) => {
-                                    report.findings.push(finding_fail(
-                                        "store.index",
-                                        format!("lexical index verification failed: {err}"),
-                                        INDEX_ADVICE,
-                                    ));
-                                }
-                            }
-                        }
-                    }
+                    crate::move_check::append_index_check_findings(
+                        &mut report,
+                        &index_seal_errors,
+                        self.index.as_deref(),
+                    );
                     return Ok(report);
                 }
                 Err(missing) => {
