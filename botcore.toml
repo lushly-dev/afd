@@ -349,3 +349,11 @@ regenerable = [
     { path = "**/.venv", when = "pressure" },
 ]
 copies = [".env", ".env.local"]
+
+# The gate-outcome reports' settings. `ci-ok.yml` is the required check that waits for every
+# other workflow and fails when one did, so the reports give it its own marked row and leave it
+# out of the totals, where each failure would count twice, and out of the queue's failed
+# groups, where a group whose only failure is ci-ok's own checks would count as failed.
+# Botcore versions before 0.10.0 reject this section, and with it the whole file.
+[gate_outcome]
+verdict_workflows = ["ci-ok.yml"]
