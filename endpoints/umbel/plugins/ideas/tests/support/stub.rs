@@ -350,11 +350,9 @@ impl Stub {
         call.person_decision = Some(PersonDecision {
             surface: "mcp".to_owned(),
             person: "local/ada".to_owned(),
-            namespace: String::new(),
-            auth_time: String::new(),
-            acr: String::new(),
             level: level.to_owned(),
             excluded: excluded.iter().map(|id| (*id).to_owned()).collect(),
+            ..PersonDecision::default()
         });
         self.run(call, input)
     }
