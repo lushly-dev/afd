@@ -224,6 +224,26 @@ impl SqliteStore {
             Ok(doc.meta(rev))
         })
     }
+
+    /// Administrative / move-verification read of the change-log head revision that permits
+    /// inspecting an unswitched `copying`/`verified` move target before switch.
+    pub(crate) fn head_for_admin(&self) -> Result<Rev, StoreError> {
+        self.pool().with_admin(|conn| {
+            let head: i64 =
+                conn.query_row("SELECT COALESCE(MAX(rev), 0) FROM changes", [], |r| {
+                    r.get(0)
+                })?;
+            Ok(to_u64(head)?)
+        })
+    }
+
+    /// Administrative / move-verification WAL checkpoint that permits checkpointing an unswitched
+    /// `copying`/`verified` move target during `EmbeddedSpaceAdmin::check`.
+    pub(crate) fn checkpoint_for_admin(&self) -> Result<(), StoreError> {
+        let timeout = self.pool().timeout();
+        self.pool()
+            .with_admin(|conn| crate::connection::truncate_wal(conn, true, timeout).map(|_| ()))
+    }
 }
 
 impl DocumentStore for SqliteStore {

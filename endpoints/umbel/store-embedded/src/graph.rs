@@ -55,6 +55,20 @@ fn edges_query(reader: &ReaderFilter) -> Sql {
     sql
 }
 
+impl SqliteStore {
+    /// Administrative / move-verification read of `graph_applied.rev` that permits inspecting an
+    /// unswitched `copying`/`verified` move target before switch.
+    pub(crate) fn graph_applied_for_admin(&self) -> Result<Rev, StoreError> {
+        self.pool().with_admin(|conn| {
+            let rev: i64 =
+                conn.query_row("SELECT rev FROM graph_applied WHERE id = 1", [], |r| {
+                    r.get(0)
+                })?;
+            Ok(to_u64(rev)?)
+        })
+    }
+}
+
 impl GraphStore for SqliteStore {
     fn apply(&self, batch: GraphBatch, applied: Rev) -> Result<(), StoreError> {
         batch.check()?;
@@ -165,13 +179,13 @@ impl GraphStore for SqliteStore {
 
     fn nodes(&self, ids: &[String], reader: &ReaderFilter) -> Result<Vec<Node>, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(self.pool().space_dir())?;
         if ids.len() > MAX_NODE_LOOKUP {
             return Err(StoreError::invalid(format!(
                 "nodes takes at most {MAX_NODE_LOOKUP} ids"
             )));
         }
         if ids.is_empty() {
+            self.pool().with(|_| Ok(()))?;
             return Ok(Vec::new());
         }
         let mut sql =

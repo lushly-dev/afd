@@ -1,0 +1,1288 @@
+//! Exhaustive table-driven unit tests for `move_gate::evaluate_policy` (4 clean states, D240)
+//! plus structural guard ensuring no `src/` module bypasses `move_gate` or reintroduces legacy
+//! multi-copy / `immutable=1` helpers.
+
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expected {
+    Ok,
+    Busy,
+    Frozen,
+    Retired,
+}
+
+fn classify(res: Result<(), StoreError>) -> Expected {
+    match res {
+        Ok(()) => Expected::Ok,
+        Err(StoreError::Busy) => Expected::Busy,
+        Err(StoreError::Frozen) => Expected::Frozen,
+        Err(StoreError::Retired { .. }) => Expected::Retired,
+        Err(other) => panic!("unexpected error variant in matrix: {other:?}"),
+    }
+}
+
+/// Exhaustive table-driven matrix covering EVERY one of the 4 [`MoveState`] variants (and their
+/// sub-states: empty, active unfrozen/frozen, switched live unfrozen/frozen, import-in-progress
+/// plain/copying/switched, target pre-switch copying/verified/aborted, retired pending/completed)
+/// against EVERY [`GatePurpose`] (11 columns).
+#[test]
+fn move_state_x_purpose_matrix_is_exhaustive() {
+    const MV_ID: &str = "mv-1";
+    const MV_SID: &str = "mv:mv-1:aaaa";
+    const OTHER_MV_ID: &str = "mv-other";
+    const OTHER_SID: &str = "mv:mv-other:bbbb";
+    const NORMAL_SID: &str = "1111222233334444";
+    const MEM_SID: &str = "5555666677778888";
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join(STORE_DIR)).expect("create store dir");
+    std::fs::write(dir.path().join(STORE_DIR).join(DATABASE_FILE), b"").expect("placeholder db");
+    std::fs::write(dir.path().join(STORE_DIR).join(MEMORY_FILE), b"").expect("placeholder mem");
+    let ctx = GateContext::new(dir.path(), "alpha", Duration::from_secs(1), None, None)
+        .side_effect_free(true);
+
+    let pending_mark = RetiredMark {
+        move_id: MV_ID.to_owned(),
+        target_backend: "pg1".to_owned(),
+        retired_at: "2026-12-03T00:00:00.000Z".to_owned(),
+        completed: false,
+    };
+    let completed_mark = RetiredMark {
+        completed: true,
+        ..pending_mark.clone()
+    };
+
+    let matching_normal_binding = SpaceBinding::Bound {
+        move_id: None,
+        store_db_id: Some(NORMAL_SID.to_owned()),
+        memory_db_id: None,
+    };
+    let matching_mv_binding = SpaceBinding::Bound {
+        move_id: Some(MV_ID.to_owned()),
+        store_db_id: Some(MV_SID.to_owned()),
+        memory_db_id: None,
+    };
+    let empty_binding = SpaceBinding::Bound {
+        move_id: None,
+        store_db_id: None,
+        memory_db_id: None,
+    };
+    let stale_move_binding = SpaceBinding::Bound {
+        move_id: Some(OTHER_MV_ID.to_owned()),
+        store_db_id: Some(OTHER_SID.to_owned()),
+        memory_db_id: None,
+    };
+
+    let copying_only = [MoveRecordState::Copying];
+    let copying_or_verified = [MoveRecordState::Copying, MoveRecordState::Verified];
+
+    // Columns:
+    // [0]  Open
+    // [1]  AdminOpen
+    // [2]  Reader (matching binding)
+    // [3]  AdminRead
+    // [4]  ImportVerify
+    // [5]  Writer (allow_iip=false, matching binding)
+    // [6]  IndexWriter (matching binding)
+    // [7]  MoveImport (allow_iip=true, matching)
+    // [8]  MoveImport (allow_iip=false, matching)
+    // [9]  MoveTarget (copying|verified, read)
+    // [10] MoveTarget (copying, write)
+    let states: Vec<(&str, MoveState, [Expected; 11])> = vec![
+        (
+            "Active(empty,unfrozen)",
+            MoveState::Active {
+                frozen: false,
+                move_id: None,
+                store_db_id: None,
+                memory_db_id: None,
+                switched_record: None,
+            },
+            [
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+            ],
+        ),
+        (
+            "Active(plain,unfrozen)",
+            MoveState::Active {
+                frozen: false,
+                move_id: None,
+                store_db_id: Some(NORMAL_SID.to_owned()),
+                memory_db_id: None,
+                switched_record: None,
+            },
+            [
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+            ],
+        ),
+        (
+            "Active(plain,frozen)",
+            MoveState::Active {
+                frozen: true,
+                move_id: None,
+                store_db_id: Some(NORMAL_SID.to_owned()),
+                memory_db_id: None,
+                switched_record: None,
+            },
+            [
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Frozen,
+                Expected::Frozen,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Frozen,
+            ],
+        ),
+        (
+            "Active(switched,unfrozen)",
+            MoveState::Active {
+                frozen: false,
+                move_id: Some(MV_ID.to_owned()),
+                store_db_id: Some(MV_SID.to_owned()),
+                memory_db_id: Some(MEM_SID.to_owned()),
+                switched_record: Some(VerifiedMoveRecord {
+                    id: MV_ID.to_owned(),
+                    state: MoveRecordState::Switched,
+                }),
+            },
+            [
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+            ],
+        ),
+        (
+            "Active(switched,frozen)",
+            MoveState::Active {
+                frozen: true,
+                move_id: Some(MV_ID.to_owned()),
+                store_db_id: Some(MV_SID.to_owned()),
+                memory_db_id: Some(MEM_SID.to_owned()),
+                switched_record: Some(VerifiedMoveRecord {
+                    id: MV_ID.to_owned(),
+                    state: MoveRecordState::Retired,
+                }),
+            },
+            [
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Frozen,
+                Expected::Frozen,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Frozen,
+            ],
+        ),
+        (
+            "ImportInProgress(plain,unfrozen)",
+            MoveState::ImportInProgress {
+                frozen: false,
+                move_id: None,
+                store_db_id: Some(NORMAL_SID.to_owned()),
+                memory_db_id: None,
+                move_record: None,
+            },
+            [
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Ok,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+            ],
+        ),
+        (
+            "ImportInProgress(copying,unfrozen)",
+            MoveState::ImportInProgress {
+                frozen: false,
+                move_id: Some(MV_ID.to_owned()),
+                store_db_id: Some(MV_SID.to_owned()),
+                memory_db_id: None,
+                move_record: Some(VerifiedMoveRecord {
+                    id: MV_ID.to_owned(),
+                    state: MoveRecordState::Copying,
+                }),
+            },
+            [
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Ok,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Ok,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+            ],
+        ),
+        (
+            "TargetPreSwitch(copying)",
+            MoveState::TargetPreSwitch {
+                store_id: MV_SID.to_owned(),
+                memory_store_id: None,
+                record: VerifiedMoveRecord {
+                    id: MV_ID.to_owned(),
+                    state: MoveRecordState::Copying,
+                },
+            },
+            [
+                Expected::Busy,
+                Expected::Ok,
+                Expected::Busy,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Ok,
+            ],
+        ),
+        (
+            "TargetPreSwitch(verified)",
+            MoveState::TargetPreSwitch {
+                store_id: MV_SID.to_owned(),
+                memory_store_id: Some(MEM_SID.to_owned()),
+                record: VerifiedMoveRecord {
+                    id: MV_ID.to_owned(),
+                    state: MoveRecordState::Verified,
+                },
+            },
+            [
+                Expected::Busy,
+                Expected::Ok,
+                Expected::Busy,
+                Expected::Ok,
+                Expected::Ok,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Ok,
+                Expected::Busy,
+            ],
+        ),
+        (
+            "TargetPreSwitch(aborted)",
+            MoveState::TargetPreSwitch {
+                store_id: MV_SID.to_owned(),
+                memory_store_id: None,
+                record: VerifiedMoveRecord {
+                    id: MV_ID.to_owned(),
+                    state: MoveRecordState::Aborted,
+                },
+            },
+            [
+                Expected::Busy,
+                Expected::Retired,
+                Expected::Busy,
+                Expected::Retired,
+                Expected::Retired,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+                Expected::Busy,
+            ],
+        ),
+        (
+            "Retired(retiring)",
+            MoveState::Retired {
+                mark: pending_mark,
+                aborted: false,
+                store_id: Some(NORMAL_SID.to_owned()),
+                memory_store_id: None,
+                preserved_move_record: None,
+            },
+            [Expected::Retired; 11],
+        ),
+        (
+            "Retired(completed)",
+            MoveState::Retired {
+                mark: completed_mark,
+                aborted: true,
+                store_id: Some(MV_SID.to_owned()),
+                memory_store_id: Some(MEM_SID.to_owned()),
+                preserved_move_record: None,
+            },
+            [Expected::Retired; 11],
+        ),
+    ];
+
+    for (label, state, expected) in &states {
+        let binding = match state {
+            MoveState::Active {
+                move_id: None,
+                store_db_id: None,
+                ..
+            } => &empty_binding,
+            MoveState::Active {
+                move_id: Some(_), ..
+            }
+            | MoveState::ImportInProgress {
+                move_id: Some(_), ..
+            } => &matching_mv_binding,
+            _ => &matching_normal_binding,
+        };
+        let actual = [
+            classify(evaluate_policy(&ctx, state, GatePurpose::Open)),
+            classify(evaluate_policy(&ctx, state, GatePurpose::AdminOpen)),
+            classify(evaluate_policy(
+                &ctx,
+                state,
+                GatePurpose::Reader {
+                    binding: Some(binding),
+                    doc_only: true,
+                },
+            )),
+            classify(evaluate_policy(&ctx, state, GatePurpose::AdminRead)),
+            classify(evaluate_policy(&ctx, state, GatePurpose::ImportVerify)),
+            classify(evaluate_policy(
+                &ctx,
+                state,
+                GatePurpose::Writer {
+                    binding: Some(binding),
+                    allow_import_in_progress: false,
+                    doc_only: true,
+                },
+            )),
+            classify(evaluate_policy(
+                &ctx,
+                state,
+                GatePurpose::IndexWriter { binding },
+            )),
+            classify(evaluate_policy(
+                &ctx,
+                state,
+                GatePurpose::MoveImport {
+                    expected_move_id: MV_ID,
+                    expected_store_id: MV_SID,
+                    bound_store_id: Some(MV_SID),
+                    allow_import_in_progress: true,
+                },
+            )),
+            classify(evaluate_policy(
+                &ctx,
+                state,
+                GatePurpose::MoveImport {
+                    expected_move_id: MV_ID,
+                    expected_store_id: MV_SID,
+                    bound_store_id: Some(MV_SID),
+                    allow_import_in_progress: false,
+                },
+            )),
+            classify(evaluate_policy(
+                &ctx,
+                state,
+                GatePurpose::MoveTarget {
+                    expected_move_id: MV_ID,
+                    expected_store_id: MV_SID,
+                    allowed_states: &copying_or_verified,
+                    for_write: false,
+                },
+            )),
+            classify(evaluate_policy(
+                &ctx,
+                state,
+                GatePurpose::MoveTarget {
+                    expected_move_id: MV_ID,
+                    expected_store_id: MV_SID,
+                    allowed_states: &copying_only,
+                    for_write: true,
+                },
+            )),
+        ];
+        assert_eq!(actual, *expected, "matrix mismatch for state `{label}`");
+    }
+
+    // D240 SpaceBinding rules:
+    // 1. `move_id = None` is NEVER a wildcard when `move.json` is present (`None -> Some` => Retired).
+    let switched = MoveState::Active {
+        frozen: false,
+        move_id: Some(MV_ID.to_owned()),
+        store_db_id: Some(MV_SID.to_owned()),
+        memory_db_id: Some(MEM_SID.to_owned()),
+        switched_record: Some(VerifiedMoveRecord {
+            id: MV_ID.to_owned(),
+            state: MoveRecordState::Switched,
+        }),
+    };
+    assert_eq!(
+        classify(evaluate_policy(
+            &ctx,
+            &switched,
+            GatePurpose::Reader {
+                binding: Some(&empty_binding),
+                doc_only: false,
+            },
+        )),
+        Expected::Retired,
+        "handle opened before move (move_id=None) MUST answer Retired once space moved"
+    );
+    assert_eq!(
+        classify(evaluate_policy(
+            &ctx,
+            &switched,
+            GatePurpose::Writer {
+                binding: Some(&stale_move_binding),
+                allow_import_in_progress: false,
+                doc_only: true,
+            },
+        )),
+        Expected::Retired,
+        "handle bound to an earlier moveId MUST answer Retired after re-provision"
+    );
+    assert_eq!(
+        classify(evaluate_policy(
+            &ctx,
+            &switched,
+            GatePurpose::IndexWriter {
+                binding: &empty_binding,
+            },
+        )),
+        Expected::Retired
+    );
+
+    // 2. First-provision DB ID adoption (`None -> Some`) while `move_id` is unchanged MUST succeed
+    //    (Astra R2 #1 / Opus R2 Imp #1: live doc handle stays valid when memory first provisions).
+    let plain_with_memory = MoveState::Active {
+        frozen: false,
+        move_id: None,
+        store_db_id: Some(NORMAL_SID.to_owned()),
+        memory_db_id: Some(MEM_SID.to_owned()),
+        switched_record: None,
+    };
+    assert_eq!(
+        classify(evaluate_policy(
+            &ctx,
+            &plain_with_memory,
+            GatePurpose::Reader {
+                binding: Some(&matching_normal_binding),
+                doc_only: false,
+            },
+        )),
+        Expected::Ok,
+        "None -> Some memory_db_id with unchanged move_id must be valid first-provision adoption"
+    );
+
+    // 3. Stale `bound_store_id` on `MoveImport` MUST fail closed before interrupted-import cleanup.
+    let copying_iip = MoveState::ImportInProgress {
+        frozen: false,
+        move_id: Some(MV_ID.to_owned()),
+        store_db_id: Some(MV_SID.to_owned()),
+        memory_db_id: None,
+        move_record: Some(VerifiedMoveRecord {
+            id: MV_ID.to_owned(),
+            state: MoveRecordState::Copying,
+        }),
+    };
+    assert_eq!(
+        classify(evaluate_policy(
+            &ctx,
+            &copying_iip,
+            GatePurpose::MoveImport {
+                expected_move_id: MV_ID,
+                expected_store_id: MV_SID,
+                bound_store_id: Some(OTHER_SID),
+                allow_import_in_progress: true,
+            },
+        )),
+        Expected::Busy
+    );
+}
+
+/// Structural guard (Group 1 + D240): `move_gate` MUST be the only retirement / move-state gate
+/// across `store-embedded/src/`. Legacy multi-copy and `immutable=1` helpers must not exist
+/// anywhere in `src/`, and low-level `read_move_file` / `write_move_file` helpers may only be
+/// called by `move_gate`, `move_state`, `move_retire`, `move_target`, `admin`, and `archive/import`.
+#[test]
+fn no_src_file_bypasses_move_gate() {
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let entries = std::fs::read_dir(dir).expect("read src dir");
+        for entry in entries {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_rs_files(&src_root, &mut files);
+    files.sort();
+    assert!(!files.is_empty());
+
+    let allowed_read_low_level = [
+        "move_gate.rs",
+        "move_gate_tests.rs",
+        "move_retire.rs",
+        "move_state.rs",
+        "admin.rs",
+        "move_target.rs",
+    ];
+    let allowed_write_low_level = ["move_gate.rs", "move_state.rs"];
+    let mut violations = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(&src_root)
+            .expect("strip prefix")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "move_gate_tests.rs" {
+            continue;
+        }
+        let body = std::fs::read_to_string(&path).expect("read source file");
+        for forbidden in [
+            "check_not_retired",
+            "check_writable_dir",
+            "is_frozen_dir",
+            "is_moved_file_superseded",
+            "immutable=1",
+            "write_meta_retired",
+            "write_meta_move_record",
+            "read_moved_file",
+            "write_moved_file",
+            "write_move_file(",
+        ] {
+            if body.contains(forbidden) {
+                violations.push(format!("{rel}: contains forbidden `{forbidden}`"));
+            }
+        }
+        if !allowed_read_low_level.contains(&rel.as_str()) && body.contains("read_move_file(") {
+            violations.push(format!(
+                "{rel}: calls low-level `read_move_file(` outside move_gate"
+            ));
+        }
+        if !allowed_write_low_level.contains(&rel.as_str())
+            && body.contains("write_move_file_unchecked_from_gate(")
+        {
+            violations.push(format!(
+                "{rel}: calls `write_move_file_unchecked_from_gate(` outside move_gate"
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "move_gate bypass / D240 regression(s) detected:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// Structural Class Fix A (R7 #3, #4, #5): exhaustive table test of EVERY `(from_state, to_state)`
+/// pair in the 7 × 6 D240 `move.json` state transition matrix, tested BOTH signed (valid MAC) AND
+/// unsigned / tampered / missing verifier, plus `Switched -> Switched` sub-transitions and
+/// `StandaloneAdminRetire` boundaries.
+#[test]
+fn move_file_transition_table_exhaustive_signed_and_unsigned() {
+    use crate::move_state::{MOVE_FILE_VERSION, MoveFile, MoveFileState};
+
+    const GOOD_MAC: &str = "hmac-sha256:table-good";
+    let verifier: crate::MoveRecordVerifier = std::sync::Arc::new(|_space, _sid, raw| {
+        let v: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        if v.get("mac").and_then(serde_json::Value::as_str) == Some(GOOD_MAC) {
+            Ok(())
+        } else {
+            Err(StoreError::Corrupt("bad test mac".to_owned()))
+        }
+    });
+
+    fn mk_target_rec(move_id: &str, state: &str, sid: &str, mac: Option<&str>) -> String {
+        let mut obj = serde_json::json!({
+            "version": 1,
+            "id": move_id,
+            "space": "main",
+            "from": { "backend": "pg1", "storeId": "pg-src" },
+            "to": { "backend": "embedded", "storeId": sid },
+            "state": state,
+            "frozenAt": "2026-12-03T00:00:00.000Z"
+        });
+        if let Some(m) = mac {
+            obj["mac"] = serde_json::Value::String(m.to_owned());
+        }
+        obj.to_string()
+    }
+
+    fn mk_source_rec(move_id: &str, state: &str, sid: &str, mac: Option<&str>) -> String {
+        let mut obj = serde_json::json!({
+            "version": 1,
+            "id": move_id,
+            "space": "main",
+            "from": { "backend": "embedded", "storeId": sid },
+            "to": { "backend": "pg2", "storeId": "pg-dst" },
+            "state": state,
+            "frozenAt": "2026-12-03T00:00:00.000Z"
+        });
+        if let Some(m) = mac {
+            obj["mac"] = serde_json::Value::String(m.to_owned());
+        }
+        obj.to_string()
+    }
+
+    fn seed_from(dir: &std::path::Path, from: Option<MoveFileState>, sid: &str) {
+        let Some(st) = from else { return };
+        let mf = match st {
+            MoveFileState::Copying => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: st,
+                move_id: "mv-1".into(),
+                store_id: Some(sid.into()),
+                memory_store_id: None,
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-1", "copying", sid, Some(GOOD_MAC))),
+            },
+            MoveFileState::Verified => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: st,
+                move_id: "mv-1".into(),
+                store_id: Some(sid.into()),
+                memory_store_id: None,
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-1", "verified", sid, Some(GOOD_MAC))),
+            },
+            MoveFileState::Switched => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: st,
+                move_id: "mv-1".into(),
+                store_id: Some(sid.into()),
+                memory_store_id: None,
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-1", "switched", sid, Some(GOOD_MAC))),
+            },
+            MoveFileState::Aborted => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: st,
+                move_id: "mv-1".into(),
+                store_id: Some(sid.into()),
+                memory_store_id: None,
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-1", "aborted", sid, Some(GOOD_MAC))),
+            },
+            MoveFileState::Retiring | MoveFileState::Retired => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: st,
+                move_id: "mv-1".into(),
+                store_id: Some(sid.into()),
+                memory_store_id: None,
+                target_backend: Some("pg1".into()),
+                retired_at: Some("2026-12-03T01:00:00.000Z".into()),
+                aborted: true,
+                move_record: Some(mk_target_rec("mv-1", "aborted", sid, Some(GOOD_MAC))),
+            },
+        };
+        crate::move_state::write_move_file_unchecked_from_gate(
+            dir,
+            &mf,
+            Duration::from_millis(500),
+        )
+        .unwrap();
+    }
+
+    fn build_next(
+        from: Option<MoveFileState>,
+        to: MoveFileState,
+        sid1: &str,
+        sid2: &str,
+        mac: Option<&str>,
+    ) -> MoveFile {
+        match (from, to) {
+            // Supersede retired tombstone uses a DISTINCT move_id `mv-2`.
+            (Some(MoveFileState::Retired), MoveFileState::Copying) => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Copying,
+                move_id: "mv-2".into(),
+                store_id: Some(sid2.into()),
+                memory_store_id: None,
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-2", "copying", sid2, mac)),
+            },
+            // Copying -> Copying updates memoryStoreId while keeping record intact.
+            (Some(MoveFileState::Copying), MoveFileState::Copying) => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Copying,
+                move_id: "mv-1".into(),
+                store_id: Some(sid1.into()),
+                memory_store_id: Some("mem-123".into()),
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-1", "copying", sid1, mac)),
+            },
+            // Switched -> Switched records source retirement completion (`switched -> retired`).
+            (Some(MoveFileState::Switched), MoveFileState::Switched) => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Switched,
+                move_id: "mv-1".into(),
+                store_id: Some(sid1.into()),
+                memory_store_id: None,
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-1", "retired", sid1, mac)),
+            },
+            // Target states
+            (_, MoveFileState::Copying) => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Copying,
+                move_id: "mv-1".into(),
+                store_id: Some(sid1.into()),
+                memory_store_id: None,
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-1", "copying", sid1, mac)),
+            },
+            (_, MoveFileState::Verified) => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Verified,
+                move_id: "mv-1".into(),
+                store_id: Some(sid1.into()),
+                memory_store_id: None,
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-1", "verified", sid1, mac)),
+            },
+            (_, MoveFileState::Switched) => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Switched,
+                move_id: "mv-1".into(),
+                store_id: Some(sid1.into()),
+                memory_store_id: None,
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-1", "switched", sid1, mac)),
+            },
+            (_, MoveFileState::Aborted) => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Aborted,
+                move_id: "mv-1".into(),
+                store_id: Some(sid1.into()),
+                memory_store_id: None,
+                target_backend: None,
+                retired_at: None,
+                aborted: false,
+                move_record: Some(mk_target_rec("mv-1", "aborted", sid1, mac)),
+            },
+            // Retiring from None or Switched uses a distinct source move `mv-2`, `aborted = false`.
+            (None | Some(MoveFileState::Switched), MoveFileState::Retiring) => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Retiring,
+                move_id: "mv-2".into(),
+                store_id: Some(sid1.into()),
+                memory_store_id: None,
+                target_backend: Some("pg2".into()),
+                retired_at: Some("2026-12-03T01:00:00.000Z".into()),
+                aborted: false,
+                move_record: Some(mk_source_rec("mv-2", "switched", sid1, mac)),
+            },
+            // Retiring from pre-switch/aborted target uses same `mv-1`, `aborted = true`.
+            (_, MoveFileState::Retiring) => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Retiring,
+                move_id: "mv-1".into(),
+                store_id: Some(sid1.into()),
+                memory_store_id: None,
+                target_backend: Some("pg1".into()),
+                retired_at: Some("2026-12-03T01:00:00.000Z".into()),
+                aborted: true,
+                move_record: Some(mk_target_rec("mv-1", "aborted", sid1, mac)),
+            },
+            // Retired (Step 4 completion) matches the seeded Retiring fields verbatim.
+            (_, MoveFileState::Retired) => MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Retired,
+                move_id: "mv-1".into(),
+                store_id: Some(sid1.into()),
+                memory_store_id: None,
+                target_backend: Some("pg1".into()),
+                retired_at: Some("2026-12-03T01:00:00.000Z".into()),
+                aborted: true,
+                move_record: Some(mk_target_rec("mv-1", "aborted", sid1, mac)),
+            },
+        }
+    }
+
+    let from_states = [
+        None,
+        Some(MoveFileState::Copying),
+        Some(MoveFileState::Verified),
+        Some(MoveFileState::Switched),
+        Some(MoveFileState::Aborted),
+        Some(MoveFileState::Retiring),
+        Some(MoveFileState::Retired),
+    ];
+    let to_states = [
+        MoveFileState::Copying,
+        MoveFileState::Verified,
+        MoveFileState::Switched,
+        MoveFileState::Aborted,
+        MoveFileState::Retiring,
+        MoveFileState::Retired,
+    ];
+    let sid1 = "mv:mv-1:11111111111111111111111111111111";
+    let sid2 = "mv:mv-2:22222222222222222222222222222222";
+    let timeout = Duration::from_millis(500);
+
+    let mut checked_pairs = 0_usize;
+    for from in from_states {
+        for to in to_states {
+            checked_pairs += 1;
+            let expected_allowed = matches!(
+                (from, to),
+                (None, MoveFileState::Copying | MoveFileState::Retiring)
+                    | (
+                        Some(MoveFileState::Copying),
+                        MoveFileState::Copying
+                            | MoveFileState::Verified
+                            | MoveFileState::Aborted
+                            | MoveFileState::Retiring
+                    )
+                    | (
+                        Some(MoveFileState::Verified),
+                        MoveFileState::Switched | MoveFileState::Aborted | MoveFileState::Retiring
+                    )
+                    | (
+                        Some(MoveFileState::Switched),
+                        MoveFileState::Switched | MoveFileState::Retiring
+                    )
+                    | (Some(MoveFileState::Aborted), MoveFileState::Retiring)
+                    | (Some(MoveFileState::Retiring), MoveFileState::Retired)
+                    | (Some(MoveFileState::Retired), MoveFileState::Copying)
+            );
+
+            // 1. Signed + valid verifier: must match exact D240 table!
+            {
+                let dir = tempfile::tempdir().unwrap();
+                seed_from(dir.path(), from, sid1);
+                let next = build_next(from, to, sid1, sid2, Some(GOOD_MAC));
+                let res = commit_move_file_transition(
+                    dir.path(),
+                    "main",
+                    &next,
+                    MoveWriteMode::MoveProtocol,
+                    Some(&verifier),
+                    timeout,
+                );
+                assert_eq!(
+                    res.is_ok(),
+                    expected_allowed,
+                    "signed transition ({from:?} -> {to:?}): expected ok={expected_allowed}, got {res:?}"
+                );
+            }
+
+            // 2. Unsigned (no mac) + valid verifier: MUST ALWAYS FAIL!
+            {
+                let dir = tempfile::tempdir().unwrap();
+                seed_from(dir.path(), from, sid1);
+                let next = build_next(from, to, sid1, sid2, None);
+                let res = commit_move_file_transition(
+                    dir.path(),
+                    "main",
+                    &next,
+                    MoveWriteMode::MoveProtocol,
+                    Some(&verifier),
+                    timeout,
+                );
+                assert!(
+                    res.is_err(),
+                    "unsigned transition ({from:?} -> {to:?}) MUST ALWAYS fail, got {res:?}"
+                );
+            }
+
+            // 3. Missing verifier (None): MUST ALWAYS FAIL in MoveProtocol mode!
+            {
+                let dir = tempfile::tempdir().unwrap();
+                seed_from(dir.path(), from, sid1);
+                let next = build_next(from, to, sid1, sid2, Some(GOOD_MAC));
+                let res = commit_move_file_transition(
+                    dir.path(),
+                    "main",
+                    &next,
+                    MoveWriteMode::MoveProtocol,
+                    None,
+                    timeout,
+                );
+                assert!(
+                    res.is_err(),
+                    "MoveProtocol transition ({from:?} -> {to:?}) without verifier MUST ALWAYS fail, got {res:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        checked_pairs, 42,
+        "all 7 x 6 = 42 state pairs must be covered"
+    );
+}
+
+/// R7 Blocker #2: prepare retry on `copying` AND completed-retirement retry on `retired` MUST
+/// both invoke the D240 observer durability barrier (`ensure_move_file_durable`) before acting or
+/// returning success.
+#[test]
+fn retry_paths_establish_observer_durability_barrier() {
+    const GOOD_MAC: &str = "hmac-sha256:barrier-good";
+    let verifier: crate::MoveRecordVerifier = std::sync::Arc::new(|_space, _sid, raw| {
+        let v: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        if v.get("mac").and_then(serde_json::Value::as_str) == Some(GOOD_MAC) {
+            Ok(())
+        } else {
+            Err(StoreError::Corrupt("bad mac".to_owned()))
+        }
+    });
+    let opts = StoreOptions {
+        lock_timeout_ms: 500,
+    };
+
+    // 1. Prepare retry on existing `copying` target MUST call `ensure_move_file_durable`.
+    let dir = tempfile::tempdir().unwrap();
+    let sdir = dir.path().join("main");
+    let sid = crate::prepare_embedded_move_target_with(
+        &sdir,
+        "main",
+        "mv-r7-b2",
+        opts,
+        None,
+        Some(&verifier),
+        |sid| {
+            Ok(serde_json::json!({
+                "version": 1,
+                "id": "mv-r7-b2",
+                "space": "main",
+                "from": { "backend": "pg1", "storeId": "pg-src" },
+                "to": { "backend": "embedded", "storeId": sid },
+                "state": "copying",
+                "frozenAt": "2026-12-03T00:00:00.000Z",
+                "mac": GOOD_MAC
+            })
+            .to_string())
+        },
+    )
+    .unwrap();
+    let before_prep_retry = crate::move_state::durability_barrier_calls();
+    let retry_sid = crate::prepare_embedded_move_target_with(
+        &sdir,
+        "main",
+        "mv-r7-b2",
+        opts,
+        None,
+        Some(&verifier),
+        |_| unreachable!("retry reuses existing storeId"),
+    )
+    .unwrap();
+    assert_eq!(retry_sid, sid);
+    assert!(
+        crate::move_state::durability_barrier_calls() > before_prep_retry,
+        "prepare retry on copying target MUST invoke ensure_move_file_durable (R7 #2)"
+    );
+
+    // 2. Completed-retirement retry on existing `retired` tombstone MUST call
+    //    `ensure_move_file_durable` before returning Ok(()).
+    let aborted_rec = serde_json::json!({
+        "version": 1,
+        "id": "mv-r7-b2",
+        "space": "main",
+        "from": { "backend": "pg1", "storeId": "pg-src" },
+        "to": { "backend": "embedded", "storeId": sid },
+        "state": "aborted",
+        "frozenAt": "2026-12-03T00:00:00.000Z",
+        "mac": GOOD_MAC
+    })
+    .to_string();
+    let mark = umbel_store::RetiredMark {
+        move_id: "mv-r7-b2".to_owned(),
+        target_backend: "pg1".to_owned(),
+        retired_at: "2026-12-03T01:00:00.000Z".to_owned(),
+        completed: false,
+    };
+    crate::retire_embedded_space_dir_with_record(
+        &sdir,
+        "main",
+        mark.clone(),
+        Some(&sid),
+        true,
+        Some(&aborted_rec),
+        opts,
+        None,
+        Some(&verifier),
+    )
+    .unwrap();
+    let before_retire_retry = crate::move_state::durability_barrier_calls();
+    crate::retire_embedded_space_dir_with_record(
+        &sdir,
+        "main",
+        mark,
+        Some(&sid),
+        true,
+        Some(&aborted_rec),
+        opts,
+        None,
+        Some(&verifier),
+    )
+    .unwrap();
+    assert!(
+        crate::move_state::durability_barrier_calls() > before_retire_retry,
+        "completed-retirement retry MUST invoke ensure_move_file_durable (R7 #2)"
+    );
+}
+
+/// R8 Blocker #2 (Astra #2 + Opus Imp #1): an already-open retained handle (e.g. an admin handle
+/// opened on `verified` that never re-enters `recover_and_check_open`) MUST establish the D240
+/// observer durability barrier (`ensure_move_file_durable`) under `move.lock` before first serving
+/// an observed `switched` publication.
+#[test]
+fn retained_handle_establishes_durability_barrier_before_serving_switched() {
+    use umbel_store::Expect;
+
+    const GOOD_MAC: &str = "hmac-sha256:r8-b2-good";
+    let verifier: crate::MoveRecordVerifier = std::sync::Arc::new(|_space, _sid, raw| {
+        let v: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        if v.get("mac").and_then(serde_json::Value::as_str) == Some(GOOD_MAC) {
+            Ok(())
+        } else {
+            Err(StoreError::Corrupt("bad mac".to_owned()))
+        }
+    });
+    let opts = StoreOptions {
+        lock_timeout_ms: 500,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let backend = crate::EmbeddedBackend::new(dir.path(), opts)
+        .with_move_record_verifier(std::sync::Arc::clone(&verifier));
+    let sdir = backend.space_dir("main");
+    let mk_rec = |state: &str, sid: &str| {
+        serde_json::json!({
+            "version": 1,
+            "id": "mv-r8-b2",
+            "space": "main",
+            "from": { "backend": "pg1", "storeId": "pg-src" },
+            "to": { "backend": "embedded", "storeId": sid },
+            "state": state,
+            "frozenAt": "2026-12-03T00:00:00.000Z",
+            "mac": GOOD_MAC
+        })
+        .to_string()
+    };
+
+    let sid = crate::prepare_embedded_move_target_with(
+        &sdir,
+        "main",
+        "mv-r8-b2",
+        opts,
+        None,
+        Some(&verifier),
+        |sid| Ok(mk_rec("copying", sid)),
+    )
+    .unwrap();
+    crate::transition_embedded_move_record_cas(
+        &sdir,
+        "main",
+        opts,
+        "mv-r8-b2",
+        &sid,
+        &["copying"],
+        &mk_rec("verified", &sid),
+        None,
+        Some(&verifier),
+        |_| Ok(("mv-r8-b2".to_owned(), "copying".to_owned())),
+    )
+    .unwrap();
+
+    // Retain an admin handle opened while `verified`.
+    let retained = backend.open_space_for_move_admin(&sdir, "main").unwrap();
+
+    // Switch to `switched` while the handle stays open.
+    crate::transition_embedded_move_record_cas(
+        &sdir,
+        "main",
+        opts,
+        "mv-r8-b2",
+        &sid,
+        &["verified"],
+        &mk_rec("switched", &sid),
+        None,
+        Some(&verifier),
+        |_| Ok(("mv-r8-b2".to_owned(), "verified".to_owned())),
+    )
+    .unwrap();
+
+    // Simulate the switch having been published by another process that crashed before dir sync:
+    // clear this process's cached switched-barrier set and assert the retained handle's first
+    // write invokes `ensure_move_file_durable` before committing!
+    crate::move_state::clear_durable_switched_cache_for_test();
+    let before_write = crate::move_state::durability_barrier_calls();
+    let mut doc = umbel_store::conformance::samples::document(
+        "notes/r8-b2",
+        &["space"],
+        "Switched write",
+        "d-r8-b2",
+    );
+    doc.space = "main".to_owned();
+    doc.envelope.space = "main".to_owned();
+    retained
+        .handle
+        .documents
+        .put_document(doc, Expect::Any)
+        .expect("retained handle write on switched target must succeed");
+    let after_first = crate::move_state::durability_barrier_calls();
+    assert!(
+        after_first > before_write,
+        "retained handle MUST establish observer durability barrier before first switched write (R8 #2)"
+    );
+    drop(retained);
+
+    // Follow-up R8 #2: retire under move `mv-r8-b2-b`, then reuse move ID `mv-r8-b2` with a
+    // brand-new target `storeId` (WITHOUT clearing the durability cache!). A retained handle on
+    // the second `mv-r8-b2` target MUST still invoke `ensure_move_file_durable` because the cache
+    // key includes the authenticated target `storeId`.
+    let src_rec = serde_json::json!({
+        "version": 1,
+        "id": "mv-r8-b2-b",
+        "space": "main",
+        "from": { "backend": "embedded", "storeId": sid },
+        "to": { "backend": "pg2", "storeId": "pg-dst" },
+        "state": "switched",
+        "frozenAt": "2026-12-03T00:00:00.000Z",
+        "mac": GOOD_MAC
+    })
+    .to_string();
+    crate::retire_embedded_space_dir_with_record(
+        &sdir,
+        "main",
+        umbel_store::RetiredMark {
+            move_id: "mv-r8-b2-b".to_owned(),
+            target_backend: "pg2".to_owned(),
+            retired_at: "2026-12-03T01:00:00.000Z".to_owned(),
+            completed: false,
+        },
+        Some(&sid),
+        false,
+        Some(&src_rec),
+        opts,
+        None,
+        Some(&verifier),
+    )
+    .unwrap();
+
+    let sid2 = crate::prepare_embedded_move_target_with(
+        &sdir,
+        "main",
+        "mv-r8-b2",
+        opts,
+        None,
+        Some(&verifier),
+        |s| Ok(mk_rec("copying", s)),
+    )
+    .unwrap();
+    assert_ne!(sid, sid2);
+    crate::transition_embedded_move_record_cas(
+        &sdir,
+        "main",
+        opts,
+        "mv-r8-b2",
+        &sid2,
+        &["copying"],
+        &mk_rec("verified", &sid2),
+        None,
+        Some(&verifier),
+        |_| Ok(("mv-r8-b2".to_owned(), "copying".to_owned())),
+    )
+    .unwrap();
+    let retained2 = backend.open_space_for_move_admin(&sdir, "main").unwrap();
+    crate::transition_embedded_move_record_cas(
+        &sdir,
+        "main",
+        opts,
+        "mv-r8-b2",
+        &sid2,
+        &["verified"],
+        &mk_rec("switched", &sid2),
+        None,
+        Some(&verifier),
+        |_| Ok(("mv-r8-b2".to_owned(), "verified".to_owned())),
+    )
+    .unwrap();
+
+    // Do NOT clear the durability cache! The fresh `sid2` MUST miss `(sdir, "mv-r8-b2", sid)`!
+    let before_second_incarnation = crate::move_state::durability_barrier_calls();
+    let mut doc2 = umbel_store::conformance::samples::document(
+        "notes/r8-b2-second",
+        &["space"],
+        "Second incarnation write",
+        "d-r8-b2-2",
+    );
+    doc2.space = "main".to_owned();
+    doc2.envelope.space = "main".to_owned();
+    retained2
+        .handle
+        .documents
+        .put_document(doc2, Expect::Any)
+        .expect("second incarnation retained write must succeed");
+    assert!(
+        crate::move_state::durability_barrier_calls() > before_second_incarnation,
+        "reused move_id with fresh storeId MUST NOT hit stale durability cache entry (R8 #2)"
+    );
+}

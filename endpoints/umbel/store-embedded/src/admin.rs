@@ -9,23 +9,27 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use umbel_store::archive::{ArchiveItem, SpaceDigests};
 use umbel_store::{
-    BackendKind, CheckFinding, CheckReport, CheckSeverity, DocumentStore, FreezeMark, GraphStore,
-    IndexShow, KeyAdmin, MemoryChangeTrace, MemoryShow, MemoryStore, ReaderFilter, RetiredMark,
-    STORE_TRAITS_VERSION, SearchIndex, SpaceCounts, SpaceShow, SpaceSnapshot, StoreAdmin,
-    StoreError,
+    BackendKind, CheckReport, DocumentStore, FreezeMark, GraphStore, IndexShow, KeyAdmin,
+    MemoryChangeTrace, MemoryShow, MemoryStore, ReaderFilter, RetiredMark, STORE_TRAITS_VERSION,
+    SearchIndex, SpaceCounts, SpaceShow, SpaceSnapshot, StoreAdmin, StoreError,
 };
 
+use crate::admin_check::{
+    check_change_log_consistency, check_memory, finding_fail, finding_pass, finding_warn,
+};
 use crate::archive::{
-    EmbeddedSpaceSnapshot, import_items, import_items_with_keys, is_memory_empty,
+    EmbeddedSpaceSnapshot, import_items, import_items_with_keys, is_memory_empty_for_move,
     is_store_tx_empty, space_store_path,
 };
 use crate::error::Fail;
 use crate::memory::keys::{self, KeyfileExport};
 use crate::memory::points;
+use crate::move_gate::{MoveWriteMode, commit_move_file_transition};
 use crate::move_state::{
-    check_not_retired, check_not_retired_space, delete_meta_frozen, lock_space_exclusive,
-    read_frozen_file, read_meta_frozen, read_meta_retired, read_moved_file, remove_frozen_file,
-    sync_dir, write_frozen_file, write_meta_frozen, write_meta_retired, write_moved_file,
+    MOVE_FILE_VERSION, MoveFile, MoveFileState, check_no_legacy_meta_keys,
+    cleanup_orphan_move_temps, delete_meta_frozen, ensure_move_file_durable, lock_space_exclusive,
+    lock_space_shared, read_db_meta_unlocked, read_frozen_file, read_move_file, read_store_id,
+    remove_frozen_file, sync_dir, write_frozen_file, write_meta_frozen,
 };
 use crate::{
     DATABASE_FILE, KEYS_FILE, MEMORY_FILE, STORE_DIR, SqliteMemoryStore, SqliteStore, StoreOptions,
@@ -40,6 +44,7 @@ pub struct EmbeddedSpaceAdmin {
     sqlite: Arc<SqliteStore>,
     tantivy: Arc<TantivyIndex>,
     memory: Arc<SqliteMemoryStore>,
+    move_record_verifier: Option<crate::MoveRecordVerifier>,
 }
 
 impl EmbeddedSpaceAdmin {
@@ -60,7 +65,15 @@ impl EmbeddedSpaceAdmin {
             sqlite,
             tantivy,
             memory,
+            move_record_verifier: None,
         }
+    }
+
+    /// Attach a cryptographic move-record verifier used by public snapshots (`#252`).
+    #[must_use]
+    pub fn with_move_record_verifier(mut self, verifier: crate::MoveRecordVerifier) -> Self {
+        self.move_record_verifier = Some(verifier);
+        self
     }
 
     /// Import archive items into an empty embedded space while atomically creating `memory.keys`
@@ -117,6 +130,44 @@ impl EmbeddedSpaceAdmin {
             expected_content_digest,
             compute_archive_digest,
             compute_content_digest,
+            None,
+        )
+    }
+
+    /// Like [`Self::import_archive_verified`], additionally asserting inside `store.sqlite3`'s
+    /// `BEGIN IMMEDIATE` write transaction that `meta.store_id == expected_store_id` and
+    /// `meta.move_record` names `expected_move_id` in state `"copying"`.
+    ///
+    /// # Errors
+    /// Same as [`Self::import_archive_verified`], plus [`StoreError::Busy`] if the target store
+    /// was aborted, retired, or re-prepared for another move before commit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn import_archive_for_move(
+        &self,
+        items: &mut dyn Iterator<Item = Result<ArchiveItem, StoreError>>,
+        provided_keys: Option<&KeyfileExport>,
+        expected_memory_store_id: Option<&str>,
+        expected_archive_digest: Option<&umbel_store::ContentHash>,
+        expected_content_digest: Option<&umbel_store::ContentHash>,
+        compute_archive_digest: bool,
+        compute_content_digest: bool,
+        expected_move_id: &str,
+        expected_store_id: &str,
+    ) -> Result<crate::archive::EmbeddedImportReport, StoreError> {
+        crate::archive::import_archive_verified(
+            &self.space_dir,
+            &self.space,
+            self.options,
+            &self.sqlite,
+            &self.memory,
+            items,
+            provided_keys,
+            expected_memory_store_id,
+            expected_archive_digest,
+            expected_content_digest,
+            compute_archive_digest,
+            compute_content_digest,
+            Some((expected_move_id, expected_store_id)),
         )
     }
 
@@ -169,12 +220,242 @@ impl EmbeddedSpaceAdmin {
             Err(other) => Err(other),
         }
     }
+    /// Move-verification health check bound to `(expected_move_id, expected_store_id,
+    /// allowed_states)` and authenticated via `move_record_verifier` (`#276`).
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] if no verifier is attached; [`StoreError::Corrupt`] on bad MAC;
+    /// [`StoreError::Busy`] or [`StoreError::Retired`] if the target left `allowed_states`.
+    pub fn check_for_move(
+        &self,
+        expected_move_id: &str,
+        expected_store_id: &str,
+        allowed_states: &[&str],
+    ) -> Result<CheckReport, StoreError> {
+        umbel_store::blocking::check()?;
+        let allowed = crate::move_gate::MoveRecordState::parse_slice(allowed_states)?;
+        let timeout = Duration::from_millis(self.options.lock_timeout_ms);
+        {
+            let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, timeout)?;
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                timeout,
+                self.sqlite.pool().limit(),
+                self.move_record_verifier.as_ref(),
+            );
+            crate::move_gate::check_unlocked(
+                &ctx,
+                crate::move_gate::GatePurpose::MoveTarget {
+                    expected_move_id,
+                    expected_store_id,
+                    allowed_states: &allowed,
+                    for_write: false,
+                },
+            )?;
+        }
+        let report = self.check_inner()?;
+        {
+            let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, timeout)?;
+            let ctx = crate::move_gate::GateContext::new(
+                &self.space_dir,
+                &self.space,
+                timeout,
+                self.sqlite.pool().limit(),
+                self.move_record_verifier.as_ref(),
+            );
+            crate::move_gate::check_unlocked(
+                &ctx,
+                crate::move_gate::GatePurpose::MoveTarget {
+                    expected_move_id,
+                    expected_store_id,
+                    allowed_states: &allowed,
+                    for_write: false,
+                },
+            )?;
+        }
+        Ok(report)
+    }
+
+    fn verify_ordinary_check_readable(&self) -> Result<(), StoreError> {
+        let timeout = Duration::from_millis(self.options.lock_timeout_ms);
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, timeout)?;
+        let binding = crate::move_state::SpaceBinding::Bound {
+            move_id: self.sqlite.pool().bound_move_id().map(str::to_owned),
+            store_db_id: self.sqlite.pool().bound_store_id().map(str::to_owned),
+            memory_db_id: None,
+        };
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            timeout,
+            self.sqlite.pool().limit(),
+            self.move_record_verifier.as_ref(),
+        );
+        crate::move_gate::check_unlocked(
+            &ctx,
+            crate::move_gate::GatePurpose::Reader {
+                binding: Some(&binding),
+                doc_only: true,
+            },
+        )?;
+        Ok(())
+    }
+
+    fn gate_with_shared_lock(
+        &self,
+        purpose: crate::move_gate::GatePurpose<'_>,
+    ) -> Result<(), StoreError> {
+        let timeout = Duration::from_millis(self.options.lock_timeout_ms);
+        let _move_lock = lock_space_shared(&self.space_dir, timeout)?;
+        let ctx = crate::move_gate::GateContext::new(
+            &self.space_dir,
+            &self.space,
+            timeout,
+            self.sqlite.pool().limit(),
+            self.move_record_verifier.as_ref(),
+        );
+        crate::move_gate::check_unlocked(&ctx, purpose)?;
+        Ok(())
+    }
+
+    fn check_inner(&self) -> Result<CheckReport, StoreError> {
+        self.gate_with_shared_lock(crate::move_gate::GatePurpose::AdminRead)?;
+        let mut findings = Vec::new();
+
+        // 1. SQLite integrity + dense revisions + change log agreement.
+        match self.sqlite.integrity_check_for_admin() {
+            Ok(issues) if issues.is_empty() => match check_change_log_consistency(&self.sqlite) {
+                Ok(None) => findings.push(finding_pass(
+                    "store.sqlite",
+                    "SQLite's integrity check passed",
+                )),
+                Ok(Some(problem)) => findings.push(finding_fail(
+                    "store.sqlite",
+                    problem,
+                    "Restore the store from a store-backup.",
+                )),
+                Err(error) => findings.push(finding_fail(
+                    "store.sqlite",
+                    format!("SQLite's change log check failed: {error}"),
+                    "Restore the store from a store-backup.",
+                )),
+            },
+            Ok(issues) => findings.push(finding_fail(
+                "store.sqlite",
+                format!("SQLite reports: {}", issues.join("; ")),
+                "Restore the store from a store-backup.",
+            )),
+            Err(error) => findings.push(finding_fail(
+                "store.sqlite",
+                format!("SQLite's integrity check could not run: {error}"),
+                "Restore the store from a store-backup.",
+            )),
+        }
+
+        // 2. Tantivy index checksums.
+        match self.tantivy.check_for_admin() {
+            Ok(check) if check.damaged.is_empty() => findings.push(finding_pass(
+                "store.index",
+                "every index segment's checksum is valid",
+            )),
+            Ok(check) => findings.push(finding_fail(
+                "store.index",
+                format!(
+                    "the index files {} fail their checksum",
+                    check.damaged.join(", ")
+                ),
+                "The index is derived data: run knowledge-index rebuild=true.",
+            )),
+            Err(error) => findings.push(finding_fail(
+                "store.index",
+                format!("the index cannot be checked: {error}"),
+                "The index is derived data: run knowledge-index rebuild=true.",
+            )),
+        }
+
+        // 3. Access tables.
+        match self.sqlite.access_problems_for_admin() {
+            Ok(problems) if problems.is_empty() => findings.push(finding_pass(
+                "store.access",
+                "every document, record and change has an access token",
+            )),
+            Ok(problems) => findings.push(finding_fail(
+                "store.access",
+                format!("rows without an access token: {}", problems.join(", ")),
+                "Restore the store from a store-backup.",
+            )),
+            Err(error) => findings.push(finding_fail(
+                "store.access",
+                format!("the access tables cannot be read: {error}"),
+                "Restore the store from a store-backup.",
+            )),
+        }
+
+        // 4. Applied revisions vs head.
+        match (
+            self.sqlite.head_for_admin(),
+            self.tantivy.applied_for_admin(),
+            self.sqlite.graph_applied_for_admin(),
+        ) {
+            (Ok(head), Ok(index), Ok(graph)) if index > head || graph > head => {
+                findings.push(finding_fail(
+                    "store.revisions",
+                    format!(
+                        "the index ({index}) or the graph ({graph}) is ahead of the head ({head})"
+                    ),
+                    "Run knowledge-index rebuild=true; if it persists, restore from a store-backup.",
+                ));
+            }
+            (Ok(head), Ok(index), Ok(graph)) if index < head || graph < head => {
+                findings.push(finding_warn(
+                    "store.revisions",
+                    format!(
+                        "the index ({index}) or the graph ({graph}) is behind the head ({head})"
+                    ),
+                    "Run knowledge-index (or knowledge-refresh) to catch up.",
+                ));
+            }
+            (Ok(head), Ok(_), Ok(_)) => findings.push(finding_pass(
+                "store.revisions",
+                format!("the index and the graph reflect the head ({head})"),
+            )),
+            _ => findings.push(finding_fail(
+                "store.revisions",
+                "the head or an applied revision cannot be read",
+                "Run knowledge-index rebuild=true.",
+            )),
+        }
+
+        // 5. Best-effort WAL checkpoint on document store.
+        if let Err(error) = self.sqlite.checkpoint_for_admin() {
+            findings.push(finding_warn(
+                "store.checkpoint",
+                format!("the checkpoint failed: {error}"),
+                "Retry store-check later.",
+            ));
+        }
+
+        // 6. Memory store checks (propagate retryable `Busy` contention rather than turning it
+        // into a false corruption finding).
+        findings.extend(check_memory(&self.memory)?);
+
+        Ok(CheckReport { findings })
+    }
 }
 
 impl StoreAdmin for EmbeddedSpaceAdmin {
     fn show(&self, reader: &ReaderFilter, include_totals: bool) -> Result<SpaceShow, StoreError> {
         umbel_store::blocking::check()?;
-        check_not_retired_space(&self.space_dir)?;
+        let binding = crate::move_state::SpaceBinding::Bound {
+            move_id: self.sqlite.pool().bound_move_id().map(str::to_owned),
+            store_db_id: self.sqlite.pool().bound_store_id().map(str::to_owned),
+            memory_db_id: None,
+        };
+        self.gate_with_shared_lock(crate::move_gate::GatePurpose::Reader {
+            binding: Some(&binding),
+            doc_only: true,
+        })?;
         let info = self.sqlite.info()?;
         let store_id = self.sqlite.store_id()?;
         let head = self.sqlite.head()?;
@@ -218,126 +499,10 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
 
     fn check(&self) -> Result<CheckReport, StoreError> {
         umbel_store::blocking::check()?;
-        check_not_retired_space(&self.space_dir)?;
-        let mut findings = Vec::new();
-
-        // 1. SQLite integrity + dense revisions + change log agreement.
-        match self.sqlite.integrity_check() {
-            Ok(issues) if issues.is_empty() => match check_change_log_consistency(&self.sqlite) {
-                Ok(None) => findings.push(finding_pass(
-                    "store.sqlite",
-                    "SQLite's integrity check passed",
-                )),
-                Ok(Some(problem)) => findings.push(finding_fail(
-                    "store.sqlite",
-                    problem,
-                    "Restore the store from a store-backup.",
-                )),
-                Err(error) => findings.push(finding_fail(
-                    "store.sqlite",
-                    format!("SQLite's change log check failed: {error}"),
-                    "Restore the store from a store-backup.",
-                )),
-            },
-            Ok(issues) => findings.push(finding_fail(
-                "store.sqlite",
-                format!("SQLite reports: {}", issues.join("; ")),
-                "Restore the store from a store-backup.",
-            )),
-            Err(error) => findings.push(finding_fail(
-                "store.sqlite",
-                format!("SQLite's integrity check could not run: {error}"),
-                "Restore the store from a store-backup.",
-            )),
-        }
-
-        // 2. Tantivy index checksums.
-        match self.tantivy.check() {
-            Ok(check) if check.damaged.is_empty() => findings.push(finding_pass(
-                "store.index",
-                "every index segment's checksum is valid",
-            )),
-            Ok(check) => findings.push(finding_fail(
-                "store.index",
-                format!(
-                    "the index files {} fail their checksum",
-                    check.damaged.join(", ")
-                ),
-                "The index is derived data: run knowledge-index rebuild=true.",
-            )),
-            Err(error) => findings.push(finding_fail(
-                "store.index",
-                format!("the index cannot be checked: {error}"),
-                "The index is derived data: run knowledge-index rebuild=true.",
-            )),
-        }
-
-        // 3. Access tables.
-        match self.sqlite.access_problems() {
-            Ok(problems) if problems.is_empty() => findings.push(finding_pass(
-                "store.access",
-                "every document, record and change has an access token",
-            )),
-            Ok(problems) => findings.push(finding_fail(
-                "store.access",
-                format!("rows without an access token: {}", problems.join(", ")),
-                "Restore the store from a store-backup.",
-            )),
-            Err(error) => findings.push(finding_fail(
-                "store.access",
-                format!("the access tables cannot be read: {error}"),
-                "Restore the store from a store-backup.",
-            )),
-        }
-
-        // 4. Applied revisions vs head.
-        match (
-            self.sqlite.head(),
-            self.tantivy.applied(),
-            self.sqlite.applied(),
-        ) {
-            (Ok(head), Ok(index), Ok(graph)) if index > head || graph > head => {
-                findings.push(finding_fail(
-                    "store.revisions",
-                    format!(
-                        "the index ({index}) or the graph ({graph}) is ahead of the head ({head})"
-                    ),
-                    "Run knowledge-index rebuild=true; if it persists, restore from a store-backup.",
-                ));
-            }
-            (Ok(head), Ok(index), Ok(graph)) if index < head || graph < head => {
-                findings.push(finding_warn(
-                    "store.revisions",
-                    format!(
-                        "the index ({index}) or the graph ({graph}) is behind the head ({head})"
-                    ),
-                    "Run knowledge-index (or knowledge-refresh) to catch up.",
-                ));
-            }
-            (Ok(head), Ok(_), Ok(_)) => findings.push(finding_pass(
-                "store.revisions",
-                format!("the index and the graph reflect the head ({head})"),
-            )),
-            _ => findings.push(finding_fail(
-                "store.revisions",
-                "the head or an applied revision cannot be read",
-                "Run knowledge-index rebuild=true.",
-            )),
-        }
-
-        // 5. Best-effort WAL checkpoint on document store.
-        if let Err(error) = self.sqlite.checkpoint() {
-            findings.push(finding_warn(
-                "store.checkpoint",
-                format!("the checkpoint failed: {error}"),
-                "Retry store-check later.",
-            ));
-        }
-
-        // 6. Memory store checks.
-        findings.extend(check_memory(&self.memory));
-
-        Ok(CheckReport { findings })
+        self.verify_ordinary_check_readable()?;
+        let report = self.check_inner()?;
+        self.verify_ordinary_check_readable()?;
+        Ok(report)
     }
 
     fn digest(&self) -> Result<SpaceDigests, StoreError> {
@@ -345,10 +510,14 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
     }
 
     fn snapshot(&self) -> Result<Box<dyn SpaceSnapshot>, StoreError> {
-        Ok(Box::new(EmbeddedSpaceSnapshot::open(
+        Ok(Box::new(EmbeddedSpaceSnapshot::open_bound(
             &self.space_dir,
             &self.space,
             self.options,
+            self.sqlite.pool().bound_move_id(),
+            self.sqlite.pool().bound_store_id(),
+            self.sqlite.pool().limit().cloned(),
+            self.move_record_verifier.clone(),
         )?))
     }
 
@@ -357,55 +526,134 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
         validate_freeze_mark(&mark)?;
         // Before the lock: the roll-forward is a memory write, which takes it shared.
         self.memory.finish_interrupted()?;
-        let _move_lock = lock_space_exclusive(
-            &self.space_dir,
-            Duration::from_millis(self.options.lock_timeout_ms),
-        )?;
-        let space_dir = self.space_dir.clone();
-        let mem_path = space_dir.join(STORE_DIR).join(MEMORY_FILE);
         let timeout = Duration::from_millis(self.options.lock_timeout_ms);
-        self.sqlite.pool().with_raw(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            check_not_retired(&tx, &space_dir)?;
-            if read_meta_frozen(&tx)?.is_some() {
-                return Err(StoreError::Frozen.into());
+        let _move_lock = lock_space_exclusive(&self.space_dir, timeout)?;
+        // Canonical lock order: move.lock -> ConnectionLimit -> SQLite.
+        let _turn = crate::limit::enter(self.sqlite.pool().limit(), timeout)?;
+        let space_dir = self.space_dir.clone();
+        let store_path = space_store_path(&space_dir);
+        let mem_path = space_dir.join(STORE_DIR).join(MEMORY_FILE);
+        let expected_store_id = self.sqlite.pool().bound_store_id();
+        let binding = crate::move_state::SpaceBinding::Bound {
+            move_id: self.sqlite.pool().bound_move_id().map(str::to_owned),
+            store_db_id: expected_store_id.map(str::to_owned),
+            memory_db_id: None,
+        };
+        if !is_file_checked(&store_path)? {
+            let gate_ctx = crate::move_gate::GateContext::new(
+                &space_dir,
+                &self.space,
+                timeout,
+                self.sqlite.pool().limit(),
+                self.move_record_verifier.as_ref(),
+            );
+            crate::move_gate::check_unlocked(
+                &gate_ctx,
+                crate::move_gate::GatePurpose::Writer {
+                    binding: Some(&binding),
+                    allow_import_in_progress: false,
+                    doc_only: true,
+                },
+            )?;
+            return Err(StoreError::Busy);
+        }
+        // Open the CURRENT on-disk `store.sqlite3` by path under `move.lock` (never an old
+        // pooled FD that could still reference an unlinked inode after retire + re-prepare) and
+        // verify `meta.store_id == bound_store_id` (`#220`).
+        let mut conn =
+            crate::connection::connect(&store_path, timeout).map_err(StoreError::from)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        let gate_ctx = crate::move_gate::GateContext::new(
+            &space_dir,
+            &self.space,
+            timeout,
+            self.sqlite.pool().limit(),
+            self.move_record_verifier.as_ref(),
+        )
+        .with_store_conn(&tx);
+        crate::move_gate::check_unlocked(
+            &gate_ctx,
+            crate::move_gate::GatePurpose::Writer {
+                binding: Some(&binding),
+                allow_import_in_progress: false,
+                doc_only: true,
+            },
+        )?;
+        write_meta_frozen(&tx, &mark).map_err(StoreError::from)?;
+        let mut memory_marked = false;
+        if is_file_checked(&mem_path)? {
+            set_memory_frozen(&mem_path, timeout, Some(&mark)).map_err(StoreError::from)?;
+            memory_marked = true;
+        }
+        let finish = write_frozen_file(&space_dir, &mark)
+            .map_err(Fail::Store)
+            .and_then(|()| tx.commit().map_err(Fail::from));
+        if let Err(error) = finish {
+            let _ = remove_frozen_file(&space_dir);
+            if memory_marked {
+                let _ = set_memory_frozen(&mem_path, timeout, None);
             }
-            write_meta_frozen(&tx, &mark)?;
-            let mut memory_marked = false;
-            if mem_path.is_file() {
-                set_memory_frozen(&mem_path, timeout, Some(&mark))?;
-                memory_marked = true;
-            }
-            let finish = write_frozen_file(&space_dir, &mark)
-                .map_err(Fail::Store)
-                .and_then(|()| tx.commit().map_err(Fail::from));
-            if let Err(error) = finish {
-                let _ = remove_frozen_file(&space_dir);
-                if memory_marked {
-                    let _ = set_memory_frozen(&mem_path, timeout, None);
-                }
-                return Err(error);
-            }
-            Ok(())
-        })
+            return Err(StoreError::from(error));
+        }
+        Ok(())
     }
 
     fn thaw(&self) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
-        let _move_lock = lock_space_exclusive(
-            &self.space_dir,
-            Duration::from_millis(self.options.lock_timeout_ms),
-        )?;
-        let space_dir = self.space_dir.clone();
-        let mem_path = space_dir.join(STORE_DIR).join(MEMORY_FILE);
         let timeout = Duration::from_millis(self.options.lock_timeout_ms);
-        self.sqlite.pool().with_raw(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            check_not_retired(&tx, &space_dir)?;
-            delete_meta_frozen(&tx)?;
-            tx.commit()?;
-            Ok(())
-        })?;
+        let _move_lock = lock_space_exclusive(&self.space_dir, timeout)?;
+        // Canonical lock order: move.lock -> ConnectionLimit -> SQLite.
+        let _turn = crate::limit::enter(self.sqlite.pool().limit(), timeout)?;
+        let space_dir = self.space_dir.clone();
+        let store_path = space_store_path(&space_dir);
+        let mem_path = space_dir.join(STORE_DIR).join(MEMORY_FILE);
+        let expected_store_id = self.sqlite.pool().bound_store_id();
+        let binding = crate::move_state::SpaceBinding::Bound {
+            move_id: self.sqlite.pool().bound_move_id().map(str::to_owned),
+            store_db_id: expected_store_id.map(str::to_owned),
+            memory_db_id: None,
+        };
+        if !is_file_checked(&store_path)? {
+            let gate_ctx = crate::move_gate::GateContext::new(
+                &space_dir,
+                &self.space,
+                timeout,
+                self.sqlite.pool().limit(),
+                self.move_record_verifier.as_ref(),
+            );
+            crate::move_gate::check_unlocked(
+                &gate_ctx,
+                crate::move_gate::GatePurpose::Reader {
+                    binding: Some(&binding),
+                    doc_only: true,
+                },
+            )?;
+            return Err(StoreError::Busy);
+        }
+        let mut conn =
+            crate::connection::connect(&store_path, timeout).map_err(StoreError::from)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        let gate_ctx = crate::move_gate::GateContext::new(
+            &space_dir,
+            &self.space,
+            timeout,
+            self.sqlite.pool().limit(),
+            self.move_record_verifier.as_ref(),
+        )
+        .with_store_conn(&tx);
+        crate::move_gate::check_unlocked(
+            &gate_ctx,
+            crate::move_gate::GatePurpose::Reader {
+                binding: Some(&binding),
+                doc_only: true,
+            },
+        )?;
+        delete_meta_frozen(&tx).map_err(StoreError::from)?;
+        tx.commit().map_err(|e| StoreError::from(Fail::Sql(e)))?;
         // Durable decision in store.sqlite3 is now committed; clear sibling marks (any failure or
         // crash here is healed by `sync_freeze_marker` on next open).
         if mem_path.is_file() {
@@ -439,30 +687,11 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
     fn retire(&self, mark: RetiredMark) -> Result<(), StoreError> {
         umbel_store::blocking::check()?;
         validate_retired_mark(&mark)?;
-        let _move_lock = lock_space_exclusive(
-            &self.space_dir,
-            Duration::from_millis(self.options.lock_timeout_ms),
-        )?;
-        let space_dir = self.space_dir.clone();
-        if let Some(existing) = read_moved_file(&space_dir)?
-            && existing.completed
-        {
-            return Err(StoreError::Retired {
-                to: Some(existing.target_backend),
-            });
-        }
-        refuse_links(&space_dir)?;
-        let pending = RetiredMark {
-            completed: false,
-            ..mark
-        };
-        let mem_path = space_dir.join(STORE_DIR).join(MEMORY_FILE);
         let timeout = Duration::from_millis(self.options.lock_timeout_ms);
-
-        // When this process holds no pinning handle (`EmbeddedSpaceSnapshot` or uncommitted
-        // `CheckedWriterSession`), acquire `handle.lock` exclusively BEFORE step 1 so another
-        // process pinning `store.sqlite3` or `index/` causes a clean `Busy` without writing
-        // `moved.json` or destroying keys.
+        let _move_lock = lock_space_exclusive(&self.space_dir, timeout)?;
+        // Canonical lock order: move.lock -> handle.lock -> ConnectionLimit -> SQLite.
+        let space_dir = self.space_dir.clone();
+        refuse_links(&space_dir)?;
         let pre_handle_lock = if crate::move_state::has_live_handle_locks(&space_dir) {
             None
         } else {
@@ -470,35 +699,130 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
                 &space_dir, timeout,
             )?)
         };
+        let _turn = crate::limit::enter(self.sqlite.pool().limit(), timeout)?;
+        let gate_ctx = crate::move_gate::GateContext::new(
+            &space_dir,
+            &self.space,
+            timeout,
+            self.sqlite.pool().limit(),
+            self.move_record_verifier.as_ref(),
+        );
+        let observed = crate::move_gate::observe_unlocked(&gate_ctx)?;
+        match observed {
+            crate::move_gate::MoveState::Retired { mark: existing, .. } if existing.completed => {
+                return Err(StoreError::Retired {
+                    to: Some(existing.target_backend),
+                });
+            }
+            crate::move_gate::MoveState::Retired { mark: existing, .. } => {
+                if existing.move_id != mark.move_id {
+                    return Err(StoreError::Retired {
+                        to: Some(existing.target_backend),
+                    });
+                }
+                self.sqlite.pool().close_idle();
+                self.memory.reset_cached_locked()?;
+                self.tantivy.close();
+                let _ = retire_dir_resume_with_lock(
+                    &space_dir,
+                    &self.space,
+                    self.options,
+                    self.sqlite.pool().limit(),
+                    self.move_record_verifier.as_ref(),
+                    pre_handle_lock,
+                )?;
+                return Ok(());
+            }
+            _ => {}
+        }
 
-        // Step 1: write durable retired mark (completed: false) to store.sqlite3, memory.sqlite3
-        // (if provisioned), AND moved.json BEFORE destroying keys or deleting any file.
-        if space_store_path(&space_dir).is_file() {
-            self.sqlite.pool().with_raw(|conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                write_meta_retired(&tx, &pending)?;
-                tx.commit()?;
-                Ok(())
-            })?;
+        let existing_mf = read_move_file(&space_dir)?;
+        let expected_store_id = self.sqlite.pool().bound_store_id();
+        let live_store_id =
+            read_db_meta_unlocked(&space_dir, DATABASE_FILE, read_store_id)?.flatten();
+        if let Some(expected) = expected_store_id
+            && live_store_id.as_deref() != Some(expected)
+        {
+            return Err(StoreError::Busy);
         }
-        if mem_path.is_file() {
-            set_memory_retired(&mem_path, timeout, &pending).map_err(StoreError::from)?;
-        }
-        write_moved_file(&space_dir, &pending)?;
+        let live_memory_store_id =
+            read_db_meta_unlocked(&space_dir, MEMORY_FILE, read_store_id)?.flatten();
+
+        // Enforce D240 transition and authentication rules BEFORE writing Step 1 (R7 #5 / Opus #1):
+        // - Pre-switch `Copying`/`Verified` targets cannot be retired via standalone `StoreAdmin::retire`
+        //   (no signed `aborted` record is available); return `Busy`.
+        // - `Aborted` targets may only be retired under their own `move_id` with `aborted = true`
+        //   and their authenticated signed `aborted` `moveRecord`.
+        // - `Switched` targets cannot be retired under their own `move_id`; retiring them for a
+        //   distinct `move_id` uses `StandaloneAdminRetire` (`aborted = false`, `move_record = None`).
+        let (mode, aborted, preserved_move_record) = match existing_mf.as_ref() {
+            None => (MoveWriteMode::StandaloneAdminRetire, false, None),
+            Some(mf) if matches!(mf.state, MoveFileState::Copying | MoveFileState::Verified) => {
+                return Err(StoreError::Busy);
+            }
+            Some(mf) if mf.state == MoveFileState::Aborted => {
+                if mf.move_id != mark.move_id {
+                    return Err(StoreError::Busy);
+                }
+                (MoveWriteMode::MoveProtocol, true, mf.move_record.clone())
+            }
+            Some(mf) if mf.state == MoveFileState::Switched => {
+                if mf.move_id == mark.move_id {
+                    return Err(StoreError::Busy);
+                }
+                (MoveWriteMode::StandaloneAdminRetire, false, None)
+            }
+            Some(_) => return Err(StoreError::Busy),
+        };
+
+        // Step 1: validate transition table, authenticate MAC, and atomically publish `move.json`
+        // with `state = "retiring"` through the single transition gate.
+        let retiring_file = MoveFile {
+            version: MOVE_FILE_VERSION,
+            state: MoveFileState::Retiring,
+            move_id: mark.move_id,
+            store_id: live_store_id,
+            memory_store_id: live_memory_store_id,
+            target_backend: Some(mark.target_backend),
+            retired_at: Some(mark.retired_at),
+            aborted,
+            move_record: preserved_move_record,
+        };
+        commit_move_file_transition(
+            &space_dir,
+            &self.space,
+            &retiring_file,
+            mode,
+            self.move_record_verifier.as_ref(),
+            timeout,
+        )?;
         points::crash("retire-mark");
 
         // Drop cached handles on this admin's stores before step 3 removes files.
         self.sqlite.pool().close_idle();
-        self.memory.reset_cached();
+        self.memory.reset_cached_locked()?;
         self.tantivy.close();
 
-        // Steps 2–4: destroy keys, remove data files, mark completed.
-        finish_retire_steps(&space_dir, &pending, self.options, pre_handle_lock)
+        // Steps 2–4: destroy keys, remove data files, mark `retired`.
+        finish_retire_steps(
+            &space_dir,
+            &self.space,
+            &retiring_file,
+            self.options,
+            pre_handle_lock,
+            self.move_record_verifier.as_ref(),
+        )
     }
 
     fn retire_resume(&self) -> Result<bool, StoreError> {
         umbel_store::blocking::check()?;
-        retire_dir_resume(&self.space_dir, self.options)
+        retire_dir_resume(
+            &self.space_dir,
+            &self.space,
+            self.options,
+            self.sqlite.pool().limit(),
+            self.move_record_verifier.as_ref(),
+        )
     }
 
     fn keys(&self) -> Result<Box<dyn KeyAdmin>, StoreError> {
@@ -514,7 +838,6 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
         limit: u32,
     ) -> Result<Vec<MemoryChangeTrace>, StoreError> {
         umbel_store::blocking::check()?;
-        check_not_retired_space(&self.space_dir)?;
         Ok(self
             .memory
             .change_traces(after, limit)?
@@ -524,89 +847,237 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
     }
 }
 
-/// Roll an unfinished retire forward for `space_dir` (steps 2–4). Returns `true` if an unfinished
-/// retire existed and was completed, `false` otherwise.
-///
-/// The decision to retire is the mark retire writes first, read from the first database that has
-/// its schema: `store.sqlite3`'s `meta`, or `memory.sqlite3`'s once step 3 has deleted that file
-/// (a database without its schema, a provision cut short, records nothing). Nothing is destroyed
-/// on `moved.json` alone: a pending `moved.json` beside a store that recorded no retirement, or
-/// another move's, is refused as `Corrupt` and the store is left as it is.
+/// Roll an unfinished `retiring` or `aborted` `move.json` forward for `space_dir` (steps 2–4,
+/// D240). Returns `true` if an unfinished retirement or abort was completed, `false` otherwise.
 pub(crate) fn retire_dir_resume(
     space_dir: &Path,
+    space: &str,
     options: StoreOptions,
+    limit: Option<&crate::ConnectionLimit>,
+    verifier: Option<&crate::MoveRecordVerifier>,
 ) -> Result<bool, StoreError> {
     let _move_lock =
         lock_space_exclusive(space_dir, Duration::from_millis(options.lock_timeout_ms))?;
-    let file_mark = read_moved_file(space_dir)?;
-    if file_mark.as_ref().is_some_and(|mark| mark.completed) {
-        return Ok(false);
-    }
-    let store_db = space_store_path(space_dir);
-    let mem_path = space_dir.join(STORE_DIR).join(MEMORY_FILE);
-    // The first database that has its schema decides; one without (a provision cut short
-    // before its schema committed) holds nothing and records nothing.
-    let mut recorded = None;
-    for db in [&store_db, &mem_path] {
-        if db.is_file()
-            && let Some(decision) = read_retired_mark(db)?
-        {
-            recorded = Some(decision);
-            break;
-        }
-    }
-    let recorded_somewhere = recorded.is_some();
-    let decision = recorded.flatten();
-    let mark = match (file_mark, decision) {
-        (None, None) => return Ok(false),
-        (Some(file), Some(decided)) if file.move_id != decided.move_id => {
-            return Err(StoreError::Corrupt(
-                "moved.json names another move than the store's recorded retirement".to_owned(),
-            ));
-        }
-        (_, Some(decided)) => decided,
-        (Some(_), None) if recorded_somewhere => {
-            return Err(StoreError::Corrupt(
-                "moved.json names a retirement this store never recorded".to_owned(),
-            ));
-        }
-        // Neither database records anything: both are gone, or what is left has no schema.
-        // Step 3 had begun (or nothing was ever stored), so the rest is finished from the file.
-        (Some(file), None) => file,
-    };
-    let pending = RetiredMark {
-        completed: false,
-        ..mark
-    };
-    write_moved_file(space_dir, &pending)?;
-    finish_retire_steps(space_dir, &pending, options, None)?;
-    Ok(true)
+    retire_dir_resume_locked(space_dir, space, options, limit, verifier)
 }
 
-/// `meta.move_retired` of the SQLite database at `path`, read-only: `None` when it has no `meta`
-/// table (no schema), `Some(None)` when its `meta` records no retirement.
-fn read_retired_mark(path: &Path) -> Result<Option<Option<RetiredMark>>, StoreError> {
+pub(crate) fn retire_dir_resume_locked(
+    space_dir: &Path,
+    space: &str,
+    options: StoreOptions,
+    limit: Option<&crate::ConnectionLimit>,
+    verifier: Option<&crate::MoveRecordVerifier>,
+) -> Result<bool, StoreError> {
+    retire_dir_resume_with_lock(space_dir, space, options, limit, verifier, None)
+}
+
+pub(crate) fn retire_dir_resume_with_lock(
+    space_dir: &Path,
+    space: &str,
+    options: StoreOptions,
+    limit: Option<&crate::ConnectionLimit>,
+    verifier: Option<&crate::MoveRecordVerifier>,
+    pre_handle_lock: Option<crate::move_state::SpaceHandleLock>,
+) -> Result<bool, StoreError> {
+    let timeout = Duration::from_millis(options.lock_timeout_ms);
+    let Some(mf) = read_move_file(space_dir)? else {
+        return Ok(false);
+    };
+    match mf.state {
+        MoveFileState::Copying | MoveFileState::Verified | MoveFileState::Switched => Ok(false),
+        MoveFileState::Retired => {
+            // D240 post-rename observer durability barrier + completed retirement check.
+            ensure_move_file_durable(space_dir)?;
+            let _ = crate::move_gate::authenticate_retirement_move_file(space, &mf, verifier)?;
+            let store_dir = space_dir.join(STORE_DIR);
+            if symlink_exists_checked(&store_dir.join(DATABASE_FILE))?
+                || symlink_exists_checked(&store_dir.join(MEMORY_FILE))?
+                || symlink_exists_checked(&store_dir.join(KEYS_FILE))?
+            {
+                return Err(StoreError::Corrupt(
+                    "completed move.json retirement has surviving store files".to_owned(),
+                ));
+            }
+            Ok(false)
+        }
+        MoveFileState::Aborted => {
+            // D240: roll `aborted` forward -> `retiring { aborted: true }` -> steps 2–4 -> `retired`.
+            ensure_move_file_durable(space_dir)?;
+            let _ = crate::move_gate::authenticate_target_move_file(space, &mf, verifier)?;
+            refuse_links(space_dir)?;
+            let _turn = crate::limit::enter(limit, timeout)?;
+            verify_surviving_db_bindings(
+                space_dir,
+                mf.store_id.as_deref(),
+                mf.memory_store_id.as_deref(),
+                true,
+            )?;
+            let live_mem_id =
+                read_db_meta_unlocked(space_dir, MEMORY_FILE, read_store_id)?.flatten();
+            let raw = mf.move_record.as_deref().ok_or_else(|| {
+                StoreError::Corrupt("aborted move.json missing signed moveRecord".to_owned())
+            })?;
+            let val: serde_json::Value = serde_json::from_str(raw)
+                .map_err(|e| StoreError::Corrupt(format!("aborted moveRecord malformed: {e}")))?;
+            let target_backend = val
+                .get("from")
+                .and_then(|f| f.get("backend"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("embedded")
+                .to_owned();
+            let retired_at = val
+                .get("retiredAt")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| val.get("copiedAt").and_then(serde_json::Value::as_str))
+                .or_else(|| val.get("frozenAt").and_then(serde_json::Value::as_str))
+                .filter(|s| !s.is_empty())
+                .unwrap_or("1970-01-01T00:00:00.000Z")
+                .to_owned();
+            let retiring = MoveFile {
+                version: MOVE_FILE_VERSION,
+                state: MoveFileState::Retiring,
+                move_id: mf.move_id,
+                store_id: mf.store_id,
+                memory_store_id: mf.memory_store_id.or(live_mem_id),
+                target_backend: Some(target_backend),
+                retired_at: Some(retired_at),
+                aborted: true,
+                move_record: mf.move_record,
+            };
+            // Acquire `handle.lock` before writing `retiring` if not already held.
+            crate::move_state::close_space_handles(space_dir);
+            let handle_lock = match pre_handle_lock {
+                Some(lock) => lock,
+                None => crate::move_state::lock_handle_exclusive(space_dir, timeout)?,
+            };
+            commit_move_file_transition(
+                space_dir,
+                space,
+                &retiring,
+                MoveWriteMode::MoveProtocol,
+                verifier,
+                timeout,
+            )?;
+            points::crash("retire-mark");
+            finish_retire_steps(
+                space_dir,
+                space,
+                &retiring,
+                options,
+                Some(handle_lock),
+                verifier,
+            )?;
+            Ok(true)
+        }
+        MoveFileState::Retiring => {
+            // D240 post-rename observer durability barrier before any destructive step.
+            ensure_move_file_durable(space_dir)?;
+            let _ = crate::move_gate::authenticate_retirement_move_file(space, &mf, verifier)?;
+            refuse_links(space_dir)?;
+            let _turn = crate::limit::enter(limit, timeout)?;
+            verify_surviving_db_bindings(
+                space_dir,
+                mf.store_id.as_deref(),
+                mf.memory_store_id.as_deref(),
+                false,
+            )?;
+            finish_retire_steps(space_dir, space, &mf, options, pre_handle_lock, verifier)?;
+            Ok(true)
+        }
+    }
+}
+
+/// Verify that any surviving provisioned `store.sqlite3` or `memory.sqlite3` matches the
+/// `storeId` / `memoryStoreId` recorded in `move.json` before roll-forward destroys keys or
+/// unlinks files (D240). A disposable schema-less `memory.sqlite3` placeholder (`user_version == 0`
+/// with zero user objects) has no `meta` table and is allowed to be removed.
+fn verify_surviving_db_bindings(
+    space_dir: &Path,
+    expected_store_id: Option<&str>,
+    expected_mem_id: Option<&str>,
+    allow_unstamped_memory: bool,
+) -> Result<(), StoreError> {
+    let store_db = space_store_path(space_dir);
+    if is_file_checked(&store_db)?
+        && let Some(live_sid) = read_db_meta_unlocked(space_dir, DATABASE_FILE, read_store_id)?
+    {
+        match (expected_store_id, live_sid.as_deref()) {
+            (Some(expected), Some(actual)) if expected == actual => {}
+            (None, _) => {
+                return Err(StoreError::Corrupt(
+                    "move.json names a retirement without a storeId beside an intact store.sqlite3"
+                        .to_owned(),
+                ));
+            }
+            _ => {
+                return Err(StoreError::Corrupt(
+                    "move.json storeId disagrees with surviving store.sqlite3".to_owned(),
+                ));
+            }
+        }
+    }
+    let mem_db = space_dir.join(STORE_DIR).join(MEMORY_FILE);
+    if is_file_checked(&mem_db)? {
+        match read_db_meta_unlocked(space_dir, MEMORY_FILE, read_store_id)? {
+            Some(live_msid) => match (expected_mem_id, live_msid.as_deref()) {
+                (Some(expected), Some(actual)) if expected == actual => {}
+                (None, _) if allow_unstamped_memory => {}
+                (None, _) => {
+                    return Err(StoreError::Corrupt(
+                        "move.json names a retirement without a memoryStoreId beside an intact memory.sqlite3"
+                            .to_owned(),
+                    ));
+                }
+                _ => {
+                    return Err(StoreError::Corrupt(
+                        "move.json memoryStoreId disagrees with surviving memory.sqlite3"
+                            .to_owned(),
+                    ));
+                }
+            },
+            None => {
+                // Schema-less `memory.sqlite3` without a `meta` table: allow cleanup only when
+                // it is a disposable placeholder (`user_version == 0` and zero user objects).
+                if !is_disposable_schemaless_db(&mem_db)? {
+                    return Err(StoreError::Corrupt(
+                        "surviving memory.sqlite3 lacks meta table but is not an empty placeholder"
+                            .to_owned(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `db_path` is a disposable schema-less SQLite placeholder (`user_version == 0` with zero
+/// non-`sqlite_*` objects).
+pub(crate) fn is_disposable_schemaless_db(db_path: &Path) -> Result<bool, StoreError> {
     let conn = Connection::open_with_flags(
-        path,
+        db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    let has_meta: bool = conn
+    let user_version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    if user_version != 0 {
+        return Ok(false);
+    }
+    let has_objects: bool = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*')",
             [],
-            |row| row.get(0),
+            |r| r.get(0),
         )
         .map_err(|e| StoreError::from(Fail::Sql(e)))?;
-    if !has_meta {
-        return Ok(None);
-    }
-    read_meta_retired(&conn).map(Some).map_err(StoreError::from)
+    Ok(!has_objects)
 }
 
 /// Refuse to destroy or mark through a symbolic link: the store directory, the index directory,
 /// the key file and both databases must be the space's own, so retire never deletes or rewrites outside it.
-fn refuse_links(space_dir: &Path) -> Result<(), StoreError> {
+pub(crate) fn refuse_links(space_dir: &Path) -> Result<(), StoreError> {
     let store_dir = space_dir.join(STORE_DIR);
     for path in [
         store_dir.clone(),
@@ -630,26 +1101,25 @@ fn refuse_links(space_dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Steps 2–4 of section 6.3 retirement:
+/// Steps 2–4 of section 6.3 retirement (D240):
 /// 2. Destroy all live keys in `memory.keys` under `synchronous=EXTRA`, `secure_delete=ON`.
 /// 3. Delete all store-owned files under `store/` (including SQLite databases, WAL/SHM, keyfile,
-///    and pre-migration copies), `index/`, and `frozen.json`, syncing directories durably.
-/// 4. Atomically rewrite `moved.json` with `completed: true`.
-fn finish_retire_steps(
+///    and pre-migration copies), `index/`, `frozen.json`, and orphan `.move.json.*.tmp` files,
+///    syncing directories durably. NEVER unlinks `move.lock` or `handle.lock`.
+/// 4. Atomically rewrite `move.json` with `state = "retired"`.
+pub(crate) fn finish_retire_steps(
     space_dir: &Path,
-    mark: &RetiredMark,
+    space: &str,
+    retiring: &MoveFile,
     options: StoreOptions,
     pre_handle_lock: Option<crate::move_state::SpaceHandleLock>,
+    verifier: Option<&crate::MoveRecordVerifier>,
 ) -> Result<(), StoreError> {
     let store_dir = space_dir.join(STORE_DIR);
     let keys_path = store_dir.join(KEYS_FILE);
     let timeout = Duration::from_millis(options.lock_timeout_ms);
     refuse_links(space_dir)?;
 
-    // Release any open same-process Tantivy, index-writer, or snapshot handles under this space
-    // BEFORE waiting on `handle.lock` and before step 2 destroys keys, so same-process handles
-    // release their locks cleanly and any other process's live snapshot/writer fails with `Busy`
-    // before key destruction or Windows sharing violations (os error 32).
     crate::move_state::close_space_handles(space_dir);
     let _handle_lock = match pre_handle_lock {
         Some(lock) => lock,
@@ -662,10 +1132,8 @@ fn finish_retire_steps(
     }
     points::crash("retire-keys");
 
-    // Step 3: remove every store-owned file in `store/` (including pre-migration copies and
-    // WAL/SHM/journal siblings) and `index/`, leaving `moved.json` intact. The two databases'
-    // main files go first: step 1's marks may live in their `-wal`, so while a main file exists
-    // its log does too, and a crash part-way leaves a database that still records the decision.
+    // Step 3: remove every store-owned file in `store/` and `index/`, leaving `move.json`,
+    // `move.lock`, and `handle.lock` intact.
     remove_if_exists(&store_dir.join(DATABASE_FILE))?;
     remove_if_exists(&store_dir.join(MEMORY_FILE))?;
     if store_dir.is_dir() {
@@ -679,8 +1147,6 @@ fn finish_retire_steps(
             let entry =
                 entry.map_err(|e| StoreError::Io(format!("{}: {e}", store_dir.display())))?;
             let path = entry.path();
-            // `file_type` does not follow links: a link inside `store/` is removed, never its
-            // target, and `remove_dir_all` does not follow the links inside a directory.
             let is_dir = entry
                 .file_type()
                 .map_err(|e| StoreError::Io(format!("{}: {e}", path.display())))?
@@ -692,6 +1158,8 @@ fn finish_retire_steps(
                 remove_if_exists(&path)?;
             }
         }
+        std::fs::remove_dir(&store_dir)
+            .map_err(|e| StoreError::Io(format!("{}: {e}", store_dir.display())))?;
     }
     let index_dir = space_dir.join("index");
     if index_dir.exists() {
@@ -699,30 +1167,62 @@ fn finish_retire_steps(
             .map_err(|e| StoreError::Io(format!("{}: {e}", index_dir.display())))?;
     }
     remove_frozen_file(space_dir)?;
-    if store_dir.is_dir() {
-        sync_dir(&store_dir)
-            .map_err(|e| StoreError::Io(format!("{}: {e}", store_dir.display())))?;
-    }
+    cleanup_orphan_move_temps(space_dir);
     sync_dir(space_dir).map_err(|e| StoreError::Io(format!("{}: {e}", space_dir.display())))?;
+    points::crash("retire-delete");
 
-    // Step 4: rewrite moved.json with completed = true.
-    let done = RetiredMark {
-        completed: true,
-        ..mark.clone()
+    // Step 4: atomically rewrite `move.json` with `state = "retired"` through the single
+    // transition gate.
+    let done = MoveFile {
+        state: MoveFileState::Retired,
+        ..retiring.clone()
     };
-    write_moved_file(space_dir, &done)?;
+    let mode = if retiring.move_record.is_some() {
+        MoveWriteMode::MoveProtocol
+    } else {
+        MoveWriteMode::StandaloneAdminRetire
+    };
+    commit_move_file_transition(space_dir, space, &done, mode, verifier, timeout)?;
     Ok(())
 }
 
-/// Whether `space_dir` has no stored data (no docs/records/changes/graph and no memory rows).
+/// Check whether `path` is a regular file, propagating any metadata error other than `NotFound`
+/// (such as `PermissionDenied` on an unreadable `store/` directory, `#222`).
+pub(crate) fn is_file_checked(path: &Path) -> Result<bool, StoreError> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(meta.is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(StoreError::Io(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Check whether `path` exists (without following symlinks), propagating any metadata error other
+/// than `NotFound` (`#222`).
+pub(crate) fn symlink_exists_checked(path: &Path) -> Result<bool, StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(StoreError::Io(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Whether `space_dir` has no stored data (no docs/records/changes/graph, no memory rows, and no
+/// pre-existing `store/memory.keys` file). Propagates non-`NotFound` metadata errors (`#222`).
 pub(crate) fn is_space_empty(space_dir: &Path) -> Result<bool, StoreError> {
     let store_dir = space_dir.join(STORE_DIR);
     let mem_path = store_dir.join(MEMORY_FILE);
-    if mem_path.is_file() && !is_memory_empty(&mem_path, StoreOptions::default())? {
+    if is_file_checked(&mem_path)? && !is_memory_empty_for_move(&mem_path, StoreOptions::default())?
+    {
+        return Ok(false);
+    }
+    // Reject any pre-existing `store/memory.keys` (even when `memory.sqlite3` is absent): archive
+    // import refuses to overwrite an existing key file, and `prepare` Step 0 must never damage an
+    // initialized empty `memory.sqlite3` + `memory.keys` pair (D240).
+    if symlink_exists_checked(&store_dir.join(KEYS_FILE))? {
         return Ok(false);
     }
     let db = store_dir.join(DATABASE_FILE);
-    if db.is_file() {
+    if is_file_checked(&db)? {
         let conn = Connection::open_with_flags(
             &db,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -736,220 +1236,16 @@ pub(crate) fn is_space_empty(space_dir: &Path) -> Result<bool, StoreError> {
             )
             .map_err(|e| StoreError::from(Fail::Sql(e)))?;
         if has_meta {
-            if read_meta_retired(&conn)
-                .map_err(StoreError::from)?
-                .is_some()
-            {
-                return Ok(false);
-            }
+            check_no_legacy_meta_keys(&conn).map_err(StoreError::from)?;
             if !is_store_tx_empty(&conn).map_err(StoreError::from)? {
                 return Ok(false);
             }
         }
     }
-    Ok(true)
+    crate::index::TantivyIndex::is_empty_unlocked(space_dir, StoreOptions::default())
 }
 
-fn check_change_log_consistency(sqlite: &SqliteStore) -> Result<Option<String>, StoreError> {
-    sqlite.pool().with(|conn| {
-        let (count, min_rev, max_rev): (i64, Option<i64>, Option<i64>) = conn.query_row(
-            "SELECT COUNT(*), MIN(rev), MAX(rev) FROM changes",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        if count > 0 && (min_rev != Some(1) || max_rev != Some(count)) {
-            return Ok(Some(format!(
-                "change revisions are not dense 1..={count} (min={min_rev:?}, max={max_rev:?})"
-            )));
-        }
-        let max = max_rev.unwrap_or(0);
-        let ahead_doc: Option<String> = rusqlite::OptionalExtension::optional(conn.query_row(
-            "SELECT doc FROM documents WHERE rev > ?1 LIMIT 1",
-            [max],
-            |r| r.get(0),
-        ))?;
-        if let Some(doc) = ahead_doc {
-            return Ok(Some(format!(
-                "document `{doc}` has revision past change log head ({max})"
-            )));
-        }
-        let missing_change: Option<String> =
-            rusqlite::OptionalExtension::optional(conn.query_row(
-                "SELECT d.doc FROM documents d WHERE NOT EXISTS
-             (SELECT 1 FROM changes c WHERE c.rev = d.rev AND c.target = d.doc) LIMIT 1",
-                [],
-                |r| r.get(0),
-            ))?;
-        if let Some(doc) = missing_change {
-            return Ok(Some(format!(
-                "document `{doc}` has no matching change log entry at its revision"
-            )));
-        }
-        // The put that wrote a document's revision logged its content hash, and the write of a
-        // record its body's: a log entry that names another hash is not the change it records.
-        let wrong_hash: Option<String> = rusqlite::OptionalExtension::optional(conn.query_row(
-            "SELECT d.doc FROM documents d JOIN changes c ON c.rev = d.rev AND c.target = d.doc
-             WHERE c.kind <> 'put' OR c.content_hash IS NOT d.content_hash
-             UNION ALL
-             SELECT r.ns || '/' || r.kind || '/' || r.id FROM records r
-             JOIN changes c ON c.rev = r.rev AND c.target = r.ns || '/' || r.kind || '/' || r.id
-             WHERE c.kind <> 'record' OR c.content_hash IS NOT r.content_hash
-             LIMIT 1",
-            [],
-            |r| r.get(0),
-        ))?;
-        if let Some(target) = wrong_hash {
-            return Ok(Some(format!(
-                "`{target}`'s change log entry at its revision names another content hash"
-            )));
-        }
-        Ok(None)
-    })
-}
-
-fn check_memory(memory: &SqliteMemoryStore) -> Vec<CheckFinding> {
-    let mut out = Vec::new();
-    let checkpoint = memory.checkpoint();
-    let check = match memory.check() {
-        Ok(check) => check,
-        Err(StoreError::NotProvisioned) => {
-            out.push(finding_pass(
-                "store.memory",
-                "the memory store is not provisioned: nothing has been written to it",
-            ));
-            return out;
-        }
-        Err(StoreError::KeysMissing) => {
-            out.push(finding_fail(
-                "store.memory_keys",
-                "MEMORY_KEYS_MISSING: memory.keys does not exist beside memory.sqlite3",
-                "Restore memory.keys from your own backup; or, to start empty, stop every process using the space and remove memory.sqlite3 with its -wal and -shm, which loses all memory.",
-            ));
-            return out;
-        }
-        Err(StoreError::KeysMismatch) => {
-            out.push(finding_fail(
-                "store.memory_keys",
-                "MEMORY_KEYS_MISMATCH: memory.keys does not belong to memory.sqlite3",
-                "Put back the memory.keys that belongs to this memory.sqlite3; or restore memory.sqlite3. Never remove either file while you want its memory.",
-            ));
-            return out;
-        }
-        Err(error) => {
-            out.push(finding_fail(
-                "store.memory",
-                format!("the memory store cannot be checked: {error}"),
-                "Restore memory.sqlite3 from a store-backup, beside its memory.keys.",
-            ));
-            return out;
-        }
-    };
-    out.push(if check.integrity.is_empty() {
-        finding_pass(
-            "store.memory",
-            "SQLite's integrity check of memory.sqlite3 passed",
-        )
-    } else {
-        finding_fail(
-            "store.memory",
-            format!(
-                "SQLite reports on memory.sqlite3: {}",
-                check.integrity.join("; ")
-            ),
-            "Restore memory.sqlite3 from a store-backup, beside its memory.keys.",
-        )
-    });
-    out.push(if check.keys_integrity.is_empty() {
-        finding_pass(
-            "store.memory_keys",
-            format!(
-                "memory.keys belongs to this database and passes its integrity check; {} orphan key(s), {} unsettled marker(s)",
-                check.orphans, check.unsettled
-            ),
-        )
-    } else {
-        finding_fail(
-            "store.memory_keys",
-            format!("SQLite reports on memory.keys: {}", check.keys_integrity.join("; ")),
-            "Restore memory.keys from your own backup.",
-        )
-    });
-    let counts_agree = check.indexed == check.derived && check.indexed == check.fts_rows;
-    out.push(match (&check.fts, counts_agree) {
-        (None, true) => finding_pass(
-            "store.memory_index",
-            format!(
-                "the lexical lane holds the {} indexed record(s)",
-                check.indexed
-            ),
-        ),
-        (Some(error), _) => finding_fail(
-            "store.memory_index",
-            format!("FTS5's integrity check fails: {error}"),
-            "Run memory-reindex: the lexical lane is rebuilt from the sealed records.",
-        ),
-        (None, false) => finding_fail(
-            "store.memory_index",
-            format!(
-                "indexed records ({}), derived rows ({}) and index rows ({}) differ",
-                check.indexed, check.derived, check.fts_rows
-            ),
-            "Run memory-reindex: the lexical lane is rebuilt from the sealed records.",
-        ),
-    });
-    out.push(if check.access.is_empty() {
-        finding_pass(
-            "store.memory_access",
-            "every memory record and change has an access token",
-        )
-    } else {
-        finding_fail(
-            "store.memory_access",
-            format!("rows without an access token: {}", check.access.join(", ")),
-            "Restore memory.sqlite3 from a store-backup.",
-        )
-    });
-    let unreadable = check.absent.len() + check.seal_invalid.len();
-    out.push(if unreadable > 0 || !check.not_indexed.is_empty() {
-        finding_fail(
-            "store.memory_rows",
-            format!(
-                "records that do not open: {} with no key entry (MEMORY_KEY_ABSENT), {} whose seal fails (MEMORY_SEAL_INVALID), {} not indexed",
-                check.absent.len(),
-                check.seal_invalid.len(),
-                check.not_indexed.len()
-            ),
-            "Restore memory.keys from your own backup, or forget the records that do not open.",
-        )
-    } else if !check.marked.is_empty() {
-        finding_warn(
-            "store.memory_rows",
-            format!(
-                "{} record(s) whose key was destroyed still have rows: a file-level copy was put back",
-                check.marked.len()
-            ),
-            "Run memory-reindex, which removes them and their plaintext index rows.",
-        )
-    } else if check.unsettled > 0 {
-        finding_warn(
-            "store.memory_rows",
-            format!("{} erasure(s) have not finished their checkpoint", check.unsettled),
-            "Close the processes holding the space and run store-check again; the next memory write retries too.",
-        )
-    } else {
-        finding_pass("store.memory_rows", "every memory record opens under its key")
-    });
-    if let Err(error) = checkpoint {
-        out.push(finding_warn(
-            "store.memory_checkpoint",
-            format!("the memory checkpoint failed: {error}"),
-            "Retry store-check later.",
-        ));
-    }
-    out
-}
-
-fn set_memory_frozen(
+pub(crate) fn set_memory_frozen(
     mem_path: &Path,
     timeout: Duration,
     mark: Option<&FreezeMark>,
@@ -966,21 +1262,6 @@ fn set_memory_frozen(
             Some(m) => write_meta_frozen(&tx, m)?,
             None => delete_meta_frozen(&tx)?,
         }
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-fn set_memory_retired(mem_path: &Path, timeout: Duration, mark: &RetiredMark) -> Result<(), Fail> {
-    let mut conn = crate::memory::pool::connect(mem_path, timeout)?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let has_meta: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
-        [],
-        |r| r.get(0),
-    )?;
-    if has_meta {
-        write_meta_retired(&tx, mark)?;
     }
     tx.commit()?;
     Ok(())
@@ -1003,38 +1284,11 @@ fn validate_freeze_mark(mark: &FreezeMark) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn validate_retired_mark(mark: &RetiredMark) -> Result<(), StoreError> {
+pub(crate) fn validate_retired_mark(mark: &RetiredMark) -> Result<(), StoreError> {
     if mark.move_id.is_empty() || mark.target_backend.is_empty() || mark.retired_at.is_empty() {
         return Err(StoreError::invalid(
             "retired mark requires non-empty moveId, targetBackend and retiredAt",
         ));
     }
     Ok(())
-}
-
-fn finding_pass(id: &str, message: impl Into<String>) -> CheckFinding {
-    CheckFinding {
-        id: id.to_owned(),
-        severity: CheckSeverity::Pass,
-        message: message.into(),
-        suggestion: None,
-    }
-}
-
-fn finding_warn(id: &str, message: impl Into<String>, suggestion: &str) -> CheckFinding {
-    CheckFinding {
-        id: id.to_owned(),
-        severity: CheckSeverity::Warn,
-        message: message.into(),
-        suggestion: Some(suggestion.to_owned()),
-    }
-}
-
-fn finding_fail(id: &str, message: impl Into<String>, suggestion: &str) -> CheckFinding {
-    CheckFinding {
-        id: id.to_owned(),
-        severity: CheckSeverity::Fail,
-        message: message.into(),
-        suggestion: Some(suggestion.to_owned()),
-    }
 }

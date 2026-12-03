@@ -10,9 +10,14 @@
 //! section 3.1). The feature `store` (default) builds a space's stores and the SQLite state
 //! stores; `sqlite` alone builds the SQLite state stores without a space's; with no feature the
 //! crate holds the key and cursor files only, which every host build uses.
+//!
+//! **Canonical lock order (D204):** every operation across this crate acquires locks in the strict
+//! order `move.lock -> ConnectionLimit -> SQLite`, and every open/read/write crosses `move_gate`.
 
 #[cfg(feature = "store")]
 mod admin;
+#[cfg(feature = "store")]
+mod admin_check;
 #[cfg(feature = "store")]
 mod archive;
 #[cfg(feature = "store")]
@@ -40,7 +45,15 @@ mod memory;
 #[cfg(feature = "sqlite")]
 mod migration_copy;
 #[cfg(feature = "store")]
+mod move_aux;
+#[cfg(feature = "store")]
+mod move_gate;
+#[cfg(feature = "store")]
+mod move_retire;
+#[cfg(feature = "store")]
 mod move_state;
+#[cfg(feature = "store")]
+mod move_target;
 #[cfg(feature = "store")]
 mod readable_graph;
 #[cfg(feature = "store")]
@@ -60,7 +73,7 @@ use umbel_store::StoreError;
 #[cfg(feature = "store")]
 pub use admin::EmbeddedSpaceAdmin;
 #[cfg(feature = "store")]
-pub use backend::{EmbeddedBackend, EmbeddedSpace};
+pub use backend::{EmbeddedBackend, EmbeddedSpace, MoveRecordVerifier};
 #[cfg(feature = "store")]
 pub use connection::StoreOptions;
 #[cfg(feature = "store")]
@@ -82,7 +95,25 @@ pub use memory::{
 };
 
 #[cfg(feature = "store")]
-pub use archive::{EmbeddedImportReport, is_space_empty_readonly};
+pub use archive::{EmbeddedImportReport, is_space_empty_readonly, is_space_empty_readonly_with};
+#[cfg(feature = "store")]
+pub use move_aux::{export_embedded_move_aux, import_embedded_move_aux_for_move};
+#[cfg(feature = "store")]
+pub use move_retire::{
+    resume_embedded_retire, retire_embedded_space_dir_with_record, thaw_embedded_space_dir_checked,
+};
+#[cfg(feature = "store")]
+pub use move_state::{SpaceBackupGuard, lock_space_for_backup};
+#[cfg(feature = "store")]
+pub use move_target::{
+    EmbeddedMoveState, compute_embedded_move_content_digest, inspect_embedded_move_state,
+    inspect_embedded_move_state_with_limit, prepare_embedded_move_target,
+    prepare_embedded_move_target_with, read_embedded_graph_applied,
+    read_embedded_memory_store_id_fast, read_embedded_store_binding_fast,
+    read_embedded_store_id_fast, set_embedded_graph_applied_for_move,
+    transition_embedded_move_record_cas, transition_embedded_move_record_cas_with,
+    verify_embedded_copying_target,
+};
 
 /// Generate a fresh 128-bit random hex `store_id` for a newly created embedded `memory.keys`
 /// (e.g. when restoring a PostgreSQL archive into an embedded space).
@@ -191,13 +222,69 @@ impl SqliteStore {
     ///
     /// # Errors
     /// As [`Self::open`], and `Busy` when no turn comes within the lock timeout.
+    /// Open (creating when new) the store of `space` under `space_dir`, crossing `move_gate`
+    /// (`GatePurpose::Open`) under `move.lock -> ConnectionLimit -> SQLite`.
+    ///
+    /// # Errors
+    /// `Busy`, `Retired`, `Unavailable`, `Corrupt`, `VersionUnsupported`, or `Io`.
     pub fn open_with_limit(
         space_dir: &Path,
         space: &str,
         options: StoreOptions,
         limit: ConnectionLimit,
     ) -> Result<Self, StoreError> {
-        Self::open_with(space_dir, space, options, Some(limit))
+        Self::open_internal(
+            space_dir,
+            space,
+            options,
+            Some(limit),
+            None,
+            move_gate::GatePurpose::Open,
+            false,
+        )
+    }
+
+    /// Explicit administrative open that authenticates pre-switch move targets (`copying`,
+    /// `verified`, `aborted`) through `move_gate` (`GatePurpose::AdminOpen`).
+    ///
+    /// # Errors
+    /// `Busy`, `Retired`, `Unavailable`, `Corrupt`, `VersionUnsupported`, or `Io`.
+    pub fn open_for_move_admin(
+        space_dir: &Path,
+        space: &str,
+        options: StoreOptions,
+        limit: Option<ConnectionLimit>,
+        verifier: Option<MoveRecordVerifier>,
+    ) -> Result<Self, StoreError> {
+        Self::open_internal(
+            space_dir,
+            space,
+            options,
+            limit,
+            verifier,
+            move_gate::GatePurpose::AdminOpen,
+            false,
+        )
+    }
+
+    /// Open while the caller already holds `move.lock` shared and any `ConnectionLimit` turn.
+    pub(crate) fn open_locked(
+        space_dir: &Path,
+        space: &str,
+        options: StoreOptions,
+        limit: Option<ConnectionLimit>,
+        verifier: Option<MoveRecordVerifier>,
+        purpose: move_gate::GatePurpose<'_>,
+    ) -> Result<Self, StoreError> {
+        Self::open_internal(space_dir, space, options, limit, verifier, purpose, true)
+    }
+
+    /// Attach a cryptographic move-record verifier enforced on ordinary reads, writes, and public
+    /// imports (`#265`, `#266`).
+    #[must_use]
+    pub fn with_move_record_verifier(mut self, verifier: MoveRecordVerifier) -> Self {
+        self.pool.set_move_record_verifier(verifier);
+        self
     }
 
     fn open_with(
@@ -206,22 +293,42 @@ impl SqliteStore {
         options: StoreOptions,
         limit: Option<ConnectionLimit>,
     ) -> Result<Self, StoreError> {
+        Self::open_internal(
+            space_dir,
+            space,
+            options,
+            limit,
+            None,
+            move_gate::GatePurpose::Open,
+            false,
+        )
+    }
+
+    fn open_internal(
+        space_dir: &Path,
+        space: &str,
+        options: StoreOptions,
+        limit: Option<ConnectionLimit>,
+        verifier: Option<MoveRecordVerifier>,
+        purpose: move_gate::GatePurpose<'_>,
+        lock_already_held: bool,
+    ) -> Result<Self, StoreError> {
         umbel_store::blocking::check()?;
         if !umbel_store::is_slug(space) {
             return Err(StoreError::invalid(
                 "a space id must match ^[a-z][a-z0-9-]{0,62}$",
             ));
         }
-        move_state::check_not_retired_dir(space_dir)?;
         let dir = space_dir.join(STORE_DIR);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
         let pool = connection::Pool::open(
             space_dir.to_path_buf(),
             dir.join(DATABASE_FILE),
             space,
             options,
             limit,
+            verifier,
+            purpose,
+            lock_already_held,
         )?;
         Ok(Self {
             space: space.to_owned(),
@@ -282,6 +389,26 @@ impl SqliteStore {
     /// `Retired`, `Busy`, `Corrupt`, or `Io`.
     pub fn store_id(&self) -> Result<String, StoreError> {
         self.pool.with(|conn| move_state::ensure_store_id(conn))
+    }
+
+    /// The `store_id` captured when this store handle opened (without querying SQLite or fencing
+    /// unswitched move targets).
+    #[must_use]
+    pub fn bound_store_id(&self) -> Option<&str> {
+        self.pool.bound_store_id()
+    }
+
+    /// Authenticate this store's durable move record and readability while the caller holds
+    /// `move.lock` shared (enforced by ordinary [`EmbeddedBackend::open_space`], D144 / D238).
+    pub(crate) fn check_open_readable_locked(&self) -> Result<(), StoreError> {
+        self.pool.with_locked(|_| Ok(()))
+    }
+
+    /// Authenticate any bound `meta.move_record` MAC for pre-switch administrative opens while
+    /// permitting valid pre-switch states (`copying`, `verified`, `aborted`), with `move.lock`
+    /// already held shared.
+    pub(crate) fn check_open_admin_authenticated_locked(&self) -> Result<(), StoreError> {
+        self.pool.check_admin_move_record_authenticated_locked()
     }
 
     /// The database file.

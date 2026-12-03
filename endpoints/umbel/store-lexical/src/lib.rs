@@ -563,4 +563,31 @@ impl SearchIndex for LexicalIndex {
         chunks.sort_by_key(|c| c.ordinal);
         Ok(chunks)
     }
+
+    fn indexed_docs(&self, reader: &ReaderFilter) -> Result<Vec<String>, StoreError> {
+        let searcher = self.searcher()?;
+        let mut docs = BTreeSet::new();
+        for seg in searcher.segment_readers() {
+            let store_reader = seg
+                .get_store_reader(1)
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+            for doc_id in 0..seg.max_doc() {
+                if seg.is_deleted(doc_id) {
+                    continue;
+                }
+                let document: TantivyDocument =
+                    store_reader.get(doc_id).map_err(|e| map_tantivy(&e))?;
+                let (id, _) = self.address(&document)?;
+                if reader.is_derivation() {
+                    docs.insert(id);
+                } else {
+                    let chunk = self.chunk_of(&document)?;
+                    if reader.admits(&chunk.access) {
+                        docs.insert(id);
+                    }
+                }
+            }
+        }
+        Ok(docs.into_iter().collect())
+    }
 }

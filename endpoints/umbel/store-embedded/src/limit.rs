@@ -8,6 +8,10 @@
 //! is per limit and per thread, and the thread's turn of a limit is given back only when its last
 //! guard is dropped, in whatever order the guards go. A guard cannot leave its thread. Past the
 //! cap a thread waits up to the store's lock timeout, then answers [`StoreError::Busy`].
+//!
+//! **Canonical lock order:** always acquire `move.lock` (shared or exclusive, or existing-only
+//! shared on side-effect-free probes) BEFORE taking a [`ConnectionLimit`] turn, and acquire the
+//! turn BEFORE opening or borrowing any SQLite connection (`move.lock -> ConnectionLimit -> SQLite`).
 
 use std::cell::RefCell;
 use std::marker::PhantomData;

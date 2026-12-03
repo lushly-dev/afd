@@ -424,6 +424,376 @@ fn import_into_already_initialized_empty_memory_db_rebuilds_recall_fts() {
         "recall must find imported record in already-initialized empty memory.sqlite3: {recalled:?}"
     );
     assert_eq!(recalled.hits[0].record.subject, "QuasarTelemetry");
+
+    // `#192`: A write + read on the SAME retained `dst_mem` handle after import must succeed
+    // without returning `StoreError::Io("space incarnation identity could not be read...")`.
+    dst_mem
+        .write(samples::memory_batch(
+            samples::MEMORY_AT + 120_000,
+            vec![samples::memory_entry(
+                10,
+                "human:ada",
+                &["space"],
+                "AfterImportSubject",
+                "PostImportToken written on retained memory handle",
+            )],
+        ))
+        .expect("write on same retained memory handle after import");
+    let recalled_after = dst_mem
+        .recall(
+            &RecallQuery {
+                query: MemoryQuery::parse("PostImportToken").unwrap(),
+                scope: ScopeQuery::default(),
+                classes: Vec::new(),
+                tags: Vec::new(),
+                authorities: Vec::new(),
+                push: None,
+                as_of: AsOf::at(samples::MEMORY_AT + 180_000),
+                flags: ReadFlags {
+                    include_flagged: true,
+                    include_expired: false,
+                    now: samples::MEMORY_AT + 180_000,
+                },
+                limit: 10,
+            },
+            &reader,
+        )
+        .expect("recall after write on same retained memory handle");
+    assert_eq!(recalled_after.hits.len(), 1);
+    assert_eq!(recalled_after.hits[0].record.subject, "AfterImportSubject");
+}
+
+/// `#193`: When another file descriptor holds `move.lock` exclusively while a `SqliteMemoryStore`
+/// opens, both `cleanup_interrupted_import` and `read_space_binding` respect
+/// `options.lock_timeout_ms` (instead of a hardcoded 250 ms) and surface retryable
+/// `StoreError::Busy` (instead of non-retryable `StoreError::Io`).
+#[test]
+fn memory_handle_binding_lock_timeout_surfaces_retryable_busy() {
+    let opts = StoreOptions {
+        lock_timeout_ms: 50,
+    };
+
+    // Case A: with `store.sqlite3` present, `cleanup_interrupted_import` inside open respects
+    // `lock_timeout_ms` (50 ms) and returns `StoreError::Busy` quickly.
+    let dir_a = tempfile::tempdir().unwrap();
+    let sqlite = SqliteStore::open(dir_a.path(), "main", opts).unwrap();
+    drop(sqlite);
+    let lock_a = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(dir_a.path().join("move.lock"))
+        .unwrap();
+    lock_a.lock().unwrap();
+    let started = std::time::Instant::now();
+    let open_err = match SqliteMemoryStore::open(dir_a.path(), "main", opts) {
+        Err(e) => e,
+        Ok(_) => panic!("open under exclusive move.lock must return Busy"),
+    };
+    assert!(
+        matches!(open_err, StoreError::Busy),
+        "expected StoreError::Busy from open, got: {open_err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "open probe must respect lock_timeout_ms=50 instead of 250ms, elapsed={:?}",
+        started.elapsed()
+    );
+    drop(lock_a);
+
+    // Case B: memory-only directory (`store.sqlite3` absent so `cleanup_interrupted_import` skips
+    // locking), opening while `move.lock` is held MUST propagate `StoreError::Busy` from
+    // `MemoryPool::new` so a host never caches a stuck-Busy handle (`#206`/`#209`). After
+    // releasing `move.lock`, reopening through `EmbeddedBackend` succeeds and reads the record.
+    let dir_b = tempfile::tempdir().unwrap();
+    let backend_b = EmbeddedBackend::new(dir_b.path(), opts);
+    let space_b = backend_b.open_space("main").unwrap();
+    let written = space_b
+        .memory
+        .write(samples::memory_batch(
+            samples::MEMORY_AT,
+            vec![samples::memory_entry(
+                1,
+                "human:ada",
+                &["space"],
+                "BusyBinding",
+                "Initial memory record",
+            )],
+        ))
+        .unwrap();
+    let rec_id = written.entries[0].id.clone();
+    drop(space_b);
+    let space_dir_b = backend_b.space_dir("main");
+    let _ = std::fs::remove_file(space_dir_b.join("store/store.sqlite3"));
+
+    let lock_b = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(space_dir_b.join("move.lock"))
+        .unwrap();
+    lock_b.lock().unwrap();
+    let open_b_err = match SqliteMemoryStore::open(&space_dir_b, "main", opts) {
+        Err(e) => e,
+        Ok(_) => panic!("open under exclusive move.lock must return Busy (#206)"),
+    };
+    assert!(
+        matches!(open_b_err, StoreError::Busy),
+        "expected retryable StoreError::Busy from open under move.lock, got: {open_b_err:?}"
+    );
+    drop(lock_b);
+
+    // Retry opening AFTER the lock is released: MUST succeed and read the memory record!
+    let retried_mem = SqliteMemoryStore::open(&space_dir_b, "main", opts)
+        .expect("reopening memory store after move.lock release must succeed");
+    let rec = retried_mem
+        .get(
+            &rec_id,
+            AsOf::at(samples::MEMORY_AT + 60_000),
+            ReadFlags {
+                include_flagged: true,
+                include_expired: false,
+                now: samples::MEMORY_AT + 60_000,
+            },
+            &ReaderFilter::tokens(["space"]).unwrap(),
+        )
+        .expect("read after lock release must succeed")
+        .expect("record must exist");
+    assert_eq!(rec.subject, "BusyBinding");
+}
+
+/// `#220`: A stale `EmbeddedSpaceAdmin` opened against an earlier incarnation MUST NOT freeze,
+/// thaw, or retire a replacement store created at the same directory path after the earlier
+/// incarnation was retired and re-provisioned.
+#[test]
+fn stale_embedded_admin_cannot_retire_or_freeze_replacement_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts())
+        .with_move_record_verifier(std::sync::Arc::new(|_, _, _| Ok(())));
+    let space_dir = backend.space_dir("main");
+    let stale_space = backend.open_space("main").unwrap();
+    let mut old_doc = samples::document("notes/old-220", &["space"], "Old", "d-old");
+    old_doc.space = "main".to_owned();
+    old_doc.envelope.space = "main".to_owned();
+    stale_space
+        .documents
+        .put_document(old_doc, Expect::Any)
+        .unwrap();
+    let pre_retire_snap = stale_space.admin.snapshot().unwrap();
+
+    let accept_verifier: umbel_store_embedded::MoveRecordVerifier =
+        std::sync::Arc::new(|_, _, _| Ok(()));
+    let src_sid = umbel_store_embedded::read_embedded_store_id_fast(&space_dir, opts())
+        .unwrap()
+        .unwrap();
+    let src_rec = serde_json::json!({
+        "version": 1,
+        "id": "mv-retire-emb-220",
+        "space": "main",
+        "from": { "backend": "embedded", "storeId": src_sid },
+        "to": { "backend": "pg1", "storeId": "pg-dst-220" },
+        "state": "switched",
+        "mac": "hmac-sha256:test-220"
+    })
+    .to_string();
+
+    // Retire original incarnation and prepare an unswitched `copying` replacement at the same path.
+    umbel_store_embedded::retire_embedded_space_dir_with_record(
+        &space_dir,
+        "main",
+        umbel_store::RetiredMark {
+            move_id: "mv-retire-emb-220".to_owned(),
+            target_backend: "pg1".to_owned(),
+            retired_at: "2026-12-01T00:01:00.000Z".to_owned(),
+            completed: false,
+        },
+        Some(&src_sid),
+        false,
+        Some(&src_rec),
+        opts(),
+        None,
+        Some(&accept_verifier),
+    )
+    .unwrap();
+    let copying_sid = umbel_store_embedded::prepare_embedded_move_target(
+        &space_dir,
+        "main",
+        "mv-replace-emb-220",
+        opts(),
+        &accept_verifier,
+        |sid| {
+            Ok(serde_json::json!({
+                "version": 1,
+                "id": "mv-replace-emb-220",
+                "space": "main",
+                "state": "copying",
+                "to": { "backend": "embedded", "storeId": sid }
+            })
+            .to_string())
+        },
+    )
+    .unwrap();
+    // `#232`: Neither stale admin nor fresh admin may publicly snapshot an unswitched `copying`
+    // target, while the dedicated move-target digest helper succeeds with the matching `store_id`
+    // and fails with `Busy` on a wrong `store_id`.
+    assert!(
+        matches!(stale_space.admin.snapshot(), Err(StoreError::Busy)),
+        "stale admin MUST NOT snapshot copying replacement (#232)"
+    );
+    let verified_backend = backend
+        .clone()
+        .with_move_record_verifier(std::sync::Arc::clone(&accept_verifier));
+    assert!(
+        matches!(verified_backend.open_space("main"), Err(StoreError::Busy)),
+        "ordinary open_space MUST refuse unswitched copying target (#232)"
+    );
+    let fresh_copying = verified_backend
+        .open_space_for_move_admin(&space_dir, "main")
+        .unwrap()
+        .handle;
+    assert!(
+        matches!(fresh_copying.admin.snapshot(), Err(StoreError::Busy)),
+        "fresh admin MUST NOT publicly snapshot unswitched copying target (#232)"
+    );
+    assert!(
+        umbel_store_embedded::compute_embedded_move_content_digest(
+            &space_dir,
+            "main",
+            "mv-replace-emb-220",
+            &copying_sid,
+            &["copying"],
+            opts(),
+            None,
+            Some(std::sync::Arc::clone(&accept_verifier)),
+        )
+        .is_ok(),
+        "dedicated move-target digest helper must succeed on matching store_id (#232)"
+    );
+    assert!(
+        matches!(
+            umbel_store_embedded::compute_embedded_move_content_digest(
+                &space_dir,
+                "main",
+                "mv-replace-emb-220",
+                "mv:mv-replace-emb-220:wrong",
+                &["copying"],
+                opts(),
+                None,
+                Some(std::sync::Arc::clone(&accept_verifier)),
+            ),
+            Err(StoreError::Busy)
+        ),
+        "move-target digest helper must reject mismatched store_id (#232)"
+    );
+    // Transition the replacement legally: `copying -> verified -> switched -> retired` so public
+    // reads are valid.
+    for (from_s, to_s) in [
+        ("copying", "verified"),
+        ("verified", "switched"),
+        ("switched", "retired"),
+    ] {
+        umbel_store_embedded::transition_embedded_move_record_cas(
+            &space_dir,
+            "main",
+            opts(),
+            "mv-replace-emb-220",
+            &copying_sid,
+            &[from_s],
+            &serde_json::json!({
+                "version": 1,
+                "id": "mv-replace-emb-220",
+                "space": "main",
+                "state": to_s,
+                "to": { "backend": "embedded", "storeId": copying_sid }
+            })
+            .to_string(),
+            None,
+            Some(&accept_verifier),
+            |_| Ok(("mv-replace-emb-220".to_owned(), from_s.to_owned())),
+        )
+        .unwrap();
+    }
+    let live_space = backend.open_space("main").unwrap();
+    let mut live_doc = samples::document("notes/live-220", &["space"], "Survivor", "d-live");
+    live_doc.space = "main".to_owned();
+    live_doc.envelope.space = "main".to_owned();
+    live_space
+        .documents
+        .put_document(live_doc, Expect::Any)
+        .unwrap();
+
+    // D240: Retained pre-retire snapshot and stale admin opened before the move MUST fail with
+    // `Retired` (`SPACE_MOVED`, never invoking any export callback!) on the live replacement!
+    let mut cb_called = false;
+    assert!(
+        matches!(
+            pre_retire_snap.export(&mut |_| {
+                cb_called = true;
+                Ok(())
+            }),
+            Err(StoreError::Retired { .. })
+        ),
+        "retained pre-retire snapshot export MUST fail Retired after re-prepare (D240)"
+    );
+    assert!(!cb_called, "export callback MUST NOT be invoked (#231)");
+    assert!(matches!(
+        pre_retire_snap.archive_digest(),
+        Err(StoreError::Retired { .. })
+    ));
+    assert!(matches!(
+        pre_retire_snap.content_digest(),
+        Err(StoreError::Retired { .. })
+    ));
+    assert!(
+        matches!(
+            stale_space.admin.snapshot(),
+            Err(StoreError::Retired { .. })
+        ),
+        "stale EmbeddedSpaceAdmin::snapshot MUST fail with Retired on live replacement (D240)"
+    );
+    assert!(matches!(
+        stale_space.admin.digest(),
+        Err(StoreError::Retired { .. })
+    ));
+
+    // Stale admin MUST fail with Busy/Retired on retire, freeze, and thaw, leaving replacement intact!
+    assert!(
+        matches!(
+            stale_space.admin.retire(umbel_store::RetiredMark {
+                move_id: "mv-stale-retire-220".to_owned(),
+                target_backend: "pg1".to_owned(),
+                retired_at: "2026-12-01T00:02:00.000Z".to_owned(),
+                completed: false,
+            }),
+            Err(StoreError::Busy | StoreError::Retired { .. })
+        ),
+        "stale EmbeddedSpaceAdmin::retire MUST refuse (#220)"
+    );
+    assert!(
+        matches!(
+            stale_space.admin.freeze(umbel_store::FreezeMark {
+                move_id: "mv-stale-freeze-220".to_owned(),
+                target_backend: "pg1".to_owned(),
+                frozen_at: "2026-12-01T00:02:00.000Z".to_owned(),
+            }),
+            Err(StoreError::Busy | StoreError::Retired { .. })
+        ),
+        "stale EmbeddedSpaceAdmin::freeze MUST refuse (#220)"
+    );
+    assert!(
+        matches!(
+            stale_space.admin.thaw(),
+            Err(StoreError::Busy | StoreError::Retired { .. })
+        ),
+        "stale EmbeddedSpaceAdmin::thaw MUST refuse (#220)"
+    );
+    let survived = live_space
+        .documents
+        .get_document("notes/live-220", &ReaderFilter::tokens(["space"]).unwrap())
+        .expect("replacement doc must survive stale admin retire/freeze/thaw");
+    assert!(survived.is_some());
 }
 
 #[test]

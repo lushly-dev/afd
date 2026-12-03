@@ -73,6 +73,14 @@ impl RawRecordKey {
         Self(bytes)
     }
 
+    /// Copy a 32-byte key directly from a reference without creating an unzeroized stack copy.
+    #[must_use]
+    pub fn from_ref(bytes: &[u8; KEY_BYTES]) -> Self {
+        let mut key = Self([0u8; KEY_BYTES]);
+        key.0.copy_from_slice(bytes);
+        key
+    }
+
     /// Borrow the 32-byte key material for in-process wrapping or sealing.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; KEY_BYTES] {

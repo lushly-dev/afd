@@ -5,12 +5,12 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, OptionalExtension as _, params_from_iter};
 use umbel_store::memory::Retention;
 use umbel_store::{Millis, StoreError};
 
 use super::SqliteMemoryStore;
-use super::erase::{all_records, due};
+use super::erase::{due, for_each_record_batch};
 use super::keys::{self, KeyEntry};
 use super::rows::VersionRow;
 use crate::error::{Fail, to_u64};
@@ -104,70 +104,100 @@ impl SqliteMemoryStore {
     /// `NotProvisioned` before the first write; `KeysMissing` or `KeysMismatch` when the key file
     /// is gone or foreign; `Busy` or `Io`.
     pub fn check(&self) -> Result<MemoryCheck, StoreError> {
-        self.pool.read(|conn| {
-            let mut check = MemoryCheck {
-                integrity: integrity(conn)?,
-                ..MemoryCheck::default()
-            };
-            check.fts = conn
-                .execute(
-                    "INSERT INTO records_fts(records_fts) VALUES('integrity-check')",
-                    [],
-                )
-                .err()
-                .map(|error| error.to_string());
-            check.indexed = count(conn, "SELECT COUNT(*) FROM records WHERE indexed = 1")?;
-            check.derived = count(conn, "SELECT COUNT(*) FROM record_derived")?;
-            check.fts_rows = count(conn, "SELECT COUNT(*) FROM records_fts")?;
-            check.not_indexed = ids(conn, "SELECT id FROM records WHERE indexed = 0 ORDER BY id")?;
-            check.access = ids(
-                conn,
-                "SELECT 'record ' || r.id FROM records r WHERE NOT EXISTS (SELECT 1 FROM record_access a WHERE a.id = r.id) \
-                 UNION ALL SELECT 'change ' || CAST(c.rev AS TEXT) FROM changes c WHERE NOT EXISTS (SELECT 1 FROM change_access a WHERE a.rev = c.rev)",
-            )?;
-            let rows = all_records(conn)?;
-            let space = self.space.clone();
-            self.pool.keys(|kc| {
-                check.keys_integrity = integrity(kc)?;
-                let keys = keys::all(kc)?;
-                let present: HashSet<String> = rows.iter().map(|rec| rec.id.clone()).collect();
-                check.orphans = keys::orphans(&keys, &present).len() as u64;
-                check.unsettled = keys.marker_counts().1;
-                for rec in &rows {
-                    let key = match keys.entry(&rec.id) {
-                        None => {
-                            push_listed(&mut check.absent, &rec.id);
-                            continue;
-                        }
-                        Some(KeyEntry::Destroyed { .. }) => {
-                            push_listed(&mut check.marked, &rec.id);
-                            continue;
-                        }
-                        Some(KeyEntry::Live(key)) => key,
-                    };
-                    let mut opens = rec.body(&space, key).is_ok();
-                    if opens {
-                        let mut statement = conn.prepare(&format!(
-                            "SELECT {} FROM versions v WHERE v.id = ?1",
-                            super::rows::VERSION_COLS
-                        ))?;
-                        let mut found = statement.query([&rec.id])?;
-                        while let Some(row) = found.next()? {
-                            let version = VersionRow::from_row(row, 0)?;
-                            if rec.version(&space, key, version).is_err() {
-                                opens = false;
-                                break;
-                            }
+        self.pool.read(|conn| self.check_in_conn(conn))
+    }
+
+    /// Move-verifier / `EmbeddedSpaceAdmin::check` read of the memory store that permits checking
+    /// an unswitched `copying`/`verified` move target before switch.
+    pub(crate) fn check_for_admin(&self) -> Result<MemoryCheck, StoreError> {
+        self.pool.read_admin(|conn| self.check_in_conn(conn))
+    }
+
+    fn check_in_conn(&self, conn: &mut rusqlite::Connection) -> Result<MemoryCheck, Fail> {
+        // Run the FTS5 integrity check BEFORE pinning `snap_tx`: SQLite treats this `INSERT`
+        // command as a write, so running it inside a `BEGIN DEFERRED` read transaction either
+        // fails with `SQLITE_BUSY_SNAPSHOT` under a concurrent writer (falsely blaming FTS5) or
+        // upgrades `snap_tx` to hold the write lock across the entire seal scan. Contention here
+        // propagates as retryable `StoreError::Busy` rather than a false corruption finding.
+        let fts = match conn.execute(
+            "INSERT INTO records_fts(records_fts) VALUES('integrity-check')",
+            [],
+        ) {
+            Ok(_) => None,
+            Err(error) if matches!(crate::error::map_sql(&error), StoreError::Busy) => {
+                return Err(Fail::Store(StoreError::Busy));
+            }
+            Err(error) => Some(error.to_string()),
+        };
+        // Pin one pure SQLite read snapshot on `conn` BEFORE checking integrity, counts, and
+        // reading `keys::all(kc)` (`#284`): writers commit keys before records, so pinning
+        // `snap_tx` first keeps every count and per-record seal check on the exact same snapshot
+        // without ever taking a SQLite write lock.
+        let snap_tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        let _ = snap_tx
+            .query_row("SELECT 1 FROM meta LIMIT 1", [], |r| r.get::<_, i64>(0))
+            .optional()?;
+        let mut check = MemoryCheck {
+            integrity: integrity(&snap_tx)?,
+            fts,
+            ..MemoryCheck::default()
+        };
+        check.indexed = count(&snap_tx, "SELECT COUNT(*) FROM records WHERE indexed = 1")?;
+        check.derived = count(&snap_tx, "SELECT COUNT(*) FROM record_derived")?;
+        check.fts_rows = count(&snap_tx, "SELECT COUNT(*) FROM records_fts")?;
+        check.not_indexed = ids(
+            &snap_tx,
+            "SELECT id FROM records WHERE indexed = 0 ORDER BY id",
+        )?;
+        check.access = ids(
+            &snap_tx,
+            "SELECT 'record ' || r.id FROM records r WHERE NOT EXISTS (SELECT 1 FROM record_access a WHERE a.id = r.id) \
+             UNION ALL SELECT 'change ' || CAST(c.rev AS TEXT) FROM changes c WHERE NOT EXISTS (SELECT 1 FROM change_access a WHERE a.rev = c.rev)",
+        )?;
+        let space = self.space.clone();
+        self.pool.keys(|kc| {
+            check.keys_integrity = integrity(kc)?;
+            let keys = keys::all(kc)?;
+            let mut present = HashSet::new();
+            check.unsettled = keys.marker_counts().1;
+            for_each_record_batch(&snap_tx, |rec| {
+                present.insert(rec.id.clone());
+                let key = match keys.entry(&rec.id) {
+                    None => {
+                        push_listed(&mut check.absent, &rec.id);
+                        return Ok(());
+                    }
+                    Some(KeyEntry::Destroyed { .. }) => {
+                        push_listed(&mut check.marked, &rec.id);
+                        return Ok(());
+                    }
+                    Some(KeyEntry::Live(key)) => key,
+                };
+                let mut opens = rec.body(&space, key).is_ok();
+                if opens {
+                    let mut statement = snap_tx.prepare_cached(&format!(
+                        "SELECT {} FROM versions v WHERE v.id = ?1",
+                        super::rows::VERSION_COLS
+                    ))?;
+                    let mut found = statement.query([&rec.id])?;
+                    while let Some(row) = found.next()? {
+                        let version = VersionRow::from_row(row, 0)?;
+                        if rec.version(&space, key, version).is_err() {
+                            opens = false;
+                            break;
                         }
                     }
-                    if !opens {
-                        push_listed(&mut check.seal_invalid, &rec.id);
-                    }
+                }
+                if !opens {
+                    push_listed(&mut check.seal_invalid, &rec.id);
                 }
                 Ok(())
             })?;
-            Ok(check)
-        })
+            check.orphans = keys::orphans(&keys, &present).len() as u64;
+            Ok(())
+        })?;
+        drop(snap_tx);
+        Ok(check)
     }
 
     /// The doctor's maintenance read (section 8.8): how many records are past their purge date

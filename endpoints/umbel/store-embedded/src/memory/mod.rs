@@ -99,16 +99,18 @@ pub struct SqliteMemoryStore {
 impl SqliteMemoryStore {
     /// The memory store of `space` under `space_dir` (`state/spaces/<space>`), at
     /// `store/memory.sqlite3`. Opens nothing and creates nothing: the first write provisions.
+    /// Crosses `move_gate` (`GatePurpose::Open`) side-effect-free.
     ///
     /// # Errors
-    /// `Invalid` for a malformed space id.
+    /// `Invalid`, `Retired`, `Busy`, `Unavailable`, `Corrupt`, or `Io`.
     pub fn open(space_dir: &Path, space: &str, options: StoreOptions) -> Result<Self, StoreError> {
+        umbel_store::blocking::check()?;
         if !umbel_store::is_slug(space) {
             return Err(StoreError::invalid(
                 "a space id must match ^[a-z][a-z0-9-]{0,62}$",
             ));
         }
-        crate::archive::cleanup_interrupted_import(space_dir, options)?;
+        crate::archive::cleanup_interrupted_import(space_dir, space, options, None, None)?;
         let path = space_dir.join(crate::STORE_DIR).join(MEMORY_FILE);
         Ok(Self {
             space: space.to_owned(),
@@ -117,14 +119,85 @@ impl SqliteMemoryStore {
                 path,
                 space,
                 Duration::from_millis(options.lock_timeout_ms),
-            ),
+                None,
+                None,
+                crate::move_gate::GatePurpose::Open,
+                false,
+            )?,
+            recall_ceiling: umbel_store::memory::MAX_RECALL_MATCHES,
+        })
+    }
+
+    /// Explicit administrative open that authenticates pre-switch move targets (`copying`,
+    /// `verified`, `aborted`) through `move_gate` (`GatePurpose::AdminOpen`).
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub fn open_for_move_admin(
+        space_dir: &Path,
+        space: &str,
+        options: StoreOptions,
+        limit: Option<crate::ConnectionLimit>,
+        verifier: Option<crate::MoveRecordVerifier>,
+    ) -> Result<Self, StoreError> {
+        umbel_store::blocking::check()?;
+        if !umbel_store::is_slug(space) {
+            return Err(StoreError::invalid(
+                "a space id must match ^[a-z][a-z0-9-]{0,62}$",
+            ));
+        }
+        let path = space_dir.join(crate::STORE_DIR).join(MEMORY_FILE);
+        Ok(Self {
+            space: space.to_owned(),
+            pool: pool::MemoryPool::new(
+                space_dir.to_path_buf(),
+                path,
+                space,
+                Duration::from_millis(options.lock_timeout_ms),
+                limit,
+                verifier,
+                crate::move_gate::GatePurpose::AdminOpen,
+                false,
+            )?,
+            recall_ceiling: umbel_store::memory::MAX_RECALL_MATCHES,
+        })
+    }
+
+    /// Open while the caller already holds `move.lock` shared and any `ConnectionLimit` turn.
+    pub(crate) fn open_locked(
+        space_dir: &Path,
+        space: &str,
+        options: StoreOptions,
+        limit: Option<crate::ConnectionLimit>,
+        verifier: Option<crate::MoveRecordVerifier>,
+        purpose: crate::move_gate::GatePurpose<'_>,
+    ) -> Result<Self, StoreError> {
+        umbel_store::blocking::check()?;
+        if !umbel_store::is_slug(space) {
+            return Err(StoreError::invalid(
+                "a space id must match ^[a-z][a-z0-9-]{0,62}$",
+            ));
+        }
+        let path = space_dir.join(crate::STORE_DIR).join(MEMORY_FILE);
+        Ok(Self {
+            space: space.to_owned(),
+            pool: pool::MemoryPool::new(
+                space_dir.to_path_buf(),
+                path,
+                space,
+                Duration::from_millis(options.lock_timeout_ms),
+                limit,
+                verifier,
+                purpose,
+                true,
+            )?,
             recall_ceiling: umbel_store::memory::MAX_RECALL_MATCHES,
         })
     }
 
     /// Clear cached pooled connections and open flags after an out-of-band `StoreAdmin::import`.
-    pub(crate) fn reset_cached(&self) {
-        self.pool.reset_cached();
+    pub(crate) fn reset_cached_locked(&self) -> Result<(), StoreError> {
+        self.pool.reset_cached_locked()
     }
 
     /// Lower the recall ceiling, for tests that show `MEMORY_QUERY_TOO_BROAD` without writing
@@ -160,6 +233,14 @@ impl SqliteMemoryStore {
         self
     }
 
+    /// Attach a cryptographic move-record verifier enforced on ordinary memory reads and writes
+    /// (`#265`, `#266`).
+    #[must_use]
+    pub fn with_move_record_verifier(mut self, verifier: crate::MoveRecordVerifier) -> Self {
+        self.pool.set_move_record_verifier(verifier);
+        self
+    }
+
     /// The key file, which exists once the store is provisioned.
     #[must_use]
     pub fn keys_path(&self) -> PathBuf {
@@ -179,7 +260,7 @@ impl SqliteMemoryStore {
     /// `KeysMissing` when it does not exist; `KeysMismatch` when it is not a key file.
     pub fn keys_info(&self) -> Result<MemoryKeysInfo, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(self.pool.space_dir())?;
+        self.pool.check_reader_gate()?;
         self.pool.key_file().info().map_err(StoreError::from)
     }
 
@@ -202,11 +283,11 @@ impl SqliteMemoryStore {
     /// `NotProvisioned` before the first write; `Busy` or `Io` if it cannot be queried.
     pub fn info(&self) -> Result<MemoryInfo, StoreError> {
         umbel_store::blocking::check()?;
-        crate::move_state::check_not_retired_dir(self.pool.space_dir())?;
-        // The fresh connection below counts against the host's cap too.
-        let _turn = self.pool.turn()?;
-        // A read first, so an unprovisioned store answers as every read does.
+        // Canonical lock order: run the gated read first (`move.lock -> ConnectionLimit -> SQLite`)
+        // so an unprovisioned store answers as every read does, then hold `ConnectionLimit` while
+        // inspecting a fresh connection's pragmas.
         self.pool.read(|_| Ok(()))?;
+        let _turn = self.pool.turn()?;
         let conn = self.pool.fresh_connection()?;
         let path = self.database_path();
         let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());

@@ -275,14 +275,15 @@ fn resume_destroys_nothing_on_a_moved_file_the_store_never_recorded() {
         )
         .unwrap();
     let space_dir = backend.space_dir("main");
-    let stale = RetiredMark {
-        move_id: "mv-stale".into(),
-        target_backend: "pg".into(),
-        retired_at: "2026-11-29T13:00:00.000Z".into(),
-        completed: false,
-    };
+    let stale = serde_json::json!({
+        "version": 1,
+        "state": "retiring",
+        "moveId": "mv-stale",
+        "targetBackend": "pg",
+        "retiredAt": "2026-11-29T13:00:00.000Z"
+    });
     std::fs::write(
-        space_dir.join("moved.json"),
+        space_dir.join("move.json"),
         serde_json::to_vec(&stale).unwrap(),
     )
     .unwrap();
@@ -324,7 +325,7 @@ fn retire_refuses_a_linked_store_directory_and_changes_nothing() {
         Err(StoreError::Corrupt(_))
     ));
     assert!(target.join("store.sqlite3").is_file());
-    assert!(!space_dir.join("moved.json").exists());
+    assert!(!space_dir.join("move.json").exists());
 }
 
 #[test]
@@ -415,39 +416,44 @@ fn a_retire_killed_after_its_store_database_went_is_finished_from_memorys_mark()
     let dir = tempdir().unwrap();
     let backend = EmbeddedBackend::new(dir.path(), opts());
     let space_dir = backend.space_dir("main");
-    let mark = RetiredMark {
-        move_id: "mv-step3".into(),
-        target_backend: "pg".into(),
-        retired_at: "2026-11-29T13:00:00.000Z".into(),
-        completed: false,
-    };
     {
         let space = populated(dir.path());
         drop(space);
     }
-    // Step 1 wrote the decision to both databases and `moved.json`; step 3 removed
-    // `store.sqlite3` first and was killed before `memory.sqlite3`.
-    let text = serde_json::to_string(&mark).unwrap();
-    for db in ["store/store.sqlite3", "store/memory.sqlite3"] {
-        Connection::open(space_dir.join(db))
-            .unwrap()
-            .execute(
-                "INSERT INTO meta (key, value) VALUES ('move_retired', ?1)",
-                [&text],
-            )
-            .unwrap();
-    }
-    std::fs::write(space_dir.join("moved.json"), &text).unwrap();
+    let store_sid: String = Connection::open(space_dir.join("store/store.sqlite3"))
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let mem_sid: String = Connection::open(space_dir.join("store/memory.sqlite3"))
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    // D240: Step 1 wrote `move.json` (`retiring`) recording both `storeId` and `memoryStoreId`;
+    // step 3 removed `store.sqlite3` first and crashed before `memory.sqlite3`.
+    let retiring = serde_json::json!({
+        "version": 1,
+        "state": "retiring",
+        "moveId": "mv-step3",
+        "storeId": store_sid,
+        "memoryStoreId": mem_sid,
+        "targetBackend": "pg",
+        "retiredAt": "2026-11-29T13:00:00.000Z"
+    });
+    std::fs::write(space_dir.join("move.json"), retiring.to_string()).unwrap();
     std::fs::remove_file(space_dir.join("store/store.sqlite3")).unwrap();
     assert!(matches!(
         backend.open_space("main").err(),
         Some(StoreError::Retired { .. })
     ));
     assert!(!space_dir.join("store/memory.sqlite3").exists());
-    let done: RetiredMark =
-        serde_json::from_str(&std::fs::read_to_string(space_dir.join("moved.json")).unwrap())
+    let done: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(space_dir.join("move.json")).unwrap())
             .unwrap();
-    assert!(done.completed);
+    assert_eq!(done["state"], "retired");
 }
 
 #[test]
@@ -465,31 +471,35 @@ fn a_memory_database_without_its_schema_records_nothing_and_resume_finishes() {
             )
             .unwrap();
     }
-    let mark = RetiredMark {
-        move_id: "mv-schemaless".into(),
-        target_backend: "pg".into(),
-        retired_at: "2026-11-29T13:00:00.000Z".into(),
-        completed: false,
-    };
-    // A provision cut short: the file exists, its schema never committed.
+    let store_sid: String = Connection::open(space_dir.join("store/store.sqlite3"))
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    // A provision cut short: the file exists, its schema never committed (user_version == 0).
     Connection::open(space_dir.join("store/memory.sqlite3"))
         .unwrap()
         .execute_batch("PRAGMA journal_mode = WAL")
         .unwrap();
-    std::fs::write(
-        space_dir.join("moved.json"),
-        serde_json::to_string(&mark).unwrap(),
-    )
-    .unwrap();
+    let retiring = serde_json::json!({
+        "version": 1,
+        "state": "retiring",
+        "moveId": "mv-schemaless",
+        "storeId": store_sid,
+        "targetBackend": "pg",
+        "retiredAt": "2026-11-29T13:00:00.000Z"
+    });
+    std::fs::write(space_dir.join("move.json"), retiring.to_string()).unwrap();
     std::fs::remove_file(space_dir.join("store/store.sqlite3")).unwrap();
     assert!(matches!(
         backend.open_space("main").err(),
         Some(StoreError::Retired { .. })
     ));
-    let done: RetiredMark =
-        serde_json::from_str(&std::fs::read_to_string(space_dir.join("moved.json")).unwrap())
+    let done: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(space_dir.join("move.json")).unwrap())
             .unwrap();
-    assert!(done.completed);
+    assert_eq!(done["state"], "retired");
     // Step 3 ran to its end: nothing of the store is left, the schema-less database included.
     let left: Vec<_> = std::fs::read_dir(space_dir.join("store"))
         .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
@@ -620,8 +630,8 @@ fn retire_returns_busy_without_destroying_keys_when_external_handle_lock_is_held
         "expected Busy, got {err:?}"
     );
     assert!(
-        !space_dir.join("moved.json").exists(),
-        "retire must not write moved.json when pre-check sees an external pinning handle"
+        !space_dir.join("move.json").exists(),
+        "retire must not write move.json when pre-check sees an external pinning handle"
     );
     assert!(
         space_dir.join("store/memory.keys").is_file(),
