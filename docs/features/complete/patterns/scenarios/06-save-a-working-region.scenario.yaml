@@ -81,7 +81,8 @@ steps:
       data:
         status: draft
         stripped.0.kind: handler
-        remount.same: false
+        # It looks the same without its handlers (spec.md §5.1 rule 5), so `stripped` is what keeps it a draft.
+        remount.same: true
 
   - description: A target matching two regions is refused; nothing is guessed
     command: specimen-pattern-save

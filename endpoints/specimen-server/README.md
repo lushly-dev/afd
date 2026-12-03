@@ -53,3 +53,19 @@ Loam phase 6 can mount this process over stdio (D106); this change does not conf
 Loam or publish an npm binary. The SDK integration tests list all tools, compare
 their schemas and annotations with the shared definitions, and call `specimen-list`
 over stdio against the real CLI's result.
+
+## The Patterns scenarios
+
+`scenarios/` runs the ten jobs of [Patterns](../../docs/features/complete/patterns/STATUS.md)
+against the built commands: this server for `specimen-*`, and Umbel's `umbel-first-party` for
+`components-*`. From the repository root:
+
+```sh
+pnpm -F "@lushly-dev/specimen-server..." build
+pnpm -F @lushly-dev/specimen build:host
+(cd endpoints/umbel && cargo build --locked -p umbel-first-party --bin umbel-first-party)
+pnpm -F @lushly-dev/specimen-server test:scenarios
+```
+
+It takes about 30 seconds, needs Chromium, and uses the debug binary the third command builds (set
+`UMBEL_FIRST_PARTY` to name another). `specimen.yml` runs it in CI.

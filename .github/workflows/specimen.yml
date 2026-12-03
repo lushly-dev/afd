@@ -12,6 +12,7 @@ on:
       - 'packages/core/**'
       - 'packages/server/**'
       - 'packages/testing/**'
+      - 'packages/rust/**'
       - 'pnpm-lock.yaml'
       - '.cargo/config.toml'
       - '.github/actions/playwright-install/**'
@@ -20,6 +21,11 @@ on:
       - 'tests/consumers/pnpm.mjs'
       - 'tests/consumers/specimen/**'
       - 'scripts/release/exec-tool.mjs'
+      - 'endpoints/specimen-server/**'
+      - 'endpoints/umbel/**'
+      - 'docs/features/complete/patterns/scenarios/**'
+      - 'scripts/umbel-components.mjs'
+      - 'scripts/cargo-target.mjs'
       - '.github/workflows/specimen.yml'
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
@@ -36,6 +42,7 @@ on:
       - 'packages/core/**'
       - 'packages/server/**'
       - 'packages/testing/**'
+      - 'packages/rust/**'
       - 'pnpm-lock.yaml'
       - '.cargo/config.toml'
       - '.github/actions/playwright-install/**'
@@ -44,6 +51,11 @@ on:
       - 'tests/consumers/pnpm.mjs'
       - 'tests/consumers/specimen/**'
       - 'scripts/release/exec-tool.mjs'
+      - 'endpoints/specimen-server/**'
+      - 'endpoints/umbel/**'
+      - 'docs/features/complete/patterns/scenarios/**'
+      - 'scripts/umbel-components.mjs'
+      - 'scripts/cargo-target.mjs'
       - '.github/workflows/specimen.yml'
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
@@ -82,6 +94,7 @@ jobs:
       host: ${{ steps.host.outputs.run }}
       hosts: ${{ steps.hosts.outputs.run }}
       stories: ${{ steps.stories.outputs.run }}
+      patterns: ${{ steps.patterns.outputs.run }}
     env:
       AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
       AFD_SCOPE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') && 'affected' || 'all' }}
@@ -98,6 +111,9 @@ jobs:
         run: node scripts/affected.mjs gate --path foundations/specimen/host/ --path foundations/specimen/packages/ --path foundations/specimen/src/host.ts --path tests/consumers/specimen/ --path tests/consumers/pnpm.mjs --path scripts/release/exec-tool.mjs --path .cargo/config.toml --path .github/workflows/specimen.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
       - id: stories
         run: node scripts/affected.mjs gate --package @lushly-dev/violet-elements --path .github/workflows/specimen.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
+      # All of Umbel and the afd crate: umbel-first-party is built from most of their crates.
+      - id: patterns
+        run: node scripts/affected.mjs gate --package @lushly-dev/specimen-server --path docs/features/complete/patterns/scenarios/ --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/ --path .cargo/config.toml --path scripts/umbel-components.mjs --path scripts/cargo-target.mjs --path .github/workflows/specimen.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
 
   host:
     name: Specimen native host (format, clippy, tests)
@@ -389,3 +405,72 @@ jobs:
           name: specimen-artifact-receipt
           path: ${{ runner.temp }}/specimen-receipt/
           retention-days: 7
+
+  patterns:
+    # The ten jobs of Patterns, against the built commands: Specimen's server and Umbel's components
+    # plugin, each over MCP stdio (docs/features/complete/patterns/scenarios/, #3896).
+    name: Patterns scenarios (Specimen and Umbel)
+    needs: scope
+    if: needs.scope.outputs.patterns == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+      - run: pnpm -F "@lushly-dev/specimen-server..." build
+      - uses: ./.github/actions/playwright-install
+        with:
+          package: '@lushly-dev/specimen'
+        timeout-minutes: 10
+      - name: Allow Chromium user namespaces under AppArmor
+        run: |
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+            cache="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+            mapfile -t bins < <(find "$cache" -type f \( -name 'chrome-headless-shell' -o -name 'headless_shell' -o -name 'chrome' \) -executable | sort)
+            if [ "${#bins[@]}" -eq 0 ]; then
+              echo "No Playwright Chromium binaries found under $cache" >&2
+              exit 1
+            fi
+            {
+              echo 'abi <abi/4.0>,'
+              echo 'include <tunables/global>'
+              i=0
+              for bin in "${bins[@]}"; do
+                i=$((i + 1))
+                printf 'profile specimen-playwright-chromium-%d "%s" flags=(unconfined) {\n  userns,\n}\n' "$i" "$bin"
+              done
+            } | sudo tee /etc/apparmor.d/specimen-playwright-chromium >/dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/specimen-playwright-chromium
+          fi
+      - name: Install Rust toolchain
+        working-directory: foundations/specimen/host
+        run: rustup toolchain install
+      - name: Cache cargo (native host)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: foundations/specimen/host
+          shared-key: specimen-host-release
+      - name: Native host release build
+        run: pnpm -F @lushly-dev/specimen build:host
+      - name: Install Umbel's Rust toolchain
+        working-directory: endpoints/umbel
+        run: rustup toolchain install
+      - name: Cache cargo (Umbel)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: endpoints/umbel
+          key: patterns
+      - name: Build umbel-first-party
+        working-directory: endpoints/umbel
+        env:
+          # As umbel.yml sets it, to keep the build small on a hosted runner's disk.
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: cargo build --locked -p umbel-first-party --bin umbel-first-party
+      - name: The ten Patterns scenarios
+        env:
+          SPECIMEN_CHROMIUM_SANDBOX: '1'
+        run: pnpm -F @lushly-dev/specimen-server test:scenarios
