@@ -20,7 +20,14 @@ import { promisify } from 'node:util';
 import { type Token, VioletRuntime } from '@lushly-dev/violet-runtime';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { LIVE_IMPORT, LIVE_KEYS, LIVE_NODES, LIVE_URL_ENV } from './fixture.js';
+import {
+	LIVE_IMPORT,
+	LIVE_KEYS,
+	LIVE_NODES,
+	LIVE_OTHER_ORIGIN,
+	LIVE_PAGE_ORIGIN,
+	LIVE_URL_ENV,
+} from './fixture.js';
 
 const run = promisify(execFile);
 const baseUrl = process.env[LIVE_URL_ENV] as string;
@@ -96,6 +103,68 @@ describe('violet-runtime against the running service', () => {
 				data: expect.objectContaining({ from: base.id, to: dark.id }),
 			}),
 		]);
+	});
+
+	it("loads and switches a theme with a page's key from its page, and is refused from another (#3631)", async () => {
+		// A browser sets Origin on the runtime's request itself and a page's script cannot change it;
+		// Node's fetch sets none, so this case adds it as the browser would, and nothing else
+		const realFetch = globalThis.fetch;
+		const fromPage = (origin: string): typeof fetch => {
+			return (input, init) =>
+				realFetch(input, {
+					...init,
+					headers: { ...(init?.headers as Record<string, string>), Origin: origin },
+				});
+		};
+		const pageRuntime = () =>
+			new VioletRuntime({
+				nodeId: base.id,
+				apiUrl: baseUrl,
+				apiKey: LIVE_KEYS.page.token,
+				cacheEnabled: false,
+				timeout: 5_000,
+			});
+
+		try {
+			globalThis.fetch = fromPage(LIVE_PAGE_ORIGIN);
+			const runtime = pageRuntime();
+			const loaded = await withCause(runtime.load());
+			expect(values(loaded)).toMatchObject(base.tokens);
+			const switched = await withCause(runtime.switchNode(dark.id));
+			expect(values(switched)).toMatchObject({
+				'color.surface': dark.overrides['color.surface'],
+				'color.brand': base.tokens['color.brand'],
+			});
+			// The page's key is told each value at the node it asked for, not where it was set
+			expect(runtime.get('color.brand')?.resolvedAt).toBe(dark.id);
+
+			// The answer allows the page's origin, and a cache keeps it apart from other origins'
+			const raw = await withCause(
+				realFetch(`${baseUrl}/api/v1/nodes/${dark.id}/tokens`, {
+					headers: { 'X-API-Key': LIVE_KEYS.page.token, Origin: LIVE_PAGE_ORIGIN },
+				}),
+			);
+			expect(raw.status).toBe(200);
+			expect(raw.headers.get('access-control-allow-origin')).toBe(LIVE_PAGE_ORIGIN);
+			expect(raw.headers.get('vary')?.toLowerCase()).toContain('origin');
+			expect(await raw.text()).not.toContain('ancestryChain');
+
+			// From another site's page, the same runtime and key are refused before any node is read
+			globalThis.fetch = fromPage(LIVE_OTHER_ORIGIN);
+			await expect(pageRuntime().load()).rejects.toThrow('HTTP 403');
+			const refused = await withCause(
+				realFetch(`${baseUrl}/api/v1/nodes/${base.id}/tokens`, {
+					headers: { 'X-API-Key': LIVE_KEYS.page.token, Origin: LIVE_OTHER_ORIGIN },
+				}),
+			);
+			expect(refused.status).toBe(403);
+			expect(refused.headers.get('access-control-allow-origin')).toBeNull();
+			expect(((await refused.json()) as { error: { code: string } }).error.code).toBe(
+				'ORIGIN_NOT_ALLOWED',
+			);
+		} finally {
+			globalThis.fetch = realFetch;
+		}
 	});
 
 	it('revalidates cached tokens with ETag / 304 and picks up a post-write update over HTTP (#3719)', async () => {

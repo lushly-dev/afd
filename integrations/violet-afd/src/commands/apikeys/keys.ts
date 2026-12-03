@@ -8,6 +8,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
 	API_KEY_ID_PATTERN,
+	API_KEY_SCOPES,
 	BROAD_API_KEY_SCOPES,
 	DEV_API_KEY_TOKEN,
 	KNOWN_API_KEY_SCOPES,
@@ -288,6 +289,7 @@ function checkSeed(seed: RawSeed, issues: SeedIssue[]): SeedKeySummary | null {
 	const scopes = checkScopes(data.scopes, add);
 	const node = checkNode(data.node, add);
 	const rateLimit = checkRateLimit(data.rateLimit, add);
+	checkPageKey(scopes, node, data.origins, add);
 	const expiresAt = checkExpiresAt(data.expiresAt, add);
 
 	let revokedAt: string | undefined;
@@ -310,6 +312,27 @@ function checkSeed(seed: RawSeed, issues: SeedIssue[]): SeedKeySummary | null {
 		expiresAt,
 		revokedAt,
 	};
+}
+
+/**
+ * A page's key (`theme:read`) is refused by the service unless it is bound and lists origins, and it
+ * carries no other scope (phase B3). Say so here rather than leave a seed the service always refuses.
+ */
+function checkPageKey(
+	scopes: readonly string[],
+	node: string | null | undefined,
+	origins: unknown,
+	add: AddIssue,
+): void {
+	if (!scopes.includes(API_KEY_SCOPES.themeRead)) return;
+	const listed = Array.isArray(origins) && origins.length > 0;
+	if (!node || !listed || scopes.length > 1) {
+		add(
+			'warning',
+			'PAGE_KEY_INCOMPLETE',
+			`A page's key ('${API_KEY_SCOPES.themeRead}') carries that scope alone, is bound to a node and lists its origins; the service refuses every request made with this one. Make page keys with violet-key-create.`,
+		);
+	}
 }
 
 function checkNode(value: unknown, add: AddIssue): string | null | undefined {

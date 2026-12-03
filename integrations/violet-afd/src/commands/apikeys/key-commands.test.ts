@@ -63,14 +63,14 @@ describe('violet-key-create', () => {
 			id: 'client-a-site',
 			name: 'Client A site',
 			node: 'client-a',
-			scopes: ['tokens:read'],
+			scopes: ['theme:read'],
 			origins: ['https://client-a.example'],
 		});
 		expect(result.success).toBe(true);
 		expect(result.data).toMatchObject({
 			id: 'client-a-site',
 			node: 'client-a',
-			scopes: ['tokens:read'],
+			scopes: ['theme:read'],
 			origins: ['https://client-a.example'],
 		});
 		expect(result.data.token).toMatch(/^[0-9a-f]{64}$/);
@@ -100,12 +100,86 @@ describe('violet-key-create', () => {
 		[{ scopes: ['read'], node: 'client-z' }, 'NODE_NOT_FOUND'],
 		[{ scopes: ['read'], origins: ['https://a.example/path'] }, 'VALIDATION_ERROR'],
 		[{ scopes: ['read'], origins: ['ftp://a.example'] }, 'VALIDATION_ERROR'],
+		// Phase B3: origins belong to a page's key, and a page's key is theme:read alone, bound, with origins
+		[
+			{ scopes: ['tokens:read'], node: 'client-a', origins: ['https://a.example'] },
+			'VALIDATION_ERROR',
+		],
+		[
+			{ scopes: ['theme:read', 'tokens:read'], node: 'client-a', origins: ['https://a.example'] },
+			'VALIDATION_ERROR',
+		],
+		[
+			{ scopes: ['theme:read', 'read'], node: 'client-a', origins: ['https://a.example'] },
+			'VALIDATION_ERROR',
+		],
+		[{ scopes: ['theme:read'], origins: ['https://a.example'] }, 'VALIDATION_ERROR'],
+		[{ scopes: ['theme:read'], node: 'client-a' }, 'VALIDATION_ERROR'],
+		[{ scopes: ['theme:read'], node: 'client-a', origins: [] }, 'VALIDATION_ERROR'],
+		// A page's key is checked before its node is looked up
+		[{ scopes: ['theme:read'], node: 'client-z' }, 'VALIDATION_ERROR'],
+		[
+			{ scopes: ['theme:read'], node: 'client-z', origins: ['https://a.example'] },
+			'NODE_NOT_FOUND',
+		],
 	])('refuses %j with %s and a suggestion', async (extra, code) => {
 		const result = await run('violet-key-create', { id: 'k', name: 'K', ...extra });
 		expect(result.success).toBe(false);
 		expect(result.error.code).toBe(code);
 		expect(result.error.suggestion).toBeTruthy();
 		expect((await h.keys.list({ limit: 10, offset: 0 })).total).toBe(0);
+	});
+
+	it.each([
+		'*',
+		'https://*.example',
+		'https://*',
+		'null',
+		'https://a.example/',
+		'https://A.example',
+		'HTTPS://a.example',
+		'https://a.example:443',
+		'https://bücher.example',
+		'http://a.example',
+		'http://localhost.a.example',
+		'https://a.example?x=1',
+		'https://user@a.example',
+		'https://a%2a.example',
+		'',
+	])(
+		'refuses the page key origin %j, which a browser never sends or which another page could match',
+		async (origin) => {
+			const result = await run('violet-key-create', {
+				id: 'k',
+				name: 'K',
+				node: 'client-a',
+				scopes: ['theme:read'],
+				origins: [origin],
+			});
+			expect(result.success).toBe(false);
+			expect(result.error.code).toBe('VALIDATION_ERROR');
+			expect(result.error.suggestion).toBeTruthy();
+		},
+	);
+
+	it.each([
+		'https://app.example',
+		'https://app.example:8443',
+		'https://xn--bcher-kva.example',
+		'https://192.0.2.10',
+		'http://localhost:5173',
+		'http://127.0.0.1:8080',
+		'http://[::1]:3000',
+	])('accepts the page key origin %s', async (origin) => {
+		const result = await run('violet-key-create', {
+			id: 'k',
+			name: 'K',
+			node: 'client-a',
+			scopes: ['theme:read'],
+			origins: [origin],
+		});
+		expect(result.success).toBe(true);
+		expect(result.data.origins).toEqual([origin]);
 	});
 
 	it('never reuses an id, a revoked key included', async () => {

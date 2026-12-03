@@ -17,6 +17,7 @@ import { isDevelopmentEnvironment, isPreviewEnvironment } from '../env.js';
 import { createNeonApiKeyStore } from '../storage/neon.js';
 import type { ApiKeyData, ApiKeyStore, Bindings, Variables } from '../types.js';
 import { ensureMemoryKeyStore } from './context.js';
+import { originRefusal } from './page-key.js';
 
 /**
  * The built-in dev key. Its token is public (`DEV_API_KEY`), so it is never the root key: it holds
@@ -81,6 +82,10 @@ export async function authMiddleware(
 				message: 'Invalid API key',
 			});
 		}
+
+		// A key that lists origins (a page's key) is refused from any other, before any route runs
+		const refused = originRefusal(c, keyData);
+		if (refused) return refused;
 
 		c.set('apiKey', keyData);
 		await next();

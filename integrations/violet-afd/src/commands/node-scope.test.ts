@@ -1216,3 +1216,174 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 		});
 	});
 });
+
+/**
+ * Phase B3 (#3631): a page's key holds `theme:read` alone. Over the same fixture and every command
+ * the registry has, it reaches exactly one read, the resolved values of `tokens.resolve` in its own
+ * branch, cut to ids and values. Every other command is refused `INSUFFICIENT_SCOPE` before its
+ * input is read, so the refusal is word for word the same whichever node, record or input it names.
+ */
+describe("a page's key (theme:read) across the registry", () => {
+	const PAGE_KEY: CallScope = { key: 'key-a-site', node: 'client-a', scopes: ['theme:read'] };
+	/** What the page's key must never see: the other branch, and any ancestor, owner or reason. */
+	const PAGE_CANARIES = ['"base"', 'Base', 'platform', 'team-a', 'Client A', 'client-a-del'];
+
+	beforeAll(() => {
+		initializeCore();
+		registerKeyCommands();
+	});
+
+	it('is refused every command but tokens.resolve, with one refusal whatever the input names', async () => {
+		const shared = await seedTwoBranchFixture();
+		const missing = 'node-that-does-not-exist';
+
+		for (const { name } of registry.list()) {
+			if (name === 'tokens.resolve') continue;
+			const spec = COMMAND_CASES[name];
+			const fixture = spec.mutates ? await seedTwoBranchFixture() : shared;
+			const inputs: Record<string, unknown>[] = [{}];
+			if (spec.inBranch) inputs.push(spec.inBranch(fixture));
+			if (spec.targetInput) {
+				for (const target of ['client-a', 'client-a-web', 'client-b', 'base', missing]) {
+					inputs.push(spec.targetInput(target));
+				}
+			}
+
+			const envelopes = new Set<string>();
+			for (const input of inputs) {
+				const res = await exec(fixture, name, input, PAGE_KEY);
+				expect({ name, input, success: res.success, code: res.error?.code }).toEqual({
+					name,
+					input,
+					success: false,
+					code: 'INSUFFICIENT_SCOPE',
+				});
+				assertNoCanaries(`${name} (page key)`, res, [...fixture.canaries, ...PAGE_CANARIES]);
+				envelopes.add(JSON.stringify(normalizeEnvelope(res, '\u0000')));
+			}
+			expect({ name, refusals: envelopes.size }).toEqual({ name, refusals: 1 });
+			// A refusal names the scope a key would need, never theme:read, which it already holds
+			const [only] = [...envelopes];
+			expect(JSON.parse(only).error.suggestion, name).toBeTruthy();
+		}
+
+		// Nothing was written by any of the refused writes
+		const after = await mustSucceed<{ total: number }>(shared, 'node.list', {
+			includeDeleted: true,
+		});
+		const fresh = await mustSucceed<{ total: number }>(await seedTwoBranchFixture(), 'node.list', {
+			includeDeleted: true,
+		});
+		expect(after.total).toBe(fresh.total);
+	});
+
+	it('reads the resolved values of its node and the nodes under it, and nothing of where they came from', async () => {
+		const fixture = await seedTwoBranchFixture();
+		for (const nodeId of ['client-a', 'client-a-web']) {
+			const res = await exec(fixture, 'tokens.resolve', { nodeId }, PAGE_KEY);
+			expect(res.success, nodeId).toBe(true);
+			const data = res.data as Record<string, unknown> & { tokens: Record<string, unknown>[] };
+			expect(Object.keys(data).sort()).toEqual(['nodeId', 'tokens', 'total']);
+			expect(data.tokens.length).toBeGreaterThan(0);
+			for (const token of data.tokens) {
+				expect(
+					Object.keys(token).every((key) =>
+						['id', 'value', 'resolvedValue', 'finalValue', 'resolvedAt'].includes(key),
+					),
+					JSON.stringify(token),
+				).toBe(true);
+				expect(token.resolvedAt).toBe(nodeId);
+			}
+			expect(res.sources).toBeUndefined();
+			expect(res.warnings).toBeUndefined();
+			assertNoCanaries(`tokens.resolve ${nodeId} (page key)`, res, [
+				...fixture.canaries,
+				...PAGE_CANARIES,
+			]);
+
+			// The same values a tokens:read key gets, which also gets their lineage, less any whose
+			// reference does not resolve here
+			const full = await exec(fixture, 'tokens.resolve', { nodeId }, KEY_A);
+			const fullData = full.data as {
+				ancestryChain: string[];
+				tokens: { id: string; value: unknown; referenceError?: unknown }[];
+			};
+			expect(fullData.ancestryChain).toContain('base');
+			expect(data.tokens.map((t) => [t.id, t.value])).toEqual(
+				fullData.tokens.filter((t) => !t.referenceError).map((t) => [t.id, t.value]),
+			);
+		}
+	});
+
+	it("leaves out a value whose reference does not resolve here, which would name another branch's token", async () => {
+		const fixture = await seedTwoBranchFixture();
+		// client-b points one token at another it alone holds, and client-a copies the pointer
+		await mustSucceed(fixture, 'token.add', {
+			nodeId: 'client-b',
+			tokenId: 'color.b.hidden-target',
+			value: '#123456',
+		});
+		await mustSucceed(fixture, 'token.add', {
+			nodeId: 'client-b',
+			tokenId: 'color.b.pointer',
+			value: '{color.b.hidden-target}',
+		});
+		await mustSucceed(fixture, 'token.copy', {
+			nodeId: 'client-a',
+			tokenId: 'color.b.pointer',
+			fromNode: 'client-b',
+			asTokenId: 'color.a.pointer',
+		});
+		// A tokens:read key bound to client-a sees the broken reference, as it saw before phase B3
+		const full = await exec(fixture, 'tokens.resolve', { nodeId: 'client-a' }, KEY_A);
+		const pointer = (
+			full.data as { tokens: { id: string; referenceError?: unknown }[] }
+		).tokens.find((t) => t.id === 'color.a.pointer');
+		expect(pointer?.referenceError).toBeDefined();
+
+		const res = await exec(fixture, 'tokens.resolve', { nodeId: 'client-a' }, PAGE_KEY);
+		expect(res.success).toBe(true);
+		expect(JSON.stringify(res)).not.toContain('hidden-target');
+		const ids = (res.data as { tokens: { id: string }[] }).tokens.map((t) => t.id);
+		expect(ids).not.toContain('color.a.pointer');
+		expect(ids.length).toBeGreaterThan(0);
+	});
+
+	it('answers a node outside its branch as a missing one, and lineage with INSUFFICIENT_SCOPE first', async () => {
+		const fixture = await seedTwoBranchFixture();
+		const missing = 'node-that-does-not-exist';
+		const notFound = new Set<string>();
+		for (const target of ['base', 'client-b', 'client-b-web', 'client-a-del', missing]) {
+			const res = await exec(fixture, 'tokens.resolve', { nodeId: target }, PAGE_KEY);
+			expect({ target, code: res.error?.code }).toEqual({ target, code: 'NODE_NOT_FOUND' });
+			notFound.add(JSON.stringify(normalizeEnvelope(res, target)));
+		}
+		expect(notFound.size).toBe(1);
+
+		const lineage = new Set<string>();
+		for (const target of ['client-a', 'base', 'client-b', missing]) {
+			const res = await exec(
+				fixture,
+				'tokens.resolve',
+				{ nodeId: target, includeLineage: true },
+				PAGE_KEY,
+			);
+			expect({ target, code: res.error?.code }).toEqual({ target, code: 'INSUFFICIENT_SCOPE' });
+			expect(res.error?.suggestion).toContain('tokens:read');
+			lineage.add(JSON.stringify(normalizeEnvelope(res, '\u0000')));
+		}
+		expect(lineage.size).toBe(1);
+	});
+
+	it('is covered by tokens:read, read and *, which see the full result', async () => {
+		const fixture = await seedTwoBranchFixture();
+		for (const scopes of [['tokens:read'], ['read'], ['*']]) {
+			const scope: CallScope = { key: 'k', node: scopes[0] === '*' ? null : 'client-a', scopes };
+			const res = await exec(fixture, 'tokens.resolve', { nodeId: 'client-a' }, scope);
+			expect(res.success, scopes.join()).toBe(true);
+			expect((res.data as { ancestryChain?: string[] }).ancestryChain, scopes.join()).toEqual([
+				'base',
+			]);
+		}
+	});
+});

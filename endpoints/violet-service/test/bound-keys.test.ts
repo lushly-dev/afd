@@ -46,6 +46,9 @@ function createClient(env: Bindings) {
 				method,
 				headers: {
 					'X-API-Key': token,
+					// key-a's seed lists this origin, which the service checks since phase B3; keys that
+					// list none ignore it
+					Origin: 'https://client-a.example',
 					...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
 				},
 				body: body === undefined ? undefined : JSON.stringify(body),

@@ -302,6 +302,31 @@ describe('TokenCache with IndexedDB', () => {
 			});
 		});
 
+		it("never serves one key's cached copy to a runtime with another key, even when limited", async () => {
+			const base = { nodeId: 'brand', apiUrl: 'https://api.test.com', autoApply: false };
+			await new VioletRuntime({ ...base, apiKey: 'broad-key' }).load();
+			expect(mockFetch).toHaveBeenCalledOnce();
+			const stored = [...idb.rows().keys()];
+			expect(stored).toHaveLength(1);
+			expect(stored[0]).toMatch(/^https:\/\/api\.test\.com::k[0-9a-f]{8}::brand$/);
+			expect(stored[0]).not.toContain('broad-key');
+
+			// A page's key in the same storage is limited before its first load: it has no copy of its own
+			mockFetch.mockResolvedValueOnce({
+				ok: false,
+				status: 429,
+				statusText: 'Too Many Requests',
+				headers: new Headers({ 'Retry-After': '30' }),
+				json: () => Promise.resolve({ success: false }),
+			});
+			const page = new VioletRuntime({ ...base, apiKey: 'page-key' });
+			const hits = vi.fn();
+			page.on('cache:hit', hits);
+			await expect(page.load()).rejects.toThrow('429');
+			expect(hits).not.toHaveBeenCalled();
+			expect(mockFetch).toHaveBeenCalledTimes(2);
+		});
+
 		it('serves a second runtime from the persisted cache without a request', async () => {
 			const config = { nodeId: 'brand', apiUrl: 'https://api.test.com', autoApply: false };
 			await new VioletRuntime(config).load();

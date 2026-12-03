@@ -90,10 +90,14 @@ function ownerDocumentOf(
 	return ownerDocument as Document & { defaultView: Window & typeof globalThis };
 }
 
-/** Outcome of fetching tokens from the HTTP API (200 or 304 Not Modified). */
+/**
+ * Outcome of fetching tokens from the HTTP API: 200, 304 Not Modified, or 429 Too Many Requests
+ * while a cached copy is there to fall back on.
+ */
 type FetchTokensResult =
-	| { notModified: true; etag?: string; cacheControl?: string }
-	| { notModified: false; tokens: Token[]; etag?: string; cacheControl?: string };
+	| { notModified: true; limited?: false; etag?: string; cacheControl?: string }
+	| { notModified: false; limited: true }
+	| { notModified: false; limited?: false; tokens: Token[]; etag?: string; cacheControl?: string };
 
 function hasNoStore(cacheControl: string | undefined): boolean {
 	if (!cacheControl) return false;
@@ -103,6 +107,7 @@ function hasNoStore(cacheControl: string | undefined): boolean {
 async function parseTokensResponse(
 	response: Response,
 	ifNoneMatch: string | undefined,
+	hasCached: boolean,
 ): Promise<FetchTokensResult> {
 	const etag = response.headers?.get?.('etag')?.trim() || undefined;
 	const cacheControl = response.headers?.get?.('cache-control') ?? undefined;
@@ -116,6 +121,17 @@ async function parseTokensResponse(
 		return { notModified: true, etag, cacheControl };
 	}
 
+	// A key every visitor of a page shares is limited per visitor (the hosted service's page key):
+	// when this one is over its budget, the copy already held is better than no theme
+	if (response.status === 429 && hasCached) {
+		try {
+			await response.body?.cancel();
+		} catch {
+			// ignore
+		}
+		return { notModified: false, limited: true };
+	}
+
 	if (!response.ok) {
 		throw new Error(`HTTP ${response.status}: ${response.statusText}`);
 	}
@@ -127,6 +143,19 @@ async function parseTokensResponse(
 	}
 
 	return { notModified: false, tokens: result.data.tokens, etag, cacheControl };
+}
+
+/**
+ * A short fingerprint of an API key that names its cache entries: FNV-1a, 32 bits, so the key
+ * cannot be read back from storage, and two keys of one page are told apart.
+ */
+function keyFingerprint(key: string): string {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < key.length; i++) {
+		hash ^= key.charCodeAt(i);
+		hash = Math.imul(hash, 0x01000193) >>> 0;
+	}
+	return hash.toString(16).padStart(8, '0');
 }
 
 /**
@@ -514,9 +543,12 @@ export class VioletRuntime {
 			return; // Already cached with no ETag to revalidate
 		}
 
-		const fetched = await this.fetchTokens(nodeId, cached?.etag);
+		const fetched = await this.fetchTokens(nodeId, cached?.etag, cached !== null);
 		if (this.nodeGenerations.get(nodeId) !== nodeGen) {
 			return;
+		}
+		if (fetched.limited) {
+			return; // Rate limited: keep the cached copy as it is
 		}
 		if (fetched.notModified) {
 			if (!cached) {
@@ -680,10 +712,15 @@ export class VioletRuntime {
 
 	/**
 	 * Cache key for a node. Includes the API URL so tokens from different
-	 * backends (staging/production) never collide.
+	 * backends (staging/production) never collide, and a fingerprint of the API
+	 * key so one key's copy (served, for example, when the service answers 429)
+	 * is never another key's: a page's key reads less than a key that shares
+	 * its storage.
 	 */
 	private cacheKey(nodeId: string): string {
-		return `${this.config.apiUrl.replace(/\/+$/, '')}::${nodeId}`;
+		const apiUrl = this.config.apiUrl.replace(/\/+$/, '');
+		const key = this.config.apiKey;
+		return key ? `${apiUrl}::k${keyFingerprint(key)}::${nodeId}` : `${apiUrl}::${nodeId}`;
 	}
 
 	/**
@@ -761,8 +798,12 @@ export class VioletRuntime {
 			this.emit('cache:miss', {}, nodeId);
 		}
 
-		const fetched = await this.fetchTokens(nodeId, cached?.etag);
+		const fetched = await this.fetchTokens(nodeId, cached?.etag, cached !== null);
 		const isLatestForNode = this.nodeGenerations.get(nodeId) === nodeGen;
+
+		if (fetched.limited) {
+			return this.fromLimited(nodeId, cached as CacheEntry, isLatestForNode);
+		}
 
 		if (fetched.notModified) {
 			if (!cached) {
@@ -800,9 +841,28 @@ export class VioletRuntime {
 	}
 
 	/**
-	 * Fetch tokens from API (with timeout). Emits `load:error` exactly once on failure.
+	 * Rate limited (429) with a cached copy: use the copy as it is, and ask again on the next load.
 	 */
-	private async fetchTokens(nodeId: string, ifNoneMatch?: string): Promise<FetchTokensResult> {
+	private fromLimited(
+		nodeId: string,
+		cached: CacheEntry,
+		isLatestForNode: boolean,
+	): { tokens: Token[]; fromCache: boolean } {
+		if (isLatestForNode) {
+			this.emit('cache:hit', { tokens: cached.tokens, limited: true }, nodeId);
+		}
+		return { tokens: cached.tokens, fromCache: true };
+	}
+
+	/**
+	 * Fetch tokens from API (with timeout). Emits `load:error` exactly once on failure. A 429 is not a
+	 * failure when `hasCached`: the caller falls back to its cached copy.
+	 */
+	private async fetchTokens(
+		nodeId: string,
+		ifNoneMatch?: string,
+		hasCached = false,
+	): Promise<FetchTokensResult> {
 		const url = `${this.config.apiUrl}/api/v1/nodes/${encodeURIComponent(nodeId)}/tokens`;
 		const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 		if (this.config.apiKey) headers['X-API-Key'] = this.config.apiKey;
@@ -821,7 +881,7 @@ export class VioletRuntime {
 
 		try {
 			const response = await fetch(url, { headers, signal: controller.signal });
-			return await parseTokensResponse(response, ifNoneMatch);
+			return await parseTokensResponse(response, ifNoneMatch, hasCached);
 		} catch (caught) {
 			const error = timedOut ? new Error(`Request timed out after ${timeout}ms: ${url}`) : caught;
 			this.emit('load:error', error, nodeId);

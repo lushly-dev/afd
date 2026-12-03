@@ -19,7 +19,21 @@ export const LIVE_KEYS = {
 		token: 'vlt_live_gate_author',
 		scopes: ['nodes:write', 'tokens:write', 'tokens:read'],
 	},
+	/**
+	 * A page's key (#3631, phase B3): `theme:read` alone, bound to the base node, usable only from
+	 * `LIVE_PAGE_ORIGIN`. Every visitor of the page can read it.
+	 */
+	page: {
+		token: 'vlt_live_gate_page',
+		scopes: ['theme:read'],
+		node: 'live-gate-base',
+		origins: ['https://app.example'],
+	},
 } as const;
+
+/** The origin the page's key lists, and one it does not. */
+export const LIVE_PAGE_ORIGIN = 'https://app.example';
+export const LIVE_OTHER_ORIGIN = 'https://other.example';
 
 /** A root and a theme under it that overrides one token and inherits the other. */
 export const LIVE_NODES = {

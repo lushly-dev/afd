@@ -61,14 +61,47 @@ export function isRootScope(scope: CallScope): boolean {
 }
 
 /**
- * Whether a key's scopes cover `required`: `*` covers everything, the scope itself covers it, and
- * the broad `read` and `write` cover every `<resource>:read` and `<resource>:write` scope.
+ * The scope of a page's key (phase B3): the resolved values of the key's node and the nodes under it,
+ * as the runtime reads them at `GET /api/v1/nodes/{id}/tokens`, and nothing else.
+ */
+export const THEME_READ_SCOPE = 'theme:read';
+
+/** The scope that covers `tokens.resolve` in full, lineage included. */
+const TOKENS_READ_SCOPE = 'tokens:read';
+
+/**
+ * Narrow scopes a broader resource scope also covers. `theme:read` is the one read `tokens:read`
+ * already grants, cut to the values, so a `tokens:read` key passes wherever `theme:read` is asked for.
+ */
+const COVERED_BY: Readonly<Record<string, readonly string[]>> = {
+	[THEME_READ_SCOPE]: [TOKENS_READ_SCOPE],
+};
+
+/**
+ * Whether a key's scopes cover `required`: `*` covers everything, the scope itself covers it, the
+ * broad `read` and `write` cover every `<resource>:read` and `<resource>:write` scope, and
+ * `tokens:read` covers `theme:read`.
  */
 export function scopesAllow(scopes: readonly string[], required: string): boolean {
 	if (!Array.isArray(scopes)) return false;
 	if (scopes.includes(ROOT_SCOPE) || scopes.includes(required)) return true;
+	if (COVERED_BY[required]?.some((broader) => scopes.includes(broader))) return true;
 	const action = required.split(':').at(-1);
 	return (action === 'read' || action === 'write') && scopes.includes(action);
+}
+
+/**
+ * A caller that reaches `tokens.resolve` through `theme:read` alone: a page's key. Such a caller is
+ * given the resolved values and no word of where they came from (`tokens.resolve` cuts its result),
+ * so a key every visitor of a page can read names no ancestor, owner or reason.
+ */
+export function isThemeOnlyScope(scope: CallScope | undefined): boolean {
+	if (scope === undefined) return false;
+	const parsed = parseCallScope(scope);
+	if (!parsed) return true;
+	return (
+		scopesAllow(parsed.scopes, THEME_READ_SCOPE) && !scopesAllow(parsed.scopes, TOKENS_READ_SCOPE)
+	);
 }
 
 /** Who may call a command. Absent means any caller the host lets in. */
@@ -79,6 +112,8 @@ export type CommandAccess = 'root';
  * Kept in step with the hosted service's `COMMAND_ROUTE_POLICY`: `read` covers every `*:read`
  * scope, `write` covers every `*:write` scope, and `*` covers everything. Commands absent from
  * this map fail closed to `['read']` when explicitly `mutation: false`, and `['write']` otherwise.
+ * One entry is narrower here than on the command route: `tokens.resolve` needs `theme:read`, which
+ * a page's key holds, while the route asks `tokens:read` for it, so a page's key runs nothing there.
  */
 export const COMMAND_REQUIRED_SCOPES: Readonly<Record<string, readonly string[]>> = {
 	'node.create': ['nodes:write'],
@@ -94,7 +129,8 @@ export const COMMAND_REQUIRED_SCOPES: Readonly<Record<string, readonly string[]>
 	'token.reset': ['tokens:write'],
 	'token.copy': ['tokens:write'],
 	'token.remove': ['tokens:write'],
-	'tokens.resolve': ['tokens:read'],
+	// The resolved values alone; asking for lineage needs tokens:read (COMMAND_INPUT_SCOPES)
+	'tokens.resolve': [THEME_READ_SCOPE],
 	'token.lineage': ['tokens:read'],
 	'tokens.matrix': ['tokens:read'],
 	'tokens.compare': ['tokens:read'],
@@ -140,6 +176,21 @@ export const COMMAND_REQUIRED_SCOPES: Readonly<Record<string, readonly string[]>
 };
 
 /**
+ * Scopes a command needs for some forms of its input, on top of `COMMAND_REQUIRED_SCOPES`. Read from
+ * the raw input before it is validated and before any record is looked up, so a refusal still says
+ * nothing about the store. A form the schema will refuse anyway may pass here.
+ */
+const COMMAND_INPUT_SCOPES: Readonly<Record<string, (input: unknown) => readonly string[]>> = {
+	// Lineage names the nodes a value comes from, which theme:read does not grant
+	'tokens.resolve': (input) =>
+		isRecord(input) && input.includeLineage === true ? [TOKENS_READ_SCOPE] : [],
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
  * The refusal for a caller the command's `access` or resource scopes do not admit, or null to run
  * the command. Checked before the input is validated or any record is looked up, so the answer
  * says nothing about the store. A root-only command with no scope is refused: the host did not say
@@ -148,6 +199,7 @@ export const COMMAND_REQUIRED_SCOPES: Readonly<Record<string, readonly string[]>
 export function checkCommandAccess(
 	command: { name: string; access?: CommandAccess; mutation?: boolean },
 	scope: CallScope | undefined,
+	input?: unknown,
 ): CommandResult<never> | null {
 	if (command.access === 'root') {
 		// A missing or malformed scope is refused, never read as the root key
@@ -186,12 +238,17 @@ export function checkCommandAccess(
 		};
 	}
 
-	const required = Object.hasOwn(COMMAND_REQUIRED_SCOPES, command.name)
-		? COMMAND_REQUIRED_SCOPES[command.name]
-		: command.mutation === false
-			? ['read']
-			: ['write'];
-	const missing = required.filter((req) => !scopesAllow(parsed.scopes, req));
+	const required = [
+		...(Object.hasOwn(COMMAND_REQUIRED_SCOPES, command.name)
+			? COMMAND_REQUIRED_SCOPES[command.name]
+			: command.mutation === false
+				? ['read']
+				: ['write']),
+		...(Object.hasOwn(COMMAND_INPUT_SCOPES, command.name)
+			? COMMAND_INPUT_SCOPES[command.name](input)
+			: []),
+	];
+	const missing = [...new Set(required)].filter((req) => !scopesAllow(parsed.scopes, req));
 	if (missing.length === 0) return null;
 
 	const list = missing.map((req) => `'${req}'`).join(', ');

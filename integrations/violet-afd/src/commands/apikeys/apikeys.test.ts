@@ -97,6 +97,16 @@ describe('apikeys.create', () => {
 		expect(result.error?.suggestion).toContain(API_KEY_SCOPES.tokensRead);
 	});
 
+	it("refuses a page's key, whose origins only violet-key-create records", async () => {
+		const result = await apiKeysCreateCommand.handler(
+			{ id: 'k', name: 'K', scopes: [API_KEY_SCOPES.themeRead], node: 'client-a' },
+			context,
+		);
+		expect(result.success).toBe(false);
+		expect(result.error?.code).toBe('VALIDATION_ERROR');
+		expect(result.error?.suggestion).toContain('violet-key-create');
+	});
+
 	it('refuses short tokens, so the built-in dev key can never be a hosted key', () => {
 		const input = { id: 'k', name: 'K', scopes: ['read'], token: 'violet-dev-key' };
 		expect(apiKeysCreateCommand.inputSchema.safeParse(input).success).toBe(false);
@@ -217,6 +227,16 @@ describe('apikeys.check', () => {
 		expect(codes([seed(TOKEN_A, { scopes: ['token:read'] })])).toEqual(['UNKNOWN_SCOPE']);
 		expect(codes([seed(TOKEN_A, { scopes: [] })])).toEqual(['NO_SCOPES']);
 		expect(codes([seed(TOKEN_A, { scopes: ['read', 'tokens:read'] })])).toEqual(['BROAD_SCOPE']);
+	});
+
+	it("warns of a page's key the service would refuse on every request", () => {
+		const page = { scopes: ['theme:read'], node: 'client-a', origins: ['https://app.example'] };
+		expect(codes([seed(TOKEN_A, page)])).toEqual([]);
+		expect(codes([seed(TOKEN_A, { ...page, node: null })])).toEqual(['PAGE_KEY_INCOMPLETE']);
+		expect(codes([seed(TOKEN_A, { ...page, origins: [] })])).toEqual(['PAGE_KEY_INCOMPLETE']);
+		expect(codes([seed(TOKEN_A, { ...page, scopes: ['theme:read', 'nodes:read'] })])).toEqual([
+			'PAGE_KEY_INCOMPLETE',
+		]);
 	});
 
 	it('reports duplicate ids and tokens across entries', () => {

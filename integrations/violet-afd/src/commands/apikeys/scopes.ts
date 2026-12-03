@@ -14,6 +14,11 @@ export const API_KEY_SCOPES = {
 	/** Record rule check snapshots (#117) */
 	analyzeWrite: 'analyze:write',
 	auditRead: 'audit:read',
+	/**
+	 * A page's key (phase B3 of the hosted plan): the resolved values of the key's node and the nodes
+	 * under it, as the runtime reads them, and nothing else. `tokens:read`, `read` and `*` cover it.
+	 */
+	themeRead: 'theme:read',
 } as const;
 
 /** Broad scopes the API also accepts: every read route, every write route, or everything. */

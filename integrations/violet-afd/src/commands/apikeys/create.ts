@@ -3,6 +3,7 @@ import { type CommandResult, ErrorCodes, failure, success } from '../../types/co
 import type { CommandDefinition } from '../registry.js';
 import {
 	API_KEY_ID_PATTERN,
+	API_KEY_SCOPES,
 	BROAD_API_KEY_SCOPES,
 	KNOWN_API_KEY_SCOPES,
 	MIN_API_KEY_TOKEN_LENGTH,
@@ -112,6 +113,16 @@ export const apiKeysCreateCommand: CommandDefinition<
 				code: ErrorCodes.VALIDATION_ERROR,
 				message: `Unknown scope(s): ${unknown.join(', ')}`,
 				suggestion: `Use ${KNOWN_API_KEY_SCOPES.join(', ')}`,
+			});
+		}
+
+		// A page's key needs its origins, which only violet-key-create records and checks (phase B3)
+		if (scopes.includes(API_KEY_SCOPES.themeRead)) {
+			return failure({
+				code: ErrorCodes.VALIDATION_ERROR,
+				message: `A page's key ('${API_KEY_SCOPES.themeRead}') lists the origins it may be used from, which an offline seed does not carry`,
+				suggestion:
+					"Make the page's key on the hosted service with violet-key-create, the root key, a node and its origins",
 			});
 		}
 

@@ -206,9 +206,10 @@ nodes.delete('/:id', requireScope(API_SCOPES.nodesWrite), async (c) => {
 
 /**
  * GET /api/v1/nodes/:id/tokens
- * Get resolved tokens for a node
+ * Get resolved tokens for a node. The one route a page's key (`theme:read`, which `tokens:read`
+ * covers) reaches; tokens.resolve cuts its answer to ids and values for it.
  */
-nodes.get('/:id/tokens', requireScope(API_SCOPES.tokensRead), async (c) => {
+nodes.get('/:id/tokens', requireScope(API_SCOPES.themeRead), async (c) => {
 	const nodeId = c.req.param('id');
 	const db = getDb(c);
 	const requestId = getRequestId(c);
@@ -218,6 +219,11 @@ nodes.get('/:id/tokens', requireScope(API_SCOPES.tokensRead), async (c) => {
 	const context = commandContext(c, db);
 	const result = await registry.execute('tokens.resolve', { nodeId, filter }, context);
 
+	// On every answer, a refusal too: one key's "not found" for a node outside its branch must not
+	// be cached and given to a key that may read it
+	c.header('Cache-Control', TOKENS_CACHE_CONTROL);
+	c.header('Vary', 'X-API-Key', { append: true });
+
 	if (result.success) {
 		const etag = computeTokensEtag(
 			result.data,
@@ -225,8 +231,6 @@ nodes.get('/:id/tokens', requireScope(API_SCOPES.tokensRead), async (c) => {
 			(result as { sources?: unknown }).sources,
 		);
 		c.header('ETag', etag);
-		c.header('Cache-Control', TOKENS_CACHE_CONTROL);
-		c.header('Vary', 'X-API-Key', { append: true });
 
 		if (ifNoneMatchMatches(c.req.header('If-None-Match'), etag)) {
 			return c.body(null, 304);

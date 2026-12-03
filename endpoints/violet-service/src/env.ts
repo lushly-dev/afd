@@ -143,6 +143,7 @@ export function getProcessEnvBindings(): Bindings {
 		VIOLET_NEON_DATABASE_URL: process.env.VIOLET_NEON_DATABASE_URL,
 		ALLOW_DEV_API_KEY: process.env.ALLOW_DEV_API_KEY,
 		VIOLET_CORS_ORIGINS: process.env.VIOLET_CORS_ORIGINS,
+		VIOLET_PAGE_KEY_CLIENT_RATE_LIMIT: process.env.VIOLET_PAGE_KEY_CLIENT_RATE_LIMIT,
 		VIOLET_API_URL: process.env.VIOLET_API_URL,
 		API_KEYS: createApiKeyStore(apiKeySeeds.seeds),
 		API_KEY_BOOTSTRAP: apiKeySeeds.seeds.length > 0 ? apiKeySeeds.seeds : undefined,

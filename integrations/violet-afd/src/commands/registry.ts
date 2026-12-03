@@ -253,7 +253,7 @@ export class CommandRegistry {
 		}
 
 		// Who may call it is decided before the input is read, so a refusal says nothing about it
-		const refusal = checkCommandAccess(command, context.scope);
+		const refusal = checkCommandAccess(command, context.scope, input);
 		if (refusal) {
 			return refusal as CommandResult<TOutput>;
 		}
