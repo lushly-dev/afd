@@ -84,6 +84,10 @@ class _SlowTaskInput(BaseModel):
     delay_ms: int = Field(alias="delayMs", ge=0, le=10_000)
 
 
+class _ConfirmTaskInput(BaseModel):
+    note: str
+
+
 def _parse_optional_positive_int(env: Env, name: str) -> int | None:
     raw = env.get(name)
     if raw is None or not raw.strip():
@@ -162,7 +166,20 @@ def create_todo_commands(store: Store, env: Env) -> list[Callable[..., Any]]:
             loop["self"] = loop
             return success(loop)
 
-        commands = [*commands, slow_task, unserializable_task]
+        @define_command(
+            name="todo-confirm-task",
+            description="Echo a note once the person confirms, asked inside the task",
+            input_schema=_ConfirmTaskInput,
+            expose=ExposeOptions(mcp=True),
+            task="optional",
+            confirm_prompt="Run the confirmed task?",
+        )
+        async def confirm_task(input: _ConfirmTaskInput) -> Any:
+            # Under CONFIRMATIONS=enforce its task asks the person through input_required
+            # (spec/tasks.md, "Asking a person in a task", tasks 1.1).
+            return success({"note": input.note})
+
+        commands = [*commands, slow_task, unserializable_task, confirm_task]
     return commands
 
 

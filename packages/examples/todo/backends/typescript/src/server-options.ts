@@ -166,6 +166,19 @@ export function createTodoCommands(env: Env): ZodCommandDefinition[] {
 				async handler() {
 					return success({ count: 1n });
 				},
+			}),
+			// A gated task command: under CONFIRMATIONS=enforce its task asks the person through
+			// input_required (spec/tasks.md, "Asking a person in a task", tasks 1.1).
+			defineCommand({
+				name: 'todo-confirm-task',
+				description: 'Echo a note once the person confirms, asked inside the task',
+				expose: { mcp: true },
+				task: 'optional',
+				confirmPrompt: 'Run the confirmed task?',
+				input: z.object({ note: z.string() }),
+				async handler(input) {
+					return success({ note: input.note });
+				},
 			})
 		);
 	}

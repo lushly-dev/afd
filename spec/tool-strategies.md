@@ -44,7 +44,7 @@ C++'s `afd::mcp_stdio` serves all four strategies.
 
 The default is `individual` in every language, decided in
 [#2632](https://github.com/lushly-dev/afd/issues/2632) on 2026-11-29 from the measurements in
-[`tool-strategy-default-measurements.md`](../docs/features/proposed/mcp-client-features/tool-strategy-default-measurements.md).
+[`tool-strategy-default-measurements.md`](../docs/features/complete/mcp-client-features/tool-strategy-default-measurements.md).
 Under a client's tool search, the model loads only the command schemas a task needs, and
 `individual` used 19% to 46% less session input than `grouped` on every multi-task session
 measured, with no meta-tool fallback.

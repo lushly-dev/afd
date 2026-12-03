@@ -6,7 +6,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Proposed 2026-11-29. The rule is in [`spec/tasks.md`](../../../../spec/tasks.md#asking-a-person-in-a-task) as the `tasks` profile's 1.1 (pending until phase 4); progress is in [STATUS.md](STATUS.md). |
+| Status | Done 2026-12-03 (proposed 2026-11-29). The rule is in [`spec/tasks.md`](../../../../spec/tasks.md#asking-a-person-in-a-task) as the `tasks` profile's 1.1, on by default with a store that keeps a task's input; progress is in [STATUS.md](STATUS.md). |
 | Decision | [#2507](https://github.com/lushly-dev/afd/issues/2507), the owner, 2026-11-26: allow it, revisiting the 2026-11-07 rule that no AFD task asks a person |
 | Epic | [#2497](https://github.com/lushly-dev/afd/issues/2497) |
 | Packages | `spec/`, `packages/server`, `python/`, `packages/rust`, `packages/examples/todo`, `endpoints/umbel` |

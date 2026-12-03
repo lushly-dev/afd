@@ -4,7 +4,7 @@
 - Area: phase 5, auth and hosted
 - Pull request: [#3593](https://github.com/lushly-dev/afd/pull/3593), on `lush/umbel-task-document-access`
 
-Implemented phase 1 of `docs/features/proposed/mcp-client-features/umbel-task-document-access.proposal.md`
+Implemented phase 1 of `docs/features/complete/mcp-client-features/umbel-task-document-access.proposal.md`
 (epic [#2497](https://github.com/lushly-dev/afd/issues/2497)), after [#3391](https://github.com/lushly-dev/afd/issues/3391)
 landed in [#3476](https://github.com/lushly-dev/afd/pull/3476):
 

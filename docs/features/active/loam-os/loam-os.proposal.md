@@ -252,7 +252,7 @@ already has.
 | Umbel's event log is a projection of the journal: a successful command that changed something becomes an event with its command, time, actor and the record its result names, read by cursor with `event-list`. An event goes to the space the command's input names, or to the default space. Only the host's own gate for memory writers can mark a result as no change | `endpoints/umbel/src/middleware.rs`; `endpoints/umbel/schemas/event-view.v1.json`; `endpoints/umbel/src/commands/event_list.rs` |
 | Umbel's `http` and `secrets` grants are named and refused until a plugin needs them | `endpoints/umbel/src/plugins/mod.rs`, `RESERVED_GRANTS` |
 | The journal's actor kinds are `human`, `agent`, `service`, `script` and `test` | [`spec/journal.md`](../../../../spec/journal.md) |
-| A command that declares a confirmation or an approval cannot be an MCP task: "a task never asks a person" | [`spec/command-metadata.md`](../../../../spec/command-metadata.md) |
+| A command that declares a confirmation or an approval may be an MCP task under `tasks` 1.1: the task asks its person through `input_required`; a server at 1.0 refuses it | [`spec/command-metadata.md`](../../../../spec/command-metadata.md) |
 | In Loam "only a human gesture confirms", and human commands are "never served over MCP" (D121, D87) | `endpoints/loam/docs/decisions.md` |
 | The agent engine research concludes that "durable work state must outlive an individual worker or context window" and that "a stop request is not rollback" | [Agent Engine research](../../proposed/agent-engine/research.md) |
 

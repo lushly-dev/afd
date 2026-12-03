@@ -331,7 +331,12 @@ async function startBackend(
 const CONFIRMATION_CLIENTS = ['acknowledge', 'accept', 'decline'] as const;
 type ConfirmationClient = (typeof CONFIRMATION_CLIENTS)[number];
 
-const TASK_CLIENTS = ['tasks', 'no-tasks'] as const;
+/**
+ * The tasks suite's clients: `tasks` and `no-tasks` declare the extension or not; `tasks-accept`
+ * and `tasks-decline` also declare form elicitation against a server under
+ * `CONFIRMATIONS=enforce`, and answer a task's question (`input_required`) through `tasks/update`.
+ */
+const TASK_CLIENTS = ['tasks', 'no-tasks', 'tasks-accept', 'tasks-decline'] as const;
 const TASKS_EXTENSION_ID = 'io.modelcontextprotocol/tasks';
 const TASK_SENTINEL = '__afd_conformance_task__';
 const PASS_THROUGH_SCHEMA = {
@@ -506,7 +511,15 @@ async function connect(
 /** Call a tool, parse its result and check the wire format and contract JSON Schema. */
 function toolCaller(
 	session: Session,
-	taskWire?: { expectTaskFor?: ReadonlySet<string>; taskIds: string[] }
+	taskWire?: {
+		expectTaskFor?: ReadonlySet<string>;
+		taskIds: string[];
+		/**
+		 * How the task's owner answers a question the task asks (`input_required`) through
+		 * `tasks/update`: each boolean field true, or a decline. Unset: a question fails the case.
+		 */
+		answerInput?: 'accept' | 'decline';
+	}
 ) {
 	const { client, interceptedTasks, taskAnsweredAt, taskGets, taskFirstGets } = session;
 	return async (name: string, args: unknown, meta?: Record<string, unknown>) => {
@@ -568,12 +581,59 @@ function toolCaller(
 			taskWire?.taskIds.push(seed.taskId);
 			const deadline = Date.now() + 10_000;
 			let settled: Record<string, unknown> | undefined;
+			/** The first `tasks/get` that asked a question, with its one key and request. */
+			let asked: Record<string, unknown> | undefined;
+			const answered = new Set<string>();
+			/** The last `tasks/get`, so a timeout says where the task stopped. */
+			let last: Record<string, unknown> | undefined;
 			while (Date.now() < deadline) {
 				const got = (await client.request(
 					{ method: 'tasks/get', params: { taskId: seed.taskId } },
 					PASS_THROUGH_SCHEMA as never
 				)) as Record<string, unknown>;
-				if (got.status !== 'working') {
+				last = got;
+				if (got.status === 'input_required') {
+					const requests = (got.inputRequests ?? {}) as Record<
+						string,
+						{ params?: { requestedSchema?: { properties?: object } } }
+					>;
+					const keys = Object.keys(requests);
+					asked ??= {
+						status: got.status,
+						statusMessage: got.statusMessage,
+						keyCount: keys.length,
+						key: keys[0],
+						request: keys[0] === undefined ? undefined : requests[keys[0]],
+					};
+					const answer = taskWire?.answerInput;
+					if (!answer) {
+						throw new Error(`Task ${seed.taskId} for '${name}' asked a question no case answers`);
+					}
+					// Answer each key once, as Claude Code does, even when a poll repeats it.
+					const fresh = keys.filter((key) => !answered.has(key));
+					if (fresh.length > 0) {
+						const inputResponses = Object.fromEntries(
+							fresh.map((key) => {
+								answered.add(key);
+								if (answer === 'decline') return [key, { action: 'decline' }];
+								const fields = Object.entries(
+									requests[key]?.params?.requestedSchema?.properties ?? {}
+								).filter(([, field]) => (field as { type?: string }).type === 'boolean');
+								return [
+									key,
+									{
+										action: 'accept',
+										content: Object.fromEntries(fields.map(([field]) => [field, true])),
+									},
+								];
+							})
+						);
+						await client.request(
+							{ method: 'tasks/update', params: { taskId: seed.taskId, inputResponses } },
+							PASS_THROUGH_SCHEMA as never
+						);
+					}
+				} else if (got.status !== 'working') {
 					settled = got;
 					break;
 				}
@@ -585,6 +645,7 @@ function toolCaller(
 					firstGet: taskFirstGets.get(seed.taskId as string),
 					get: taskGets.get(seed.taskId as string) ?? settled,
 					answeredMs: answeredAt - sentAt,
+					...(asked ? { asked } : {}),
 				};
 				taskGets.delete(seed.taskId as string);
 				taskFirstGets.delete(seed.taskId as string);
@@ -600,7 +661,9 @@ function toolCaller(
 			}
 			if (settled?.status !== 'completed' || !settled.result) {
 				throw new Error(
-					`Task ${seed.taskId} for '${name}' did not reach status 'completed': ${JSON.stringify(settled)}`
+					settled
+						? `Task ${seed.taskId} for '${name}' did not reach status 'completed': ${JSON.stringify(settled)}`
+						: `Task ${seed.taskId} for '${name}' did not settle within 10 s; last status ${JSON.stringify(last?.status)}, answered keys ${JSON.stringify([...answered])}`
 				);
 			}
 			result = settled.result as { content: Array<{ text: string }>; isError?: boolean };
@@ -723,21 +786,35 @@ async function run() {
 				);
 				continue;
 			}
-			const isTasksClient = kind === 'tasks';
+			const asksPerson = kind === 'tasks-accept' || kind === 'tasks-decline';
+			const isTasksClient = kind === 'tasks' || asksPerson;
 			// TASK_CONFORMANCE adds todo-slow-task, which a case runs as a task to see the answer
-			// arrive while the work is still running, and todo-unserializable-task, whose task fails.
+			// arrive while the work is still running, todo-unserializable-task, whose task fails,
+			// and todo-confirm-task, whose task asks the person under CONFIRMATIONS=enforce.
 			const session = await connect(
 				target,
 				mode,
-				{ TASK_CONFORMANCE: '1' },
-				{ tasks: isTasksClient }
+				asksPerson
+					? { TASK_CONFORMANCE: '1', CONFIRMATIONS: 'enforce' }
+					: { TASK_CONFORMANCE: '1' },
+				// An inline question (the reset's own todo-clear) is accepted; the task's
+				// question is answered by `answerInput` below.
+				asksPerson ? { tasks: true, answer: 'accept' } : { tasks: isTasksClient }
 			);
 			try {
 				const taskWire = {
 					expectTaskFor: isTasksClient
-						? new Set(['todo-create-batch', 'todo-slow-task', 'todo-unserializable-task'])
+						? new Set([
+								'todo-create-batch',
+								'todo-slow-task',
+								'todo-unserializable-task',
+								'todo-confirm-task',
+							])
 						: new Set<string>(),
 					taskIds: [] as string[],
+					...(asksPerson
+						? { answerInput: kind === 'tasks-accept' ? ('accept' as const) : ('decline' as const) }
+						: {}),
 				};
 				if (isTasksClient) {
 					const serverCaps = session.client.getServerCapabilities() as {
@@ -745,20 +822,26 @@ async function run() {
 					};
 					if (!serverCaps.extensions || !(TASKS_EXTENSION_ID in serverCaps.extensions)) {
 						results.push({
-							name: 'Server advertises io.modelcontextprotocol/tasks capability',
+							name: `Server advertises io.modelcontextprotocol/tasks capability (${kind} client)`,
 							success: false,
 							error: `Missing ${TASKS_EXTENSION_ID} in server/discover capabilities: ${JSON.stringify(serverCaps)}`,
 						});
 					} else {
 						results.push({
-							name: 'Server advertises io.modelcontextprotocol/tasks capability',
+							name: `Server advertises io.modelcontextprotocol/tasks capability (${kind} client)`,
 							success: true,
 						});
 					}
 				}
-				const runner = new ConformanceRunner(toolCaller(session, taskWire));
+				const runner = new ConformanceRunner(
+					toolCaller(session, taskWire),
+					asksPerson
+						? // The reset is confirm-gated under enforce: acknowledge it.
+							{ reset: (call) => call('todo-clear', { all: true, confirm: true }) }
+						: undefined
+				);
 				results.push(...(await runner.run(specPath, filter)));
-				if (isTasksClient) {
+				if (kind === 'tasks') {
 					const lastId = taskWire.taskIds.at(-1);
 					if (lastId) {
 						try {

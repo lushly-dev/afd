@@ -121,13 +121,15 @@ declares `io.modelcontextprotocol/tasks` and verifies `server/discover` advertis
 `task` reporting, `resultType: "task"` creation and `tasks/get` polling to completion on
 `todo-create-batch`, inline execution for `todo-create`, `tasks/update` and `tasks/cancel`
 acknowledgements, and `-32602` for unknown task IDs. The `no-tasks` client omits the capability and
-verifies `todo-create-batch` runs inline.
+verifies `todo-create-batch` runs inline. The `tasks-accept` and `tasks-decline` clients run
+`todo-confirm-task`, whose confirmation the task asks through `input_required` and the client
+answers with `tasks/update` (tasks profile 1.1).
 
 | Backend | Script | Cases |
 |---------|--------|-------|
-| TypeScript | `pnpm test:conformance:ts --suite tasks --mode modern` | All 4 cases + wire checks |
-| Rust | `pnpm test:conformance:rs --suite tasks --mode modern` | All 4 cases + wire checks |
-| Python | Planned ([#1972](https://github.com/lushly-dev/afd/issues/1972)) | — |
+| TypeScript | `pnpm test:conformance:ts --suite tasks --mode modern` | All cases + wire checks |
+| Rust | `pnpm test:conformance:rs --suite tasks --mode modern` | All cases + wire checks |
+| Python | `pnpm test:conformance:py --suite tasks --mode modern` | All cases + wire checks |
 | C++ | N/A (not planned for C++) | — |
 
 ## Shared Database
