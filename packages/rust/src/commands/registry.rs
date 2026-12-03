@@ -118,9 +118,10 @@ pub struct CommandRegistry {
     /// The idempotency step ([`CommandRegistry::set_idempotency`]).
     pub(super) idempotency: RwLock<Option<Arc<crate::idempotency::step::IdempotencyStep>>>,
     limits: RwLock<ExecutionLimits>,
-    /// Pending `tasks` profile 1.1 (#2507): when `true`, registration accepts commands combining
-    /// `task: Optional | Required` with `confirm_prompt`, an approval policy, or `confirmation_mode`.
-    allow_task_input: std::sync::atomic::AtomicBool,
+    /// `tasks` profile 1.1 (#2507): when `true`, registration refuses commands combining
+    /// `task: Optional | Required` with `confirm_prompt`, an approval policy, or `confirmation_mode`
+    /// (stored inverted so the derived default, `false`, accepts them).
+    refuse_task_input: std::sync::atomic::AtomicBool,
 }
 
 /// A host's grant check for app-to-app calls ([`CommandRegistry::set_call_grant`]): whether the
@@ -296,20 +297,22 @@ impl CommandRegistry {
         read_lock(&self.limits).max_validation_issues
     }
 
-    /// Pending `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"; #2507):
-    /// allow registering commands that combine `task: Optional | Required` with `confirm_prompt`,
-    /// an approval policy other than `NotRequired`, or `confirmation_mode`. Off by default.
+    /// `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"; #2507): whether
+    /// registration accepts commands that combine `task: Optional | Required` with
+    /// `confirm_prompt`, an approval policy other than `NotRequired`, or `confirmation_mode`.
+    /// On by default; `false` restores the 1.0 refusal.
     ///
-    /// An `McpServer` still refuses to serve gated task commands unless
-    /// `TaskOptions::with_allow_input(true)` is also set.
+    /// An `McpServer` also refuses to serve gated task commands when
+    /// `TaskOptions::with_allow_input(false)` is set.
     pub fn set_allow_task_input(&self, allow: bool) {
-        self.allow_task_input
-            .store(allow, std::sync::atomic::Ordering::SeqCst);
+        self.refuse_task_input
+            .store(!allow, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Whether registration accepts gated task commands (see [`Self::set_allow_task_input`]).
     pub fn allow_task_input(&self) -> bool {
-        self.allow_task_input
+        !self
+            .refuse_task_input
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -757,7 +760,7 @@ fn validate_scopes(command: &CommandDefinition) -> Result<(), RegistryError> {
 /// The registration check of the settings that make a call ask a person: `confirm_prompt`, an
 /// approval policy other than `not-required`, and `confirmation_mode`.
 ///
-/// Unless `allow_task_input` is set (pending `tasks` profile 1.1; #2507), a command that may run
+/// When `allow_task_input` is off (`tasks` profile 1.0 behaviour; #2507), a command that may run
 /// as a task (`task: optional` or `required`) is refused beside any of the three, naming the
 /// command and the setting (`spec/tasks.md`: a 1.0 task never asks a person, so no 1.0 AFD task is
 /// ever `input_required`).

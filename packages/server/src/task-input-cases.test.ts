@@ -2945,7 +2945,7 @@ describe('spec/task-cases.json shared cases (TypeScript)', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('TaskOptions.allowInput registration, contract advertisement & edge cases', () => {
-	it('rejects gated task commands when allowInput is false (default) and accepts when true', () => {
+	it('rejects gated task commands when allowInput is false and accepts them by default or when true', () => {
 		const confirmCmd = defineCommand({
 			name: 'c-del',
 			description: 'Delete',
@@ -2990,7 +2990,7 @@ describe('TaskOptions.allowInput registration, contract advertisement & edge cas
 			version: '1.0.0',
 			commands,
 			createContext: () => ({ actor: { kind: 'human', id: 'alice' } }),
-			taskOptions: { callersIdentifiedByHook: true },
+			taskOptions: { allowInput: false, callersIdentifiedByHook: true },
 			...extra,
 		});
 
@@ -3012,24 +3012,29 @@ describe('TaskOptions.allowInput registration, contract advertisement & edge cas
 			)
 		).toThrow(/approval/);
 
-		// With allowInput: true, all of them construct cleanly
-		const h = createMcpHandler(
-			baseOpts([confirmCmd, approvalCmd, relayCmd, listedOnlyCmd], {
-				humanRelay: new FakeRelay(),
-				middleware: [
-					createApprovalMiddleware({
-						secret: APPROVAL_SECRET,
-						relay: 'mcp-elicitation',
-						commands: [{ name: 'l-del', approval: 'required' }],
-					}),
-				],
-				taskOptions: { allowInput: true, callersIdentifiedByHook: true },
-			})
-		);
-		h.dispose();
+		// With allowInput left at its default or set to true, all of them construct cleanly
+		for (const taskOptions of [
+			{ callersIdentifiedByHook: true },
+			{ allowInput: true, callersIdentifiedByHook: true },
+		]) {
+			const h = createMcpHandler(
+				baseOpts([confirmCmd, approvalCmd, relayCmd, listedOnlyCmd], {
+					humanRelay: new FakeRelay(),
+					middleware: [
+						createApprovalMiddleware({
+							secret: APPROVAL_SECRET,
+							relay: 'mcp-elicitation',
+							commands: [{ name: 'l-del', approval: 'required' }],
+						}),
+					],
+					taskOptions,
+				})
+			);
+			h.dispose();
+		}
 	});
 
-	it('omits tasks from _meta["dev.afd/contract"] when allowInput is true and advertises it when false', async () => {
+	it('advertises tasks at 1.1 when allowInput is on (the default) and at 1.0 when false', async () => {
 		const plainCmd = defineCommand({
 			name: 'job-plain',
 			description: 'Plain task',
@@ -3052,20 +3057,25 @@ describe('TaskOptions.allowInput registration, contract advertisement & edge cas
 			createContext: actorHeaderContext,
 			taskOptions: { allowInput: true, callersIdentifiedByHook: true },
 		});
-		const { url: urlOff } = await listenHandler(hOff);
-		const { url: urlOn } = await listenHandler(hOn);
+		const hDefault = createMcpHandler({
+			name: 'srv-default',
+			version: '1.0.0',
+			commands: [plainCmd],
+			createContext: actorHeaderContext,
+			taskOptions: { callersIdentifiedByHook: true },
+		});
+		const tasksProfile = async (handler: typeof hOff) => {
+			const { url } = await listenHandler(handler);
+			const disc = await rpc(url, 'server/discover', {}, { tasks: true });
+			const contract = (
+				(disc.body.result as Record<string, unknown>)?._meta as Record<string, unknown>
+			)?.['dev.afd/contract'] as { profiles?: Record<string, unknown> };
+			return contract?.profiles?.tasks;
+		};
 
-		const discOff = await rpc(urlOff, 'server/discover', {}, { tasks: true });
-		const discOn = await rpc(urlOn, 'server/discover', {}, { tasks: true });
-		const contractOff = (
-			(discOff.body.result as Record<string, unknown>)?._meta as Record<string, unknown>
-		)?.['dev.afd/contract'] as { profiles?: Record<string, string> };
-		const contractOn = (
-			(discOn.body.result as Record<string, unknown>)?._meta as Record<string, unknown>
-		)?.['dev.afd/contract'] as { profiles?: Record<string, string> };
-
-		expect(contractOff?.profiles?.tasks).toBeDefined();
-		expect(contractOn?.profiles?.tasks).toBeUndefined();
+		expect(await tasksProfile(hOff)).toEqual({ version: '1.0' });
+		expect(await tasksProfile(hOn)).toEqual({ version: '1.1' });
+		expect(await tasksProfile(hDefault)).toEqual({ version: '1.1' });
 	});
 
 	it('enforces atomic store transitions in applyTaskChange / InMemoryTaskStore', async () => {

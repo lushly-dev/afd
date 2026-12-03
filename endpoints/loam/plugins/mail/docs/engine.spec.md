@@ -2454,9 +2454,10 @@ Differences from the proposal's draft list:
   `mail-story-propose` and `mail-story-dismiss`.
 - The extractor commands are deferred.
 
-No command here declares task support. The crate refuses `task` beside an approval policy, the
-command line always runs inline, and a call must return within a mount's 60 seconds, so long
-work is the server's and is read by its state. Tasks may be added to `mail-sync` and the
+No command here declares task support. Umbel refuses `task` beside an approval policy (its
+manifest, until its D231; AFD allows it from `tasks` 1.1, #2507), the command line always runs
+inline, and a call must return within a mount's 60 seconds, so long work is the server's and is
+read by its state. Tasks may be added to `mail-sync` and the
 operation commands when Loam has a surface for them (L3).
 
 ## 12. Results

@@ -87,6 +87,10 @@ function buildOptions(features: Record<string, boolean>): McpHandlerOptions {
 					},
 				}
 			: {}),
+		// `tasksInput` absent means the default (`allowInput` on); `false` turns it off.
+		...(features.tasks && features.tasksInput === false
+			? { taskOptions: { allowInput: false } }
+			: {}),
 		...(features.confirmations ? { confirmations: 'enforce' as const } : {}),
 		...(features.contexts ? { contexts: [{ name: 'work', description: 'Work' }] } : {}),
 		...(features.idempotency ? { idempotency: {} } : {}),
@@ -231,18 +235,28 @@ describe('contract-advertisement server vectors (#1927)', () => {
 				const keys = Object.keys(profiles);
 				expect(keys).toEqual([...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
 
+				// `expectVersions` pins the version a profile is advertised at on this server; other
+				// profiles are expected at the version TypeScript supports.
+				const expectVersions: Record<string, string> = tc.expectVersions ?? {};
+				const versionOf = (id: string) => expectVersions[id] ?? TS_SUPPORTED_PROFILES[id];
 				for (const id of tc.expectPresent ?? []) {
-					expect(profiles[id]).toEqual({ version: TS_SUPPORTED_PROFILES[id] });
+					expect(profiles[id]).toEqual({ version: versionOf(id) });
 				}
 				for (const id of tc.expectIfSupported ?? []) {
 					if (TS_SUPPORTED_PROFILES[id]) {
-						expect(profiles[id]).toEqual({ version: TS_SUPPORTED_PROFILES[id] });
+						expect(profiles[id]).toEqual({ version: versionOf(id) });
 					} else {
 						expect(profiles[id]).toBeUndefined();
 					}
 				}
 				for (const id of tc.expectAbsent ?? []) {
 					expect(profiles[id]).toBeUndefined();
+				}
+				// Every pinned version is checked directly, whether or not the id is also listed above.
+				for (const [id, version] of Object.entries(expectVersions)) {
+					if (TS_SUPPORTED_PROFILES[id]) {
+						expect(profiles[id]).toEqual({ version });
+					}
 				}
 			});
 		}

@@ -497,7 +497,7 @@ describe('createCommandRegistry - register', () => {
 		expect(() => registry.register(cmd)).toThrow("Command 'dup-cmd' is already registered");
 	});
 
-	it('refuses task optional or required beside confirmPrompt, approval or confirmationMode', () => {
+	it('accepts task optional or required beside confirmPrompt, approval or confirmationMode by default', () => {
 		const base: CommandDefinition = {
 			name: 'task-cmd',
 			description: 'Task command',
@@ -506,25 +506,47 @@ describe('createCommandRegistry - register', () => {
 		};
 
 		for (const task of ['optional', 'required'] as const) {
-			const r1 = createCommandRegistry();
+			for (const gate of [
+				{ confirmPrompt: 'Sure?' },
+				{ approval: 'required' as const },
+				{ approval: () => 'required' as const },
+				{ confirmationMode: 'host-verified' as const },
+			]) {
+				const registry = createCommandRegistry();
+				expect(() => registry.register({ ...base, task, ...gate })).not.toThrow();
+				expect(registry.get('task-cmd')?.task).toBe(task);
+			}
+		}
+	});
+
+	it('with allowTaskInput false, refuses task optional or required beside confirmPrompt, approval or confirmationMode', () => {
+		const base: CommandDefinition = {
+			name: 'task-cmd',
+			description: 'Task command',
+			parameters: [],
+			handler: async () => success(null),
+		};
+
+		for (const task of ['optional', 'required'] as const) {
+			const r1 = createCommandRegistry({ allowTaskInput: false });
 			expect(() => r1.register({ ...base, task, confirmPrompt: 'Sure?' })).toThrow(/confirmPrompt/);
 
-			const r2 = createCommandRegistry();
+			const r2 = createCommandRegistry({ allowTaskInput: false });
 			expect(() => r2.register({ ...base, task, approval: 'required' })).toThrow(/approval/);
 
-			const r3 = createCommandRegistry();
+			const r3 = createCommandRegistry({ allowTaskInput: false });
 			expect(() => r3.register({ ...base, task, approval: () => 'required' })).toThrow(/approval/);
 
-			const r4 = createCommandRegistry();
+			const r4 = createCommandRegistry({ allowTaskInput: false });
 			expect(() => r4.register({ ...base, task, confirmationMode: 'host-verified' })).toThrow(
 				/confirmationMode/
 			);
 
-			const rOk = createCommandRegistry();
+			const rOk = createCommandRegistry({ allowTaskInput: false });
 			expect(() => rOk.register({ ...base, task, approval: 'not-required' })).not.toThrow();
 		}
 
-		const rNever = createCommandRegistry();
+		const rNever = createCommandRegistry({ allowTaskInput: false });
 		expect(() =>
 			rNever.register({
 				...base,

@@ -197,7 +197,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 pub enum TaskState {
     /// The command is running.
     Working,
-    /// The task is waiting for a person's answer via `tasks/update` (pending `tasks` profile 1.1;
+    /// The task is waiting for a person's answer via `tasks/update` (`tasks` profile 1.1;
     /// [`TaskOptions::with_allow_input`]).
     InputRequired,
     /// The command finished with a `CallToolResult`, `isError` included.
@@ -336,8 +336,8 @@ pub struct TaskAnsweredInput {
 
 /// One task as a [`TaskStore`] keeps it. It holds no token and no credentials: only the owner's
 /// principal binding, the command's name, the status, the result or error once finished, and
-/// (when [`TaskOptions::with_allow_input`] is enabled) the validated input snapshot and active
-/// question/answer state needed for `input_required` across processes. Times are milliseconds
+/// (for a gated command's task when [`TaskOptions::with_allow_input`] is enabled) the validated
+/// input snapshot and active question/answer state needed for `input_required` across processes. Times are milliseconds
 /// since the Unix epoch, from the server's clock.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -367,7 +367,7 @@ pub struct TaskRecord {
     #[serde(default)]
     pub cancel_requested: bool,
     /// Whether the runner atomically passed `HandlerStarted` before invoking the handler (`None`
-    /// when `allow_input` is off).
+    /// for a task that cannot ask a person: `allow_input` is off or its command is not gated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handler_started: Option<bool>,
     /// Immutable validated input snapshot for gated tasks (`allow_input`), used by `tasks/get`
@@ -842,16 +842,19 @@ impl fmt::Debug for TaskCall<'_> {
 ///   and returns how many it removed. The server also treats an expired record as gone, so a
 ///   store may purge lazily.
 /// - **No credentials or tokens in the store.** The record holds no token or credentials; a store
-///   must not add them. When [`TaskOptions::with_allow_input`] is `false` (default), the record
-///   holds no command input either.
-/// - **Requirements when [`TaskOptions::with_allow_input`] is `true`.** A store serving
-///   `allow_input` tasks must persist `handler_started`, `input_snapshot` (the validated input of
-///   gated task commands, deleted with the task on expiry), `pending_input` (including server-
-///   private `private_state`, never sent on the wire), `answered_input`, and `approval_refusal`,
-///   must apply every [`TaskChange`] variant as [`TaskRecord::apply`] does, and should override
-///   [`Self::apply_update`] so `InputAnswered` and `HandlerStarted` vs `CancelRequested` are
-///   atomic. A host whose store cannot keep a task's input snapshot or persist those fields must
-///   leave `allow_input` off (`spec/tasks.md`, "Asking a person in a task").
+///   must not add them. When [`TaskOptions::with_allow_input`] is `false`, the record holds no
+///   command input either.
+/// - **Requirements for gated task commands when [`TaskOptions::with_allow_input`] is `true` (the
+///   default).** Only the task of a gated command (`confirm_prompt`, an approval policy, or
+///   `CommandConfirmationMode::HostVerified`) can ask a person; an ungated task runs exactly as
+///   under `tasks` 1.0 and asks nothing new of the store. A store serving gated task commands
+///   must persist `handler_started`, `input_snapshot` (their validated input, deleted with the
+///   task on expiry), `pending_input` (including server-private `private_state`, never sent on
+///   the wire), `answered_input`, and `approval_refusal`, must apply every [`TaskChange`] variant
+///   as [`TaskRecord::apply`] does, and should override [`Self::apply_update`] so `InputAnswered`
+///   and `HandlerStarted` vs `CancelRequested` are atomic. A custom store that cannot meet these
+///   requirements must not serve gated task commands: serve it with
+///   `TaskOptions::with_allow_input(false)` (`spec/tasks.md`, "Asking a person in a task").
 ///
 /// The server creates a task with [`Self::create_for`], which gives the store the call too; its
 /// default is [`Self::create`], so a store that keeps only the record implements `create` alone.
@@ -1199,7 +1202,7 @@ impl Default for TaskOptions {
             max_running: DEFAULT_MAX_RUNNING_TASKS,
             token_expiry_grace_ms: None,
             callers_identified_by_hook: false,
-            allow_input: false,
+            allow_input: true,
         }
     }
 }
@@ -1288,15 +1291,18 @@ impl TaskOptions {
         self.callers_identified_by_hook
     }
 
-    /// Pending `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"; #2507):
-    /// allow gated commands (`confirm_prompt`, an approval policy, or
-    /// `CommandConfirmationMode::HostVerified`) to run as MCP tasks and ask a person through
-    /// `input_required` and `tasks/update`. Off by default until all languages implement 1.1; a
-    /// server that turns this on leaves `tasks` out of `_meta["dev.afd/contract"]` until 1.1
-    /// lands.
+    /// `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"; #2507): let gated
+    /// commands (`confirm_prompt`, an approval policy, or
+    /// `CommandConfirmationMode::HostVerified`) run as MCP tasks and ask a person through
+    /// `input_required` and `tasks/update`. On by default, and the server advertises `tasks` at
+    /// 1.1 in `_meta["dev.afd/contract"]`.
     ///
-    /// Also call [`CommandRegistry::set_allow_task_input`](crate::CommandRegistry::set_allow_task_input)
-    /// before registering gated task commands on the registry.
+    /// `false` keeps 1.0 behaviour: no input machinery, records hold no command input, the
+    /// server refuses gated task commands and advertises `tasks` at 1.0. An ungated task runs
+    /// the same either way. Use it when the [`TaskStore`] cannot meet the requirements for gated
+    /// task commands, and also call
+    /// [`CommandRegistry::set_allow_task_input(false)`](crate::CommandRegistry::set_allow_task_input)
+    /// to refuse them at registration.
     pub fn with_allow_input(mut self, allow: bool) -> Self {
         self.allow_input = allow;
         self

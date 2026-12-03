@@ -385,6 +385,9 @@ impl HostBuilder {
         task_lease_outlasts_lock_wait(self.workspace.config())?;
         let workspace = Arc::new(self.workspace);
         let registry = Arc::new(CommandRegistry::new());
+        // No Umbel task asks a person until D231 is built (#2507): refuse a gated task command at
+        // registration, as the servers' `tasks` 1.0 options do.
+        registry.set_allow_task_input(false);
         let first_class_cell = Arc::new(OnceLock::new());
         // Section 5.2's rules, which `usage-list` reads to leave out a command hidden from its
         // caller; set once the middleware is installed. Weak: the rules hold every command's

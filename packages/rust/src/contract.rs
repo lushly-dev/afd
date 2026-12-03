@@ -22,8 +22,15 @@ pub const RUST_SUPPORTED_PROFILES: &[(&str, &str)] = &[
     ("output-budgets", "1.0"),
     ("resources-and-skills", "1.0"),
     ("streaming", "1.0"),
-    ("tasks", "1.0"),
+    ("tasks", "1.1"),
 ];
+
+/// The `tasks` version a server advertises when it serves tasks with
+/// `TaskOptions::with_allow_input(false)`: it never asks a person in a task, so it meets 1.0 but
+/// not 1.1 (`spec/tasks.md`, "Asking a person in a task"). A minor only adds, so a 1.0 claim
+/// stays true.
+#[cfg(feature = "server")]
+pub(crate) const TASKS_WITHOUT_INPUT_VERSION: &str = "1.0";
 
 /// Look up the version of a profile supported in full by Rust.
 pub fn supported_profile_version(id: &str) -> Option<&'static str> {

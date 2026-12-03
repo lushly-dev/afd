@@ -365,6 +365,11 @@ class TaskRuntime:
     ) -> Any:
         outcome = current_hook_outcome()
         admitted = self._admitted_credentials()
+        # Only a task whose command is gated can ask a person (spec/tasks.md). Every other task
+        # runs as a tasks 1.0 task even with `allow_input` on: no `handler_started` or input
+        # snapshot on its record, no `handler-started` change, no in-task approval relay.
+        gated_command = self._is_gated_task_command(command)
+        input_task = self.options.allow_input and gated_command
         default_actor = (
             credentials_actor(admitted)
             if admitted is not None
@@ -382,7 +387,7 @@ class TaskRuntime:
         # decision (spec/tasks.md).
         pending_validated: tuple[Any] | None = None
         if (
-            self.options.allow_input
+            input_task
             and getattr(command, "confirmation_mode", None) == "host-verified"
             and self._get_human_relay_gate is not None
         ):
@@ -413,7 +418,7 @@ class TaskRuntime:
             logger.warning("refusing task start for '%s': incomplete credentials", command.name)
             raise _internal_rpc_error() from None
 
-        input_runner = self._make_input_runner() if self.options.allow_input else None
+        input_runner = self._make_input_runner() if input_task else None
         store_input: Any = None
         record_snapshot: Any = None
         snapshot_canonical: str | None = None
@@ -423,12 +428,11 @@ class TaskRuntime:
         pre_approved_relay_context: CommandContext | None = None
         relay_gate: TaskRelayJob | None = None
         initial_approval_answers: ApprovalAnswers | None = None
-        creating_approver = current_approver_call() if self.options.allow_input else None
+        creating_approver = current_approver_call() if input_task else None
         confirm_channel = current_confirmation_channel()
         can_elicit_form = bool(confirm_channel is not None and confirm_channel.can_elicit)
-        gated_command = self._is_gated_task_command(command)
 
-        if self.options.allow_input:
+        if input_task:
             assert input_runner is not None
             is_host_verified = getattr(command, "confirmation_mode", None) == "host-verified"
             is_confirm_gated = (
@@ -470,17 +474,16 @@ class TaskRuntime:
 
             # Before any gate is worked out, check the caller's input-specific scopes on the
             # validated snapshot (a resolver's `defer` counts as a failure).
-            if gated_command:
-                view = scope_view_of(context) or self._current_scope_view()
-                if view is not None:
-                    resolver_input = (
-                        validated_input_for_resolver(check_snapshot)
-                        if view.has_resolver
-                        else check_snapshot
-                    )
-                    decision = view.decide_task_input(command.name, resolver_input)
-                    if decision != "proceed":
-                        return failure(view.insufficient_scope(decision.forbidden))
+            view = scope_view_of(context) or self._current_scope_view()
+            if view is not None:
+                resolver_input = (
+                    validated_input_for_resolver(check_snapshot)
+                    if view.has_resolver
+                    else check_snapshot
+                )
+                decision = view.decide_task_input(command.name, resolver_input)
+                if decision != "proceed":
+                    return failure(view.insufficient_scope(decision.forbidden))
 
             if is_host_verified:
                 pre = await input_runner.precheck_host_verified(
@@ -589,11 +592,9 @@ class TaskRuntime:
             ttl_ms=ttl_ms,
             poll_interval_ms=self.options.poll_interval_ms,
             cancel_requested=False,
-            handler_started=False if self.options.allow_input else None,
-            has_input_snapshot=bool(self.options.allow_input and gated_command),
-            input_snapshot=record_snapshot
-            if (self.options.allow_input and gated_command)
-            else None,
+            handler_started=False if input_task else None,
+            has_input_snapshot=input_task,
+            input_snapshot=record_snapshot if input_task else None,
         )
 
         if len(self._running) >= self.options.max_running:
@@ -608,7 +609,7 @@ class TaskRuntime:
                 # The store's own copy of the very value the command runs with (a model stays a
                 # model), built here, so a value that cannot be copied fails the call as a store
                 # that cannot record it does: nothing ran.
-                call_input = store_input if self.options.allow_input else copy.deepcopy(checked)
+                call_input = store_input if input_task else copy.deepcopy(checked)
                 await self.store.create(
                     record, TaskCall(command=command, input=call_input, context=context)
                 )
@@ -675,7 +676,7 @@ class TaskRuntime:
                 actor=copy.copy(actor) if actor is not None else None,
                 clock=context.clock,
                 random=context.random,
-                approval=context.approval if self.options.allow_input else None,
+                approval=context.approval if input_task else None,
                 credentials=task_credentials,
                 report_progress=report_progress,
                 cancel=running.cancel_event,
@@ -721,7 +722,7 @@ class TaskRuntime:
                 relay_gate=relay_gate,
             )
 
-            if self.options.allow_input:
+            if input_task:
                 assert input_runner is not None
                 if relay_gate is not None:
                     input_runner.rebind_relay_gate(relay_gate, task_context, task_credentials)
@@ -809,8 +810,9 @@ class TaskRuntime:
         if outcome.kind == "finished":
             err = getattr(outcome.result, "error", None)
             err_details = getattr(err, "details", None) if err is not None else None
+            # An input task only (the runner exists for no other): 1.0 tasks record no refusal.
             approval_refusal = bool(
-                self.options.allow_input
+                input_runner is not None
                 and isinstance(outcome.result, CommandResult)
                 and not outcome.result.success
                 and err is not None
@@ -903,7 +905,7 @@ class TaskRuntime:
                 job.running.stop(pre_exec_stop)
                 return TaskOutcome(kind="stopped", stop=pre_exec_stop, stage="not-started")
 
-            if not self.options.allow_input:
+            if input_runner is None:
                 job.handler_started = True
             result = await self._execute_command(job.command_name, job.command_input, job.context)
             return TaskOutcome(kind="finished", result=result, stage="finished")

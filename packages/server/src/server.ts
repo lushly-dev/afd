@@ -172,7 +172,7 @@ function createServerCore(options: McpHandlerOptions) {
 			: command;
 	});
 	assertValidTaskCommands(validatedCommands, {
-		allowInput: options.taskOptions?.allowInput === true,
+		allowInput: options.taskOptions?.allowInput !== false,
 	});
 	// Resource entries and the skill catalog are checked now, so a bad one stops the server from
 	// being built. Their results do not vary by context, so contexts leave the TTL alone.
@@ -494,7 +494,7 @@ function createServerCore(options: McpHandlerOptions) {
 		}
 	}
 	assertValidTaskCommands(validatedCommands, {
-		allowInput: options.taskOptions?.allowInput === true,
+		allowInput: options.taskOptions?.allowInput !== false,
 		listedApprovalCommands,
 	});
 	const taskRuntime = new TaskRuntime({

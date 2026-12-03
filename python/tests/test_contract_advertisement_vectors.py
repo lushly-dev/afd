@@ -29,6 +29,7 @@ from afd.server import (
     IdempotencyOptions,
     ResourceContents,
     ResourceEntry,
+    TaskOptions,
     create_approval_middleware,
     create_server,
     define_command,
@@ -88,6 +89,10 @@ def _build_server(features: dict[str, Any]):
         "tool_strategy": "individual",
         "middleware": middleware,
     }
+    if features.get("tasks") and features.get("tasksInput") is False:
+        # Only an explicit `tasksInput: false` opts out (tasks 1.0). Absent, no `task_options` is
+        # passed, so the server's default (asking a person in a task is on, tasks 1.1) applies.
+        kwargs["task_options"] = TaskOptions(allow_input=False)
     if features.get("confirmations"):
         kwargs["confirmations"] = "enforce"
     if features.get("contexts"):
@@ -208,13 +213,21 @@ async def test_server_vectors(case: dict[str, Any], era: str) -> None:
     keys = list(profiles.keys())
     assert keys == sorted(keys)
 
+    versions = case.get("expectVersions", {})
+
+    def expected(profile_id: str) -> dict[str, str]:
+        return {"version": versions.get(profile_id, PYTHON_SUPPORTED_PROFILES[profile_id])}
+
     for profile_id in case.get("expectPresent", []):
-        assert profiles[profile_id] == {"version": PYTHON_SUPPORTED_PROFILES[profile_id]}
+        assert profiles[profile_id] == expected(profile_id)
     for profile_id in case.get("expectIfSupported", []):
         if profile_id in PYTHON_SUPPORTED_PROFILES:
-            assert profiles[profile_id] == {"version": PYTHON_SUPPORTED_PROFILES[profile_id]}
+            assert profiles[profile_id] == expected(profile_id)
         else:
             assert profile_id not in profiles
+    for profile_id, version in versions.items():
+        if profile_id in PYTHON_SUPPORTED_PROFILES:
+            assert profiles[profile_id] == {"version": version}
     for profile_id in case.get("expectAbsent", []):
         assert profile_id not in profiles
 

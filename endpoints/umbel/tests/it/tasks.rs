@@ -1885,3 +1885,48 @@ async fn the_compiled_call_deadline_answers_over_mcp_and_spares_a_task() {
     assert_eq!(reply.status, 200, "{}", reply.text);
     eventually(|| seen_of(tag).refused).await;
 }
+
+/// The `tasks` entry of a `dev.afd/contract` advertisement in `response`'s result.
+fn advertised_tasks(response: &Value) -> Value {
+    response["result"]["_meta"]["dev.afd/contract"]["profiles"]["tasks"].clone()
+}
+
+#[tokio::test]
+async fn stdio_advertises_tasks_1_0_while_no_task_asks_a_person() {
+    // No Umbel task asks a person until D231 is built (#2507): `build_server` serves `tasks` 1.0.
+    let dir = support::workspace("config_version = 5\ndefault_space = \"main\"\n\n[spaces.main]\n");
+    let gate = Arc::new(Gate::default());
+    let host = jobs(HostBuilder::open(dir.path()).unwrap(), &gate)
+        .seal()
+        .unwrap();
+    let initialize = support::mcp::Stdio::connect_modern(&host)
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0" },
+            }),
+        )
+        .await;
+    assert_eq!(
+        advertised_tasks(&initialize),
+        json!({ "version": "1.0" }),
+        "{initialize}"
+    );
+}
+
+#[tokio::test]
+async fn hosted_http_advertises_tasks_1_0_while_no_task_asks_a_person() {
+    // The hosted surfaces serve tasks through `shared::tasks::serve`, whose options keep 1.0.
+    let world = World::start().await;
+    let ada = bearer(&world.token("ada", "app"));
+    let reply = rpc(&world.a.client, "server/discover", json!({}), false, &ada).await;
+    assert_eq!(reply.status, 200, "{}", reply.text);
+    let discover = reply.json();
+    assert_eq!(
+        advertised_tasks(&discover),
+        json!({ "version": "1.0" }),
+        "{discover}"
+    );
+}

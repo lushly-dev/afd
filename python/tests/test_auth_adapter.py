@@ -60,6 +60,7 @@ from afd.direct import DirectClient, create_direct_registry
 from afd.server import (
     Credentials,
     McpAuthOptions,
+    TaskOptions,
     TokenVerified,
     compose_middleware,
     create_journal_middleware,
@@ -923,8 +924,9 @@ def test_mcp_server_register_command_definition_validation_parity() -> None:
             )
         )
 
+    # A gated task command is refused only by a tasks 1.0 server (allow_input=False).
     with pytest.raises(ValueError):
-        server.register(
+        create_server("reg-validation-1-0", task_options=TaskOptions(allow_input=False)).register(
             CommandDefinition(
                 name="bad-task",
                 description="d",

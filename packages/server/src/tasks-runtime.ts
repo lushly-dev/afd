@@ -913,9 +913,14 @@ export class TaskRuntime {
 		const credentials = context.credentials as
 			| (PrincipalCredentials & { expiresAt?: unknown })
 			| undefined;
+		// The input machinery of tasks 1.1 (`spec/tasks.md`, "Asking a person in a task") serves
+		// only a task whose command is gated: an ungated task runs exactly as under tasks 1.0, so a
+		// 1.0 custom store sees no `handlerStarted`, input snapshot or `handler-started` change.
+		const gatedCommand = this.isGatedTaskCommand(command);
+		const inputTask = this.options.allowInput && gatedCommand;
 		let pendingValidated: { success: true; data: unknown } | undefined;
 		if (
-			this.options.allowInput &&
+			inputTask &&
 			command.confirmationMode === 'host-verified' &&
 			this.humanRelayGate?.resolvePendingInput
 		) {
@@ -952,10 +957,10 @@ export class TaskRuntime {
 		let preApprovedRelay: PreparedRelayApproval | undefined;
 		let relayGate: TaskRelayJob | undefined;
 		let initialApprovalAnswers: ApprovalAnswers | undefined;
-		const creatingApprover = this.options.allowInput ? approverCall(context) : undefined;
+		const creatingApprover = inputTask ? approverCall(context) : undefined;
 		const canElicitForm = confirmationChannel(context)?.canElicit === true;
 
-		if (this.options.allowInput) {
+		if (inputTask) {
 			const isHostVerified = command.confirmationMode === 'host-verified';
 			const isConfirmGated =
 				!isHostVerified && this.confirmations !== 'off' && command.confirmPrompt !== undefined;
@@ -991,13 +996,11 @@ export class TaskRuntime {
 
 			// Before any gate is worked out, check the caller's input-specific scopes on the
 			// validated snapshot (a resolver's `defer` counts as a failure).
-			if (this.isGatedTaskCommand(command)) {
-				const view = scopeViewOf(context);
-				if (view) {
-					const decision = view.decideTaskInput(command.name, inputSnapshot);
-					if (decision !== 'proceed') {
-						return resultContent(failure(view.insufficientScope(decision.forbidden)), true);
-					}
+			const view = scopeViewOf(context);
+			if (view) {
+				const decision = view.decideTaskInput(command.name, inputSnapshot);
+				if (decision !== 'proceed') {
+					return resultContent(failure(view.insufficientScope(decision.forbidden)), true);
 				}
 			}
 
@@ -1067,7 +1070,6 @@ export class TaskRuntime {
 		const expiresAtSeconds =
 			typeof credentials?.expiresAt === 'number' ? credentials.expiresAt : undefined;
 		const ttlMs = taskTtlFor(this.options, now, expiresAtSeconds);
-		const gatedCommand = this.isGatedTaskCommand(command);
 		const record: TaskRecord = {
 			id,
 			owner,
@@ -1078,9 +1080,8 @@ export class TaskRuntime {
 			ttlMs,
 			pollIntervalMs: this.options.pollIntervalMs,
 			cancelRequested: false,
-			...(this.options.allowInput && { handlerStarted: false }),
-			...(this.options.allowInput &&
-				gatedCommand &&
+			...(inputTask && { handlerStarted: false }),
+			...(inputTask &&
 				snapshotJson !== undefined && {
 					inputSnapshot: JSON.parse(snapshotJson) as unknown,
 				}),
@@ -1177,6 +1178,7 @@ export class TaskRuntime {
 			needsConfirm,
 			confirmValidUntil,
 			relayGate,
+			inputTask,
 			handlerStarted: false,
 			waitingForInput: false,
 			relayPendingWait: false,
@@ -1188,8 +1190,9 @@ export class TaskRuntime {
 		}
 
 		// Atomic `handler-started` barrier and input snapshot guard (`spec/tasks.md`): installed
-		// only when `allowInput` is enabled so 1.0 custom stores never receive `handler-started`.
-		if (this.options.allowInput) {
+		// only for a gated task under `allowInput`, so an ungated task never sends
+		// `handler-started` and a 1.0 custom store keeps working.
+		if (inputTask) {
 			const snapshotCanonical = canonicalOrUndefined(inputSnapshot);
 			taskContext = withHostState(taskContext, {
 				beforeTaskHandler: () => this.inputRunner.markHandlerStarted(job),
@@ -1207,7 +1210,7 @@ export class TaskRuntime {
 			attachRelayEvidence(taskContext, preApprovedRelay.evidence);
 			attachRelayDispatchAdmission(taskContext, preApprovedRelay.admission);
 		} else if (
-			this.options.allowInput &&
+			inputTask &&
 			canElicitForm &&
 			!creatingApprover &&
 			command.confirmationMode !== 'host-verified'
@@ -1247,7 +1250,7 @@ export class TaskRuntime {
 		if (outcome.kind === 'finished') {
 			const errDetails = outcome.result.error?.details;
 			const approvalRefusal =
-				this.options.allowInput &&
+				job.inputTask &&
 				!outcome.result.success &&
 				(outcome.result.error?.code === ErrorCodes.APPROVAL_REQUIRED ||
 					(isRecord(errDetails) && Object.hasOwn(errDetails, 'approvalToken')));
@@ -1334,7 +1337,7 @@ export class TaskRuntime {
 					execOutcome = { kind: 'stopped', stop: preExecStop, stage: 'not-started' };
 					return 'exec';
 				}
-				if (!this.options.allowInput) {
+				if (!job.inputTask) {
 					job.handlerStarted = true;
 				}
 				const result = await this.executeCommand(job.commandName, job.input, job.context);

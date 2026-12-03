@@ -368,7 +368,7 @@ same `_meta["dev.afd/contract"]` member on `InitializeResult`.
 | Profile | Advertised when |
 | --- | --- |
 | `authorization` | A bearer token verifier is configured |
-| `tasks` | The server serves the MCP Tasks extension, unless its host turned on [asking a person in a task](./tasks.md#asking-a-person-in-a-task) while the registry holds `tasks` at 1.0: such a server is outside the released profile and MUST NOT advertise `tasks` |
+| `tasks` | The server serves the MCP Tasks extension: at 1.1 with [asking a person in a task](./tasks.md#asking-a-person-in-a-task) on (the default), at 1.0 when its host turned it off |
 | `resources-and-skills` | A resource provider or skill catalog is configured |
 | `contexts` | Contexts are configured |
 | `journal` | A journal middleware or recorder is configured |

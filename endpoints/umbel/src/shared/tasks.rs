@@ -890,7 +890,10 @@ fn record_schema() -> Option<&'static jsonschema::Validator> {
 /// check intervals, and the result cap. No token-expiry cap: a finished task's result lasts its
 /// TTL past the starting token's `exp`, for its owner (#2506).
 pub(crate) fn options() -> afd::server::TaskOptions {
-    afd::server::TaskOptions::new().with_max_result_bytes(MAX_RESULT_BYTES)
+    afd::server::TaskOptions::new()
+        .with_max_result_bytes(MAX_RESULT_BYTES)
+        // `SqliteTasks` cannot keep a gated task's input until D231 is built (#2507): `tasks` 1.0.
+        .with_allow_input(false)
 }
 
 /// `server` with the workspace's shared task store and [`options`], on `clock` (the host's, or

@@ -296,6 +296,13 @@ export function refuseApprovalKeyBeforeParsing(
 }
 
 /**
+ * `tasks` version advertised by a server with `taskOptions.allowInput: false`: it serves only
+ * the 1.0 surface, and a minor only adds, so a 1.0 claim stays true (`spec/tasks.md`, "Asking a
+ * person in a task").
+ */
+const TASKS_PROFILE_WITHOUT_INPUT = '1.0';
+
+/**
  * Compute the `_meta["dev.afd/contract"]` advertisement for a server lane
  * (`spec/tool-strategies.md#contract-advertisement`, #1927).
  */
@@ -332,7 +339,10 @@ export function serverContractFor(
 	if (deps.hasIdempotency) add('idempotency');
 	if (deps.hasJournal) add('journal');
 	if (deps.resources) add('resources-and-skills');
-	if (deps.tasks?.declaresTasksTo(isHttp) === true && !deps.tasks.options.allowInput) add('tasks');
+	if (deps.tasks?.declaresTasksTo(isHttp) === true) {
+		if (deps.tasks.options.allowInput) add('tasks');
+		else active.tasks = TASKS_PROFILE_WITHOUT_INPUT;
+	}
 	return buildServerContract(active);
 }
 

@@ -283,19 +283,23 @@ impl McpServer {
         let owner = TaskOwner::from_binding(binding);
         let runtime = Arc::clone(&self.inner.tasks);
         let options = runtime.options.clone();
-        let allow_input = options.allow_input();
         let clock = self.task_clock();
 
         let gated_command = self.is_gated_task_command(command);
+        // Only a gated command's task may ask a person, so only it uses the input machinery
+        // (`handler_started`, the input snapshot, the start barrier and the approval relay). An
+        // ungated task runs exactly as under `tasks` 1.0, so a 1.0 store serves it unchanged
+        // (`spec/tasks.md`, "Recording an answer").
+        let input_task = options.allow_input() && gated_command;
         let mut needs_confirm = false;
         let mut confirm_valid_until: Option<i64> = None;
         let mut pre_approved_relay: Option<PreparedRelayApproval> = None;
         let mut relay_gate: Option<TaskRelayJob> = None;
         let mut initial_approval_answers: Option<Arc<RoundAnswers>> = None;
-        let creating_approver = allow_input && context.server().approver.is_some();
+        let creating_approver = input_task && context.server().approver.is_some();
         let can_elicit_form = allows_form_elicitation(req_context.client_capabilities().as_ref());
 
-        if allow_input {
+        if input_task {
             let is_host_verified = command.is_host_verified();
             let is_confirm_gated = !is_host_verified
                 && self.inner.confirmations.mode != ConfirmationMode::Off
@@ -316,15 +320,13 @@ impl McpServer {
 
             // Before any gate is worked out, check the caller's input-specific scopes on the
             // validated snapshot (a resolver's `Defer` counts as a failure; `spec/tasks.md`).
-            if gated_command {
-                if let Some(error) = authz::task_input_command_error(
-                    self,
-                    &command.name,
-                    &input,
-                    context.credentials.as_deref(),
-                ) {
-                    return refused(error);
-                }
+            if let Some(error) = authz::task_input_command_error(
+                self,
+                &command.name,
+                &input,
+                context.credentials.as_deref(),
+            ) {
+                return refused(error);
             }
 
             if is_host_verified {
@@ -408,11 +410,9 @@ impl McpServer {
             options.ttl_for(now, expires_at),
             options.poll_interval_ms(),
         );
-        if allow_input {
+        if input_task {
             record.handler_started = Some(false);
-            if gated_command {
-                record.input_snapshot = Some(input.clone());
-            }
+            record.input_snapshot = Some(input.clone());
         }
         let task = wire_task(&record);
         let created_at = record.created_at;
@@ -478,7 +478,7 @@ impl McpServer {
             rebind_relay_gate(gate, &self.inner.registry, &context);
         }
 
-        if allow_input {
+        if input_task {
             let shared_for_barrier = Arc::clone(&shared);
             context.server_mut().before_task_handler =
                 Some(BeforeTaskHandler(Arc::new(move || {
@@ -495,10 +495,7 @@ impl McpServer {
             context.server_mut().approval_relay = None;
             context.server_mut().relay_evidence = Some(Arc::new(prepared.evidence));
             context.extra.extend(prepared.extra);
-        } else if allow_input
-            && can_elicit_form
-            && !creating_approver
-            && !command.is_host_verified()
+        } else if input_task && can_elicit_form && !creating_approver && !command.is_host_verified()
         {
             context.server_mut().approval_relay = Some(create_task_approval_relay(
                 Arc::clone(&shared),
@@ -511,7 +508,7 @@ impl McpServer {
             shared,
             registry: Arc::clone(&self.inner.registry),
             mutation: command.is_mutation(),
-            allow_input,
+            input_task,
             input,
             context,
             progress,
@@ -815,7 +812,9 @@ struct Job {
     registry: Arc<CommandRegistry>,
     /// Whether the command changes state, so a stopped run may have changed it.
     mutation: bool,
-    allow_input: bool,
+    /// Whether the task may ask a person: `allow_input` is on and its command is gated. Every
+    /// other task runs as under `tasks` 1.0.
+    input_task: bool,
     input: Value,
     context: CommandContext,
     progress: Arc<TaskProgress>,
@@ -882,7 +881,7 @@ async fn run(job: Job) {
     let id = shared.id.clone();
     let owner = shared.owner.clone();
     let mutation = job.mutation;
-    let allow_input = job.allow_input;
+    let input_task = job.input_task;
     let created_at = job.created_at;
     let expires_at = job.expires_at;
     let options = shared.options.clone();
@@ -894,7 +893,7 @@ async fn run(job: Job) {
     let final_ttl = options.finished_ttl_for(created_at, now, expires_at);
     let change = match outcome {
         Outcome::Finished(result) => {
-            let approval_refusal = allow_input
+            let approval_refusal = input_task
                 && !result.success
                 && result.error.as_ref().is_some_and(|err| {
                     err.code == error_codes::APPROVAL_REQUIRED
@@ -962,7 +961,7 @@ async fn drive(job: Job) -> Outcome {
         shared,
         registry,
         mutation: _,
-        allow_input,
+        input_task,
         input,
         mut context,
         progress,
@@ -1017,7 +1016,7 @@ async fn drive(job: Job) -> Outcome {
             exec_shared.running.stop(stop);
             return Outcome::Stopped(stop, Stage::NotStarted);
         }
-        if !allow_input {
+        if !input_task {
             exec_shared.handler_started.store(true, Ordering::SeqCst);
         }
         let result = registry
@@ -1119,7 +1118,7 @@ async fn drive(job: Job) -> Outcome {
                         &shared.command,
                     ))));
                 }
-                let stage = if allow_input {
+                let stage = if input_task {
                     shared.current_stage()
                 } else if started {
                     Stage::Running
@@ -1149,7 +1148,7 @@ async fn drive(job: Job) -> Outcome {
                 match outcome {
                     Outcome::Finished(result) => {
                         let handler_ran =
-                            !allow_input || shared.handler_started.load(Ordering::SeqCst);
+                            !input_task || shared.handler_started.load(Ordering::SeqCst);
                         if !handler_ran {
                             if let Some(stop) = running.reason() {
                                 return Outcome::Stopped(stop, Stage::NotStarted);

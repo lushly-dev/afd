@@ -289,7 +289,8 @@ def test_registration_refuses_task_beside_person_gates_and_invalid_values():
         async def _bad(input: Any):
             return success({})
 
-    # Default server (allow_input=False) refuses gated task commands at registration
+    # A tasks 1.0 server (allow_input=False) refuses gated task commands at registration
+    no_input = TaskOptions(allow_input=False)
     # Beside confirm_prompt
     for support in ("optional", "required"):
 
@@ -303,7 +304,7 @@ def test_registration_refuses_task_beside_person_gates_and_invalid_values():
             return success({})
 
         with pytest.raises(ValueError, match="confirm_prompt"):
-            create_server("no-input-confirm").register(_c)
+            create_server("no-input-confirm", task_options=no_input).register(_c)
 
     # Beside approval="required" or callable approval
     for support in ("optional", "required"):
@@ -318,7 +319,7 @@ def test_registration_refuses_task_beside_person_gates_and_invalid_values():
             return success({})
 
         with pytest.raises(ValueError, match="approval"):
-            create_server("no-input-approve").register(_a)
+            create_server("no-input-approve", task_options=no_input).register(_a)
 
         @define_command(
             name=f"job-cond-{support}",
@@ -330,10 +331,10 @@ def test_registration_refuses_task_beside_person_gates_and_invalid_values():
             return success({})
 
         with pytest.raises(ValueError, match="approval"):
-            create_server("no-input-cond").register(_cond)
+            create_server("no-input-cond", task_options=no_input).register(_cond)
 
     # Core registry refuses confirmation_mode attribute as well
-    reg = create_command_registry()
+    reg = create_command_registry(allow_task_input=False)
     cmd_cm = CommandDefinition(
         name="job-cm", description="Host verified", handler=noop, task="optional"
     )
@@ -360,6 +361,42 @@ def test_registration_refuses_task_beside_person_gates_and_invalid_values():
     )
     async def _never_ok(input: Any):
         return success({})
+
+
+async def test_asking_a_person_in_a_task_is_on_by_default():
+    """`allow_input` defaults on (tasks 1.1): with no `task_options` and no
+    `allow_task_input`, a gated task command registers and the server advertises `tasks` 1.1."""
+    from tests.vector_support import modern_meta, stream_session
+
+    assert TaskOptions().allow_input is True
+
+    async def noop(input: Any, context: Any = None) -> CommandResult[Any]:
+        return success({})
+
+    reg = create_command_registry()
+    reg.register(
+        CommandDefinition(
+            name="job-gated",
+            description="Gated",
+            handler=noop,
+            task="optional",
+            confirm_prompt="Sure?",
+        )
+    )
+    assert reg.get("job-gated") is not None
+
+    server = create_server("x")
+
+    @server.command(
+        name="job-gated", description="Gated", expose=MCP, task="optional", confirm_prompt="Sure?"
+    )
+    async def job_gated(input: Any) -> CommandResult[Any]:
+        return success({})
+
+    async with stream_session(server) as (send, _):
+        reply = await send("server/discover", {"_meta": modern_meta()})
+    profiles = reply["result"]["_meta"]["dev.afd/contract"]["profiles"]
+    assert profiles["tasks"] == {"version": "1.1"}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

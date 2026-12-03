@@ -630,6 +630,14 @@
 				"python/tests/test_tasks_client.py"
 			]
 		},
+		"mcp.tasks.input": {
+			"status": "yes",
+			"note": "([#2507](https://github.com/lushly-dev/afd/issues/2507), [#3743](https://github.com/lushly-dev/afd/pull/3743)): `TaskOptions.allow_input` (on by default; `False` keeps a 1.0 server, which advertises `tasks` 1.0), `tasks/update` answering, `McpClient` `input_required` and `update_task()`; all `spec/task-cases.json` cases",
+			"evidence": [
+				"python/tests/test_task_input_cases.py",
+				"python/src/afd/server/tasks_runtime.py"
+			]
+		},
 		"mcp.auth.tasks": {
 			"status": "yes",
 			"note": "([#1972](https://github.com/lushly-dev/afd/issues/1972), [#2154](https://github.com/lushly-dev/afd/issues/2154), [#2155](https://github.com/lushly-dev/afd/issues/2155)): `tasks/*` fail closed, require `required_scopes`, bind AFD verified credentials as owner, stop at `credentials.expires_at`, preserve cloned verified credentials and `ScopeView`, enforce command scopes and hidden commands on `tasks/get` and `tasks/update` (not `tasks/cancel`)",

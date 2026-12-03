@@ -509,18 +509,20 @@ describe('metadata and registration validation', () => {
 			})
 		).toThrow(/confirmationMode/);
 
-		// Refused beside task: 'optional' or 'required'
+		// Beside task: 'optional' or 'required', refused only by a core registry created with
+		// allowTaskInput: false and by a server with allowInput: false (tasks 1.0).
+		const legacyRegistry = createCommandRegistry({ allowTaskInput: false });
 		for (const task of ['optional', 'required'] as const) {
-			expect(() =>
-				coreRegistry.register({
-					name: `bad-task-${task}`,
-					description: 'Bad',
-					parameters: [],
-					confirmationMode: 'host-verified',
-					task,
-					handler: async () => success({}),
-				})
-			).toThrow(/confirmationMode/);
+			const taskCmd = {
+				name: `bad-task-${task}`,
+				description: 'Bad',
+				parameters: [],
+				confirmationMode: 'host-verified' as const,
+				task,
+				handler: async () => success({}),
+			};
+			expect(() => coreRegistry.register(taskCmd)).not.toThrow();
+			expect(() => legacyRegistry.register(taskCmd)).toThrow(/confirmationMode/);
 
 			const conflicted = defineCommand({
 				name: `bad-task-${task}`,
@@ -536,6 +538,7 @@ describe('metadata and registration validation', () => {
 					name: 'conflict',
 					version: '1.0.0',
 					commands: [conflicted],
+					taskOptions: { allowInput: false },
 				})
 			).toThrow(/confirmationMode/);
 		}

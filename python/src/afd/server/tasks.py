@@ -116,9 +116,10 @@ class TaskRecord:
     """One task as a :class:`TaskStore` keeps it.
 
     Holds no token or credentials: only the owner's principal binding, the command name, the
-    status, timestamps, the result or error once finished, and (when ``allow_input`` is enabled)
-    the validated input snapshot and active question/answer state needed for ``input_required``
-    across processes. Times are epoch milliseconds from the server's clock.
+    status, timestamps, the result or error once finished, and (for a gated command's task when
+    ``allow_input`` is enabled) ``handler_started``, the validated input snapshot and active
+    question/answer state needed for ``input_required`` across processes. Any other task's record
+    is a tasks 1.0 record. Times are epoch milliseconds from the server's clock.
     """
 
     id: str = field(repr=False)
@@ -637,7 +638,13 @@ _MAX_SAFE_TTL_MS = 9_007_199_254_740_991
 
 @dataclass(frozen=True)
 class TaskOptions:
-    """Server-level MCP Tasks configuration (``create_server(..., task_options=...)``)."""
+    """Server-level MCP Tasks configuration (``create_server(..., task_options=...)``).
+
+    ``allow_input`` (on by default) lets a gated command run as a task and ask its questions as
+    ``input_required`` (``spec/tasks.md``, "Asking a person in a task"); the server advertises
+    ``tasks`` 1.1. ``allow_input=False`` keeps a tasks 1.0 server: gated task commands are
+    refused at registration, and the server advertises ``tasks`` 1.0.
+    """
 
     ttl_ms: int = DEFAULT_TASK_TTL_MS
     poll_interval_ms: int = DEFAULT_TASK_POLL_INTERVAL_MS
@@ -647,7 +654,7 @@ class TaskOptions:
     token_expiry_grace_ms: int | None = None
     callers_identified_by_hook: bool = False
     max_run_ms: int = field(default=DEFAULT_TASK_MAX_RUN_MS, kw_only=True)
-    allow_input: bool = field(default=False, kw_only=True)
+    allow_input: bool = field(default=True, kw_only=True)
 
     def __post_init__(self) -> None:
         _positive_int(self.ttl_ms, "task_options.ttl_ms")
@@ -711,7 +718,7 @@ def finished_task_ttl_for(
 def assert_valid_task_commands(
     commands: Sequence[CommandDefinition],
     *,
-    allow_input: bool = False,
+    allow_input: bool = True,
     listed_approval_commands: frozenset[str] | set[str] | None = None,
 ) -> None:
     """Validate ``task`` metadata on every command in ``commands``."""

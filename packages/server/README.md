@@ -812,6 +812,12 @@ The check sees approval middleware passed in `middleware` directly or inside `co
 
 The `instances` check is TypeScript only for now. The Python server (`create_server(confirmation_key=...)`, else a random key per server, and the approval middleware's `nonce_store`, else memory) and the Rust server (`McpServer::with_confirmations_key`, else a random key, and `ApprovalMiddlewareOptions::with_nonce_store`, else memory) have the same defaults: share them yourself behind several processes.
 
+### MCP tasks
+
+A command that outlives a request declares `task: 'optional'` (or `'required'`), and the server serves it as an MCP task under the Tasks extension, `io.modelcontextprotocol/tasks` (`spec/tasks.md`). A task command that is gated, by `confirmPrompt`, an `approval` other than `'not-required'` or `confirmationMode: 'host-verified'`, asks its person inside the task through `input_required` and `tasks/update` (`tasks` profile 1.1, "Asking a person in a task"), and the server advertises `tasks` at 1.1. `taskOptions` sets the task limits and `taskStore` the store (default: in memory, one process).
+
+A custom `TaskStore` that serves gated tasks with `taskOptions.allowInput` on (the default) must keep the record's validated input (`inputSnapshot`) and `handlerStarted`, and apply the `input-requested`, `input-answered` and `handler-started` changes atomically, as `applyTaskChange` does; an `update` that returns nothing is read back, and a record that did not keep `handlerStarted` fails the task (`failed`, JSON-RPC `-32603`) before its handler runs, as does a read that fails. A store that cannot sets `taskOptions: { allowInput: false }`, which keeps tasks 1.0: the server refuses gated task commands when it is created and advertises `tasks` at 1.0. Ungated tasks need nothing new: their records carry none of these fields and their store receives none of these changes, so a tasks 1.0 store serves them unchanged.
+
 ## Middleware
 
 ### Default Middleware (Recommended)
@@ -1245,7 +1251,7 @@ Create a command definition with Zod schema.
 | `expose` | ExposeOptions | No | Surfaces the command is exposed to; `{ mcp: true }` is required for MCP tools |
 | `examples` | `{ title, input }[]` | No | Example inputs, validated against `input` at define time |
 | `approval` | `'required'` \| `'not-required'` \| `(input, context) => …` | No | Whether a call needs human approval before the handler runs (default `'not-required'`); enforced by [`createApprovalMiddleware`](#approvals), and refused with `APPROVAL_UNAVAILABLE` when no approval middleware admits the call |
-| `confirmationMode` | `'host-verified'` | No | Requires a person's out-of-band confirmation through `createMcpServer({ humanRelay })`; never accepts `confirm`, form elicitation or form-mode approval relay, and cannot be combined with `task: 'optional' \| 'required'` |
+| `confirmationMode` | `'host-verified'` | No | Requires a person's out-of-band confirmation through `createMcpServer({ humanRelay })`; never accepts `confirm`, form elicitation or form-mode approval relay, and, beside `task: 'optional' \| 'required'`, is confirmed inside the task (refused when `taskOptions.allowInput` is `false`) |
 | `toolMeta` | `Record<string, unknown>` | No | Extra `_meta` entries on the command's tool, grouped action entry and `afd-detail`: prefixed keys with two or more labels, or `ui`; the server refuses others (see [Resources, Skills and Tool `_meta`](#resources-skills-and-tool-_meta)) |
 | `advertisedInputSchema` | JSON Schema object | No | The input schema shown on every surface in place of the one generated from `input`, which still validates |
 
@@ -1287,6 +1293,8 @@ Create an MCP server from commands.
 | `confirmations` | `'off' \| 'enforce' \| 'require-human'` | No | Enforce `confirmPrompt` on the MCP and HTTP surfaces (default: `'off'`) |
 | `humanRelay` | `HumanRelay` | No | Host-owned out-of-band confirmation relay (`begin`, `resume`, optional `approvedContext` and `pendingList`) for commands with `confirmationMode: 'host-verified'` |
 | `confirmationKey` | `string \| Uint8Array` | No | Key (32 bytes or more) that signs elicitation `requestState` (default: a random key per process) |
+| `taskOptions` | `TaskOptions` | No | [MCP task](#mcp-tasks) limits (`ttlMs`, `maxRunMs`, `pollIntervalMs`, `maxRunning` and others) and `allowInput`, on by default; `false` keeps tasks 1.0 |
+| `taskStore` | `TaskStore` | No | Where [MCP task](#mcp-tasks) records live (default: in memory) |
 | `instances` | `'single' \| 'multiple'` | No | `'multiple'` refuses per-process defaults in use; left out, HTTP logs one warning when it relies on one ([Several instances](#several-instances)) |
 | `middleware` | array | No | Middleware functions |
 | `onCommand` | function | No | Command execution callback |

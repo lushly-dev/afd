@@ -446,9 +446,11 @@ impl fmt::Display for CommandConfirmationMode {
 /// Only a call that routes to one command (its own tool, a hybrid first-class tool, a grouped
 /// tool or `afd-call`) becomes a task; in `afd-batch` and `afd-pipe` an `Optional` step runs
 /// inline and a `Required` step fails the whole request before any step runs. `DirectClient`,
-/// in-process registries and the CLI always run inline. A task never asks a person, so
-/// [`CommandRegistry::register`] refuses `Optional` or `Required` beside `confirm_prompt`, an
-/// approval policy other than `not-required`, or a `confirmation_mode`.
+/// in-process registries and the CLI always run inline. Beside `confirm_prompt`, an approval
+/// policy other than `not-required`, or a `confirmation_mode`, an `Optional` or `Required` task
+/// asks its person through `input_required` (`spec/tasks.md`, "Asking a person in a task");
+/// with [`CommandRegistry::set_allow_task_input(false)`](CommandRegistry::set_allow_task_input)
+/// [`CommandRegistry::register`] refuses that combination instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(rename_all = "kebab-case")]

@@ -1,5 +1,5 @@
 """Helpers for asking a person in an MCP task (``spec/tasks.md``, "Asking a person in a task",
-pending ``tasks`` profile 1.1; #2507): question keys, response validation, capability checks,
+``tasks`` profile 1.1; #2507): question keys, response validation, capability checks,
 approver token stripping, and host-verified relay helpers.
 """
 

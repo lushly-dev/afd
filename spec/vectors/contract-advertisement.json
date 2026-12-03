@@ -70,7 +70,8 @@
 				"streaming",
 				"tasks"
 			],
-			"expectAbsent": ["authorization", "http", "plugin-manifest"]
+			"expectAbsent": ["authorization", "http", "plugin-manifest"],
+			"expectVersions": { "tasks": "1.1" }
 		},
 		{
 			"id": "default-http",
@@ -116,7 +117,20 @@
 				"streaming",
 				"tasks"
 			],
-			"expectAbsent": ["journal", "plugin-manifest"]
+			"expectAbsent": ["journal", "plugin-manifest"],
+			"expectVersions": { "tasks": "1.1" }
+		},
+		{
+			"id": "tasks-without-input",
+			"description": "A server that serves tasks with asking a person in a task turned off (spec/tasks.md) still claims the tasks profile, at 1.0: a minor version only adds, so a 1.0 claim stays true",
+			"transport": "stdio",
+			"features": {
+				"tasks": true,
+				"tasksInput": false
+			},
+			"expectIfSupported": ["app-calls", "output-budgets", "streaming", "tasks"],
+			"expectAbsent": ["authorization", "http", "plugin-manifest"],
+			"expectVersions": { "tasks": "1.0" }
 		}
 	],
 	"client": [

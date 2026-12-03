@@ -679,11 +679,14 @@ describe('MCP Tasks input_required review regressions', () => {
 				return baseStore.update(id, owner, change);
 			},
 		};
+		// Gated (confirmPrompt under enforce, confirmed on the creating call): only a gated task
+		// sends `handler-started`.
 		const cmd = defineCommand({
 			name: 'hs-throw',
 			description: 'Handler-started throws',
 			expose: { mcp: true },
 			task: 'required',
+			confirmPrompt: 'Run?',
 			input: z.object({ id: z.string() }),
 			async handler() {
 				runs += 1;
@@ -695,6 +698,7 @@ describe('MCP Tasks input_required review regressions', () => {
 			version: '1.0.0',
 			commands: [cmd],
 			toolStrategy: 'individual',
+			confirmations: 'enforce',
 			createContext: actorHeaderContext,
 			taskStore: store,
 			taskOptions: fastTaskOptions,
@@ -704,7 +708,7 @@ describe('MCP Tasks input_required review regressions', () => {
 		const created = await rpc(
 			url,
 			'tools/call',
-			{ name: 'hs-throw', arguments: { id: 'x' } },
+			{ name: 'hs-throw', arguments: { id: 'x', confirm: true } },
 			formAndTasks()
 		);
 		const taskId = String((created.body.result as Record<string, unknown>).taskId);
@@ -876,6 +880,8 @@ describe('MCP Tasks input_required review regressions', () => {
 			expose: { mcp: true },
 			task: 'required',
 			mutation: true,
+			// Gated, so the task sends `handler-started`; confirmed on the creating call.
+			confirmPrompt: 'Run?',
 			input: z.object({ id: z.string() }),
 			async handler() {
 				runs += 1;
@@ -887,6 +893,7 @@ describe('MCP Tasks input_required review regressions', () => {
 			version: '1.0.0',
 			commands: [cmd],
 			toolStrategy: 'individual',
+			confirmations: 'enforce',
 			clock,
 			createContext: actorHeaderContext,
 			taskStore: store,
@@ -897,7 +904,7 @@ describe('MCP Tasks input_required review regressions', () => {
 		const created = await rpc(
 			url,
 			'tools/call',
-			{ name: 'delayed-hs', arguments: { id: 'd1' } },
+			{ name: 'delayed-hs', arguments: { id: 'd1', confirm: true } },
 			formAndTasks()
 		);
 		const taskId = String((created.body.result as Record<string, unknown>).taskId);
@@ -1879,5 +1886,267 @@ describe('MCP Tasks input_required review regressions', () => {
 			error: { code: ErrorCodes.TIMEOUT, retryable: true },
 		});
 		approvedCtxHold.resolve({});
+	});
+});
+
+describe('MCP Tasks input machinery only for gated tasks (allowInput on by default)', () => {
+	// The task options a host would set, `allowInput` left at its default (on).
+	const defaultOptions = {
+		callersIdentifiedByHook: true,
+		pollIntervalMs: 10,
+		checkIntervalMs: 10,
+		maxRunMs: 10_000,
+		ttlMs: 60_000,
+	};
+	const TASKS_1_0_CHANGE_KINDS: ReadonlySet<TaskChange['kind']> = new Set([
+		'progress',
+		'cancel-requested',
+		'completed',
+		'failed',
+		'cancelled',
+	]);
+
+	it('runs an ungated task on a tasks 1.0 store: no handlerStarted, snapshot or handler-started', async () => {
+		const created: TaskRecord[] = [];
+		const seenKinds: TaskChange['kind'][] = [];
+		const baseStore = new InMemoryTaskStore();
+		// A tasks 1.0 custom store: it refuses a change kind it does not know.
+		const legacyStore: TaskStore = {
+			async create(r, c) {
+				created.push(structuredClone(r));
+				return baseStore.create(r, c);
+			},
+			get: (id, owner) => baseStore.get(id, owner),
+			expire: (now) => baseStore.expire(now),
+			async update(id, owner, change) {
+				seenKinds.push(change.kind);
+				if (!TASKS_1_0_CHANGE_KINDS.has(change.kind)) {
+					throw new Error(`tasks 1.0 store does not recognize ${change.kind}`);
+				}
+				return baseStore.update(id, owner, change);
+			},
+		};
+		let runs = 0;
+		const cmd = defineCommand({
+			name: 'ungated-report',
+			description: 'Ungated task on a 1.0 store',
+			expose: { mcp: true },
+			task: 'required',
+			input: z.object({ id: z.string() }),
+			async handler(_input, ctx: CommandContext) {
+				runs += 1;
+				ctx.reportProgress?.('halfway');
+				return success({ ok: true });
+			},
+		});
+		const handler = createMcpHandler({
+			name: 'srv',
+			version: '1.0.0',
+			commands: [cmd],
+			toolStrategy: 'individual',
+			createContext: actorHeaderContext,
+			taskStore: legacyStore,
+			taskOptions: defaultOptions,
+		});
+		const { url } = await listenHandler(handler);
+
+		const call = await rpc(
+			url,
+			'tools/call',
+			{ name: 'ungated-report', arguments: { id: 'u1' } },
+			formAndTasks()
+		);
+		const taskId = String((call.body.result as Record<string, unknown>).taskId);
+		const done = await waitForTerminal(url, taskId);
+		expect(done.status).toBe('completed');
+		expect(unwrapTaskResult(done)).toMatchObject({ success: true, data: { ok: true } });
+		expect(runs).toBe(1);
+		expect(created).toHaveLength(1);
+		expect(Object.hasOwn(created[0] as object, 'handlerStarted')).toBe(false);
+		expect(Object.hasOwn(created[0] as object, 'inputSnapshot')).toBe(false);
+		expect(seenKinds).not.toContain('handler-started');
+		expect(seenKinds.every((kind) => TASKS_1_0_CHANGE_KINDS.has(kind))).toBe(true);
+	});
+
+	it('gives a gated task handlerStarted, its input snapshot and the handler-started change', async () => {
+		const created = new Map<string, TaskRecord>();
+		const kindsByTask = new Map<string, TaskChange['kind'][]>();
+		const baseStore = new InMemoryTaskStore();
+		const store: TaskStore = {
+			async create(r, c) {
+				created.set(r.command, structuredClone(r));
+				return baseStore.create(r, c);
+			},
+			get: (id, owner) => baseStore.get(id, owner),
+			expire: (now) => baseStore.expire(now),
+			async update(id, owner, change) {
+				const kinds = kindsByTask.get(id) ?? [];
+				kinds.push(change.kind);
+				kindsByTask.set(id, kinds);
+				return baseStore.update(id, owner, change);
+			},
+		};
+		const gated = defineCommand({
+			name: 'gated-run',
+			description: 'Gated task',
+			expose: { mcp: true },
+			task: 'required',
+			confirmPrompt: 'Run?',
+			input: z.object({ id: z.string() }),
+			handler: async () => success({ ok: true }),
+		});
+		const ungated = defineCommand({
+			name: 'ungated-run',
+			description: 'Ungated task',
+			expose: { mcp: true },
+			task: 'required',
+			input: z.object({ id: z.string() }),
+			handler: async () => success({ ok: true }),
+		});
+		const handler = createMcpHandler({
+			name: 'srv',
+			version: '1.0.0',
+			commands: [gated, ungated],
+			toolStrategy: 'individual',
+			confirmations: 'enforce',
+			createContext: actorHeaderContext,
+			taskStore: store,
+			taskOptions: defaultOptions,
+		});
+		const { url } = await listenHandler(handler);
+
+		const gatedCall = await rpc(
+			url,
+			'tools/call',
+			{ name: 'gated-run', arguments: { id: 'g1', confirm: true } },
+			formAndTasks()
+		);
+		const gatedId = String((gatedCall.body.result as Record<string, unknown>).taskId);
+		const ungatedCall = await rpc(
+			url,
+			'tools/call',
+			{ name: 'ungated-run', arguments: { id: 'u1' } },
+			formAndTasks()
+		);
+		const ungatedId = String((ungatedCall.body.result as Record<string, unknown>).taskId);
+		expect((await waitForTerminal(url, gatedId)).status).toBe('completed');
+		expect((await waitForTerminal(url, ungatedId)).status).toBe('completed');
+
+		expect(created.get('gated-run')).toMatchObject({
+			handlerStarted: false,
+			inputSnapshot: { id: 'g1' },
+		});
+		expect(kindsByTask.get(gatedId)).toContain('handler-started');
+		const ungatedRecord = created.get('ungated-run') as object;
+		expect(Object.hasOwn(ungatedRecord, 'handlerStarted')).toBe(false);
+		expect(Object.hasOwn(ungatedRecord, 'inputSnapshot')).toBe(false);
+		expect(kindsByTask.get(ungatedId)).not.toContain('handler-started');
+	});
+
+	it('fails a gated task closed when a void-returning store does not keep handler-started', async () => {
+		let runs = 0;
+		const baseStore = new InMemoryTaskStore();
+		// A store whose `update` returns nothing and that ignores `handler-started`.
+		const store: TaskStore = {
+			create: (r, c) => baseStore.create(r, c),
+			get: (id, owner) => baseStore.get(id, owner),
+			expire: (now) => baseStore.expire(now),
+			async update(id, owner, change): Promise<void> {
+				if (change.kind === 'handler-started') return;
+				await baseStore.update(id, owner, change);
+			},
+		};
+		const cmd = defineCommand({
+			name: 'gated-void',
+			description: 'Gated task on a store that drops handler-started',
+			expose: { mcp: true },
+			task: 'required',
+			confirmPrompt: 'Run?',
+			input: z.object({ id: z.string() }),
+			async handler() {
+				runs += 1;
+				return success({ ok: true });
+			},
+		});
+		const handler = createMcpHandler({
+			name: 'srv',
+			version: '1.0.0',
+			commands: [cmd],
+			toolStrategy: 'individual',
+			confirmations: 'enforce',
+			createContext: actorHeaderContext,
+			taskStore: store,
+			taskOptions: defaultOptions,
+		});
+		const { url } = await listenHandler(handler);
+
+		const call = await rpc(
+			url,
+			'tools/call',
+			{ name: 'gated-void', arguments: { id: 'v1', confirm: true } },
+			formAndTasks()
+		);
+		const taskId = String((call.body.result as Record<string, unknown>).taskId);
+		const done = await waitForTerminal(url, taskId);
+		expect(done.status).toBe('failed');
+		expect(done.error).toMatchObject({ code: -32603 });
+		expect(runs).toBe(0);
+	});
+
+	it('fails a gated task closed when a void-returning store cannot be read back after handler-started', async () => {
+		let runs = 0;
+		let failNextRead = false;
+		const baseStore = new InMemoryTaskStore();
+		// A store whose `update` returns nothing and whose read just after `handler-started` fails.
+		const store: TaskStore = {
+			create: (r, c) => baseStore.create(r, c),
+			async get(id, owner) {
+				if (failNextRead) {
+					failNextRead = false;
+					throw new Error('store unavailable');
+				}
+				return baseStore.get(id, owner);
+			},
+			expire: (now) => baseStore.expire(now),
+			async update(id, owner, change): Promise<void> {
+				await baseStore.update(id, owner, change);
+				if (change.kind === 'handler-started') failNextRead = true;
+			},
+		};
+		const cmd = defineCommand({
+			name: 'gated-read-fail',
+			description: 'Gated task on a store whose read-back fails',
+			expose: { mcp: true },
+			task: 'required',
+			confirmPrompt: 'Run?',
+			input: z.object({ id: z.string() }),
+			async handler() {
+				runs += 1;
+				return success({ ok: true });
+			},
+		});
+		const handler = createMcpHandler({
+			name: 'srv',
+			version: '1.0.0',
+			commands: [cmd],
+			toolStrategy: 'individual',
+			confirmations: 'enforce',
+			createContext: actorHeaderContext,
+			taskStore: store,
+			taskOptions: defaultOptions,
+		});
+		const { url } = await listenHandler(handler);
+
+		const call = await rpc(
+			url,
+			'tools/call',
+			{ name: 'gated-read-fail', arguments: { id: 'r1', confirm: true } },
+			formAndTasks()
+		);
+		const taskId = String((call.body.result as Record<string, unknown>).taskId);
+		const done = await waitForTerminal(url, taskId);
+		expect(done.status).toBe('failed');
+		expect(done.error).toMatchObject({ code: -32603 });
+		expect(runs).toBe(0);
 	});
 });

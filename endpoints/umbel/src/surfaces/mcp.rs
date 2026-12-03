@@ -97,6 +97,9 @@ pub(crate) fn build_server(
     let key = workspace.confirmation_key()?;
     let mut server = McpServer::new(Arc::clone(registry), &identity.name, &identity.version)
         .with_tool_strategy(ToolStrategy::Hybrid)
+        // Umbel's manifest refuses a task beside a person gate, so no Umbel task asks a person:
+        // `tasks` 1.0 (#2507). `shared::tasks::serve` replaces these options on the HTTP surfaces.
+        .with_task_options(afd::server::TaskOptions::new().with_allow_input(false))
         .with_context_hook(principal::hook(
             Arc::new(workspace.config().clone()),
             principal::HttpAuth::new(

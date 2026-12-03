@@ -1,4 +1,4 @@
-//! Task `input_required` gate driver (`spec/tasks.md`, "Asking a person in a task", pending
+//! Task `input_required` gate driver (`spec/tasks.md`, "Asking a person in a task",
 //! `tasks` profile 1.1; #2507): host-verified relay pre-check and runner loop, confirmation
 //! elicitation loop, approval step runner, and atomic `handler-started` barrier.
 

@@ -225,10 +225,17 @@ mod server_tests {
         if features.get("resourcesAndSkills").and_then(Value::as_bool) == Some(true) {
             server = server.with_resources(StaticResources);
         }
-        if is_http && features.get("tasks").and_then(Value::as_bool) == Some(true) {
-            server = server
-                .with_context_hook(|_req, ctx| async move { Ok(ctx) })
-                .with_task_options(TaskOptions::default().with_callers_identified_by_hook());
+        if features.get("tasks").and_then(Value::as_bool) == Some(true) {
+            // `features.tasksInput` absent leaves the default (asking a person in a task on).
+            let mut options = TaskOptions::default();
+            if features.get("tasksInput").and_then(Value::as_bool) == Some(false) {
+                options = options.with_allow_input(false);
+            }
+            if is_http {
+                options = options.with_callers_identified_by_hook();
+                server = server.with_context_hook(|_req, ctx| async move { Ok(ctx) });
+            }
+            server = server.with_task_options(options);
         }
         server
     }
@@ -280,6 +287,14 @@ mod server_tests {
         payload["result"]["_meta"][CONTRACT_META_KEY].clone()
     }
 
+    /// The version `case` expects for `pid`: its `expectVersions` entry, else what Rust supports.
+    fn expected_version<'a>(case: &'a Value, pid: &str, supported: &'a str) -> &'a str {
+        case.get("expectVersions")
+            .and_then(|versions| versions.get(pid))
+            .and_then(Value::as_str)
+            .unwrap_or(supported)
+    }
+
     #[tokio::test]
     async fn server_vectors() {
         let data = vectors();
@@ -314,7 +329,9 @@ mod server_tests {
                         let pid = p.as_str().unwrap();
                         assert_eq!(
                             profiles.get(pid),
-                            Some(&json!({ "version": supported[pid] })),
+                            Some(
+                                &json!({ "version": expected_version(case, pid, supported[pid]) })
+                            ),
                             "case {id} ({era}): expected {pid}"
                         );
                     }
@@ -329,7 +346,7 @@ mod server_tests {
                         if let Some(ver) = supported.get(pid) {
                             assert_eq!(
                                 profiles.get(pid),
-                                Some(&json!({ "version": ver })),
+                                Some(&json!({ "version": expected_version(case, pid, ver) })),
                                 "case {id} ({era}): expected {pid}"
                             );
                         } else {
@@ -338,6 +355,18 @@ mod server_tests {
                                 "case {id} ({era}): unexpected unsupported {pid}"
                             );
                         }
+                    }
+                }
+                if let Some(versions) = case.get("expectVersions").and_then(Value::as_object) {
+                    for (pid, ver) in versions {
+                        if !supported.contains_key(pid.as_str()) {
+                            continue;
+                        }
+                        assert_eq!(
+                            profiles.get(pid),
+                            Some(&json!({ "version": ver })),
+                            "case {id} ({era}): expected {pid} at {ver}"
+                        );
                     }
                 }
                 if let Some(absent) = case.get("expectAbsent").and_then(Value::as_array) {

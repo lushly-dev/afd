@@ -359,6 +359,10 @@
 			"label": "MCP Tasks ([`spec/tasks.md`](../spec/tasks.md)): `task`, `TaskStore`, `tasks/get`, `tasks/update` and `tasks/cancel` with an owner check"
 		},
 		{
+			"id": "mcp.tasks.input",
+			"label": "Asking a person in a task ([`spec/tasks.md`](../spec/tasks.md#asking-a-person-in-a-task), profile 1.1, [#2507](https://github.com/lushly-dev/afd/issues/2507)): gated task commands ask confirmation, approval and host-relay questions as `input_required`, answered by the owner through `tasks/update`; `spec/task-cases.json`"
+		},
+		{
 			"id": "mcp.auth.tasks",
 			"label": "`tasks/*` and task owners ([M6, other methods](#other-methods); M8; [tasks](./tasks.md))"
 		},
@@ -797,6 +801,9 @@
 				},
 				{
 					"capability": "mcp.tasks"
+				},
+				{
+					"capability": "mcp.tasks.input"
 				},
 				{
 					"capability": "mcp.tool-strategies"

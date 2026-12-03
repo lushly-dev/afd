@@ -626,6 +626,14 @@
 				"packages/server/src/tasks-client.test.ts"
 			]
 		},
+		"mcp.tasks.input": {
+			"status": "yes",
+			"note": "([#2507](https://github.com/lushly-dev/afd/issues/2507), [#3516](https://github.com/lushly-dev/afd/pull/3516)): `TaskOptions.allowInput` (on by default; `false` keeps a 1.0 server, which advertises `tasks` 1.0), the `input-requested`, `input-answered` and `handler-started` store changes, `tasks/update` answering, `McpClient` hands `inputRequests` to `onElicitation`; all `spec/task-cases.json` cases",
+			"evidence": [
+				"packages/server/src/task-input-cases.test.ts",
+				"packages/server/src/tasks-runtime.ts"
+			]
+		},
 		"mcp.auth.tasks": {
 			"status": "yes",
 			"note": "([#1971](https://github.com/lushly-dev/afd/issues/1971)): `tasks/get`, `tasks/update` and `tasks/cancel` fail closed, bind verified credentials as owner, enforce M6 command scopes and hidden commands, preserve verified credentials inside running tasks, and stop at `credentials.expiresAt` (`TASK_TOKEN_EXPIRED`); `tasks.test.ts`",

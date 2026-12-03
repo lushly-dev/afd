@@ -578,6 +578,14 @@
 			},
 			"evidence": ["packages/rust/tests/server_tasks.rs"]
 		},
+		"mcp.tasks.input": {
+			"status": "yes",
+			"note": "([#2507](https://github.com/lushly-dev/afd/issues/2507), [#3868](https://github.com/lushly-dev/afd/pull/3868)): `TaskOptions::with_allow_input` and `CommandRegistry::set_allow_task_input` (on by default; `false` keeps a 1.0 server, which advertises `tasks` 1.0), `tasks/update` answering; server only (no Rust MCP client); all `spec/task-cases.json` cases",
+			"evidence": [
+				"packages/rust/tests/server_task_input_cases.rs",
+				"packages/rust/src/server/tasks/input_runner.rs"
+			]
+		},
 		"mcp.auth.tasks": {
 			"status": "yes",
 			"note": "(Umbel phase 5 step 0e): `tasks/get`, `tasks/update` and `tasks/cancel` fail closed, need required scopes and run the context hook; owner is principal binding, checked by `TaskStore` and server; owner must still hold command `scopes` (`visible`/`known`); stops at `credentials.expiresAt`",

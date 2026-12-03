@@ -373,7 +373,7 @@ class MCPServer:
         )
         self._registry = create_command_registry(
             call_grant=config.call_grant,
-            allow_task_input=bool(config.task_options and config.task_options.allow_input),
+            allow_task_input=config.task_options is None or config.task_options.allow_input,
         )
         self._commands: dict[str, Callable[..., Any]] = {}
         self._metadata: dict[str, CommandMetadata] = {}

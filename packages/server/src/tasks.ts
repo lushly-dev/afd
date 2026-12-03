@@ -124,8 +124,9 @@ export function isTerminalTaskStatus(status: TaskStatus): boolean {
  * One task as a {@link TaskStore} keeps it.
  *
  * Holds no token or credentials: only the owner's principal binding, the command name, the status,
- * timestamps, the result or error once finished, and (when `allowInput` is enabled) the validated
- * input snapshot and active question/answer state needed for `input_required` across processes.
+ * timestamps, the result or error once finished, and (for a gated task while `allowInput` is
+ * enabled) the validated input snapshot, `handlerStarted` and the active question/answer state
+ * needed for `input_required` across processes. An ungated task's record carries none of these.
  * Times are epoch milliseconds from the server's clock.
  */
 export interface TaskRecord {
@@ -149,7 +150,10 @@ export interface TaskRecord {
 	pollIntervalMs: number;
 	/** Whether `tasks/cancel` requested cooperative cancellation. */
 	cancelRequested: boolean;
-	/** Whether the runner atomically passed `handler-started` before invoking the handler. */
+	/**
+	 * Whether the runner atomically passed `handler-started` before invoking the handler. Set only
+	 * on a gated task's record while `allowInput` is enabled.
+	 */
 	handlerStarted?: boolean;
 	/**
 	 * Immutable JSON-form snapshot of the validated input taken before `create`, used by
@@ -403,6 +407,11 @@ export interface TaskCall {
  *   `update` is a no-op for another owner, an unknown id, or an already terminal record, and
  *   applies changes as {@link applyTaskChange} does.
  * - `expire(now)` removes every record with `isTaskExpired(record, now)` and returns the count.
+ * - With `allowInput` on (the default), a store that serves gated tasks (`confirmPrompt`,
+ *   `approval`, `confirmationMode: 'host-verified'`) keeps the record's `inputSnapshot` and
+ *   `handlerStarted` and applies `input-requested`, `input-answered` and `handler-started`
+ *   atomically. A store that cannot sets `allowInput: false`. Ungated tasks receive none of these
+ *   fields or changes, so a tasks 1.0 store serves them unchanged.
  */
 export interface TaskStore {
 	create(record: TaskRecord, call: TaskCall): Promise<void>;
@@ -614,10 +623,11 @@ export interface TaskOptions {
 	 */
 	callersIdentifiedByHook?: boolean;
 	/**
-	 * Pending `tasks` profile 1.1 (#2507): allow gated commands (`confirmPrompt`, `approval`,
-	 * `confirmationMode: 'host-verified'`) to run as MCP tasks and ask a person through
-	 * `input_required` and `tasks/update`. Off by default until all languages implement 1.1; a
-	 * server that turns this on leaves `tasks` out of `_meta["dev.afd/contract"]` until 1.1 lands.
+	 * `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"): let gated commands
+	 * (`confirmPrompt`, `approval`, `confirmationMode: 'host-verified'`) run as MCP tasks and ask
+	 * a person through `input_required` and `tasks/update`. On unless set to `false`; with `false`
+	 * the server keeps the 1.0 behaviour (such commands are refused at registration) and
+	 * advertises `tasks` at 1.0.
 	 */
 	allowInput?: boolean;
 }
@@ -679,7 +689,7 @@ export function resolveTaskOptions(options: TaskOptions = {}): ResolvedTaskOptio
 		maxRunning,
 		tokenExpiryGraceMs,
 		callersIdentifiedByHook: options.callersIdentifiedByHook === true,
-		allowInput: options.allowInput === true,
+		allowInput: options.allowInput !== false,
 	};
 }
 
@@ -730,14 +740,14 @@ const VALID_TASK_SUPPORT = new Set<TaskSupport>(['never', 'optional', 'required'
 
 /**
  * Validate `task` metadata on every registered command (`spec/tasks.md`):
- * without `allowInput`, a command whose `task` is `'optional'` or `'required'` cannot also declare
+ * with `allowInput: false`, a command whose `task` is `'optional'` or `'required'` cannot also declare
  * `confirmPrompt`, `approval` (other than `'not-required'`), or `confirmationMode`.
  */
 export function assertValidTaskCommands(
 	commands: readonly ZodCommandDefinition[],
 	options?: { allowInput?: boolean; listedApprovalCommands?: ReadonlySet<string> }
 ): void {
-	const allowInput = options?.allowInput === true;
+	const allowInput = options?.allowInput !== false;
 	const listedApproval = options?.listedApprovalCommands;
 	for (const cmd of commands) {
 		if (cmd.confirmationMode !== undefined && cmd.confirmationMode !== 'host-verified') {

@@ -153,14 +153,14 @@
 		{
 			"id": "tasks",
 			"title": "Tasks",
-			"version": "1.0",
+			"version": "1.1",
 			"optIn": "A server that serves the MCP Tasks extension",
 			"pages": ["spec/tasks.md"],
 			"vectors": [],
 			"fixtures": ["spec/task-cases.json"],
 			"conformance": ["packages/examples/todo/spec/task-cases.json"],
 			"errorCodes": ["TASK_TOKEN_EXPIRED"],
-			"capabilities": ["mcp.tasks", "mcp.auth.tasks"]
+			"capabilities": ["mcp.tasks", "mcp.auth.tasks", "mcp.tasks.input"]
 		},
 		{
 			"id": "output-budgets",

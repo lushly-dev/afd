@@ -43,9 +43,11 @@ from afd.server import (  # noqa: E402
     RelayPrompt,
     ScopeMissing,
     TaskCall,
+    TaskCancelledChange,
     TaskCancelRequestedChange,
     TaskChange,
     TaskCompletedChange,
+    TaskFailedChange,
     TaskHandlerStartedChange,
     TaskInputAnsweredChange,
     TaskInputRequestedChange,
@@ -2586,15 +2588,15 @@ async def test_registration_and_contract_advertisement_with_allow_input():
         secret=APPROVAL_SECRET,
         commands=[listed_job_policy],
     )
-    srv_off = create_server("off", middleware=[mw])
+    srv_off = create_server("off", middleware=[mw], task_options=TaskOptions(allow_input=False))
     with pytest.raises(ValueError, match="approval"):
         srv_off.register(listed_job)
 
-    # Contract advertisement omits `tasks` when allow_input=True, includes it when allow_input=False
+    # Contract advertisement: `tasks` 1.1 when allow_input is on, 1.0 when allow_input=False
     srv_10 = create_server(
         "srv-10",
         context_hook=_actor_hook,
-        task_options=TaskOptions(callers_identified_by_hook=True),
+        task_options=TaskOptions(callers_identified_by_hook=True, allow_input=False),
     )
 
     @srv_10.command("plain-job", "Plain", expose=MCP, task="optional")
@@ -2617,8 +2619,8 @@ async def test_registration_and_contract_advertisement_with_allow_input():
         _, disc11 = await _rpc(http11, "server/discover", {})
         profiles10 = disc10["result"]["_meta"]["dev.afd/contract"]["profiles"]
         profiles11 = disc11["result"]["_meta"]["dev.afd/contract"]["profiles"]
-        assert "tasks" in profiles10
-        assert "tasks" not in profiles11
+        assert profiles10["tasks"] == {"version": "1.0"}
+        assert profiles11["tasks"] == {"version": "1.1"}
 
 
 def test_apply_task_change_input_state_machine():
@@ -2899,10 +2901,10 @@ async def test_background_relay_keeps_verified_credentials_and_handles_begin_err
         assert _unwrap_task_result(done_err)["error"]["code"] == "RELAY_REFUSED"
 
 
-async def test_handler_started_throw_default_allow_input_routing_and_relay_invalid():
+async def test_handler_started_throw_no_input_routing_and_relay_invalid():
     """Additional Phase 2 regressions:
     1. Store error on TaskHandlerStartedChange fails the task with -32603 and never runs handler.
-    2. Default allow_input=False preserves progress updates and never emits handler-started.
+    2. allow_input=False preserves progress updates and never emits handler-started.
     3. afd-call (lazy) and grouped tool strategies route gated tasks through input_required.
     4. Relay resume returning RelayInvalid re-begins under a fresh question key and succeeds.
     """
@@ -3097,3 +3099,135 @@ async def test_handler_started_throw_default_allow_input_routing_and_relay_inval
         done = await _wait_terminal(http, tid, elicitation={"url": {}})
         assert done["status"] == "completed"
         assert _unwrap_task_result(done)["data"] == {"rotated": True}
+
+
+class _TasksOneZeroStore(InMemoryTaskStore):
+    """A tasks 1.0 store: it knows only the 1.0 changes and refuses any other, as a store
+    written before "Asking a person in a task" may. Keeps every record it is given."""
+
+    KNOWN_1_0 = (
+        TaskProgressChange,
+        TaskCancelRequestedChange,
+        TaskCompletedChange,
+        TaskFailedChange,
+        TaskCancelledChange,
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.created: list[TaskRecord] = []
+        self.unknown: list[str] = []
+
+    async def create(self, record: TaskRecord, call: TaskCall) -> None:
+        self.created.append(record)
+        await super().create(record, call)
+
+    async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
+        if not isinstance(change, self.KNOWN_1_0):
+            self.unknown.append(change.kind)
+            raise RuntimeError(f"unknown task change {change.kind!r}")
+        return await super().update(task_id, owner, change)
+
+
+async def test_ungated_task_under_default_allow_input_is_a_tasks_1_0_task():
+    """With `allow_input` at its default (on), only a gated command's task uses the input
+    machinery (spec/tasks.md, "Recording an answer"). An ungated task's record carries no
+    `handler_started` or input snapshot and its store sees no `handler-started` change, so a
+    tasks 1.0 store that refuses unknown changes still completes it."""
+    store = _TasksOneZeroStore()
+    srv = create_server(
+        "srv-ungated-default",
+        tool_strategy="individual",
+        confirmations="require-human",
+        context_hook=_actor_hook,
+        task_store=store,
+        # No `allow_input`: the default (on) applies.
+        task_options=TaskOptions(
+            ttl_ms=60_000, poll_interval_ms=10, check_interval_ms=5, callers_identified_by_hook=True
+        ),
+    )
+    assert srv._task_runtime.options.allow_input is True
+    handler_runs = 0
+
+    @srv.command("plain-job", "Plain", expose=MCP, task="required")
+    async def plain_job(input: Any, context: CommandContext) -> CommandResult[Any]:
+        nonlocal handler_runs
+        handler_runs += 1
+        if context.report_progress is not None:
+            context.report_progress("halfway")
+        await asyncio.sleep(0.02)
+        return success({"ok": True})
+
+    async with _http_client(srv) as http:
+        _, created = await _rpc(
+            http, "tools/call", {"name": "plain-job", "arguments": {}}, elicitation={"form": {}}
+        )
+        done = await _wait_terminal(http, created["result"]["taskId"])
+        assert done["status"] == "completed", done
+        assert _unwrap_task_result(done)["data"] == {"ok": True}
+    assert handler_runs == 1
+    assert store.unknown == []
+    (record,) = store.created
+    assert record.handler_started is None
+    assert record.has_input_snapshot is False
+    assert record.input_snapshot is None
+
+
+async def test_gated_task_under_default_allow_input_records_handler_started():
+    """The other side: a gated command's task under the default `allow_input` still records
+    `handler_started=False` and its input snapshot at creation, and starts its handler through
+    the `handler-started` change once the question is answered."""
+
+    class RecordingStore(InMemoryTaskStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.created: list[TaskRecord] = []
+            self.kinds: list[str] = []
+
+        async def create(self, record: TaskRecord, call: TaskCall) -> None:
+            self.created.append(record)
+            await super().create(record, call)
+
+        async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
+            self.kinds.append(change.kind)
+            return await super().update(task_id, owner, change)
+
+    store = RecordingStore()
+    srv = create_server(
+        "srv-gated-default",
+        tool_strategy="individual",
+        confirmations="require-human",
+        context_hook=_actor_hook,
+        task_store=store,
+        task_options=TaskOptions(
+            ttl_ms=60_000, poll_interval_ms=10, check_interval_ms=5, callers_identified_by_hook=True
+        ),
+    )
+
+    @srv.command("item-wipe", "Wipe", expose=MCP, task="required", confirm_prompt="Wipe item?")
+    async def item_wipe(input: Any) -> CommandResult[Any]:
+        return success({"wiped": True})
+
+    async with _http_client(srv) as http:
+        _, created = await _rpc(
+            http, "tools/call", {"name": "item-wipe", "arguments": {}}, elicitation={"form": {}}
+        )
+        tid = created["result"]["taskId"]
+        (record,) = store.created
+        assert record.handler_started is False
+        assert record.has_input_snapshot is True
+        k, _ = _single_question(await _wait_input(http, tid))
+        await _rpc(
+            http,
+            "tasks/update",
+            {
+                "taskId": tid,
+                "inputResponses": {k: {"action": "accept", "content": {"confirm": True}}},
+            },
+            elicitation={"form": {}},
+        )
+        done = await _wait_terminal(http, tid)
+        assert done["status"] == "completed", done
+        assert _unwrap_task_result(done)["data"] == {"wiped": True}
+    assert "handler-started" in store.kinds
+    assert store.kinds.index("input-answered") < store.kinds.index("handler-started")

@@ -361,7 +361,9 @@ export interface CommandDefinition<TInput = unknown, TOutput = unknown> {
 	 * Host-verified confirmation mode (`spec/confirmations.md`, "Host-verified confirmation").
 	 * When `'host-verified'`, only the host's `HumanRelay` may confirm the command over MCP,
 	 * regardless of the server's `confirmations` option (`'off'` included). Reported in
-	 * `_meta.confirmationMode` and `afd-detail`. Refused at registration beside `task: 'optional' | 'required'`.
+	 * `_meta.confirmationMode` and `afd-detail`. Beside `task: 'optional' | 'required'` it is
+	 * confirmed inside the task; refused there by a registry created with `allowTaskInput: false`
+	 * and by a server whose `taskOptions.allowInput` is `false`.
 	 */
 	confirmationMode?: CommandConfirmationMode;
 
@@ -415,8 +417,11 @@ export interface CommandDefinition<TInput = unknown, TOutput = unknown> {
 
 	/**
 	 * Whether an MCP `tools/call` may run as a task (`spec/tasks.md`).
-	 * Default `'never'`. Refused at registration beside `confirmPrompt`, an `approval` other than
-	 * `'not-required'`, or `confirmationMode`. Reported in `_meta.task` and `afd-detail`.
+	 * Default `'never'`. Beside `confirmPrompt`, an `approval` other than `'not-required'`, or
+	 * `confirmationMode`, a server asks its questions inside the task (`spec/tasks.md`, "Asking a
+	 * person in a task"). A registry created with `allowTaskInput: false`, and a server whose
+	 * `taskOptions.allowInput` is `false`, refuse the pairing. Reported in `_meta.task` and
+	 * `afd-detail`.
 	 */
 	task?: TaskSupport;
 
@@ -663,6 +668,13 @@ export interface CommandRegistryOptions {
 	maxBatchSize?: number;
 	/** Maximum parallelism accepted in a single batch (default: 16). */
 	maxBatchParallelism?: number;
+	/**
+	 * `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"): whether `register`
+	 * accepts a command with `task: 'optional' | 'required'` beside `confirmPrompt`, an `approval`
+	 * other than `'not-required'`, or `confirmationMode`. On unless set to `false`, which restores
+	 * the tasks 1.0 refusal.
+	 */
+	allowTaskInput?: boolean;
 }
 
 /**
@@ -683,6 +695,7 @@ export function createCommandRegistry(options: CommandRegistryOptions = {}): Com
 	validatePositiveInt(options.maxBatchParallelism, 'maxBatchParallelism');
 	const commands = new Map<string, CommandDefinition>();
 	const devMode = options.devMode === true;
+	const allowTaskInput = options.allowTaskInput !== false;
 
 	const registry: CommandRegistry = {
 		register(command) {
@@ -707,7 +720,7 @@ export function createCommandRegistry(options: CommandRegistryOptions = {}): Com
 						`Command '${command.name}' has invalid task support '${String(command.task)}' (expected 'never', 'optional', or 'required')`
 					);
 				}
-				if (command.task === 'optional' || command.task === 'required') {
+				if (!allowTaskInput && (command.task === 'optional' || command.task === 'required')) {
 					if (
 						command.confirmPrompt !== undefined ||
 						(command.approval !== undefined && command.approval !== 'not-required') ||

@@ -359,6 +359,8 @@ describe('MCP Tasks unit primitives', () => {
 		const defaults = resolveTaskOptions();
 		expect(defaults.maxRunMs).toBe(DEFAULT_TASK_MAX_RUN_MS);
 		expect(defaults.ttlMs).toBe(DEFAULT_TASK_TTL_MS);
+		expect(defaults.allowInput).toBe(true);
+		expect(resolveTaskOptions({ allowInput: false }).allowInput).toBe(false);
 		expect(taskTtlFor(defaults, 1_000_000, undefined)).toBe(
 			DEFAULT_TASK_MAX_RUN_MS + DEFAULT_TASK_TTL_MS
 		);
@@ -481,7 +483,7 @@ describe('MCP Tasks unit primitives', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('MCP Tasks registration validation', () => {
-	it('refuses task optional or required beside confirmPrompt or approval', () => {
+	it('with allowInput false, refuses task optional or required beside confirmPrompt or approval', () => {
 		for (const task of ['optional', 'required'] as TaskSupport[]) {
 			const withConfirm = defineCommand({
 				name: 'bad-confirm',
@@ -493,7 +495,12 @@ describe('MCP Tasks registration validation', () => {
 				handler: async () => success({}),
 			});
 			expect(() =>
-				createMcpHandler({ name: 't', version: '1.0.0', commands: [withConfirm] })
+				createMcpHandler({
+					name: 't',
+					version: '1.0.0',
+					commands: [withConfirm],
+					taskOptions: { allowInput: false },
+				})
 			).toThrow(/confirmPrompt/);
 
 			const withApproval = defineCommand({
@@ -506,7 +513,12 @@ describe('MCP Tasks registration validation', () => {
 				handler: async () => success({}),
 			});
 			expect(() =>
-				createMcpHandler({ name: 't', version: '1.0.0', commands: [withApproval] })
+				createMcpHandler({
+					name: 't',
+					version: '1.0.0',
+					commands: [withApproval],
+					taskOptions: { allowInput: false },
+				})
 			).toThrow(/approval/);
 		}
 
@@ -521,7 +533,12 @@ describe('MCP Tasks registration validation', () => {
 			handler: async () => success({}),
 		});
 		expect(() =>
-			createMcpHandler({ name: 't', version: '1.0.0', commands: [allowed] })
+			createMcpHandler({
+				name: 't',
+				version: '1.0.0',
+				commands: [allowed],
+				taskOptions: { allowInput: false },
+			})
 		).not.toThrow();
 	});
 });

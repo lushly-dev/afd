@@ -621,6 +621,11 @@
 			},
 			"evidence": ["docs/features/complete/mcp-tasks/mcp-tasks.proposal.md"]
 		},
+		"mcp.tasks.input": {
+			"status": "na",
+			"note": "not planned for C++",
+			"evidence": ["docs/features/complete/mcp-tasks/mcp-tasks.proposal.md"]
+		},
 		"mcp.auth.tasks": {
 			"status": "na",
 			"note": "not planned for C++",

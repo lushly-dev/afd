@@ -390,7 +390,7 @@ impl McpServer {
         self.validate_instances().map(|_| ())
     }
 
-    /// Refuse gated task commands unless [`TaskOptions::with_allow_input`] is enabled
+    /// Refuse gated task commands when [`TaskOptions::with_allow_input`] is `false`
     /// (`spec/tasks.md`, "Asking a person in a task").
     fn validate_task_commands(&self) -> Result<(), ServerError> {
         if self.inner.tasks.options.allow_input() {
@@ -804,8 +804,12 @@ impl McpServer {
         if self.inner.resources.is_some() || self.inner.skills.is_some() {
             add("resources-and-skills");
         }
-        if self.declares_tasks_to(context) && !self.inner.tasks.options.allow_input() {
-            add("tasks");
+        if self.declares_tasks_to(context) {
+            if self.inner.tasks.options.allow_input() {
+                add("tasks");
+            } else {
+                active.push(("tasks", crate::contract::TASKS_WITHOUT_INPUT_VERSION));
+            }
         }
         crate::build_server_contract(active, crate::CONTRACT_VERSION)
     }

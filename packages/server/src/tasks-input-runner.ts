@@ -1,6 +1,6 @@
 /**
  * @fileoverview Task `input_required` gate driver (`spec/tasks.md`, "Asking a person in a task",
- * pending `tasks` profile 1.1; #2507): host-verified relay pre-check and runner loop, confirmation
+ * `tasks` profile 1.1; #2507): host-verified relay pre-check and runner loop, confirmation
  * elicitation loop, approval step runner, and atomic `handler-started` barrier.
  */
 
@@ -48,6 +48,7 @@ import {
 	type ResolvedTaskOptions,
 	type TaskInputRequest,
 	type TaskInputResponse,
+	type TaskRecord,
 	type TaskStore,
 } from './tasks.js';
 import {
@@ -110,6 +111,11 @@ export interface TaskJob {
 	needsConfirm: boolean;
 	confirmValidUntil: number | undefined;
 	relayGate: TaskRelayJob | undefined;
+	/**
+	 * Whether this task uses the tasks 1.1 input machinery: `allowInput` is on and its command is
+	 * gated (confirmation, approval or host-verified relay). An ungated task runs as under 1.0.
+	 */
+	inputTask: boolean;
 	handlerStarted: boolean;
 	waitingForInput: boolean;
 	relayPendingWait: boolean;
@@ -488,7 +494,14 @@ export class TaskInputRunner {
 		}
 		if (applied === undefined) {
 			// Legacy store returning void: confirm the record accepted handler-started without cancel.
-			const current = await this.store.get(job.id, job.owner).catch(() => undefined);
+			// A read that fails cannot confirm the barrier: fail closed, as Python and Rust do.
+			let current: TaskRecord | undefined;
+			try {
+				current = await this.store.get(job.id, job.owner);
+			} catch {
+				job.earlyOutcome = { kind: 'internal' };
+				return false;
+			}
 			if (!current || isTaskExpired(current, now)) {
 				job.running.stop('ttl-ended');
 				return false;
@@ -499,6 +512,11 @@ export class TaskInputRunner {
 			}
 			if (current.cancelRequested) {
 				job.running.stop('cancelled');
+				return false;
+			}
+			// A store that did not persist `handlerStarted` cannot keep the barrier: fail closed.
+			if (current.handlerStarted !== true) {
+				job.earlyOutcome = { kind: 'internal' };
 				return false;
 			}
 		}

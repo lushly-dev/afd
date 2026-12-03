@@ -248,6 +248,7 @@ to 2026-11-18; a row there is still edited in place when its status changes, unl
 
 | Date | Raised by | Follow-up | Status |
 | --- | --- | --- | --- |
+| 2026-12-02 | `#2507` phase 4 (AFD `tasks` 1.1) | AFD now turns asking a person in a task on by default. `SqliteTasks` keeps no gated task's input yet ([D231](decisions.md)), and its manifest refuses a task beside a person gate, so `shared::tasks::options()` (HTTP) and `surfaces::mcp::build_server` (stdio) turn it off with `with_allow_input(false)`, `HostBuilder::seal()` refuses a gated task command at registration (`set_allow_task_input(false)`), and Umbel advertises `tasks` 1.0 (`tests/it/tasks.rs` checks stdio and hosted HTTP). Build D231's record version (a gated task's input kept and deleted with the task, the `handler_started`, pending and answered input fields, atomic `apply_update`), then drop the opt-out to serve 1.1 | Open |
 
 ### Follow-ups: phase 6, backends
 

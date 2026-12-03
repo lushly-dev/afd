@@ -1,0 +1,5 @@
+---
+"afd-spec": patch
+---
+
+Tasks profile 1.1 ([#2507](https://github.com/lushly-dev/afd/issues/2507), phase 4): `registry.json` moves `tasks` from 1.0 to 1.1 and adds the capability `mcp.tasks.input`, now that TypeScript, Python and Rust each pass every case in `task-cases.json`. "Asking a person in a task" in `tasks.md` is no longer pending: the three languages implement it behind an option that is on by default, and a host turns it off when, for example, its task store cannot keep a gated task's input. A server with the option on advertises `tasks` 1.1 in `_meta["dev.afd/contract"]`; one with it off advertises `tasks` 1.0, which stays true because a minor version only adds (the owner's decision, 2026-12-02). `tool-strategies.md`'s advertisement table says so, and `vectors/contract-advertisement.json` checks each version (`expectVersions` and a new `tasks-without-input` case). `approvals.md`, `confirmations.md`, `error-codes.md` and `command-metadata.md` drop "pending" from their pointers. No wire format, vector or fixture changes meaning, so this is a minor version of the profile.

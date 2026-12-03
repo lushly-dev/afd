@@ -168,14 +168,15 @@ def validate_task_declaration(
     confirm_prompt: str | None = None,
     approval: ApprovalPolicy | None = None,
     confirmation_mode: str | None = None,
-    allow_input: bool = False,
+    allow_input: bool = True,
     listed_approval_commands: frozenset[str] | set[str] | None = None,
 ) -> None:
     """Validate ``task`` metadata against ``spec/tasks.md`` ("Tasks").
 
-    Refuses unknown values and, unless ``allow_input`` is ``True``, refuses ``"optional"`` /
-    ``"required"`` beside ``confirm_prompt``, an ``approval`` other than ``"not-required"``
-    (including commands listed in an approval middleware), or ``confirmation_mode``.
+    Refuses unknown values. With ``allow_input=False`` (a tasks 1.0 server, without
+    "Asking a person in a task") it also refuses ``"optional"`` / ``"required"`` beside
+    ``confirm_prompt``, an ``approval`` other than ``"not-required"`` (including commands
+    listed in an approval middleware), or ``confirmation_mode``.
     """
     if task is None:
         return
@@ -627,7 +628,7 @@ class _CommandRegistryImpl:
         idempotency: Any = None,
         on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None,
         on_error: Callable[[Exception], Any] | None = None,
-        allow_task_input: bool = False,
+        allow_task_input: bool = True,
     ) -> None:
         if call_grant is not None and not callable(call_grant):
             raise TypeError("call_grant must be callable")
@@ -792,7 +793,7 @@ def create_command_registry(
     idempotency: Any = None,
     on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None,
     on_error: Callable[[Exception], Any] | None = None,
-    allow_task_input: bool = False,
+    allow_task_input: bool = True,
 ) -> CommandRegistry:
     """Create a new command registry.
 
@@ -819,6 +820,9 @@ def create_command_registry(
             ``afd.server.create_idempotency_step`` (give it this registry's ``clock``). It
             answers a repeat of a call to an ``idempotency="keyed"`` command that carries the
             same key from its store, between the approval admission check and the handler.
+        allow_task_input: Accept a task command that also asks a person (``confirm_prompt``,
+            an approval policy or ``confirmation_mode``; ``spec/tasks.md``, "Asking a person in
+            a task"). On by default; ``False`` refuses such commands at registration.
 
     Returns:
         A CommandRegistry instance for registering and executing commands.

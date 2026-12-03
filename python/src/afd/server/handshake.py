@@ -109,6 +109,12 @@ def wrap_streamable_http_route(
     return app
 
 
+TASKS_WITHOUT_INPUT_VERSION = "1.0"
+"""``tasks`` version a server advertises with ``TaskOptions(allow_input=False)``: it serves
+tasks without "Asking a person in a task" (``spec/tasks.md``), which tasks 1.1 adds. A minor
+version only adds, so the 1.0 claim stays true."""
+
+
 def build_instance_contract(server: Any, request_context: Any) -> dict[str, Any]:
     """Compute ``_meta["dev.afd/contract"]`` for ``server`` and ``request_context`` (#1927)."""
     active: dict[str, str] = {}
@@ -135,11 +141,11 @@ def build_instance_contract(server: Any, request_context: Any) -> dict[str, Any]
         _add("idempotency")
     if server._resource_service is not None:
         _add("resources-and-skills")
-    if (
-        server._task_runtime.declares_tasks_for(request_context)
-        and not server._task_runtime.options.allow_input
-    ):
-        _add("tasks")
+    if server._task_runtime.declares_tasks_for(request_context):
+        if server._task_runtime.options.allow_input:
+            _add("tasks")
+        else:
+            active["tasks"] = TASKS_WITHOUT_INPUT_VERSION
     return build_server_contract(active)
 
 

@@ -66,7 +66,7 @@ stateful HTTP). Over stateless HTTP it gets the acknowledgement path.
 
 A call that becomes an MCP task asks in the task instead, through its `input_required` status, on
 a server that implements [asking a person in a task](./tasks.md#asking-a-person-in-a-task) (the
-`tasks` profile 1.1, pending). The question, what it binds and the answers' errors are this page's; how it
+`tasks` profile 1.1). The question, what it binds and the answers' errors are this page's; how it
 travels and when it expires are that section's. A host-verified command's relay asks there the same
 way.
 

@@ -2472,6 +2472,12 @@ fn the_in_memory_store_checks_the_owner_and_keeps_a_finished_task() {
 
 #[test]
 fn registration_refuses_a_task_that_would_ask_a_person() {
+    // `tasks` 1.0 behaviour: on by default since 1.1, so turn task input off explicitly.
+    let refusing = || {
+        let registry = CommandRegistry::new();
+        registry.set_allow_task_input(false);
+        registry
+    };
     let runs = Arc::new(Runs::default());
     let base = |task: TaskSupport| {
         exposed(
@@ -2498,15 +2504,12 @@ fn registration_refuses_a_task_that_would_ask_a_person() {
             ),
         ];
         for (gate, command) in gated {
-            let error = CommandRegistry::new()
-                .register(command)
-                .unwrap_err()
-                .to_string();
+            let error = refusing().register(command).unwrap_err().to_string();
             assert!(error.starts_with("Command 'job-gated': task"), "{error}");
             assert!(error.contains(gate), "{error}");
             assert!(error.contains(task.as_str()), "{error}");
         }
-        let error = CommandRegistry::new()
+        let error = refusing()
             .register_with_schema(
                 base(task).with_confirm_prompt("Sure?"),
                 json!({ "type": "object" }),
@@ -2515,12 +2518,16 @@ fn registration_refuses_a_task_that_would_ask_a_person() {
             .to_string();
         assert!(error.contains("confirm_prompt"), "{error}");
         // Not required is no gate.
-        CommandRegistry::new()
+        refusing()
             .register(base(task).with_approval(ApprovalPolicy::NotRequired))
+            .unwrap();
+        // The default registry (`tasks` 1.1) accepts a gated task command.
+        CommandRegistry::new()
+            .register(base(task).with_confirm_prompt("Sure?"))
             .unwrap();
     }
     // A command that is never a task may ask a person.
-    CommandRegistry::new()
+    refusing()
         .register(
             base(TaskSupport::Never)
                 .with_confirm_prompt("Sure?")
