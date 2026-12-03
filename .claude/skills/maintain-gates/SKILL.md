@@ -135,17 +135,21 @@ Reconciliation runs both ways: an entry whose file has no unconditional skip lef
 as recovered, so the spent entry is deleted. A skip that depends on the environment is
 written as a condition instead and needs no entry, because it runs again whenever the
 condition stops holding: `it.skipIf(...)`, `it.runIf(...)` and Playwright's bare
-`test.skip(condition, reason)` (when the file does not import `vitest` or `node:test`); a
-condition that always holds (`true`, `!0`) counts as none, and a condition covers only itself,
-so `it.runIf(key).only(...)` still fails. Any called `.skip(...)` on `it`, `describe`, `suite`,
-`bench` or a chained form (`test.describe.skip`), and on `test` in a file that imports `vitest`
-or `node:test` (without Playwright), is unconditional even when both title and body are
-references. An entry covers its whole file, so a second skip added to a quarantined file needs
-no new entry: review it as you would the first. Not seen, by design: aliases, element access
-(`it['skip']`), option objects (`{ skip: true }`), a test's own context (`t.skip()`), a variable
-title with its body passed by name on bare `test.skip(title, run)` in a file that does not
-import `vitest` or `node:test`, and other languages' skips. The scan masks comments, strings and regular expressions
-rather than parsing, so a backtick in JSX text can hide what follows it in that file.
+`test.skip(condition, reason)`, which counts as Playwright's only in a file that binds `test`
+itself (imports, declares or takes it as a parameter: Playwright has no globals) and does not import `vitest` or
+`node:test` without Playwright. A condition that always holds (`true`, `!0`) counts as none,
+and a condition covers only itself, so `it.runIf(key).only(...)` still fails. Any called
+`.skip(...)` on `it`, `describe`, `suite`, `bench` or a chained form (`test.describe.skip`),
+and on a global `test` (Vitest's `globals`, Jest) or one from `vitest` or `node:test`, is
+unconditional even when both title and body are references. Optional and parenthesized chains
+read as plain ones: `it?.only(...)`, `it.skip?.(...)`, `(it.concurrent).only(...)`, `(it.runIf(x)).only(...)`. An entry covers its whole
+file, so a second skip added to a quarantined file needs no new entry: review it as you would
+the first. Not seen, by design: aliases, element access (`it['skip']`), option objects
+(`{ skip: true }`), a test's own context (`t.skip()`), a variable title with its body passed by
+name on a Playwright `test.skip(title, run)`, and other languages' skips. The scan masks
+comments, strings and regular expressions rather than parsing, so a backtick in JSX text can
+hide what follows it in that file. A tracked test file deleted from the working tree is
+skipped; any other read error fails, and so does an unscoped scan whose every file was deleted.
 Paths after the options limit the scan to those directories.
 
 **`scripts/check-test-configs.mjs`: no runner may pass having run no tests.** It refuses
