@@ -992,6 +992,38 @@ impl Mounts {
     }
 }
 
+/// The variables a `stdio` mount's process keeps from the app's environment on every platform: `PATH`,
+/// `HOME` and the platform's minimum (10.4).
+const CHILD_ENV: [&str; 13] = [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "SystemRoot",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ComSpec",
+];
+
+/// Kept on Windows alone: without them a child that touches the shell's caches expands
+/// `%SystemDrive%\ProgramData` literally and writes a folder of that name into its working directory
+/// (#3947). Elsewhere they are no platform's minimum, so they stay out.
+#[cfg(windows)]
+const WINDOWS_CHILD_ENV: [&str; 2] = ["SystemDrive", "ProgramData"];
+
+/// Every variable a `stdio` mount's process keeps, on this platform.
+pub(crate) fn child_env() -> impl Iterator<Item = &'static str> {
+    let keys = CHILD_ENV.into_iter();
+    #[cfg(windows)]
+    let keys = keys.chain(WINDOWS_CHILD_ENV);
+    keys
+}
+
 fn spawn(
     handle: u64,
     command: &[String],
@@ -1008,21 +1040,7 @@ fn spawn(
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
     // A clean environment but `PATH`, `HOME` and the platform's minimum (10.4).
-    for key in [
-        "PATH",
-        "HOME",
-        "USERPROFILE",
-        "SystemRoot",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-        "LANG",
-        "PATHEXT",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "ComSpec",
-    ] {
+    for key in child_env() {
         if let Some(value) = std::env::var_os(key) {
             builder.env(key, value);
         }

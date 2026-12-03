@@ -48,6 +48,16 @@ const STDIO_ENV_KEYS = [
 	'LOCALAPPDATA',
 	'ComSpec',
 ] as const;
+/**
+ * Kept on Windows alone, as the desktop's `mounts.rs` keeps them: without them a child that starts a process through
+ * the shell writes a literal `%SystemDrive%` folder into its working directory (#3947).
+ */
+const WINDOWS_STDIO_ENV_KEYS = ['SystemDrive', 'ProgramData'] as const;
+
+/** The variables a `stdio` mount's process keeps from this one's environment, on `platform`. */
+export function stdioEnvKeys(platform: NodeJS.Platform = process.platform): readonly string[] {
+	return platform === 'win32' ? [...STDIO_ENV_KEYS, ...WINDOWS_STDIO_ENV_KEYS] : STDIO_ENV_KEYS;
+}
 
 export type DiscoverInstanceFailureCode =
 	| 'MOUNT_UNREACHABLE'
@@ -378,7 +388,7 @@ function createStdioSession(
 	const [program, ...args] = stdio.command;
 	if (!program) throw new DiscoveryError('MOUNT_UNREACHABLE');
 	const env: Record<string, string> = {};
-	for (const key of STDIO_ENV_KEYS) {
+	for (const key of stdioEnvKeys()) {
 		const value = process.env[key];
 		if (value !== undefined) env[key] = value;
 	}

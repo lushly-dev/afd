@@ -730,6 +730,65 @@ Start-Sleep -Seconds 300
     );
 }
 
+/// #3947: `SystemDrive` and `ProgramData` are kept on Windows alone; elsewhere the list is as before.
+#[test]
+fn child_env_keeps_system_drive_and_program_data_only_on_windows() {
+    let keys: Vec<_> = child_env().collect();
+    for key in ["SystemDrive", "ProgramData"] {
+        assert_eq!(keys.contains(&key), cfg!(windows), "{key}");
+    }
+    assert_eq!(keys.len(), if cfg!(windows) { 15 } else { 13 });
+}
+
+/// #3947: a `stdio` mount's child keeps `SystemDrive` and `ProgramData`, so one that starts a process
+/// through the shell (as `Start-Process` does) writes no literal `%SystemDrive%` folder into its
+/// working directory.
+#[cfg(windows)]
+#[tokio::test]
+async fn stdio_mount_child_keeps_system_drive_and_program_data() {
+    let cwd = tempfile::tempdir().unwrap();
+    // UTF-8 out, so a non-ASCII `ProgramData` reads back as itself; a launch that fails stops the script.
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Start-Process -FilePath "cmd.exe" -ArgumentList "/c","exit" -WindowStyle Hidden -Wait -ErrorAction Stop
+$line = [Console]::In.ReadLine()
+if ($line) {
+    $msg = $line | ConvertFrom-Json
+    $result = @{ systemDrive = $env:SystemDrive; programData = $env:ProgramData }
+    $reply = @{ jsonrpc = "2.0"; id = $msg.id; result = $result } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($reply)
+    [Console]::Out.Flush()
+}
+"#;
+    let entry: Access = serde_json::from_value(json!({
+        "instance": "envtest",
+        "transport": "stdio",
+        "command": ["powershell.exe", "-NoProfile", "-Command", script],
+        "cwd": cwd.path().to_str().unwrap(),
+    }))
+    .unwrap();
+    let mounts = Mounts::new(Ok(vec![entry]));
+    let notify: Notify = Arc::new(|_, _| {});
+    let handle = mounts.open("envtest", notify.clone()).await.unwrap();
+    let reply = mounts
+        .send(
+            handle,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+            notify,
+        )
+        .await
+        .unwrap();
+    mounts.close(handle).await.unwrap();
+
+    let parent = |key: &str| std::env::var(key).unwrap();
+    assert_eq!(reply["result"]["systemDrive"], parent("SystemDrive"));
+    assert_eq!(reply["result"]["programData"], parent("ProgramData"));
+    assert!(
+        !cwd.path().join("%SystemDrive%").exists(),
+        "the child wrote a literal %SystemDrive% folder into its working directory"
+    );
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn stdio_mount_job_object_terminates_grandchildren_after_parent_exits() {

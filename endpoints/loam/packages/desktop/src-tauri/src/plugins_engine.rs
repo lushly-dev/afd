@@ -36,8 +36,12 @@ pub fn apply_clean_env(cmd: &mut Command) {
     cmd.env_clear();
     #[cfg(windows)]
     {
+        // `SystemDrive` and `ProgramData` too: without them a child that touches the shell's caches
+        // writes a literal `%SystemDrive%` folder into its working directory (#3947).
         for key in [
             "SystemRoot",
+            "SystemDrive",
+            "ProgramData",
             "WINDIR",
             "LOCALAPPDATA",
             "APPDATA",
@@ -412,5 +416,35 @@ pub fn probe_error(outcome: ProbeOutcome) -> PluginError {
         ProbeOutcome::PortConflict => PluginError::from_code(PLUGIN_PORT_CONFLICT),
         ProbeOutcome::Unauthorized => PluginError::from_code(PLUGIN_PAIR_FAILED),
         ProbeOutcome::Timeout | ProbeOutcome::Ok => PluginError::from_code(PLUGIN_HEALTH_TIMEOUT),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// #3947: an engine keeps `SystemDrive` and `ProgramData` (amendment section 5), so a child that
+    /// touches the shell's caches does not expand `%SystemDrive%` literally in its working directory.
+    #[test]
+    fn clean_env_keeps_system_drive_and_program_data() {
+        let system = std::env::var("SystemRoot").unwrap();
+        let mut cmd = Command::new(format!(r"{system}\System32\cmd.exe"));
+        // `/u`: UTF-16 out, so a non-ASCII `ProgramData` reads back as itself.
+        cmd.args(["/d", "/u", "/c", "echo %SystemDrive%^|%ProgramData%"]);
+        apply_clean_env(&mut cmd);
+        let output = cmd.output().unwrap();
+        let units: Vec<u16> = output
+            .stdout
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        let seen = String::from_utf16(&units).unwrap();
+        let parent = |key: &str| std::env::var(key).unwrap();
+        assert_eq!(
+            seen.trim(),
+            format!("{}|{}", parent("SystemDrive"), parent("ProgramData"))
+        );
     }
 }
