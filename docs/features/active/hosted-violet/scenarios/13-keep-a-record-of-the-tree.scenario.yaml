@@ -1,0 +1,121 @@
+# JTBD scenario for the Hosted Violet proposal, phase E1. `violet-tree-record` is `export.record`
+# under a drafted name (#1781). The data is invented: an agency's tree, `base` with `client-a`
+# (and its `client-a-web`) and `client-b` under it. Steps with no `scope` run as an unbound key
+# with the `*` scope. A step's `scope` is what the service derives from the caller's key.
+
+name: Keep a record of the changes to a hosted tree
+description: >-
+  When a hosted tree changes by command, I want its changes kept in a repository with what they did
+  to each node, so that I can see afterwards who changed what and what each consumer received.
+job: keep-a-record-of-the-tree
+tags: [e1]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: Client A's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: A product under it
+    command: violet-node-create
+    input: { parent: client-a, id: client-a-web, type: product }
+    expect: { success: true }
+  - description: Client B's branch
+    command: violet-node-create
+    input: { parent: base, id: client-b, type: custom }
+    expect: { success: true }
+  - description: The base's surface
+    command: violet-token-add
+    input: { node: base, token: color.surface, value: "#ffffff" }
+    expect: { success: true }
+  - description: The base's gap
+    command: violet-token-add
+    input: { node: base, token: size.gap, value: 8px }
+    expect: { success: true }
+  - description: Client B's brand colour
+    command: violet-token-add
+    input: { node: client-b, token: color.b.brand, value: "#aa0000" }
+    expect: { success: true }
+  - description: Client A tints the surface
+    command: violet-token-override
+    input: { node: client-a, token: color.surface, value: "#fafafa" }
+    expect: { success: true }
+  - description: Client A drops the gap
+    command: violet-token-subtract
+    input: { node: client-a, token: size.gap }
+    expect: { success: true }
+  - description: Client A's product takes the base's surface back
+    command: violet-token-reset
+    input: { node: client-a-web, token: color.surface, toAncestor: base }
+    expect: { success: true }
+  - description: The agency gives client A client B's brand colour under its own name
+    command: violet-token-copy
+    input: { node: client-a, token: color.b.brand, from: client-b, asTokenId: color.a.brand }
+    expect: { success: true }
+  - description: Files that import.tree reads cannot hold that tree
+    command: violet-tree-export
+    input: {}
+    expect:
+      success: false
+      error:
+        code: OPERATION_NOT_ALLOWED
+        suggestion: { contains: subtract }
+  - description: A record holds it, one file per node, every operation in order with its author
+    command: violet-tree-record
+    scope: { key: recorder, scopes: ["export:read"] }
+    input: { node: base }
+    expect:
+      success: true
+      data:
+        files:
+          - { node: base, name: base.record.json }
+          - node: client-a-web
+            content: { matches: '"type": "reset",[\s\S]*"toAncestor": "base"' }
+          - node: client-a
+            content:
+              matches: '"type": "subtract",[\s\S]*"author": "root",[\s\S]*"type": "copy",[\s\S]*"fromNode": "client-b"'
+          - { node: client-b, name: client-b.record.json }
+  - description: Each file says what the node resolves to
+    command: violet-tree-record
+    scope: { key: recorder, scopes: ["export:read"] }
+    input: { node: client-a-web }
+    expect:
+      success: true
+      data:
+        files:
+          - content: { matches: '"tokens": \{\s*"color.a.brand": "#aa0000",\s*"color.surface": "#ffffff"\s*\}' }
+  - description: The base's surface changes
+    command: violet-token-override
+    input: { node: base, token: color.surface, value: "#f0f0f0" }
+    expect: { success: true }
+  - description: The next record shows the change in the product that took the base's value back
+    command: violet-tree-record
+    scope: { key: recorder, scopes: ["export:read"] }
+    input: { node: client-a-web }
+    expect:
+      success: true
+      data:
+        files:
+          - content: { matches: '"color.surface": "#f0f0f0"' }
+  - description: Client A's own key records its branch, and the copy's source stays withheld
+    command: violet-tree-record
+    scope: { key: client-a-build, node: client-a, scopes: ["export:read"] }
+    input: {}
+    expect:
+      success: true
+      data:
+        files:
+          - { node: client-a-web }
+          - node: client-a
+            content: { matches: '^(?![\s\S]*client-b)(?![\s\S]*color\.b\.brand)[\s\S]*"outsideScope": true' }
+  - description: The rest of the tree is not there for that key
+    command: violet-tree-record
+    scope: { key: client-a-build, node: client-a, scopes: ["export:read"] }
+    input: { node: base }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND

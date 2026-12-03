@@ -27,7 +27,8 @@ export const GraphOperationSchema = z.object({
 	tracksSource: z.boolean().optional(),
 });
 
-function parseValue(raw: string | null): unknown {
+/** A stored JSON field, parsed; the raw text when it is not JSON */
+export function parseValue(raw: string | null): unknown {
 	if (raw === null) return undefined;
 	try {
 		return JSON.parse(raw);
@@ -38,17 +39,31 @@ function parseValue(raw: string | null): unknown {
 
 export type GraphOperation = z.infer<typeof GraphOperationSchema>;
 
-function toGraphOperation(op: OperationRecord, bound: ResolvedBoundScope | null): GraphOperation {
+/**
+ * The fields of an operation that name a copy's source, as a bound caller may see them: a copy
+ * from a node outside the caller's branch and ancestors keeps only the token it lands as, and
+ * is marked `outsideScope`. Shared by node.get, nodes.graph and export.record.
+ */
+export function scopedSourceFields(
+	op: OperationRecord,
+	bound: ResolvedBoundScope | null,
+): Pick<GraphOperation, 'tokenId' | 'fromNode' | 'asTokenId' | 'outsideScope'> {
 	const hiddenSource = Boolean(op.fromNode && !isVisibleSource(bound, op.fromNode));
+	return {
+		tokenId: hiddenSource && op.asTokenId ? op.asTokenId : op.tokenId,
+		fromNode: hiddenSource ? undefined : (op.fromNode ?? undefined),
+		asTokenId: hiddenSource ? undefined : (op.asTokenId ?? undefined),
+		outsideScope: hiddenSource ? true : undefined,
+	};
+}
+
+function toGraphOperation(op: OperationRecord, bound: ResolvedBoundScope | null): GraphOperation {
 	return {
 		sequence: op.sequence,
 		type: op.type,
-		tokenId: hiddenSource && op.asTokenId ? op.asTokenId : op.tokenId,
+		...scopedSourceFields(op, bound),
 		value: parseValue(op.value),
-		fromNode: hiddenSource ? undefined : (op.fromNode ?? undefined),
-		asTokenId: hiddenSource ? undefined : (op.asTokenId ?? undefined),
 		toAncestor: op.toAncestor ?? undefined,
-		outsideScope: hiddenSource ? true : undefined,
 		reason: op.reason ?? undefined,
 		author: op.author ?? undefined,
 		createdAt: op.createdAt,

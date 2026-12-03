@@ -178,6 +178,40 @@ describe('POST /api/v1/command', () => {
 		);
 	});
 
+	it('records a tree holding a subtract and a reset for a read key, as the record workflow asks (E1, #3633)', async () => {
+		await call(TOKENS.author, { command: 'import.tree', input: TREE });
+		for (const [command, input] of [
+			['token.subtract', { nodeId: 'brand-dark', tokenId: 'color.brand' }],
+			['token.reset', { nodeId: 'brand-dark', tokenId: 'color.surface' }],
+		] as const) {
+			const written = await call(TOKENS.author, { command, input });
+			expect(written.body.success, command).toBe(true);
+		}
+		const refused = await call(TOKENS.reader, { command: 'export.tree', input: {} });
+		expect(refused.body.error?.code).toBe('OPERATION_NOT_ALLOWED');
+
+		const recorded = await call(TOKENS.reader, {
+			command: 'export.record',
+			input: { rootId: 'brand' },
+		});
+		expect(recorded.status).toBe(200);
+		const files = recorded.body.data?.files as Array<{ name: string; content: string }>;
+		expect(files.map((file) => file.name)).toEqual(['brand-dark.record.json', 'brand.record.json']);
+		const dark = JSON.parse(files[0].content);
+		expect(dark.operations.map((op: { type: string }) => op.type)).toEqual([
+			'override',
+			'subtract',
+			'reset',
+		]);
+		// Each operation names the key that made it
+		expect(dark.operations.every((op: { author?: string }) => op.author === 'author')).toBe(true);
+		expect(dark.tokens).toEqual({ 'color.surface': '#FFFFFF' });
+
+		const tokensOnly = await call(TOKENS.tokensOnly, { command: 'export.record', input: {} });
+		expect(tokensOnly.status).toBe(403);
+		expect(tokensOnly.body.error?.details?.scopes).toEqual(['export:read']);
+	});
+
 	it('refuses a key without the scopes a command needs, before running it', async () => {
 		const execute = vi.spyOn(registry, 'execute');
 		const refused = await call(TOKENS.reader, {

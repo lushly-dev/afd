@@ -62,6 +62,7 @@ export const COMMAND_ROUTE_POLICY: Readonly<Record<string, CommandRoutePolicy>> 
 
 	export: exportRead,
 	'export.tree': exportRead,
+	'export.record': exportRead,
 
 	// Writes tokens into a node that exists
 	'import.json': tokensWrite,

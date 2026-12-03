@@ -5,6 +5,7 @@
  * Core command logic is tested in @lushly-dev/violet-afd - these tests verify CLI integration.
  */
 
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -558,7 +559,7 @@ describe('Registry Command Coverage', () => {
 
 	it('registry has expected command count', () => {
 		const commands = registry.list();
-		expect(commands.length).toBe(49);
+		expect(commands.length).toBe(50);
 	});
 });
 
@@ -1625,6 +1626,287 @@ describe('CLI behaviour', () => {
 	});
 
 	describe('cicd setup', () => {
+		// Runs the generated steps under bash as a Linux runner does, with curl stubbed (#3633)
+		it.skipIf(process.platform === 'win32')(
+			'generates a record workflow that commits a tree holding a subtract, a reset and a copy',
+			async () => {
+				// A tree export.tree refuses: client subtracts, client-dark resets and copies
+				const call = (command: string, input: Record<string, unknown>) =>
+					run('call', command, '-i', JSON.stringify(input));
+				await call('node.create', { id: 'base', name: 'base' });
+				await call('node.create', { id: 'client', name: 'client', parentId: 'base' });
+				await call('node.create', { id: 'client-dark', name: 'client-dark', parentId: 'client' });
+				await call('token.add', { nodeId: 'base', tokenId: 'color.surface', value: '#ffffff' });
+				await call('token.add', { nodeId: 'base', tokenId: 'size.gap', value: '8px' });
+				await call('token.override', {
+					nodeId: 'client',
+					tokenId: 'color.surface',
+					value: '#fafafa',
+				});
+				await call('token.subtract', { nodeId: 'client', tokenId: 'size.gap' });
+				await call('token.reset', {
+					nodeId: 'client-dark',
+					tokenId: 'color.surface',
+					toAncestor: 'base',
+				});
+				await call('token.copy', {
+					nodeId: 'client-dark',
+					tokenId: 'color.primary',
+					fromNode: 'n1',
+					asTokenId: 'color.link',
+				});
+				logs.length = 0;
+				await expect(
+					run('--json', 'call', 'export.tree', '-i', JSON.stringify({ rootId: 'base' })),
+				).rejects.toThrow('process.exit(1)');
+				expect(JSON.parse(logs.join('\n')).error.code).toBe('OPERATION_NOT_ALLOWED');
+
+				// The service answers what the CLI prints: export.record's CommandResult
+				const respond = async () => {
+					logs.length = 0;
+					await run('--json', 'call', 'export.record', '-i', JSON.stringify({ rootId: 'base' }));
+					fs.writeFileSync(path.join(tmpDir, 'answer.json'), logs.join('\n'));
+				};
+
+				const outDir = path.join(tmpDir, 'wf');
+				logs.length = 0;
+				await run('--json', 'cicd', 'setup', '-t', 'record', '-n', 'base', '-o', outDir);
+				const { data } = JSON.parse(logs.join('\n'));
+				expect(data.createdFiles).toEqual([path.join(outDir, 'tokens-record.yml')]);
+				expect(data.nextSteps.join('\n')).toContain('export:read');
+				expect(data.nextSteps.join('\n')).toContain('violet-record branch');
+				const workflow = parseYaml(fs.readFileSync(data.createdFiles[0], 'utf-8'));
+				expect(workflow.on.schedule).toEqual([{ cron: '23 5 * * *' }]);
+				expect(workflow.permissions).toEqual({ contents: 'write' });
+				const job = workflow.jobs.record;
+				const step = (name: string) =>
+					job.steps.find((s: { name: string }) => s.name === name).run as string;
+
+				const git = (cwd: string, ...args: string[]) => {
+					const result = spawnSync('git', args, { cwd, encoding: 'utf-8' });
+					expect(result.status, result.stderr).toBe(0);
+					return result.stdout.trim();
+				};
+				const origin = path.join(tmpDir, 'origin.git');
+				git(tmpDir, 'init', '--quiet', '--bare', '--initial-branch=main', origin);
+				const seed = path.join(tmpDir, 'seed');
+				git(tmpDir, 'clone', '--quiet', origin, seed);
+				fs.writeFileSync(path.join(seed, 'README.md'), 'consumer\n');
+				git(seed, 'add', 'README.md');
+				git(seed, '-c', 'user.name=t', '-c', 'user.email=t@e.com', 'commit', '-qm', 'init');
+				git(seed, 'push', '--quiet', 'origin', 'HEAD:main');
+
+				// curl: keeps the request, then writes the answer where -o says
+				const bin = path.join(tmpDir, 'bin');
+				fs.mkdirSync(bin);
+				fs.writeFileSync(
+					path.join(bin, 'curl'),
+					[
+						'#!/bin/bash',
+						`printf '%s\\n' "$@" > "${tmpDir}/curl-args"`,
+						`cat > "${tmpDir}/curl-body"`,
+						'while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done',
+						`cp "${tmpDir}/answer.json" "$out"`,
+						'',
+					].join('\n'),
+					{ mode: 0o755 },
+				);
+
+				let runs = 0;
+				const recordRun = () => {
+					const work = path.join(tmpDir, `run-${++runs}`);
+					const runnerTemp = path.join(tmpDir, `temp-${runs}`);
+					fs.mkdirSync(runnerTemp);
+					git(tmpDir, 'clone', '--quiet', '--depth', '1', `file://${origin}`, work);
+					const env = {
+						...process.env,
+						...job.env,
+						...workflow.env,
+						PATH: `${bin}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}`,
+						RUNNER_TEMP: runnerTemp,
+						VIOLET_API_URL: 'https://violet.example.com/',
+						VIOLET_API_KEY: 'vk_test',
+						GITHUB_SERVER_URL: 'https://github.com',
+						GITHUB_REPOSITORY: 'acme/app',
+						GITHUB_RUN_ID: String(runs),
+						GIT_CONFIG_GLOBAL: '/dev/null',
+					};
+					for (const name of ['Fetch the record from Violet', 'Commit the record']) {
+						const result = spawnSync('bash', ['-e', '-c', step(name)], {
+							cwd: work,
+							env,
+							encoding: 'utf-8',
+						});
+						expect(result.status, `${name}: ${result.stdout}${result.stderr}`).toBe(0);
+						if (name === 'Commit the record') return result.stdout;
+					}
+					return '';
+				};
+				const recordHead = () => git(origin, 'rev-parse', 'refs/heads/violet-record');
+				const recorded = (node: string) =>
+					JSON.parse(git(origin, 'show', `violet-record:violet-record/${node}.record.json`));
+
+				await respond();
+				expect(recordRun()).toContain('Committed the record of base to violet-record');
+				expect(fs.readFileSync(path.join(tmpDir, 'curl-args'), 'utf-8')).toContain(
+					'https://violet.example.com/api/v1/command',
+				);
+				expect(JSON.parse(fs.readFileSync(path.join(tmpDir, 'curl-body'), 'utf-8'))).toEqual({
+					command: 'export.record',
+					input: { rootId: 'base' },
+				});
+				const first = recordHead();
+				// The record branch holds the record only, and main is untouched
+				expect(git(origin, 'ls-tree', '-r', '--name-only', 'violet-record').split('\n')).toEqual([
+					'violet-record/base.record.json',
+					'violet-record/client-dark.record.json',
+					'violet-record/client.record.json',
+				]);
+				expect(git(origin, 'ls-tree', '-r', '--name-only', 'main')).toBe('README.md');
+				expect(recorded('client').operations.map((op: { type: string }) => op.type)).toEqual([
+					'override',
+					'subtract',
+				]);
+				expect(recorded('client-dark').operations).toMatchObject([
+					{ type: 'reset', tokenId: 'color.surface', toAncestor: 'base' },
+					{ type: 'copy', tokenId: 'color.primary', fromNode: 'n1', asTokenId: 'color.link' },
+				]);
+				expect(recorded('client-dark').tokens).toEqual({
+					'color.link': '#0078D4',
+					'color.surface': '#ffffff',
+				});
+
+				// An unchanged tree commits nothing
+				await respond();
+				expect(recordRun()).toContain('unchanged');
+				expect(recordHead()).toBe(first);
+
+				// A change to the base is a new commit on the record branch, seen in every descendant
+				await call('token.override', {
+					nodeId: 'base',
+					tokenId: 'color.surface',
+					value: '#eeeeee',
+				});
+				await respond();
+				recordRun();
+				expect(git(origin, 'rev-parse', 'violet-record~1')).toBe(first);
+				expect(
+					git(origin, 'diff', '--name-only', first, 'violet-record').split('\n').sort(),
+				).toEqual(['violet-record/base.record.json', 'violet-record/client-dark.record.json']);
+				expect(recorded('client-dark').tokens['color.surface']).toBe('#eeeeee');
+
+				// A file name that would leave the record directory is refused, and nothing is written
+				const answer = JSON.parse(fs.readFileSync(path.join(tmpDir, 'answer.json'), 'utf-8'));
+				answer.data.files[0].name = '../escaped.record.json';
+				fs.writeFileSync(path.join(tmpDir, 'answer.json'), JSON.stringify(answer));
+				const escapeTemp = path.join(tmpDir, 'escape-temp');
+				fs.mkdirSync(escapeTemp);
+				const escapeWork = path.join(tmpDir, 'escape');
+				git(tmpDir, 'clone', '--quiet', '--depth', '1', `file://${origin}`, escapeWork);
+				const escaped = spawnSync('bash', ['-e', '-c', step('Fetch the record from Violet')], {
+					cwd: escapeWork,
+					env: {
+						...process.env,
+						...workflow.env,
+						PATH: `${bin}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}`,
+						RUNNER_TEMP: escapeTemp,
+						VIOLET_API_URL: 'https://violet.example.com',
+						VIOLET_API_KEY: 'vk_test',
+					},
+					encoding: 'utf-8',
+				});
+				expect(escaped.status).not.toBe(0);
+				expect(escaped.stderr).toContain('Unexpected file name: ../escaped.record.json');
+				expect(fs.existsSync(path.join(escapeTemp, 'escaped.record.json'))).toBe(false);
+
+				// An origin that cannot be read stops the run instead of starting a new branch
+				const unreachable = path.join(tmpDir, 'unreachable');
+				git(tmpDir, 'clone', '--quiet', '--depth', '1', `file://${origin}`, unreachable);
+				git(unreachable, 'remote', 'set-url', 'origin', path.join(tmpDir, 'missing.git'));
+				fs.mkdirSync(path.join(tmpDir, 'temp-unreachable', 'violet-record'), { recursive: true });
+				const lost = spawnSync('bash', ['-e', '-c', step('Commit the record')], {
+					cwd: unreachable,
+					env: {
+						...process.env,
+						...workflow.env,
+						RUNNER_TEMP: path.join(tmpDir, 'temp-unreachable'),
+						GIT_CONFIG_GLOBAL: '/dev/null',
+					},
+					encoding: 'utf-8',
+				});
+				expect(lost.status).toBe(1);
+				expect(lost.stdout).toContain("::error::Could not read origin's default branch");
+
+				// The record branch is never the default branch, even when it is named so
+				// (read from origin, since a scheduled run's event names no repository)
+				const namedWork = path.join(tmpDir, 'named');
+				git(tmpDir, 'clone', '--quiet', '--depth', '1', `file://${origin}`, namedWork);
+				const named = spawnSync('bash', ['-e', '-c', step('Commit the record')], {
+					cwd: namedWork,
+					env: {
+						...process.env,
+						...workflow.env,
+						RUNNER_TEMP: path.join(tmpDir, 'temp-unreachable'),
+						VIOLET_RECORD_BRANCH: 'main',
+						GIT_CONFIG_GLOBAL: '/dev/null',
+					},
+					encoding: 'utf-8',
+				});
+				expect(named.status).toBe(1);
+				expect(named.stdout).toContain('::error::The record branch must not be the default branch');
+
+				// The key is never sent over plain http: curl is not run
+				fs.rmSync(path.join(tmpDir, 'curl-body'));
+				const plain = spawnSync('bash', ['-e', '-c', step('Fetch the record from Violet')], {
+					cwd: unreachable,
+					env: {
+						...process.env,
+						...workflow.env,
+						PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+						RUNNER_TEMP: tmpDir,
+						VIOLET_API_URL: 'http://violet.example.com',
+						VIOLET_API_KEY: 'vk_test',
+					},
+					encoding: 'utf-8',
+				});
+				expect(plain.status).toBe(1);
+				expect(plain.stdout).toContain('::error::VIOLET_API_URL must be an https:// address');
+				expect(fs.existsSync(path.join(tmpDir, 'curl-body'))).toBe(false);
+
+				// A refusal from the service fails the run with its message and suggestion
+				fs.writeFileSync(
+					path.join(tmpDir, 'answer.json'),
+					JSON.stringify({
+						success: false,
+						error: {
+							code: 'NODE_NOT_FOUND',
+							message: "Node 'base' not found",
+							suggestion: 'Check',
+						},
+					}),
+				);
+				const work = path.join(tmpDir, 'refused');
+				git(tmpDir, 'clone', '--quiet', '--depth', '1', `file://${origin}`, work);
+				const refused = spawnSync('bash', ['-e', '-c', step('Fetch the record from Violet')], {
+					cwd: work,
+					env: {
+						...process.env,
+						...workflow.env,
+						PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+						RUNNER_TEMP: tmpDir,
+						VIOLET_API_URL: 'https://violet.example.com',
+						VIOLET_API_KEY: 'vk_test',
+					},
+					encoding: 'utf-8',
+				});
+				expect(refused.status).toBe(1);
+				expect(refused.stdout).toContain(
+					"::error::export.record failed: Node 'base' not found (Check)",
+				);
+			},
+			60_000,
+		);
+
 		it('generates the opt-in daily snapshot job and explains runner setup', async () => {
 			const outDir = path.join(tmpDir, 'wf');
 			await run('--json', 'cicd', 'setup', '-t', 'snapshot', '-n', 'global', '-o', outDir);

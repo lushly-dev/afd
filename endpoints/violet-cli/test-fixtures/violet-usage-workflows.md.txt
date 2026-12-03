@@ -69,6 +69,7 @@ drifts from the registry or names a CLI command that doesn't exist.
 
 - `export`: `violet export json|css|scss|ts|lua <nodeId>`; swift, kotlin, dart and tailwind through `violet call export`
 - `export.tree`: `violet call export.tree`, the tree as DTCG files, one per node with only its own tokens, which `import.tree` reads back
+- `export.record`: `violet call export.record`, the tree as a record for a repository's history, one JSON file per node with every operation, constraint and resolved value; refuses no tree, and `import.tree` does not read it
 
 ### Import (`import`)
 

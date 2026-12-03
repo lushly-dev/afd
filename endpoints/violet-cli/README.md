@@ -37,7 +37,7 @@ npx --no -- violet --from tokens,node_modules/@acme/base/tokens export css brand
 
 A node ID defined in two directories fails with `NODE_ALREADY_EXISTS` and names both files. Files are named by the directory as you gave it, so relative to the working directory for a relative one. A file reached twice, through a repeated directory or one inside another, is read once. A value that names an existing path is read as one directory even if it holds a comma. A missing directory, or one without `*.json` files, fails with `VALIDATION_ERROR` naming it (the `CommandResult` under `--json` or `--agent`).
 
-`violet cicd setup -n <node>` writes GitHub workflows that run these steps in CI: `tokens-validate.yml` on pull requests, `tokens-release.yml` on `tokens-v*` tags, and `tokens-sync.yml`, which fetches exports from a hosted Violet API instead, daily at 04:41 UTC as well as on a manual run or a `violet_tokens_updated` repository dispatch (`--templates sync,validate,release,snapshot`, `--tokens-dir`, `--output`, `--force`; `--json` lists the next steps). `--tokens-dir` takes the same comma-separated list as `--from`, such as `tokens,node_modules/@acme/base/tokens`; the validate workflow runs on changes to each directory, and on `package-lock.json` for one under `node_modules`. A workflow generated with a single directory keeps working unchanged.
+`violet cicd setup -n <node>` writes GitHub workflows that run these steps in CI: `tokens-validate.yml` on pull requests, `tokens-release.yml` on `tokens-v*` tags, and `tokens-sync.yml`, which fetches exports from a hosted Violet API instead, daily at 04:41 UTC as well as on a manual run or a `violet_tokens_updated` repository dispatch (`--templates sync,validate,release,snapshot,record`, `--tokens-dir`, `--output`, `--force`; `--json` lists the next steps). `--tokens-dir` takes the same comma-separated list as `--from`, such as `tokens,node_modules/@acme/base/tokens`; the validate workflow runs on changes to each directory, and on `package-lock.json` for one under `node_modules`. A workflow generated with a single directory keeps working unchanged.
 
 `--theme-map` is a JSON object mapping FenUI semantic names to color token IDs, e.g. `{ "surfacePanel": "color.bg" }`.
 
@@ -54,6 +54,16 @@ npx --no -- violet --service https://violet.example.com token override --node-id
 ```
 
 Every command generated from the registry, and `violet call`, go to the service (the key commands, which only the deployment's root key runs, through `call`: `violet --service <url> call violet-key-create -i '{...}'`); the offline `apikeys` commands stay on your machine, and a command that needs a local database (`init`, `demo seed`, `cicd export`) is refused with `UNSUPPORTED_OPTION`. The key comes from `VIOLET_API_KEY` or from a file with `--api-key-file <path>` (`-` reads stdin). No flag takes the key itself, since other users of the machine can read a command line, and the CLI never prints it. `--service` must be `https`, except to `localhost` or `127.0.0.1`, and must not carry a user name or password. A command the service refuses exits 1 with the service's error, such as `INSUFFICIENT_SCOPE` with the scopes it needs. When no answer arrives, the CLI reports `CONNECTION_ERROR`, or for a write `OUTCOME_UNKNOWN`, because the write may have applied.
+
+## Daily record of a hosted tree
+
+A tree on a hosted Violet service changes by command, at once, with no pull request. To give it a history a person can read, generate the record workflow:
+
+```bash
+violet cicd setup --templates record --node global-base
+```
+
+This writes `.github/workflows/tokens-record.yml`. Daily at **05:23 UTC**, and on **Run workflow**, it sends `export.record` for the node to the service's command route and commits the result to the `violet-record` branch (made on the first run, never the default branch) under `violet-record/`, one `<node>.record.json` per node. A file holds the node's settings, every operation it stores in order with its author and time (subtracts, resets and copies too, which `export.tree` refuses), its constraints and the values it resolves to, so `git log -p violet-record` shows each day's changes and their effect on every descendant; changes between two runs share a commit, and the operations are those the tree still stores, so removals and earlier node settings stay in the service's audit log. A day with no change commits nothing. The service address must be `https://`, and the record branch must not be the repository's default branch. The record is for review and history; `import.tree` does not read it. It needs the `VIOLET_API_URL` variable and a `VIOLET_API_KEY` secret with the `export:read` scope; a key bound to a node records only that node's branch. It does not install the CLI.
 
 ## Daily rule-check snapshots
 

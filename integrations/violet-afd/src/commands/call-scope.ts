@@ -138,6 +138,7 @@ export const COMMAND_REQUIRED_SCOPES: Readonly<Record<string, readonly string[]>
 
 	export: ['export:read'],
 	'export.tree': ['export:read'],
+	'export.record': ['export:read'],
 
 	'import.json': ['tokens:write'],
 	'import.tree': ['nodes:write', 'tokens:write'],

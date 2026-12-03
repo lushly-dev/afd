@@ -225,6 +225,17 @@ function planNodes(files: Array<{ name: string; content: string }>): Map<string,
 			});
 		}
 
+		// A record (export.record) holds operations, not tokens; read as tokens it would make a node
+		// named after the file with its fields as tokens
+		if (/\.record\.json$/i.test(file.name)) {
+			throw new TreeImportError({
+				code: ErrorCodes.VALIDATION_ERROR,
+				message: `'${file.name}' is a record written by export.record, which import.tree does not read`,
+				suggestion:
+					"Import the DTCG files export.tree writes (<node>.tokens.json); a record is the tree's history, not a source",
+			});
+		}
+
 		const rawExtension =
 			(parsed as { $extensions?: Record<string, unknown> } | null)?.$extensions?.[
 				VIOLET_EXTENSION_KEY

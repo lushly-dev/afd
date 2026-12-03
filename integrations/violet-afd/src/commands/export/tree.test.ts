@@ -589,4 +589,23 @@ describe('export.tree command', () => {
 		).toBe(true);
 		expect(JSON.stringify(exp)).not.toContain('client-b');
 	});
+	it('cuts a file name too long for a file system and still reads the id back', async () => {
+		const long = `brand-${'x'.repeat(240)}`;
+		await nodeCreateCommand.handler(
+			{ id: long, name: long, type: 'theme', parentId: 'example' },
+			context,
+		);
+		await tokenOverrideCommand.handler(
+			{ nodeId: long, tokenId: 'size.gap', value: '6px' },
+			context,
+		);
+		const data = await exportFiles(context);
+		const file = data.files.find((entry) => entry.node === long);
+		expect(file).toBeDefined();
+		expect(Buffer.byteLength(file?.name ?? '')).toBeLessThanOrEqual(255);
+		const imported = await importFiles(files(data));
+		const node = await imported.db.getNode(long);
+		expect(node?.parentId).toBe('example');
+		expect((await resolvedTree(imported))[long]?.['size.gap']).toBe('6px');
+	});
 });

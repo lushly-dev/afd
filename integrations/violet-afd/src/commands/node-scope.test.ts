@@ -524,6 +524,11 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 		inBranch: () => ({}),
 		targetInput: (target) => ({ rootId: target }),
 	},
+	'export.record': {
+		// Records client-a's cross-branch copy too, withholding its source node and token
+		inBranch: () => ({}),
+		targetInput: (target) => ({ rootId: target }),
+	},
 	'import.json': {
 		mutates: true,
 		inBranch: () => ({
@@ -1173,6 +1178,21 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			const exportTree = await exec(fixture, 'export.tree', {}, KEY_A);
 			expect(exportTree.success).toBe(false);
 			assertNoCanaries('export.tree borrowed', exportTree, [
+				...fixture.canaries,
+				'color.canary.source',
+			]);
+
+			// client-a-web includes client-b, so its resolved values may name client-b's tokens, as
+			// tokens.resolve does; client-a's own file, which holds the copy, must not
+			const record = await exec(fixture, 'export.record', {}, KEY_A);
+			expect(record.success).toBe(true);
+			assertNoCanaries('export.record', record, fixture.canaries);
+			const files = (record.data as { files: Array<{ node: string; content: string }> }).files;
+			const clientA = files.find((file) => file.node === 'client-a')?.content ?? '';
+			expect(JSON.parse(clientA).operations).toContainEqual(
+				expect.objectContaining({ type: 'copy', tokenId: 'color.a.borrowed', outsideScope: true }),
+			);
+			assertNoCanaries('export.record borrowed', clientA, [
 				...fixture.canaries,
 				'color.canary.source',
 			]);
