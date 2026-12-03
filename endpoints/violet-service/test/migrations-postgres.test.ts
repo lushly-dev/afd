@@ -301,9 +301,32 @@ describe.skipIf(!baseTestNeonUrl)('Hosted SQL Migrations on disposable Postgres'
 				} finally {
 					await verify.close();
 				}
+
+				// #3816: a write by command delivers the same way. token.remove runs in a store
+				// transaction, which the journal keeps only once Postgres commits it.
+				deliveredUrls.length = 0;
+				const removed = await call('POST', '/api/v1/command', {
+					command: 'token.remove',
+					input: { nodeId: 'pg-alpha', tokenId: 'color.brand' },
+				});
+				expect(removed.status).toBe(200);
+				expect(deliveredUrls).toEqual(['https://descendant.example.com/hook']);
+				const recheck = createNeonPostgresClient(dbUrl);
+				try {
+					const rows = await recheck.query<{ webhook_id: string; event_type: string }>(
+						'SELECT webhook_id, event_type FROM webhook_deliveries ORDER BY created_at',
+					);
+					expect(rows).toEqual([
+						{ webhook_id: 'wh_pg_descendant', event_type: 'token.updated' },
+						{ webhook_id: 'wh_pg_descendant', event_type: 'token.updated' },
+					]);
+				} finally {
+					await recheck.close();
+				}
 			} finally {
 				await resetDatabase();
 			}
 		});
-	});
+		// A disposable database, migrations and two write paths: past the default under a full gate run
+	}, 20_000);
 });

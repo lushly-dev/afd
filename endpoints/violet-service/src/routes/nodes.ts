@@ -14,12 +14,6 @@ import { requireScope } from '../middleware/auth.js';
 import { commandContext, getDb, getRequestId } from '../middleware/context.js';
 import { respond, validationErrorHook } from '../respond.js';
 import type { Bindings, Variables } from '../types.js';
-import {
-	type AffectedGraph,
-	computeAffectedGraph,
-	hasActiveWebhooksForEvent,
-	safeDispatchChangeWebhooks,
-} from '../webhooks.js';
 
 export const nodes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -91,30 +85,6 @@ nodes.post(
 
 		const context = commandContext(c, db);
 		const result = await registry.execute('node.create', input, context);
-
-		if (result.success && result.data) {
-			const created = (
-				result.data as {
-					node?: { id: string; name: string; parentId?: string | null; type: string };
-				}
-			).node;
-			if (created) {
-				await safeDispatchChangeWebhooks({
-					db,
-					eventType: 'node.created',
-					nodeId: created.id,
-					data: {
-						node: {
-							id: created.id,
-							name: created.name,
-							...(created.parentId ? { parentId: created.parentId } : {}),
-							type: created.type,
-						},
-					},
-					env: c.env,
-				});
-			}
-		}
 
 		return respond(c, result, requestId, 201);
 	},
@@ -209,41 +179,8 @@ nodes.patch(
 		const db = getDb(c);
 		const requestId = getRequestId(c);
 
-		let beforeNode: Record<string, unknown> | null = null;
-		try {
-			if (await hasActiveWebhooksForEvent(db, 'node.updated')) {
-				beforeNode = ((await db.getNode(id)) as unknown as Record<string, unknown>) ?? null;
-			}
-		} catch {
-			// Best-effort snapshot for webhook payload; never block the write
-		}
-
 		const context = commandContext(c, db);
 		const result = await registry.execute('node.update', { id, updates }, context);
-
-		if (result.success && result.data) {
-			const data = result.data as {
-				node?: Record<string, unknown>;
-				changedFields?: string[];
-			};
-			const changedFields = data.changedFields ?? [];
-			if (changedFields.length > 0 && data.node) {
-				const changes: Record<string, { old: unknown; new: unknown }> = {};
-				for (const field of changedFields) {
-					changes[field] = {
-						old: beforeNode?.[field],
-						new: data.node[field],
-					};
-				}
-				await safeDispatchChangeWebhooks({
-					db,
-					eventType: 'node.updated',
-					nodeId: id,
-					data: { nodeId: id, changes },
-					env: c.env,
-				});
-			}
-		}
 
 		return respond(c, result, requestId);
 	},
@@ -261,30 +198,8 @@ nodes.delete('/:id', requireScope(API_SCOPES.nodesWrite), async (c) => {
 	const reason = c.req.query('reason');
 	const force = c.req.query('force') === 'true';
 
-	let preDeleteGraph: AffectedGraph | undefined;
-	if (id) {
-		try {
-			if (await hasActiveWebhooksForEvent(db, 'node.deleted')) {
-				preDeleteGraph = await computeAffectedGraph(db, id);
-			}
-		} catch {
-			// Best-effort pre-delete snapshot; never block the write
-		}
-	}
-
 	const context = commandContext(c, db);
 	const result = await registry.execute('node.delete', { id, reason, force }, context);
-
-	if (result.success && id) {
-		await safeDispatchChangeWebhooks({
-			db,
-			eventType: 'node.deleted',
-			nodeId: id,
-			data: { nodeId: id },
-			affectedGraph: preDeleteGraph,
-			env: c.env,
-		});
-	}
 
 	return respond(c, result, requestId);
 });
@@ -392,20 +307,6 @@ nodes.post(
 			context,
 		);
 
-		if (result.success) {
-			await safeDispatchChangeWebhooks({
-				db,
-				eventType: 'token.added',
-				nodeId,
-				data: {
-					nodeId,
-					tokenId: input.token,
-					value: input.value,
-				},
-				env: c.env,
-			});
-		}
-
 		return respond(c, result, requestId, 201);
 	},
 );
@@ -440,22 +341,6 @@ nodes.put(
 			context,
 		);
 
-		if (result.success) {
-			const data = result.data as { oldValue?: unknown; newValue?: unknown } | undefined;
-			await safeDispatchChangeWebhooks({
-				db,
-				eventType: 'token.updated',
-				nodeId,
-				data: {
-					nodeId,
-					tokenId: token,
-					oldValue: data?.oldValue,
-					newValue: data?.newValue ?? input.value,
-				},
-				env: c.env,
-			});
-		}
-
 		return respond(c, result, requestId);
 	},
 );
@@ -479,19 +364,6 @@ nodes.delete('/:id/tokens/:token', requireScope(API_SCOPES.tokensWrite), async (
 		{ nodeId, tokenId: token, reason },
 		context,
 	);
-
-	if (result.success && nodeId && token) {
-		await safeDispatchChangeWebhooks({
-			db,
-			eventType: 'token.removed',
-			nodeId,
-			data: {
-				nodeId,
-				tokenId: token,
-			},
-			env: c.env,
-		});
-	}
 
 	return respond(c, result, requestId);
 });

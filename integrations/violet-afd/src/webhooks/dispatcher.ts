@@ -1,12 +1,14 @@
 /**
- * Webhook Dispatcher - Event matching, delivery, and retry logic
+ * Webhook Dispatcher - Delivery and retry logic
  *
  * Handles:
- * - Matching events to subscribed webhooks
- * - Queuing deliveries with immediate first attempt
+ * - Test pings with an immediate first attempt
  * - Retry logic with exponential backoff
  * - SSRF protection: the destination is re-validated (including a fresh DNS
  *   resolution) immediately before every attempt, and redirects are never followed
+ *
+ * It does not decide which webhooks a change reaches. The hosted service does, from the token
+ * tree (`endpoints/violet-service/src/webhooks.ts`, #3816), so there is one answer to that.
  *
  * @module webhooks/dispatcher
  */
@@ -40,7 +42,7 @@ const MAX_ATTEMPTS = RETRY_DELAYS.length + 1;
 const REQUEST_TIMEOUT = 30_000;
 
 /**
- * Maximum number of deliveries in flight at once during fan-out / retry sweeps
+ * Maximum number of deliveries in flight at once during retry sweeps
  */
 const DEFAULT_CONCURRENCY = 5;
 
@@ -63,7 +65,7 @@ export interface DispatcherOptions {
 	/** Per-request timeout in ms (default: 30000) */
 	requestTimeout?: number;
 
-	/** Max deliveries in flight at once (default: 5) */
+	/** Max deliveries in flight at once during a retry sweep (default: 5) */
 	concurrency?: number;
 
 	/**
@@ -107,13 +109,8 @@ export interface DeliveryResult {
  * ```typescript
  * const dispatcher = new WebhookDispatcher({ db });
  *
- * // Dispatch an event
- * await dispatcher.dispatch({
- *   id: "evt_123",
- *   type: "node.created",
- *   timestamp: new Date().toISOString(),
- *   data: { node: { id: "xbox", name: "Xbox", type: "product" } }
- * });
+ * // Send a test ping to one webhook
+ * await dispatcher.sendTestPing("wh_123");
  *
  * // Process pending retries
  * await dispatcher.processRetries();
@@ -159,81 +156,6 @@ export class WebhookDispatcher {
 			clearInterval(this.retryTimer);
 			this.retryTimer = undefined;
 		}
-	}
-
-	/**
-	 * Dispatches an event to all matching webhooks
-	 *
-	 * @param event - The event to dispatch
-	 * @returns Array of delivery IDs created
-	 */
-	async dispatch(event: WebhookEvent): Promise<string[]> {
-		// Find matching webhooks
-		const webhooks = await this.findMatchingWebhooks(event);
-
-		if (webhooks.length === 0) {
-			return [];
-		}
-
-		// Create deliveries and attempt immediate delivery, a few at a time
-		return mapWithConcurrency(webhooks, this.concurrency, (webhook) =>
-			this.createAndDeliver(webhook, event),
-		);
-	}
-
-	/**
-	 * Finds webhooks that should receive this event
-	 */
-	private async findMatchingWebhooks(event: WebhookEvent): Promise<Webhook[]> {
-		// Get all active webhooks
-		const webhooks = await this.db.listWebhooks({ active: true });
-		const eventNodeId = this.extractNodeId(event);
-		let eventAncestry: Set<string> | undefined;
-
-		const matches: Webhook[] = [];
-		for (const webhook of webhooks) {
-			// Check if webhook subscribes to this event type
-			if (!webhook.events.includes(event.type)) {
-				continue;
-			}
-
-			// Check node filter if present (strict tree descent, fail closed without attributable node)
-			if (webhook.nodeFilter) {
-				if (!eventNodeId) {
-					continue;
-				}
-				if (eventNodeId !== webhook.nodeFilter) {
-					if (!eventAncestry) {
-						eventAncestry = new Set(await this.db.getAncestryChain(eventNodeId));
-					}
-					if (!eventAncestry.has(webhook.nodeFilter)) {
-						continue;
-					}
-				}
-			}
-
-			matches.push(webhook);
-		}
-		return matches;
-	}
-
-	/**
-	 * Extracts the node ID from an event (if applicable)
-	 */
-	private extractNodeId(event: WebhookEvent): string | undefined {
-		const data = event?.data as unknown as Record<string, unknown> | undefined;
-		if (!data || typeof data !== 'object') return undefined;
-
-		// Try common patterns
-		if ('nodeId' in data && typeof data.nodeId === 'string' && data.nodeId.length > 0) {
-			return data.nodeId;
-		}
-		if ('node' in data && typeof data.node === 'object' && data.node !== null) {
-			const id = (data.node as Record<string, unknown>).id;
-			if (typeof id === 'string' && id.length > 0) return id;
-		}
-
-		return undefined;
 	}
 
 	/**

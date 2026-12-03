@@ -111,6 +111,25 @@ export function getDb(c: Context<{ Bindings: Bindings; Variables: Variables }>):
 }
 
 /**
+ * The request's store as `createContext` opened it, without the 503 `getDb` answers when storage
+ * is not configured, or null.
+ */
+export function peekDb(c: Context<{ Bindings: Bindings; Variables: Variables }>): Database | null {
+	return (c as unknown as { db: Database | null }).db;
+}
+
+/**
+ * Replace the store every later `getDb(c)` returns for this request. The webhook middleware uses it
+ * to put its journal in front of the store, so every route and command runs on the journal.
+ */
+export function replaceDb(
+	c: Context<{ Bindings: Bindings; Variables: Variables }>,
+	db: Database,
+): void {
+	(c as unknown as { db: Database | null }).db = db;
+}
+
+/**
  * Get request ID from context
  */
 export function getRequestId(c: Context<{ Bindings: Bindings; Variables: Variables }>): string {

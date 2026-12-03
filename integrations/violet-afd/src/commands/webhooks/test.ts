@@ -72,8 +72,7 @@ export const webhooksTestCommand: CommandDefinition<typeof InputSchema, Output> 
 			});
 		}
 
-		// Send the ping to this webhook only. dispatcher.dispatch() would fan the
-		// event out to EVERY active webhook subscribed to test.ping.
+		// Send the ping to this webhook only
 		const dispatcher = new WebhookDispatcher({ db });
 
 		// Record start time for response timing
