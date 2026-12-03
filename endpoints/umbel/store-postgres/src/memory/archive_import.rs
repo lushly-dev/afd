@@ -55,6 +55,12 @@ pub(crate) fn verify_archived_record_mirror(
     opened: &MemoryRecordMirror,
     expected: &MemoryRecordMirror,
 ) -> Result<(), StoreError> {
+    let opened_stored_bytes = opened
+        .meta
+        .as_ref()
+        .and_then(|v| v.get("_archivedStoredBytes"))
+        .and_then(Value::as_i64)
+        .unwrap_or(opened.stored_bytes);
     let matches = opened.record_id == expected.record_id
         && opened.class == expected.class
         && opened.owner == expected.owner
@@ -67,7 +73,7 @@ pub(crate) fn verify_archived_record_mirror(
         && opened.flagged == expected.flagged
         && opened.expires_at == expected.expires_at
         && opened.created_rev == expected.created_rev
-        && opened.stored_bytes == expected.stored_bytes
+        && opened_stored_bytes == expected.stored_bytes
         && opened.sensitivity == expected.sensitivity
         && opened.aad_version == expected.aad_version
         && opened.access == expected.access;

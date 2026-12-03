@@ -16,7 +16,7 @@ use crate::index::codec::{
 use crate::index::storage::pg_clock_ms;
 use crate::seal::LookupDomain;
 use crate::space::{MAX_EPOCH_RETRIES, PgSpaceContext, all_epoch_lookups, sorted_epochs};
-use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_space_write_tx, check_readable_head};
+use crate::tx::{TxAccess, TxMode, begin_read_tx};
 
 /// Reconcile any live (`deleted_at IS NULL`) `index_files` rows absent from committed `meta.json`
 /// and `.managed.json` (segments uploaded by a crashed or aborted prior writer session).
@@ -40,6 +40,7 @@ pub(crate) fn reconcile_uncommitted_segments(
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
 
+        let ctx_c = ctx.clone();
         let outcome: Result<u64, Vec<u64>> = conn.with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
             let s = schema_c.as_str();
@@ -49,7 +50,7 @@ pub(crate) fn reconcile_uncommitted_segments(
             //    locks on `head`).
             let has_candidates = {
                 let rtx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                let head = check_readable_head(&rtx, &schema_c).await?;
+                let head = ctx_c.check_readable_head_auth(&rtx).await?;
                 let missing: Vec<u64> = head
                     .live_epochs
                     .iter()
@@ -116,8 +117,9 @@ pub(crate) fn reconcile_uncommitted_segments(
 
             // 2. Orphans found: acquire write tx, re-validate both manifests strictly inside the
             //    destructive transaction, and soft-delete only verified orphan rows.
-            let (tx, head) =
-                begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+            let (tx, head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Derivation)
+                .await?;
             let missing: Vec<u64> = head
                 .live_epochs
                 .iter()
@@ -247,10 +249,12 @@ pub(crate) fn soft_delete_names_on_conn(
         let preloaded_c = preloaded.clone();
         let names_c = names.to_vec();
 
+        let ctx_c = ctx.clone();
         let outcome: Result<(), Vec<u64>> = conn.with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
-            let (tx, head) =
-                begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+            let (tx, head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Derivation)
+                .await?;
             let missing: Vec<u64> = head
                 .live_epochs
                 .iter()
@@ -352,10 +356,12 @@ pub(crate) fn mark_deleted(ctx: &PgSpaceContext, name: &str) -> Result<bool, Sto
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
 
+        let ctx_c = ctx.clone();
         let outcome: Result<bool, Vec<u64>> = ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) =
-                begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+            let (tx, head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Derivation)
+                .await?;
             let missing: Vec<u64> = head
                 .live_epochs
                 .iter()
@@ -476,6 +482,7 @@ pub(crate) fn purge_deleted_files(
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
 
+        let ctx_c = ctx.clone();
         let outcome: Result<(u64, Vec<String>), Vec<u64>> =
             ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
@@ -485,7 +492,7 @@ pub(crate) fn purge_deleted_files(
                 // ticks when zero soft-deleted files have expired.
                 let has_expired: bool = {
                     let rtx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
-                    let head = check_readable_head(&rtx, &schema_c).await?;
+                    let head = ctx_c.check_readable_head_auth(&rtx).await?;
                     if head.frozen_move_id.is_some() {
                         return Err(StoreError::Frozen);
                     }
@@ -510,8 +517,9 @@ pub(crate) fn purge_deleted_files(
                     return Ok(Ok((0, Vec::new())));
                 }
 
-                let (tx, head) =
-                    begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+                let (tx, head) = ctx_c
+                    .begin_space_write_tx(&mut client, TxMode::Derivation)
+                    .await?;
                 let missing: Vec<u64> = head
                     .live_epochs
                     .iter()
@@ -618,12 +626,13 @@ pub(crate) fn load_verified_index_snapshot(
         let space_c = space_id.clone();
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
+        let ctx_c = ctx.clone();
 
         let outcome: Result<VerifiedIndexSnapshot, Vec<u64>> =
             ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
-                let head = check_readable_head(&tx, &schema_c).await?;
+                let head = ctx_c.check_readable_head_auth(&tx).await?;
                 let missing: Vec<u64> = head
                     .live_epochs
                     .iter()

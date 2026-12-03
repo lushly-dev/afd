@@ -506,6 +506,12 @@ pub fn open_archived_memory_v2(
             observations: Vec::new(),
         },
     };
+    let effective_stored_bytes = rec_mirror
+        .meta
+        .as_ref()
+        .and_then(|m| m.get("_archivedStoredBytes"))
+        .and_then(Value::as_i64)
+        .unwrap_or(rec_mirror.stored_bytes);
     if rec_mirror.record_id != id
         || rec_mirror.owner != owner
         || rec_mirror.class != class
@@ -519,7 +525,7 @@ pub fn open_archived_memory_v2(
         || rec_mirror.sensitivity != sensitivity
         || rec_mirror.expires_at != expires
         || rec_mirror.created_rev != created_rev
-        || rec_mirror.stored_bytes != stored_bytes
+        || effective_stored_bytes != stored_bytes
         || rec_mirror.aad_version != AAD_VERSION_V2
         || rec_mirror.access != canonical_access
         || rec_extra.agent != agent_obj

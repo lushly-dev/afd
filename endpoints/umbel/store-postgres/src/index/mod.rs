@@ -281,12 +281,20 @@ impl PgIndex {
             ctx.schema(),
             &ctx.pool,
         )?;
+        let ctx = ctx.clone_with_isolated_binding();
         let cache = LocalIndexCache::open(
             cache_root_path,
             ctx.backend_id(),
             ctx.schema(),
             Arc::clone(&ctx.index_cache_gate),
         )?;
+        // Pin this `PgIndex` to the live `head.store_id` at open time so a retained handle cannot
+        // serve a stale local snapshot if the schema is later retired (resetting `generation = 0`)
+        // and re-prepared under a new `store_id`.
+        if ctx.move_writer_guard.is_none() && ctx.bound_store_id().is_none() {
+            let (initial_head, _) = storage::read_head_and_generation(&ctx)?;
+            ctx.bind_store_id(&initial_head.store_id);
+        }
         let dir = PgDirectory::new(ctx.clone(), cache, delete_grace);
 
         // Register this cache root and retire hook on the shared context so even a bare
@@ -1078,6 +1086,10 @@ impl SearchIndex for PgIndex {
 
     fn chunks(&self, doc: &str, reader: &ReaderFilter) -> Result<Vec<IndexChunk>, StoreError> {
         self.with_consistent_reader(|lex| lex.chunks(doc, reader))
+    }
+
+    fn indexed_docs(&self, reader: &ReaderFilter) -> Result<Vec<String>, StoreError> {
+        self.with_consistent_reader(|lex| lex.indexed_docs(reader))
     }
 }
 

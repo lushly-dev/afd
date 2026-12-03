@@ -8,7 +8,6 @@ use std::marker::PhantomData;
 use std::sync::{Arc, mpsc};
 
 use serde_json::{Value, json};
-use tokio_postgres::Transaction;
 use umbel_store::archive::{
     ArchiveHeads, ArchiveItem, ArchiveMemoryKey, ArchiveSortKey, SpaceDigests, base64url_decode,
 };
@@ -32,14 +31,12 @@ use crate::graph::{
 use crate::memory::archive_import::StreamingMemoryImporter;
 use crate::rotation::SharedExportLease;
 use crate::runtime::sync_to_async_channel;
-use crate::schema::SchemaName;
 use crate::seal::{DataKey, EpochKey, LookupKey, canonical_access_tokens};
 use crate::space::{
     EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, parse_rfc3339_ms, rev_to_i64, sorted_epochs,
 };
 use crate::tx::{
-    HeadRow, TxAccess, TxMode, begin_read_tx, begin_space_write_tx, check_readable_head_client,
-    read_head_raw,
+    HeadRow, TxAccess, TxMode, begin_read_tx, check_readable_head_client, read_head_raw,
 };
 
 /// Maximum items buffered per producer->writer batch during streaming archive import.
@@ -104,15 +101,24 @@ impl PgSpaceSnapshot {
     /// [`StoreError::Busy`], [`StoreError::Unavailable`], [`StoreError::Io`].
     pub(crate) fn capture(ctx: &PgSpaceContext) -> Result<Self, StoreError> {
         umbel_store::blocking::check()?;
+        enum CaptureRetry {
+            MissingEpochs(Vec<u64>),
+            NeedMoveAuth,
+        }
         let hint = ctx.read_head_hint()?;
         let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
         let mut preloaded = sorted_epochs(&hint.live_epochs);
+        let mut move_auth = (hint.store_id.starts_with("mv:") || ctx.needs_move_auth_preload())
+            .then(|| ctx.load_move_auth_keys())
+            .transpose()?;
         let conn = ctx.pool.connect_dedicated()?;
 
-        for _ in 0..MAX_EPOCH_RETRIES {
+        for _ in 0..=MAX_EPOCH_RETRIES {
             let schema_c = ctx.schema.clone();
+            let ctx_c = ctx.clone();
             let preloaded_c = preloaded.clone();
-            let outcome: Result<HeadRow, Vec<u64>> =
+            let move_auth_c = move_auth.clone();
+            let outcome: Result<HeadRow, CaptureRetry> =
                 conn.with_client(move |client_mutex| async move {
                     let client = client_mutex.lock().await;
                     client
@@ -142,6 +148,20 @@ impl PgSpaceSnapshot {
                             return Err(err);
                         }
                     };
+                    match ctx_c
+                        .verify_head_move_access_no_io(&*client, &head, move_auth_c.as_ref())
+                        .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            let _ = client.simple_query("ROLLBACK").await;
+                            return Ok(Err(CaptureRetry::NeedMoveAuth));
+                        }
+                        Err(err) => {
+                            let _ = client.simple_query("ROLLBACK").await;
+                            return Err(err);
+                        }
+                    }
                     let missing: Vec<u64> = head
                         .live_epochs
                         .iter()
@@ -150,7 +170,7 @@ impl PgSpaceSnapshot {
                         .collect();
                     if !missing.is_empty() {
                         let _ = client.simple_query("ROLLBACK").await;
-                        return Ok(Err(missing));
+                        return Ok(Err(CaptureRetry::MissingEpochs(missing)));
                     }
                     Ok(Ok(head))
                 })?;
@@ -172,7 +192,10 @@ impl PgSpaceSnapshot {
                         _not_sync: PhantomData,
                     });
                 }
-                Err(missing) => {
+                Err(CaptureRetry::NeedMoveAuth) => {
+                    move_auth = Some(ctx.load_move_auth_keys()?);
+                }
+                Err(CaptureRetry::MissingEpochs(missing)) => {
                     ctx.ensure_epochs_loaded(&mut keys, &missing)?;
                     preloaded.extend(missing);
                     preloaded.sort_unstable();
@@ -183,16 +206,31 @@ impl PgSpaceSnapshot {
         Err(StoreError::Busy)
     }
 
-    /// Hold the shared export lease and verify the space is not retired so `retire()` (which
-    /// acquires the exclusive lease before writing its retired mark) cannot complete while the
-    /// export lease session stays connected and streams plaintext (section 6.3).
     fn lock_not_retired(&self) -> Result<SharedExportLease, StoreError> {
+        let move_auth = (self.store_id.starts_with("mv:") || self.ctx.needs_move_auth_preload())
+            .then(|| self.ctx.load_move_auth_keys())
+            .transpose()?;
         let lease = SharedExportLease::acquire(&self.ctx.pool, &self.ctx.schema)?;
         let schema = self.ctx.schema.clone();
+        let ctx_c = self.ctx.clone();
+        let expected_sid = self.store_id.clone();
         let head = lease.conn().with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
             let head = read_head_raw(&tx, &schema).await?;
+            if head.retired_move_id.is_some() {
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                return Ok(head);
+            }
+            if head.store_id != expected_sid {
+                return Err(StoreError::Busy);
+            }
+            if !ctx_c
+                .verify_head_move_access_no_io(&tx, &head, move_auth.as_ref())
+                .await?
+            {
+                return Err(StoreError::Busy);
+            }
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             Ok(head)
         })?;
@@ -204,7 +242,9 @@ impl PgSpaceSnapshot {
         }
         Ok(lease)
     }
+}
 
+impl PgSpaceSnapshot {
     /// Execute one read operation inside a PostgreSQL savepoint on the pinned
     /// `REPEATABLE READ READ ONLY` transaction so a transient SQL error rolls back only the
     /// failed sub-operation (clearing PostgreSQL `25P02 in_failed_sql_transaction` and keeping
@@ -562,9 +602,7 @@ pub(crate) fn import_items_with_keys(
         let (ready_tx, ready_rx) = mpsc::sync_channel::<TxReady>(1);
         let (done_tx, done_rx) = mpsc::sync_channel::<Result<PgImportReport, StoreError>>(1);
 
-        let pool_c = ctx.pool.inner().clone();
-        let schema_c = ctx.schema.clone();
-        let space_c = ctx.space_id.clone();
+        let ctx_c = ctx.clone();
         let keys_c = keys.clone();
         let provided_c = provided_keys.clone();
         let destroyed_c = destroyed_keys.clone();
@@ -574,9 +612,7 @@ pub(crate) fn import_items_with_keys(
 
         ctx.pool.runtime().spawn(async move {
             let outcome = run_streaming_import_tx(
-                pool_c,
-                schema_c,
-                space_c,
+                ctx_c,
                 keys_c,
                 provided_c,
                 destroyed_c,
@@ -699,9 +735,7 @@ pub(crate) fn import_items_with_keys(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_streaming_import_tx(
-    pool: crate::connect::ManagedPgPool,
-    schema: SchemaName,
-    space_id: String,
+    ctx: PgSpaceContext,
     mut keys: EpochKeyMap,
     provided_keys: HashMap<String, DataKey>,
     destroyed_keys: HashMap<String, DestroyedMemoryKey>,
@@ -712,7 +746,9 @@ async fn run_streaming_import_tx(
     ready_tx: mpsc::SyncSender<TxReady>,
     mut msg_rx: crate::runtime::SyncToAsyncReceiver<ImportMessage>,
 ) -> Result<PgImportReport, StoreError> {
-    let mut client = match pool.get().await {
+    let schema = ctx.schema.clone();
+    let space_id = ctx.space_id.clone();
+    let mut client = match ctx.pool.inner().get().await {
         Ok(c) => c,
         Err(e) => {
             let err = map_pool_error(&e);
@@ -720,7 +756,7 @@ async fn run_streaming_import_tx(
             return Err(err);
         }
     };
-    let (tx, head) = match begin_space_write_tx(&mut client, &schema, TxMode::Admin).await {
+    let (tx, head) = match ctx.begin_space_write_tx(&mut client, TxMode::Admin).await {
         Ok(pair) => pair,
         Err(err) => {
             let _ = ready_tx.send(TxReady::Failed(err.clone()));
@@ -1306,47 +1342,7 @@ async fn run_streaming_import_tx(
     })
 }
 
-async fn is_space_tx_empty(
-    tx: &Transaction<'_>,
-    schema: &SchemaName,
-    head: &HeadRow,
-) -> Result<bool, StoreError> {
-    if head.doc_rev > 0 || head.memory_rev > 0 {
-        return Ok(false);
-    }
-    let s = schema.as_str();
-    for table in [
-        "documents",
-        "doc_standing",
-        "records",
-        "record_kinds",
-        "record_lane",
-        "record_decisions",
-        "changes",
-        "graph_nodes",
-        "graph_edges",
-        "memory_records",
-        "memory_changes",
-    ] {
-        let has_any: bool = tx
-            .query_one(&format!("SELECT EXISTS (SELECT 1 FROM {s}.{table})"), &[])
-            .await
-            .map_err(|e| map_pg_error(&e))?
-            .get(0);
-        if has_any {
-            return Ok(false);
-        }
-    }
-    let graph_rev: i64 = tx
-        .query_one(
-            &format!("SELECT rev FROM {s}.graph_applied WHERE id OPERATOR(pg_catalog.=) 1"),
-            &[],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?
-        .get(0);
-    Ok(graph_rev == 0)
-}
+pub(crate) use crate::tx::is_space_tx_empty;
 
 #[cfg(test)]
 mod tests {

@@ -31,7 +31,7 @@ use crate::lane::write::find_lane_row;
 use crate::lane::{encode_vector, next_lane_id, require_ready};
 use crate::seal::{LookupDomain, canonical_access_tokens};
 use crate::space::{MAX_EPOCH_RETRIES, PgSpaceContext, many_epoch_lookups, sorted_epochs};
-use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_space_write_tx, check_readable_head};
+use crate::tx::{TxAccess, TxMode, begin_read_tx};
 
 const CHUNK_YIELD: Duration = Duration::from_millis(5);
 
@@ -137,9 +137,12 @@ fn begin_rebuild(ctx: &PgSpaceContext, ns: &str, decl: &RecordDecl) -> Result<i6
     let hash_owned = decl.hash().as_str().to_owned();
     let decl_json = canonical_json(&decl.to_json());
 
+    let ctx_c = ctx.clone();
     ctx.pool.runtime().block_on(async move {
         let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-        let (tx, _head) = begin_space_write_tx(&mut client, &schema, TxMode::Derivation).await?;
+        let (tx, _head) = ctx_c
+            .begin_space_write_tx(&mut client, TxMode::Derivation)
+            .await?;
         let s = schema.as_str();
         let gen_id: i64 = tx
             .query_one(
@@ -196,12 +199,13 @@ fn collect_records_and_first_puts(
         let prefix_c = prefix.clone();
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
+        let ctx_c = ctx.clone();
 
         type Output = (Vec<String>, BTreeMap<String, (Rev, String)>);
         let outcome: Result<Output, Vec<u64>> = ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_read_tx(&mut client, &TxAccess::Derivation, true).await?;
-            let head = check_readable_head(&tx, &schema_c).await?;
+            let head = ctx_c.check_readable_head_auth(&tx).await?;
             let missing: Vec<u64> = head
                 .live_epochs
                 .iter()
@@ -334,12 +338,13 @@ fn rebuild_chunk(
         let kind_c = decl_owned.kind.clone();
         let ids_c = chunk_vec.clone();
         let keys_c = keys.clone();
+        let ctx_c = ctx.clone();
 
         let outcome: Result<Option<Vec<LoadedRec>>, Vec<u64>> =
             ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Derivation, true).await?;
-                let head = check_readable_head(&tx, &schema_c).await?;
+                let head = ctx_c.check_readable_head_auth(&tx).await?;
                 let missing: Vec<u64> = head
                     .live_epochs
                     .iter()
@@ -473,11 +478,12 @@ fn rebuild_chunk(
         let keys_c = keys.clone();
         let prep_c = Arc::clone(&prepared);
 
+        let ctx_c = ctx.clone();
         let outcome: Result<(ChunkOutcome, RebuildCounts), Vec<u64>> =
             ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let (tx, head) =
-                    begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+                    ctx_c.begin_space_write_tx(&mut client, TxMode::Derivation).await?;
                 let mut missing = Vec::new();
                 if !keys_c.contains_key(&head.current_epoch) {
                     missing.push(head.current_epoch);
@@ -861,9 +867,12 @@ fn end_rebuild(
     let hash_owned = decl.hash().as_str().to_owned();
     let decl_json = canonical_json(&decl.to_json());
 
+    let ctx_c = ctx.clone();
     ctx.pool.runtime().block_on(async move {
         let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-        let (tx, _head) = begin_space_write_tx(&mut client, &schema, TxMode::Derivation).await?;
+        let (tx, _head) = ctx_c
+            .begin_space_write_tx(&mut client, TxMode::Derivation)
+            .await?;
         let s = schema.as_str();
         let updated = tx
             .execute(
@@ -917,10 +926,12 @@ fn reindex_vectors(
         // Kind has no match field: remove any stale vectors for this kind.
         let ns_c = ns.to_owned();
         let decl_c = decl.clone();
+        let ctx_c = ctx.clone();
         return ctx.pool.runtime().block_on(async move {
             let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, _head) =
-                begin_space_write_tx(&mut client, &schema, TxMode::Derivation).await?;
+            let (tx, _head) = ctx_c
+                .begin_space_write_tx(&mut client, TxMode::Derivation)
+                .await?;
             let s = schema.as_str();
             if let Some(gen_id) = expected_generation {
                 let current: Option<i64> = tx
@@ -976,10 +987,11 @@ fn reindex_vectors(
         let ns_c = ns.to_owned();
         let decl_c = decl.clone();
         let model_c = model.clone();
+        let ctx_c = ctx.clone();
         ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
             let (tx, _head) =
-                begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation).await?;
+                ctx_c.begin_space_write_tx(&mut client, TxMode::Derivation).await?;
             let s = schema_c.as_str();
             let gen_id = match expected_generation {
                 Some(gen_id) => {
@@ -1073,13 +1085,14 @@ fn reindex_vectors(
                 let model_c = model.clone();
                 let keys_c = keys.clone();
                 let batch_lim = MAX_MATCH_TEXTS as i64;
+                let ctx_c = ctx.clone();
 
                 type BatchOut = Option<Vec<(i64, [u8; 32], String, Vec<String>)>>;
                 let outcome: Result<BatchOut, Vec<u64>> =
                     ctx.pool.runtime().block_on(async move {
                         let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                         let tx = begin_read_tx(&mut client, &TxAccess::Derivation, true).await?;
-                        let head = check_readable_head(&tx, &schema_c).await?;
+                        let head = ctx_c.check_readable_head_auth(&tx).await?;
                         let missing: Vec<u64> = head
                             .live_epochs
                             .iter()
@@ -1222,11 +1235,12 @@ fn reindex_vectors(
                 let keys_c = keys.clone();
                 let ready_c = Arc::clone(&ready);
 
+                let ctx_c = ctx.clone();
                 let outcome: Result<Option<u64>, Vec<u64>> =
                     ctx.pool.runtime().block_on(async move {
                         let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                         let (tx, head) =
-                            begin_space_write_tx(&mut client, &schema_c, TxMode::Derivation)
+                            ctx_c.begin_space_write_tx(&mut client, TxMode::Derivation)
                                 .await?;
                         let mut missing = Vec::new();
                         if !keys_c.contains_key(&head.current_epoch) {

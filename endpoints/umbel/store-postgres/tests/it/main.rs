@@ -51,6 +51,7 @@ mod lane;
 mod lane_regressions;
 mod memory_lookup;
 mod migrate;
+mod move_core_guards;
 mod rls;
 mod rotation;
 mod state;

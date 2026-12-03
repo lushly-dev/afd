@@ -15,7 +15,7 @@ use umbel_store::{Rev, StoreError};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::seal::{LookupDomain, lookup_value};
 use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, crash_point, sorted_epochs};
-use crate::tx::{TxMode, begin_space_write_tx};
+use crate::tx::TxMode;
 
 use super::codec::{
     KEY_SELECT, MARKER_CAPTURE_ERASURE, MARKER_IDEMPOTENCY, MARKER_SELECT, MARKER_TOMBSTONE_FORGET,
@@ -68,11 +68,13 @@ impl PgMemoryStore {
             let preloaded_c = preloaded.clone();
             let req_c = req.clone();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<(ForgetReceipt, bool), Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) =
-                        begin_space_write_tx(&mut client, &schema_c, TxMode::Erase).await?;
+                    let (tx, head) = ctx_c
+                        .begin_space_write_tx(&mut client, TxMode::Erase)
+                        .await?;
                     require_provisioned(&head)?;
                     let missing: Vec<u64> = head
                         .live_epochs
@@ -214,11 +216,12 @@ impl PgMemoryStore {
             let keys_c = keys.clone();
             let preloaded_c = preloaded.clone();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<(u64, u64), Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let (tx, head) =
-                        begin_space_write_tx(&mut client, &schema_c, TxMode::Erase).await?;
+                        ctx_c.begin_space_write_tx(&mut client, TxMode::Erase).await?;
                     require_provisioned(&head)?;
                     let missing: Vec<u64> = head
                         .live_epochs
@@ -434,11 +437,12 @@ impl PgMemoryStore {
             let keys_c = keys.clone();
             let preloaded_c = preloaded.clone();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<ReindexReceipt, Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let (tx, head) =
-                        begin_space_write_tx(&mut client, &schema_c, TxMode::Admin).await?;
+                        ctx_c.begin_space_write_tx(&mut client, TxMode::Admin).await?;
                     require_provisioned(&head)?;
                     let missing: Vec<u64> = head
                         .live_epochs

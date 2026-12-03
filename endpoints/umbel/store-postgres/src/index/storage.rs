@@ -25,10 +25,7 @@ use crate::seal::{DataKey, LookupDomain};
 use crate::space::{
     EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, all_epoch_lookups, rev_to_i64, sorted_epochs,
 };
-use crate::tx::{
-    HeadRow, TxAccess, TxMode, begin_read_tx, begin_space_write_tx, begin_write_tx,
-    check_readable_head,
-};
+use crate::tx::{HeadRow, TxAccess, TxMode, begin_read_tx, begin_write_tx, check_readable_head};
 
 pub(crate) type AtomicSnapshot = (i64, HashMap<String, Vec<u8>>);
 
@@ -80,10 +77,11 @@ pub(crate) async fn pg_clock_ms(tx: &tokio_postgres::Transaction<'_>) -> Result<
 pub(crate) fn read_head_and_generation(ctx: &PgSpaceContext) -> Result<(HeadRow, i64), StoreError> {
     let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
+    let ctx_c = ctx.clone();
     ctx.pool.runtime().block_on(async move {
         let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
         let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
-        let head = check_readable_head(&tx, &schema).await?;
+        let head = ctx_c.check_readable_head_auth(&tx).await?;
         let s = schema.as_str();
         let row = tx
             .query_opt(
@@ -120,12 +118,13 @@ pub(crate) fn load_atomic_snapshot(
         let space_c = space_id.clone();
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
+        let ctx_c = ctx.clone();
 
         let outcome: Result<AtomicSnapshot, Vec<u64>> =
             ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
-                let head = check_readable_head(&tx, &schema_c).await?;
+                let head = ctx_c.check_readable_head_auth(&tx).await?;
                 let missing: Vec<u64> = head
                     .live_epochs
                     .iter()
@@ -270,12 +269,13 @@ fn fetch_segment_into(
         let name_c = name_owned.clone();
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
+        let ctx_c = ctx.clone();
 
         let outcome: Result<Option<FetchResult>, Vec<u64>> =
             ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
-                let head = check_readable_head(&tx, &schema_c).await?;
+                let head = ctx_c.check_readable_head_auth(&tx).await?;
                 let missing: Vec<u64> = head
                     .live_epochs
                     .iter()
@@ -473,11 +473,12 @@ pub(crate) fn segment_exists(
         let name_c = name_owned.clone();
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
+        let ctx_c = ctx.clone();
 
         let outcome: Result<bool, Vec<u64>> = ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
-            let head = check_readable_head(&tx, &schema_c).await?;
+            let head = ctx_c.check_readable_head_auth(&tx).await?;
             let missing: Vec<u64> = head
                 .live_epochs
                 .iter()
@@ -552,6 +553,11 @@ pub(crate) fn upload_segment_from_file(
     }
     let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
     let mut preloaded = sorted_epochs(&hint.live_epochs);
+    let move_auth = if ctx.move_writer_guard.is_some() || ctx.needs_move_auth_preload() {
+        Some(ctx.load_move_auth_keys()?)
+    } else {
+        None
+    };
     let dk = DataKey::generate()?;
     let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
@@ -573,16 +579,55 @@ pub(crate) fn upload_segment_from_file(
         let dk_c = dk.clone();
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
+        let guard_c = ctx.move_writer_guard.clone();
+        let move_auth_c = move_auth.clone();
+        let bound_c = ctx.bound_store_id().map(str::to_owned);
+        let ctx_c = ctx.clone();
 
         let outcome: Result<(), Vec<u64>> = ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
             // Do NOT lock `head FOR UPDATE` while streaming multi-MiB chunks so document writes
-            // and rotation batches are never blocked by segment flushes or merges.
+            // and rotation batches are never blocked by segment flushes or merges. For guarded
+            // move-target uploads, lock `<schema>.head FOR SHARE` BEFORE locking and authenticating
+            // `umbel_meta.moves FOR UPDATE` so lock order matches `moves.rs` (`head` -> `moves`)
+            // and abort transitions cannot deadlock (`#270`, `#273`, `#277`). Trade-off (`#286`):
+            // holding `head FOR SHARE` and `moves FOR UPDATE` for the duration of a single segment
+            // upload serializes a concurrent abort behind that segment's upload (failing `Busy` if
+            // it exceeds `lock_timeout`) rather than risking a `40P01` deadlock or uncommitted
+            // write leak.
             let tx = begin_write_tx(&mut client, TxMode::Derivation).await?;
-            let head = check_readable_head(&tx, &schema_c).await?;
-            if head.frozen_move_id.is_some() {
-                return Err(StoreError::Frozen);
-            }
+            let head = if let Some((exp_move_id, exp_store_id)) = guard_c.as_ref() {
+                let head = crate::tx::lock_head_share(&tx, &schema_c).await?;
+                if head.retired_move_id.is_some() {
+                    return Err(StoreError::Retired {
+                        to: head.retired_target,
+                    });
+                }
+                if head.frozen_move_id.is_some() {
+                    return Err(StoreError::Frozen);
+                }
+                let auth = move_auth_c
+                    .as_ref()
+                    .ok_or(StoreError::Unavailable { retryable: false })?;
+                ctx_c
+                    .verify_copying_move_write_locked(&tx, &head, exp_move_id, exp_store_id, auth)
+                    .await?;
+                head
+            } else {
+                let head = check_readable_head(&tx, &schema_c).await?;
+                if head.frozen_move_id.is_some() {
+                    return Err(StoreError::Frozen);
+                }
+                ctx_c
+                    .verify_head_move_access(&tx, &head, move_auth_c.as_ref())
+                    .await?;
+                if let Some(exp) = bound_c.as_deref()
+                    && head.store_id != exp
+                {
+                    return Err(StoreError::Busy);
+                }
+                head
+            };
             let missing: Vec<u64> = head
                 .live_epochs
                 .iter()
@@ -707,7 +752,7 @@ pub(crate) fn upload_segment_from_file(
             let head_row = tx
                 .query_one(
                     &format!(
-                        "SELECT live_epochs, frozen_move_id, retired_move_id, retired_target \
+                        "SELECT live_epochs, frozen_move_id, retired_move_id, retired_target, store_id \
                          FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1 FOR SHARE"
                     ),
                     &[],
@@ -718,11 +763,21 @@ pub(crate) fn upload_segment_from_file(
             let frozen_move_id: Option<String> = head_row.get(1);
             let retired_move_id: Option<String> = head_row.get(2);
             let retired_target: Option<String> = head_row.get(3);
+            let live_store_id: String = head_row.get(4);
             if retired_move_id.is_some() {
                 return Err(StoreError::Retired { to: retired_target });
             }
             if frozen_move_id.is_some() {
                 return Err(StoreError::Frozen);
+            }
+            if let Some((_, exp_store_id)) = guard_c.as_ref() {
+                if live_store_id != *exp_store_id {
+                    return Err(StoreError::Busy);
+                }
+            } else if let Some(exp) = bound_c.as_deref()
+                && live_store_id != exp
+            {
+                return Err(StoreError::Busy);
             }
             let live_u64: Vec<u64> = live_raw
                 .into_iter()
@@ -782,12 +837,15 @@ pub(crate) fn commit_atomic_cas(
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
         let entries_c = entries.to_vec();
+        let guard_c = ctx.move_writer_guard.clone();
+        let ctx_c = ctx.clone();
 
         let outcome: Result<i64, Vec<u64>> = if let Some(conn) = dedicated_conn {
             conn.with_client(move |client_mutex| async move {
                 let mut client = client_mutex.lock().await;
                 run_atomic_cas_tx(
                     &mut client,
+                    &ctx_c,
                     &schema_c,
                     &space_c,
                     expected_gen,
@@ -795,6 +853,7 @@ pub(crate) fn commit_atomic_cas(
                     &entries_c,
                     &keys_c,
                     &preloaded_c,
+                    guard_c.as_ref(),
                 )
                 .await
             })?
@@ -804,6 +863,7 @@ pub(crate) fn commit_atomic_cas(
                 let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
                 run_atomic_cas_tx(
                     &mut client,
+                    &ctx_c,
                     &schema_c,
                     &space_c,
                     expected_gen,
@@ -811,6 +871,7 @@ pub(crate) fn commit_atomic_cas(
                     &entries_c,
                     &keys_c,
                     &preloaded_c,
+                    guard_c.as_ref(),
                 )
                 .await
             })?
@@ -832,6 +893,7 @@ pub(crate) fn commit_atomic_cas(
 #[allow(clippy::too_many_arguments)]
 async fn run_atomic_cas_tx(
     client: &mut tokio_postgres::Client,
+    ctx: &PgSpaceContext,
     schema: &SchemaName,
     space_id: &str,
     expected_gen: i64,
@@ -839,8 +901,26 @@ async fn run_atomic_cas_tx(
     entries: &[(String, Vec<u8>)],
     keys: &EpochKeyMap,
     preloaded: &[u64],
+    move_writer_guard: Option<&(String, String)>,
 ) -> Result<Result<i64, Vec<u64>>, StoreError> {
-    let (tx, head) = begin_space_write_tx(client, schema, TxMode::Derivation).await?;
+    let (tx, head) = if let Some((exp_move_id, exp_store_id)) = move_writer_guard {
+        let move_auth = ctx.load_move_auth_keys_async().await?;
+        let tx = begin_write_tx(client, TxMode::Derivation).await?;
+        let head = crate::tx::lock_head(&tx, schema).await?;
+        if head.retired_move_id.is_some() {
+            return Err(StoreError::Retired {
+                to: head.retired_target,
+            });
+        }
+        if head.frozen_move_id.is_some() {
+            return Err(StoreError::Frozen);
+        }
+        ctx.verify_copying_move_write_locked(&tx, &head, exp_move_id, exp_store_id, &move_auth)
+            .await?;
+        (tx, head)
+    } else {
+        ctx.begin_space_write_tx(client, TxMode::Derivation).await?
+    };
     let missing: Vec<u64> = head
         .live_epochs
         .iter()

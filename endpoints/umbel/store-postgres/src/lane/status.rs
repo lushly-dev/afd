@@ -10,7 +10,7 @@ use crate::error::{map_pg_error, map_pool_error};
 use crate::lane::codec::{RECORD_CHARGE_SELECT, open_record_charge_row};
 use crate::lane::{kind_row, lane_state};
 use crate::space::{MAX_EPOCH_RETRIES, PgSpaceContext, sorted_epochs};
-use crate::tx::{TxAccess, begin_read_tx, check_readable_head};
+use crate::tx::{TxAccess, begin_read_tx};
 
 fn to_u64(raw: i64) -> Result<u64, StoreError> {
     u64::try_from(raw).map_err(|_| StoreError::Corrupt(format!("negative count {raw}")))
@@ -29,13 +29,14 @@ pub(crate) fn lane_state_only_impl(
 
     let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
+    let ctx_c = ctx.clone();
     let ns_owned = ns.to_owned();
     let decl_owned = decl.clone();
 
     ctx.pool.runtime().block_on(async move {
         let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
         let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
-        let _head = check_readable_head(&tx, &schema).await?;
+        let _head = ctx_c.check_readable_head_auth(&tx).await?;
         let state = lane_state(&tx, &schema, &ns_owned, &decl_owned).await?;
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
         Ok(state)
@@ -74,11 +75,12 @@ pub(crate) fn lane_status_impl(
         let decl_c = decl_owned.clone();
         let keys_c = keys.clone();
         let preloaded_c = preloaded.clone();
+        let ctx_c = ctx.clone();
 
         let outcome: Result<LaneStatus, Vec<u64>> = ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-            let head = check_readable_head(&tx, &schema_c).await?;
+            let head = ctx_c.check_readable_head_auth(&tx).await?;
             let missing: Vec<u64> = head
                 .live_epochs
                 .iter()

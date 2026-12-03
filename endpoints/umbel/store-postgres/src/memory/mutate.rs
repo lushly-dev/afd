@@ -12,7 +12,7 @@ use crate::error::{map_pg_error, map_pool_error};
 use crate::mirrors::{MemoryKeyMirror, MemoryVersionMirror};
 use crate::seal::{AAD_VERSION_V2, DataKey, EpochKey, LookupDomain, LookupKey};
 use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, rev_to_i64, sorted_epochs};
-use crate::tx::{TxMode, begin_space_write_tx};
+use crate::tx::TxMode;
 
 use super::codec::{
     FullMemoryVersion, MemoryChangePayload, MemoryVersionExtra, OpenedRecordRow, OpenedVersionRow,
@@ -56,11 +56,13 @@ impl PgMemoryStore {
             let req_c = req.clone();
             let reader_c = reader.clone();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<MemoryVersionMeta, Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) =
-                        begin_space_write_tx(&mut client, &schema_c, TxMode::Admin).await?;
+                    let (tx, head) = ctx_c
+                        .begin_space_write_tx(&mut client, TxMode::Admin)
+                        .await?;
                     require_provisioned(&head)?;
                     let missing: Vec<u64> = head
                         .live_epochs
@@ -217,11 +219,12 @@ impl PgMemoryStore {
             let req_c = req.clone();
             let reader_c = reader.clone();
 
+            let ctx_c = self.ctx.clone();
             let outcome: Result<MemoryVersionMeta, Vec<u64>> =
                 self.ctx.pool.runtime().block_on(async move {
                     let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                     let (tx, head) =
-                        begin_space_write_tx(&mut client, &schema_c, TxMode::Admin).await?;
+                        ctx_c.begin_space_write_tx(&mut client, TxMode::Admin).await?;
                     require_provisioned(&head)?;
                     let missing: Vec<u64> = head
                         .live_epochs
