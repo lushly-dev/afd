@@ -269,7 +269,7 @@ The reader's code and cases: `@lushly-dev/loam-manifest/plugin` (`readPluginMani
 ## 5. The Fixed Engine Binary Contract, Pre-Bearer Proof, & Keychain Storage
 
 Loam's Rust host **never** executes a command line from a manifest and **never** invokes a shell (`sh`, `bash`, `cmd`, `powershell`). For every `kind = "http-service"` engine, Rust constructs argv directly via `std::process::Command::new(&binary_path)` with a clean allow-listed environment matching `mounts.rs`:
-- **Windows:** `SystemRoot`, `WINDIR`, `LOCALAPPDATA`, `APPDATA`, `USERPROFILE`, `TEMP`, `TMP`, and minimal `PATH` (preserving Winsock loopback and SQLite temp paths while dropping all ambient secrets/tokens).
+- **Windows:** `SystemRoot`, `SystemDrive`, `ProgramData`, `WINDIR`, `LOCALAPPDATA`, `APPDATA`, `USERPROFILE`, `TEMP`, `TMP`, and minimal `PATH` (preserving Winsock loopback and SQLite temp paths while dropping all ambient secrets/tokens). `SystemDrive` and `ProgramData` were added for [#3947](https://github.com/lushly-dev/afd/issues/3947): without them an engine that starts a process through the shell writes a literal `%SystemDrive%` folder into its working directory.
 - **macOS / Linux:** `HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, and minimal `PATH` (`/usr/bin:/bin`). Never forwards `BETTER_AUTH_*`, provider API keys, or ambient tokens.
 
 **Desktop HTTP MCP `2026-07-28` prerequisite:** Phase 5 step 7 adds MCP `2026-07-28` framing for desktop `http` mounts (`endpoints/loam/packages/web/src/ports.ts` `era: 'modern'` for `http` and `mounts.rs` `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name` headers); step 9 builds on that landed transport.
