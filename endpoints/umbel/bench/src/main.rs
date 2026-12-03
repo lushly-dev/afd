@@ -177,7 +177,7 @@ fn run(command: Command) -> Result<Value, BenchError> {
             let (dataset, paths) = resolve(&pins, &args)?;
             let loaded = dataset::load(dataset, &paths)?;
             let spec = split::current(&dataset.id)?;
-            let committed = SplitFile::parse(spec.committed)?;
+            let committed = split::committed(spec)?;
             loaded.check(&committed)?;
             if loaded.cut(spec)?.to_json()? != spec.committed {
                 return Err(BenchError::new(
@@ -247,7 +247,7 @@ fn run_benchmark(
     };
 
     let loaded = dataset::load(dataset, &paths)?;
-    let committed = SplitFile::parse(spec.committed)?;
+    let committed = split::committed(spec)?;
     loaded.check(&committed)?;
     let command = match loaded.units {
         Units::LongMemEval(_) => run::COMMAND,
@@ -297,7 +297,8 @@ fn run_benchmark(
 }
 
 /// Appends the held-out run's line before anything runs, so a run that stops part-way is
-/// recorded too, and marks the stamp when failures were read on this split version.
+/// recorded too, and marks the stamp when failures were read on this split version or on one it
+/// was cut inside.
 fn begin_held_out(
     cache: &Path,
     spec: &SplitSpec,
@@ -324,10 +325,21 @@ fn begin_held_out(
         show_failures: stamp.show_failures,
         started_at: stamp.started_at.clone(),
     };
-    let begun = heldout::begin(
+    // Failures read on a version this split was cut inside were read on its held-out units too.
+    let mut earlier = Vec::new();
+    let mut within = spec.within;
+    while let Some(next) = within {
+        earlier.push((
+            next.earlier.version,
+            heldout::marker_path(cache, next.earlier.version),
+        ));
+        within = next.earlier.within;
+    }
+    let begun = heldout::begin_within(
         &text,
         &runs_path,
         &heldout::marker_path(cache, spec.version),
+        &earlier,
         &record,
     )?;
     stamp.after_failures_read = begun.after_failures_read;

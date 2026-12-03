@@ -135,10 +135,26 @@ pub fn begin(
     marker: &Path,
     run: &HeldOutRun,
 ) -> Result<Begun, BenchError> {
+    begin_within(text, path, marker, &[], run)
+}
+
+/// [`begin`] for a split cut inside earlier versions: `earlier` names each of them, by version
+/// and cache marker. Their held-out units hold this split's, so failures read on any of them
+/// were read on this one too, and mark the run.
+pub fn begin_within(
+    text: &str,
+    path: &Path,
+    marker: &Path,
+    earlier: &[(u32, PathBuf)],
+    run: &HeldOutRun,
+) -> Result<Begun, BenchError> {
     let runs = parse(text)?;
     let after_failures_read = run.show_failures
         || failures_read(&runs, &run.dataset, run.split_version)
-        || marker.exists();
+        || marker.exists()
+        || earlier.iter().any(|(version, marker)| {
+            failures_read(&runs, &run.dataset, *version) || marker.exists()
+        });
     append(path, run)?;
     let line = line(run)?;
     if run.show_failures {

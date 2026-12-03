@@ -229,3 +229,58 @@ fn begin_appends_first_and_says_when_failures_were_read() {
     assert!(heldout::begin("not json\n", &path, &no_marker, &later).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
+
+/// A split cut inside an earlier version holds a subset of that version's held-out units, so
+/// failures read on the earlier version mark every run on the later one, by the committed line
+/// or by the earlier version's marker, and failures read on another dataset do not.
+#[test]
+fn failures_read_on_the_version_a_split_was_cut_inside_mark_its_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("held-out-runs.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let v1_marker = dir.path().join("cache/held-out-failures-read.v1");
+    let v2_marker = dir.path().join("cache/held-out-failures-read.v2");
+    let earlier = [(1, v1_marker.clone())];
+
+    // Version 1's held-out side was run with its failures shown.
+    let shown = run(&"1".repeat(40), true);
+    heldout::begin("", &path, &v1_marker, &shown).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+
+    let v2 = HeldOutRun {
+        split_version: 2,
+        ..run(&"2".repeat(40), false)
+    };
+    // By the committed line, with no marker left in the cache.
+    std::fs::remove_file(&v1_marker).unwrap();
+    assert!(
+        heldout::begin_within(&text, &path, &v2_marker, &earlier, &v2)
+            .unwrap()
+            .after_failures_read
+    );
+    // By version 1's marker alone, before its line is committed.
+    std::fs::write(&v1_marker, "").unwrap();
+    assert!(
+        heldout::begin_within("", &path, &v2_marker, &earlier, &v2)
+            .unwrap()
+            .after_failures_read
+    );
+    // Without the earlier version named, the same run is not marked: `begin` checks only its own.
+    std::fs::remove_file(&v1_marker).unwrap();
+    assert!(
+        !heldout::begin(&text, &path, &v2_marker, &v2)
+            .unwrap()
+            .after_failures_read
+    );
+    // Failures shown on another dataset's version 1 do not mark it.
+    let other = HeldOutRun {
+        dataset: "paws-wiki".to_owned(),
+        ..run(&"3".repeat(40), true)
+    };
+    let other_text = heldout::line(&other).unwrap();
+    assert!(
+        !heldout::begin_within(&other_text, &path, &v2_marker, &earlier, &v2)
+            .unwrap()
+            .after_failures_read
+    );
+}
