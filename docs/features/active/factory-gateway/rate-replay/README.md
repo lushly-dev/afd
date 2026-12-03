@@ -13,6 +13,11 @@ replay. GraphQL was computed during it and read live after the gateway's update 
 | `replay.py` | Replays one hour of `demand.py`'s output through the deployed gateway with four callers. It reads the App's REST budget from `gateway-status` before and after |
 | `gw.py` | Calls the gateway's owner route through its CLI, as the [runbook](../../../../operations/factory-gateway.md#check-it) does |
 
+`lushly_requests.py` came later and is not part of that replay. It counts the GitHub requests
+Lushly's merge lane made per merge, before and after it moved onto the gateway, for G1's exit
+([STATUS.md](../STATUS.md), the 2026-12-03 entry). Its own header says how to run it and what it
+leaves out.
+
 To run them again, from the repository root on the gateway host, with
 `FACTORY_GATEWAY_URL` set ([where callers keep it](../../../../operations/factory-gateway.md#where-callers-keep-the-address)):
 
