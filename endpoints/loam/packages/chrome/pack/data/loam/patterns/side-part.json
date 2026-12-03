@@ -1,0 +1,153 @@
+{
+	"avoidWhen": [
+		{
+			"id": "side-part.avoid-when",
+			"text": "Avoid for output that belongs below main, or for a question the person must answer first."
+		}
+	],
+	"customize": [
+		{
+			"id": "side-part.content",
+			"text": "The name, the width and what the body holds are the app's."
+		}
+	],
+	"facets": {
+		"behavior": [
+			"closable"
+		],
+		"purpose": [
+			"navigation",
+			"properties"
+		],
+		"structure": [
+			"part"
+		]
+	},
+	"format": 2,
+	"gates": {
+		"close": {
+			"scenario": [
+				{
+					"action": {
+						"press": "Tab"
+					},
+					"id": "tab"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "close"
+					},
+					"id": "has-focus"
+				}
+			],
+			"setup": "empty"
+		},
+		"fits": {
+			"scenario": [
+				{
+					"expect": {
+						"layout": {
+							"noOuterMargin": true,
+							"noOverflow": true
+						},
+						"target": "part"
+					},
+					"id": "fits"
+				}
+			],
+			"setup": "empty"
+		},
+		"heading": {
+			"scenario": [
+				{
+					"expect": {
+						"a11y": {
+							"level": 2,
+							"name": "Details"
+						},
+						"target": "title"
+					},
+					"id": "level"
+				}
+			],
+			"setup": "empty"
+		},
+		"landmark": {
+			"scenario": [
+				{
+					"expect": {
+						"a11y": {
+							"name": "Details",
+							"role": "complementary"
+						},
+						"target": "part"
+					},
+					"id": "named"
+				}
+			],
+			"setup": "empty"
+		}
+	},
+	"implementations": [
+		{
+			"kind": "copy",
+			"linkage": "copy",
+			"name": "inspector-empty"
+		},
+		{
+			"kind": "copy",
+			"linkage": "copy",
+			"name": "sidebar-empty"
+		}
+	],
+	"keep": [
+		{
+			"gate": "landmark",
+			"id": "side-part.landmark",
+			"text": "The part is a complementary landmark with a name of its own."
+		},
+		{
+			"gate": "heading",
+			"id": "side-part.heading",
+			"text": "A level 2 heading inside the part carries the same name."
+		},
+		{
+			"gate": "close",
+			"id": "side-part.close",
+			"text": "Tab reaches a button named \"Close\" and the part's name."
+		},
+		{
+			"gate": "fits",
+			"id": "side-part.fits",
+			"text": "The part stays inside the space it is given and adds no outer margin."
+		}
+	],
+	"pattern": "side-part",
+	"scope": "composition",
+	"setups": {
+		"empty": {
+			"targets": {
+				"close": {
+					"name": "Close details",
+					"role": "button"
+				},
+				"part": {
+					"role": "complementary"
+				},
+				"title": {
+					"role": "heading"
+				}
+			},
+			"text": "Mount an open side part named \"Details\", with a level 2 heading \"Details\", a button \"Close details\" that is the first thing Tab reaches, and one sentence saying what will appear there."
+		}
+	},
+	"status": "preview",
+	"summary": "A part beside main that a person can open, name and close, with one sentence while it is empty.",
+	"useWhen": [
+		{
+			"id": "side-part.use-when",
+			"text": "Use for an app's navigation or for the properties of what is selected, beside main."
+		}
+	]
+}

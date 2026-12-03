@@ -1,0 +1,43 @@
+{
+	"css": "",
+	"dependencies": [
+		"loam-status-action",
+		"loam-status-item",
+		"loam-statusbar"
+	],
+	"fingerprint": "sha256:f7696fa50468e5d32c6a801b4414571ced5835ee6b55ef916ee825c4120038a6",
+	"format": 2,
+	"html": "<loam-statusbar aria-label=\"Status\" role=\"contentinfo\"><loam-status-item label slot=\"start\">Signed in as person</loam-status-item><loam-status-action command=\"counter-add\" label=\"Total\" slot=\"end\">3</loam-status-action></loam-statusbar>\n",
+	"keep": [
+		{
+			"basis": "verified",
+			"id": "status-bar.landmark"
+		},
+		{
+			"basis": "verified",
+			"id": "status-bar.action-named"
+		},
+		{
+			"basis": "verified",
+			"id": "status-bar.action-focus"
+		},
+		{
+			"basis": "verified",
+			"id": "status-bar.action-size"
+		},
+		{
+			"basis": "verified",
+			"id": "status-bar.fits"
+		}
+	],
+	"name": "with-action",
+	"origin": {
+		"id": "statusbar-action"
+	},
+	"pattern": "status-bar",
+	"revision": "sha256:ccedb02fc9029b3f8803d629c8c415668f9e3eccd2d4694c550e41f447606107",
+	"setup": "items",
+	"status": "stable",
+	"themeStylesheet": "@lushly-dev/loam-theme/loam-theme.css",
+	"tokens": []
+}

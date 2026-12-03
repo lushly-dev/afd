@@ -55,10 +55,30 @@
 			"exportName": "Sidebar"
 		},
 		{
+			"id": "sidebar-empty",
+			"title": "Loam/Chrome/SidebarEmpty",
+			"module": "./chrome.specimens.ts",
+			"exportName": "SidebarEmpty",
+			"patternSetup": {
+				"pattern": "side-part",
+				"setup": "empty"
+			}
+		},
+		{
 			"id": "inspector",
 			"title": "Loam/Chrome/Inspector",
 			"module": "./chrome.specimens.ts",
 			"exportName": "Inspector"
+		},
+		{
+			"id": "inspector-empty",
+			"title": "Loam/Chrome/InspectorEmpty",
+			"module": "./chrome.specimens.ts",
+			"exportName": "InspectorEmpty",
+			"patternSetup": {
+				"pattern": "side-part",
+				"setup": "empty"
+			}
 		},
 		{
 			"id": "inspector-overlay",
@@ -89,6 +109,16 @@
 			"title": "Loam/Chrome/Statusbar",
 			"module": "./chrome.specimens.ts",
 			"exportName": "Statusbar"
+		},
+		{
+			"id": "statusbar-action",
+			"title": "Loam/Chrome/StatusbarAction",
+			"module": "./chrome.specimens.ts",
+			"exportName": "StatusbarAction",
+			"patternSetup": {
+				"pattern": "status-bar",
+				"setup": "items"
+			}
 		},
 		{
 			"id": "resize-handle",
@@ -346,7 +376,11 @@
 			"id": "app-notice-embedded",
 			"title": "Loam/Apps/NoticeEmbedded",
 			"module": "./apps.specimens.ts",
-			"exportName": "NoticeEmbedded"
+			"exportName": "NoticeEmbedded",
+			"patternSetup": {
+				"pattern": "app-notice",
+				"setup": "refused"
+			}
 		},
 		{
 			"id": "app-notice-embedded-compact",
@@ -882,5 +916,18 @@
 			"module": "./settings.specimens.ts",
 			"exportName": "SettingsConfirmation"
 		}
-	]
+	],
+	"patterns": ["./patterns/*/pattern.json"],
+	"pack": {
+		"library": "loam",
+		"title": "Loam chrome",
+		"prefix": "loam-",
+		"directory": "../pack",
+		"package": "../package.json",
+		"dependencies": ["@lushly-dev/violet-elements"],
+		"localElements": {
+			"manifest": "./custom-elements.json"
+		},
+		"themeStylesheet": "@lushly-dev/loam-theme/loam-theme.css"
+	}
 }

@@ -5,7 +5,16 @@
  */
 
 import type { SpecimenDefinition } from '@lushly-dev/specimen';
-import { type Density, mediaKernel, shellFixture, themePart, until } from './support.js';
+import {
+	type Density,
+	mediaKernel,
+	registerForCopies,
+	shellFixture,
+	themePart,
+	until,
+} from './support.js';
+
+await registerForCopies();
 
 const allOpen = [
 	{ interface: 'palette', name: 'layout-set', input: { inspector: { open: true } } },
@@ -99,6 +108,15 @@ export const TitlebarSignedIn = part(
 );
 export const Rail = part('loam-rail', () => {}, { inline: 'auto', block: '320px' });
 export const Tabbar = part('loam-tabbar', () => {}, { inline: '390px', block: 'auto' });
+/** The part at its content's height, with nothing around it to fill: the `side-part` pattern's setup. */
+export const SidebarEmpty = part(
+	'loam-sidebar',
+	(element) => {
+		element.setAttribute('heading', 'Details');
+		element.append(emptyState("The active app's navigation will appear here."));
+	},
+	{ inline: '260px', block: 'auto' }
+);
 export const Sidebar = part(
 	'loam-sidebar',
 	(element) => {
@@ -106,6 +124,15 @@ export const Sidebar = part(
 		element.append(emptyState("The active app's navigation will appear here."));
 	},
 	{ inline: '260px', block: '480px' }
+);
+/** The part at its content's height, with nothing around it to fill: the `side-part` pattern's setup. */
+export const InspectorEmpty = part(
+	'loam-inspector',
+	(element) => {
+		element.setAttribute('heading', 'Details');
+		element.append(emptyState('Properties of the selection will appear here.'));
+	},
+	{ inline: '300px', block: 'auto' }
 );
 export const Inspector = part(
 	'loam-inspector',
@@ -150,6 +177,22 @@ export const Statusbar = part(
 		seq.setAttribute('label', 'Journal');
 		seq.textContent = '42';
 		element.append(actor, seq);
+	},
+	{ inline: '960px', block: 'auto' }
+);
+/** A status bar with an item that runs a command: the `status-bar` pattern's setup. */
+export const StatusbarAction = part(
+	'loam-statusbar',
+	(element) => {
+		const actor = document.createElement('loam-status-item');
+		actor.slot = 'start';
+		actor.textContent = 'Signed in as person';
+		const total = document.createElement('loam-status-action');
+		total.slot = 'end';
+		total.setAttribute('label', 'Total');
+		total.setAttribute('command', 'counter-add');
+		total.textContent = '3';
+		element.append(actor, total);
 	},
 	{ inline: '960px', block: 'auto' }
 );

@@ -1,0 +1,171 @@
+{
+	"avoidWhen": [
+		{
+			"id": "status-bar.avoid-when",
+			"text": "Avoid for a message that needs an answer, or one that should be announced when it changes."
+		}
+	],
+	"customize": [
+		{
+			"id": "status-bar.items",
+			"text": "Which items show, their order and the side each sits on are the app's."
+		}
+	],
+	"facets": {
+		"behavior": [
+			"command"
+		],
+		"purpose": [
+			"status"
+		],
+		"structure": [
+			"bar"
+		]
+	},
+	"format": 2,
+	"gates": {
+		"action-focus": {
+			"scenario": [
+				{
+					"action": {
+						"press": "Tab"
+					},
+					"id": "tab"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "action"
+					},
+					"id": "has-focus"
+				}
+			],
+			"setup": "items"
+		},
+		"action-named": {
+			"scenario": [
+				{
+					"expect": {
+						"a11y": {
+							"nameContains": "Total"
+						},
+						"target": "action"
+					},
+					"id": "label"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"nameContains": "3"
+						},
+						"target": "action"
+					},
+					"id": "value"
+				}
+			],
+			"setup": "items"
+		},
+		"action-size": {
+			"scenario": [
+				{
+					"expect": {
+						"layout": {
+							"minHeight": 24,
+							"minWidth": 24
+						},
+						"target": "action"
+					},
+					"id": "target-size"
+				}
+			],
+			"setup": "items"
+		},
+		"fits": {
+			"scenario": [
+				{
+					"expect": {
+						"layout": {
+							"noOuterMargin": true,
+							"noOverflow": true
+						},
+						"target": "bar"
+					},
+					"id": "fits"
+				}
+			],
+			"setup": "items"
+		},
+		"landmark": {
+			"scenario": [
+				{
+					"expect": {
+						"a11y": {
+							"nameNonEmpty": true,
+							"role": "contentinfo"
+						},
+						"target": "bar"
+					},
+					"id": "named"
+				}
+			],
+			"setup": "items"
+		}
+	},
+	"implementations": [
+		{
+			"kind": "copy",
+			"linkage": "copy",
+			"name": "with-action"
+		}
+	],
+	"keep": [
+		{
+			"gate": "landmark",
+			"id": "status-bar.landmark",
+			"text": "The bar is a contentinfo landmark with a name."
+		},
+		{
+			"gate": "action-named",
+			"id": "status-bar.action-named",
+			"text": "An item that runs a command is a button named by its label and its value."
+		},
+		{
+			"gate": "action-focus",
+			"id": "status-bar.action-focus",
+			"text": "Tab reaches an item that runs a command."
+		},
+		{
+			"gate": "action-size",
+			"id": "status-bar.action-size",
+			"text": "An item that runs a command is at least 24 by 24 px."
+		},
+		{
+			"gate": "fits",
+			"id": "status-bar.fits",
+			"text": "The bar fits its width, with no overflow and no outer margin."
+		}
+	],
+	"pattern": "status-bar",
+	"scope": "composition",
+	"setups": {
+		"items": {
+			"targets": {
+				"action": {
+					"role": "button"
+				},
+				"bar": {
+					"role": "contentinfo"
+				}
+			},
+			"text": "Mount a status bar with a plain item and one that runs a command, labelled \"Total\" with the value 3."
+		}
+	},
+	"status": "preview",
+	"summary": "One line of facts about the session along the bottom edge, some of which run a command.",
+	"useWhen": [
+		{
+			"id": "status-bar.use-when",
+			"text": "Use for short facts a person checks at a glance, such as who is signed in or a count."
+		}
+	]
+}

@@ -1,0 +1,33 @@
+{
+	"css": "",
+	"dependencies": [
+		"loam-notice"
+	],
+	"fingerprint": "sha256:f19d31d1dc17d89899f950c7fd1e7fbe8caf52f7ee8087d2ca84a313f910975d",
+	"format": 2,
+	"html": "<loam-notice embedded heading=\"Hello\" message=\"The manifest declares the unknown surface tray.\" suggestion=\"Use one of the surfaces of the catalog.\"></loam-notice>\n",
+	"keep": [
+		{
+			"basis": "verified",
+			"id": "app-notice.region"
+		},
+		{
+			"basis": "verified",
+			"id": "app-notice.heading"
+		},
+		{
+			"basis": "verified",
+			"id": "app-notice.narrow"
+		}
+	],
+	"name": "embedded",
+	"origin": {
+		"id": "app-notice-embedded"
+	},
+	"pattern": "app-notice",
+	"revision": "sha256:f9640d6768b094eac59511fd0cc77dcabb5ae4a0d39de336db054315ea0cbcf0",
+	"setup": "refused",
+	"status": "stable",
+	"themeStylesheet": "@lushly-dev/loam-theme/loam-theme.css",
+	"tokens": []
+}

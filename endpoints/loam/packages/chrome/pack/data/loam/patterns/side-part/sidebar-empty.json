@@ -1,0 +1,38 @@
+{
+	"css": "",
+	"dependencies": [
+		"loam-empty-state",
+		"loam-sidebar"
+	],
+	"fingerprint": "sha256:ba58b599d95190ceae9f7c81b6faed1c6f9e0379e4edb774fb3d8272e94aabab",
+	"format": 2,
+	"html": "<loam-sidebar aria-label=\"Details\" heading=\"Details\" mode=\"inline\" role=\"complementary\"><loam-empty-state message=\"The active app's navigation will appear here.\"></loam-empty-state></loam-sidebar>\n",
+	"keep": [
+		{
+			"basis": "verified",
+			"id": "side-part.landmark"
+		},
+		{
+			"basis": "verified",
+			"id": "side-part.heading"
+		},
+		{
+			"basis": "verified",
+			"id": "side-part.close"
+		},
+		{
+			"basis": "verified",
+			"id": "side-part.fits"
+		}
+	],
+	"name": "sidebar-empty",
+	"origin": {
+		"id": "sidebar-empty"
+	},
+	"pattern": "side-part",
+	"revision": "sha256:2ecc0201b089b8539bd000b63694c0edf27e0fa7059dfa6f74afa133ea734903",
+	"setup": "empty",
+	"status": "stable",
+	"themeStylesheet": "@lushly-dev/loam-theme/loam-theme.css",
+	"tokens": []
+}

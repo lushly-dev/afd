@@ -65,6 +65,14 @@ Under items 2 and 3, from phase 2's step 10:
 - [ ] Icons set `icon`, register each icon they use, are `decorative` inside
       a named control, and take a `label` when they stand alone.
 
+## When a pattern covers it
+
+- [ ] A changed attribute, slot or event of an element in
+      `packages/chrome/specimens/custom-elements.json` is changed there too, and
+      the stale copies and the pack are written again: `specimen pattern-save
+      --refresh-stale`, then `specimen pack`
+      ([how](../../../../endpoints/loam/docs/design.md#patterns-and-saved-copies)).
+
 ## Commands
 
 ```sh

@@ -1,0 +1,111 @@
+{
+	"pattern": "app-notice",
+	"summary": "Main's explanation when an app was refused or failed: what happened, why, and what to do next.",
+	"status": "preview",
+	"scope": "composition",
+	"facets": {
+		"purpose": ["error", "recovery"],
+		"structure": ["page"]
+	},
+	"useWhen": [
+		{
+			"id": "app-notice.use-when",
+			"text": "Use in main in place of an app that cannot show at all."
+		}
+	],
+	"avoidWhen": [
+		{
+			"id": "app-notice.avoid-when",
+			"text": "Avoid when the app still works and one action failed: say so beside that action."
+		}
+	],
+	"keep": [
+		{
+			"id": "app-notice.region",
+			"text": "The notice is a region named by its heading.",
+			"gate": "region"
+		},
+		{
+			"id": "app-notice.heading",
+			"text": "Its heading is level 1, since it stands where the app's own would.",
+			"gate": "heading"
+		},
+		{
+			"id": "app-notice.narrow",
+			"text": "It fits a 390 px viewport, with no overflow and no outer margin.",
+			"gate": "narrow"
+		}
+	],
+	"customize": [
+		{
+			"id": "app-notice.words",
+			"text": "The heading names the app, the message the cause, and the suggestion the next step."
+		}
+	],
+	"setups": {
+		"refused": {
+			"text": "Mount the notice headed \"Hello\" with a message that says why and a suggestion that says what to do.",
+			"targets": {
+				"notice": {
+					"role": "region"
+				},
+				"title": {
+					"role": "heading"
+				}
+			}
+		}
+	},
+	"gates": {
+		"region": {
+			"setup": "refused",
+			"scenario": [
+				{
+					"id": "named",
+					"expect": {
+						"target": "notice",
+						"a11y": {
+							"role": "region",
+							"name": "Hello"
+						}
+					}
+				}
+			]
+		},
+		"heading": {
+			"setup": "refused",
+			"scenario": [
+				{
+					"id": "level",
+					"expect": {
+						"target": "title",
+						"a11y": {
+							"level": 1,
+							"name": "Hello"
+						}
+					}
+				}
+			]
+		},
+		"narrow": {
+			"setup": "refused",
+			"context": {
+				"viewport": {
+					"width": 390,
+					"height": 844
+				}
+			},
+			"scenario": [
+				{
+					"id": "fits",
+					"expect": {
+						"target": "notice",
+						"layout": {
+							"noOverflow": true,
+							"noOuterMargin": true
+						}
+					}
+				}
+			]
+		}
+	}
+}

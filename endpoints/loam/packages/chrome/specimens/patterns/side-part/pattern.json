@@ -1,0 +1,133 @@
+{
+	"pattern": "side-part",
+	"summary": "A part beside main that a person can open, name and close, with one sentence while it is empty.",
+	"status": "preview",
+	"scope": "composition",
+	"facets": {
+		"behavior": ["closable"],
+		"purpose": ["navigation", "properties"],
+		"structure": ["part"]
+	},
+	"useWhen": [
+		{
+			"id": "side-part.use-when",
+			"text": "Use for an app's navigation or for the properties of what is selected, beside main."
+		}
+	],
+	"avoidWhen": [
+		{
+			"id": "side-part.avoid-when",
+			"text": "Avoid for output that belongs below main, or for a question the person must answer first."
+		}
+	],
+	"keep": [
+		{
+			"id": "side-part.landmark",
+			"text": "The part is a complementary landmark with a name of its own.",
+			"gate": "landmark"
+		},
+		{
+			"id": "side-part.heading",
+			"text": "A level 2 heading inside the part carries the same name.",
+			"gate": "heading"
+		},
+		{
+			"id": "side-part.close",
+			"text": "Tab reaches a button named \"Close\" and the part's name.",
+			"gate": "close"
+		},
+		{
+			"id": "side-part.fits",
+			"text": "The part stays inside the space it is given and adds no outer margin.",
+			"gate": "fits"
+		}
+	],
+	"customize": [
+		{
+			"id": "side-part.content",
+			"text": "The name, the width and what the body holds are the app's."
+		}
+	],
+	"setups": {
+		"empty": {
+			"text": "Mount an open side part named \"Details\", with a level 2 heading \"Details\", a button \"Close details\" that is the first thing Tab reaches, and one sentence saying what will appear there.",
+			"targets": {
+				"part": {
+					"role": "complementary"
+				},
+				"title": {
+					"role": "heading"
+				},
+				"close": {
+					"role": "button",
+					"name": "Close details"
+				}
+			}
+		}
+	},
+	"gates": {
+		"landmark": {
+			"setup": "empty",
+			"scenario": [
+				{
+					"id": "named",
+					"expect": {
+						"target": "part",
+						"a11y": {
+							"role": "complementary",
+							"name": "Details"
+						}
+					}
+				}
+			]
+		},
+		"heading": {
+			"setup": "empty",
+			"scenario": [
+				{
+					"id": "level",
+					"expect": {
+						"target": "title",
+						"a11y": {
+							"level": 2,
+							"name": "Details"
+						}
+					}
+				}
+			]
+		},
+		"close": {
+			"setup": "empty",
+			"scenario": [
+				{
+					"id": "tab",
+					"action": {
+						"press": "Tab"
+					}
+				},
+				{
+					"id": "has-focus",
+					"expect": {
+						"target": "close",
+						"focus": true
+					}
+				}
+			]
+		},
+		"fits": {
+			"setup": "empty",
+			"scenario": [
+				{
+					"id": "fits",
+					"expect": {
+						"target": "part",
+						"layout": {
+							"noOverflow": true,
+							"noOuterMargin": true
+						}
+					}
+				}
+			]
+		}
+	}
+}

@@ -1,0 +1,22 @@
+{
+	"dependencies": [
+		"loam-empty-state",
+		"loam-sidebar"
+	],
+	"editedInPlace": false,
+	"fingerprint": "sha256:ba58b599d95190ceae9f7c81b6faed1c6f9e0379e4edb774fb3d8272e94aabab",
+	"name": "sidebar-empty",
+	"origin": {
+		"id": "sidebar-empty",
+		"target": {
+			"role": "complementary"
+		}
+	},
+	"pattern": "side-part",
+	"revision": "sha256:2ecc0201b089b8539bd000b63694c0edf27e0fa7059dfa6f74afa133ea734903",
+	"setup": "empty",
+	"status": "complete",
+	"stripped": [],
+	"themeStylesheet": "@lushly-dev/loam-theme/loam-theme.css",
+	"tokens": []
+}

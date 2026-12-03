@@ -1,0 +1,22 @@
+{
+	"dependencies": [
+		"loam-empty-state",
+		"loam-inspector"
+	],
+	"editedInPlace": false,
+	"fingerprint": "sha256:9931da3b9bd8920f26b6a5a799e8d848901446d3b5206f3185a30af0ee056f06",
+	"name": "inspector-empty",
+	"origin": {
+		"id": "inspector-empty",
+		"target": {
+			"role": "complementary"
+		}
+	},
+	"pattern": "side-part",
+	"revision": "sha256:d93316b7a1b35e438d3c049a407fa1af239def42f55377ca1eb1d8509264d480",
+	"setup": "empty",
+	"status": "complete",
+	"stripped": [],
+	"themeStylesheet": "@lushly-dev/loam-theme/loam-theme.css",
+	"tokens": []
+}

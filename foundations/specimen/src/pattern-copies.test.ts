@@ -22,6 +22,7 @@ import {
 	boundDataHosts,
 	climbToHost,
 	compareRemount,
+	copyTheme,
 	cssRuleKeys,
 	lostHandlers,
 	regionContainer,
@@ -248,6 +249,38 @@ describe('remount comparison', () => {
 			differences: [],
 			differing: [],
 		});
+	});
+
+	it('compares no place for an element without a box, such as a slot', () => {
+		const region = (at: number, slot: { width: number; height: number }) =>
+			new Map([
+				['', element('root/x-bar:1', 'x-bar', { x: at, y: at, width: 100, height: 24 })],
+				['/shadow/slot:1', element('root/x-bar:1/shadow/slot:1', 'slot', { x: 0, y: 0, ...slot })],
+			]);
+		const none = { width: 0, height: 0 };
+		expect(compareRemount(region(40, none), region(0, none), []).differences).toEqual([]);
+		expect(
+			compareRemount(region(0, none), region(0, { width: 9, height: 9 }), []).differences
+		).toEqual(['/shadow/slot:1: box 0x0 became 9x9']);
+	});
+
+	it('compares the place of a 0x0 element that has one, since it can paint there', () => {
+		const badge = (x: number) =>
+			new Map([
+				['', element('root/x-bar:1', 'x-bar', { x: 0, y: 0, width: 100, height: 24 })],
+				['/span:1', element('root/x-bar:1/span:1', 'span', { x, y: 0, width: 0, height: 0 })],
+			]);
+		expect(compareRemount(badge(90), badge(90), []).differences).toEqual([]);
+		expect(compareRemount(badge(90), badge(400), []).differences).toEqual([
+			'/span:1: box 0x0 became 0x0',
+		]);
+	});
+
+	it('names the theme for custom elements, whose shadow styles no saved token shows', () => {
+		expect(copyTheme('theme.css', [], ['x-bar'])).toBe('theme.css');
+		expect(copyTheme('theme.css', ['--ink'], [])).toBe('theme.css');
+		expect(copyTheme('theme.css', [], [])).toBeUndefined();
+		expect(copyTheme(undefined, ['--ink'], ['x-bar'])).toBeUndefined();
 	});
 
 	it('reports missing, changed, renamed and extra elements', () => {
