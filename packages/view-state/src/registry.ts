@@ -29,7 +29,7 @@ function cloneRecord<T>(value: T, seen: WeakMap<object, unknown>): T {
 	if (existing !== undefined) return existing as T;
 
 	if (value instanceof Date) {
-		return new Date(value.getTime()) as T;
+		return new Date(value) as T;
 	}
 	if (Array.isArray(value)) {
 		const copy: unknown[] = [];
@@ -44,6 +44,38 @@ function cloneRecord<T>(value: T, seen: WeakMap<object, unknown>): T {
 		copy[key] = cloneRecord(item, seen);
 	}
 	return copy as T;
+}
+
+function requireHandler(handlers: Map<string, ViewStateHandler>, id: string): ViewStateHandler {
+	const handler = handlers.get(id);
+	if (!handler) {
+		throw new Error(`View state "${id}" is not registered`);
+	}
+	return handler;
+}
+
+function applyWrite(
+	registry: ViewStateRegistry,
+	id: string,
+	handler: ViewStateHandler,
+	write: () => void
+): Record<string, unknown> {
+	const previous = cloneState(handler.get());
+	write();
+	registry.notify(id);
+	return previous;
+}
+
+/** Internal ownership check for `bindViewState`; not part of the public class surface. */
+export function isViewStateHandlerRegistered(
+	registry: ViewStateRegistry,
+	id: string,
+	handler: ViewStateHandler
+): boolean {
+	return (
+		(registry as unknown as { handlers?: Map<string, ViewStateHandler> }).handlers?.get(id) ===
+		handler
+	);
 }
 
 /**
@@ -88,6 +120,15 @@ export class ViewStateRegistry {
 		this.handlers.delete(id);
 	}
 
+	/**
+	 * Schedule persistence for an ID whose state changed directly on the underlying view
+	 * (for example, from a user event on a bound element) without invoking `handler.set`.
+	 */
+	notify(id: string): void {
+		const handler = this.handlers.get(id);
+		if (handler) this.persistence?.schedule(id, cloneState(handler.get()));
+	}
+
 	/** Check if a handler is registered. */
 	has(id: string): boolean {
 		return this.handlers.has(id);
@@ -96,8 +137,7 @@ export class ViewStateRegistry {
 	/** Get current state for an ID. Returns null if not registered. */
 	get(id: string): Record<string, unknown> | null {
 		const handler = this.handlers.get(id);
-		if (!handler) return null;
-		return cloneState(handler.get());
+		return handler ? cloneState(handler.get()) : null;
 	}
 
 	/** Check whether a handler can replace its complete state. */
@@ -107,16 +147,8 @@ export class ViewStateRegistry {
 
 	/** Apply partial state. Returns a detached previous state snapshot. */
 	set(id: string, partial: Partial<Record<string, unknown>>): Record<string, unknown> {
-		const handler = this.handlers.get(id);
-		if (!handler) {
-			throw new Error(`View state "${id}" is not registered`);
-		}
-		const previous = cloneState(handler.get());
-		handler.set(cloneState(partial));
-		if (this.persistence) {
-			this.persistence.schedule(id, cloneState(handler.get()));
-		}
-		return previous;
+		const handler = requireHandler(this.handlers, id);
+		return applyWrite(this, id, handler, () => handler.set(cloneState(partial)));
 	}
 
 	/**
@@ -124,20 +156,11 @@ export class ViewStateRegistry {
 	 * the legacy partial merge operation.
 	 */
 	replace(id: string, state: Record<string, unknown>): Record<string, unknown> {
-		const handler = this.handlers.get(id);
-		if (!handler) {
-			throw new Error(`View state "${id}" is not registered`);
-		}
+		const handler = requireHandler(this.handlers, id);
 		if (!handler.replace) {
 			throw new Error(`View state "${id}" does not support complete replacement`);
 		}
-
-		const previous = cloneState(handler.get());
-		handler.replace(cloneState(state));
-		if (this.persistence) {
-			this.persistence.schedule(id, cloneState(handler.get()));
-		}
-		return previous;
+		return applyWrite(this, id, handler, () => handler.replace?.(cloneState(state)));
 	}
 
 	/** List all registered view states. */
@@ -182,14 +205,12 @@ export class ViewStateRegistry {
 	 * written again by the next flush; with no adapter, none. Never rejects.
 	 */
 	async flush(): Promise<ViewStateFlushResult> {
-		return this.persistence ? this.persistence.flush() : { failed: [] };
+		return this.persistence?.flush() ?? { failed: [] };
 	}
 
 	/** Flush pending writes and clear all handlers. */
 	async destroy(): Promise<void> {
-		if (this.persistence) {
-			await this.persistence.destroy();
-		}
+		await this.persistence?.destroy();
 		this.handlers.clear();
 	}
 

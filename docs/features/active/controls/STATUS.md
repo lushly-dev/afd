@@ -25,8 +25,10 @@ is not, so an agent never has to scan the code to learn what is current.
   [proposal](controls.proposal.md) and [`packages/view-state/scenarios/controls/`](../../../../packages/view-state/scenarios/controls/), with the six decisions of
   the proposal's section 10.
 - **Phase A's contract** is [spec.md](spec.md).
-- **Phase A is built:** the registry and the four commands, in `@lushly-dev/afd-view-state`.
-  The binder and everything after it are not.
+- **Phases A and B are built:** the registry, the four commands, the change notices (`onChange` /
+  `notify`), the native and custom-element binders (`bindControl`, `bindControls`), and the
+  shared view-state binder (`bindViewState`) in `@lushly-dev/afd-view-state`. Phases C and D are
+  not started.
 
 ## Steps
 
@@ -47,9 +49,11 @@ is not, so an agent never has to scan the code to learn what is current.
   `/controls/commands`, with the fourteen scenarios moved beside the code and passing in the
   package's tests through a `controls` fixture adapter.
 
-- **Phase B, the binder** ([#2488](https://github.com/lushly-dev/afd/issues/2488)). Open; queued
-  for the factory on 2026-12-01 as `status:planned` (`execution:integrative`, `risk:medium`)
-  under epic [#3741](https://github.com/lushly-dev/afd/issues/3741).
+- **Phase B, the binder** ([#2488](https://github.com/lushly-dev/afd/issues/2488)). Done
+  2026-12-03, merged in #3946: `bindControl`, `bindControls`, `ControlContract`,
+  `ControlRegistry.onChange` / `notify`, finite-number state validation, and `bindViewState` on a
+  shared element-binding core, verified in unit tests and real Chromium (including React 19
+  controlled inputs).
 
 - **Phase C, the state contract in Specimen and the library**
   ([#2489](https://github.com/lushly-dev/afd/issues/2489)). Not started; waits on phase B.
@@ -59,11 +63,11 @@ is not, so an agent never has to scan the code to learn what is current.
 
 ## What is not done
 
-- **The commands exist with no binder.** `control-list`, `control-set`, `control-restore` and
-  `control-choices` are built in `@lushly-dev/afd-view-state/controls/commands`, over handlers
-  an application writes itself. Nothing makes a handler from an element yet; that is phase B.
-- **Nothing in the design direction is verified.** In particular, that dispatching a control's
-  change event after a write is enough for a framework that controls its inputs.
+- **The component state contract and application measure are not built.** Native controls,
+  contracted custom elements, React 19 controlled inputs, change notices, and `bindViewState`
+  are verified in Chromium (phase B); bringing `violet-elements` to the three-rule contract in
+  Specimen (phase C, #2489) and measuring a model on a real application form (phase D, #2490)
+  remain.
 - **The survey of `violet-elements`' components was sampled, not repeated.** The proposal's
   section 2 marks which lines were read first-hand.
 - **No model has used the commands,** so nothing shows they serve a real form.
@@ -237,6 +241,31 @@ is not, so an agent never has to scan the code to learn what is current.
 - **Doc checks and gates:** `pnpm verify` passed all 28 `check (ci.yml)` steps including
   `doc-lines` and `doc-links` (no packages affected, no path-filtered workflow triggered).
 
+### Phase B's build, 2026-12-03, merged in #3946 (base `0fd9e50d`)
+
+- **The package's unit tests:** `pnpm -F @lushly-dev/afd-view-state exec vitest run --coverage`
+  passes 12 files and 331 tests (93.6% statements, 85.61% branches, 99.28% functions, 95.64%
+  lines), covering `ControlRegistry.onChange`/`notify`, finite-number state validation, empty
+  number inputs, `bindControl`, `bindControls`, `ControlContract`, `bindViewState`, and
+  browser entry isolation (`entry.test.ts`). Emitted declarations were checked with `tsc` under
+  both Node-only (`ES2024`) and DOM (`ES2024,DOM`) libs.
+- **Browser tests in real Chromium:** `node --test packages/view-state/browser/binder.chromium.test.mjs`
+  (wired into `scripts/run-hosted-local.mjs` and `hosted-fixtures.yml`) verifies all six phase B
+  exit criteria in Chromium: native controls and a custom element reach the same listener for
+  both a person and an agent; React 19 controlled inputs (text, number, textarea, select,
+  checkbox, radio, and conditionally mounted inputs) follow `control-set` and `control-restore`;
+  a person's typing and a silent script write each issue a new `rev`; `onChange` carries the
+  caller's actor, `rev`, and `source` (`set`, `restore`, `control`) while never emitting for
+  secrets (even after a show-password toggle); `bindViewState` reads, writes, replaces, and
+  undoes both ways without feedback loops; and unbound controls (and disconnected elements until
+  re-attached) are never listed.
+- **Independent review:** two fresh read-only reviewers on one brief, Gemini 4 Neon (`high`) and
+  Claude Opus 5.5 (`high`), found 5 distinct blockers (solo radio label fallback, latching
+  secret status across show-password toggles, detached-container pruning and re-attach
+  re-binding, `bindControls` initial-scan rollback, and stale unregistered element `notify`)
+  plus 10 improvements and 2 test-coverage gaps; all fixed and all 13 code findings proved red
+  against the reviewed snapshot via `node scripts/findings.mjs prove`.
+
 ## Follow-ups not yet issues
 
 | Date | Raised by | Follow-up | Status |
@@ -244,7 +273,7 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-11-24 | The survey for this proposal | `violet-elements`' `attribute-taxonomy.jsonc` lists `violet-date-range-picker` under `name.usedBy`, and the component has no `name` attribute. Checked first-hand | Fixed in #508's taxonomy check, which removes the entry and fails any such drift in `fast-af.yml` |
 | 2026-11-24 | This proposal | Whether a journal should skip `control-*` commands, whose input is a person's draft, as two recorders skip `auth-*` | Open; the proposal's section 9 |
 | 2026-11-24 | This proposal | The measure in the proposal's section 7: one form filled by a model through these commands, through a workaround and through UI SDK's public benchmark task | Filed as part of [#2490](https://github.com/lushly-dev/afd/issues/2490) |
-| 2026-11-24 | Phase A's review | A read of `NaN` or an infinity, as a value or a limit, is taken as a number and listed as `null`, which the output schema does not allow. Decide it with phase B's binder, which reads an empty number input | Open; for [#2488](https://github.com/lushly-dev/afd/issues/2488) |
+| 2026-11-24 | Phase A's review | A read of `NaN` or an infinity, as a value or a limit, is taken as a number and listed as `null`, which the output schema does not allow. Decide it with phase B's binder, which reads an empty number input | Settled in phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)): `normalizeState` refuses non-finite numbers (`INTERNAL_ERROR`) and empty native number inputs read as `""` (restorable to `""`) |
 
 ## Session log
 
@@ -254,3 +283,4 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-11-24 | The approval and phase A's specification | The owner agreed with all six recommendations and said to proceed with phase A. The proposal moved to `active/`. Its phases were filed as #2487 to #2490 under the epic (then #1385), the later three deferred on the one before, and #2275 was closed as replaced. Phase A's specification pins each command's input, result, checks in order and the words of every refusal, and settles what the proposal left to it: one screen for a registry, a fifth code for a handler that throws, and the five reasons a restore skips. Nothing was built |
 | 2026-11-24 | Phase A | Built `ControlRegistry` and the four `control-*` commands to the specification, in two new entries of `@lushly-dev/afd-view-state`, with no DOM. The scenarios moved to `packages/view-state/scenarios/controls/`, and all fourteen pass in the package's tests through a fixture adapter written there; unit tests cover each line of the specification's exit list. The binder is still phase B's |
 | 2026-12-01 | Epic split and phase B scheduling | By owner decision, split Controls phases B–D ([#2488](https://github.com/lushly-dev/afd/issues/2488)–[#2490](https://github.com/lushly-dev/afd/issues/2490)) out of [#1385](https://github.com/lushly-dev/afd/issues/1385) into dedicated Controls epic [#3741](https://github.com/lushly-dev/afd/issues/3741), detached [#2277](https://github.com/lushly-dev/afd/issues/2277), [#3271](https://github.com/lushly-dev/afd/issues/3271) and [#3273](https://github.com/lushly-dev/afd/issues/3273) as standalone issues, and moved phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)) to `status:planned` (`execution:integrative`, `risk:medium`) in the factory queue; verified via `gh api graphql`, `issue-labels.mjs check`/`dispatch`, and `pnpm verify` |
+| 2026-12-03 | Phase B (#3946) | Built the shared element-binding core (`element-binding.ts`), `bindViewState` + `ViewStateRegistry.notify`, `ControlRegistry.onChange`/`notify`, finite-number state validation, and `bindControl`/`bindControls` for native controls and contracted custom elements in `@lushly-dev/afd-view-state`, with unit tests and real Chromium browser tests (including React 19 controlled inputs) wired into `scripts/run-hosted-local.mjs`; merged in #3946 |

@@ -70,10 +70,15 @@
 		}
 	},
 	"devDependencies": {
+		"@lushly-dev/afd-client": "workspace:*",
 		"@lushly-dev/afd-testing": "workspace:*",
 		"@lushly-dev/local-db": "workspace:*",
 		"@types/node": "^26.6.11",
 		"@vitest/coverage-v8": "^5.1.2",
+		"esbuild": "0.28.2",
+		"playwright": "1.65.1",
+		"react": "^19.3.0",
+		"react-dom": "^19.3.0",
 		"rimraf": "^6.1.4",
 		"typescript": "^7.0.2",
 		"vitest": "^5.1.2",

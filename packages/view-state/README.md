@@ -120,32 +120,43 @@ person typed without having read it. See the
 
 | Entry | Exports |
 | --- | --- |
-| `@lushly-dev/afd-view-state/controls` | `ControlRegistry` and the types (`ControlHandler`, `ControlState`, `Control`, …). It loads no command definition |
+| `@lushly-dev/afd-view-state` | `ViewStateRegistry`, `bindViewState`, and the view-state types |
+| `@lushly-dev/afd-view-state/controls` | `ControlRegistry`, `bindControl`, `bindControls`, `ControlContract`, and the Controls types (`ControlHandler`, `ControlState`, `Control`, `ControlChangeNotice`, …). It loads no command definition |
 | `@lushly-dev/afd-view-state/controls/commands` | `createControlCommands`, its options and result types |
 
-Both are browser-safe, like `/commands`, and neither loads the view-state
-registry.
+Both Controls entries are browser-safe, like `/commands`, and neither loads the
+view-state registry (`bindViewState` and `bindControl` share an internal
+element-binding core).
 
 ```ts
 import { createDirectClient } from '@lushly-dev/afd-client';
 import { createDirectRegistry } from '@lushly-dev/afd-server';
-import { ControlRegistry } from '@lushly-dev/afd-view-state/controls';
+import { bindControls, ControlRegistry } from '@lushly-dev/afd-view-state/controls';
 import { createControlCommands } from '@lushly-dev/afd-view-state/controls/commands';
 
 const controls = new ControlRegistry();
-controls.setScreen({ name: 'Book a workshop seat', command: 'workshop-book' });
+const unbind = bindControls(controls, formElement, {
+  screen: 'Book a workshop seat',
+  command: 'workshop-book',
+  group: 'Booking',
+});
 
-// A handler is synchronous: read says what the control is, write sets its value.
-const unregister = controls.register('attendee-name', {
-  read: () => ({ kind: 'text', label: 'Full name', value: nameInput.value, required: true }),
-  write: (value) => {
-    nameInput.value = String(value);
-  },
+// Mark what the agent filled and clear the mark on person edits or restores.
+// Fires for control-set, control-restore, bound DOM events, and registry.notify();
+// silent script writes without an event still bump `rev` on the next observation.
+controls.onChange(({ id, value, previous, rev, actor, source }) => {
+  // source is 'set', 'restore', or 'control' (direct DOM change)
 });
 
 const registry = createDirectRegistry(createControlCommands(controls));
 const agent = createDirectClient(registry, { actor: { kind: 'agent' } });
 ```
+
+Use `bindControl(controls, element, { id, contract })` to bind a single native
+control or a custom element whose state contract is declared as data
+(`{ kind, property, event, label?, choices? }`), and `bindViewState(registry, id, element, { property, event })`
+from `@lushly-dev/afd-view-state` to bind an element's property and change event
+to a `ViewStateRegistry` id.
 
 | Command | What it does |
 | --- | --- |
@@ -171,9 +182,19 @@ const agent = createDirectClient(registry, { actor: { kind: 'agent' } });
   palette. None goes to MCP or the CLI unless you pass `expose`, which is merged
   over each default: `createControlCommands(controls, { expose: { mcp: true } })`.
 - **Not stored:** the registry persists nothing.
-
-A binder that makes a handler from a form's elements is a later phase; for now
-an application writes its handlers itself.
+- **Native and custom binders:** `bindControls` binds native `input`, `textarea`
+  and `select` controls (grouping radios into a `choice` and multi-checkboxes
+  into `choices`, skipping `type=hidden`, file, button, unlabeled and duplicate
+  inputs; controls hidden from the person via `hidden`, `inert`, `display: none`
+  or closed `<details>` stay bound and list as `hidden: true`), writes via
+  native prototype setters so React controlled inputs follow writes, unbinds
+  elements that leave the document (and re-binds them if re-attached), and
+  accepts a `contracts` map for custom elements. `bindControl` binds one native
+  control, radio/checkbox group, or custom element with a `ControlContract`,
+  validating missing or read-only properties at bind time (and checking event
+  names against `events`/`observedEvents` when the element or its constructor
+  declares one). Secret status is latched for the lifetime of the binding, so
+  toggling `type="password"` to `type="text"` cannot unmark a secret.
 
 ## Persistence
 
@@ -205,6 +226,7 @@ reads `ViewStateRegistryOptions['adapter']` remain compatible.
 |--------|-------------|
 | `register(id, handler)` | Register a view state handler. Throws on duplicate |
 | `unregister(id)` | Remove a handler. No-op if unknown |
+| `notify(id)` | Schedule persistence for an ID whose state changed directly on a bound element without calling `handler.set` |
 | `has(id)` | Check if a handler is registered |
 | `get(id)` | Get current state. Returns `null` if not registered |
 | `set(id, partial)` | Apply partial state, returns a detached previous snapshot |

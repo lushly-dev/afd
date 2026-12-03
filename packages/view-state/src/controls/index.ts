@@ -8,7 +8,26 @@
  * @packageDocumentation
  */
 
-export { ControlRegistry, type ControlRegistryOptions, type ControlScreen } from './registry.js';
+export type { BindableContainer, BindableElement, BindableEvent } from '../element-binding.js';
+export {
+	type BindControlOptions,
+	type BindControlsOptions,
+	bindControl,
+	bindControls,
+	type ControlChoicesSource,
+	type ControlContract,
+	type ControlLabelSource,
+	type SkippedControl,
+} from './bind.js';
+export {
+	type ControlActor,
+	type ControlChangeListener,
+	type ControlChangeNotice,
+	type ControlChangeSource,
+	ControlRegistry,
+	type ControlRegistryOptions,
+	type ControlScreen,
+} from './registry.js';
 export type {
 	Control,
 	ControlChoice,

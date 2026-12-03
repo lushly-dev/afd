@@ -40,6 +40,10 @@ function isText(value: unknown): value is string {
 	return typeof value === 'string';
 }
 
+function isFiniteNumber(value: unknown): value is number {
+	return typeof value === 'number' && Number.isFinite(value);
+}
+
 /** Whether every item of a list passes, a gap in it among them: `every` alone skips gaps. */
 function everyItem(list: unknown[], test: (item: unknown) => boolean): boolean {
 	return Array.from(list).every(test);
@@ -61,7 +65,7 @@ function stateFault(read: unknown): string | undefined {
 	if (!KINDS.includes(state.kind)) return 'its kind is not one a control has';
 	if (!isText(state.label)) return 'its label is not text';
 	const { value } = state;
-	const scalar = isText(value) || typeof value === 'number' || typeof value === 'boolean';
+	const scalar = isText(value) || isFiniteNumber(value) || typeof value === 'boolean';
 	if (!scalar && !(Array.isArray(value) && everyItem(value, isText))) {
 		return 'its value is not text, a number, true or false, or a list of text';
 	}
@@ -69,7 +73,7 @@ function stateFault(read: unknown): string | undefined {
 		if (state[field] !== undefined && !isText(state[field])) return `its ${field} is not text`;
 	}
 	for (const field of NUMBERS) {
-		if (state[field] !== undefined && typeof state[field] !== 'number') {
+		if (state[field] !== undefined && !isFiniteNumber(state[field])) {
 			return `its ${field} is not a number`;
 		}
 	}

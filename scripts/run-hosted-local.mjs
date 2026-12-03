@@ -45,6 +45,11 @@ const steps = [
 		'packages/server',
 		['--test', 'browser/direct.chromium.test.mjs'],
 	],
+	[
+		'Controls and view-state element binders in Chromium (native, custom, React 19)',
+		'packages/view-state',
+		['--test', 'browser/binder.chromium.test.mjs'],
+	],
 ];
 
 for (const [name, directory, args] of steps) {

@@ -15,7 +15,9 @@
  * @module @lushly-dev/afd-view-state
  */
 
-// Registry
+// Registry and element binder
+export { type BindViewStateOptions, bindViewState } from './bind.js';
+export type { BindableElement, BindableEvent } from './element-binding.js';
 export { ViewStateRegistry } from './registry.js';
 // Types
 export type {
