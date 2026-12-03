@@ -242,3 +242,146 @@ export function fileCases(reviewed, current) {
 		? { cases }
 		: { reason: 'the test file adds or changes no case at its top level' };
 }
+
+/**
+ * The integration test target a crate's file under `tests/` belongs to (lushly-dev/afd#3910):
+ * `{ target, source, module }`, with the target's name, the source cargo names its binary by
+ * (`Running tests/it/main.rs`) and the module path of the file within it. `tests/a.rs` and
+ * `tests/it/main.rs` are targets of their own, at its root; `tests/it/check.rs` is module `check` of
+ * `tests/it/main.rs`, and `tests/it/a/b.rs` (or `a/b/mod.rs`) is `a::b`. Null for a file of a folder
+ * with no `main.rs` (a helper module), or a path that is not a module.
+ */
+export function integrationTarget(relative, hasMain) {
+	// A target's name reaches a shell command (`--test <target>`): only cargo's own characters.
+	const single = /^tests\/([\w-]+)\.rs$/.exec(relative);
+	if (single) return { target: single[1], source: relative, module: '' };
+	const nested = /^tests\/([\w-]+)\/(.+)\.rs$/.exec(relative);
+	if (!nested) return null;
+	const [, target, inner] = nested;
+	const source = `tests/${target}/main.rs`;
+	if (!hasMain(source)) return null;
+	if (inner === 'main') return { target, source, module: '' };
+	const parts = inner.split('/');
+	if (parts.at(-1) === 'mod') parts.pop();
+	if (parts.length === 0 || parts.some((part) => !/^[A-Za-z_]\w*$/.test(part))) return null;
+	return { target, source, module: parts.join('::') };
+}
+
+/** The `[package]` name in a Cargo.toml, or null (also for a name cargo would refuse). */
+export function packageName(manifest) {
+	const name = /^\[package\][^[]*?^name\s*=\s*"([^"]+)"/m.exec(manifest ?? '')?.[1] ?? null;
+	// It reaches a shell command (`-p <name>`).
+	return name && /^[A-Za-z0-9_-]+$/.test(name) ? name : null;
+}
+
+/**
+ * The modules a Rust file declares as files of their own (`mod name;`, with or without
+ * `#[path]`): their cases are those files', not this one's, though their names start with its path.
+ */
+export function externalModules(source) {
+	if (!source) return [];
+	return [
+		...blank(source).matchAll(
+			/(?:^|[;{}\]\s])\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;/g
+		),
+	].map((match) => match[1]);
+}
+
+/**
+ * Whether a reader's cargo name (`<binary> <source>: <case>`) is a case of an integration target's
+ * file: its module's own or an inline module's (`check::tests::x`), not a module the file keeps in
+ * a file of its own (`externals`).
+ */
+export function targetOwns(name, { target, source, module, externals = [] }) {
+	const parsed = /^(\S+) (\S+\.rs): (.*)$/s.exec(name);
+	if (!parsed) return false;
+	const [, binary, from, testCase] = parsed;
+	if (from !== source || binary.replaceAll('-', '_') !== target.replaceAll('-', '_')) return false;
+	const within =
+		module === ''
+			? testCase
+			: testCase.startsWith(`${module}::`)
+				? testCase.slice(module.length + 2)
+				: null;
+	if (within === null) return false;
+	const parts = within.split('::');
+	return parts.length === 1 || !externals.includes(parts[0]);
+}
+
+const PACKAGE_FLAGS = new Set(['-p', '--package', '--exclude']);
+// Flags that pick targets other than integration tests; the last three take a name.
+const OTHER_TARGETS = new Set(['--lib', '--doc', '--bins', '--examples', '--benches']);
+const NAMED_TARGETS = new Set(['--bin', '--example', '--bench']);
+
+/**
+ * A `cargo test` step narrowed to one package's integration targets, so its output names only that
+ * crate's cases (a workspace's crates often share `tests/it/main.rs`) and it runs in a minute, not a
+ * workspace's time: `{ shell, narrowed }`, `{ shell, narrowed: false }` where it cannot be narrowed
+ * safely (its cases may then be another crate's), or null when the step never runs these targets.
+ * `filters` go after `--` when the step names none of its own.
+ */
+export function narrowCargo(shell, { pkg, targets, filters = [], crateIsCwd = false }) {
+	if (!/^cargo\s+test\b/.test(shell)) return { shell, narrowed: false };
+	const split = shell.search(/\s--(?:\s|$)/);
+	const head = (split === -1 ? shell : shell.slice(0, split)).trim().split(/\s+/);
+	const tail =
+		split === -1
+			? ''
+			: shell
+					.slice(split)
+					.trim()
+					.replace(/^--\s*/, '');
+	const packages = [];
+	const excluded = [];
+	const tests = [];
+	let workspace = false;
+	let features = false;
+	let others = false;
+	let allTests = false;
+	const kept = [];
+	for (let i = 2; i < head.length; i++) {
+		const word = head[i];
+		const [flag, inline] =
+			word.startsWith('--') && word.includes('=') ? word.split(/=(.*)/s) : [word];
+		const value = () => inline ?? head[++i];
+		if (flag === '--workspace' || flag === '--all') workspace = true;
+		else if (PACKAGE_FLAGS.has(flag)) (flag === '--exclude' ? excluded : packages).push(value());
+		else if (flag === '--test') tests.push(value());
+		else if (NAMED_TARGETS.has(flag)) {
+			value();
+			others = true;
+		} else if (OTHER_TARGETS.has(flag)) others = true;
+		else if (flag === '--tests' || flag === '--all-targets') allTests = true;
+		else {
+			if (/^(?:-F|--features|--all-features)$/.test(flag)) features = true;
+			kept.push(word);
+		}
+	}
+	if (tests.length && !targets.some((target) => tests.includes(target))) return null;
+	// A step of the library, binaries or examples alone runs no integration test.
+	if (others && !tests.length && !allTests) return null;
+	const selected = workspace
+		? !excluded.includes(pkg)
+		: packages.length
+			? packages.includes(pkg)
+			: null;
+	if (selected === false) return null;
+	// No package named: the step runs the folder's own package, or a workspace's default members.
+	if (selected === null && !crateIsCwd) return { shell, narrowed: false };
+	// A feature named for other packages may not be this one's.
+	if (features && !(packages.length === 1 && packages[0] === pkg) && !(selected === null))
+		return { shell, narrowed: false };
+	const runs = tests.length ? targets.filter((target) => tests.includes(target)) : targets;
+	const words = [
+		'cargo',
+		'test',
+		...kept,
+		'-p',
+		pkg,
+		...runs.flatMap((target) => ['--test', target]),
+	];
+	// The step's own filters stand; its harness's flags alone (`--test-threads=1`) filter nothing.
+	const names = tail.split(/\s+/).some((word) => word && !word.startsWith('-'));
+	const after = names ? tail : [tail, ...filters].filter(Boolean).join(' ');
+	return { shell: after ? `${words.join(' ')} -- ${after}` : words.join(' '), narrowed: true };
+}

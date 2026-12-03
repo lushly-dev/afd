@@ -62,11 +62,14 @@ import {
 	writeInside,
 } from './findings-prove.mjs';
 import { proveAddedFiles } from './findings-prove-added.mjs';
+import * as findingsRust from './findings-rust.mjs';
 import {
 	blank,
 	declaresTestFile,
 	fileCases,
+	integrationTarget,
 	modulePath,
+	narrowCargo,
 	parentFiles,
 	spliceTests,
 	testModule,
@@ -545,6 +548,166 @@ export default { test: { include: ['a/**/*.test.ts'], exclude: ['a/**/b.test.ts'
 describe("telling a finding's failures apart", () => {
 	const job = { rels: ['scripts/a.test.mjs'] };
 	const reader = (tests, reasons = []) => ({ tests, reasons });
+
+	it('counts a case of a module of tests/it/main.rs as that module file’s (#3910)', () => {
+		const has = (source) => source === 'tests/it/main.rs';
+		assert.deepEqual(integrationTarget('tests/it/check.rs', has), {
+			target: 'it',
+			source: 'tests/it/main.rs',
+			module: 'check',
+		});
+		assert.equal(integrationTarget('tests/it/a/b.rs', has).module, 'a::b');
+		assert.equal(integrationTarget('tests/it/a/mod.rs', has).module, 'a');
+		assert.equal(integrationTarget('tests/it/main.rs', has).module, '');
+		assert.deepEqual(integrationTarget('tests/vectors.rs', has), {
+			target: 'vectors',
+			source: 'tests/vectors.rs',
+			module: '',
+		});
+		// A helper folder with no main.rs is no target.
+		assert.equal(integrationTarget('tests/common/mod.rs', has), null);
+		const check = checkFor(repository, 'endpoints/umbel/plugins/components/tests/it/check.rs');
+		assert.deepEqual(check.rust.target, {
+			target: 'it',
+			source: 'tests/it/main.rs',
+			module: 'check',
+		});
+		assert.equal(check.rust.package, 'umbel-plugin-components');
+
+		const path = 'endpoints/umbel/plugins/components/tests/it/check.rs';
+		const job = (target, extra = {}) => ({
+			tests: [path],
+			rels: [path, 'plugins/components/tests/it/check.rs'],
+			pairs: [{ path, rels: [path, 'plugins/components/tests/it/check.rs'], target }],
+			reviewed: new Map([[path, '#[test]\nfn kept() {}\n']]),
+			...extra,
+		});
+		const own = job({ target: 'it', source: 'tests/it/main.rs', module: 'check' });
+		const failing = reader(['it tests/it/main.rs: check::lists_no_tag_as_unknown']);
+		assert.equal(classifyFailure(own, failing).result, 'failed-as-expected');
+		// Another module of the same target, or a case the reviewed file held, is not the added case.
+		assert.equal(
+			classifyFailure(own, reader(['it tests/it/main.rs: budget::caps'])).result,
+			'passed-without-the-change'
+		);
+		assert.notEqual(
+			classifyFailure(own, reader(['it tests/it/main.rs: check::kept'])).result,
+			'failed-as-expected'
+		);
+		// A nested module: tests/it/a/b.rs is a::b.
+		assert.equal(
+			classifyFailure(
+				job({ target: 'it', source: 'tests/it/main.rs', module: 'a::b' }),
+				reader(['it tests/it/main.rs: a::b::x'])
+			).result,
+			'failed-as-expected'
+		);
+		// Cargo run across a workspace cannot tell this crate's tests/it/main.rs from another's.
+		assert.equal(classifyFailure({ ...own, unnarrowed: true }, failing).result, 'could-not-replay');
+	});
+
+	it('narrows a cargo test step to the finding’s crate and target (#3910)', () => {
+		const opts = { pkg: 'umbel-plugin-components', targets: ['it'], filters: ['check::'] };
+		assert.deepEqual(
+			narrowCargo(
+				'cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded --exclude umbel-testkit-pg',
+				opts
+			),
+			{
+				shell: 'cargo test --no-fail-fast --locked -p umbel-plugin-components --test it -- check::',
+				narrowed: true,
+			}
+		);
+		// Steps that never run the crate, or name another target, are not run.
+		assert.equal(
+			narrowCargo('cargo test --locked -p umbel-store -p umbel-store-embedded', opts),
+			null
+		);
+		assert.equal(
+			narrowCargo('cargo test --locked --workspace --exclude umbel-plugin-components', opts),
+			null
+		);
+		assert.equal(
+			narrowCargo('cargo test --locked -p umbel-plugin-components --test other', opts),
+			null
+		);
+		assert.equal(narrowCargo('cargo test --locked -p umbel-plugin-components --lib', opts), null);
+		// The step's own filters are kept.
+		assert.equal(
+			narrowCargo('cargo test --locked -p umbel-plugin-components --test it -- a::', opts).shell,
+			'cargo test --locked -p umbel-plugin-components --test it -- a::'
+		);
+		// A step naming no package runs the crate only from its folder; elsewhere it is left whole.
+		assert.deepEqual(narrowCargo('cargo test --locked', opts), {
+			shell: 'cargo test --locked',
+			narrowed: false,
+		});
+		assert.equal(
+			narrowCargo('cargo test --locked', { ...opts, crateIsCwd: true }).shell,
+			'cargo test --locked -p umbel-plugin-components --test it -- check::'
+		);
+		// Features named with other packages may not be this crate's.
+		assert.equal(narrowCargo('cargo test --workspace --features x', opts).narrowed, false);
+	});
+
+	it('leaves a case of a module kept in a file of its own to that file (#3910)', () => {
+		const path = 'endpoints/umbel/tests/it/schemas.rs';
+		// `#[path]` or not, `mod x;` is another file's; an inline module's case is this file's.
+		const schemas =
+			'#[path = "../schemas/phase4.rs"]\nmod phase4;\nmod inline { #[test] fn y() {} }\n// mod fake;\n';
+		const externals = findingsRust.externalModules?.(schemas) ?? [];
+		assert.deepEqual(externals, ['phase4']);
+		const target = { target: 'it', source: 'tests/it/main.rs', module: 'schemas', externals };
+		const parent = {
+			tests: [path],
+			rels: [path],
+			pairs: [{ path, rels: [path], target }],
+			// A file new to the reviewed state: every case of its own is added.
+			reviewed: new Map([[path, null]]),
+		};
+		assert.equal(
+			classifyFailure(parent, reader(['it tests/it/main.rs: schemas::phase4::x'])).result,
+			'passed-without-the-change'
+		);
+		assert.equal(
+			classifyFailure(parent, reader(['it tests/it/main.rs: schemas::inline::y'])).result,
+			'failed-as-expected'
+		);
+	});
+
+	it('runs a cargo step that names the target beside the library (#3910)', () => {
+		const opts = { pkg: 'afd', targets: ['batch_controls_vectors'], filters: [], crateIsCwd: true };
+		// packages/rust's one step with the wasm feature.
+		assert.equal(
+			narrowCargo(
+				'cargo test --locked --no-fail-fast --all-features --lib --test batch_controls_vectors',
+				opts
+			)?.shell,
+			'cargo test --locked --no-fail-fast --all-features -p afd --test batch_controls_vectors'
+		);
+		assert.equal(narrowCargo('cargo test -p afd --lib', opts), null);
+		assert.equal(narrowCargo('cargo test -p afd --bin tool --tests', opts)?.narrowed, true);
+	});
+
+	it('keeps the module filter behind a harness flag after -- (#3910)', () => {
+		const opts = { pkg: 'umbel-plugin-components', targets: ['it'], filters: ['check::'] };
+		assert.equal(
+			narrowCargo('cargo test --workspace -- --test-threads=1', opts).shell,
+			'cargo test -p umbel-plugin-components --test it -- --test-threads=1 check::'
+		);
+	});
+
+	it('takes no target or package name that would reach the shell (#3910)', () => {
+		assert.equal(
+			integrationTarget('tests/a;b.rs', () => true),
+			null
+		);
+		assert.equal(
+			integrationTarget('tests/$(x)/check.rs', () => true),
+			null
+		);
+		assert.equal(findingsRust.packageName('[package]\nname = "a;touch x"\n'), null);
+	});
 
 	it('reads the names the failing-test reader gives', () => {
 		assert.ok(belongsTo('scripts/a.test.mjs:3:1: adds', ['scripts/a.test.mjs']));
@@ -2423,6 +2586,108 @@ process.exitCode = result.code;
 		assert.deepEqual(line.items[0].cases, ['proof_fixture src/lib.rs: tests::adds_two']);
 		assert.equal(before, treeHash(fx.root));
 		assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
+	});
+
+	/**
+	 * Proves a check added to crate a's `tests/it/check.rs`, in a workspace whose crate b shares
+	 * `tests/it/main.rs` and fails a same-named case; `declared` says whether the reviewed
+	 * `main.rs` already declares `mod check;`.
+	 */
+	const proveInWorkspace = async ({ declared }) => {
+		const fx = fixture();
+		const files = {
+			'ws/Cargo.toml': '[workspace]\nmembers = ["a", "b"]\nresolver = "2"\n',
+			'ws/a/Cargo.toml': '[package]\nname = "proof-a"\nversion = "0.1.0"\nedition = "2021"\n',
+			'ws/a/src/lib.rs': 'pub fn add(a: i32, b: i32) -> i32 {\n\ta - b\n}\n',
+			'ws/a/tests/it/main.rs': declared ? 'mod budget;\nmod check;\n' : 'mod budget;\n',
+			'ws/a/tests/it/budget.rs': '#[test]\nfn caps() {}\n',
+			...(declared ? { 'ws/a/tests/it/check.rs': '#[test]\nfn kept() {}\n' } : {}),
+			'ws/b/Cargo.toml': '[package]\nname = "proof-b"\nversion = "0.1.0"\nedition = "2021"\n',
+			'ws/b/src/lib.rs': '',
+			'ws/b/tests/it/main.rs': 'mod check;\n',
+			'ws/b/tests/it/check.rs': '#[test]\nfn adds_two() {\n\tpanic!("not this crate");\n}\n',
+			'pnpm-workspace.yaml': 'packages:\n  - "none/*"\n',
+			'.github/workflows/rust.yml':
+				"name: rust\non:\n  pull_request:\n    paths:\n      - 'ws/**'\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo test --no-fail-fast --workspace\n        working-directory: ws\n",
+			'scripts/affected/suites.generated.mjs':
+				"export const SUITES = [{ workflow: 'rust.yml', tools: ['cargo'], steps: [{ cwd: 'ws', run: 'cargo test --no-fail-fast --workspace' }] }];\n",
+		};
+		for (const [path, text] of Object.entries(files)) {
+			mkdirSync(dirname(join(fx.root, path)), { recursive: true });
+			writeFileSync(join(fx.root, path), text);
+		}
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'a workspace']);
+		fx.cli(['snapshot']);
+		const added = fx.cli(
+			[
+				'add',
+				'--report',
+				'-',
+				'--reviewer',
+				'Claude Opus 5.5',
+				'--effort',
+				'high',
+				'--dispositions',
+				'valid',
+			],
+			'BLOCKER ws/a/src/lib.rs:2 — add subtracts. Evidence: read. Fix: plus. Class: logic'
+		);
+		assert.equal(added.code, 0, added.out);
+		writeFileSync(
+			join(fx.root, 'ws/a/src/lib.rs'),
+			'pub fn add(a: i32, b: i32) -> i32 {\n\ta + b\n}\n'
+		);
+		writeFileSync(join(fx.root, 'ws/a/tests/it/main.rs'), 'mod budget;\nmod check;\n');
+		writeFileSync(
+			join(fx.root, 'ws/a/tests/it/check.rs'),
+			'#[test]\nfn kept() {}\n\n#[test]\nfn adds_two() {\n\tassert_eq!(proof_a::add(1, 2), 3);\n}\n'
+		);
+		fx.cli([
+			'amend',
+			'--finding',
+			'1',
+			'--decision',
+			'check-added',
+			'--tests',
+			'ws/a/tests/it/check.rs',
+		]);
+		const env = join(tmpdir(), `afd-prove-reader-env-${process.pid}`);
+		const real = botcoreFrom(repository, env);
+		const fake = fakeBotcore(fx.root, []);
+		const state = `${fx.root}-it-state`;
+		temporary.push(state, `${fx.root}-it-proofs`, env);
+		const result = await prove([], {
+			root: fx.root,
+			botcore: (args, options) =>
+				args[0] === 'failing-tests-read' ? real(args, options) : fake(args, options),
+			stateDir: state,
+			proofRoot: `${fx.root}-it-proofs`,
+			err: () => {},
+		});
+		const [line] = readProofs(proofRecordPath(state, 'fixture/repo'));
+		return { result, line };
+	};
+
+	it('proves a case added to a module of tests/it/main.rs in one crate of a workspace (#3910)', {
+		skip: needs({ uv: hasUv, cargo: hasCargo }),
+	}, async () => {
+		assertTools({ uv: hasUv, cargo: hasCargo });
+		const { result, line } = await proveInWorkspace({ declared: true });
+		assert.equal(result.code, 0, result.out);
+		// Only crate a's target runs, so crate b's failing check::adds_two is never read as this one.
+		assert.deepEqual(line.steps, ['cargo test --no-fail-fast -p proof-a --test it -- check::']);
+		assert.equal(line.items[0].result, 'failed-as-expected', JSON.stringify(line.items[0]));
+		assert.deepEqual(line.items[0].cases, ['it tests/it/main.rs: check::adds_two']);
+	});
+
+	it('does not pass a module file the reviewed main.rs never declares (#3910)', {
+		skip: needs({ uv: hasUv, cargo: hasCargo }),
+	}, async () => {
+		assertTools({ uv: hasUv, cargo: hasCargo });
+		// Its target runs, but none of its cases: cargo never compiled the file.
+		const { line } = await proveInWorkspace({ declared: false });
+		assert.equal(line.items[0].result, 'failed-otherwise', JSON.stringify(line.items[0]));
 	});
 
 	it('runs from the command line', () => {

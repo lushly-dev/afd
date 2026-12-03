@@ -150,13 +150,28 @@ describe('resolve, against a real merge', () => {
 	const repo = (t) => {
 		const root = mkdtempSync(join(tmpdir(), 'afd-provenance-merge-'));
 		t.after(() => rmSync(root, { recursive: true, force: true }));
+		// Nothing git could start in the background writes to the folder while it is removed
+		// (#3903): a commit or merge starts detached auto-maintenance (gc), and a macOS user's
+		// core.fsmonitor starts a daemon that writes its cookies under .git.
+		const quiet = ['maintenance.auto=false', 'gc.auto=0', 'core.fsmonitor=false'];
 		const git = (args) =>
-			execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], {
-				cwd: root,
-				encoding: 'utf8',
-				env,
-				stdio: ['ignore', 'pipe', 'pipe'],
-			});
+			execFileSync(
+				'git',
+				[
+					'-c',
+					'user.name=T',
+					'-c',
+					'user.email=t@example.invalid',
+					...quiet.flatMap((setting) => ['-c', setting]),
+					...args,
+				],
+				{
+					cwd: root,
+					encoding: 'utf8',
+					env,
+					stdio: ['ignore', 'pipe', 'pipe'],
+				}
+			);
 		git(['init', '-q', '-b', 'main']);
 		const commit = (files, message) => {
 			write(root, files);
