@@ -89,7 +89,6 @@ pub(crate) struct MoveRecord {
 
 /// Generate a fresh move identifier (`mv-<32 lowercase hex chars>`).
 #[cfg(feature = "store-postgres")]
-#[allow(dead_code)] // Wired by `store-move` in Part 5.
 pub(crate) fn generate_move_id() -> Result<String, StoreError> {
     let mut raw = [0u8; 16];
     getrandom::fill(&mut raw)

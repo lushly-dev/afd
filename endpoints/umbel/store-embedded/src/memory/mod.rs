@@ -53,7 +53,7 @@ pub use exclusion::is_excluded as is_excluded_from_machine_backup;
 pub use inspect::{MemoryCheck, MemoryMaintenance};
 pub use keys::{
     DestroyedKeyKind, ExportedKeyEntry, KEYS_FILE, KeyfileExport, MemoryKeysInfo,
-    read_keyfile_entries,
+    read_keyfile_entries, read_keyfile_entries_with_limit,
 };
 pub use schema::MEMORY_SCHEMA_VERSION;
 pub use seal::{RawRecordKey, open_memory_v1, seal_memory_v1};

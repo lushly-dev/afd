@@ -85,7 +85,7 @@ pub(crate) fn move_error_to_command_error(error: &MoveError, is_operator: bool) 
                     format!("Configured target backend is not synced: {reason}"),
                 )
                 .with_suggestion(
-                    "Finish the move or revert umbel.toml to the source backend and abort the in-progress move.",
+                    "Finish the move or revert umbel.toml to the source backend and run `umbel call store-move-abort space=<space>`.",
                 )
                 .with_details(details)
                 .with_retryable(false)

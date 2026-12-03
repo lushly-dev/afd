@@ -277,7 +277,6 @@ pub(crate) fn scan_other_backends_for_empty_target_with_embedded_flag(
 /// source freeze was already cleared (for example after a Phase C cleanup failure or cross-host
 /// race).
 #[cfg(feature = "store-postgres")]
-#[allow(dead_code)] // Wired by `store-move-abort` / `spaces.moves` in Part 5.
 pub(crate) fn find_orphaned_copying_target(
     workspace: &Workspace,
     pg_hub: &PgBackendHub,
@@ -304,13 +303,20 @@ pub(crate) fn find_orphaned_copying_target(
             Err(_) => continue,
         };
         if let Some(rec) = st.latest_move
-            && matches!(rec.state, MoveState::Copying | MoveState::Verified)
             && rec.space == space.as_str()
             && rec.from.backend == source_backend
             && rec.to.backend == candidate
-            && st.store_id.as_deref() == Some(rec.to.store_id.as_str())
         {
-            return Ok(Some((candidate.to_owned(), rec)));
+            let active_orphan = matches!(rec.state, MoveState::Copying | MoveState::Verified)
+                && st.store_id.as_deref() == Some(rec.to.store_id.as_str());
+            let unfinished_aborted = rec.state == MoveState::Aborted
+                && rec.to.store_id != "aborted-before-prepare"
+                && !st.retired.as_ref().is_some_and(|r| r.completed)
+                && (st.store_id.as_deref() == Some(rec.to.store_id.as_str())
+                    || st.retired.as_ref().is_some_and(|r| r.move_id == rec.id));
+            if active_orphan || unfinished_aborted {
+                return Ok(Some((candidate.to_owned(), rec)));
+            }
         }
     }
     Ok(None)
@@ -521,7 +527,6 @@ pub(crate) struct AbortOutcome {
 
 #[cfg(feature = "store-postgres")]
 impl AbortOutcome {
-    #[allow(dead_code)] // Wired by `store-move-abort` in Part 5.
     pub(crate) fn target_retired(&self) -> bool {
         matches!(self.target, TargetAbortDisposition::Retired)
     }

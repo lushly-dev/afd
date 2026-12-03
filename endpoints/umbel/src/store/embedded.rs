@@ -196,7 +196,6 @@ impl EmbeddedStores {
     /// Open `space`'s embedded stores for administrative move operations (copying target or
     /// frozen source) without populating the ordinary switched-space cache.
     #[cfg(feature = "store-postgres")]
-    #[allow(dead_code)] // Wired by `store-move` in Part 5.
     pub(crate) fn open_for_move_admin(&self, space: &str) -> Result<Arc<SpaceStores>, StoreError> {
         let id = self.checked(space)?;
         let dir = self.workspace.layout().space_state_dir(&id);
@@ -301,7 +300,7 @@ impl EmbeddedStores {
     }
 
     /// Drop any cached handles for `space` after a move or abort changes its state.
-    #[allow(dead_code)] // Wired by `store-move` in Part 5.
+    #[cfg(feature = "store-postgres")]
     pub(crate) fn evict(&self, space: &str) {
         if let Ok(mut caches) = self.caches.lock() {
             caches.opened.remove(space);

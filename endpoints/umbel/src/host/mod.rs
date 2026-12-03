@@ -604,9 +604,15 @@ impl HostBuilder {
             Arc::clone(&workspace),
             Arc::clone(&stores),
         ));
-        builtins.push(commands::store_move(Arc::clone(&workspace)));
-        builtins.push(commands::store_move_abort(Arc::clone(&workspace)));
         builtins.push(commands::store_rebind(Arc::clone(&workspace)));
+        builtins.push(commands::store_move(
+            Arc::clone(&workspace),
+            Arc::clone(&stores),
+        ));
+        builtins.push(commands::store_move_abort(
+            Arc::clone(&workspace),
+            Arc::clone(&stores),
+        ));
         let builtin_names: HashSet<String> = builtins
             .iter()
             .map(|builtin| builtin.definition.name.clone())

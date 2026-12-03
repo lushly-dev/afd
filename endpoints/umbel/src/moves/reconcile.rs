@@ -77,13 +77,11 @@ struct CachedCleanSpace {
 }
 
 impl CleanMoveCache {
+    #[cfg(feature = "store-postgres")]
     pub(crate) fn evict(&self, space: &str) {
-        #[cfg(feature = "store-postgres")]
         if let Ok(mut map) = self.entries.lock() {
             map.remove(space);
         }
-        #[cfg(not(feature = "store-postgres"))]
-        let _ = space;
     }
 
     #[cfg(feature = "store-postgres")]
@@ -659,7 +657,6 @@ pub(crate) fn complete_target_retired_cas(
 }
 
 #[cfg(feature = "store-postgres")]
-#[allow(dead_code)] // Called by `store-move` in Part 5.
 pub(crate) fn reconcile_locked(
     workspace: &Workspace,
     pg_hub: &PgBackendHub,

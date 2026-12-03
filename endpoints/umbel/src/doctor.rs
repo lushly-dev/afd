@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use afd::{CommandError, CommandResult, ResultOptions, Warning};
@@ -19,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::plugins::CompiledCatalog;
 use crate::workspace::{
-    ConfigFile, FoundBy, Layout, Located, RootProblem, SpaceId, WorkspaceError, codes,
+    ConfigFile, FoundBy, Layout, Located, RootProblem, SpaceId, Workspace, WorkspaceError, codes,
     discover_from_process, read_key, read_token, resolve_root, take_lock,
 };
 
@@ -238,6 +239,9 @@ pub(crate) struct AuthInputs {
     pub(crate) hide_backends: bool,
     /// Live plugin artifact & mount digests from a sealed host's `LoadedPlugins` (when available).
     pub(crate) loaded_plugin_digests: Option<std::collections::BTreeMap<String, Value>>,
+    /// The live host workspace when called from `workspace-doctor`, so backend/move checks reuse
+    /// its shared SQLite `ConnectionLimit` (D204) instead of reopening an unshared workspace.
+    pub(crate) workspace: Option<Arc<Workspace>>,
 }
 
 /// Inspect the workspace at `path` as if `--workspace` named it. Needs no registry and no
@@ -407,6 +411,7 @@ pub(crate) fn inspect_with(
             auth.now_ms,
             catalog,
             auth.loaded_plugin_digests.as_ref(),
+            auth.workspace.as_deref(),
         ));
     }
     checks.push(person_local(config.as_ref()));

@@ -91,7 +91,7 @@ pub use memory::{
     DestroyedKeyKind, ExportedKeyEntry, KEYS_FILE, KeyfileExport, MEMORY_FILE,
     MEMORY_SCHEMA_VERSION, MemoryCheck, MemoryInfo, MemoryKeysInfo, MemoryMaintenance,
     RawRecordKey, SqliteMemoryStore, is_excluded_from_machine_backup, open_memory_v1,
-    read_keyfile_entries, seal_memory_v1,
+    read_keyfile_entries, read_keyfile_entries_with_limit, seal_memory_v1,
 };
 
 #[cfg(feature = "store")]

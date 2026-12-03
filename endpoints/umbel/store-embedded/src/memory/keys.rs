@@ -411,7 +411,7 @@ const ENTRY_COLS: &str = "id, key, destroyed_at, kind, settled";
 
 /// The entries of `ids`, in one `SELECT` per few hundred ids.
 pub(crate) fn lookup(conn: &Connection, ids: &[&str]) -> Result<Keys, Fail> {
-    let mut out = Keys::default();
+    let mut out = Keys(HashMap::with_capacity(ids.len()));
     for chunk in ids.chunks(CHUNK) {
         let marks = vec!["?"; chunk.len()].join(", ");
         let sql = format!("SELECT {ENTRY_COLS} FROM record_keys WHERE id IN ({marks})");
@@ -425,9 +425,16 @@ pub(crate) fn lookup(conn: &Connection, ids: &[&str]) -> Result<Keys, Fail> {
     Ok(out)
 }
 
-/// Every entry.
+/// Every entry, pre-sized from one snapshot count so live key buckets never rehash unzeroized.
 pub(crate) fn all(conn: &Connection) -> Result<Keys, Fail> {
-    let mut out = Keys::default();
+    let _tx = if conn.is_autocommit() {
+        Some(conn.unchecked_transaction()?)
+    } else {
+        None
+    };
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM record_keys", [], |r| r.get(0))?;
+    let cap = usize::try_from(count).unwrap_or(0);
+    let mut out = Keys(HashMap::with_capacity(cap));
     let mut stmt = conn.prepare(&format!("SELECT {ENTRY_COLS} FROM record_keys"))?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -615,40 +622,103 @@ pub fn read_keyfile_entries(
     expected_store_id: Option<&str>,
     timeout: Duration,
 ) -> Result<KeyfileExport, StoreError> {
+    read_keyfile_entries_inner(None, path, expected_store_id, timeout, None)
+}
+
+/// Read every entry of `memory.keys` at `path` in canonical lock order
+/// (`existing move.lock shared -> ConnectionLimit -> SQLite`) while streaming rows directly into
+/// one pre-sized [`HashMap`] using [`RawRecordKey::from_ref`] so no unzeroized intermediate
+/// buckets or plain `[u8; 32]` stack copies of live keys are created (D83 / D204).
+///
+/// # Errors
+/// [`StoreError::Busy`], [`StoreError::KeysMissing`], [`StoreError::KeysMismatch`],
+/// [`StoreError::Corrupt`], or [`StoreError::Io`].
+pub fn read_keyfile_entries_with_limit(
+    space_dir: &Path,
+    path: &Path,
+    expected_store_id: Option<&str>,
+    timeout: Duration,
+    limit: Option<&crate::ConnectionLimit>,
+) -> Result<KeyfileExport, StoreError> {
+    read_keyfile_entries_inner(Some(space_dir), path, expected_store_id, timeout, limit)
+}
+
+fn read_keyfile_entries_inner(
+    space_dir: Option<&Path>,
+    path: &Path,
+    expected_store_id: Option<&str>,
+    timeout: Duration,
+    limit: Option<&crate::ConnectionLimit>,
+) -> Result<KeyfileExport, StoreError> {
     umbel_store::blocking::check()?;
+    let _existing_lock = match space_dir {
+        Some(dir) => crate::move_state::lock_existing_move_lock_shared(dir, timeout)?,
+        None => None,
+    };
+    let _turn = crate::limit::enter(limit, timeout)?;
     if !path.is_file() {
         return Err(StoreError::KeysMissing);
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)
+    let mut conn = Connection::open_with_flags(path, flags)
         .map_err(|e| StoreError::from(not_a_key_file(&e)))?;
     conn.busy_timeout(timeout)
         .map_err(|e| StoreError::from(not_a_key_file(&e)))?;
-    let store_id = identity(&conn).map_err(StoreError::from)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .map_err(|e| StoreError::from(not_a_key_file(&e)))?;
+    let store_id = identity(&tx).map_err(StoreError::from)?;
     if let Some(expected) = expected_store_id
         && store_id != expected
     {
         return Err(StoreError::KeysMismatch);
     }
-    let loaded = all(&conn).map_err(StoreError::from)?;
-    let mut entries = HashMap::with_capacity(loaded.0.len());
-    for (id, entry) in loaded.0 {
-        let exported = match entry {
-            KeyEntry::Live(rk) => {
-                let mut raw = [0_u8; 32];
-                raw.copy_from_slice(rk.bytes());
-                ExportedKeyEntry::Live(RawRecordKey::from_bytes(raw))
-            }
-            KeyEntry::Destroyed { kind, at, settled } => ExportedKeyEntry::Destroyed {
-                kind: match kind {
-                    MarkerKind::Forget => DestroyedKeyKind::Forget,
-                    MarkerKind::Purge => DestroyedKeyKind::Purge,
+    let count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM record_keys", [], |r| r.get(0))
+        .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+    let cap = usize::try_from(count).unwrap_or(0);
+    let mut entries = HashMap::with_capacity(cap);
+    {
+        let mut stmt = tx
+            .prepare(&format!("SELECT {ENTRY_COLS} FROM record_keys"))
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        let mut rows = stmt.query([]).map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        while let Some(row) = rows.next().map_err(|e| StoreError::from(Fail::Sql(e)))? {
+            let id: String = row.get(0).map_err(|e| StoreError::from(Fail::Sql(e)))?;
+            let key = row
+                .get_ref(1)
+                .map_err(|e| StoreError::from(Fail::Sql(e)))?
+                .as_blob_or_null()
+                .map_err(|_| StoreError::Corrupt(format!("the key of {id} is not a blob")))?;
+            let exported = match key {
+                Some(bytes) => {
+                    let arr: &[u8; 32] = bytes.try_into().map_err(|_| {
+                        StoreError::Corrupt(format!("the key of {id} is malformed"))
+                    })?;
+                    ExportedKeyEntry::Live(RawRecordKey::from_ref(arr))
+                }
+                None => ExportedKeyEntry::Destroyed {
+                    kind: match MarkerKind::parse(
+                        &row.get::<_, String>(3)
+                            .map_err(|e| StoreError::from(Fail::Sql(e)))?,
+                    )
+                    .map_err(StoreError::from)?
+                    {
+                        MarkerKind::Forget => DestroyedKeyKind::Forget,
+                        MarkerKind::Purge => DestroyedKeyKind::Purge,
+                    },
+                    at: row
+                        .get::<_, Option<Millis>>(2)
+                        .map_err(|e| StoreError::from(Fail::Sql(e)))?
+                        .unwrap_or(0),
+                    settled: row
+                        .get::<_, i64>(4)
+                        .map_err(|e| StoreError::from(Fail::Sql(e)))?
+                        != 0,
                 },
-                at,
-                settled,
-            },
-        };
-        entries.insert(id, exported);
+            };
+            entries.insert(id, exported);
+        }
     }
     Ok(KeyfileExport { store_id, entries })
 }
@@ -693,4 +763,94 @@ pub(crate) fn create_with_entries(
     tx.commit()?;
     conn.close().map_err(|(_, e)| map_sql(&e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod keyfile_limit_tests {
+    use super::*;
+
+    #[test]
+    fn read_keyfile_entries_with_limit_enforces_connection_limit_and_round_trips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let space_dir = dir.path();
+        let store_dir = space_dir.join(crate::STORE_DIR);
+        std::fs::create_dir_all(&store_dir).expect("mkdir store");
+        let keys_path = store_dir.join(crate::KEYS_FILE);
+        let timeout = Duration::from_millis(80);
+
+        let mut entries = HashMap::new();
+        let live_key = [0x42_u8; 32];
+        entries.insert(
+            "rec-live".to_owned(),
+            ExportedKeyEntry::Live(RawRecordKey::from_ref(&live_key)),
+        );
+        entries.insert(
+            "rec-forgotten".to_owned(),
+            ExportedKeyEntry::Destroyed {
+                kind: DestroyedKeyKind::Forget,
+                at: 1_700_000_000_000,
+                settled: true,
+            },
+        );
+        entries.insert(
+            "rec-purged".to_owned(),
+            ExportedKeyEntry::Destroyed {
+                kind: DestroyedKeyKind::Purge,
+                at: 1_700_000_001_000,
+                settled: false,
+            },
+        );
+        create_with_entries(&keys_path, "store-test-1", &entries, false, timeout)
+            .map_err(StoreError::from)
+            .expect("create keyfile");
+
+        // Holding the sole ConnectionLimit permit MUST cause `read_keyfile_entries_with_limit` to
+        // return `StoreError::Busy` instead of bypassing D204.
+        let limit = crate::ConnectionLimit::new(1);
+        let hold = limit.hold();
+        let busy = read_keyfile_entries_with_limit(
+            space_dir,
+            &keys_path,
+            Some("store-test-1"),
+            timeout,
+            Some(&limit),
+        );
+        assert!(
+            matches!(busy, Err(StoreError::Busy)),
+            "expected Busy while ConnectionLimit(1) is held, got {busy:?}"
+        );
+        drop(hold);
+
+        // Once the permit is released, every live and destroyed entry round-trips cleanly.
+        let exported = read_keyfile_entries_with_limit(
+            space_dir,
+            &keys_path,
+            Some("store-test-1"),
+            timeout,
+            Some(&limit),
+        )
+        .expect("read keyfile after releasing limit");
+        assert_eq!(exported.store_id, "store-test-1");
+        assert_eq!(exported.entries.len(), 3);
+        match exported.entries.get("rec-live") {
+            Some(ExportedKeyEntry::Live(raw)) => assert_eq!(raw.as_bytes(), &live_key),
+            other => panic!("expected live key entry, got {other:?}"),
+        }
+        assert!(matches!(
+            exported.entries.get("rec-forgotten"),
+            Some(ExportedKeyEntry::Destroyed {
+                kind: DestroyedKeyKind::Forget,
+                at: 1_700_000_000_000,
+                settled: true,
+            })
+        ));
+        assert!(matches!(
+            exported.entries.get("rec-purged"),
+            Some(ExportedKeyEntry::Destroyed {
+                kind: DestroyedKeyKind::Purge,
+                at: 1_700_000_001_000,
+                settled: false,
+            })
+        ));
+    }
 }

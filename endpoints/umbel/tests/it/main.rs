@@ -95,6 +95,8 @@ mod manifest_v6;
 mod manifest_v7;
 mod memory_grants;
 mod mount_naming;
+#[cfg(all(feature = "store-postgres", feature = "cli"))]
+mod moves;
 mod multi_process;
 mod no_auth_server;
 mod packs;
