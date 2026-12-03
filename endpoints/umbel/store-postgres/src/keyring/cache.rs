@@ -640,6 +640,25 @@ mod tests {
             Err(StoreError::invalid("unused in cache unit test"))
         }
 
+        fn ensure_epoch_key_in_allocation_detailed(
+            &self,
+            _: &str,
+            _: &str,
+            _: u64,
+            _: crate::keyring::PeriodAllocation,
+        ) -> Result<crate::keyring::EpochAllocOutcome, crate::keyring::EpochAllocError> {
+            Err(crate::keyring::EpochAllocError {
+                commit_unknown: false,
+                allocated: false,
+                intent_recorded: false,
+                metadata_recovered: false,
+                cleanup_failed: false,
+                orphaned_handle: None,
+                cleanup_error: None,
+                error: StoreError::invalid("unused in cache unit test"),
+            })
+        }
+
         fn load_epoch_key(&self, _: &str, _: &str, epoch: u64) -> Result<EpochKey, StoreError> {
             Err(StoreError::EpochMissing { epoch })
         }

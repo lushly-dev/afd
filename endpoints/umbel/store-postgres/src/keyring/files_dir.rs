@@ -9,16 +9,17 @@ use std::path::PathBuf;
 
 use umbel_store::StoreError;
 
+use crate::keyring::files::FileId;
 use crate::seal::{encode_hex, fill_random};
 
-pub(super) fn temp_name(leaf: &str) -> Result<String, StoreError> {
+pub(in crate::keyring) fn temp_name(leaf: &str) -> Result<String, StoreError> {
     let mut rand_suffix = [0u8; 8];
     fill_random(&mut rand_suffix)?;
     Ok(format!(".{leaf}.tmp-{}", encode_hex(&rand_suffix)))
 }
 
 #[cfg(unix)]
-pub(super) fn verify_regular_0600(file: &File, label: &str) -> Result<(), StoreError> {
+pub(in crate::keyring) fn verify_regular_0600(file: &File, label: &str) -> Result<(), StoreError> {
     use std::os::unix::fs::PermissionsExt;
     let meta = file
         .metadata()
@@ -38,7 +39,7 @@ pub(super) fn verify_regular_0600(file: &File, label: &str) -> Result<(), StoreE
 }
 
 #[cfg(not(unix))]
-pub(super) fn verify_regular_0600(file: &File, label: &str) -> Result<(), StoreError> {
+pub(in crate::keyring) fn verify_regular_0600(file: &File, label: &str) -> Result<(), StoreError> {
     let meta = file
         .metadata()
         .map_err(|err| StoreError::Io(format!("cannot stat `{label}`: {err}")))?;
@@ -51,13 +52,13 @@ pub(super) fn verify_regular_0600(file: &File, label: &str) -> Result<(), StoreE
 }
 
 #[cfg(unix)]
-pub(super) struct DirHandle {
-    fd: rustix::fd::OwnedFd,
+pub(in crate::keyring) struct DirHandle {
+    pub(in crate::keyring) fd: rustix::fd::OwnedFd,
 }
 
 #[cfg(unix)]
 impl DirHandle {
-    pub(super) fn open_or_create_root(path: &Path) -> Result<Self, StoreError> {
+    pub(in crate::keyring) fn open_or_create_root(path: &Path) -> Result<Self, StoreError> {
         use std::path::Component;
 
         use rustix::fs::{CWD, Mode, OFlags, fchmod, fsync, mkdirat, openat};
@@ -139,12 +140,12 @@ impl DirHandle {
         Ok(Self { fd: cur_fd })
     }
 
-    pub(super) fn sync_dir(&self) -> Result<(), StoreError> {
+    pub(in crate::keyring) fn sync_dir(&self) -> Result<(), StoreError> {
         rustix::fs::fsync(&self.fd)
             .map_err(|e| StoreError::Io(format!("cannot fsync keyring dir: {e}")))
     }
 
-    pub(super) fn walk_dirs(
+    pub(in crate::keyring) fn walk_dirs(
         &self,
         segments: &[&str],
         create: bool,
@@ -191,7 +192,7 @@ impl DirHandle {
         Ok(Some(Self { fd: cur_fd }))
     }
 
-    pub(super) fn exists_no_follow(&self, name: &str) -> Result<bool, StoreError> {
+    pub(in crate::keyring) fn exists_no_follow(&self, name: &str) -> Result<bool, StoreError> {
         use rustix::fs::{AtFlags, FileType, statat};
         use rustix::io::Errno;
 
@@ -209,7 +210,7 @@ impl DirHandle {
         }
     }
 
-    pub(super) fn open_or_create_0600(&self, name: &str) -> Result<File, StoreError> {
+    pub(in crate::keyring) fn open_or_create_0600(&self, name: &str) -> Result<File, StoreError> {
         use rustix::fs::{Mode, OFlags, openat};
         let fd = openat(
             &self.fd,
@@ -221,7 +222,7 @@ impl DirHandle {
         Ok(File::from(fd))
     }
 
-    pub(super) fn open_write_no_follow(&self, name: &str) -> Result<File, StoreError> {
+    pub(in crate::keyring) fn open_write_no_follow(&self, name: &str) -> Result<File, StoreError> {
         use rustix::fs::{Mode, OFlags, openat};
         let fd = openat(
             &self.fd,
@@ -233,21 +234,48 @@ impl DirHandle {
         Ok(File::from(fd))
     }
 
-    pub(super) fn read_strict_file(&self, name: &str) -> Result<Vec<u8>, StoreError> {
+    pub(in crate::keyring) fn read_strict_file_with_id(
+        &self,
+        name: &str,
+        max_bytes: Option<u64>,
+    ) -> Result<(Vec<u8>, Option<FileId>), StoreError> {
         use rustix::fs::{Mode, OFlags, openat};
+        use std::os::unix::fs::MetadataExt as _;
         let fd = openat(
             &self.fd,
             name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .map_err(|e| map_errno(Path::new(name), e))?;
         let mut file = File::from(fd);
         verify_regular_0600(&file, name)?;
+        let meta = file
+            .metadata()
+            .map_err(|err| StoreError::Io(format!("cannot stat `{name}`: {err}")))?;
+        let file_id = Some((meta.dev(), meta.ino()));
+        if let Some(limit) = max_bytes {
+            if meta.len() > limit {
+                return Err(StoreError::Corrupt(format!(
+                    "keyring file `{name}` exceeds {limit}-byte limit ({} bytes)",
+                    meta.len()
+                )));
+            }
+            let mut buf = Vec::new();
+            file.take(limit.saturating_add(1))
+                .read_to_end(&mut buf)
+                .map_err(|err| StoreError::Io(format!("cannot read `{name}`: {err}")))?;
+            if (buf.len() as u64) > limit {
+                return Err(StoreError::Corrupt(format!(
+                    "keyring file `{name}` exceeds {limit}-byte limit"
+                )));
+            }
+            return Ok((buf, file_id));
+        }
         let mut buf = Vec::new();
         file.read_to_end(&mut buf)
             .map_err(|err| StoreError::Io(format!("cannot read `{name}`: {err}")))?;
-        Ok(buf)
+        Ok((buf, file_id))
     }
 
     fn create_temp_0600(&self, tmp: &str, bytes: &[u8]) -> Result<(), StoreError> {
@@ -269,50 +297,85 @@ impl DirHandle {
         Ok(())
     }
 
-    /// Publish an immutable key file once inside this anchored directory (`linkat`, never
-    /// overwriting an existing entry) and `fsync` the directory descriptor.
-    pub(super) fn create_once_0600(&self, name: &str, bytes: &[u8]) -> Result<bool, StoreError> {
+    pub(in crate::keyring) fn create_once_0600_detailed(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<bool, (bool, StoreError)> {
         use rustix::fs::{AtFlags, fsync, linkat, unlinkat};
         use rustix::io::Errno;
 
-        let tmp = temp_name(name)?;
-        self.create_temp_0600(&tmp, bytes)?;
+        let tmp = temp_name(name).map_err(|e| (false, e))?;
+        self.create_temp_0600(&tmp, bytes).map_err(|e| (false, e))?;
         let link_res = linkat(&self.fd, &tmp, &self.fd, name, AtFlags::empty());
         let _ = unlinkat(&self.fd, &tmp, AtFlags::empty());
         match link_res {
             Ok(()) => {
-                fsync(&self.fd)
-                    .map_err(|e| StoreError::Io(format!("cannot fsync keyring dir: {e}")))?;
+                fsync(&self.fd).map_err(|e| {
+                    (
+                        true,
+                        StoreError::Io(format!("cannot fsync keyring dir: {e}")),
+                    )
+                })?;
                 Ok(true)
             }
             Err(Errno::EXIST) => Ok(false),
-            Err(e) => Err(map_errno(Path::new(name), e)),
+            Err(e) => Err((false, map_errno(Path::new(name), e))),
         }
+    }
+
+    /// Publish an immutable key file once inside this anchored directory (`linkat`, never
+    /// overwriting an existing entry) and `fsync` the directory descriptor.
+    pub(in crate::keyring) fn create_once_0600(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<bool, StoreError> {
+        self.create_once_0600_detailed(name, bytes)
+            .map_err(|(_, e)| e)
+    }
+
+    pub(in crate::keyring) fn atomic_replace_0600_detailed(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(), (bool, StoreError)> {
+        use rustix::fs::{AtFlags, fsync, renameat, unlinkat};
+        let _ = self.exists_no_follow(name).map_err(|e| (false, e))?;
+        let tmp = temp_name(name).map_err(|e| (false, e))?;
+        self.create_temp_0600(&tmp, bytes).map_err(|e| (false, e))?;
+        if let Err(e) = renameat(&self.fd, &tmp, &self.fd, name) {
+            let _ = unlinkat(&self.fd, &tmp, AtFlags::empty());
+            return Err((false, map_errno(Path::new(name), e)));
+        }
+        fsync(&self.fd).map_err(|e| {
+            (
+                true,
+                StoreError::Io(format!("cannot fsync keyring dir: {e}")),
+            )
+        })?;
+        Ok(())
     }
 
     /// Atomically replace mutable metadata (`state.json`) inside this anchored directory via
     /// `renameat` + directory `fsync`.
-    pub(super) fn atomic_replace_0600(&self, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        use rustix::fs::{AtFlags, fsync, renameat, unlinkat};
-        let _ = self.exists_no_follow(name)?;
-        let tmp = temp_name(name)?;
-        self.create_temp_0600(&tmp, bytes)?;
-        if let Err(e) = renameat(&self.fd, &tmp, &self.fd, name) {
-            let _ = unlinkat(&self.fd, &tmp, AtFlags::empty());
-            return Err(map_errno(Path::new(name), e));
-        }
-        fsync(&self.fd).map_err(|e| StoreError::Io(format!("cannot fsync keyring dir: {e}")))?;
-        Ok(())
+    pub(in crate::keyring) fn atomic_replace_0600(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(), StoreError> {
+        self.atomic_replace_0600_detailed(name, bytes)
+            .map_err(|(_, e)| e)
     }
 
-    pub(super) fn unlink_file(&self, name: &str) -> Result<(), StoreError> {
+    pub(in crate::keyring) fn unlink_file(&self, name: &str) -> Result<(), StoreError> {
         use rustix::fs::{AtFlags, fsync, unlinkat};
         unlinkat(&self.fd, name, AtFlags::empty()).map_err(|e| map_errno(Path::new(name), e))?;
         fsync(&self.fd).map_err(|e| StoreError::Io(format!("cannot fsync keyring dir: {e}")))?;
         Ok(())
     }
 
-    pub(super) fn list_entry_names(&self) -> Result<Vec<String>, StoreError> {
+    pub(in crate::keyring) fn list_entry_names(&self) -> Result<Vec<String>, StoreError> {
         use rustix::fs::{Dir, Mode, OFlags, openat};
         let dup_fd = openat(
             &self.fd,
@@ -351,13 +414,13 @@ fn map_errno(path: &Path, err: rustix::io::Errno) -> StoreError {
 }
 
 #[cfg(not(unix))]
-pub(super) struct DirHandle {
-    path: PathBuf,
+pub(in crate::keyring) struct DirHandle {
+    pub(in crate::keyring) path: PathBuf,
 }
 
 #[cfg(not(unix))]
 impl DirHandle {
-    pub(super) fn open_or_create_root(path: &Path) -> Result<Self, StoreError> {
+    pub(in crate::keyring) fn open_or_create_root(path: &Path) -> Result<Self, StoreError> {
         if let Ok(meta) = std::fs::symlink_metadata(path)
             && meta.file_type().is_symlink()
         {
@@ -373,11 +436,11 @@ impl DirHandle {
         })
     }
 
-    pub(super) fn sync_dir(&self) -> Result<(), StoreError> {
+    pub(in crate::keyring) fn sync_dir(&self) -> Result<(), StoreError> {
         Ok(())
     }
 
-    pub(super) fn walk_dirs(
+    pub(in crate::keyring) fn walk_dirs(
         &self,
         segments: &[&str],
         create: bool,
@@ -412,7 +475,7 @@ impl DirHandle {
         Ok(Some(Self { path: cur }))
     }
 
-    pub(super) fn exists_no_follow(&self, name: &str) -> Result<bool, StoreError> {
+    pub(in crate::keyring) fn exists_no_follow(&self, name: &str) -> Result<bool, StoreError> {
         let p = self.path.join(name);
         match std::fs::symlink_metadata(&p) {
             Ok(meta) if meta.file_type().is_symlink() => Err(StoreError::invalid(format!(
@@ -425,7 +488,7 @@ impl DirHandle {
         }
     }
 
-    pub(super) fn open_or_create_0600(&self, name: &str) -> Result<File, StoreError> {
+    pub(in crate::keyring) fn open_or_create_0600(&self, name: &str) -> Result<File, StoreError> {
         let _ = self.exists_no_follow(name)?;
         std::fs::OpenOptions::new()
             .read(true)
@@ -436,7 +499,7 @@ impl DirHandle {
             .map_err(|e| StoreError::Io(format!("cannot open `{name}`: {e}")))
     }
 
-    pub(super) fn open_write_no_follow(&self, name: &str) -> Result<File, StoreError> {
+    pub(in crate::keyring) fn open_write_no_follow(&self, name: &str) -> Result<File, StoreError> {
         let _ = self.exists_no_follow(name)?;
         std::fs::OpenOptions::new()
             .write(true)
@@ -444,18 +507,55 @@ impl DirHandle {
             .map_err(|e| StoreError::Io(format!("cannot open `{name}`: {e}")))
     }
 
-    pub(super) fn read_strict_file(&self, name: &str) -> Result<Vec<u8>, StoreError> {
+    pub(in crate::keyring) fn read_strict_file_with_id(
+        &self,
+        name: &str,
+        max_bytes: Option<u64>,
+    ) -> Result<(Vec<u8>, Option<FileId>), StoreError> {
         let _ = self.exists_no_follow(name)?;
         let mut file = File::open(self.path.join(name))
             .map_err(|e| StoreError::Io(format!("cannot open `{name}`: {e}")))?;
         verify_regular_0600(&file, name)?;
+        let meta = file
+            .metadata()
+            .map_err(|e| StoreError::Io(format!("cannot stat `{name}`: {e}")))?;
+        if let Some(limit) = max_bytes {
+            if meta.len() > limit {
+                return Err(StoreError::Corrupt(format!(
+                    "keyring file `{name}` exceeds {limit}-byte limit ({} bytes)",
+                    meta.len()
+                )));
+            }
+            let mut buf = Vec::new();
+            file.take(limit.saturating_add(1))
+                .read_to_end(&mut buf)
+                .map_err(|e| StoreError::Io(format!("cannot read `{name}`: {e}")))?;
+            if (buf.len() as u64) > limit {
+                return Err(StoreError::Corrupt(format!(
+                    "keyring file `{name}` exceeds {limit}-byte limit"
+                )));
+            }
+            return Ok((buf, None));
+        }
         let mut buf = Vec::new();
         file.read_to_end(&mut buf)
             .map_err(|e| StoreError::Io(format!("cannot read `{name}`: {e}")))?;
-        Ok(buf)
+        Ok((buf, None))
     }
 
-    pub(super) fn create_once_0600(&self, name: &str, bytes: &[u8]) -> Result<bool, StoreError> {
+    pub(in crate::keyring) fn create_once_0600_detailed(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<bool, (bool, StoreError)> {
+        self.create_once_0600(name, bytes).map_err(|e| (false, e))
+    }
+
+    pub(in crate::keyring) fn create_once_0600(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<bool, StoreError> {
         let target = self.path.join(name);
         let tmp = self.path.join(temp_name(name)?);
         let mut file = std::fs::OpenOptions::new()
@@ -482,7 +582,20 @@ impl DirHandle {
         }
     }
 
-    pub(super) fn atomic_replace_0600(&self, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    pub(in crate::keyring) fn atomic_replace_0600_detailed(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(), (bool, StoreError)> {
+        self.atomic_replace_0600(name, bytes)
+            .map_err(|e| (false, e))
+    }
+
+    pub(in crate::keyring) fn atomic_replace_0600(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(), StoreError> {
         let target = self.path.join(name);
         let tmp = self.path.join(temp_name(name)?);
         let mut file = std::fs::OpenOptions::new()
@@ -503,12 +616,12 @@ impl DirHandle {
         })
     }
 
-    pub(super) fn unlink_file(&self, name: &str) -> Result<(), StoreError> {
+    pub(in crate::keyring) fn unlink_file(&self, name: &str) -> Result<(), StoreError> {
         std::fs::remove_file(self.path.join(name))
             .map_err(|e| StoreError::Io(format!("cannot remove `{name}`: {e}")))
     }
 
-    pub(super) fn list_entry_names(&self) -> Result<Vec<String>, StoreError> {
+    pub(in crate::keyring) fn list_entry_names(&self) -> Result<Vec<String>, StoreError> {
         let mut out = Vec::new();
         for entry in std::fs::read_dir(&self.path)
             .map_err(|e| StoreError::Io(format!("cannot read {}: {e}", self.path.display())))?

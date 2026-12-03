@@ -36,6 +36,7 @@ pub mod admin;
 mod archive;
 pub mod archive_keys;
 mod archive_stream;
+pub mod clock;
 pub mod connect;
 mod connect_tcp;
 pub mod documents;
@@ -52,6 +53,7 @@ pub mod migrate;
 pub mod mirrors;
 mod records;
 pub mod rotation;
+mod rotation_ops;
 mod rotation_rows;
 pub mod runtime;
 pub mod schema;
@@ -71,6 +73,9 @@ pub use archive_keys::{
     UnwrappedArchiveKeys, open_archived_memory_v2, unwrap_archive_memory_keys,
     unwrap_archive_memory_keys_multi,
 };
+#[cfg(feature = "testkit")]
+pub use clock::TestClock;
+pub use clock::{FixedClock, MS_PER_DAY, MS_PER_HOUR, PgClock, SystemClock, system_clock};
 pub use connect::{
     ConnectionAuthorityCheck, DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS, DEFAULT_LOCK_TIMEOUT_MS,
     DEFAULT_POOL_SIZE, DEFAULT_STATEMENT_TIMEOUT_MS, MIN_SUPPORTED_MAJOR, PgAdminConnection,
@@ -95,12 +100,14 @@ pub use index::{
 };
 pub use keyring::{
     ATTEST_KEY, DEFAULT_GENERATION_CHECK_INTERVAL, DEFAULT_STATE_LOOKUP_RETENTION_MS,
-    EpochEntryMeta, EpochState, ErasureHorizon, FilesKeyring, HOST_KEY_NAMES, KEYRING_SCHEMA,
-    KEYRING_SCHEMA_VERSION, KEYRING_TABLES, Keyring, KeyringBackend, KeyringCache, KeyringKind,
-    KeyringSeparationReport, MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY, PgKeyringIdentity,
-    PostgresKeyring, RootKeyInfo, STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY, StateAuthorityProof,
-    StatePrimaryIdentity, StateRebindReport, check_keyring_separation,
-    cleanup_certify_long_lived_keys, has_certify_long_lived_keys, host_key_name, migrate_keyring,
+    EpochAllocError, EpochAllocOutcome, EpochEntryMeta, EpochState, ErasureHorizon,
+    FilesHostRotateError, FilesKeyring, HOST_KEY_NAMES, KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION,
+    KEYRING_TABLES, Keyring, KeyringBackend, KeyringCache, KeyringKind, KeyringSeparationReport,
+    MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY, PgHostRotateError, PgKeyringIdentity,
+    PostgresKeyring, RootKeyInfo, RootRotatePartialError, RootRotateReport, STATE_LOOKUP_KEY,
+    STATE_LOOKUP_PREV_KEY, StateAuthorityProof, StatePrimaryIdentity, StateRebindReport,
+    check_keyring_separation, cleanup_certify_long_lived_keys, has_certify_long_lived_keys,
+    host_key_name, migrate_keyring,
 };
 #[cfg(feature = "testkit")]
 pub use keyservice::TestKeyService;
@@ -136,6 +143,9 @@ pub use mirrors::{
     MemoryVersionRowColumns, RecordMirror, RecordRowColumns, composite_row_pk,
 };
 pub use rotation::{DEFAULT_ROTATE_HOURS, MAX_ROTATE_BATCH, PgKeyAdmin, RotationLease};
+pub use rotation_ops::{
+    MaintenanceCycleError, MaintenanceOutcome, RekeySpaceError, RekeySpaceOutcome,
+};
 pub use rotation_rows::EPOCH_BEARING_TABLES;
 pub use runtime::{PgRuntime, wait_for_pg_runtimes_exit};
 pub use schema::{
@@ -165,6 +175,8 @@ pub use state::{
     StartupKeyLoadFence, StateClockMode, StateHeadRow, all_state_tables, check_state_rls,
     migrate_state, verify_migrated_keys_in_keyring_map, versions_compatible,
 };
+#[cfg(feature = "testkit")]
+pub use tx::CommitFault;
 pub use tx::{
     AdvisoryNamespace, HeadRow, TxAccess, TxMode, advisory_lock_key, begin_read_tx,
     begin_space_write_tx, begin_write_tx, check_readable_head, format_bytea_array, lock_head,

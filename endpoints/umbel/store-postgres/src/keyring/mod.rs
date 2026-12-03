@@ -5,10 +5,13 @@
 
 pub mod cache;
 pub mod files;
+mod files_ops;
 mod pg_long_lived;
 mod pg_migrate;
 mod pg_state_authority;
 pub mod postgres;
+mod postgres_admin;
+mod postgres_ops;
 mod types;
 
 use std::collections::HashSet;
@@ -23,7 +26,7 @@ use umbel_store::StoreError;
 use zeroize::Zeroizing;
 
 pub use cache::{DEFAULT_GENERATION_CHECK_INTERVAL, KeyringCache};
-pub use files::FilesKeyring;
+pub use files::{FilesHostRotateError, FilesKeyring};
 pub use pg_long_lived::{
     DEFAULT_STATE_LOOKUP_RETENTION_MS, PgKeyringIdentity, cleanup_certify_long_lived_keys,
     has_certify_long_lived_keys,
@@ -39,6 +42,7 @@ pub(crate) use pg_state_authority::{
     bind_state_database_admin_pg, canonical_endpoint_with_ip, verify_state_authority_fence_tx,
 };
 pub use postgres::PostgresKeyring;
+pub use postgres_admin::{PgHostRotateError, RootRotatePartialError, RootRotateReport};
 #[cfg(test)]
 pub(crate) use types::MAX_EXTENDED_CHUNKS;
 pub use types::{
@@ -52,6 +56,98 @@ pub(crate) use types::{
 };
 
 use crate::seal::{EpochKey, KEY_BYTES, LookupKey, derive_space_lookup_key};
+
+/// Base period id for forced (`PeriodAllocation::FreshNext`) allocations, strictly disjoint from
+/// wall-clock scheduled period buckets (`0 .. FORCED_PERIOD_BASE`), well within PostgreSQL `bigint`
+/// (`i64::MAX`). Separating the two ranges ensures a forced rotation today can never allocate
+/// tomorrow's scheduled period bucket and later be reused by a scheduled rotation.
+pub(crate) const FORCED_PERIOD_BASE: u64 = 1u64 << 60;
+
+/// Error returned when [`KeyringBackend::resume_pending_destructions_detailed`] fails partway
+/// through, preserving every `(backend_id, schema_name, epoch)` whose destruction completed
+/// alongside the epoch that failed (if any).
+#[derive(Debug)]
+pub struct ResumeDestructionsError {
+    /// Epochs whose pending destruction completed before the error occurred.
+    pub completed_epochs: Vec<(String, String, u64)>,
+    /// Epoch whose pending destruction failed with an uncertain outcome, if any.
+    pub failed_epoch: Option<(String, String, u64)>,
+    /// True iff a PostgreSQL period-finalization `COMMIT` acknowledgement failed and
+    /// `pg_xact_status` could not resolve whether it committed or aborted.
+    pub commit_unknown: bool,
+    /// Underlying error that stopped recovery.
+    pub error: StoreError,
+}
+
+/// Result of [`KeyringBackend::ensure_epoch_key_in_allocation_detailed`], reporting separately
+/// whether the call created a brand-new epoch intent (`created`), whether it durably published
+/// new epoch key bytes (`published`), and whether it durably promoted pre-existing metadata
+/// (`metadata_recovered`, e.g. promoting a crashed `FilesKeyring::PendingCreate` entry to
+/// `Created` when `epoch-<n>.key` was already on disk).
+#[derive(Debug, Clone)]
+pub struct EpochAllocOutcome {
+    /// Unwrapped 32-byte epoch key.
+    pub key: EpochKey,
+    /// Period ID bound to this epoch key.
+    pub period_id: u64,
+    /// `true` iff this call freshly created a brand-new epoch key under the keyring lock (or
+    /// upgraded a file-less `PendingCreate` entry directly onto a fresh forced period under
+    /// `FreshNext`); `false` iff it recovered/reused pre-existing key material (including a
+    /// `PendingCreate` record whose key file already existed on disk, so `FreshNext` advances past
+    /// it).
+    pub created: bool,
+    /// `true` iff this call durably published new epoch key material during this invocation
+    /// (true whenever `created` is `true`, and also when a `FilesKeyring::PendingCreate` recovery
+    /// published `epoch-<n>.key` on disk).
+    pub published: bool,
+    /// `true` iff this call durably promoted pre-existing keyring metadata (such as promoting
+    /// `FilesKeyring::PendingCreate` -> `Created` for an already-linked `epoch-<n>.key` file)
+    /// without publishing new key material.
+    pub metadata_recovered: bool,
+}
+
+/// Error returned by [`KeyringBackend::destroy_epoch_key_detailed`] so callers can distinguish
+/// a definitively aborted or pre-commit failure from an unknown `COMMIT` outcome (`pg_xact_status`
+/// could not resolve `'committed'` vs `'aborted'`) or a post-delete period-destruction failure.
+#[derive(Debug)]
+pub struct DestroyEpochError {
+    /// True iff the keyring epoch-key deletion already committed before a downstream period-key
+    /// destruction or finalization step failed.
+    pub epoch_deleted: bool,
+    /// True iff `COMMIT` was attempted and transaction status could not be resolved.
+    pub commit_unknown: bool,
+    /// Underlying database, key-service, or I/O error.
+    pub error: StoreError,
+}
+
+/// Error returned by [`KeyringBackend::ensure_epoch_key_in_allocation_detailed`] so callers can
+/// distinguish a definitive rollback/pre-commit failure from an unknown `COMMIT` outcome, a
+/// failed HSM cleanup on a rolled-back/aborted transaction, or a partially persisted `files`
+/// allocation where key material or promoted metadata was already written on disk.
+#[derive(Debug)]
+pub struct EpochAllocError {
+    /// True iff `COMMIT` was attempted and PostgreSQL transaction status could not be resolved.
+    pub commit_unknown: bool,
+    /// True iff this call already published an immutable epoch key file on disk (or committed a
+    /// new epoch key row) before a subsequent write failed.
+    pub allocated: bool,
+    /// True iff this call persisted a creation intent record (`FilesKeyring::PendingCreate` in
+    /// `state.json` or a PostgreSQL `period_keys.state = 'creating'` reservation) before failing
+    /// prior to publishing the epoch key.
+    pub intent_recorded: bool,
+    /// True iff this call durably promoted a pre-existing `FilesKeyring::PendingCreate` record to
+    /// `Created` (when `epoch-<n>.key` was already on disk) before a subsequent sync failed.
+    pub metadata_recovered: bool,
+    /// True iff a rolled-back or definitively aborted PostgreSQL transaction failed to destroy a
+    /// newly created HSM period key handle, leaving an orphaned key handle in the key service.
+    pub cleanup_failed: bool,
+    /// Orphaned HSM period key handle left active when `cleanup_failed` is `true`.
+    pub orphaned_handle: Option<String>,
+    /// Diagnostic detail describing the secondary HSM cleanup failure when `cleanup_failed` is `true`.
+    pub cleanup_error: Option<String>,
+    /// Underlying keyring or database error (preserved intact without overwriting its variant).
+    pub error: StoreError,
+}
 
 /// Storage backend behind [`Keyring`] (`PostgresKeyring` or `FilesKeyring`).
 pub trait KeyringBackend: Send + Sync {
@@ -121,6 +217,21 @@ pub trait KeyringBackend: Send + Sync {
         epoch: u64,
     ) -> Result<(), StoreError>;
 
+    /// Mark an existing epoch entry `Retired` preserving the committed `retired_at_ms` timestamp
+    /// from `umbel_meta.epochs` (so crash recovery never restarts the recovery window).
+    ///
+    /// # Errors
+    /// [`StoreError::EpochMissing`] / [`StoreError::Unavailable`] / [`StoreError::Io`].
+    fn mark_epoch_retired_at(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        _retired_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.mark_epoch_retired(backend_id, schema_name, epoch)
+    }
+
     /// Permanently delete `(backend_id, schema_name, epoch)`, bump `generation`, and destroy its
     /// period key in the key service once no remaining epoch key references that period.
     ///
@@ -135,12 +246,53 @@ pub trait KeyringBackend: Send + Sync {
         epoch: u64,
     ) -> Result<u64, StoreError>;
 
+    /// Like [`Self::destroy_epoch_key`], returning [`DestroyEpochError`] so callers can tell
+    /// whether a PostgreSQL `COMMIT` outcome was unknown (`pg_xact_status` unresolved).
+    ///
+    /// # Errors
+    /// [`DestroyEpochError`].
+    fn destroy_epoch_key_detailed(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+    ) -> Result<u64, DestroyEpochError> {
+        self.destroy_epoch_key(backend_id, schema_name, epoch)
+            .map_err(|error| DestroyEpochError {
+                epoch_deleted: false,
+                commit_unknown: false,
+                error,
+            })
+    }
+
     /// Finish any period-key or file-key destructions left in `destroying` state by a crashed
     /// process.
     ///
     /// # Errors
     /// [`StoreError::Unavailable`] / [`StoreError::Io`].
     fn resume_pending_destructions(&self) -> Result<usize, StoreError>;
+
+    /// Like [`Self::resume_pending_destructions`], but also returns the `(backend_id, schema_name,
+    /// epoch)` identities of any pending epoch-file destructions completed (and preserves both
+    /// completed and failed epoch identities on partial failure). When `scope` is `Some((backend,
+    /// schema))`, `files` backends recover ONLY pending epoch files belonging to that leased space
+    /// so one space never silently drains another space's receipt.
+    ///
+    /// # Errors
+    /// [`ResumeDestructionsError`].
+    fn resume_pending_destructions_detailed(
+        &self,
+        _scope: Option<(&str, &str)>,
+    ) -> Result<Vec<(String, String, u64)>, ResumeDestructionsError> {
+        self.resume_pending_destructions()
+            .map(|_| Vec::new())
+            .map_err(|error| ResumeDestructionsError {
+                completed_epochs: Vec::new(),
+                failed_epoch: None,
+                commit_unknown: false,
+                error,
+            })
+    }
 
     /// If `(backend_id, schema_name, epoch)` is currently recorded in an in-flight `destroying`
     /// state in this backend (e.g. a crashed `FilesKeyring` destruction before unlink), finish
@@ -156,6 +308,34 @@ pub trait KeyringBackend: Send + Sync {
     ) -> Result<bool, StoreError> {
         Ok(false)
     }
+
+    /// Purge any crashed `PendingCreate` epoch key files and metadata for `(backend_id,
+    /// schema_name)` during space retirement (no-op on PostgreSQL keyrings, which allocate
+    /// atomically inside transactions).
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] / [`StoreError::Io`].
+    fn purge_pending_creates(
+        &self,
+        _backend_id: &str,
+        _schema_name: &str,
+    ) -> Result<usize, StoreError> {
+        Ok(0)
+    }
+
+    /// Like [`Self::ensure_epoch_key_in_allocation`], returning [`EpochAllocOutcome`] (including
+    /// whether the key was freshly created vs recovered under the backend lock) and preserving
+    /// whether a lost `COMMIT` acknowledgement or post-publication I/O failure left state mutated.
+    ///
+    /// # Errors
+    /// [`EpochAllocError`].
+    fn ensure_epoch_key_in_allocation_detailed(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        allocation: PeriodAllocation,
+    ) -> Result<EpochAllocOutcome, EpochAllocError>;
 
     /// List all non-destroyed epoch metadata entries for `(backend_id, schema_name)`, ordered by
     /// ascending `epoch`.
@@ -696,17 +876,52 @@ impl Keyring {
         epoch: u64,
         allocation: PeriodAllocation,
     ) -> Result<(EpochKey, u64), StoreError> {
-        let gen_before = self.cache.maybe_refresh(self.backend.as_ref())?;
-        let (key, period_id) = self.backend.ensure_epoch_key_in_allocation(
+        self.ensure_epoch_key_in_allocation_detailed(backend_id, schema_name, epoch, allocation)
+            .map(|o| (o.key, o.period_id))
+            .map_err(|e| e.error)
+    }
+
+    /// Like [`Self::ensure_epoch_key_in_allocation`], returning [`EpochAllocOutcome`] and
+    /// preserving `commit_unknown` when a lost `COMMIT` acknowledgement cannot be resolved via
+    /// `pg_xact_status`.
+    ///
+    /// # Errors
+    /// [`EpochAllocError`].
+    pub fn ensure_epoch_key_in_allocation_detailed(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+        allocation: PeriodAllocation,
+    ) -> Result<EpochAllocOutcome, EpochAllocError> {
+        let gen_before = self
+            .cache
+            .maybe_refresh(self.backend.as_ref())
+            .map_err(|error| EpochAllocError {
+                commit_unknown: false,
+                allocated: false,
+                intent_recorded: false,
+                metadata_recovered: false,
+                cleanup_failed: false,
+                orphaned_handle: None,
+                cleanup_error: None,
+                error,
+            })?;
+        let outcome = self.backend.ensure_epoch_key_in_allocation_detailed(
             backend_id,
             schema_name,
             epoch,
             allocation,
         )?;
-        self.cache
-            .insert_epoch(backend_id, schema_name, epoch, key.clone(), gen_before);
+        self.cache.insert_epoch(
+            backend_id,
+            schema_name,
+            epoch,
+            outcome.key.clone(),
+            gen_before,
+        );
         self.notify_reaper();
-        Ok((key, period_id))
+        Ok(outcome)
     }
 
     /// Destroy an epoch key and immediately evict and zeroize it from the local cache, then
@@ -721,13 +936,38 @@ impl Keyring {
         schema_name: &str,
         epoch: u64,
     ) -> Result<u64, StoreError> {
-        let new_gen = self
+        self.destroy_epoch_key_detailed(backend_id, schema_name, epoch)
+            .map_err(|e| e.error)
+    }
+
+    /// Like [`Self::destroy_epoch_key`], preserving [`DestroyEpochError::commit_unknown`] on
+    /// uncertain PostgreSQL `COMMIT` outcomes and evicting the local cache entry on unknown commit.
+    ///
+    /// # Errors
+    /// [`DestroyEpochError`].
+    pub fn destroy_epoch_key_detailed(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+    ) -> Result<u64, DestroyEpochError> {
+        match self
             .backend
-            .destroy_epoch_key(backend_id, schema_name, epoch)?;
-        self.cache.evict_epoch(backend_id, schema_name, epoch);
-        let _ = self.cache.force_refresh(self.backend.as_ref());
-        self.notify_reaper();
-        Ok(new_gen)
+            .destroy_epoch_key_detailed(backend_id, schema_name, epoch)
+        {
+            Ok(new_gen) => {
+                self.cache.evict_epoch(backend_id, schema_name, epoch);
+                let _ = self.cache.force_refresh(self.backend.as_ref());
+                self.notify_reaper();
+                Ok(new_gen)
+            }
+            Err(err) => {
+                if err.commit_unknown || err.epoch_deleted {
+                    self.cache.evict_epoch(backend_id, schema_name, epoch);
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Get or create a long-lived key (`naming`, `attest`, `state_lookup`, `host:<name>`).

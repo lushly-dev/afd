@@ -210,22 +210,21 @@ impl PgSpaceAdmin {
     /// 4. Mark `retired_complete = true` in `<schema>.head` and `umbel_meta.spaces`.
     fn finish_retire_locked(&self, lease: &RotationLease) -> Result<(), StoreError> {
         // Step 2: destroy every epoch key for this schema immediately (no recovery window).
-        let entries = self
-            .ctx
-            .keyring
-            .backend()
-            .list_epochs(&self.ctx.backend_id, self.ctx.schema.as_str())?;
-        for entry in entries {
-            match self.ctx.keyring.destroy_epoch_key(
-                &self.ctx.backend_id,
-                self.ctx.schema.as_str(),
-                entry.epoch,
-            ) {
+        let (backend, bid, s) = (
+            self.ctx.keyring.backend(),
+            self.ctx.backend_id.as_str(),
+            self.ctx.schema.as_str(),
+        );
+        for entry in backend.list_epochs(bid, s)? {
+            match self.ctx.keyring.destroy_epoch_key(bid, s, entry.epoch) {
                 Ok(_) | Err(StoreError::EpochMissing { .. }) => {}
                 Err(err) => return Err(err),
             }
         }
-        let _ = self.ctx.keyring.backend().resume_pending_destructions()?;
+        let _ = backend
+            .resume_pending_destructions_detailed(Some((bid, s)))
+            .map_err(|e| e.error)?;
+        let _ = backend.purge_pending_creates(bid, s)?;
 
         // Step 3: delete all data rows, reset counters, and mark umbel_meta.epochs destroyed.
         let schema = self.ctx.schema.clone();

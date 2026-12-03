@@ -435,9 +435,138 @@ fn parse_head_row(row: &tokio_postgres::Row) -> Result<HeadRow, StoreError> {
     })
 }
 
+/// Durable PostgreSQL transaction status resolved via `pg_catalog.pg_xact_status(xid8)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PgXactOutcome {
+    Committed,
+    Aborted,
+    /// Transaction is still `'in progress'`, status was `NULL`, or status could not be queried.
+    /// Callers MUST treat this as unknown and NEVER destroy newly created keys or retry blindly.
+    Unknown,
+}
+
+/// Assign and return the current write transaction's `xid8` as text (`pg_current_xact_id()::text`)
+/// immediately before `COMMIT` so a lost `COMMIT` acknowledgement can be reconciled definitively.
+pub(crate) async fn current_xact_id_text(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    let row = tx
+        .query_one(
+            "SELECT pg_catalog.pg_current_xact_id()::pg_catalog.text",
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    Ok(row.get(0))
+}
+
+/// Query PostgreSQL's CLOG status (`pg_xact_status`) for `xid_text` on a fresh pooled connection.
+pub(crate) fn query_xact_outcome(
+    pool: &crate::connect::PgPool,
+    access: &TxAccess,
+    xid_text: &str,
+) -> PgXactOutcome {
+    let inner = pool.inner().clone();
+    let xid = xid_text.to_owned();
+    let access = access.clone();
+    let res: Result<Option<String>, StoreError> = pool.runtime().block_on(async move {
+        let mut client = inner
+            .get()
+            .await
+            .map_err(|e| crate::error::map_pool_error(&e))?;
+        let tx = begin_read_tx(&mut client, &access, false).await?;
+        let row = tx
+            .query_opt(
+                "SELECT pg_catalog.pg_xact_status($1::pg_catalog.text::pg_catalog.xid8)",
+                &[&xid],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(row.and_then(|r| r.get::<_, Option<String>>(0)))
+    });
+    parse_pg_xact_status(res.ok().flatten().as_deref())
+}
+
+/// Fault-injection mode for lost-`COMMIT` reconciliation tests (`testkit` only).
+#[cfg(feature = "testkit")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitFault {
+    /// Commit the transaction on PostgreSQL, then return a simulated lost-acknowledgement error.
+    LostAckAfterCommit,
+    /// Roll back the transaction on PostgreSQL, then return a simulated lost-acknowledgement error.
+    LostAckAfterAbort,
+    /// Roll back the transaction and force `pg_xact_status` reconciliation to observe `Unknown`.
+    LostAckUnknown,
+}
+
+#[cfg(feature = "testkit")]
+pub(crate) type CommitFaultSlot = std::sync::Arc<std::sync::Mutex<Option<CommitFault>>>;
+
+#[cfg(feature = "testkit")]
+pub(crate) fn new_commit_fault_slot() -> CommitFaultSlot {
+    std::sync::Arc::new(std::sync::Mutex::new(None))
+}
+
+#[cfg(feature = "testkit")]
+pub(crate) fn take_commit_fault(slot: &CommitFaultSlot) -> Option<CommitFault> {
+    slot.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+#[cfg(feature = "testkit")]
+pub(crate) async fn commit_maybe_fault(
+    tx: Transaction<'_>,
+    fault: Option<CommitFault>,
+) -> Result<(), StoreError> {
+    match fault {
+        None => tx.commit().await.map_err(|e| map_pg_error(&e)),
+        Some(CommitFault::LostAckAfterCommit) => {
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Err(StoreError::Unavailable { retryable: true })
+        }
+        Some(CommitFault::LostAckAfterAbort) => {
+            tx.rollback().await.map_err(|e| map_pg_error(&e))?;
+            Err(StoreError::Unavailable { retryable: true })
+        }
+        Some(CommitFault::LostAckUnknown) => {
+            tx.rollback().await.map_err(|e| map_pg_error(&e))?;
+            Err(StoreError::Unavailable { retryable: true })
+        }
+    }
+}
+
+fn parse_pg_xact_status(status: Option<&str>) -> PgXactOutcome {
+    match status {
+        Some("committed") => PgXactOutcome::Committed,
+        Some("aborted") => PgXactOutcome::Aborted,
+        _ => PgXactOutcome::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_pg_xact_status_maps_committed_aborted_and_unknown() {
+        assert_eq!(
+            parse_pg_xact_status(Some("committed")),
+            PgXactOutcome::Committed
+        );
+        assert_eq!(
+            parse_pg_xact_status(Some("aborted")),
+            PgXactOutcome::Aborted
+        );
+        assert_eq!(
+            parse_pg_xact_status(Some("in progress")),
+            PgXactOutcome::Unknown
+        );
+        assert_eq!(parse_pg_xact_status(None), PgXactOutcome::Unknown);
+        assert_eq!(
+            parse_pg_xact_status(Some("unexpected")),
+            PgXactOutcome::Unknown
+        );
+    }
 
     #[test]
     fn bytea_array_literal_formats_empty_and_hex_tokens() {
