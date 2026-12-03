@@ -255,26 +255,34 @@ pub(super) fn apply_table_row(
                     "invalid umbel_keyring.state_binding.id (CHECK id = 1)",
                 ));
             }
-            let _ = (
-                req("state_system_identifier")?,
-                req("state_database")?,
-                req("state_endpoint")?,
-                req("fence_nonce")?,
-                req_i64("bound_at")?,
-            );
-            let _tl = req("state_timeline_id")?
+            let state_system_identifier = req("state_system_identifier")?.to_owned();
+            let state_database = req("state_database")?.to_owned();
+            let state_endpoint = req("state_endpoint")?.to_owned();
+            let fence_nonce = req("fence_nonce")?.to_owned();
+            let bound_at = req_i64("bound_at")?;
+            let state_timeline_id = req("state_timeline_id")?
                 .parse::<i32>()
                 .ok()
                 .filter(|&n| n >= 1)
                 .ok_or_else(|| {
                     corrupt("invalid umbel_keyring.state_binding.state_timeline_id (CHECK >= 1)")
                 })?;
-            if req_i64("fence_seq")? < 1 {
+            let fence_seq = req_i64("fence_seq")?;
+            if fence_seq < 1 {
                 return Err(corrupt(
                     "invalid umbel_keyring.state_binding.fence_seq (CHECK >= 1)",
                 ));
             }
-            if std::mem::replace(&mut parsed.saw_state_binding, true) {
+            let snapshot = crate::keyring::StateBindingSnapshot {
+                state_system_identifier,
+                state_database,
+                state_endpoint,
+                state_timeline_id,
+                fence_seq,
+                fence_nonce,
+                bound_at,
+            };
+            if parsed.state_binding.replace(snapshot).is_some() {
                 return Err(corrupt(
                     "duplicate umbel_keyring.state_binding row (PRIMARY KEY id = 1)",
                 ));

@@ -296,7 +296,9 @@ pub(crate) fn rotate_state_lookup_pg(
 
         tx.execute(
             "UPDATE umbel_keyring.state \
-             SET generation = generation OPERATOR(pg_catalog.+) 1, updated_at = $1 \
+             SET last_verified_at = NULL, \
+                 generation = generation OPERATOR(pg_catalog.+) 1, \
+                 updated_at = $1 \
              WHERE id OPERATOR(pg_catalog.=) 1",
             &[&now],
         )
@@ -308,366 +310,163 @@ pub(crate) fn rotate_state_lookup_pg(
     })
 }
 
-/// Identity of the PostgreSQL keyring database backing a `PgStateContext`, combining cluster and
-/// database identity (`system_identifier`, `current_database()`) with the `naming` row's
-/// `(root_key_handle, wrapped_key)`. Separates distinct clusters, distinct databases on the same
-/// cluster, and logically copied keyrings (physical `pg_basebackup`/PITR restores that preserve
-/// both `system_identifier` and database name share these fields).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PgKeyringIdentity {
-    pub(crate) system_identifier: String,
-    pub(crate) database_name: String,
-    pub(crate) naming_handle: String,
-    pub(crate) naming_wrapped_key: Vec<u8>,
-}
-
-/// Cluster/database identity plus optional `naming` row fingerprint, used by `rotate_state_lookup`
-/// which may run before `naming` is provisioned while still pinning the exact database.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PgKeyringDbIdentity {
-    system_identifier: String,
-    database_name: String,
-    naming: Option<(String, Vec<u8>)>,
-}
-
-async fn query_keyring_db_and_opt_naming_tx(
-    tx: &Transaction<'_>,
-) -> Result<PgKeyringDbIdentity, StoreError> {
-    let db_row = tx
-        .query_one(
-            "SELECT system_identifier::text, pg_catalog.current_database()::text \
-             FROM pg_catalog.pg_control_system()",
+/// Rewrap every `umbel_keyring.long_lived_keys` row from `old_handle` to `new_handle` inside an
+/// open root-rotation write transaction (`umbel_keyring:root` advisory lock + `state FOR UPDATE`).
+///
+/// When `rotate_state_lookup` is `true` and `state_lookup` exists without a still-pending
+/// `state_lookup_prev`, atomically demotes `state_lookup` -> `state_lookup_prev` (version 1,
+/// stamped with PostgreSQL's `clock_timestamp()` to match `retire_prev_state_lookup_pg`) and
+/// installs a fresh 32-byte `state_lookup` wrapped under `new_handle` inside the exact same
+/// commit transaction. Preserves an existing `state_lookup_prev.updated_at` so repeated root
+/// rotations within the 31-day retention window never reset its retention clock.
+///
+/// Returns `(rewrapped_count, state_lookup_rotated, state_lookup_prev_pending)`.
+pub(super) async fn rewrap_long_lived_for_root_rotate_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    ks: &dyn KeyService,
+    old_handle: &KeyHandle,
+    new_handle: &KeyHandle,
+    now: i64,
+    rotate_state_lookup: bool,
+) -> Result<(usize, bool, bool), StoreError> {
+    let rows = tx
+        .query(
+            "SELECT name, version, root_key_handle, wrapped_key \
+             FROM umbel_keyring.long_lived_keys ORDER BY name FOR UPDATE",
             &[],
         )
         .await
         .map_err(|e| map_pg_error(&e))?;
-    let system_identifier: String = db_row.get(0);
-    let database_name: String = db_row.get(1);
-    if system_identifier.trim().is_empty() || database_name.trim().is_empty() {
-        return Err(StoreError::Invalid(
-            "PostgreSQL returned an empty system_identifier or current_database()".to_owned(),
-        ));
+
+    // Verify every long-lived row agrees with the locked active root handle BEFORE unwrapping or
+    // modifying any row, so a mixed-root keyring fails closed without leaving another root active.
+    let mut entries = Vec::with_capacity(rows.len());
+    let mut has_state_lookup = false;
+    let mut has_state_lookup_prev = false;
+    for row in rows {
+        let name: String = row.get(0);
+        let version_i64: i64 = row.get(1);
+        let version = u64::try_from(version_i64).map_err(|_| {
+            StoreError::Corrupt(format!("negative version on long_lived_keys.{name}"))
+        })?;
+        let row_root_raw: String = row.get(2);
+        let row_root = KeyHandle::parse(row_root_raw).map_err(|e| e.to_store_error())?;
+        if row_root != *old_handle {
+            return Err(StoreError::Corrupt(format!(
+                "long_lived_keys.{name} is wrapped under `{row_root}`, \
+                 which disagrees with active state root `{old_handle}`"
+            )));
+        }
+        if name == STATE_LOOKUP_KEY {
+            has_state_lookup = true;
+        } else if name == STATE_LOOKUP_PREV_KEY {
+            has_state_lookup_prev = true;
+        }
+        let wrapped: Vec<u8> = row.get(3);
+        entries.push((name, version, wrapped));
     }
-    let naming = tx
-        .query_opt(
-            "SELECT root_key_handle, wrapped_key FROM umbel_keyring.long_lived_keys \
-             WHERE name OPERATOR(pg_catalog.=) $1",
-            &[&super::NAMING_KEY],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?
-        .map(|r| (r.get::<_, String>(0), r.get::<_, Vec<u8>>(1)));
-    Ok(PgKeyringDbIdentity {
-        system_identifier,
-        database_name,
-        naming,
-    })
-}
 
-fn query_keyring_db_and_opt_naming_pool(
-    keyring_pool: &PgPool,
-) -> Result<PgKeyringDbIdentity, StoreError> {
-    let inner = keyring_pool.inner().clone();
-    keyring_pool.runtime().block_on(async move {
-        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
-        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
-        let id = query_keyring_db_and_opt_naming_tx(&tx).await?;
-        tx.commit().await.map_err(|e| map_pg_error(&e))?;
-        Ok(id)
-    })
-}
-
-/// Exact identity of the `state_lookup_prev` row inspected before reindexing so the final delete
-/// refuses if a concurrent rotation replaced `state_lookup_prev` (Astra B3).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PrevStateLookupIdentity {
-    pub(crate) root_key_handle: String,
-    pub(crate) wrapped_key: Vec<u8>,
-    pub(crate) updated_at: i64,
-}
-
-pub(super) async fn query_keyring_identity_tx(
-    tx: &Transaction<'_>,
-) -> Result<Option<PgKeyringIdentity>, StoreError> {
-    let db = query_keyring_db_and_opt_naming_tx(tx).await?;
-    let Some((naming_handle, naming_wrapped_key)) = db.naming else {
-        return Ok(None);
+    let should_rotate_lookup = rotate_state_lookup && has_state_lookup && !has_state_lookup_prev;
+    let state_lookup_prev_pending = rotate_state_lookup && has_state_lookup_prev;
+    let db_now = if should_rotate_lookup {
+        Some(query_clock_ms_tx(tx).await?)
+    } else {
+        None
     };
-    Ok(Some(PgKeyringIdentity {
-        system_identifier: db.system_identifier,
-        database_name: db.database_name,
-        naming_handle,
-        naming_wrapped_key,
-    }))
-}
 
-/// Pre-check that `min_retention_ms` meets [`DEFAULT_STATE_LOOKUP_RETENTION_MS`] and that
-/// `state_lookup_prev` exists and has aged past `min_retention_ms` before paying the cost of
-/// reindexing `usage_events`. Returns `Ok(None)` if `state_lookup_prev` is absent, or
-/// `Ok(Some(identity))` pinning the exact `state_lookup_prev` generation to retire.
-pub(crate) fn check_prev_state_lookup_retirable_pg(
-    keyring_admin: &PgAdminConnection,
-    min_retention_ms: i64,
-    expected_keyring: &PgKeyringIdentity,
-    authority: Option<&super::StateAuthorityProof>,
-) -> Result<Option<PrevStateLookupIdentity>, StoreError> {
-    if min_retention_ms < DEFAULT_STATE_LOOKUP_RETENTION_MS {
-        return Err(StoreError::invalid(format!(
-            "min_retention_ms ({min_retention_ms}) must be at least DEFAULT_STATE_LOOKUP_RETENTION_MS ({DEFAULT_STATE_LOOKUP_RETENTION_MS})"
-        )));
-    }
-    check_prev_state_lookup_retirable_impl(
-        keyring_admin,
-        min_retention_ms,
-        expected_keyring,
-        authority,
-    )
-}
-
-/// Test-only pre-check variant allowing shorter retention windows before reindexing `usage_events`.
-#[cfg(any(test, feature = "testkit"))]
-pub(crate) fn check_prev_state_lookup_retirable_pg_unchecked(
-    keyring_admin: &PgAdminConnection,
-    min_retention_ms: i64,
-    expected_keyring: &PgKeyringIdentity,
-    authority: Option<&super::StateAuthorityProof>,
-) -> Result<Option<PrevStateLookupIdentity>, StoreError> {
-    if min_retention_ms < 0 {
-        return Err(StoreError::invalid("min_retention_ms must not be negative"));
-    }
-    check_prev_state_lookup_retirable_impl(
-        keyring_admin,
-        min_retention_ms,
-        expected_keyring,
-        authority,
-    )
-}
-
-fn check_prev_state_lookup_retirable_impl(
-    keyring_admin: &PgAdminConnection,
-    min_retention_ms: i64,
-    expected_keyring: &PgKeyringIdentity,
-    authority: Option<&super::StateAuthorityProof>,
-) -> Result<Option<PrevStateLookupIdentity>, StoreError> {
-    let client_mutex = Arc::clone(keyring_admin.client());
-    let expected = expected_keyring.clone();
-    let auth_owned = authority.cloned();
-    keyring_admin.runtime().block_on(async move {
-        let mut client = client_mutex.lock().await;
-        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
-        let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
-        tx.query_one(
-            "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
-            &[&k1, &k2],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-        let Some(actual) = query_keyring_identity_tx(&tx).await? else {
-            return Err(StoreError::invalid(
-                "keyring_admin database is missing `naming` key; refusing to retire state_lookup_prev",
-            ));
-        };
-        if actual != expected {
-            return Err(StoreError::invalid(
-                "keyring_admin does not match the PgStateContext's keyring; refusing to retire state_lookup_prev",
-            ));
-        }
-        if let Some(ref proof) = auth_owned {
-            super::pg_state_authority::assert_state_binding_proof_tx(&tx, proof).await?;
-        }
-        let Some(prev_row) = tx
-            .query_opt(
-                "SELECT root_key_handle, wrapped_key, updated_at \
-                 FROM umbel_keyring.long_lived_keys \
-                 WHERE name OPERATOR(pg_catalog.=) $1",
-                &[&STATE_LOOKUP_PREV_KEY],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?
-        else {
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            return Ok(None);
-        };
-        let prev = PrevStateLookupIdentity {
-            root_key_handle: prev_row.get(0),
-            wrapped_key: prev_row.get(1),
-            updated_at: prev_row.get(2),
-        };
-        let db_now = query_clock_ms_tx(&tx).await?;
-        tx.commit().await.map_err(|e| map_pg_error(&e))?;
-        let age_ms = db_now.saturating_sub(prev.updated_at).max(0);
-        if age_ms < min_retention_ms {
-            return Err(StoreError::Conflict {
-                current: Some(format!(
-                    "state_lookup_prev is {age_ms}ms old; must retain at least {min_retention_ms}ms before retirement"
-                )),
-            });
-        }
-        Ok(Some(prev))
-    })
-}
-
-/// Read the cluster/database identity and `naming` row fingerprint from the runtime keyring pool
-/// to bind admin-connection operations to the exact PostgreSQL keyring backing a
-/// [`PgStateContext`].
-pub(crate) fn pg_naming_key_fingerprint(
-    keyring_pool: &PgPool,
-) -> Result<Option<PgKeyringIdentity>, StoreError> {
-    let inner = keyring_pool.inner().clone();
-    keyring_pool.runtime().block_on(async move {
-        let mut client = inner.get().await.map_err(|e| map_pool_error(&e))?;
-        let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
-        let identity = query_keyring_identity_tx(&tx).await?;
-        tx.commit().await.map_err(|e| map_pg_error(&e))?;
-        Ok(identity)
-    })
-}
-
-/// Remove `state_lookup_prev` once `min_retention_ms` has elapsed since it was rotated out
-/// (measured on the keyring cluster's `clock_timestamp()`; section 5.3), verifying under the
-/// keyring root lock that `keyring_admin` points to the exact keyring database matching
-/// `expected_keyring` and that `state_lookup_prev` still matches `expected_prev`.
-///
-/// Production callers are always bounded below by [`DEFAULT_STATE_LOOKUP_RETENTION_MS`] (31 days);
-/// shorter retention intervals are confined to `testkit`/tests via
-/// [`retire_prev_state_lookup_pg_unchecked`].
-///
-/// Refuses with [`StoreError::Conflict`] if `state_lookup_prev` is still within retention or was
-/// replaced by a concurrent rotation after pre-check, ensuring live rows keyed under a newer
-/// generation cannot become unfindable.
-pub(crate) fn retire_prev_state_lookup_pg(
-    keyring_admin: &PgAdminConnection,
-    min_retention_ms: i64,
-    expected_keyring: &PgKeyringIdentity,
-    expected_prev: &PrevStateLookupIdentity,
-    authority: Option<&super::StateAuthorityProof>,
-) -> Result<bool, StoreError> {
-    if min_retention_ms < DEFAULT_STATE_LOOKUP_RETENTION_MS {
-        return Err(StoreError::invalid(format!(
-            "min_retention_ms ({min_retention_ms}) must be at least DEFAULT_STATE_LOOKUP_RETENTION_MS ({DEFAULT_STATE_LOOKUP_RETENTION_MS})"
-        )));
-    }
-    retire_prev_state_lookup_pg_impl(
-        keyring_admin,
-        min_retention_ms,
-        expected_keyring,
-        expected_prev,
-        authority,
-    )
-}
-
-/// Test-only helper allowing shorter retention windows when exercising `state_lookup_prev`
-/// retirement in integration tests.
-#[cfg(any(test, feature = "testkit"))]
-pub(crate) fn retire_prev_state_lookup_pg_unchecked(
-    keyring_admin: &PgAdminConnection,
-    min_retention_ms: i64,
-    expected_keyring: &PgKeyringIdentity,
-    expected_prev: &PrevStateLookupIdentity,
-    authority: Option<&super::StateAuthorityProof>,
-) -> Result<bool, StoreError> {
-    if min_retention_ms < 0 {
-        return Err(StoreError::invalid("min_retention_ms must not be negative"));
-    }
-    retire_prev_state_lookup_pg_impl(
-        keyring_admin,
-        min_retention_ms,
-        expected_keyring,
-        expected_prev,
-        authority,
-    )
-}
-
-fn retire_prev_state_lookup_pg_impl(
-    keyring_admin: &PgAdminConnection,
-    min_retention_ms: i64,
-    expected_keyring: &PgKeyringIdentity,
-    expected_prev: &PrevStateLookupIdentity,
-    authority: Option<&super::StateAuthorityProof>,
-) -> Result<bool, StoreError> {
-    let client_mutex = Arc::clone(keyring_admin.client());
-    let expected = expected_keyring.clone();
-    let expected_prev_owned = expected_prev.clone();
-    let auth_owned = authority.cloned();
-    keyring_admin.runtime().block_on(async move {
-        let mut client = client_mutex.lock().await;
-        let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
-        let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
-        tx.query_one(
-            "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
-            &[&k1, &k2],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-        let Some(actual) = query_keyring_identity_tx(&tx).await? else {
-            return Err(StoreError::invalid(
-                "keyring_admin database is missing `naming` key; refusing to retire state_lookup_prev",
-            ));
-        };
-        if actual != expected {
-            return Err(StoreError::invalid(
-                "keyring_admin does not match the PgStateContext's keyring; refusing to retire state_lookup_prev",
-            ));
-        }
-        if let Some(ref proof) = auth_owned {
-            super::pg_state_authority::assert_state_binding_proof_tx(&tx, proof).await?;
-        }
-        let Some(prev_row) = tx
-            .query_opt(
-                "SELECT root_key_handle, wrapped_key, updated_at \
-                 FROM umbel_keyring.long_lived_keys \
-                 WHERE name OPERATOR(pg_catalog.=) $1 FOR UPDATE",
-                &[&STATE_LOOKUP_PREV_KEY],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?
-        else {
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            return Ok(false);
-        };
-        let actual_prev = PrevStateLookupIdentity {
-            root_key_handle: prev_row.get(0),
-            wrapped_key: prev_row.get(1),
-            updated_at: prev_row.get(2),
-        };
-        if actual_prev != expected_prev_owned {
-            return Err(StoreError::Conflict {
-                current: Some(
-                    "state_lookup_prev changed during reindexing; retry retirement".to_owned(),
-                ),
-            });
-        }
-        let db_now = query_clock_ms_tx(&tx).await?;
-        let age_ms = db_now.saturating_sub(actual_prev.updated_at).max(0);
-        if age_ms < min_retention_ms {
-            return Err(StoreError::Conflict {
-                current: Some(format!(
-                    "state_lookup_prev is {age_ms}ms old; must retain at least {min_retention_ms}ms before retirement"
-                )),
-            });
-        }
-        let removed = tx
-            .execute(
-                "DELETE FROM umbel_keyring.long_lived_keys \
-                 WHERE name OPERATOR(pg_catalog.=) $1",
-                &[&STATE_LOOKUP_PREV_KEY],
-            )
-            .await
-            .map_err(|e| map_pg_error(&e))?;
-        if removed > 0 {
+    let mut rewrapped_count = 0usize;
+    for (name, version, wrapped) in entries {
+        let aad = long_lived_aad(&name, version);
+        let secret = ks
+            .unwrap(old_handle, &wrapped, &aad)
+            .map_err(|e| e.to_store_error())?;
+        if should_rotate_lookup && name == STATE_LOOKUP_KEY {
+            let db_ts = db_now.unwrap_or(now);
+            let next_ver = version
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Corrupt("state_lookup version overflow".to_owned()))?;
+            let next_ver_i64 = i64::try_from(next_ver)
+                .map_err(|_| StoreError::Corrupt("state_lookup version exceeds i64".to_owned()))?;
+            let wrapped_prev = ks
+                .wrap(
+                    new_handle,
+                    &secret,
+                    &long_lived_aad(STATE_LOOKUP_PREV_KEY, 1),
+                )
+                .map_err(|e| e.to_store_error())?;
+            let mut fresh = Zeroizing::new([0u8; KEY_BYTES]);
+            fill_random(&mut *fresh)?;
+            let wrapped_new = ks
+                .wrap(
+                    new_handle,
+                    &fresh,
+                    &long_lived_aad(STATE_LOOKUP_KEY, next_ver),
+                )
+                .map_err(|e| e.to_store_error())?;
             tx.execute(
-                "UPDATE umbel_keyring.state \
-                 SET generation = generation OPERATOR(pg_catalog.+) 1, updated_at = $1 \
-                 WHERE id OPERATOR(pg_catalog.=) 1",
-                &[&db_now],
+                "INSERT INTO umbel_keyring.long_lived_keys \
+                 (name, version, root_key_handle, wrapped_key, created_at, updated_at) \
+                 VALUES ($1, 1, $2, $3, $4, $4)",
+                &[
+                    &STATE_LOOKUP_PREV_KEY,
+                    &new_handle.as_str(),
+                    &wrapped_prev,
+                    &db_ts,
+                ],
             )
             .await
             .map_err(|e| map_pg_error(&e))?;
+            tx.execute(
+                "UPDATE umbel_keyring.long_lived_keys \
+                 SET version = $1, root_key_handle = $2, wrapped_key = $3, updated_at = $4 \
+                 WHERE name OPERATOR(pg_catalog.=) $5",
+                &[
+                    &next_ver_i64,
+                    &new_handle.as_str(),
+                    &wrapped_new,
+                    &db_ts,
+                    &STATE_LOOKUP_KEY,
+                ],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            rewrapped_count += 2;
+        } else {
+            let rewrapped = ks
+                .wrap(new_handle, &secret, &aad)
+                .map_err(|e| e.to_store_error())?;
+            tx.execute(
+                "UPDATE umbel_keyring.long_lived_keys \
+                 SET root_key_handle = $1, wrapped_key = $2, \
+                     updated_at = CASE WHEN name OPERATOR(pg_catalog.=) 'state_lookup_prev' THEN updated_at ELSE $3 END \
+                 WHERE name OPERATOR(pg_catalog.=) $4",
+                &[&new_handle.as_str(), &rewrapped, &now, &name],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            rewrapped_count += 1;
         }
-        tx.commit().await.map_err(|e| map_pg_error(&e))?;
-        Ok(removed > 0)
-    })
+    }
+
+    Ok((
+        rewrapped_count,
+        should_rotate_lookup,
+        state_lookup_prev_pending,
+    ))
 }
+
+pub(super) use super::pg_state_lookup::query_keyring_identity_tx;
+pub use super::pg_state_lookup::{PgKeyringIdentity, StateLookupRetireError};
+pub(crate) use super::pg_state_lookup::{
+    check_prev_state_lookup_retirable_pg, pg_naming_key_fingerprint, retire_prev_state_lookup_pg,
+};
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) use super::pg_state_lookup::{
+    check_prev_state_lookup_retirable_pg_unchecked, retire_prev_state_lookup_pg_unchecked,
+};
+use super::pg_state_lookup::{
+    query_keyring_db_and_opt_naming_pool, query_keyring_db_and_opt_naming_tx,
+};
 
 pub(super) async fn unwrap_long_lived_row_tx(
     tx: &Transaction<'_>,

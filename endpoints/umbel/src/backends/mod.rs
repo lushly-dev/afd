@@ -109,9 +109,10 @@ pub(crate) fn read_secret(
     match secret {
         Secret::File(path) => {
             let resolved = resolve_path(root, path);
-            let raw = Zeroizing::new(std::fs::read_to_string(&resolved).map_err(|err| {
+            let bytes = umbel_store_postgres::read_secret_file_capped(&resolved, 64 * 1024, label)?;
+            let raw = Zeroizing::new(String::from_utf8(bytes.to_vec()).map_err(|_| {
                 StoreError::Invalid(format!(
-                    "cannot read {label} file `{}`: {err}",
+                    "{label} file `{}` is not valid UTF-8",
                     resolved.display()
                 ))
             })?);

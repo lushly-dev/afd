@@ -461,6 +461,36 @@ pub fn create_owner_only_file_in_dir(dir: &File, filename: &str) -> io::Result<F
     create_owner_only_file(&path)
 }
 
+/// Open an existing regular disk file at `path` WITHOUT following reparse points, validating on
+/// the opened handle that it is a regular disk file (not a pipe, device, directory, or reparse
+/// point). Unlike [`open_regular_secret_no_reparse`], does not require an owner-only secret DACL.
+///
+/// # Errors
+/// Returns `NotFound` if absent, `InvalidInput` on reparse-point or non-regular file, or the
+/// underlying OS error.
+pub fn open_regular_file_no_reparse(path: &Path) -> io::Result<File> {
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    // SAFETY: `file` owns a live OS handle for the duration of the call.
+    if unsafe { GetFileType(file.as_raw_handle() as HANDLE) } != FILE_TYPE_DISK {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular disk file",
+        ));
+    }
+    let info = file_info_of(&file)?;
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is a reparse point or directory",
+        ));
+    }
+    Ok(file)
+}
+
 /// Open an existing secret file at `path` WITHOUT following reparse points, validating on the
 /// opened handle that it is a regular disk file (not a pipe, device, directory, or reparse point)
 /// whose owner and DACL restrict access exclusively to the current user, `SYSTEM`, and

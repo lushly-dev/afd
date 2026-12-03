@@ -432,9 +432,8 @@ fn build_rustls_config(ca_file: Option<&Path>) -> Result<ClientConfig, StoreErro
     let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = if let Some(path) = ca_file
     {
         let mut roots = RootCertStore::empty();
-        let iter = CertificateDer::pem_file_iter(path).map_err(|error| {
-            StoreError::Invalid(format!("cannot read ca_file {}: {error}", path.display()))
-        })?;
+        let pem = crate::file_guard::read_regular_file_capped(path, 4 * 1024 * 1024, "ca_file")?;
+        let iter = CertificateDer::pem_slice_iter(&pem);
         for cert in iter {
             let der = cert.map_err(|error| {
                 StoreError::Invalid(format!(

@@ -109,6 +109,15 @@ pub struct Connection {
     pub ca_file: Option<String>,
 }
 
+#[cfg(feature = "store-postgres")]
+impl Connection {
+    /// Parse a PostgreSQL connection table using the same validation rules as `[keyring]` and
+    /// `[backends.<id>]`.
+    pub(crate) fn from_toml(table: &Table, at: &str) -> Result<Self, WorkspaceError> {
+        connection(table, at)
+    }
+}
+
 /// `[backends.<id>]`: a `postgres` instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

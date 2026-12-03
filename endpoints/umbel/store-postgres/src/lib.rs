@@ -42,6 +42,7 @@ mod connect_tcp;
 pub mod documents;
 mod documents_codec;
 mod error;
+pub mod file_guard;
 pub mod graph;
 pub mod index;
 pub mod keyring;
@@ -91,6 +92,7 @@ pub use connect::{
     check_server_support, today_utc,
 };
 pub use documents::PgDocumentStore;
+pub use file_guard::{read_regular_file_capped, read_secret_file_capped};
 pub use graph::PgGraphStore;
 #[cfg(feature = "testkit")]
 pub use index::{
@@ -113,10 +115,10 @@ pub use keyring::{
     KeyringSeparationReport, KeyringVerifyReport, LivePgVerifyContext,
     MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY, PgHostRotateError, PgKeyringIdentity,
     PostgresKeyring, RootKeyInfo, RootRotatePartialError, RootRotateReport, STATE_LOOKUP_KEY,
-    STATE_LOOKUP_PREV_KEY, StateAuthorityProof, StatePrimaryIdentity, StateRebindReport,
-    VerifiedBackupSnapshot, check_keyring_separation, cleanup_certify_long_lived_keys,
-    has_certify_long_lived_keys, host_key_name, migrate_keyring, verify_files_keyring_copy,
-    verify_pg_keyring_dump, verify_pg_keyring_pool,
+    STATE_LOOKUP_PREV_KEY, StateAuthorityProof, StateBindingSnapshot, StateLookupRetireError,
+    StatePrimaryIdentity, StateRebindReport, VerifiedBackupSnapshot, check_keyring_separation,
+    cleanup_certify_long_lived_keys, has_certify_long_lived_keys, host_key_name, migrate_keyring,
+    verify_files_keyring_copy, verify_pg_keyring_dump, verify_pg_keyring_pool,
 };
 #[cfg(feature = "testkit")]
 pub use keyservice::TestKeyService;

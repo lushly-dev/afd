@@ -62,7 +62,7 @@ pub(crate) struct ParsedKeyringDump {
     pub(crate) pending_handles_seen: HashSet<String>,
     /// Redacted `"<state>:<move_id>:<revision>"` from `move_reservations` (never retains `attempt_token`).
     pub(crate) move_reservation: Option<String>,
-    pub(crate) saw_state_binding: bool,
+    pub(crate) state_binding: Option<crate::keyring::StateBindingSnapshot>,
 }
 
 enum CopyTarget {

@@ -1,10 +1,11 @@
-//! Host keyring operations: `store-rekey` (phase 6 specification, sections 4.7, 5.3 and 7.1;
-//! D138, D149).
+//! Host keyring operations: `store-rekey`, `store-root-rotate`, and `store-keyring-verify`
+//! (phase 6 specification, sections 4.7, 5.3, 7.1 and 7.2; D138, D149).
 //!
 //! CLI-only and operator-only. Never prints, logs, or returns secret material, database passwords,
 //! key-service PINs, or raw key bytes.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -13,9 +14,11 @@ use umbel_store::StoreError;
 use umbel_store::conformance::CertificationScope;
 use umbel_store::memory::{format_instant, parse_instant};
 use umbel_store_postgres::{
-    NAMING_KEY, PgAdminConnection, PgClock, PgKeyAdmin, PgPool, PgStateContext, RekeySpaceError,
-    RekeySpaceOutcome, STATE_SPACE_NAME, SchemaName, check_schema_version, check_server_support,
-    encode_hex, fill_random, system_clock, today_utc,
+    DEFAULT_STATE_LOOKUP_RETENTION_MS, EpochState, FixedClock, KeyState, KeyringBackend,
+    NAMING_KEY, PgAdminConnection, PgClock, PgKeyAdmin, PgPool, PgStateContext, PgStateKeyAdmin,
+    RekeySpaceError, RekeySpaceOutcome, STATE_LOOKUP_PREV_KEY, STATE_SPACE_NAME, SchemaName,
+    check_schema_version, check_server_support, encode_hex, fill_random, system_clock, today_utc,
+    verify_files_keyring_copy, verify_pg_keyring_dump, verify_pg_keyring_pool,
 };
 use zeroize::Zeroizing;
 
@@ -23,10 +26,11 @@ use super::cert::{CertFailure, verify_backend_certification};
 use super::host_keys::StagedHostKeys;
 use super::postgres::{
     admin_connect_config, check_separation_preserving_source, connect_backend_runtime,
-    find_backend, map_keyring_unavailable, open_keyring_with_clock,
+    find_backend, map_keyring_unavailable, open_keyring_with_clock, runtime_connect_config,
 };
+use super::resolve_path;
 use crate::store::{Hub, codes, command_error};
-use crate::workspace::{EMBEDDED_BACKEND, KeyringConfig, SpaceId, Workspace};
+use crate::workspace::{Connection, EMBEDDED_BACKEND, KeyringConfig, SpaceId, Workspace};
 
 /// Adapter wrapping an advancing `afd::Clock` (or live wall clock) as a [`PgClock`] so long
 /// operations sample the current time at commit instead of pinning command-start time.
@@ -847,6 +851,487 @@ fn verify_target_backend_certified(
             }
             CertFailure::Store(err) => err,
         })
+}
+
+/// Outcome of [`rotate_workspace_root_key`], preserving committed root-key details, committed
+/// `state_lookup_prev` retirement, or unknown commit status when a subsequent step fails.
+pub(crate) enum RootRotateOutcome {
+    Done(Value),
+    CommittedWithCleanupFailure { error: StoreError, data: Value },
+    CommitUnknown { error: StoreError, data: Value },
+    RollbackCleanupFailed { error: StoreError, data: Value },
+    PreCommitFailureAfterStateRetirement { error: StoreError, data: Value },
+    StateRetirementCommitUnknown { error: StoreError, data: Value },
+}
+
+/// Rotate the PostgreSQL keyring root key in the key service (`store-root-rotate`, phase 6
+/// specification, sections 4.7, 5.3, 7.1 and 7.2).
+///
+/// Rewraps every `umbel_keyring.long_lived_keys` entry under the new root handle, clears
+/// `last_verified_at`, schedules/destroys the old root handle, and coordinates `@state`'s
+/// `state_lookup` key rotation & retention-gated `state_lookup_prev` retirement (#3756) so zero
+/// `@state` lookup keys remain wrapped under the old root.
+pub(crate) fn rotate_workspace_root_key(
+    workspace: &Workspace,
+    stores: &Hub,
+    now_ms: i64,
+) -> Result<RootRotateOutcome, StoreError> {
+    let config = workspace.config();
+    let Some(KeyringConfig::Postgres { connection, .. }) = config.backends.keyring.as_ref() else {
+        return Err(StoreError::Invalid(
+            "store-root-rotate requires a PostgreSQL keyring (`[keyring] kind = \"postgres\"`); \
+             file keyrings have no key-service root key"
+                .to_owned(),
+        ));
+    };
+
+    let clock: Arc<dyn PgClock> = Arc::new(FixedClock::new(now_ms));
+    let opened = open_keyring_with_clock(config, workspace.root(), false, clock)
+        .map_err(map_keyring_unavailable)?;
+    let pg_kr = opened
+        .pg_keyring
+        .as_ref()
+        .ok_or_else(|| StoreError::Invalid("PostgreSQL keyring handle unavailable".to_owned()))?;
+    let _ks = opened
+        .key_service
+        .as_ref()
+        .ok_or_else(|| StoreError::Invalid("key service handle unavailable".to_owned()))?;
+
+    // Check runtime-role keyring separation against every declared PostgreSQL content backend,
+    // retaining the `@state` pool if configured for `state_lookup_prev` retirement.
+    let mut state_pool_opt: Option<PgPool> = None;
+    if let Some(kr_pool) = opened.pg_pool.as_ref() {
+        for backend in &config.backends.backends {
+            let pool = connect_backend_runtime(config, workspace.root(), backend)?;
+            check_separation_preserving_source(&pool, kr_pool)?;
+            if config.backends.state.as_deref() == Some(backend.id.as_str()) {
+                state_pool_opt = Some(pool);
+            }
+        }
+    }
+
+    let admin_cfg = admin_connect_config(
+        workspace.root(),
+        connection,
+        30_000,
+        config.store.lock_timeout_ms,
+        "keyring",
+    )?;
+    let kr_admin = PgAdminConnection::connect(admin_cfg).map_err(map_keyring_unavailable)?;
+
+    // Step 1 (#3756): if `state_lookup_prev` already exists from a prior rotation and
+    // `deployment.state` is configured, try retiring it (reindexing surviving `@state` rows) once
+    // `DEFAULT_STATE_LOOKUP_RETENTION_MS` (31 days) has elapsed BEFORE rotating the root key.
+    // If still inside the 31-day retention window, leave it in place so root rotation still
+    // succeeds and rewraps BOTH `state_lookup` and `state_lookup_prev` under the new root handle.
+    let mut state_lookup_prev_retired = false;
+    let mut state_lookup_prev_pending_retirement = false;
+    let has_prev_before = pg_kr
+        .load_long_lived(STATE_LOOKUP_PREV_KEY)
+        .map_err(map_keyring_unavailable)?
+        .is_some();
+    if has_prev_before {
+        if let Some(state_backend_id) = config.backends.state.as_deref() {
+            let b_cfg = find_backend(config, state_backend_id)?;
+            let state_pool = match state_pool_opt.take() {
+                Some(p) => p,
+                None => connect_backend_runtime(config, workspace.root(), b_cfg)?,
+            };
+            verify_target_backend_certified(
+                state_backend_id,
+                &state_pool,
+                &opened.keyring,
+                CertificationScope::Full,
+            )?;
+            let naming_key = opened
+                .keyring
+                .load_long_lived_key(NAMING_KEY)
+                .map_err(map_keyring_unavailable)?;
+            let state_schema = SchemaName::for_space(&naming_key, STATE_SPACE_NAME);
+            let state_ctx = PgStateContext::new(
+                state_pool,
+                Arc::clone(&opened.keyring),
+                state_backend_id.to_owned(),
+                state_schema,
+                b_cfg.rotate_hours,
+            );
+            let state_admin = PgStateKeyAdmin::new(state_ctx);
+            match state_admin
+                .retire_prev_state_lookup_key_detailed(&kr_admin, DEFAULT_STATE_LOOKUP_RETENTION_MS)
+            {
+                Ok(retired) => state_lookup_prev_retired = retired,
+                Err(retire_err) if retire_err.commit_unknown => {
+                    stores.pg_hub().refresh_keyring_if_open();
+                    return Ok(RootRotateOutcome::StateRetirementCommitUnknown {
+                        error: map_keyring_unavailable(retire_err.error),
+                        data: json!({
+                            "committed": false,
+                            "commitUnknown": true,
+                            "stateLookupRotated": false,
+                            "stateLookupPrevRetired": "unknown",
+                            "stateLookupPrevPendingRetirement": false,
+                        }),
+                    });
+                }
+                Err(retire_err)
+                    if matches!(
+                        retire_err.error,
+                        StoreError::Conflict {
+                            current: Some(ref msg),
+                        } if msg.contains("must retain at least")
+                    ) =>
+                {
+                    state_lookup_prev_pending_retirement = true;
+                }
+                Err(retire_err) => return Err(retire_err.error),
+            }
+        } else {
+            state_lookup_prev_pending_retirement = true;
+        }
+    }
+
+    let report_json = |report: &umbel_store_postgres::RootRotateReport,
+                       pending_cleanup: bool,
+                       state_lookup_prev_retired: bool,
+                       state_lookup_prev_pending_before: bool| {
+        let old_key_state = match report.previous_state {
+            Some(KeyState::Active) => "active",
+            Some(KeyState::Destroying) => "destroying",
+            Some(KeyState::Destroyed) => "destroyed",
+            None => "unknown",
+        };
+        json!({
+            "committed": true,
+            "pendingDestruction": pending_cleanup || report.previous_state != Some(KeyState::Destroyed),
+            "oldHandle": report.previous_handle.as_str(),
+            "newHandle": report.new_handle.as_str(),
+            "oldKeyState": old_key_state,
+            "rewrappedLongLived": report.rewrapped_count,
+            "generation": report.generation,
+            "rotatedAt": format_instant(report.rotated_at_ms),
+            "stateLookupRotated": report.state_lookup_rotated,
+            "stateLookupPrevRetired": state_lookup_prev_retired,
+            "stateLookupPrevPendingRetirement": state_lookup_prev_pending_before || report.state_lookup_prev_pending,
+        })
+    };
+
+    // Step 2: atomically rotate the root key, rewrap every `umbel_keyring.long_lived_keys` row,
+    // clear `last_verified_at`, and (when `@state` is configured on PostgreSQL and no prior
+    // `state_lookup_prev` is still pending retirement) rotate `state_lookup` -> `state_lookup_prev`
+    // under the NEW root key inside the exact same PostgreSQL transaction (#3756).
+    let rotate_state_lookup =
+        config.backends.state.is_some() && !state_lookup_prev_pending_retirement;
+    match pg_kr.rotate_root_key_with_options(&kr_admin, rotate_state_lookup) {
+        Ok(report) => {
+            stores.pg_hub().refresh_keyring_if_open();
+            Ok(RootRotateOutcome::Done(report_json(
+                &report,
+                false,
+                state_lookup_prev_retired,
+                state_lookup_prev_pending_retirement,
+            )))
+        }
+        Err(partial) => {
+            let mapped_err = map_keyring_unavailable(partial.error);
+            if let Some(committed) = partial.committed {
+                stores.pg_hub().refresh_keyring_if_open();
+                Ok(RootRotateOutcome::CommittedWithCleanupFailure {
+                    error: mapped_err,
+                    data: report_json(
+                        &committed,
+                        true,
+                        state_lookup_prev_retired,
+                        state_lookup_prev_pending_retirement,
+                    ),
+                })
+            } else if partial.commit_unknown {
+                if state_lookup_prev_retired {
+                    stores.pg_hub().refresh_keyring_if_open();
+                }
+                Ok(RootRotateOutcome::CommitUnknown {
+                    error: mapped_err,
+                    data: json!({
+                        "committed": "unknown",
+                        "attemptedNewHandle": partial
+                            .attempted_new_handle
+                            .as_ref()
+                            .map(umbel_store_postgres::KeyHandle::as_str),
+                        "stateLookupPrevRetired": state_lookup_prev_retired,
+                    }),
+                })
+            } else if let Some(orphaned) = partial.attempted_new_handle {
+                if state_lookup_prev_retired {
+                    stores.pg_hub().refresh_keyring_if_open();
+                }
+                Ok(RootRotateOutcome::RollbackCleanupFailed {
+                    error: mapped_err,
+                    data: json!({
+                        "committed": false,
+                        "commitUnknown": false,
+                        "cleanupFailed": true,
+                        "attemptedNewHandle": orphaned.as_str(),
+                        "cleanupError": partial.cleanup_error,
+                        "stateLookupPrevRetired": state_lookup_prev_retired,
+                    }),
+                })
+            } else if state_lookup_prev_retired {
+                stores.pg_hub().refresh_keyring_if_open();
+                Ok(RootRotateOutcome::PreCommitFailureAfterStateRetirement {
+                    error: mapped_err,
+                    data: json!({
+                        "committed": false,
+                        "commitUnknown": false,
+                        "stateLookupRotated": false,
+                        "stateLookupPrevRetired": true,
+                        "stateLookupPrevPendingRetirement": false,
+                    }),
+                })
+            } else {
+                Err(mapped_err)
+            }
+        }
+    }
+}
+
+/// Verify a keyring backup copy (`store-keyring-verify`, phase 6 specification, sections 4.7, 7.1
+/// and 7.2) and record `last_verified_at` on the live keyring ONLY when every key opens cleanly.
+pub(crate) fn verify_workspace_keyring_copy(
+    workspace: &Workspace,
+    stores: &Hub,
+    from: &str,
+    now_ms: i64,
+) -> Result<Value, StoreError> {
+    let trimmed = from.trim();
+    if trimmed.is_empty() {
+        return Err(StoreError::Invalid(
+            "`from` must be a path to a keyring backup copy".to_owned(),
+        ));
+    }
+    let config = workspace.config();
+    let kr_cfg = config.backends.keyring.as_ref().ok_or_else(|| {
+        StoreError::Invalid("no [keyring] is configured in this workspace".to_owned())
+    })?;
+
+    let from_path = resolve_path(workspace.root(), trimmed);
+    let clock: Arc<dyn PgClock> = Arc::new(FixedClock::new(now_ms));
+    let opened = open_keyring_with_clock(config, workspace.root(), false, clock)
+        .map_err(map_keyring_unavailable)?;
+    let live_naming = opened
+        .keyring
+        .load_long_lived_key(NAMING_KEY)
+        .map_err(map_keyring_unavailable)?;
+
+    // Collect every live (non-destroyed) epoch currently recorded in the live keyring for every
+    // declared PostgreSQL space AND `@state` (when configured) so an incomplete backup missing any
+    // live epoch is refused.
+    let mut expected_live_epochs = Vec::new();
+    for space in &config.spaces {
+        let backend_id = config.backends.backend_of(&space.id);
+        if backend_id == EMBEDDED_BACKEND {
+            continue;
+        }
+        let schema = SchemaName::for_space(&live_naming, space.id.as_str());
+        let epochs = opened
+            .keyring
+            .backend()
+            .list_epochs(backend_id, schema.as_str())
+            .map_err(map_keyring_unavailable)?;
+        for entry in epochs {
+            if matches!(
+                entry.state,
+                EpochState::Created | EpochState::Current | EpochState::Retired
+            ) {
+                expected_live_epochs.push((
+                    backend_id.to_owned(),
+                    schema.as_str().to_owned(),
+                    entry.epoch,
+                ));
+            }
+        }
+    }
+    if let Some(state_backend_id) = config.backends.state.as_deref() {
+        let state_schema = SchemaName::for_space(&live_naming, STATE_SPACE_NAME);
+        let epochs = opened
+            .keyring
+            .backend()
+            .list_epochs(state_backend_id, state_schema.as_str())
+            .map_err(map_keyring_unavailable)?;
+        for entry in epochs {
+            if matches!(
+                entry.state,
+                EpochState::Created | EpochState::Current | EpochState::Retired
+            ) {
+                expected_live_epochs.push((
+                    state_backend_id.to_owned(),
+                    state_schema.as_str().to_owned(),
+                    entry.epoch,
+                ));
+            }
+        }
+    }
+
+    let (kind, report) =
+        match kr_cfg {
+            KeyringConfig::Files => {
+                let live_dir = workspace.root().join("state").join("keys").join("keyring");
+                let files_kr = opened.files_keyring.as_ref().ok_or_else(|| {
+                    StoreError::Invalid("file keyring handle unavailable".to_owned())
+                })?;
+                let report = verify_files_keyring_copy(
+                    &from_path,
+                    &live_dir,
+                    files_kr,
+                    &live_naming,
+                    &expected_live_epochs,
+                )?;
+                ("files", report)
+            }
+            KeyringConfig::Postgres { .. } => {
+                let ks = opened.key_service.as_ref().ok_or_else(|| {
+                    StoreError::Invalid("key service handle unavailable".to_owned())
+                })?;
+                if is_toml_connection_file(&from_path) {
+                    let copy_conn = load_backup_connection_toml(&from_path)?;
+                    let copy_cfg = runtime_connect_config(
+                        workspace.root(),
+                        &copy_conn,
+                        4,
+                        15_000,
+                        config.store.lock_timeout_ms,
+                        "keyring-backup",
+                    )?;
+                    let copy_pool = PgPool::connect_runtime(copy_cfg)?;
+                    let live_ctx = opened
+                        .pg_keyring
+                        .as_ref()
+                        .ok_or_else(|| {
+                            StoreError::Invalid("PostgreSQL keyring handle unavailable".to_owned())
+                        })?
+                        .live_verify_context()
+                        .map_err(map_keyring_unavailable)?;
+                    // `verify_pg_keyring_pool` compares `pg_control_system().system_identifier`
+                    // inside the exact same `REPEATABLE READ` transaction that reads all backup rows,
+                    // refusing self-verification even across pool reconnects.
+                    let report = verify_pg_keyring_pool(
+                        &copy_pool,
+                        ks.as_ref(),
+                        &live_naming,
+                        &expected_live_epochs,
+                        &live_ctx,
+                    )
+                    .map_err(map_keyring_unavailable)?;
+                    ("postgres-pool", report)
+                } else {
+                    let live_ctx = opened
+                        .pg_keyring
+                        .as_ref()
+                        .ok_or_else(|| {
+                            StoreError::Invalid("PostgreSQL keyring handle unavailable".to_owned())
+                        })?
+                        .live_verify_context()
+                        .map_err(map_keyring_unavailable)?;
+                    let report = verify_pg_keyring_dump(
+                        &from_path,
+                        ks.as_ref(),
+                        &live_naming,
+                        &expected_live_epochs,
+                        &live_ctx,
+                    )
+                    .map_err(map_keyring_unavailable)?;
+                    ("postgres-dump", report)
+                }
+            }
+        };
+
+    // Only mark `last_verified_at` inside the committing transaction/lock if the live keyring's
+    // root handle, generation, and live key inventory STILL match what was just verified.
+    opened
+        .keyring
+        .backend()
+        .record_backup_verified_if_current(now_ms, &report.snapshot())
+        .map_err(map_keyring_unavailable)?;
+    stores.pg_hub().refresh_keyring_if_open();
+
+    Ok(json!({
+        "kind": kind,
+        "verified": true,
+        "verifiedAt": format_instant(now_ms),
+        "namingMatchesLive": report.naming_matches_live,
+        "longLivedVerified": report.long_lived_verified,
+        "epochKeysVerified": report.epoch_keys_verified,
+        "periodKeysChecked": report.period_keys_checked,
+        "pendingDestructionsChecked": report.pending_destructions_checked,
+        "rootHandle": report.root_key_handle,
+    }))
+}
+
+fn is_toml_connection_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+}
+
+fn line_col_of_offset(src: &str, offset: usize) -> (usize, usize) {
+    let clamped = offset.min(src.len());
+    let prefix = &src[..clamped];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let col = match prefix.rfind('\n') {
+        Some(nl) => prefix[nl + 1..].chars().count() + 1,
+        None => prefix.chars().count() + 1,
+    };
+    (line, col)
+}
+
+const MAX_BACKUP_CONN_TOML_BYTES: u64 = 64 * 1024;
+
+fn read_regular_config_capped(path: &Path, max_bytes: u64) -> Result<String, StoreError> {
+    let bytes = umbel_store_postgres::read_regular_file_capped(
+        path,
+        max_bytes,
+        "keyring backup connection file",
+    )?;
+    String::from_utf8(bytes).map_err(|_| {
+        StoreError::Invalid(format!(
+            "keyring backup connection file `{}` is not valid UTF-8",
+            path.display()
+        ))
+    })
+}
+
+fn load_backup_connection_toml(path: &Path) -> Result<Connection, StoreError> {
+    let raw = read_regular_config_capped(path, MAX_BACKUP_CONN_TOML_BYTES)?;
+    let val: toml::Value = toml::from_str(&raw).map_err(|e| {
+        // Never interpolate `toml::de::Error`'s Display form: it prints the offending source
+        // line, which may contain a database password or credential path. Report only the file
+        // and line/column position.
+        let loc = e
+            .span()
+            .map(|span| {
+                let (line, col) = line_col_of_offset(&raw, span.start);
+                format!(" at line {line}, column {col}")
+            })
+            .unwrap_or_default();
+        StoreError::Invalid(format!(
+            "invalid TOML syntax in keyring backup connection file `{}`{loc}",
+            path.display()
+        ))
+    })?;
+    let table = val
+        .get("keyring")
+        .and_then(|k| k.as_table())
+        .or_else(|| val.as_table())
+        .ok_or_else(|| {
+            StoreError::Invalid(format!(
+                "keyring backup connection file `{}` must contain a connection table",
+                path.display()
+            ))
+        })?;
+    Connection::from_toml(table, "keyring-backup").map_err(|e| {
+        StoreError::Invalid(format!(
+            "invalid connection settings in `{}`: {e}",
+            path.display()
+        ))
+    })
 }
 
 pub(crate) fn annotate_backend_error(

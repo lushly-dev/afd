@@ -8,6 +8,7 @@
 
 pub mod authority;
 pub mod cursors;
+mod deployment_registry;
 pub mod events;
 mod events_rows;
 mod fs_cleanup;

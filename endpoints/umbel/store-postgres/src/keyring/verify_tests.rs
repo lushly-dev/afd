@@ -65,7 +65,7 @@ INSERT INTO umbel_keyring.state_binding VALUES (1, '7400000000000000001', 'umbel
     );
     let parsed = parse_pg_keyring_dump(&sql).expect("parse multi-line inserts");
     assert_eq!(parsed.schema_version, Some(2));
-    assert!(parsed.saw_state_binding);
+    assert!(parsed.state_binding.is_some());
     assert_eq!(parsed.root_key_handle.as_deref(), Some("umbel-root-abc"));
     assert_eq!(parsed.long_lived.len(), 2);
     assert_eq!(parsed.long_lived[0].name, "naming");
@@ -514,70 +514,88 @@ fn pr2_review_accepts_root_alloc_creating_period_and_unreferenced_active_period(
             .expect("wrap ep1"),
     );
 
-    let sql = format!(
+    let base_sql = format!(
         "{ddl}\
          INSERT INTO umbel_keyring.schema_version VALUES (1, {KEYRING_SCHEMA_VERSION}, 100);\n\
          INSERT INTO umbel_keyring.state VALUES (1, 1, '{r}', 100, NULL, 100);\n\
          INSERT INTO umbel_keyring.period_keys VALUES ('main', 1, '{p}', 'active', 100, NULL);\n\
          INSERT INTO umbel_keyring.period_keys VALUES ('main', 2, '{op}', 'active', 100, NULL);\n\
-         INSERT INTO umbel_keyring.period_keys VALUES ('main', 3, '{cp}', 'creating', 100, NULL);\n\
          INSERT INTO umbel_keyring.long_lived_keys VALUES ('naming', 1, '{r}', '\\x{nm}'::bytea, 100, 100);\n\
          INSERT INTO umbel_keyring.long_lived_keys VALUES ('attest', 1, '{r}', '\\x{at}'::bytea, 100, 100);\n\
          INSERT INTO umbel_keyring.long_lived_keys VALUES ('state_lookup', 1, '{r}', '\\x{sl}'::bytea, 100, 100);\n\
          INSERT INTO umbel_keyring.epoch_keys VALUES ('main', 's_alpha', 1, 1, 'current', '\\x{ep1_hex}'::bytea, 100, 100, NULL);\n\
-         INSERT INTO umbel_keyring.pending_key_destructions VALUES ('{da}', 'root_alloc', 100, 120);\n\
-         INSERT INTO umbel_keyring.pending_key_destructions VALUES ('{fa}', 'root_alloc', 100, -1);\n",
+         INSERT INTO umbel_keyring.pending_key_destructions VALUES ('{da}', 'root_alloc', 100, 120);\n",
         ddl = schema_v2_ddl_with_rls(),
         r = root_h.as_str(),
         p = period_h.as_str(),
         op = orphan_active_p.as_str(),
-        cp = creating_p.as_str(),
         da = dead_alloc_h.as_str(),
-        fa = inflight_alloc_h.as_str(),
         nm = wrap_ll(&root_h, NAMING_KEY, &naming),
         at = wrap_ll(&root_h, ATTEST_KEY, &attest),
         sl = wrap_ll(&root_h, STATE_LOOKUP_KEY, &state_lookup),
     );
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let dump_path = dir.path().join("valid-runtime-states.sql");
-    fs::write(&dump_path, &sql).expect("write dump");
-    let mut ctx = LivePgVerifyContext::default();
-    ctx.live_retired_roots
-        .insert(inflight_alloc_h.as_str().to_owned());
-    ctx.live_unfinished_roots
-        .insert(inflight_alloc_h.as_str().to_owned());
-    ctx.live_creating_periods
-        .insert(("main".to_owned(), 3), creating_p.as_str().to_owned());
     let expected = vec![("main".to_owned(), "s_alpha".to_owned(), 1)];
+
+    // 1. Completed `root_alloc` (`destroyed_at >= created_at` + HSM Destroyed) and unreferenced
+    //    active period verify cleanly.
+    let dump_path = dir.path().join("valid-runtime-states.sql");
+    fs::write(&dump_path, &base_sql).expect("write dump");
+    let ctx = LivePgVerifyContext::default();
     let report = verify_pg_keyring_dump(&dump_path, &ks, &naming, &expected, &ctx)
-        .expect("completed/in-flight root_alloc, creating period, and unreferenced active period must verify");
-    assert_eq!(report.period_keys_checked, 3);
-    assert_eq!(report.pending_destructions_checked, 2);
-    assert!(report.verified_creating_periods.contains(&(
-        "main".to_owned(),
-        3,
-        creating_p.as_str().to_owned()
-    )));
+        .expect("completed root_alloc and unreferenced active period must verify");
+    assert_eq!(report.period_keys_checked, 2);
+    assert_eq!(report.pending_destructions_checked, 1);
+
+    // 2. Unresolved `creating` period or unresolved `root_alloc` (`-1` or `NULL`) MUST be refused
+    //    with `Conflict` even when live_ctx records the same in-flight allocation.
+    let creating_sql = format!(
+        "{base_sql}INSERT INTO umbel_keyring.period_keys VALUES ('main', 3, '{}', 'creating', 100, NULL);\n",
+        creating_p.as_str()
+    );
+    let creating_path = dir.path().join("creating-period.sql");
+    fs::write(&creating_path, &creating_sql).expect("write creating dump");
+    let mut ctx_creating = ctx.clone();
+    ctx_creating
+        .live_creating_periods
+        .insert(("main".to_owned(), 3), creating_p.as_str().to_owned());
+    assert!(matches!(
+        verify_pg_keyring_dump(&creating_path, &ks, &naming, &expected, &ctx_creating),
+        Err(StoreError::Conflict { .. })
+    ));
+
+    let inflight_alloc_sql = format!(
+        "{base_sql}INSERT INTO umbel_keyring.pending_key_destructions VALUES ('{}', 'root_alloc', 100, -1);\n",
+        inflight_alloc_h.as_str()
+    );
+    let inflight_alloc_path = dir.path().join("inflight-root-alloc.sql");
+    fs::write(&inflight_alloc_path, &inflight_alloc_sql).expect("write inflight alloc dump");
+    let mut ctx_alloc = ctx.clone();
+    ctx_alloc
+        .live_retired_roots
+        .insert(inflight_alloc_h.as_str().to_owned());
+    ctx_alloc
+        .live_unfinished_roots
+        .insert(inflight_alloc_h.as_str().to_owned());
+    assert!(matches!(
+        verify_pg_keyring_dump(&inflight_alloc_path, &ks, &naming, &expected, &ctx_alloc),
+        Err(StoreError::Conflict { .. })
+    ));
 
     // A copy row marked `destroying` must NOT satisfy coverage for a live `creating` reservation.
-    let bad_state_sql = sql.replace(
-        &format!(
-            "('main', 3, '{}', 'creating', 100, NULL)",
-            creating_p.as_str()
-        ),
-        &format!(
-            "('main', 3, '{}', 'destroying', 100, NULL)",
-            creating_p.as_str()
-        ),
+    let bad_state_sql = format!(
+        "{base_sql}INSERT INTO umbel_keyring.period_keys VALUES ('main', 3, '{}', 'destroying', 100, NULL);\n",
+        creating_p.as_str()
     );
     let bad_state_path = dir.path().join("destroying-for-creating.sql");
     fs::write(&bad_state_path, bad_state_sql).expect("write bad state dump");
-    let err = verify_pg_keyring_dump(&bad_state_path, &ks, &naming, &expected, &ctx)
+    let err = verify_pg_keyring_dump(&bad_state_path, &ks, &naming, &expected, &ctx_creating)
         .expect_err("copy `destroying` must not cover live `creating` reservation");
     assert!(matches!(err, StoreError::Corrupt(_)));
 
-    // A `NULL` `root_alloc` intent whose handle is absent (`KeyServiceError::KeyDestroyed`) must verify.
+    // 3. A completed `root_alloc` destruction record whose handle was never created in the HSM
+    //    (`KeyServiceError::KeyDestroyed`) verifies cleanly, while a `NULL` `root_alloc` is refused.
     struct AbsentRootAllocKs<'a> {
         inner: &'a TestKeyService,
         absent_handle: String,
@@ -618,25 +636,30 @@ fn pr2_review_accepts_root_alloc_creating_period_and_unreferenced_active_period(
             self.inner.state(key)
         }
     }
-    let null_alloc_h = "umbel-root-null-absent";
+    let absent_alloc_h = "umbel-root-absent-done";
+    let ks_absent = AbsentRootAllocKs {
+        inner: &ks,
+        absent_handle: absent_alloc_h.to_owned(),
+    };
+    let done_absent_sql = format!(
+        "{base_sql}INSERT INTO umbel_keyring.pending_key_destructions VALUES ('{absent_alloc_h}', 'root_alloc', 100, 120);\n"
+    );
+    let done_absent_path = dir.path().join("done-absent-root-alloc.sql");
+    fs::write(&done_absent_path, done_absent_sql).expect("write done absent dump");
+    let report_done_absent =
+        verify_pg_keyring_dump(&done_absent_path, &ks_absent, &naming, &expected, &ctx)
+            .expect("completed root_alloc with absent HSM key must verify");
+    assert_eq!(report_done_absent.pending_destructions_checked, 2);
+
     let null_alloc_sql = format!(
-        "{sql}INSERT INTO umbel_keyring.pending_key_destructions VALUES ('{null_alloc_h}', 'root_alloc', 100, NULL);\n"
+        "{base_sql}INSERT INTO umbel_keyring.pending_key_destructions VALUES ('{absent_alloc_h}', 'root_alloc', 100, NULL);\n"
     );
     let null_alloc_path = dir.path().join("null-root-alloc.sql");
     fs::write(&null_alloc_path, null_alloc_sql).expect("write null alloc dump");
-    let mut ctx_null = ctx.clone();
-    ctx_null.live_retired_roots.insert(null_alloc_h.to_owned());
-    ctx_null
-        .live_unfinished_roots
-        .insert(null_alloc_h.to_owned());
-    let ks_absent = AbsentRootAllocKs {
-        inner: &ks,
-        absent_handle: null_alloc_h.to_owned(),
-    };
-    let report_null =
-        verify_pg_keyring_dump(&null_alloc_path, &ks_absent, &naming, &expected, &ctx_null)
-            .expect("NULL root_alloc intent with absent HSM key must verify");
-    assert_eq!(report_null.pending_destructions_checked, 3);
+    assert!(matches!(
+        verify_pg_keyring_dump(&null_alloc_path, &ks_absent, &naming, &expected, &ctx),
+        Err(StoreError::Conflict { .. })
+    ));
 }
 
 #[test]
@@ -694,12 +717,12 @@ fn state_binding_dump_rows_enforce_schema_v2_constraints() {
 (1::smallint, 'sys'::text, 'db'::text, ''::text, 1::integer, 2::bigint, 'nonce'::text, 100::bigint);";
     let parsed_casts =
         parse_pg_keyring_dump(ok_casts).expect("valid state_binding casts must parse");
-    assert!(parsed_casts.saw_state_binding);
+    assert!(parsed_casts.state_binding.is_some());
 
     let ok_copy = "COPY umbel_keyring.state_binding (id, state_system_identifier, state_database, state_endpoint, state_timeline_id, fence_seq, fence_nonce, bound_at) FROM stdin;\n\
 1\t7400000000000000001\tumbel_state\t127.0.0.1:5432\t1\t5\tnonce-1\t1765000000000\n\\.\n";
     let parsed = parse_pg_keyring_dump(ok_copy).expect("valid state_binding COPY must parse");
-    assert!(parsed.saw_state_binding);
+    assert!(parsed.state_binding.is_some());
     assert!(parsed.saw_tables.contains("state_binding"));
 }
 
@@ -898,4 +921,140 @@ fn move_reservations_dump_v3_and_v2_backward_compat_enforced() {
     let err_stale_open = verify_pg_keyring_dump(&v3_open_path, &ks, &naming, &expected, &ctx)
         .expect_err("stale v3 open:mv1:1 dump must fail against live sealed:mv1:2");
     assert!(matches!(err_stale_open, StoreError::Corrupt(_)));
+}
+
+#[test]
+fn dump_verify_enforces_state_binding_and_rejects_unresolved_allocations() {
+    use crate::keyring::StateBindingSnapshot;
+    use crate::keyservice::TestKeyService;
+    use std::sync::Arc;
+
+    let clock = Arc::new(crate::clock::FixedClock::new(1_760_000_000_000));
+    let ks = TestKeyService::with_clock_and_delay(clock, 0);
+    let root = ks.create("umbel-root-dump-sb").expect("root");
+    let naming = [0x11u8; KEY_BYTES];
+    let attest = [0x22u8; KEY_BYTES];
+    let lookup = [0x33u8; KEY_BYTES];
+    let wrap_hex = |name: &str, bytes: &[u8; KEY_BYTES]| -> String {
+        let w = ks
+            .wrap(&root, bytes, &long_lived_aad(name, 1))
+            .expect("wrap");
+        format!("\\\\x{}", crate::seal::encode_hex(&w))
+    };
+    let base_dump = |extra_period: &str, extra_pd: &str, state_binding_row: &str| {
+        format!(
+            "COPY umbel_keyring.schema_version (id, version, updated_at) FROM stdin;\n\
+             1\t{KEYRING_SCHEMA_VERSION}\t1000\n\
+             \\.\n\
+             COPY umbel_keyring.state (id, generation, root_key_handle, root_created_at, last_verified_at, updated_at) FROM stdin;\n\
+             1\t1\t{root}\t1000\t\\N\t1000\n\
+             \\.\n\
+             COPY umbel_keyring.period_keys (backend_id, period_id, key_handle, state, created_at, destroyed_at) FROM stdin;\n\
+             {extra_period}\
+             \\.\n\
+             COPY umbel_keyring.long_lived_keys (name, version, root_key_handle, wrapped_key, created_at, updated_at) FROM stdin;\n\
+             naming\t1\t{root}\t{}\t1000\t1000\n\
+             attest\t1\t{root}\t{}\t1000\t1000\n\
+             state_lookup\t1\t{root}\t{}\t1000\t1000\n\
+             \\.\n\
+             COPY umbel_keyring.epoch_keys (backend_id, schema_name, epoch, period_id, state, wrapped_key, created_at, switched_at, retired_at) FROM stdin;\n\
+             \\.\n\
+             COPY umbel_keyring.pending_key_destructions (key_handle, kind, created_at, destroyed_at) FROM stdin;\n\
+             {extra_pd}\
+             \\.\n\
+             COPY umbel_keyring.state_binding (id, state_system_identifier, state_database, state_endpoint, state_timeline_id, fence_seq, fence_nonce, bound_at) FROM stdin;\n\
+             {state_binding_row}\
+             \\.\n\
+             COPY umbel_keyring.move_reservations (id, move_id, created_at, revision) FROM stdin;\n\
+             \\.\n",
+            wrap_hex(NAMING_KEY, &naming),
+            wrap_hex(ATTEST_KEY, &attest),
+            wrap_hex(STATE_LOOKUP_KEY, &lookup),
+        )
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let live_sb = StateBindingSnapshot {
+        state_system_identifier: "7400000000000000009".to_owned(),
+        state_database: "umbel_state".to_owned(),
+        state_endpoint: "127.0.0.1:5432".to_owned(),
+        state_timeline_id: 1,
+        fence_seq: 5,
+        fence_nonce: "nonce-5".to_owned(),
+        bound_at: 1_760_000_000_500,
+    };
+    let ctx = LivePgVerifyContext {
+        live_state_binding: Some(live_sb.clone()),
+        ..Default::default()
+    };
+
+    // 1. Missing state_binding row -> Corrupt.
+    let p_missing = dir.path().join("missing-sb.sql");
+    std::fs::write(&p_missing, base_dump("", "", "")).expect("write");
+    assert!(matches!(
+        verify_pg_keyring_dump(&p_missing, &ks, &naming, &[], &ctx),
+        Err(StoreError::Corrupt(_))
+    ));
+
+    // 2. Stale fence_seq in state_binding -> Corrupt.
+    let p_stale = dir.path().join("stale-sb.sql");
+    std::fs::write(
+        &p_stale,
+        base_dump(
+            "",
+            "",
+            "1\t7400000000000000009\tumbel_state\t127.0.0.1:5432\t1\t4\tnonce-4\t1760000000400\n",
+        ),
+    )
+    .expect("write");
+    assert!(matches!(
+        verify_pg_keyring_dump(&p_stale, &ks, &naming, &[], &ctx),
+        Err(StoreError::Corrupt(_))
+    ));
+
+    // 3. Matching state_binding -> Ok and snapshot preserves binding.
+    let matching_sb_row =
+        "1\t7400000000000000009\tumbel_state\t127.0.0.1:5432\t1\t5\tnonce-5\t1760000000500\n";
+    let p_ok = dir.path().join("ok-sb.sql");
+    std::fs::write(&p_ok, base_dump("", "", matching_sb_row)).expect("write");
+    let rep = verify_pg_keyring_dump(&p_ok, &ks, &naming, &[], &ctx).expect("matching sb verifies");
+    assert_eq!(rep.verified_state_binding, Some(live_sb));
+    assert_eq!(
+        rep.snapshot().verified_state_binding,
+        rep.verified_state_binding
+    );
+
+    // 4. Unresolved `creating` period -> Conflict.
+    let creating_h = ks.create("umbel-p-dump-creating").expect("creating");
+    let p_creating = dir.path().join("creating.sql");
+    std::fs::write(
+        &p_creating,
+        base_dump(
+            &format!("main\t1\t{creating_h}\tcreating\t1000\t\\N\n"),
+            "",
+            matching_sb_row,
+        ),
+    )
+    .expect("write");
+    assert!(matches!(
+        verify_pg_keyring_dump(&p_creating, &ks, &naming, &[], &ctx),
+        Err(StoreError::Conflict { .. })
+    ));
+
+    // 5. Unresolved `root_alloc` (`destroyed_at = -1`) -> Conflict.
+    let alloc_h = ks.create("umbel-root-dump-alloc").expect("alloc");
+    let p_alloc = dir.path().join("root-alloc.sql");
+    std::fs::write(
+        &p_alloc,
+        base_dump(
+            "",
+            &format!("{alloc_h}\troot_alloc\t1000\t-1\n"),
+            matching_sb_row,
+        ),
+    )
+    .expect("write");
+    assert!(matches!(
+        verify_pg_keyring_dump(&p_alloc, &ks, &naming, &[], &ctx),
+        Err(StoreError::Conflict { .. })
+    ));
 }

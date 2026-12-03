@@ -516,8 +516,8 @@ where
             {
                 return writers.failure(
                     error_codes::INVALID_INPUT,
-                    "store-init, store-certify, store-move, store-move-abort, store-rebind, and store-rekey cannot run inside a batch because they manage storage outside a sealed host",
-                    "Run `umbel store init`, `umbel store certify`, `umbel store move --state --to <backend>`, `umbel store move-abort --state`, `umbel store rebind --state`, or `umbel call store-rekey ...` as a standalone CLI command.",
+                    "store-init, store-certify, store-move, store-move-abort, store-rebind, store-rekey, store-root-rotate, and store-keyring-verify cannot run inside a batch because they manage storage outside a sealed host",
+                    "Run `umbel store init`, `umbel store certify`, `umbel store move --state --to <backend>`, `umbel store move-abort --state`, `umbel store rebind --state`, `umbel call store-rekey ...`, `umbel call store-root-rotate`, or `umbel call store-keyring-verify from=<path>` as a standalone CLI command.",
                 );
             }
             let doctor_only = !request.commands.is_empty()
@@ -652,6 +652,8 @@ fn is_direct_store_cli_command(command: &str) -> bool {
             | "store-move-abort"
             | "store-rebind"
             | "store-rekey"
+            | "store-root-rotate"
+            | "store-keyring-verify"
     )
 }
 
@@ -807,6 +809,20 @@ where
                 true,
             ));
             crate::commands::store_rekey(Arc::clone(&ws), stores)
+        }
+        "store-root-rotate" => {
+            let stores = Arc::new(crate::store::Stores::new_with_read_only(
+                Arc::clone(&ws),
+                true,
+            ));
+            crate::commands::store_root_rotate(Arc::clone(&ws), stores)
+        }
+        "store-keyring-verify" => {
+            let stores = Arc::new(crate::store::Stores::new_with_read_only(
+                Arc::clone(&ws),
+                true,
+            ));
+            crate::commands::store_keyring_verify(Arc::clone(&ws), stores)
         }
         _ => {
             return Some(writers.failure(

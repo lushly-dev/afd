@@ -862,9 +862,12 @@ pub(crate) fn retire_prev_state_lookup_impl(
     min_retention_ms: i64,
     #[cfg(any(test, feature = "testkit"))] unchecked: bool,
     before_delete: impl FnOnce(),
-) -> Result<bool, StoreError> {
-    let expected_keyring = verify_prod_state_schema_and_keyring(ctx)?;
-    let pinned = AuthorityPinnedConn::connect_and_advance(ctx)?;
+) -> Result<bool, crate::keyring::StateLookupRetireError> {
+    use crate::keyring::StateLookupRetireError;
+    let expected_keyring =
+        verify_prod_state_schema_and_keyring(ctx).map_err(StateLookupRetireError::known)?;
+    let pinned =
+        AuthorityPinnedConn::connect_and_advance(ctx).map_err(StateLookupRetireError::known)?;
     let authority = pinned.proof();
     #[cfg(any(test, feature = "testkit"))]
     let maybe_prev = if unchecked {
@@ -873,14 +876,16 @@ pub(crate) fn retire_prev_state_lookup_impl(
             min_retention_ms,
             &expected_keyring,
             Some(authority),
-        )?
+        )
+        .map_err(StateLookupRetireError::known)?
     } else {
         crate::keyring::check_prev_state_lookup_retirable_pg(
             keyring_admin,
             min_retention_ms,
             &expected_keyring,
             Some(authority),
-        )?
+        )
+        .map_err(StateLookupRetireError::known)?
     };
     #[cfg(not(any(test, feature = "testkit")))]
     let maybe_prev = crate::keyring::check_prev_state_lookup_retirable_pg(
@@ -888,17 +893,21 @@ pub(crate) fn retire_prev_state_lookup_impl(
         min_retention_ms,
         &expected_keyring,
         Some(authority),
-    )?;
+    )
+    .map_err(StateLookupRetireError::known)?;
     let Some(expected_prev) = maybe_prev else {
         return Ok(false);
     };
-    let _ = reindex_usage_lookups_on_pinned(&pinned)?;
-    let _ = reindex_non_usage_state_lookups_on_pinned(&pinned)?;
+    let _ = reindex_usage_lookups_on_pinned(&pinned).map_err(StateLookupRetireError::known)?;
+    let _ = reindex_non_usage_state_lookups_on_pinned(&pinned)
+        .map_err(StateLookupRetireError::known)?;
     before_delete();
+    let keyring_pool = ctx.keyring().backend().pg_pool();
     #[cfg(any(test, feature = "testkit"))]
     if unchecked {
         return crate::keyring::retire_prev_state_lookup_pg_unchecked(
             keyring_admin,
+            keyring_pool,
             min_retention_ms,
             &expected_keyring,
             &expected_prev,
@@ -907,6 +916,7 @@ pub(crate) fn retire_prev_state_lookup_impl(
     }
     crate::keyring::retire_prev_state_lookup_pg(
         keyring_admin,
+        keyring_pool,
         min_retention_ms,
         &expected_keyring,
         &expected_prev,

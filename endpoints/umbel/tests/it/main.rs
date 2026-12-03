@@ -82,6 +82,8 @@ mod keyring_ops;
 #[cfg(all(feature = "store-postgres", feature = "cli"))]
 mod keyring_ops_hardening;
 #[cfg(all(feature = "store-postgres", feature = "cli"))]
+mod keyring_ops_root_verify;
+#[cfg(all(feature = "store-postgres", feature = "cli"))]
 mod keyring_ops_scheduler;
 mod limits;
 mod limits_throughput;

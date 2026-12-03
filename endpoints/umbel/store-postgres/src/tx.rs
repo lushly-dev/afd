@@ -805,20 +805,26 @@ pub(crate) async fn current_xact_id_text(tx: &Transaction<'_>) -> Result<String,
 }
 
 /// Query PostgreSQL's CLOG status (`pg_xact_status`) for `xid_text` on a fresh pooled connection.
+///
+/// The initial pool checkout and status query use the pool's normal path. If PostgreSQL explicitly
+/// reports `'in progress'` (for example, a client socket dropped mid-`COMMIT` while WAL flush is
+/// still completing), follow-up polls run under a single absolute 500 ms `tokio::time::timeout`
+/// covering sleeps, transactions, and queries; timeout expiry maps fail-closed to
+/// `PgXactOutcome::Unknown`.
 pub(crate) fn query_xact_outcome(
     pool: &crate::connect::PgPool,
     access: &TxAccess,
     xid_text: &str,
 ) -> PgXactOutcome {
-    let inner = pool.inner().clone();
-    let xid = xid_text.to_owned();
-    let access = access.clone();
-    let res: Result<Option<String>, StoreError> = pool.runtime().block_on(async move {
-        let mut client = inner
-            .get()
-            .await
-            .map_err(|e| crate::error::map_pool_error(&e))?;
-        let tx = begin_read_tx(&mut client, &access, false).await?;
+    const MAX_IN_PROGRESS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+    async fn query_once(
+        client: &mut Client,
+        access: &TxAccess,
+        xid: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let tx = begin_read_tx(client, access, false).await?;
         let row = tx
             .query_opt(
                 "SELECT pg_catalog.pg_xact_status($1::pg_catalog.text::pg_catalog.xid8)",
@@ -828,6 +834,34 @@ pub(crate) fn query_xact_outcome(
             .map_err(|e| map_pg_error(&e))?;
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
         Ok(row.and_then(|r| r.get::<_, Option<String>>(0)))
+    }
+
+    let inner = pool.inner().clone();
+    let xid = xid_text.to_owned();
+    let access = access.clone();
+    let res: Result<Option<String>, StoreError> = pool.runtime().block_on(async move {
+        let mut client = inner
+            .get()
+            .await
+            .map_err(|e| crate::error::map_pool_error(&e))?;
+        let first = query_once(&mut client, &access, &xid).await?;
+        if first.as_deref() != Some("in progress") {
+            return Ok(first);
+        }
+        match tokio::time::timeout(MAX_IN_PROGRESS_WAIT, async move {
+            loop {
+                tokio::time::sleep(POLL_INTERVAL).await;
+                let status = query_once(&mut client, &access, &xid).await?;
+                if status.as_deref() != Some("in progress") {
+                    return Ok(status);
+                }
+            }
+        })
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => Ok(None),
+        }
     });
     parse_pg_xact_status(res.ok().flatten().as_deref())
 }
