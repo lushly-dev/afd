@@ -1,0 +1,157 @@
+{
+	"pattern": "status-bar",
+	"summary": "One line of facts about the session along the bottom edge, some of which run a command.",
+	"status": "preview",
+	"scope": "composition",
+	"facets": {
+		"behavior": ["command"],
+		"purpose": ["status"],
+		"structure": ["bar"]
+	},
+	"useWhen": [
+		{
+			"id": "status-bar.use-when",
+			"text": "Use for short facts a person checks at a glance, such as who is signed in or a count."
+		}
+	],
+	"avoidWhen": [
+		{
+			"id": "status-bar.avoid-when",
+			"text": "Avoid for a message that needs an answer, or one that should be announced when it changes."
+		}
+	],
+	"keep": [
+		{
+			"id": "status-bar.landmark",
+			"text": "The bar is a contentinfo landmark with a name.",
+			"gate": "landmark"
+		},
+		{
+			"id": "status-bar.action-named",
+			"text": "An item that runs a command is a button named by its label and its value.",
+			"gate": "action-named"
+		},
+		{
+			"id": "status-bar.action-focus",
+			"text": "Tab reaches an item that runs a command.",
+			"gate": "action-focus"
+		},
+		{
+			"id": "status-bar.action-size",
+			"text": "An item that runs a command is at least 24 by 24 px.",
+			"gate": "action-size"
+		},
+		{
+			"id": "status-bar.fits",
+			"text": "The bar fits its width, with no overflow and no outer margin.",
+			"gate": "fits"
+		}
+	],
+	"customize": [
+		{
+			"id": "status-bar.items",
+			"text": "Which items show, their order and the side each sits on are the app's."
+		}
+	],
+	"setups": {
+		"items": {
+			"text": "Mount a status bar with a plain item and one that runs a command, labelled \"Total\" with the value 3.",
+			"targets": {
+				"bar": {
+					"role": "contentinfo"
+				},
+				"action": {
+					"role": "button"
+				}
+			}
+		}
+	},
+	"gates": {
+		"landmark": {
+			"setup": "items",
+			"scenario": [
+				{
+					"id": "named",
+					"expect": {
+						"target": "bar",
+						"a11y": {
+							"role": "contentinfo",
+							"nameNonEmpty": true
+						}
+					}
+				}
+			]
+		},
+		"action-named": {
+			"setup": "items",
+			"scenario": [
+				{
+					"id": "label",
+					"expect": {
+						"target": "action",
+						"a11y": {
+							"nameContains": "Total"
+						}
+					}
+				},
+				{
+					"id": "value",
+					"expect": {
+						"target": "action",
+						"a11y": {
+							"nameContains": "3"
+						}
+					}
+				}
+			]
+		},
+		"action-focus": {
+			"setup": "items",
+			"scenario": [
+				{
+					"id": "tab",
+					"action": {
+						"press": "Tab"
+					}
+				},
+				{
+					"id": "has-focus",
+					"expect": {
+						"target": "action",
+						"focus": true
+					}
+				}
+			]
+		},
+		"action-size": {
+			"setup": "items",
+			"scenario": [
+				{
+					"id": "target-size",
+					"expect": {
+						"target": "action",
+						"layout": {
+							"minHeight": 24,
+							"minWidth": 24
+						}
+					}
+				}
+			]
+		},
+		"fits": {
+			"setup": "items",
+			"scenario": [
+				{
+					"id": "fits",
+					"expect": {
+						"target": "bar",
+						"layout": {
+							"noOverflow": true,
+							"noOuterMargin": true
+						}
+					}
+				}
+			]
+		}
+	}
+}

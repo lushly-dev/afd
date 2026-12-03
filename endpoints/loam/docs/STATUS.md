@@ -369,6 +369,7 @@ status changes.
 | 2026-11-29 | [#3141](https://github.com/lushly-dev/afd/issues/3141), [#3143](https://github.com/lushly-dev/afd/issues/3143) | The row of 2026-11-28 "`appsMinified` has 163 bytes left": `apps` is 467,952 of 523,000 (520,755 before), the page's validator without Ajv's messages and the refusal mapping in a `refusals` chunk loaded only on a refusal ([phase 2's Follow-ups](phases/2-scope-projects/spec.md#follow-ups)) | Done in [#3343](https://github.com/lushly-dev/afd/pull/3343) |
 | 2026-11-30 | [#3399](https://github.com/lushly-dev/afd/issues/3399)'s review (Opus) | `NotesEditor.pendingSave()` stages `notes-content-set` alone, so a note recovered via `pagehide` staging preserves text and embeds while link reconciliation (`document-link-add`/`-remove`) waits until the next save | Open |
 | 2026-12-02 | [#882](https://github.com/lushly-dev/afd/issues/882) | Cross-app document lifecycle mutations under `[[calls]].documents` and `ui.documents[].expose.apps` (D82 amended; [its session](sessions/2026-12-02-t3-loam-app-doc-calls-882.md)) | In [#3795](https://github.com/lushly-dev/afd/pull/3795) |
+| 2026-12-02 | Patterns step D2 ([#2827](https://github.com/lushly-dev/afd/issues/2827)) | Test the events `packages/chrome/specimens/custom-elements.json` declares, and measure the close button of a side part (24 px or more, and not cut off), which no Specimen gate can reach inside a shadow root | Open |
 
 ### Follow-ups: raised to 2026-11-18, every area
 

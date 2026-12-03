@@ -27,6 +27,8 @@
 			"!endpoints/botcore/provenance/*.json",
 			"!endpoints/health/provenance/*.json",
 			"!endpoints/health-dashboard/fixtures",
+			"!endpoints/loam/packages/chrome/pack",
+			"!endpoints/loam/packages/chrome/specimens/patterns/*/copies",
 			"!endpoints/loam/packages/theme/fixtures",
 			"!endpoints/loam/packages/theme/tree/*.tokens.json",
 			"!endpoints/loam/packages/host/test/fixtures/*.json",

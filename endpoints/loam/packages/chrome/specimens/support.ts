@@ -11,6 +11,7 @@ import {
 	type SessionCall,
 } from '@lushly-dev/loam-kernel/testing';
 import themeCss from '@lushly-dev/loam-theme/loam-theme.css?inline';
+import { defineAppElements } from '../dist/apps/index.js';
 import {
 	applyAppearance,
 	applyThemeStylesheet,
@@ -51,6 +52,16 @@ export async function themePart(density: Density = 'comfortable'): Promise<void>
 	await defineChrome();
 	await definePalette();
 	await defineNotice();
+}
+
+/**
+ * Register every element a saved copy may hold. Specimen mounts a copy's markup again after loading the
+ * module of the fixture it came from and runs no fixture, so those modules await this as they load.
+ */
+export async function registerForCopies(): Promise<void> {
+	await defineChrome();
+	await defineNotice();
+	await defineAppElements();
 }
 
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));

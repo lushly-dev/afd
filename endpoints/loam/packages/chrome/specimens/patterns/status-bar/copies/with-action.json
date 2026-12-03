@@ -1,0 +1,23 @@
+{
+	"dependencies": [
+		"loam-status-action",
+		"loam-status-item",
+		"loam-statusbar"
+	],
+	"editedInPlace": false,
+	"fingerprint": "sha256:f7696fa50468e5d32c6a801b4414571ced5835ee6b55ef916ee825c4120038a6",
+	"name": "with-action",
+	"origin": {
+		"id": "statusbar-action",
+		"target": {
+			"role": "contentinfo"
+		}
+	},
+	"pattern": "status-bar",
+	"revision": "sha256:ccedb02fc9029b3f8803d629c8c415668f9e3eccd2d4694c550e41f447606107",
+	"setup": "items",
+	"status": "complete",
+	"stripped": [],
+	"themeStylesheet": "@lushly-dev/loam-theme/loam-theme.css",
+	"tokens": []
+}

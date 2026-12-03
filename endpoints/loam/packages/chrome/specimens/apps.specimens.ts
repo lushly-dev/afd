@@ -26,7 +26,9 @@ import {
 	projectsSectionDefinition,
 } from '../dist/sections/projects-section.js';
 import { defineViewFrame, type LoamViewFrame } from '../dist/view/view.js';
-import { type Density, themePart } from './support.js';
+import { type Density, registerForCopies, themePart } from './support.js';
+
+await registerForCopies();
 
 type Box = { inline: string; block: string };
 
@@ -369,7 +371,7 @@ export const [NoticeEmbedded, NoticeEmbeddedCompact] = both(
 		element.setAttribute('suggestion', 'Use one of the surfaces of the catalog.');
 		wrapper.append(element);
 	},
-	{ inline: '640px', block: 'auto' }
+	{ inline: 'min(640px, 100%)', block: 'auto' }
 );
 
 /** With no second origin here, a view frame's own states: an open view is E2's, in real frames. */

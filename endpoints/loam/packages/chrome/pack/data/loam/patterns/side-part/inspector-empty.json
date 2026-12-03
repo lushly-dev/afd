@@ -1,0 +1,38 @@
+{
+	"css": "",
+	"dependencies": [
+		"loam-empty-state",
+		"loam-inspector"
+	],
+	"fingerprint": "sha256:9931da3b9bd8920f26b6a5a799e8d848901446d3b5206f3185a30af0ee056f06",
+	"format": 2,
+	"html": "<loam-inspector aria-label=\"Details\" heading=\"Details\" mode=\"inline\" role=\"complementary\"><loam-empty-state message=\"Properties of the selection will appear here.\"></loam-empty-state></loam-inspector>\n",
+	"keep": [
+		{
+			"basis": "verified",
+			"id": "side-part.landmark"
+		},
+		{
+			"basis": "verified",
+			"id": "side-part.heading"
+		},
+		{
+			"basis": "verified",
+			"id": "side-part.close"
+		},
+		{
+			"basis": "verified",
+			"id": "side-part.fits"
+		}
+	],
+	"name": "inspector-empty",
+	"origin": {
+		"id": "inspector-empty"
+	},
+	"pattern": "side-part",
+	"revision": "sha256:d93316b7a1b35e438d3c049a407fa1af239def42f55377ca1eb1d8509264d480",
+	"setup": "empty",
+	"status": "stable",
+	"themeStylesheet": "@lushly-dev/loam-theme/loam-theme.css",
+	"tokens": []
+}

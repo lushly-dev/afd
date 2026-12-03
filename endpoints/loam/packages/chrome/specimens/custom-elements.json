@@ -1,0 +1,112 @@
+{
+	"schemaVersion": "1.0.0",
+	"modules": [
+		{
+			"kind": "javascript-module",
+			"path": "../src/elements/side-part.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "LoamSidebar",
+					"customElement": true,
+					"tagName": "loam-sidebar",
+					"attributes": [
+						{ "name": "heading", "type": { "text": "string" } },
+						{ "name": "mode", "type": { "text": "'inline' | 'overlay' | 'drawer' | 'closed'" } }
+					],
+					"slots": [{ "name": "" }, { "name": "handle" }],
+					"events": [{ "name": "loam-action" }]
+				},
+				{
+					"kind": "class",
+					"name": "LoamInspector",
+					"customElement": true,
+					"tagName": "loam-inspector",
+					"attributes": [
+						{ "name": "heading", "type": { "text": "string" } },
+						{ "name": "mode", "type": { "text": "'inline' | 'overlay' | 'drawer' | 'closed'" } }
+					],
+					"slots": [{ "name": "" }, { "name": "handle" }],
+					"events": [{ "name": "loam-action" }]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "../src/elements/empty-state.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "LoamEmptyState",
+					"customElement": true,
+					"tagName": "loam-empty-state",
+					"attributes": [{ "name": "message", "type": { "text": "string" } }]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "../src/elements/statusbar.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "LoamStatusbar",
+					"customElement": true,
+					"tagName": "loam-statusbar",
+					"slots": [{ "name": "start" }, { "name": "end" }]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "../src/elements/status-item.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "LoamStatusItem",
+					"customElement": true,
+					"tagName": "loam-status-item",
+					"attributes": [{ "name": "label", "type": { "text": "string" } }],
+					"slots": [{ "name": "" }]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "../src/elements/status-action.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "LoamStatusAction",
+					"customElement": true,
+					"tagName": "loam-status-action",
+					"attributes": [
+						{ "name": "command", "type": { "text": "string" } },
+						{ "name": "disabled", "type": { "text": "boolean" } },
+						{ "name": "label", "type": { "text": "string" } }
+					],
+					"slots": [{ "name": "" }],
+					"events": [{ "name": "loam-status-action" }]
+				}
+			]
+		},
+		{
+			"kind": "javascript-module",
+			"path": "../src/elements/notice.ts",
+			"declarations": [
+				{
+					"kind": "class",
+					"name": "LoamNotice",
+					"customElement": true,
+					"tagName": "loam-notice",
+					"attributes": [
+						{ "name": "embedded", "type": { "text": "boolean" } },
+						{ "name": "heading", "type": { "text": "string" } },
+						{ "name": "message", "type": { "text": "string" } },
+						{ "name": "suggestion", "type": { "text": "string" } }
+					]
+				}
+			]
+		}
+	]
+}

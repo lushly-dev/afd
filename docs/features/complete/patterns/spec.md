@@ -94,7 +94,7 @@ export interface PackConfigPatternsExtension {
 	/**
 	 * Optional theme stylesheet specifier or repo-relative path required to render saved
 	 * copies with their intended tokens (recorded as `themeStylesheet` on saved copies
-	 * when external custom properties are referenced; Adjustment P0-5).
+	 * that reference external custom properties or hold a custom element; Adjustment P0-5, #2827).
 	 */
 	themeStylesheet?: string;
 }
@@ -694,8 +694,8 @@ export interface PatternBatchRefreshResult {
 1. **Element resolution:** Resolve `target` (or `point`) and apply Pointing §4.1's host-climb rule so any element inside a custom element's shadow root climbs to its custom element host before extracting light DOM.
 2. **Light DOM and matched CSS:** Serialize light DOM with attributes sorted by name and empty boolean attributes written by name (reusing Specimen's `exampleMarkup()`), and collect CSS rules matching elements within the region. Enforce `copyHtml` (16 000 code points) and `copyCss` (8 000 code points) caps; oversize copies stay `draft` with a clear difference entry and never enter the pack.
 3. **Stripping:** Remove `<script>` tags (`script`), inline `on*` event attributes (`handler`), non-reflected JS-bound state detected on remount (`bound-data`), and custom elements whose tag is absent from `manifest`, `pack.dependencies`, and `pack.localElements` (`unmanifested-element`).
-4. **External theme tokens (Adjustment P0-5):** Extract every `var(--name...)` reference in the saved CSS and inline `style` attributes whose custom property `--name` is not defined inside the saved CSS itself, deduplicate and sort by UTF-16 code unit into `tokens[]`, and record `pack.themeStylesheet` when configured.
-5. **Standalone remount & zero-error check (Adjustment P0-5):** Mount `<name>.html` and `<name>.css` (with configured `pack.themeStylesheet` and component modules loaded) in a fresh browser context, capture `.specimen/copies/<pattern>/<name>.png`, and compare elements, computed ARIA roles/states, bounding boxes (<= 2 px tolerance), and console/page errors. `remount.same` is `true` **only** when elements, roles, states, and boxes match **and** `remount.errors.length === 0` (zero `console.error`, zero uncaught `pageerror`).
+4. **External theme tokens (Adjustment P0-5):** Extract every `var(--name...)` reference in the saved CSS and inline `style` attributes whose custom property `--name` is not defined inside the saved CSS itself, deduplicate and sort by UTF-16 code unit into `tokens[]`, and record `pack.themeStylesheet`, when configured, on a copy with `tokens` or `dependencies` (amended 2026-12-02, #2827: a custom element's shadow styles read the theme, and no saved CSS shows it).
+5. **Standalone remount & zero-error check (Adjustment P0-5):** Mount `<name>.html` and `<name>.css` (with configured `pack.themeStylesheet` and component modules loaded) in a fresh browser context, capture `.specimen/copies/<pattern>/<name>.png`, and compare elements, computed ARIA roles/states, bounding boxes (<= 2 px tolerance; amended 2026-12-02, #2827: not where both sides report 0x0 at the page's origin, as a slot or a closed dialog does, having no box), and console/page errors. `remount.same` is `true` **only** when elements, roles, states, and boxes match **and** `remount.errors.length === 0` (zero `console.error`, zero uncaught `pageerror`).
 6. **Status and downgrade guard (PA-2):**
    - `status` is `'complete'` iff `stripped.length === 0`, `remount.same === true`, and `.html`/`.css` fit pack text limits. Otherwise `status` is `'draft'`.
    - If the existing `<name>.json` on disk has `status: 'complete'`, `replace: true` was passed, and the new result would be `'draft'`, `specimen-pattern-save` **refuses to overwrite** with `COPY_DOWNGRADE_REFUSED` (carrying `stripped` and `remount` diagnostics) unless `allowDowngrade: true` is set.

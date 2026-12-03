@@ -577,6 +577,42 @@ How a pull request shows each item:
 | 7 | This document's diff |
 | 8 | The reduced-motion run, or the line "it does not animate" |
 
+## Patterns and saved copies
+
+A pattern says what every version of a piece of interface must keep, and gates it. A saved copy is a
+region of a fixture kept as markup an app can start from. Both belong to
+[Specimen](../../../foundations/specimen/README.md), and live in `packages/chrome/`:
+
+| Path | What |
+| --- | --- |
+| `specimens/patterns/<pattern>/pattern.json` | When to use the pattern, its `keep` statements, and each one's gate. A checklist rule a machine can check is a gated `keep`, and every `keep` here has a gate |
+| `specimens/patterns/<pattern>/copies/` | The saved copies, written by `specimen pattern-save` |
+| `specimens/custom-elements.json` | The attributes, slots and events of the `loam-*` elements the copies use, written by hand |
+| `pack/` | The pack Umbel reads, written by `specimen pack` |
+
+| Pattern | Copies |
+| --- | --- |
+| `side-part` | `sidebar-empty`, `inspector-empty` |
+| `status-bar` | `with-action` |
+| `app-notice` | `embedded` |
+
+- **An element in `custom-elements.json` changes its attributes, slots or events:** change its entry
+  there. Each copy that uses it is then stale, and `specimen pack-check --fingerprints-only` names it.
+  Run `specimen pattern-save --refresh-stale`, which saves each stale copy again, then `specimen pack`.
+- **A fixture a copy comes from changes:** nothing marks the copy stale, but the test below fails. Save it
+  again from its fixture, then run `specimen pack`:
+  `specimen pattern-save --pattern side-part --name sidebar-empty --id sidebar-empty --role complementary --replace`.
+  The `id` and `role` are the copy's `origin`. Without `--id`, the command checks the copy's own files
+  instead and marks it edited in place, which `--refresh-stale` then refuses.
+- **Only a `pattern.json` changes:** run `specimen pack`.
+- **Run these in `packages/chrome/specimens/`,** and commit what they write. Never edit a copy or the pack
+  by hand.
+- **A fixture a copy comes from** registers its elements as its module loads (`registerForCopies()` in
+  `support.ts`), because a copy is mounted without the fixture's `render`.
+
+`packages/web/test/browser/patterns.test.ts` runs the gates and fails when a copy or the pack is not what
+the fixtures build.
+
 ## Component list
 
 One line per component of Loam's kit and chrome: its element, what it is,

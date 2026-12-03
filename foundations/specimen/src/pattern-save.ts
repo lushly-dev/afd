@@ -193,6 +193,18 @@ function relativeElements(
 
 const near = (left: number, right: number) => Math.abs(left - right) <= BOX_TOLERANCE;
 
+/**
+ * The configured theme stylesheet, when the copy needs it: its own styles name external properties,
+ * or it holds custom elements, whose shadow styles read the theme where no saved CSS shows it.
+ */
+export function copyTheme(
+	configured: string | undefined,
+	tokens: readonly string[],
+	dependencies: readonly string[]
+): string | undefined {
+	return tokens.length > 0 || dependencies.length > 0 ? configured : undefined;
+}
+
 /** What kind of thing differs on remount: shape and geometry, or state the markup cannot hold. */
 export type RemountDifferenceKind = 'structure' | 'a11y' | 'state' | 'attributes' | 'text' | 'box';
 
@@ -293,11 +305,15 @@ export function compareRemount(
 		const y1 = remountRoot?.box.y ?? 0;
 		const p = before.box;
 		const q = after.box;
+		// A slot or a closed dialog has no box: what it reports is 0x0 at the page's origin, wherever the
+		// region is, so there is no place to compare. A 0x0 element placed elsewhere can still paint there.
+		const placed = [p, q].some((box) => box.x || box.y || box.width || box.height);
 		if (
-			!near(p.width, q.width) ||
-			!near(p.height, q.height) ||
-			!near(p.x - x0, q.x - x1) ||
-			!near(p.y - y0, q.y - y1)
+			placed &&
+			(!near(p.width, q.width) ||
+				!near(p.height, q.height) ||
+				!near(p.x - x0, q.x - x1) ||
+				!near(p.y - y0, q.y - y1))
 		)
 			differ(
 				rel,
@@ -839,7 +855,7 @@ async function capture(ctx: SaveContext, request: PatternSaveRequest): Promise<P
 	// reads as a comment, and an element stripped takes everything inside it.
 	const dependencies = customTagsOf(region.kept);
 	const tokens = externalTokens(htmlText, cssText);
-	const themeStylesheet = tokens.length > 0 ? config.config.pack?.themeStylesheet : undefined;
+	const themeStylesheet = copyTheme(config.config.pack?.themeStylesheet, tokens, dependencies);
 	const changeNote =
 		request.changeNote ?? (existing?.revision === revision ? existing.changeNote : undefined);
 	const record: CopySourceRecord = {
@@ -978,7 +994,7 @@ async function verifyInPlace(
 	const revision = copyRevision(htmlText, cssText);
 	const dependencies = customTagsOf(mountedTags);
 	const tokens = externalTokens(htmlText, cssText);
-	const themeStylesheet = tokens.length > 0 ? config.config.pack?.themeStylesheet : undefined;
+	const themeStylesheet = copyTheme(config.config.pack?.themeStylesheet, tokens, dependencies);
 	const changeNote =
 		request.changeNote ?? (existing.revision === revision ? existing.changeNote : undefined);
 	const record: CopySourceRecord = {

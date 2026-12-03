@@ -10,7 +10,7 @@ when it runs a library's stories and pattern gates (`bench.pack()`; see
 plugin serves them in batches. The plans are the
 [Component Briefs proposal](https://github.com/lushly-dev/afd/blob/main/docs/features/complete/component-briefs/component-briefs.proposal.md)
 and the
-[Patterns specification](https://github.com/lushly-dev/afd/blob/main/docs/features/active/patterns/spec.md).
+[Patterns specification](https://github.com/lushly-dev/afd/blob/main/docs/features/complete/patterns/spec.md).
 
 **Version 2 adds patterns and saved copies while readers still read uniform
 version 1 libraries.** A reader refuses a key it does not know, so any
@@ -268,7 +268,7 @@ enters a pack.
 | `css` | The styles it needs, as saved, up to 8 000 characters; `""` when none |
 | `dependencies` | The custom element tags `html` uses, sorted |
 | `tokens` | The custom properties it reads and does not define, sorted |
-| `themeStylesheet` | Optional: the stylesheet those tokens come from |
+| `themeStylesheet` | Optional: the stylesheet those tokens come from, or that the copy's custom elements read |
 | `setup` | Optional: the pattern setup the copy implements |
 | `contexts` | Optional: the viewports and themes it is limited to, and why |
 | `revision` | `sha256:` over `canonicalJson({ html, css })` only |

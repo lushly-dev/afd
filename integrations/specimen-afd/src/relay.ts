@@ -127,7 +127,7 @@ export function readSpecimenChangeAuthor(context: CommandContext): string | unde
 	return normalizeOptionalId((context as SpecimenCommandContext)[SERVER_CHANGE_AUTHOR]);
 }
 
-/** Per-error-code recovery suggestions (`docs/features/active/patterns/spec.md` §5.5 & AFD Phase C2). */
+/** Per-error-code recovery suggestions (`docs/features/complete/patterns/spec.md` §5.5 & AFD Phase C2). */
 export const ERROR_SUGGESTIONS: Readonly<Record<string, string>> = {
 	TARGET_NOT_FOUND:
 		'Run specimen-list or name a { role, name } target (or Pointing point) that matches an accessible element in the rendered specimen.',
