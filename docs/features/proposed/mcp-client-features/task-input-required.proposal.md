@@ -6,7 +6,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Proposed 2026-11-29. The rule is in [`spec/tasks.md`](../../../../spec/tasks.md#asking-a-person-in-a-task) as the `tasks` profile's pending 1.1; progress is in [STATUS.md](STATUS.md). |
+| Status | Proposed 2026-11-29. The rule is in [`spec/tasks.md`](../../../../spec/tasks.md#asking-a-person-in-a-task) as the `tasks` profile's 1.1 (pending until phase 4); progress is in [STATUS.md](STATUS.md). |
 | Decision | [#2507](https://github.com/lushly-dev/afd/issues/2507), the owner, 2026-11-26: allow it, revisiting the 2026-11-07 rule that no AFD task asks a person |
 | Epic | [#2497](https://github.com/lushly-dev/afd/issues/2497) |
 | Packages | `spec/`, `packages/server`, `python/`, `packages/rust`, `packages/examples/todo`, `endpoints/umbel` |
@@ -128,6 +128,13 @@ without it.
 | 2 | Python (`python/src/afd/server`: `tasks_runtime.py` and `tasks.py`; and `python/src/afd/client.py`, whose task polling hands `inputRequests` to the elicitation callback and answers through `tasks/update`): the same as phase 1, with the same end-to-end client case |
 | 3 | Rust (`packages/rust`): the same. Umbel's `SqliteTasks` keeps no input or content by design (`task-record.v1`), so Umbel turns this on only after question 4 is decided |
 | 4 | The shared cases pass on `ts`, `py` and `rs`; `spec/registry.json` moves `tasks` to 1.1 with a capability `mcp.tasks.input`; the three languages turn the option on by default and advertise 1.1 |
+
+Phase 4 settled how "on by default" reaches a host's own store (2026-12-02). Left unset, the option
+follows the store: a task store says whether it keeps a task's input, and each language's in-memory
+store does, so a default server asks. A store that does not say so, such as Umbel's `SqliteTasks`
+today, is a 1.0 store: it never receives the input changes, and gated task commands are refused at
+registration as before, so no host's store breaks. A server that does not ask advertises `tasks` at
+1.0, which the minor-version rule allows; one that asks advertises 1.1.
 
 Between phases 1 and 4 a host that turns the option on is outside the released profile, so its
 server leaves `tasks` out of its contract advertisement rather than claim a 1.0 it does not follow.

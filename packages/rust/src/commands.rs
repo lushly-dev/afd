@@ -57,7 +57,7 @@ pub use definition::*;
 #[allow(unused_imports)]
 pub(crate) use execute::*;
 #[cfg(feature = "server")]
-pub(crate) use registry::validate_person_gates;
+pub(crate) use registry::person_gate;
 pub use registry::*;
 pub use tool_export::*;
 

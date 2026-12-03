@@ -631,6 +631,15 @@
 			"note": "([#1971](https://github.com/lushly-dev/afd/issues/1971)): `tasks/get`, `tasks/update` and `tasks/cancel` fail closed, bind verified credentials as owner, enforce M6 command scopes and hidden commands, preserve verified credentials inside running tasks, and stop at `credentials.expiresAt` (`TASK_TOKEN_EXPIRED`); `tasks.test.ts`",
 			"evidence": ["packages/server/src/tasks-runtime.ts", "packages/server/src/tasks.test.ts"]
 		},
+		"mcp.tasks.input": {
+			"status": "yes",
+			"note": "([#2507](https://github.com/lushly-dev/afd/issues/2507)): `TaskOptions.allowInput` (unset: on when `TaskStore.keepsInput`, which `InMemoryTaskStore` sets), `input_required` and `tasks/update`, `McpClient` answers through `onElicitation`; all 27 `spec/task-cases.json` cases",
+			"evidence": [
+				"packages/server/src/task-input-cases.test.ts",
+				"packages/server/src/task-input-review.test.ts",
+				"packages/server/src/tasks-client.test.ts"
+			]
+		},
 		"mcp.auth.cli-client": {
 			"status": "yes",
 			"note": "([#912](https://github.com/lushly-dev/afd/issues/912)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json`",

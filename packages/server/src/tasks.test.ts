@@ -481,7 +481,8 @@ describe('MCP Tasks unit primitives', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('MCP Tasks registration validation', () => {
-	it('refuses task optional or required beside confirmPrompt or approval', () => {
+	it('refuses task optional or required beside confirmPrompt or approval on a server that does not ask', () => {
+		const taskOptions: TaskOptions = { allowInput: false };
 		for (const task of ['optional', 'required'] as TaskSupport[]) {
 			const withConfirm = defineCommand({
 				name: 'bad-confirm',
@@ -493,7 +494,7 @@ describe('MCP Tasks registration validation', () => {
 				handler: async () => success({}),
 			});
 			expect(() =>
-				createMcpHandler({ name: 't', version: '1.0.0', commands: [withConfirm] })
+				createMcpHandler({ name: 't', version: '1.0.0', commands: [withConfirm], taskOptions })
 			).toThrow(/confirmPrompt/);
 
 			const withApproval = defineCommand({
@@ -506,7 +507,7 @@ describe('MCP Tasks registration validation', () => {
 				handler: async () => success({}),
 			});
 			expect(() =>
-				createMcpHandler({ name: 't', version: '1.0.0', commands: [withApproval] })
+				createMcpHandler({ name: 't', version: '1.0.0', commands: [withApproval], taskOptions })
 			).toThrow(/approval/);
 		}
 

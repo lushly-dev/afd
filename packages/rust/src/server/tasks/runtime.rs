@@ -108,6 +108,13 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub(crate) struct TaskRuntime {
     pub(crate) store: Arc<dyn TaskStore>,
     pub(crate) options: TaskOptions,
+    /// What the store's [`TaskStore::keeps_input`] answered, read once when the store was set so
+    /// that every later decision uses the same answer.
+    store_keeps_input: bool,
+    /// Whether this server asks a person in a task: the options' setting, else
+    /// `store_keeps_input` (`spec/tasks.md`, "Asking a person in a task"). The build-time
+    /// refusal, the advertisement and every task run read this one value.
+    allow_input: bool,
     running: Mutex<HashMap<String, Arc<Running>>>,
 }
 
@@ -118,12 +125,37 @@ impl Default for TaskRuntime {
 }
 
 impl TaskRuntime {
+    /// A runtime for `store`, reading its [`TaskStore::keeps_input`] once, here.
     pub(crate) fn new(store: Arc<dyn TaskStore>, options: TaskOptions) -> Self {
+        let store_keeps_input = store.keeps_input();
+        Self::with_keeps_input(store, store_keeps_input, options)
+    }
+
+    /// A runtime for the same store with `options`, keeping the store's answer from when it was
+    /// set rather than asking it again.
+    pub(crate) fn with_options(&self, options: TaskOptions) -> Self {
+        Self::with_keeps_input(Arc::clone(&self.store), self.store_keeps_input, options)
+    }
+
+    fn with_keeps_input(
+        store: Arc<dyn TaskStore>,
+        store_keeps_input: bool,
+        options: TaskOptions,
+    ) -> Self {
+        let allow_input = options.allow_input_setting().unwrap_or(store_keeps_input);
         Self {
             store,
             options,
+            store_keeps_input,
+            allow_input,
             running: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Whether this server asks a person in a task ([`TaskOptions::allows_input_with`] for its
+    /// store).
+    pub(crate) fn allow_input(&self) -> bool {
+        self.allow_input
     }
 
     /// Hold a place for task `id` among the tasks running in this process, unless
@@ -283,7 +315,7 @@ impl McpServer {
         let owner = TaskOwner::from_binding(binding);
         let runtime = Arc::clone(&self.inner.tasks);
         let options = runtime.options.clone();
-        let allow_input = options.allow_input();
+        let allow_input = runtime.allow_input();
         let clock = self.task_clock();
 
         let gated_command = self.is_gated_task_command(command);
@@ -721,8 +753,7 @@ impl McpServer {
         let caller = self.task_caller::<UpdateTaskMethod>(context).await?;
         let record = self.find_task(&caller, &params.task_id, true).await?;
         let runtime = &self.inner.tasks;
-        if !runtime.options.allow_input() || record.status.is_terminal() || record.cancel_requested
-        {
+        if !runtime.allow_input() || record.status.is_terminal() || record.cancel_requested {
             return Ok(());
         }
         let Some(pending) = &record.pending_input else {

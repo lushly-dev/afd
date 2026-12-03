@@ -222,12 +222,116 @@ impl CommandHandler for CountHandler {
     }
 }
 
+/// A store that keeps its records in memory and says whether it keeps a task's input as told:
+/// `keeps: false` is a `tasks` 1.0 store, such as Umbel's, that leaves `keeps_input` at its
+/// default. It records every change it is sent.
+struct SayingStore {
+    inner: InMemoryTaskStore,
+    keeps: bool,
+    changes: Mutex<Vec<TaskChange>>,
+}
+
+impl SayingStore {
+    fn one_zero() -> Arc<Self> {
+        Arc::new(Self {
+            inner: InMemoryTaskStore::new(),
+            keeps: false,
+            changes: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn keeping() -> Arc<Self> {
+        Arc::new(Self {
+            inner: InMemoryTaskStore::new(),
+            keeps: true,
+            changes: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn saw_handler_started(&self) -> bool {
+        self.changes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|change| matches!(change, TaskChange::HandlerStarted { .. }))
+    }
+}
+
+#[async_trait]
+impl TaskStore for SayingStore {
+    fn keeps_input(&self) -> bool {
+        self.keeps
+    }
+    async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
+        self.inner.create(record).await
+    }
+    async fn get(&self, id: &str, owner: &TaskOwner) -> Result<Option<TaskRecord>, TaskStoreError> {
+        self.inner.get(id, owner).await
+    }
+    async fn update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<(), TaskStoreError> {
+        self.changes.lock().unwrap().push(change.clone());
+        self.inner.update(id, owner, change).await
+    }
+    async fn apply_update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<Option<bool>, TaskStoreError> {
+        self.changes.lock().unwrap().push(change.clone());
+        self.inner.apply_update(id, owner, change).await
+    }
+    async fn expire(&self, now: i64) -> Result<u64, TaskStoreError> {
+        self.inner.expire(now).await
+    }
+}
+
+/// A registry holding one gated task command (`confirm_prompt`), registered with the registry's
+/// defaults.
+fn gated_registry(runs: &Arc<AtomicUsize>) -> Arc<CommandRegistry> {
+    let reg = Arc::new(CommandRegistry::new());
+    reg.register(exposed(
+        CommandDefinition::new("job-gated", "Gated", vec![], CountHandler(Arc::clone(runs)))
+            .with_confirm_prompt("Run?")
+            .with_task(TaskSupport::Optional),
+    ))
+    .unwrap();
+    reg
+}
+
+/// A registry holding one ungated task command.
+fn plain_registry(runs: &Arc<AtomicUsize>) -> Arc<CommandRegistry> {
+    let reg = Arc::new(CommandRegistry::new());
+    reg.register(exposed(
+        CommandDefinition::new("job-plain", "Plain", vec![], CountHandler(Arc::clone(runs)))
+            .with_task(TaskSupport::Optional),
+    ))
+    .unwrap();
+    reg
+}
+
+fn hooked(reg: Arc<CommandRegistry>, options: TaskOptions) -> McpServer {
+    identifying_hook(
+        McpServer::new(reg, "srv", "1.0.0")
+            .with_task_options(options.with_callers_identified_by_hook()),
+    )
+}
+
 #[tokio::test]
-async fn registration_server_validation_and_contract_advertisement() {
-    // 1. Default registry refuses gated task commands.
-    let reg_default = CommandRegistry::new();
+async fn registration_accepts_gated_task_commands_when_the_server_asks() {
     let runs = Arc::new(AtomicUsize::new(0));
-    let err = reg_default
+
+    // The registry accepts a gated task command by default; `set_allow_task_input(false)` is an
+    // explicit refusal at registration.
+    assert!(CommandRegistry::new().allow_task_input());
+    let refusing = CommandRegistry::new();
+    refusing.set_allow_task_input(false);
+    let err = refusing
         .register(exposed(
             CommandDefinition::new(
                 "job-gated",
@@ -239,40 +343,63 @@ async fn registration_server_validation_and_contract_advertisement() {
             .with_task(TaskSupport::Optional),
         ))
         .unwrap_err();
-    assert!(err.to_string().contains("confirm_prompt"));
+    assert!(err.to_string().contains("confirm_prompt"), "{err}");
 
-    // 2. Registry with allow_task_input(true) accepts gated task commands, but McpServer::validate
-    //    refuses them unless TaskOptions::with_allow_input(true) is also set.
-    let reg = Arc::new(CommandRegistry::new());
-    reg.set_allow_task_input(true);
-    reg.register(exposed(
-        CommandDefinition::new(
-            "job-gated",
-            "Gated",
-            vec![],
-            CountHandler(Arc::clone(&runs)),
-        )
-        .with_confirm_prompt("Run?")
-        .with_task(TaskSupport::Optional),
-    ))
+    // Accepted: no store (the default in-memory store keeps a task's input), a store that says it
+    // keeps a task's input, and a 1.0 store the host vouches for with `with_allow_input(true)`.
+    hooked(gated_registry(&runs), TaskOptions::new())
+        .validate()
+        .unwrap();
+    hooked(gated_registry(&runs), TaskOptions::new())
+        .with_task_store(SayingStore::keeping())
+        .validate()
+        .unwrap();
+    hooked(
+        gated_registry(&runs),
+        TaskOptions::new().with_allow_input(true),
+    )
+    .with_task_store(SayingStore::one_zero())
+    .validate()
     .unwrap();
-    let srv_off = identifying_hook(
-        McpServer::new(Arc::clone(&reg), "srv", "1.0.0")
-            .with_task_options(TaskOptions::new().with_callers_identified_by_hook()),
-    );
-    assert!(srv_off.validate().is_err());
+    // The order of `with_task_store` and `with_task_options` does not matter.
+    identifying_hook(
+        McpServer::new(gated_registry(&runs), "srv", "1.0.0")
+            .with_task_store(SayingStore::one_zero())
+            .with_task_options(
+                TaskOptions::new()
+                    .with_callers_identified_by_hook()
+                    .with_allow_input(true),
+            ),
+    )
+    .validate()
+    .unwrap();
 
-    // 3. Listed approval middleware commands are also refused when allow_input is false.
+    // Refused: a 1.0 store with the option unset, and any store with `with_allow_input(false)`.
+    let err = hooked(gated_registry(&runs), TaskOptions::new())
+        .with_task_store(SayingStore::one_zero())
+        .validate()
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("job-gated"), "{err}");
+    assert!(err.contains("confirm_prompt"), "{err}");
+    assert!(err.contains("TaskStore::keeps_input"), "{err}");
+    assert!(err.contains("with_allow_input(true)"), "{err}");
+    assert!(hooked(
+        gated_registry(&runs),
+        TaskOptions::new().with_allow_input(false)
+    )
+    .validate()
+    .is_err());
+    assert!(hooked(
+        gated_registry(&runs),
+        TaskOptions::new().with_allow_input(false)
+    )
+    .with_task_store(SayingStore::keeping())
+    .validate()
+    .is_err());
+
+    // A command listed in `ApprovalMiddlewareOptions::new` is gated too.
     let reg_listed = Arc::new(CommandRegistry::new());
-    let listed_def = exposed(
-        CommandDefinition::new(
-            "job-listed",
-            "Listed",
-            vec![],
-            CountHandler(Arc::clone(&runs)),
-        )
-        .with_task(TaskSupport::Optional),
-    );
     let gated_def = CommandDefinition::new(
         "job-listed",
         "Listed",
@@ -282,29 +409,32 @@ async fn registration_server_validation_and_contract_advertisement() {
     .with_approval(ApprovalPolicy::Required);
     let opts = ApprovalMiddlewareOptions::new(APPROVAL_SECRET, [&gated_def]);
     reg_listed.add_middleware(create_approval_middleware(opts).unwrap());
-    reg_listed.register(listed_def).unwrap();
-    let srv_listed_off = identifying_hook(
-        McpServer::new(Arc::clone(&reg_listed), "srv", "1.0.0")
-            .with_task_options(TaskOptions::new().with_callers_identified_by_hook()),
-    );
-    let listed_err = srv_listed_off.validate().unwrap_err();
+    reg_listed
+        .register(exposed(
+            CommandDefinition::new(
+                "job-listed",
+                "Listed",
+                vec![],
+                CountHandler(Arc::clone(&runs)),
+            )
+            .with_task(TaskSupport::Optional),
+        ))
+        .unwrap();
+    let listed_err = hooked(Arc::clone(&reg_listed), TaskOptions::new())
+        .with_task_store(SayingStore::one_zero())
+        .validate()
+        .unwrap_err();
     assert!(
         listed_err.to_string().contains("job-listed"),
         "{listed_err}"
     );
+    hooked(reg_listed, TaskOptions::new()).validate().unwrap();
+}
 
-    // 4. With allow_input: true, server validates, declares Tasks extension, and omits `"tasks"`
-    //    from `_meta["dev.afd/contract"]["profiles"]` (pending 1.1).
-    let srv_on = identifying_hook(
-        McpServer::new(reg, "srv", "1.0.0").with_task_options(
-            TaskOptions::new()
-                .with_callers_identified_by_hook()
-                .with_allow_input(true),
-        ),
-    );
-    srv_on.validate().unwrap();
+/// The `tasks` entry of `_meta["dev.afd/contract"]` a server advertises on `server/discover`.
+async fn advertised_tasks(server: &McpServer) -> Value {
     let disc = send_http(
-        &srv_on,
+        server,
         None,
         "server/discover",
         json!({}),
@@ -316,42 +446,115 @@ async fn registration_server_validation_and_contract_advertisement() {
         disc["result"]["capabilities"]["extensions"][TASKS_EXTENSION_ID],
         json!({})
     );
-    let profiles = disc["result"]["_meta"]["dev.afd/contract"]["profiles"]
-        .as_object()
-        .unwrap();
-    assert!(
-        !profiles.contains_key("tasks"),
-        "allow_input=true must omit 'tasks' from dev.afd/contract until 1.1: {profiles:?}"
+    disc["result"]["_meta"]["dev.afd/contract"]["profiles"]["tasks"].clone()
+}
+
+#[tokio::test]
+async fn advertises_tasks_at_1_1_when_the_server_asks_and_at_1_0_when_it_does_not() {
+    assert!(afd::RUST_SUPPORTED_PROFILES.contains(&("tasks", "1.1")));
+    let runs = Arc::new(AtomicUsize::new(0));
+    let one_one = json!({ "version": "1.1" });
+    let one_zero = json!({ "version": "1.0" });
+
+    // Asks: the default store, a keeping store, and a 1.0 store with `with_allow_input(true)`.
+    assert_eq!(
+        advertised_tasks(&hooked(gated_registry(&runs), TaskOptions::new())).await,
+        one_one
+    );
+    assert_eq!(
+        advertised_tasks(&hooked(plain_registry(&runs), TaskOptions::new())).await,
+        one_one
+    );
+    assert_eq!(
+        advertised_tasks(
+            &hooked(plain_registry(&runs), TaskOptions::new())
+                .with_task_store(SayingStore::keeping())
+        )
+        .await,
+        one_one
+    );
+    assert_eq!(
+        advertised_tasks(
+            &hooked(
+                gated_registry(&runs),
+                TaskOptions::new().with_allow_input(true)
+            )
+            .with_task_store(SayingStore::one_zero())
+        )
+        .await,
+        one_one
     );
 
-    // 5. Contrast: allow_input=false with an ungated task command advertises 'tasks'.
-    let reg_plain = Arc::new(CommandRegistry::new());
-    reg_plain
-        .register(exposed(
-            CommandDefinition::new("job-plain", "Plain", vec![], CountHandler(runs))
-                .with_task(TaskSupport::Optional),
-        ))
-        .unwrap();
-    let srv_plain = identifying_hook(
-        McpServer::new(reg_plain, "srv", "1.0.0")
-            .with_task_options(TaskOptions::new().with_callers_identified_by_hook()),
+    // Does not ask: a 1.0 store with the option unset, and `with_allow_input(false)`.
+    assert_eq!(
+        advertised_tasks(
+            &hooked(plain_registry(&runs), TaskOptions::new())
+                .with_task_store(SayingStore::one_zero())
+        )
+        .await,
+        one_zero
     );
-    let disc_plain = send_http(
-        &srv_plain,
-        None,
-        "server/discover",
-        json!({}),
-        Caps::TASKS_FORM,
-        &[("x-actor", "alice")],
+    assert_eq!(
+        advertised_tasks(&hooked(
+            plain_registry(&runs),
+            TaskOptions::new().with_allow_input(false)
+        ))
+        .await,
+        one_zero
+    );
+}
+
+#[tokio::test]
+async fn sends_a_1_0_store_no_input_changes_when_the_option_is_unset() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let run_task = |store: Arc<SayingStore>, options: TaskOptions| {
+        let server = hooked(plain_registry(&runs), options).with_task_store(store);
+        async move {
+            let created = send_http(
+                &server,
+                None,
+                "tools/call",
+                json!({ "name": "job-plain", "arguments": {} }),
+                Caps::TASKS_FORM,
+                &[("x-actor", "alice")],
+            )
+            .await;
+            let id = created["result"]["taskId"].as_str().unwrap().to_owned();
+            let done = wait_terminal(&server, None, &id, Caps::TASKS_FORM).await;
+            assert_eq!(done["result"]["status"], "completed", "{done}");
+        }
+    };
+
+    // A 1.0 store with the option unset is sent no `HandlerStarted` (nor any input change).
+    let one_zero = SayingStore::one_zero();
+    run_task(Arc::clone(&one_zero), TaskOptions::new()).await;
+    let changes = one_zero.changes.lock().unwrap().clone();
+    assert!(
+        !changes.is_empty(),
+        "the task's own changes reach the store"
+    );
+    assert!(
+        changes.iter().all(|change| !matches!(
+            change,
+            TaskChange::HandlerStarted { .. }
+                | TaskChange::InputRequested { .. }
+                | TaskChange::InputAnswered { .. }
+        )),
+        "a 1.0 store was sent an input change"
+    );
+
+    // The same store with `with_allow_input(true)`, and a keeping store unset, are sent it.
+    let vouched = SayingStore::one_zero();
+    run_task(
+        Arc::clone(&vouched),
+        TaskOptions::new().with_allow_input(true),
     )
     .await;
-    assert!(
-        disc_plain["result"]["_meta"]["dev.afd/contract"]["profiles"]
-            .as_object()
-            .unwrap()
-            .contains_key("tasks"),
-        "allow_input=false should advertise 'tasks'"
-    );
+    assert!(vouched.saw_handler_started());
+    let keeping = SayingStore::keeping();
+    run_task(Arc::clone(&keeping), TaskOptions::new()).await;
+    assert!(keeping.saw_handler_started());
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
@@ -2111,4 +2314,88 @@ async fn store_dropping_handler_started_fails_with_32603_not_cancelled() {
     assert_eq!(done["result"]["status"], "failed", "{done}");
     assert_eq!(done["result"]["error"]["code"], -32603, "{done}");
     assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+/// A store that says it keeps a task's input only the first time it is asked.
+struct FirstAnswerOnly {
+    inner: InMemoryTaskStore,
+    asked: AtomicUsize,
+}
+
+#[async_trait]
+impl TaskStore for FirstAnswerOnly {
+    fn keeps_input(&self) -> bool {
+        self.asked.fetch_add(1, Ordering::SeqCst) == 0
+    }
+    async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
+        self.inner.create(record).await
+    }
+    async fn get(&self, id: &str, owner: &TaskOwner) -> Result<Option<TaskRecord>, TaskStoreError> {
+        self.inner.get(id, owner).await
+    }
+    async fn update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<(), TaskStoreError> {
+        self.inner.update(id, owner, change).await
+    }
+    async fn apply_update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<Option<bool>, TaskStoreError> {
+        self.inner.apply_update(id, owner, change).await
+    }
+    async fn expire(&self, now: i64) -> Result<u64, TaskStoreError> {
+        self.inner.expire(now).await
+    }
+}
+
+#[tokio::test]
+async fn reads_keeps_input_once_so_the_check_and_the_run_agree() {
+    // The server asks the store once and uses that answer for the build-time check, the
+    // advertisement and the run: a store whose answer changes cannot pass the check as a keeping
+    // store and then run the gated task as 1.0, skipping the confirmation.
+    for options_first in [true, false] {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let store = Arc::new(FirstAnswerOnly {
+            inner: InMemoryTaskStore::new(),
+            asked: AtomicUsize::new(0),
+        });
+        let options = TaskOptions::new()
+            .with_check_interval_ms(2)
+            .with_callers_identified_by_hook();
+        let base = McpServer::new(gated_registry(&runs), "srv", "1.0.0")
+            .with_confirmations(ConfirmationMode::Enforce);
+        let server = identifying_hook(if options_first {
+            base.with_task_options(options)
+                .with_task_store(Arc::clone(&store))
+        } else {
+            base.with_task_store(Arc::clone(&store))
+                .with_task_options(options)
+        });
+        server.validate().unwrap();
+        assert_eq!(advertised_tasks(&server).await, json!({ "version": "1.1" }));
+
+        let created = send_http(
+            &server,
+            None,
+            "tools/call",
+            json!({ "name": "job-gated", "arguments": {} }),
+            Caps::TASKS_FORM,
+            &[("x-actor", "alice")],
+        )
+        .await;
+        let id = created["result"]["taskId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no task: {created}"))
+            .to_owned();
+        // The confirmation is asked in the task, and the handler has not run.
+        wait_question(&server, None, &id, Caps::TASKS_FORM, None).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(store.asked.load(Ordering::SeqCst), 1);
+    }
 }

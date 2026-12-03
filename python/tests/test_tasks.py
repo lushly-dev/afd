@@ -289,8 +289,8 @@ def test_registration_refuses_task_beside_person_gates_and_invalid_values():
         async def _bad(input: Any):
             return success({})
 
-    # Default server (allow_input=False) refuses gated task commands at registration
-    # Beside confirm_prompt
+    # A server that does not ask a person in a task (allow_input=False, tasks 1.0) refuses gated
+    # task commands at registration. Beside confirm_prompt
     for support in ("optional", "required"):
 
         @define_command(
@@ -303,7 +303,9 @@ def test_registration_refuses_task_beside_person_gates_and_invalid_values():
             return success({})
 
         with pytest.raises(ValueError, match="confirm_prompt"):
-            create_server("no-input-confirm").register(_c)
+            create_server("no-input-confirm", task_options=TaskOptions(allow_input=False)).register(
+                _c
+            )
 
     # Beside approval="required" or callable approval
     for support in ("optional", "required"):
@@ -318,7 +320,9 @@ def test_registration_refuses_task_beside_person_gates_and_invalid_values():
             return success({})
 
         with pytest.raises(ValueError, match="approval"):
-            create_server("no-input-approve").register(_a)
+            create_server("no-input-approve", task_options=TaskOptions(allow_input=False)).register(
+                _a
+            )
 
         @define_command(
             name=f"job-cond-{support}",
@@ -330,7 +334,9 @@ def test_registration_refuses_task_beside_person_gates_and_invalid_values():
             return success({})
 
         with pytest.raises(ValueError, match="approval"):
-            create_server("no-input-cond").register(_cond)
+            create_server("no-input-cond", task_options=TaskOptions(allow_input=False)).register(
+                _cond
+            )
 
     # Core registry refuses confirmation_mode attribute as well
     reg = create_command_registry()

@@ -1,0 +1,11 @@
+---
+"afd-rust": minor
+---
+
+### Changed
+
+- **Asking a person in a task is on by default when the task store keeps a task's input** (`tasks` profile 1.1, #2507 phase 4, `spec/tasks.md` "Asking a person in a task"):
+  - New `TaskStore::keeps_input` (default `false`; `InMemoryTaskStore` returns `true`, and `Arc<T>` forwards it). A store that returns `true` persists `handler_started`, `input_snapshot`, `pending_input`, `answered_input` and `approval_refusal`, applies every `TaskChange` as `TaskRecord::apply` does and overrides `apply_update` atomically. The server asks a store once, when `McpServer::with_task_store` sets it, and uses that answer for the build-time check, the advertisement and every task run. Custom stores, such as Umbel's `SqliteTasks`, keep 1.0 behaviour unchanged: their server never sends them `TaskChange::HandlerStarted` or the input changes.
+  - `TaskOptions::with_allow_input` is now tri-state: unset, a server asks a person in a task when its store's `keeps_input` is `true` (so a server with the default store asks); `true` vouches for a store that does not say so; `false` turns asking off. `TaskOptions::allow_input()` keeps its meaning and returns `true` only when `with_allow_input(true)` was called; the new `TaskOptions::allow_input_setting()` returns the setting (`Option<bool>`) and `TaskOptions::allows_input_with(store)` the value a server with that store uses. A server that does not ask refuses gated task commands when it is built, as before.
+  - `CommandRegistry::set_allow_task_input` now defaults to `true`: registration accepts `TaskSupport::Optional | Required` beside `confirm_prompt`, an approval policy other than `NotRequired` or `confirmation_mode`, and `set_allow_task_input(false)` still refuses them at registration. The `McpServer` makes the authoritative check when it is built: a server that does not ask refuses a gated task command with a message naming `TaskStore::keeps_input` and `TaskOptions::with_allow_input(true)`. In-process callers still run such commands inline, where the host owns confirmation (`spec/confirmations.md`).
+  - `_meta["dev.afd/contract"]` now always lists `tasks` on a server that serves tasks: at `1.1` when it asks a person in a task and at `1.0` when it does not (previously a server with `allow_input` on left `tasks` out). `RUST_SUPPORTED_PROFILES` lists `("tasks", "1.1")`.

@@ -332,7 +332,11 @@ export function serverContractFor(
 	if (deps.hasIdempotency) add('idempotency');
 	if (deps.hasJournal) add('journal');
 	if (deps.resources) add('resources-and-skills');
-	if (deps.tasks?.declaresTasksTo(isHttp) === true && !deps.tasks.options.allowInput) add('tasks');
+	// `tasks` 1.1 when the server asks a person in a task; without asking it follows 1.0 exactly.
+	if (deps.tasks?.declaresTasksTo(isHttp) === true) {
+		add('tasks');
+		if (active.tasks && !deps.tasks.options.allowInput) active.tasks = '1.0';
+	}
 	return buildServerContract(active);
 }
 

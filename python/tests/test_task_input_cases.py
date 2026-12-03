@@ -324,8 +324,9 @@ class _FakeRelay:
 
 
 def _fast_opts(**overrides: Any) -> TaskOptions:
+    # No allow_input: the shared cases run on a default server, which asks because its task
+    # store keeps a task's input (spec/tasks.md, tasks 1.1).
     kwargs: dict[str, Any] = {
-        "allow_input": True,
         "ttl_ms": 60_000,
         "poll_interval_ms": 10,
         "check_interval_ms": 5,
@@ -836,6 +837,8 @@ async def _case_narrowed_token_poll_after_answer() -> dict[str, Any]:
     release_runner = asyncio.Event()
 
     class HoldAfterAnswerStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
             if change.kind == "working":
                 cur = self._records.get(task_id)
@@ -1335,6 +1338,8 @@ async def _case_store_edits_copy_of_input() -> dict[str, Any]:
     scope_inputs: list[Any] = []
 
     class MutatingStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def create(self, record: TaskRecord, call: TaskCall | None = None) -> None:
             if call is not None and isinstance(call.input, dict):
                 call.input["target"] = "mutated-by-store"
@@ -1474,6 +1479,8 @@ async def _case_auth_middleware_before_approval_refuses() -> dict[str, Any]:
     saw_input_required = False
 
     class SpyStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
             nonlocal saw_input_required
             if isinstance(change, TaskInputRequestedChange):
@@ -1535,6 +1542,8 @@ async def _case_middleware_changes_input_before_approval() -> dict[str, Any]:
     saw_input_required = False
 
     class SpyStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
             nonlocal saw_input_required
             if isinstance(change, TaskInputRequestedChange):
@@ -1711,6 +1720,8 @@ async def _case_approval_decline_on_creating_call() -> dict[str, Any]:
     saw_input_required = False
 
     class SpyStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
             nonlocal saw_input_required
             if isinstance(change, TaskInputRequestedChange):
@@ -2156,6 +2167,8 @@ async def _case_relay_pending() -> dict[str, Any]:
     resume_gate = asyncio.Event()
 
     class CountingStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
             nonlocal question_count_1, saw_working_wait
             if isinstance(change, TaskInputRequestedChange):
@@ -2220,6 +2233,8 @@ async def _case_relay_pending() -> dict[str, Any]:
     keys2: list[str] = []
 
     class Store2(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
             if isinstance(change, TaskInputRequestedChange):
                 keys2.append(change.key)
@@ -2334,6 +2349,8 @@ async def _case_cancel_after_answer() -> dict[str, Any]:
     allow_handler_start = asyncio.Event()
 
     class BarrierStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
             if isinstance(change, TaskHandlerStartedChange):
                 before_handler_start.set()
@@ -2395,6 +2412,8 @@ async def _case_cancel_and_handler_start_two_processes() -> dict[str, Any]:
     cancel_first_runs = 0
 
     class GateStore1(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def create(self, record: TaskRecord, call: TaskCall | None = None) -> None:
             await shared1.create(record, call)
 
@@ -2572,6 +2591,33 @@ async def test_spec_task_case(spec_case: dict[str, Any]):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+class _OneZeroStore:
+    """A 1.0 store: the in-memory store's behavior without ``keeps_input``."""
+
+    def __init__(self) -> None:
+        self.inner = InMemoryTaskStore()
+        self.kinds: list[str] = []
+
+    async def create(self, record: TaskRecord, call: TaskCall) -> None:
+        await self.inner.create(record, call)
+
+    async def get(self, task_id: str, owner: str) -> TaskRecord | None:
+        return await self.inner.get(task_id, owner)
+
+    async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
+        self.kinds.append(change.kind)
+        return await self.inner.update(task_id, owner, change)
+
+    async def expire(self, now: int) -> int:
+        return await self.inner.expire(now)
+
+
+class _KeepingStore(_OneZeroStore):
+    """A host's own store that says it keeps a task's input."""
+
+    keeps_input = True
+
+
 async def test_registration_and_contract_advertisement_with_allow_input():
     # Listed approval middleware command is also refused when allow_input=False
     @define_command("listed-job", "Listed", expose=MCP, task="optional")
@@ -2586,39 +2632,183 @@ async def test_registration_and_contract_advertisement_with_allow_input():
         secret=APPROVAL_SECRET,
         commands=[listed_job_policy],
     )
-    srv_off = create_server("off", middleware=[mw])
+    srv_off = create_server("off", middleware=[mw], task_options=TaskOptions(allow_input=False))
     with pytest.raises(ValueError, match="approval"):
         srv_off.register(listed_job)
+    # On the default server (its in-memory store keeps a task's input) it is accepted.
+    create_server("on", middleware=[mw]).register(listed_job)
 
-    # Contract advertisement omits `tasks` when allow_input=True, includes it when allow_input=False
-    srv_10 = create_server(
-        "srv-10",
-        context_hook=_actor_hook,
-        task_options=TaskOptions(callers_identified_by_hook=True),
-    )
 
-    @srv_10.command("plain-job", "Plain", expose=MCP, task="optional")
-    async def plain_job(input: Any) -> CommandResult[Any]:
-        return success({})
-
-    srv_11 = create_server(
-        "srv-11",
-        confirmations="require-human",
-        context_hook=_actor_hook,
-        task_options=_fast_opts(),
-    )
-
-    @srv_11.command("gated-job", "Gated", expose=MCP, task="optional", confirm_prompt="Proceed?")
+def test_registration_follows_the_store_when_allow_input_is_unset():
+    @define_command("gated-job", "Gated", expose=MCP, task="optional", confirm_prompt="Go?")
     async def gated_job(input: Any) -> CommandResult[Any]:
         return success({})
 
-    async with _http_client(srv_10) as http10, _http_client(srv_11) as http11:
-        _, disc10 = await _rpc(http10, "server/discover", {})
-        _, disc11 = await _rpc(http11, "server/discover", {})
-        profiles10 = disc10["result"]["_meta"]["dev.afd/contract"]["profiles"]
-        profiles11 = disc11["result"]["_meta"]["dev.afd/contract"]["profiles"]
-        assert "tasks" in profiles10
-        assert "tasks" not in profiles11
+    unset = TaskOptions(callers_identified_by_hook=True)
+    on = TaskOptions(allow_input=True, callers_identified_by_hook=True)
+    off = TaskOptions(allow_input=False, callers_identified_by_hook=True)
+
+    # Unset, the option follows the store: the default in-memory store and a store that says it
+    # keeps a task's input ask; a 1.0 store that does not say so refuses gated task commands.
+    create_server("no-store", task_options=unset).register(gated_job)
+    create_server("no-options").register(gated_job)
+    create_server("keeping", task_store=_KeepingStore(), task_options=unset).register(gated_job)
+    with pytest.raises(ValueError, match=r"confirm_prompt.*keeps_input"):
+        create_server("one-zero", task_store=_OneZeroStore(), task_options=unset).register(
+            gated_job
+        )
+    with pytest.raises(ValueError, match=r"confirm_prompt.*allow_input"):
+        create_server("one-zero-none", task_store=_OneZeroStore()).register(gated_job)
+    # A host that sets the option decides either way.
+    create_server("one-zero-on", task_store=_OneZeroStore(), task_options=on).register(gated_job)
+    with pytest.raises(ValueError, match="confirm_prompt"):
+        create_server("off", task_options=off).register(gated_job)
+    with pytest.raises(ValueError, match="confirm_prompt"):
+        create_server("keeping-off", task_store=_KeepingStore(), task_options=off).register(
+            gated_job
+        )
+
+
+async def test_advertises_tasks_at_1_1_when_asking_and_1_0_when_not():
+    async def tasks_profile(**kwargs: Any) -> Any:
+        kwargs.setdefault("task_options", TaskOptions(callers_identified_by_hook=True))
+        srv = create_server("srv", context_hook=_actor_hook, **kwargs)
+
+        @srv.command("plain-job", "Plain", expose=MCP, task="optional")
+        async def plain_job(input: Any) -> CommandResult[Any]:
+            return success({})
+
+        async with _http_client(srv) as http:
+            _, disc = await _rpc(http, "server/discover", {})
+        return disc["result"]["_meta"]["dev.afd/contract"]["profiles"].get("tasks")
+
+    on = TaskOptions(allow_input=True, callers_identified_by_hook=True)
+    off = TaskOptions(allow_input=False, callers_identified_by_hook=True)
+    assert await tasks_profile() == {"version": "1.1"}
+    assert await tasks_profile(task_store=_KeepingStore()) == {"version": "1.1"}
+    assert await tasks_profile(task_store=_OneZeroStore()) == {"version": "1.0"}
+    assert await tasks_profile(task_options=off) == {"version": "1.0"}
+    assert await tasks_profile(task_store=_KeepingStore(), task_options=off) == {"version": "1.0"}
+    assert await tasks_profile(task_store=_OneZeroStore(), task_options=on) == {"version": "1.1"}
+
+
+class _PlainSubclassStore(InMemoryTaskStore):
+    """A host's subclass that does not say it keeps a task's input: a 1.0 store."""
+
+
+class _KeepingSubclassStore(InMemoryTaskStore):
+    """A host's subclass whose own persistence keeps every field and says so."""
+
+    keeps_input = True
+
+
+class _KeepingSubclassChild(_KeepingSubclassStore):
+    """Inherits the claim its parent declared."""
+
+
+async def test_subclass_of_in_memory_store_claims_keeps_input_only_when_it_says_so():
+    assert InMemoryTaskStore.keeps_input is True
+    assert InMemoryTaskStore().keeps_input is True
+    assert _PlainSubclassStore.keeps_input is False
+    assert _KeepingSubclassStore.keeps_input is True
+    assert _KeepingSubclassChild.keeps_input is True
+
+    @define_command("gated-job", "Gated", expose=MCP, task="optional", confirm_prompt="Go?")
+    async def gated_job(input: Any) -> CommandResult[Any]:
+        return success({})
+
+    unset = TaskOptions(callers_identified_by_hook=True)
+    with pytest.raises(ValueError, match=r"confirm_prompt.*keeps_input"):
+        create_server("plain-sub", task_store=_PlainSubclassStore(), task_options=unset).register(
+            gated_job
+        )
+    create_server("keeping-sub", task_store=_KeepingSubclassStore(), task_options=unset).register(
+        gated_job
+    )
+
+    async def tasks_profile(store: Any) -> Any:
+        srv = create_server("srv", context_hook=_actor_hook, task_store=store, task_options=unset)
+
+        @srv.command("plain-job", "Plain", expose=MCP, task="optional")
+        async def plain_job(input: Any) -> CommandResult[Any]:
+            return success({})
+
+        async with _http_client(srv) as http:
+            _, disc = await _rpc(http, "server/discover", {})
+        return disc["result"]["_meta"]["dev.afd/contract"]["profiles"].get("tasks")
+
+    assert await tasks_profile(_PlainSubclassStore()) == {"version": "1.0"}
+    assert await tasks_profile(_KeepingSubclassStore()) == {"version": "1.1"}
+    assert await tasks_profile(_KeepingSubclassChild()) == {"version": "1.1"}
+
+
+async def test_server_reads_keeps_input_once():
+    """A store whose ``keeps_input`` changes between reads cannot pass registration as 1.1 and
+    then run 1.0: the server reads it once, so it still asks the person."""
+    runs = 0
+
+    class FlakyClaimStore(_OneZeroStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.reads = 0
+
+        @property
+        def keeps_input(self) -> bool:
+            self.reads += 1
+            return self.reads == 1
+
+    store = FlakyClaimStore()
+    srv = create_server(
+        "srv-flaky-claim",
+        tool_strategy="individual",
+        confirmations="require-human",
+        context_hook=_actor_hook,
+        task_store=store,
+        task_options=_fast_opts(),
+    )
+
+    @srv.command("gated-job", "Gated", expose=MCP, task="required", confirm_prompt="Go?")
+    async def gated_job(input: Any) -> CommandResult[Any]:
+        nonlocal runs
+        runs += 1
+        return success({"ran": True})
+
+    async with _http_client(srv) as http:
+        _, created = await _rpc(
+            http, "tools/call", {"name": "gated-job", "arguments": {}}, elicitation={"form": {}}
+        )
+        tid = created["result"]["taskId"]
+        key, _ = _single_question(await _wait_input(http, tid))
+        assert key.startswith("confirm-")
+        assert runs == 0
+    assert store.reads == 1
+
+
+async def test_sends_a_1_0_store_no_input_changes_when_the_option_is_unset():
+    store = _OneZeroStore()
+    srv = create_server(
+        "srv",
+        context_hook=_actor_hook,
+        task_store=store,
+        task_options=TaskOptions(
+            poll_interval_ms=10, check_interval_ms=5, callers_identified_by_hook=True
+        ),
+    )
+
+    @srv.command("plain-job", "Plain", expose=MCP, task="optional")
+    async def plain_job(input: Any) -> CommandResult[Any]:
+        return success({"ok": True})
+
+    assert srv._task_runtime.options.allow_input is False
+    async with _http_client(srv) as http:
+        _, created = await _rpc(http, "tools/call", {"name": "plain-job", "arguments": {}})
+        done = await _wait_terminal(http, created["result"]["taskId"])
+    assert done["status"] == "completed"
+    assert "completed" in store.kinds
+    assert "handler-started" not in store.kinds
+    (record,) = store.inner._records.values()
+    assert record.handler_started is None
+    assert record.has_input_snapshot is False
 
 
 def test_apply_task_change_input_state_machine():
@@ -2902,7 +3092,7 @@ async def test_background_relay_keeps_verified_credentials_and_handles_begin_err
 async def test_handler_started_throw_default_allow_input_routing_and_relay_invalid():
     """Additional Phase 2 regressions:
     1. Store error on TaskHandlerStartedChange fails the task with -32603 and never runs handler.
-    2. Default allow_input=False preserves progress updates and never emits handler-started.
+    2. allow_input=False preserves progress updates and never emits handler-started.
     3. afd-call (lazy) and grouped tool strategies route gated tasks through input_required.
     4. Relay resume returning RelayInvalid re-begins under a fresh question key and succeeds.
     """
@@ -2910,6 +3100,8 @@ async def test_handler_started_throw_default_allow_input_routing_and_relay_inval
     handler_runs = 0
 
     class ThrowOnHandlerStartedStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
             if isinstance(change, TaskHandlerStartedChange):
                 raise RuntimeError("store exploded on handler-started")

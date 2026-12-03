@@ -390,10 +390,13 @@ impl McpServer {
         self.validate_instances().map(|_| ())
     }
 
-    /// Refuse gated task commands unless [`TaskOptions::with_allow_input`] is enabled
-    /// (`spec/tasks.md`, "Asking a person in a task").
+    /// Refuse gated task commands unless the server asks a person in a task: its task store
+    /// keeps a task's input ([`TaskStore::keeps_input`]) or
+    /// [`TaskOptions::with_allow_input`] is `true` (`spec/tasks.md`, "Asking a person in a
+    /// task"). This is the authoritative refusal: the registry accepts gated task commands
+    /// unless [`CommandRegistry::set_allow_task_input`] turned them off.
     fn validate_task_commands(&self) -> Result<(), ServerError> {
-        if self.inner.tasks.options.allow_input() {
+        if self.inner.tasks.allow_input() {
             return Ok(());
         }
         let listed = self
@@ -401,15 +404,21 @@ impl McpServer {
             .registry
             .approval_process_state()
             .listed_gated_commands;
+        let refuse = |command: &CommandDefinition, gate: &str| {
+            ServerError::Registry(crate::RegistryError::InvalidDefinition(format!(
+                "Command '{}': task \"{}\" cannot be combined with {gate} unless the server asks a person in a task: its task store must keep a task's input (TaskStore::keeps_input), or TaskOptions::with_allow_input(true) must be set (spec/tasks.md)",
+                command.name,
+                command.task_support(),
+            )))
+        };
         for command in self.inner.registry.list() {
-            crate::commands::validate_person_gates(&command, false)?;
+            if let Some(gate) = crate::commands::person_gate(&command) {
+                return Err(refuse(&command, gate));
+            }
             if command.task_support().allows_task() && listed.contains(&command.name) {
-                return Err(ServerError::Registry(
-                    crate::RegistryError::InvalidDefinition(format!(
-                        "Command '{}': task \"{}\" cannot be combined with an approval policy other than not-required: a task never asks a person (spec/tasks.md)",
-                        command.name,
-                        command.task_support(),
-                    )),
+                return Err(refuse(
+                    &command,
+                    "an approval policy other than not-required",
                 ));
             }
         }
@@ -609,6 +618,9 @@ impl McpServer {
     /// Keep tasks in `store` instead of the default [`InMemoryTaskStore`] (see [`tasks`]): a host
     /// with several processes behind one URL supplies a store they share. It replaces the store
     /// set before; set it before serving, since tasks already in the old store stay there.
+    /// Unless [`TaskOptions::with_allow_input`] was set, the server asks a person in a task only
+    /// when `store` keeps a task's input ([`TaskStore::keeps_input`]), which it asks `store`
+    /// once, here, and uses for the build-time check and every task alike.
     pub fn with_task_store(self, store: impl TaskStore + 'static) -> Self {
         let store: Arc<dyn TaskStore> = Arc::new(store);
         self.with(|inner| {
@@ -621,10 +633,7 @@ impl McpServer {
     /// serving.
     pub fn with_task_options(self, options: TaskOptions) -> Self {
         self.with(|inner| {
-            inner.tasks = Arc::new(tasks::TaskRuntime::new(
-                Arc::clone(&inner.tasks.store),
-                options,
-            ));
+            inner.tasks = Arc::new(inner.tasks.with_options(options));
         })
     }
 
@@ -804,8 +813,14 @@ impl McpServer {
         if self.inner.resources.is_some() || self.inner.skills.is_some() {
             add("resources-and-skills");
         }
-        if self.declares_tasks_to(context) && !self.inner.tasks.options.allow_input() {
-            add("tasks");
+        // `tasks` at 1.1 when the server asks a person in a task; without asking it follows 1.0
+        // exactly, since a minor version adds and breaks nothing (`spec/tasks.md`).
+        if self.declares_tasks_to(context) {
+            if self.inner.tasks.allow_input() {
+                add("tasks");
+            } else {
+                active.push(("tasks", "1.0"));
+            }
         }
         crate::build_server_contract(active, crate::CONTRACT_VERSION)
     }

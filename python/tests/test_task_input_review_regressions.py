@@ -72,6 +72,8 @@ async def test_review_same_url_relay_pending_does_not_busy_spin_on_sticky_input_
     resume_calls = 0
 
     class MidReadAnswerStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         def __init__(self) -> None:
             super().__init__()
             self._paused_once = False
@@ -616,13 +618,34 @@ async def test_review_legacy_store_none_update_requires_handler_started_true_and
                 return None
             return await super().update(task_id, owner, change)
 
+    # A subclass of InMemoryTaskStore that does not declare keeps_input is a 1.0 store: with the
+    # option unset it never receives handler-started, so an ungated task on it completes.
+    assert DroppingNoneStore.keeps_input is False
+    srv_plain = create_server(
+        "srv-none-drop-plain",
+        tool_strategy="individual",
+        context_hook=_actor_hook,
+        task_store=DroppingNoneStore(),
+        task_options=_fast_opts(),
+    )
+
+    @srv_plain.command("job-plain", "Job plain", expose=MCP, task="required")
+    async def job_plain(input: Any) -> CommandResult[Any]:
+        return success({"ran": True})
+
+    async with _http_client(srv_plain) as http:
+        _, created = await _rpc(http, "tools/call", {"name": "job-plain", "arguments": {}})
+        done = await _wait_terminal(http, created["result"]["taskId"])
+        assert done["status"] == "completed"
+
+    # A host that turns the option on vouches for the store, which then gets handler-started.
     srv1 = create_server(
         "srv-none-drop",
         tool_strategy="individual",
         confirmations="require-human",
         context_hook=_actor_hook,
         task_store=DroppingNoneStore(),
-        task_options=_fast_opts(),
+        task_options=_fast_opts(allow_input=True),
     )
 
     @srv1.command(
@@ -658,6 +681,8 @@ async def test_review_legacy_store_none_update_requires_handler_started_true_and
         assert runs == 0
 
     class FailingReadStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         def __init__(self) -> None:
             super().__init__()
             self._fail_next_get = False
@@ -724,6 +749,8 @@ async def test_review_stalled_store_during_question_enforces_deadline_and_frees_
     unblock = asyncio.Event()
 
     class StallOnAskStore(InMemoryTaskStore):
+        keeps_input = True  # A host's store that keeps every field says so.
+
         async def update(self, task_id: str, owner: str, change: TaskChange) -> bool:
             if isinstance(change, TaskInputRequestedChange):
                 stalled.set()

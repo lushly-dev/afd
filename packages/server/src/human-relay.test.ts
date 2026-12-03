@@ -509,7 +509,7 @@ describe('metadata and registration validation', () => {
 			})
 		).toThrow(/confirmationMode/);
 
-		// Refused beside task: 'optional' or 'required'
+		// Refused beside task: 'optional' or 'required' when the server does not ask a person
 		for (const task of ['optional', 'required'] as const) {
 			expect(() =>
 				coreRegistry.register({
@@ -536,6 +536,8 @@ describe('metadata and registration validation', () => {
 					name: 'conflict',
 					version: '1.0.0',
 					commands: [conflicted],
+					// Refused on a server that does not ask a person in a task (`spec/tasks.md`).
+					taskOptions: { allowInput: false },
 				})
 			).toThrow(/confirmationMode/);
 		}

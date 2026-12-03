@@ -231,7 +231,7 @@ Some calls fall back to `APPROVAL_REQUIRED` without a token (unless the server o
 
 A call that becomes an MCP task asks in the task instead, through its `input_required` status, on
 a server that implements [asking a person in a task](./tasks.md#asking-a-person-in-a-task) (the
-`tasks` profile 1.1, pending): the same form under a key of its own, with no `requestState`, since
+`tasks` profile 1.1): the same form under a key of its own, with no `requestState`, since
 the task's record holds what the state binds, the hold's nonce and expiry included. The answer is
 this section's elicitation answer (`via: "elicitation"`), its hold's nonce spent as here (once,
 unless the server allows reuse until expiry) and its question's key once, counted for ten minutes

@@ -1,5 +1,5 @@
 //! Helpers for asking a person in an MCP task (`spec/tasks.md`, "Asking a person in a task",
-//! pending `tasks` profile 1.1; #2507): question keys, elicitation capability checks, strict
+//! `tasks` profile 1.1; #2507): question keys, elicitation capability checks, strict
 //! `tasks/update` response validation, approver token stripping, and host-verified relay helpers.
 
 use std::collections::{HashMap, HashSet};

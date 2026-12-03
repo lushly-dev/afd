@@ -581,7 +581,7 @@ export class TaskRuntime {
 
 	constructor(deps: TaskRuntimeDeps) {
 		this.store = deps.store ?? new InMemoryTaskStore();
-		this.options = resolveTaskOptions(deps.options);
+		this.options = resolveTaskOptions(deps.options, deps.store);
 		this.clock = deps.clock ?? systemClock;
 		this.hasAuth = deps.hasAuth;
 		this.hasContextHook = deps.hasContextHook;

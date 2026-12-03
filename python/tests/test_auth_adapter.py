@@ -60,6 +60,7 @@ from afd.direct import DirectClient, create_direct_registry
 from afd.server import (
     Credentials,
     McpAuthOptions,
+    TaskOptions,
     TokenVerified,
     compose_middleware,
     create_journal_middleware,
@@ -860,6 +861,8 @@ def test_mcp_server_register_command_definition_validation_parity() -> None:
         tool_strategy="hybrid",
         first_class_tools=["private-cmd"],
         bootstrap=True,
+        # A server that does not ask a person in a task (tasks 1.0) refuses a gated task command.
+        task_options=TaskOptions(allow_input=False),
     )
 
     with pytest.raises(TypeError, match="callable"):

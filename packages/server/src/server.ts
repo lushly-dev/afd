@@ -72,7 +72,7 @@ import { listedCommands, scopeViewOf, shownOnly } from './scope-view.js';
 import type { McpHandler, McpHandlerOptions, McpServer, McpServerOptions } from './server-types.js';
 import { isStdinPiped } from './server-types.js';
 import { checkTaskInput } from './task-input.js';
-import { assertValidTaskCommands } from './tasks.js';
+import { assertValidTaskCommands, taskInputAllowed } from './tasks.js';
 import { TaskRuntime } from './tasks-runtime.js';
 import { createToolRouter } from './tool-router.js';
 import { createToolsList } from './tools.js';
@@ -171,9 +171,10 @@ function createServerCore(options: McpHandlerOptions) {
 			? { ...command, outputBudget: validateOutputBudget(command.outputBudget, command.name) }
 			: command;
 	});
-	assertValidTaskCommands(validatedCommands, {
-		allowInput: options.taskOptions?.allowInput === true,
-	});
+	// Read once: registration and the task runtime must agree on whether this server asks a person
+	// in a task, even when a host's store answers `keepsInput` through a getter.
+	const allowTaskInput = taskInputAllowed(options.taskOptions, options.taskStore);
+	assertValidTaskCommands(validatedCommands, { allowInput: allowTaskInput });
 	// Resource entries and the skill catalog are checked now, so a bad one stops the server from
 	// being built. Their results do not vary by context, so contexts leave the TTL alone.
 	const resourcesTtlMs = options.toolsListTtlMs ?? DEFAULT_TOOLS_LIST_TTL_MS;
@@ -494,7 +495,7 @@ function createServerCore(options: McpHandlerOptions) {
 		}
 	}
 	assertValidTaskCommands(validatedCommands, {
-		allowInput: options.taskOptions?.allowInput === true,
+		allowInput: allowTaskInput,
 		listedApprovalCommands,
 	});
 	const taskRuntime = new TaskRuntime({
@@ -510,7 +511,7 @@ function createServerCore(options: McpHandlerOptions) {
 				context
 			),
 		store: options.taskStore,
-		options: options.taskOptions,
+		options: { ...options.taskOptions, allowInput: allowTaskInput },
 		clock,
 		hasAuth: Boolean(options.auth),
 		hasContextHook: Boolean(options.createContext),

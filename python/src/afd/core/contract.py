@@ -38,7 +38,7 @@ PYTHON_SUPPORTED_PROFILES: Mapping[str, str] = MappingProxyType(
         "output-budgets": "1.0",
         "resources-and-skills": "1.0",
         "streaming": "1.0",
-        "tasks": "1.0",
+        "tasks": "1.1",
     }
 )
 """Constant table of profiles Python implements in full (every non-``na`` capability in

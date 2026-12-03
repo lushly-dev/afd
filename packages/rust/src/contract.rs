@@ -22,7 +22,7 @@ pub const RUST_SUPPORTED_PROFILES: &[(&str, &str)] = &[
     ("output-budgets", "1.0"),
     ("resources-and-skills", "1.0"),
     ("streaming", "1.0"),
-    ("tasks", "1.0"),
+    ("tasks", "1.1"),
 ];
 
 /// Look up the version of a profile supported in full by Rust.

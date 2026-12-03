@@ -176,6 +176,8 @@ def validate_task_declaration(
     Refuses unknown values and, unless ``allow_input`` is ``True``, refuses ``"optional"`` /
     ``"required"`` beside ``confirm_prompt``, an ``approval`` other than ``"not-required"``
     (including commands listed in an approval middleware), or ``confirmation_mode``.
+    ``allow_input`` is the effective value: whether the server asks a person in a task
+    (``afd.server.tasks.task_input_allowed``).
     """
     if task is None:
         return
@@ -197,7 +199,9 @@ def validate_task_declaration(
         conflicts.append("confirmation_mode")
     if conflicts:
         raise ValueError(
-            f"command '{name}': task='{task}' cannot be combined with {', '.join(conflicts)}"
+            f"command '{name}': task='{task}' cannot be combined with {', '.join(conflicts)} "
+            "unless the server asks a person in a task: its task store must keep a task's input "
+            "(TaskStore keeps_input), or task_options.allow_input must be True (spec/tasks.md)"
         )
 
 
