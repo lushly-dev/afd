@@ -1,0 +1,64 @@
+# Set up a local instance (issue #3700), slice 4: the setup skill with `ideas`. The data is
+# invented.
+#
+# What a scenario cannot express: the setup itself. The workspace these steps run against is the
+# one the skill (`skills/setup-local/SKILL.md`, step 3) writes with
+#
+#   umbel-first-party init ~/umbel-ws --plugins memory,context,ideas
+#
+# followed by the lines it appends by hand once the person agrees: `default_access = "space"` on
+# `ideas`' write grant, `[spaces.main] person = "human:local"`, the local review page and the
+# first-class tools. `init` is a CLI verb, not a registry command, and no command writes those
+# lines. `first-party/tests/it/setup_skill.rs` walks the same steps, and the doctor's warning
+# about the page, which leaves it healthy.
+
+name: Start a local instance that keeps my ideas
+description: >-
+  When I set up Umbel on my own machine to keep my ideas, I want the setup to give me a workspace
+  where my agent captures and matches my ideas and only I affirm them, so that my first capture
+  works without my writing configuration by hand.
+job: start-an-ideas-instance
+tags: [setup, slice-4]
+
+steps:
+  - description: The workspace opens cleanly; the page's warning leaves it healthy
+    command: workspace-doctor
+    input: {}
+    expect:
+      success: true
+      data:
+        healthy: true
+
+  - description: The three plugins are enabled from the binary and loaded
+    command: plugin-list
+    input: {}
+    expect:
+      success: true
+      data:
+        plugins:
+          length: 3
+          containsAll:
+            - { id: memory, source: "compiled:memory", status: loaded }
+            - { id: context, source: "compiled:context", status: loaded }
+            - { id: ideas, source: "compiled:ideas", status: loaded }
+
+  - description: The agent captures two of the person's ideas, as seeds
+    command: ideas-capture
+    input:
+      ideas:
+        - { statement: "Seed trays watered from below grow deeper roots.", type: position, said: person }
+        - { statement: "Compost needs as much air as it needs water.", type: principle, said: person }
+    expect:
+      success: true
+      data:
+        captured: 2
+
+  - description: A match compares a statement with them and saves nothing
+    command: ideas-match
+    input:
+      statements: ["Seed trays are watered from below."]
+    expect:
+      success: true
+      data:
+        pending:
+          unreviewed: 2

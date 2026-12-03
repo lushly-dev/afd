@@ -10,11 +10,12 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use crate::support::binary::{self, BIN, Bin, Mcp, SESSION};
+use crate::support::binary::{self, BIN, Bin, Mcp, SESSION, run_in};
 use crate::support::readme;
 
 const SKILL: &str = include_str!("../../../skills/setup-local/SKILL.md");
 const README: &str = include_str!("../../../README.md");
+const IDEAS_README: &str = include_str!("../../../plugins/ideas/README.md");
 /// 2026-11-03T00:00:00Z, the day after the fixture's session.
 const NOW: i64 = 1_793_664_000_000;
 /// The skill's timestamp for a backup, and what this test puts in its place.
@@ -198,18 +199,7 @@ fn the_skill_sets_up_capture_on_a_temporary_home() {
 
     // 3. Write the workspace: the dry run prints the README's instance and writes nothing; the
     // run writes it.
-    let inits: Vec<&Vec<String>> = first.iter().filter(|words| words[0] == "init").collect();
-    assert_eq!(inits.len(), 2, "{inits:?}");
-    for words in &inits {
-        assert_eq!(Path::new(&words[1]), ws, "{words:?}");
-        assert!(
-            words
-                .windows(2)
-                .any(|w| w == ["--plugins", "memory,context"])
-        );
-    }
-    let (dry, write) = (inits[0], inits[1]);
-    assert!(dry.iter().any(|w| w == "--dry-run") && !write.iter().any(|w| w == "--dry-run"));
+    let (dry, write) = inits(&first, &ws, "memory,context");
     let (code, out, err) = first_party(dry, false);
     assert_eq!(code, 0, "{out}{err}");
     let printed = json_of(dry, &out, &err);
@@ -439,14 +429,236 @@ fn the_skill_sets_up_capture_on_a_temporary_home() {
     assert_eq!(json_of(recall, &out, "")["data"]["hits"], json!([]));
     walked.push(forget);
 
-    // Every command of the two binaries in the skill ran above; one added must be walked too.
-    for words in first.iter().chain(&hooks) {
+    // Every command of the two binaries in the skill ran above, but those for ideas, which the
+    // next test walks; one added must be walked too.
+    let without_ideas: Vec<&Vec<String>> = first
+        .iter()
+        .chain(&hooks)
+        .filter(|w| !for_ideas(w))
+        .collect();
+    for words in &without_ideas {
+        assert!(
+            walked.contains(words),
+            "the skill's command {words:?} is not walked"
+        );
+    }
+    assert_eq!(walked.len(), without_ideas.len(), "{walked:?}");
+}
+
+/// Whether a command of the skill is one of its steps for ideas.
+fn for_ideas(words: &[String]) -> bool {
+    words.iter().any(|word| word.contains("ideas"))
+}
+
+/// The skill's two `init` lines for `--plugins <plugins>`, the dry run first, each on `ws`.
+fn inits<'a>(
+    first: &'a [Vec<String>],
+    ws: &Path,
+    plugins: &str,
+) -> (&'a Vec<String>, &'a Vec<String>) {
+    let inits: Vec<&Vec<String>> = first
+        .iter()
+        .filter(|words| words[0] == "init" && words.windows(2).any(|w| w == ["--plugins", plugins]))
+        .collect();
+    assert_eq!(inits.len(), 2, "{plugins}: {inits:?}");
+    for words in &inits {
+        assert_eq!(Path::new(&words[1]), ws, "{words:?}");
+    }
+    let (dry, write) = (inits[0], inits[1]);
+    assert!(dry.iter().any(|w| w == "--dry-run") && !write.iter().any(|w| w == "--dry-run"));
+    (dry, write)
+}
+
+/// The skill's one TOML block: the lines for ideas that it appends to what `init` writes.
+fn ideas_lines() -> &'static str {
+    let blocks: Vec<&str> = SKILL
+        .split("```toml\n")
+        .skip(1)
+        .map(|block| block.split_once("```").unwrap().0)
+        .collect();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    blocks[0]
+}
+
+/// The skill with ideas, walked as written on a temporary home: the dry run and `init` with
+/// `ideas` last, the lines appended by hand into the table `init` writes last, a healthy doctor
+/// that warns about the page, all three plugins loaded, the server with the first-class tools,
+/// the skill's own checks, then the agent's first use over MCP: a capture of invented statements
+/// the person at a terminal reads too, and a match that finds them.
+#[test]
+fn the_skill_sets_up_ideas_on_a_temporary_home() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let ws = home.join("umbel-ws");
+    let first = commands("umbel-first-party", home);
+    let mut walked: Vec<&Vec<String>> = Vec::new();
+    let one = |command: &str| -> &Vec<String> {
+        let found: Vec<&Vec<String>> = first
+            .iter()
+            .filter(|words| words.iter().any(|w| w == command))
+            .collect();
+        assert_eq!(found.len(), 1, "{command}: {found:?}");
+        found[0]
+    };
+
+    // 3. Write the workspace: the dry run writes nothing and ends in `ideas`' write grant, so
+    // the appended lines' first key lands in it; `init` writes the same, and the lines go after.
+    let (dry, write) = inits(&first, &ws, "memory,context,ideas");
+    let (code, out, err) = first_party(dry, false);
+    assert_eq!(code, 0, "{out}{err}");
+    let printed = json_of(dry, &out, &err)["data"]["toml"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        printed.ends_with("\n[plugins.ideas.grants.records_write]\nallow = [\"main\"]\n"),
+        "{printed}"
+    );
+    assert!(!ws.exists(), "--dry-run wrote {}", ws.display());
+    // The skill has the agent check that ending before it appends, since another order puts the
+    // line in another plugin's grant (memory's, for `context,ideas,memory`), where it is valid.
+    let prose = SKILL.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        prose.contains(
+            "check the dry run's output ends with the table `[plugins.ideas.grants.records_write]`. If it ends with any other table, stop"
+        ),
+        "the skill does not check where the appended lines land"
+    );
+    let (code, out, err) = first_party(write, false);
+    assert_eq!(code, 0, "{out}{err}");
+    let config = ws.join("umbel.toml");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), printed);
+    let lines = ideas_lines();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&config)
+        .unwrap();
+    std::io::Write::write_all(&mut file, lines.as_bytes()).unwrap();
+    drop(file);
+    let written: toml::Table = std::fs::read_to_string(&config).unwrap().parse().unwrap();
+    let grant = &written["plugins"]["ideas"]["grants"]["records_write"];
+    assert_eq!(grant["default_access"].as_str(), Some("space"), "{written}");
+    assert_eq!(
+        written["spaces"]["main"]["person"].as_str(),
+        Some("human:local"),
+        "the person the local agent acts for: {written}"
+    );
+    assert_eq!(written["principal"]["on_behalf_of"].as_str(), Some("local"));
+    walked.extend([dry, write]);
+
+    // 4. Check: healthy, with the page's warning the skill tells the person about.
+    let doctor = one("doctor");
+    let (code, out, err) = first_party(doctor, false);
+    assert_eq!(code, 0, "{out}{err}");
+    let checked = json_of(doctor, &out, &err);
+    assert_eq!(checked["data"]["healthy"], true, "{checked}");
+    let warned: Vec<&str> = checked["data"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|check| check["status"] != "pass")
+        .map(|check| check["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(warned, ["person.local"], "{checked}");
+    assert!(SKILL.contains("it also warns `person.local`"));
+    let plugins = one("list");
+    let (code, out, err) = first_party(plugins, false);
+    assert_eq!(code, 0, "{out}{err}");
+    let loaded: Vec<(String, String)> = json_of(plugins, &out, &err)["data"]["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["id"].as_str().unwrap().to_owned(),
+                p["status"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        loaded,
+        [
+            ("memory".to_owned(), "loaded".to_owned()),
+            ("context".to_owned(), "loaded".to_owned()),
+            ("ideas".to_owned(), "loaded".to_owned()),
+        ]
+    );
+
+    // 7. Confirm: the skill's checks answer and save nothing.
+    let guide = one("ideas-guide");
+    let (code, out, err) = first_party(guide, false);
+    assert_eq!(code, 0, "{out}{err}");
+    walked.push(guide);
+    let matched = one("ideas-match");
+    let (code, out, err) = first_party(matched, false);
+    assert_eq!(code, 0, "{out}{err}");
+    let result = json_of(matched, &out, &err);
+    assert_eq!(
+        result["data"]["results"][0]["candidates"],
+        json!([]),
+        "{result}"
+    );
+    assert_eq!(result["data"]["pending"]["unreviewed"], 0, "{result}");
+    walked.push(matched);
+
+    // The next session: the harness's server lists the first-class tools, the agent captures
+    // the person's ideas, which every reader of the space sees, and a match finds them.
+    let mut mcp = Mcp::in_workspace(&ws);
+    let names = mcp.tool_names();
+    let first_class: Vec<String> = written["mcp"]["first_class_tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool.as_str().unwrap().to_owned())
+        .collect();
+    for tool in &first_class {
+        assert!(names.contains(tool), "{tool}: {names:?}");
+    }
+    let captured = mcp.call(
+        "ideas-capture",
+        &json!({"ideas": [
+            {"statement": "Seed trays watered from below grow deeper roots.", "type": "position", "said": "person"},
+            {"statement": "Compost needs as much air as it needs water.", "type": "principle", "said": "person"},
+        ]}),
+    );
+    assert_eq!(captured["success"], true, "{captured}");
+    assert_eq!(captured["data"]["captured"], 2, "{captured}");
+    assert_eq!(
+        captured["metadata"]["dev.umbel/provenance"]["access"],
+        json!(["space"]),
+        "{captured}"
+    );
+    let near = mcp.call(
+        "afd-call",
+        &json!({"command": "ideas-match", "input": {"statements": ["Seed trays are watered from below."]}}),
+    );
+    assert_eq!(near["success"], true, "{near}");
+    let candidates = near["data"]["results"][0]["candidates"].as_array().unwrap();
+    assert_eq!(
+        candidates[0]["statement"], "Seed trays watered from below grow deeper roots.",
+        "{near}"
+    );
+    assert_eq!(candidates[0]["standing"], "seed", "{near}");
+    drop(mcp);
+    let found = run_in(&ws, &["call", "ideas-find", "{}"]);
+    assert_eq!(found.0, 0);
+    let found: Value = serde_json::from_slice(&found.1).unwrap();
+    assert_eq!(found["data"]["total"], 2, "{found}");
+
+    // Every command for ideas in the skill ran above; one added must be walked too.
+    let hooks = commands("umbel-hook", home);
+    let for_ideas: Vec<&Vec<String>> = first
+        .iter()
+        .chain(&hooks)
+        .filter(|w| for_ideas(w))
+        .collect();
+    assert_eq!(walked.len(), for_ideas.len(), "{walked:?}");
+    for words in for_ideas {
         assert!(
             walked.contains(&words),
             "the skill's command {words:?} is not walked"
         );
     }
-    assert_eq!(walked.len(), first.len() + hooks.len(), "{walked:?}");
 }
 
 /// Both copies of the settings file keep its permissions (`cp -p`), so a file only its owner may
@@ -477,22 +689,27 @@ fn the_skill_and_the_readme_point_at_each_other() {
             .map(|c| if c == ' ' { '-' } else { c })
             .collect()
     };
-    let anchors: Vec<String> = README
-        .lines()
-        .filter_map(|line| line.strip_prefix("## "))
-        .map(slug)
-        .collect();
-    let links: Vec<&str> = SKILL
-        .split("](../../README.md#")
-        .skip(1)
-        .map(|rest| rest.split_once(')').unwrap().0)
-        .collect();
-    assert!(!links.is_empty());
-    for anchor in links {
-        assert!(
-            anchors.iter().any(|a| a == anchor),
-            "no README section #{anchor}"
-        );
+    for (readme, path) in [
+        (README, "../../README.md"),
+        (IDEAS_README, "../../plugins/ideas/README.md"),
+    ] {
+        let anchors: Vec<String> = readme
+            .lines()
+            .filter_map(|line| line.strip_prefix("## "))
+            .map(slug)
+            .collect();
+        let links: Vec<&str> = SKILL
+            .split(&format!("]({path}#"))
+            .skip(1)
+            .map(|rest| rest.split_once(')').unwrap().0)
+            .collect();
+        assert!(!links.is_empty(), "{path}");
+        for anchor in links {
+            assert!(
+                anchors.iter().any(|a| a == anchor),
+                "no {path} section #{anchor}"
+            );
+        }
     }
     for named in [
         "What is captured, and what never is",
@@ -503,4 +720,5 @@ fn the_skill_and_the_readme_point_at_each_other() {
         assert!(README.contains(&format!("**{named}.**")), "{named}");
     }
     assert!(README.contains("](skills/setup-local/SKILL.md)"));
+    assert!(IDEAS_README.contains("](../../skills/setup-local/SKILL.md)"));
 }
