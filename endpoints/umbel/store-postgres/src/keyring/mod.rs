@@ -4,17 +4,21 @@
 //! section 4.7; D138, D149).
 
 pub mod cache;
+mod dump_sql;
 pub mod files;
 mod files_ops;
+mod files_verify;
 mod pg_long_lived;
 mod pg_migrate;
 mod pg_state_authority;
 pub mod postgres;
 mod postgres_admin;
 mod postgres_ops;
+mod postgres_verify;
 mod types;
+pub mod verify;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 #[cfg(feature = "testkit")]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,6 +57,10 @@ pub use types::{
 pub(crate) use types::{
     decode_extended_len_header, encode_extended_len_header, is_extended_chunk_name,
     verify_extended_digest,
+};
+pub use verify::{
+    KeyringVerifyReport, LivePgVerifyContext, verify_files_keyring_copy, verify_pg_keyring_dump,
+    verify_pg_keyring_pool,
 };
 
 use crate::seal::{EpochKey, KEY_BYTES, LookupKey, derive_space_lookup_key};
@@ -147,6 +155,41 @@ pub struct EpochAllocError {
     pub cleanup_error: Option<String>,
     /// Underlying keyring or database error (preserved intact without overwriting its variant).
     pub error: StoreError,
+}
+
+/// Snapshot of the root handle, generation, and live key inventory proven by a backup verification
+/// pass, checked inside the committing transaction before writing `last_verified_at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedBackupSnapshot {
+    /// Active root key handle verified in the backup copy (`Some` for `postgres`, `None` for `files`).
+    pub expected_root_handle: Option<String>,
+    /// Keyring generation verified in the backup copy (`Some` for both `postgres` and `files`).
+    pub expected_generation: Option<u64>,
+    /// Every `(backend_id, schema_name, epoch)` verified in the backup copy.
+    pub verified_epochs: HashSet<(String, String, u64)>,
+    /// SHA-256 fingerprints of every verified epoch key, rechecked on PostgreSQL before committing
+    /// `last_verified_at` so an independently rotated copy with different key bytes cannot verify.
+    pub verified_epoch_digests: BTreeMap<(String, String, u64), [u8; 32]>,
+    /// Every long-lived key `(name -> version)` verified in the backup copy (`1` for `files`).
+    pub verified_long_lived: BTreeMap<String, u64>,
+    /// SHA-256 fingerprints of every verified long-lived key for `files` keyrings, rechecked
+    /// under `keyring.lock` before committing `last_verified_at` so a partial host-key rotation
+    /// whose generation write failed cannot inherit a stale verification timestamp.
+    pub verified_long_lived_digests: BTreeMap<String, [u8; 32]>,
+    /// Retired root handles present in the backup copy's `pending_key_destructions` table
+    /// (`kind = 'root'`), rechecked inside `record_backup_verified_if_current` so every unfinished
+    /// live root destruction is covered by the verified backup.
+    pub verified_pending_roots: HashSet<String>,
+    /// Retired/destroying period key rows `(backend_id, period_id, key_handle)` present in the
+    /// backup copy's `period_keys` table (`state IN ('destroying', 'destroyed')`), rechecked
+    /// inside `record_backup_verified_if_current` so every unfinished live `destroying` period
+    /// destruction is covered by the verified backup.
+    pub verified_pending_periods: HashSet<(String, u64, String)>,
+    /// In-flight `creating` period reservations `(backend_id, period_id, key_handle)` present in
+    /// the backup copy's `period_keys` table (`state = 'creating'`), kept distinct from retired
+    /// (`destroying` / `destroyed`) periods because recovery deletes `creating` rows rather than
+    /// marking them `destroyed`.
+    pub verified_creating_periods: HashSet<(String, u64, String)>,
 }
 
 /// Storage backend behind [`Keyring`] (`PostgresKeyring` or `FilesKeyring`).
@@ -626,6 +669,20 @@ pub trait KeyringBackend: Send + Sync {
     /// # Errors
     /// [`StoreError::Unavailable`] / [`StoreError::Io`].
     fn record_backup_verified(&self, verified_at_ms: i64) -> Result<(), StoreError>;
+
+    /// Conditionally record a verified keyring backup timestamp only if the live keyring's root
+    /// handle, generation, and live key inventory still match `snapshot`.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] if live keyring state drifted since verification;
+    /// [`StoreError::Unavailable`] / [`StoreError::Io`] / [`StoreError::Corrupt`].
+    fn record_backup_verified_if_current(
+        &self,
+        verified_at_ms: i64,
+        _snapshot: &VerifiedBackupSnapshot,
+    ) -> Result<(), StoreError> {
+        self.record_backup_verified(verified_at_ms)
+    }
 
     /// Copy `epochs` from `src_schema` into `dst_schema` under the same `backend_id` (preserving
     /// raw 32-byte [`EpochKey`] material re-bound to `dst_schema`'s AAD), bumping `generation`.

@@ -59,6 +59,14 @@ pub(in crate::keyring) struct DirHandle {
 #[cfg(unix)]
 impl DirHandle {
     pub(in crate::keyring) fn open_or_create_root(path: &Path) -> Result<Self, StoreError> {
+        Self::open_root_inner(path, true)
+    }
+
+    pub(in crate::keyring) fn open_root_readonly(path: &Path) -> Result<Self, StoreError> {
+        Self::open_root_inner(path, false)
+    }
+
+    fn open_root_inner(path: &Path, create_and_chmod: bool) -> Result<Self, StoreError> {
         use std::path::Component;
 
         use rustix::fs::{CWD, Mode, OFlags, fchmod, fsync, mkdirat, openat};
@@ -89,7 +97,7 @@ impl DirHandle {
                     saw_normal = true;
                     let next = match openat(&cur_fd, seg, dir_flags, Mode::empty()) {
                         Ok(fd) => fd,
-                        Err(Errno::NOENT) => {
+                        Err(Errno::NOENT) if create_and_chmod => {
                             match mkdirat(&cur_fd, seg, Mode::RWXU) {
                                 Ok(()) | Err(Errno::EXIST) => {}
                                 Err(e) => return Err(map_errno(path, e)),
@@ -135,8 +143,11 @@ impl DirHandle {
                 path.display()
             )));
         }
-        fchmod(&cur_fd, Mode::RWXU)
-            .map_err(|e| StoreError::Io(format!("cannot chmod 0700 {}: {e}", path.display())))?;
+        if create_and_chmod {
+            fchmod(&cur_fd, Mode::RWXU).map_err(|e| {
+                StoreError::Io(format!("cannot chmod 0700 {}: {e}", path.display()))
+            })?;
+        }
         Ok(Self { fd: cur_fd })
     }
 
@@ -190,6 +201,24 @@ impl DirHandle {
             cur_fd = next;
         }
         Ok(Some(Self { fd: cur_fd }))
+    }
+
+    pub(in crate::keyring) fn stat_file_id_no_follow(
+        &self,
+        name: &str,
+    ) -> Result<Option<FileId>, StoreError> {
+        use rustix::fs::{AtFlags, FileType, statat};
+        use rustix::io::Errno;
+
+        match statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile => Err(
+                StoreError::invalid(format!("keyring refuses non-regular file `{name}`")),
+            ),
+            #[allow(clippy::unnecessary_cast)]
+            Ok(st) => Ok(Some((st.st_dev as u64, st.st_ino as u64))),
+            Err(Errno::NOENT) => Ok(None),
+            Err(e) => Err(map_errno(Path::new(name), e)),
+        }
     }
 
     pub(in crate::keyring) fn exists_no_follow(&self, name: &str) -> Result<bool, StoreError> {
@@ -436,6 +465,20 @@ impl DirHandle {
         })
     }
 
+    pub(in crate::keyring) fn open_root_readonly(path: &Path) -> Result<Self, StoreError> {
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| StoreError::Io(format!("cannot stat {}: {e}", path.display())))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(StoreError::invalid(format!(
+                "keyring refuses symlink or non-directory at {}",
+                path.display()
+            )));
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+        })
+    }
+
     pub(in crate::keyring) fn sync_dir(&self) -> Result<(), StoreError> {
         Ok(())
     }
@@ -473,6 +516,14 @@ impl DirHandle {
             }
         }
         Ok(Some(Self { path: cur }))
+    }
+
+    pub(in crate::keyring) fn stat_file_id_no_follow(
+        &self,
+        name: &str,
+    ) -> Result<Option<FileId>, StoreError> {
+        let _ = self.exists_no_follow(name)?;
+        Ok(None)
     }
 
     pub(in crate::keyring) fn exists_no_follow(&self, name: &str) -> Result<bool, StoreError> {
