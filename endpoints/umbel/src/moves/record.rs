@@ -565,6 +565,11 @@ pub(crate) fn pause_point(point: &str) {
         while !go.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(
+            go.exists(),
+            "test pause point `{point}` timed out waiting for `{}`",
+            go.display()
+        );
     }
     let _ = point;
 }

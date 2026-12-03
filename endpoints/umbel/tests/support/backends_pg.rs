@@ -72,14 +72,19 @@ pub fn run_with_isolated_softhsm(test_exact_name: &str, body: impl FnOnce(SoftHs
         .env(ENV_SOFTHSM_PIN, &pin)
         .output()
         .expect("spawn isolated SoftHSM child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "isolated SoftHSM test `{test_exact_name}` failed ({}):\nstdout:\n{}\nstderr:\n{}",
+        "isolated SoftHSM test `{test_exact_name}` failed ({}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
     );
-    print!("{}", String::from_utf8_lossy(&output.stdout));
+    let expected_ok = format!("test {test_exact_name} ... ok");
+    assert!(
+        stdout.contains(&expected_ok),
+        "isolated SoftHSM child did not execute `{test_exact_name}` (expected `{expected_ok}` in stdout):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+    );
+    print!("{stdout}");
 }
 
 /// Escape a path or string for inclusion in a TOML basic string.
