@@ -15,9 +15,11 @@ from botcore_factory import cells
 from botcore_factory.cell_env import (
     CELL_BRANCH_ENV,
     CELL_FLAG_ENV,
+    CELL_GATEWAY_TOKEN_FILE_ENV,
     CELL_MARKER_RELPATH,
     READ_ONLY_TOKEN_ENV,
     READ_ONLY_TOKEN_FILE_ENV,
+    bind_cell_gateway_env,
     build_cell_env,
     default_read_only_token_path,
     load_cell_read_only_token,
@@ -311,3 +313,322 @@ assert env["GITHUB_TOKEN"] == sys.argv[2]
         check=False,
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def _home_with_cell_token(tmp_path: Path) -> tuple[Path, Path]:
+    home = tmp_path / "home"
+    token = home / ".config" / "factory-gateway" / "cell.token"
+    token.parent.mkdir(parents=True)
+    token.write_text("gw_cell_bearer_token\n", encoding="utf-8")
+    return home, token
+
+
+def test_bind_cell_gateway_env_moves_an_inherited_foreman_route_onto_cell(tmp_path):
+    """#3921: a cell started under the lane host's T3 service inherits the foreman's route and
+    token; factory-cell drops both and runs on /cell with the cell token."""
+    home, cell_token = _home_with_cell_token(tmp_path)
+    env = {
+        "HOME": str(home),
+        "FACTORY_GATEWAY_URL": "http://127.0.0.1:8787",
+        "FACTORY_GATEWAY_ROUTE": "foreman",
+        "FACTORY_GATEWAY_TOKEN": "foreman-inline",
+        "FACTORY_GATEWAY_TOKEN_FILE": str(tmp_path / "foreman.token"),
+    }
+    bind_cell_gateway_env(env)
+    assert env["FACTORY_GATEWAY_ROUTE"] == "cell"
+    assert "FACTORY_GATEWAY_TOKEN" not in env
+    assert env["FACTORY_GATEWAY_TOKEN_FILE"] == str(cell_token)
+    assert env["FACTORY_GATEWAY_URL"] == "http://127.0.0.1:8787"
+
+
+def test_bind_cell_gateway_env_points_at_a_missing_cell_token_instead_of_falling_back(tmp_path):
+    """With no cell token, an inherited foreman token is still cleared: the gateway client then
+    refuses for the missing file rather than sending the foreman's token to /cell."""
+    home = tmp_path / "empty-home"
+    home.mkdir()
+    env = {
+        "HOME": str(home),
+        "FACTORY_GATEWAY_ROUTE": "foreman",
+        "FACTORY_GATEWAY_TOKEN_FILE": str(tmp_path / "foreman.token"),
+    }
+    bind_cell_gateway_env(env)
+    assert env["FACTORY_GATEWAY_ROUTE"] == "cell"
+    assert env["FACTORY_GATEWAY_TOKEN_FILE"] == str(
+        home / ".config" / "factory-gateway" / "cell.token"
+    )
+
+
+def test_bind_cell_gateway_env_moves_a_session_route_onto_cell_where_a_cell_token_exists(tmp_path):
+    """On an agent runner (session route, cell token present) a cell's call goes to /cell."""
+    home, cell_token = _home_with_cell_token(tmp_path)
+    env = {
+        "HOME": str(home),
+        "FACTORY_GATEWAY_ROUTE": "session",
+        "FACTORY_GATEWAY_TOKEN_FILE": str(tmp_path / "session.token"),
+    }
+    bind_cell_gateway_env(env)
+    assert env["FACTORY_GATEWAY_ROUTE"] == "cell"
+    assert env["FACTORY_GATEWAY_TOKEN_FILE"] == str(cell_token)
+
+
+def test_bind_cell_gateway_env_keeps_session_for_session_hand_offs_and_cell_less_machines(
+    tmp_path,
+):
+    """An interactive session's hand-off ("session": true) stays on /session, and so does any
+    call on a machine with no cell token, where only interactive sessions run."""
+    home, _ = _home_with_cell_token(tmp_path)
+    session_token = str(tmp_path / "session.token")
+    hand_off = {
+        "HOME": str(home),
+        "FACTORY_GATEWAY_ROUTE": "session",
+        "FACTORY_GATEWAY_TOKEN_FILE": session_token,
+    }
+    bind_cell_gateway_env(hand_off, session_call=True)
+    assert hand_off["FACTORY_GATEWAY_ROUTE"] == "session"
+    assert hand_off["FACTORY_GATEWAY_TOKEN_FILE"] == session_token
+
+    empty_home = tmp_path / "empty-home"
+    empty_home.mkdir()
+    no_cell_token = {
+        "HOME": str(empty_home),
+        "FACTORY_GATEWAY_ROUTE": "owner",
+        "FACTORY_GATEWAY_TOKEN": "owner-inline",
+    }
+    bind_cell_gateway_env(no_cell_token)
+    assert no_cell_token == {
+        "HOME": str(empty_home),
+        "FACTORY_GATEWAY_ROUTE": "owner",
+        "FACTORY_GATEWAY_TOKEN": "owner-inline",
+    }
+
+
+def test_bind_cell_gateway_env_keeps_a_usable_cell_credential(tmp_path):
+    """An environment build_cell_env put on /cell keeps its own token file."""
+    home, _ = _home_with_cell_token(tmp_path)
+    launcher_token = tmp_path / "launcher-cell.token"
+    launcher_token.write_text("gw_cell_launcher_token\n", encoding="utf-8")
+    env = {
+        "HOME": str(home),
+        "FACTORY_GATEWAY_ROUTE": "/cell",
+        "FACTORY_GATEWAY_TOKEN_FILE": str(launcher_token),
+    }
+    bind_cell_gateway_env(env)
+    assert env["FACTORY_GATEWAY_TOKEN_FILE"] == str(launcher_token)
+
+
+def test_bind_cell_gateway_env_rebinds_a_cell_route_without_a_usable_token(tmp_path):
+    """The old brief's prefix (an empty inline token) or a stale token file on /cell falls back
+    to the cell token, never to nothing."""
+    home, cell_token = _home_with_cell_token(tmp_path)
+    env = {
+        "HOME": str(home),
+        "FACTORY_GATEWAY_ROUTE": "cell",
+        "FACTORY_GATEWAY_TOKEN": "",
+        "FACTORY_GATEWAY_TOKEN_FILE": str(tmp_path / "gone.token"),
+    }
+    bind_cell_gateway_env(env)
+    assert env["FACTORY_GATEWAY_ROUTE"] == "cell"
+    assert "FACTORY_GATEWAY_TOKEN" not in env
+    assert env["FACTORY_GATEWAY_TOKEN_FILE"] == str(cell_token)
+
+
+def test_bind_cell_gateway_env_explicit_cell_token_file_wins(tmp_path):
+    """FACTORY_GATEWAY_CELL_TOKEN_FILE names the cell token even over a usable cell credential."""
+    home, _ = _home_with_cell_token(tmp_path)
+    launcher_token = tmp_path / "launcher-cell.token"
+    launcher_token.write_text("gw_cell_launcher_token\n", encoding="utf-8")
+    explicit = tmp_path / "explicit-cell.token"
+    explicit.write_text("gw_cell_explicit_token\n", encoding="utf-8")
+    env = {
+        "HOME": str(home),
+        "FACTORY_GATEWAY_ROUTE": "cell",
+        "FACTORY_GATEWAY_TOKEN_FILE": str(launcher_token),
+        CELL_GATEWAY_TOKEN_FILE_ENV: str(explicit),
+    }
+    bind_cell_gateway_env(env)
+    assert env["FACTORY_GATEWAY_TOKEN_FILE"] == str(explicit)
+
+
+def test_factory_cell_reaches_the_gateway_on_cell_under_an_inherited_foreman_route(
+    tmp_path, monkeypatch
+):
+    """#3921's done-when: factory-cell in a shell carrying the foreman's route resolves the
+    gateway client on /cell with the cell token, while a session hand-off keeps /session."""
+    import botcore_factory.cli as cli
+    import botcore_factory.real_gateway as rg
+    from botcore_factory.real_gateway import GatewayBridge
+    from botcore_factory.world import GatewayUnavailable
+
+    home, cell_token = _home_with_cell_token(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv(CELL_GATEWAY_TOKEN_FILE_ENV, raising=False)
+    monkeypatch.delenv("FACTORY_CELL", raising=False)
+    monkeypatch.delenv("FACTORY_CELL_BRANCH", raising=False)
+
+    seen: list[tuple[str | None, str | None, str | None]] = []
+
+    def fake_resolve(name, env_prefix, code, doc, *, url, route, token):
+        env = os.environ
+        seen.append(
+            (route, env.get("FACTORY_GATEWAY_TOKEN"), env.get("FACTORY_GATEWAY_TOKEN_FILE"))
+        )
+        return {"success": False, "error": {"code": code, "message": "not configured"}}
+
+    def fake_cli(host):
+        def run(*, args, prog_name):
+            assert prog_name == "factory-cell"
+            with pytest.raises(GatewayUnavailable):
+                GatewayBridge(default_route="cell").call("lane-status")
+
+        return run
+
+    monkeypatch.setattr(rg, "resolve_remote_client", fake_resolve)
+    monkeypatch.setattr(cli, "build_factory_host", lambda name, context: object())
+    monkeypatch.setattr(cli, "create_host_cli", fake_cli)
+
+    monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "foreman")
+    monkeypatch.setenv("FACTORY_GATEWAY_TOKEN", "foreman-inline")
+    monkeypatch.setenv("FACTORY_GATEWAY_TOKEN_FILE", str(tmp_path / "foreman.token"))
+    monkeypatch.setattr(sys, "argv", ["factory-cell", "call", "lane-enqueue", "{}"])
+    cli.cell_cli()
+    assert seen == [("cell", None, str(cell_token))]
+
+    session_token = str(tmp_path / "session.token")
+    monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "session")
+    monkeypatch.setenv("FACTORY_GATEWAY_TOKEN_FILE", session_token)
+    monkeypatch.setattr(sys, "argv", ["factory-cell", "call", "lane-handoff", '{"session": true}'])
+    cli.cell_cli()
+    assert seen[1] == ("session", None, session_token)
+
+
+def test_session_call_reads_the_prepared_arguments():
+    from botcore_factory.cli import session_call
+
+    assert session_call(["call", "lane-handoff", '{"session": true}'])
+    assert not session_call(["call", "lane-handoff", '{"session": "yes"}'])
+    assert not session_call(["call", "lane-enqueue", "{}"])
+    assert not session_call(["call", "lane-enqueue", "not json"])
+    assert not session_call(["catalog"])
+    assert not session_call(["call", "issue-check", '{"session": true}'])
+    assert session_call(["call", "lane_enqueue", '{"session": true}'])
+
+
+@pytest.mark.parametrize("route", ["session", "owner"])
+def test_bind_cell_gateway_env_does_not_keep_session_when_the_cell_token_is_unusable(
+    tmp_path, route
+):
+    """A cell token file that exists but cannot be read (empty here) means a cell machine: the
+    call binds /cell and the gateway client refuses, rather than sending the session's token."""
+    home, cell_token = _home_with_cell_token(tmp_path)
+    cell_token.write_text("", encoding="utf-8")
+    env = {
+        "HOME": str(home),
+        "FACTORY_GATEWAY_ROUTE": route,
+        "FACTORY_GATEWAY_TOKEN_FILE": str(tmp_path / "session.token"),
+    }
+    bind_cell_gateway_env(env)
+    assert env["FACTORY_GATEWAY_ROUTE"] == "cell"
+    assert env["FACTORY_GATEWAY_TOKEN_FILE"] == str(cell_token)
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"FACTORY_CELL": "1"},
+        {"FACTORY_CELL_BRANCH": "fix/issue-3921"},
+        {CELL_GATEWAY_TOKEN_FILE_ENV: "missing-cell.token"},
+    ],
+)
+def test_bind_cell_gateway_env_binds_cell_for_a_marked_cell_even_on_session(tmp_path, marker):
+    """A process marked as a cell, or given an explicit cell token file, never keeps a session
+    route: not for a session hand-off, and not when its cell token is missing."""
+    home = tmp_path / "empty-home"
+    home.mkdir()
+    for session_call in (False, True):
+        env = {
+            "HOME": str(home),
+            "FACTORY_GATEWAY_ROUTE": "session",
+            "FACTORY_GATEWAY_TOKEN": "session-inline",
+            **marker,
+        }
+        bind_cell_gateway_env(env, session_call=session_call)
+        assert env["FACTORY_GATEWAY_ROUTE"] == "cell"
+        assert "FACTORY_GATEWAY_TOKEN" not in env
+        expected = marker.get(CELL_GATEWAY_TOKEN_FILE_ENV) or str(
+            home / ".config" / "factory-gateway" / "cell.token"
+        )
+        assert env["FACTORY_GATEWAY_TOKEN_FILE"] == expected
+
+
+def test_factory_cell_binds_cell_in_a_marked_worktree_under_owner(tmp_path, monkeypatch):
+    """A T3 Code cell worktree carries .factory/cell.json but no FACTORY_CELL; on a machine
+    whose service inherits the owner's route and has no cell token it still binds /cell."""
+    import botcore_factory.cli as cli
+    from botcore_factory.cell_env import write_cell_marker
+
+    home = tmp_path / "empty-home"
+    home.mkdir()
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    write_cell_marker(worktree, "fix/issue-3921")
+    for key in ("FACTORY_CELL", "FACTORY_CELL_BRANCH", CELL_GATEWAY_TOKEN_FILE_ENV):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("BOTCORE_FACTORY_TARGET", str(worktree))
+    monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "owner")
+    monkeypatch.setenv("FACTORY_GATEWAY_TOKEN", "owner-inline")
+    monkeypatch.setattr(cli, "build_factory_host", lambda name, context: object())
+    monkeypatch.setattr(cli, "create_host_cli", lambda host: lambda *, args, prog_name: None)
+    monkeypatch.setattr(sys, "argv", ["factory-cell", "call", "lane-handoff", '{"session": true}'])
+    cli.cell_cli()
+    assert os.environ["FACTORY_GATEWAY_ROUTE"] == "cell"
+    assert "FACTORY_GATEWAY_TOKEN" not in os.environ
+
+
+def test_bind_cell_gateway_env_keeps_an_inline_session_token_for_a_hand_off(tmp_path):
+    home, _ = _home_with_cell_token(tmp_path)
+    env = {"HOME": str(home), "FACTORY_GATEWAY_ROUTE": "session", "FACTORY_GATEWAY_TOKEN": "s"}
+    bind_cell_gateway_env(env, session_call=True)
+    assert env == {
+        "HOME": str(home),
+        "FACTORY_GATEWAY_ROUTE": "session",
+        "FACTORY_GATEWAY_TOKEN": "s",
+    }
+
+
+@pytest.mark.parametrize("route", ["lane", "heartbeat", ""])
+def test_bind_cell_gateway_env_moves_other_inherited_routes_onto_cell(tmp_path, route):
+    home, cell_token = _home_with_cell_token(tmp_path)
+    env = {"HOME": str(home), "FACTORY_GATEWAY_ROUTE": route, "FACTORY_GATEWAY_TOKEN": "x"}
+    bind_cell_gateway_env(env)
+    assert env["FACTORY_GATEWAY_ROUTE"] == "cell"
+    assert "FACTORY_GATEWAY_TOKEN" not in env
+    assert env["FACTORY_GATEWAY_TOKEN_FILE"] == str(cell_token)
+
+
+def test_bind_cell_gateway_env_survives_an_unresolvable_home(tmp_path, monkeypatch):
+    """When the home directory cannot be found the path is left unexpanded for the gateway
+    client to report, instead of the CLI crashing before it can answer."""
+    import botcore_factory.cell_env as cell_env
+
+    def no_home(env=None):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(cell_env, "default_cell_gateway_token_path", no_home)
+    env = {"FACTORY_GATEWAY_ROUTE": "foreman"}
+    bind_cell_gateway_env(env)
+    assert env["FACTORY_GATEWAY_TOKEN_FILE"] == "~/.config/factory-gateway/cell.token"
+    env = {"FACTORY_GATEWAY_ROUTE": "foreman", CELL_GATEWAY_TOKEN_FILE_ENV: "~nobody-x/cell.token"}
+    bind_cell_gateway_env(env)
+    assert env["FACTORY_GATEWAY_TOKEN_FILE"] == "~nobody-x/cell.token"
+
+
+def test_factory_cell_leaves_the_environment_alone_outside_call(tmp_path, monkeypatch):
+    import botcore_factory.cli as cli
+
+    monkeypatch.setenv("FACTORY_GATEWAY_ROUTE", "foreman")
+    monkeypatch.setattr(cli, "build_factory_host", lambda name, context: object())
+    monkeypatch.setattr(cli, "create_host_cli", lambda host: lambda *, args, prog_name: None)
+    monkeypatch.setattr(sys, "argv", ["factory-cell", "catalog"])
+    cli.cell_cli()
+    assert os.environ["FACTORY_GATEWAY_ROUTE"] == "foreman"

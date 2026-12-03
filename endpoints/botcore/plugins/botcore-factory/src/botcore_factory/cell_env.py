@@ -14,7 +14,7 @@ import json
 import os
 import secrets
 import stat
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 from botcore_factory.private_files import read_private_key_with_mtime
@@ -27,6 +27,8 @@ CELL_BRANCH_ENV = "FACTORY_CELL_BRANCH"
 READ_ONLY_TOKEN_ENV = "FACTORY_CELL_READ_ONLY_TOKEN"
 #: Path to the private file holding the cells' read-only GitHub token.
 READ_ONLY_TOKEN_FILE_ENV = "FACTORY_CELL_READ_ONLY_TOKEN_FILE"
+#: Path to the private file holding the gateway's ``cell`` route token.
+CELL_GATEWAY_TOKEN_FILE_ENV = "FACTORY_GATEWAY_CELL_TOKEN_FILE"
 #: Relative path of the gitignored cell marker file inside a cell worktree.
 CELL_MARKER_RELPATH = Path(".factory") / "cell.json"
 #: Inherited GitHub and gateway credential keys cleared before injecting cell credentials.
@@ -54,6 +56,79 @@ def default_read_only_token_path(env: Mapping[str, str] | None = None) -> Path:
     home = source.get("HOME") or source.get("USERPROFILE")
     base = Path(home) if home else Path.home()
     return base / ".config" / "factory-gateway" / "read-only.token"
+
+
+def default_cell_gateway_token_path(env: Mapping[str, str] | None = None) -> Path:
+    """The cell route's token file: ``FACTORY_GATEWAY_CELL_TOKEN_FILE``, else
+    ``~/.config/factory-gateway/cell.token``."""
+    source: Mapping[str, str] = os.environ if env is None else env
+    override = source.get(CELL_GATEWAY_TOKEN_FILE_ENV, "").strip()
+    if override:
+        return Path(override).expanduser()
+    home = source.get("HOME") or source.get("USERPROFILE")
+    base = Path(home) if home else Path.home()
+    return base / ".config" / "factory-gateway" / "cell.token"
+
+
+def _cell_gateway_token_file(env: Mapping[str, str]) -> str:
+    """The cell token path as text, unexpanded when ``~`` or the home directory cannot be
+    resolved, so the gateway client reports it as unreadable instead of the CLI crashing."""
+    try:
+        return str(default_cell_gateway_token_path(env))
+    except (RuntimeError, OSError):
+        override = env.get(CELL_GATEWAY_TOKEN_FILE_ENV, "").strip()
+        return override or "~/.config/factory-gateway/cell.token"
+
+
+def _is_cell_process(env: Mapping[str, str]) -> bool:
+    return env.get(CELL_FLAG_ENV) == "1" or bool((env.get(CELL_BRANCH_ENV) or "").strip())
+
+
+def bind_cell_gateway_env(
+    env: MutableMapping[str, str] | None = None,
+    *,
+    session_call: bool = False,
+    cell: bool = False,
+) -> None:
+    """Put a ``factory-cell`` process on the gateway's ``cell`` route with the cell token.
+
+    A cell started by T3 Code inherits the service's environment, which carries the foreman's
+    route on the lane host and ``session`` on an agent runner; a cell never runs on either
+    (#3921). ``factory-cell`` also carries interactive sessions' hand-offs, so an inherited
+    ``session`` or ``owner`` route is kept for a call that passes ``"session": true``
+    (``session_call``), and for any call on a machine with no cell token file at all. Neither
+    exception applies to a cell (``cell``, which the CLI sets for a worktree with a cell marker,
+    or ``FACTORY_CELL`` or ``FACTORY_CELL_BRANCH``), nor when ``FACTORY_GATEWAY_CELL_TOKEN_FILE``
+    is set or a cell token file exists but cannot be used: those bind ``cell`` and let the
+    gateway client refuse.
+    An environment already on ``cell`` with a usable credential (as ``build_cell_env`` leaves
+    it) is kept unless ``FACTORY_GATEWAY_CELL_TOKEN_FILE`` names another file. Otherwise the
+    inherited token variables are cleared and ``FACTORY_GATEWAY_TOKEN_FILE`` points at the cell
+    token, even one that is missing, so the gateway client refuses with its suggestion instead
+    of sending a foreman's, lane's or session's token.
+    """
+    from botcore.host_client import load_token
+
+    target: MutableMapping[str, str] = os.environ if env is None else env
+    explicit = target.get(CELL_GATEWAY_TOKEN_FILE_ENV, "").strip()
+    route = (target.get("FACTORY_GATEWAY_ROUTE") or "").strip().strip("/")
+    cell_file = _cell_gateway_token_file(target)
+    if route in ("session", "owner") and not explicit and not cell and not _is_cell_process(target):
+        if session_call:
+            return
+        path = Path(cell_file)
+        if not path.exists() and not path.is_symlink():
+            return
+    if route == "cell" and not explicit:
+        token, _, _, _ = load_token(
+            token=target.get("FACTORY_GATEWAY_TOKEN"),
+            token_file=target.get("FACTORY_GATEWAY_TOKEN_FILE"),
+        )
+        if token is not None:
+            return
+    target["FACTORY_GATEWAY_ROUTE"] = "cell"
+    target.pop("FACTORY_GATEWAY_TOKEN", None)
+    target["FACTORY_GATEWAY_TOKEN_FILE"] = cell_file
 
 
 def _validate_token_text(raw: str, label: str) -> str:
