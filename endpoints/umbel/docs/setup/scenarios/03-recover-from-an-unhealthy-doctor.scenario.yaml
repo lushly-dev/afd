@@ -1,0 +1,25 @@
+# Set up a local instance (issue #3700), slice 3: the setup skill stops at an unhealthy doctor.
+# The data is invented.
+#
+# The workspace is one whose `umbel.toml` names a plugin source this binary was not built with
+# (`[plugins.context] source = "compiled:contxt"`, a typing slip). What a scenario cannot express:
+# the person's fix, an edit of `umbel.toml`, after which the doctor is healthy as in
+# `01-start-a-capture-instance`. The skill (`skills/setup-local/SKILL.md`, step 4) gives the person
+# the failed check's message and suggestion and goes no further until the doctor is healthy.
+
+name: Learn what to fix when the doctor finds my workspace unhealthy
+description: >-
+  When the setup checks my workspace and it is unhealthy, I want the failed check and what to do
+  about it, so that I can fix it before anything is connected to my harness.
+job: recover-from-an-unhealthy-doctor
+tags: [setup, slice-3]
+
+steps:
+  - description: The doctor refuses the workspace with the failed check's suggestion
+    command: workspace-doctor
+    input: {}
+    expect:
+      success: false
+      error:
+        code: WORKSPACE_UNHEALTHY
+        suggestion: { contains: plugins.context.source }

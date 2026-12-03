@@ -44,6 +44,13 @@ other Umbel crates stay `publish = false` and quarantined with no route.
 
 ## Build and run
 
+To set up a local instance on your own machine, the first way in is to ask your agent to follow
+[the setup skill](skills/setup-local/SKILL.md). It writes a workspace with `memory` and `context`,
+checks the doctor, adds the MCP server to the harness and, if you choose capture, merges
+`umbel-hook`'s settings into the harness's, showing each change and writing only on your yes. The
+rest of this section and [Capture sessions with umbel-hook](#capture-sessions-with-umbel-hook) are
+the same steps by hand.
+
 Umbel needs Rust 1.97 or later (`rust-toolchain.toml` pins it) and builds
 against the in-repository `afd` crate.
 
@@ -455,9 +462,11 @@ It prints:
 ```
 
 Merge its `hooks` into a Claude Code settings file: the one in your home directory for every
-project, or a project's own. Where the file already has hooks for one of these events, add these
-entries to that event's list. `Stop` is `async`, so capture never runs in a turn's path, and the
-timeouts give a session's end room to capture its last windows.
+project, or a project's `.claude/settings.local.json`, which is yours alone (its
+`.claude/settings.json` is shared and usually committed, and these hooks name your workspace).
+Where the file already has hooks for one of these events, add these entries to that event's list.
+`Stop` is `async`, so capture never runs in a turn's path, and the timeouts give a session's end
+room to capture its last windows.
 
 **Merging into a settings file, and naming the workspace.** `--merge` reads the settings file you
 name and prints it with these hooks merged in; `--workspace` writes the workspace into each hook's
@@ -568,6 +577,8 @@ umbel-hook generic session-start
 umbel-hook generic session-end
 ```
 
+[The setup skill](skills/setup-local/SKILL.md) runs these steps for Claude Code with an agent,
+and `first-party/tests/it/setup_skill.rs` walks its commands the same way.
 `first-party/tests/it/hook_readme.rs` walks this section as written: the settings above against
 `print-settings`, the instance above, the synthetic session in
 `adapters/hook/tests/fixtures/claude-code/session.jsonl` through every hook the settings name, and

@@ -1,0 +1,38 @@
+# Set up a local instance (issue #3700), slice 3: the setup skill keeps a workspace the person
+# already has. The data is invented.
+#
+# What a scenario cannot express: the choice not to run `init`. The skill
+# (`skills/setup-local/SKILL.md`, step 2) skips `init` when the directory already holds an
+# `umbel.toml`, and `init` would refuse it anyway with ALREADY_EXISTS, never overwriting or merging
+# it (proved in `first-party/tests/it/hook_readme.rs`). These steps run against that kept workspace,
+# here one that `init --plugins memory,context` wrote earlier. A kept workspace without these
+# plugins fails the second step, and the skill stops there and points at the README's paragraph on
+# adding the two tables by hand. `first-party/tests/it/setup_skill.rs` walks the same two checks.
+
+name: Keep the workspace I already have
+description: >-
+  When I set up capture and already have a Umbel workspace, I want the setup to keep it and check
+  that it opens cleanly with the memory and context plugins loaded, so that nothing of mine is
+  rewritten and capture still works.
+job: keep-an-existing-workspace
+tags: [setup, slice-3]
+
+steps:
+  - description: The kept workspace opens cleanly
+    command: workspace-doctor
+    input: {}
+    expect:
+      success: true
+      data:
+        healthy: true
+
+  - description: The plugins capture needs are loaded
+    command: plugin-list
+    input: {}
+    expect:
+      success: true
+      data:
+        plugins:
+          containsAll:
+            - { id: memory, status: loaded }
+            - { id: context, status: loaded }

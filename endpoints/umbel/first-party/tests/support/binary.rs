@@ -54,7 +54,8 @@ pub struct Bin {
     pub clock: i64,
 }
 
-fn scrub(command: &mut Command) {
+/// Clear the variables a child must not inherit ([`SCRUBBED`] and `GIT_*`).
+pub fn scrub(command: &mut Command) {
     for name in SCRUBBED {
         command.env_remove(name);
     }
