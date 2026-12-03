@@ -1,15 +1,17 @@
 ---
 name: setup-local
 description: >
-  Sets up a local Umbel instance for one person: a workspace with memory and context, the MCP
-  server in the harness and, if they want it, session capture through umbel-hook. Use when
-  someone asks to set up, install or connect Umbel on their own machine; not for a hosted install.
+  Sets up a local Umbel instance for one person: a workspace with memory and context, and ideas if
+  they want it, the MCP server in the harness and, if they want it, session capture through
+  umbel-hook. Use when someone asks to set up, install or connect Umbel on their own machine; not
+  for a hosted install.
 ---
 
 # Set up a local Umbel instance
 
-You take a person from the two binaries to a workspace their harness uses. Every step is a command;
-this skill says what to ask, what to show and where to stop. Claude Code is the only harness with
+You take a person from the two binaries to a workspace their harness uses. Every step is a command
+but one, the lines an Ideas instance needs that `init` does not write (step 3); this skill says
+what to ask, what to show and where to stop. Claude Code is the only harness with
 hook settings to print. For another, connect the server with that harness's own command and stop at
 step 6: capture there goes through the hook's `generic` profile, which the person wires themselves
 (the README's "A harness with no profile of its own").
@@ -46,7 +48,11 @@ Ask, in one message:
    workspace and go to step 4.
 2. Whether to capture sessions (step 6). It is opt-in; say what is captured, from the README's
    "What is captured, and what never is", before they answer.
-3. The plugins. This skill sets up `memory` and `context`, which capture needs.
+3. Whether to keep their ideas. This skill always sets up `memory` and `context`, which capture
+   needs, and adds `ideas` if they want a store of their own views and claims that their agent
+   captures and asks before speaking in their voice (the
+   [Ideas README](../../plugins/ideas/README.md)). Tell them an idea is kept for good: no command
+   deletes one.
 
 ## 3. Write the workspace
 
@@ -60,6 +66,55 @@ umbel-first-party init ~/umbel-ws --plugins memory,context
 The dry run prints the `umbel.toml`, its grants included, and writes nothing. `memory_write` is
 allowed for the space `main` because the workspace is one person's on one machine.
 
+### With ideas
+
+Run these two instead, with `ideas` named last:
+
+```sh
+umbel-first-party init ~/umbel-ws --plugins memory,context,ideas --dry-run
+umbel-first-party init ~/umbel-ws --plugins memory,context,ideas
+```
+
+`init` writes no person for the space, no review page and no first-class tools, and no command
+writes them yet, so these lines are written by hand. Their first line has to land in `ideas`' write
+grant, so check the dry run's output ends with the table `[plugins.ideas.grants.records_write]`.
+If it ends with any other table, stop: `ideas` was not named last, and appending would put
+`default_access` in another plugin's grant, where it would share that plugin's records instead.
+Show the lines with the dry run's output, tell the person what each part does (below), and ask
+for one yes that covers both. On that yes, run `init`, then append the lines, unchanged, to the end
+of `~/umbel-ws/umbel.toml`:
+
+```toml
+default_access = "space"
+
+[spaces.main]
+person = "human:local"
+
+[person]
+decision_ttl_s = 3600
+
+[person.local]
+enabled = true
+bind = "127.0.0.1:7421"
+
+[mcp]
+first_class_tools = ["ideas-capture", "ideas-ask", "ideas-guide", "memory-remember"]
+```
+
+Before asking, tell the person what each part does:
+
+- `default_access` belongs to the table `init` writes last, `ideas`' `records_write` grant, which
+  is why `ideas` comes last in `--plugins`. It lets the agent, the person at a terminal and the
+  review page read the same ideas.
+- `human:local` is the person the local agent acts for (`on_behalf_of = "local"`). Only they
+  affirm an idea, inside a call they confirm.
+- `[person.local]` is the review page, on loopback only; a review is read in one decision of up to
+  an hour. It has no sign-in: any process or account on this machine can approve there, which is
+  the warning step 4's doctor gives. If the person wants another loopback port than 7421, change `bind` before asking, so
+  the yes covers the lines as they are written.
+- `first_class_tools` are the tools the agent sees as its own, up to eight; the rest stay behind
+  `afd-call`.
+
 ## 4. Check
 
 ```sh
@@ -68,9 +123,12 @@ umbel-first-party --workspace ~/umbel-ws plugin list
 ```
 
 The doctor must exit 0 with `"healthy": true`. Otherwise stop, and give the person the failed
-check's message and suggestion. The plugin list must show `memory` and `context` loaded. A
-workspace kept from before may lack them: `init` never edits one, so stop and point the person at
-the README's paragraph on adding the two tables by hand.
+check's message and suggestion. With ideas, it also warns `person.local`: the review page has no
+sign-in, so anything on this machine can approve there. Give the person that warning in its own
+words; it leaves the doctor healthy. The plugin list must show `memory` and `context` loaded, and
+`ideas` if they chose it. A workspace kept from before may lack them: `init` never edits one, so
+stop and point the person at the README's paragraph on adding the two tables by hand, or, for
+`ideas`, the [Ideas README's local instance](../../plugins/ideas/README.md#a-local-instance).
 
 ## 5. Connect the server
 
@@ -127,6 +185,20 @@ The workspace is in each hook's command, so no shell profile changes.
 Now: the doctor was healthy in step 4. The harness loads the server in its next session, where
 `workspace-show` answers over MCP.
 
+With ideas, check the plugin answers. `ideas-guide` saves nothing and counts no ideas yet, and
+`ideas-match` compares a statement with what is held and saves nothing either; don't capture a
+test idea, since none can be deleted:
+
+```sh
+umbel-first-party --workspace ~/umbel-ws call ideas-guide '{}'
+umbel-first-party --workspace ~/umbel-ws call ideas-match '{"statements": ["Seed trays are watered from below."]}'
+```
+
+From the next session, the agent captures with `ideas-capture` and answers in the person's voice
+only after `ideas-ask`. When seeds pile up, it stages a review and gives the person the page's
+address, as the Ideas README's [A local instance](../../plugins/ideas/README.md#a-local-instance)
+says, numbered steps included; the page is served from a terminal while they read it.
+
 Capture can't be proved in the session doing the setup (a window closes after 20 turns, the rest at
 the session's end). If the hooks are in place, written in step 6 or merged by hand, leave the person
 this check for their next sessions:
@@ -158,4 +230,6 @@ Tell the person how to reverse each step:
   umbel-first-party --workspace ~/umbel-ws call memory-forget '{"session": "<session id>"}'
   ```
 
+- Ideas: no command deletes one. To leave with them, export them as the Ideas README's
+  [Leaving with everything](../../plugins/ideas/README.md#leaving-with-everything) says.
 - The workspace directory is the person's to delete; this skill never deletes it.

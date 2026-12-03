@@ -46,9 +46,9 @@ other Umbel crates stay `publish = false` and quarantined with no route.
 
 To set up a local instance on your own machine, the first way in is to ask your agent to follow
 [the setup skill](skills/setup-local/SKILL.md). It writes a workspace with `memory` and `context`,
-checks the doctor, adds the MCP server to the harness and, if you choose capture, merges
-`umbel-hook`'s settings into the harness's, showing each change and writing only on your yes. The
-rest of this section and [Capture sessions with umbel-hook](#capture-sessions-with-umbel-hook) are
+and [Ideas](plugins/ideas/README.md) if you want it, checks the doctor, adds the MCP server to the
+harness and, if you choose capture, merges `umbel-hook`'s settings into the harness's, showing each
+change and writing only on your yes. The rest of this section and [Capture sessions with umbel-hook](#capture-sessions-with-umbel-hook) are
 the same steps by hand.
 
 Umbel needs Rust 1.97 or later (`rust-toolchain.toml` pins it) and builds

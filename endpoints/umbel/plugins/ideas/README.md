@@ -30,8 +30,11 @@ the person decided.
 
 The first way in to a local instance is to ask your agent to follow
 [the setup skill](../../skills/setup-local/SKILL.md). It sets up `memory` and `context`, with
-session capture if you choose it, and not this plugin yet, so the instance below, with `ideas`, is
-still written by hand.
+session capture if you choose it, and this plugin if you ask for it: it runs
+`init --plugins memory,context,ideas`, then appends the lines `init` does not write (the space's
+person, `default_access`, the page and the first-class tools), showing them first and writing them
+only on your yes. Its instance does what the one below does, with `context` added, in the space
+`main` for the person `human:local`. The rest of this section is the same instance by hand.
 
 One person, one machine, an agent over stdio, and the local person page for review (the
 specification, sections 9 and 11). It needs the `umbel-first-party` binary, which compiles this
