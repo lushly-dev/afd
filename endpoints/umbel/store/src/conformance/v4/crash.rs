@@ -208,7 +208,47 @@ fn killed(
         told.insert(n, rev);
     }
     let stores = env.reopen(dir.path())?;
+    settle(&stores)?;
     Ok(Some((dir, stores, told)))
+}
+
+/// Wait until the heads stop moving. Killing the child reaps only the client; on a client-server
+/// backend a `COMMIT` it had already sent can still land on the server a moment later, between
+/// two of the checks' reads. The document, graph, index and memory heads are read every 50 ms until
+/// three intervals in a row leave them unchanged, bounded at about five seconds, so the checks see
+/// one settled state.
+fn settle(stores: &Stores) -> Result<(), String> {
+    type Heads = (Rev, Rev, Option<Rev>, Option<Rev>);
+    let heads = || -> Result<Heads, String> {
+        let documents = stores.documents.head().ctx("head")?;
+        let graph = stores.graph.applied().ctx("graph applied")?;
+        let index = match &stores.index {
+            Some(index) => Some(index.applied().ctx("index applied")?),
+            None => None,
+        };
+        // A memory store nothing has written to yet has no head to answer; that reads as none.
+        let memory = match stores.memory.as_ref().map(|memory| memory.head()) {
+            None | Some(Err(crate::StoreError::NotProvisioned)) => None,
+            Some(head) => Some(head.ctx("memory head")?),
+        };
+        Ok((documents, graph, index, memory))
+    };
+    let mut last = heads()?;
+    let mut still = 0;
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let now = heads()?;
+        if now == last {
+            still += 1;
+            if still == 3 {
+                return Ok(());
+            }
+        } else {
+            still = 0;
+            last = now;
+        }
+    }
+    Err("the heads kept moving for five seconds after the kill".to_owned())
 }
 
 /// Every document the child began, by number, with the revision it took.
@@ -398,6 +438,34 @@ fn index(env: &Env<'_>) -> CaseResult {
     pass()
 }
 
+/// The ids the memory change log says were created, read page by page to its head.
+fn memory_created(
+    memory: &std::sync::Arc<dyn crate::memory::MemoryStore>,
+    crash: &ReaderFilter,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    let mut created = std::collections::BTreeSet::new();
+    let mut after = 0;
+    loop {
+        let page = memory
+            .changes(after, 1000, crash, None)
+            .ctx("memory changes on reopen")?;
+        let Some(last) = page.last().map(|c| c.rev) else {
+            break;
+        };
+        ensure(
+            last > after,
+            "a page of memory changes does not move past `after`",
+        )?;
+        for change in page {
+            if change.kind == MemoryChangeKind::Created {
+                created.insert(change.id);
+            }
+        }
+        after = last;
+    }
+    Ok(created)
+}
+
 /// Every memory record the child may have written reads whole or not at all; those it was told
 /// of read (a write) or not (a forget, an erase); the next writer leaves nothing unsettled.
 fn memory_after(env: &Env<'_>, op: &str) -> CaseResult {
@@ -411,30 +479,14 @@ fn memory_after(env: &Env<'_>, op: &str) -> CaseResult {
         let at = samples::MEMORY_AT + 2;
         let crash = reader(&[CRASH_TOKEN]);
         // On reopen, before any writer recovers anything: a record that reads is one the log
-        // says was created.
-        let mut created = std::collections::BTreeSet::new();
-        let mut after = 0;
-        loop {
-            let page = memory
-                .changes(after, 1000, &crash, None)
-                .ctx("memory changes on reopen")?;
-            let Some(last) = page.last().map(|c| c.rev) else {
-                break;
-            };
-            ensure(
-                last > after,
-                "a page of memory changes does not move past `after`",
-            )?;
-            for change in page {
-                if change.kind == MemoryChangeKind::Created {
-                    created.insert(change.id);
-                }
-            }
-            after = last;
-        }
+        // says was created. The killed child's last `COMMIT` may still land on a server backend
+        // after the kill, so the log is read again after the probes: a creation is append-only and
+        // commits with its record, so the later read sees every record the probes saw.
+        let created = memory_created(&memory, &crash)?;
         let probe_to = (told.len() as u64 + 2)
             .max(created.len() as u64 + 2)
             .min(MAX_WRITES);
+        let mut found_ids = Vec::new();
         for n in 0..=probe_to {
             let id = samples::memory_id(n);
             let found = memory
@@ -442,16 +494,20 @@ fn memory_after(env: &Env<'_>, op: &str) -> CaseResult {
                 .ok()
                 .flatten();
             if let Some(record) = found {
-                ensure(
-                    created.contains(&id),
-                    &format!("record {n} reads on reopen, and the log has no creation for it"),
-                )?;
+                found_ids.push((n, id));
                 ensure_eq(
                     record.text.as_str(),
                     format!("crash memory number {n}").as_str(),
                     &format!("record {n} reads whole on reopen"),
                 )?;
             }
+        }
+        let created_after = memory_created(&memory, &crash)?;
+        for (n, id) in &found_ids {
+            ensure(
+                created_after.contains(id),
+                &format!("record {n} reads on reopen, and the log has no creation for it"),
+            )?;
         }
         // The next writer rolls forward whatever was left.
         memory
