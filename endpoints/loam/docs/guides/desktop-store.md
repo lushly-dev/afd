@@ -107,5 +107,6 @@ the file is unaffected, and the kept storage stays as it is.
 | --- | --- | --- |
 | `DESKTOP_STORE_LOCKED` | Another Loam has the file open. | Use that window, or close it and start Loam again. |
 | `DESKTOP_STORE_UNAVAILABLE` | The file cannot be opened, or Loam did not make it. | Move it aside (`store path` says where) and restart, or restore a backup. |
+| None: "Update or reinstall Loam." | The app refused to open its store, or answered unlike it, for example an app older than its shell. Loam does not start, so nothing is written where the next start would not see it. | Update or reinstall Loam. The log names the app's answer. |
 | `DESKTOP_STORE_MOVE_FAILED` | The move from the webview's store did not complete. | Nothing was lost. Restart Loam to try again. |
 | `DESKTOP_STORE_BACKUP_FAILED` | A backup could not be made. | For `store backup`, read the reason it printed. At start, check the disk and the `backups/` folder. |

@@ -5,6 +5,7 @@
  * the file while a profile whose IndexedDB holds records stays there until step 11e.
  */
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { JournalRecord } from '@lushly-dev/afd-core';
 import { IndexedDbJournalSink } from '@lushly-dev/afd-core/journal-indexeddb';
 import { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
@@ -24,14 +25,23 @@ import {
 	DesktopJournalSink,
 	DesktopStoreAdapter,
 	LOCKED_NOTICE,
+	MISSING,
 	MOVE_FAILED_MESSAGE,
 	MOVE_FAILED_NOTICE,
 	openDesktopStore,
 	probeDatabase,
+	REFUSED_NOTICE,
 	STORE_STALE,
 	UNAVAILABLE_NOTICE,
 } from '../../../web/src/desktop-store.ts';
 import { readyLease, StoreHarness } from './harness.ts';
+
+/** Tauri's refusals of `store_open`, which `src-tauri/tests/store_open_refusals.rs` checks against Tauri itself. */
+const REFUSALS = (
+	JSON.parse(
+		readFileSync(new URL('../../src-tauri/tests/store-open-refusals.json', import.meta.url), 'utf8')
+	) as { refusals: Array<{ name: string; text: string; boot: 'indexedDB' | 'notice' }> }
+).refusals;
 
 const harnesses: StoreHarness[] = [];
 afterEach(async () => {
@@ -617,18 +627,6 @@ describe('P6-D8: the boot on the file (steps 11d and 11e)', () => {
 			};
 			expect(await openDesktopStore(refused)).toEqual({ notice });
 		}
-		// A host without the store's commands, or an answer that is not the store's: IndexedDB, as before step 11d.
-		expect(
-			await openDesktopStore(async () => {
-				throw 'Command store_open not found';
-			})
-		).toEqual({ indexedDB: true });
-		// With an empty IndexedDB, where the boot would otherwise make the file ready through the fake.
-		for (const answer of [true, {}]) {
-			expect(await openDesktopStore(async () => answer, { indexedDB: new IDBFactory() })).toEqual({
-				indexedDB: true,
-			});
-		}
 		// The store's own refusals still stop the boot: the origin check, `STORAGE_ERROR`, and an error with no code.
 		for (const thrown of [
 			'DESKTOP_ORIGIN_REFUSED',
@@ -648,6 +646,77 @@ describe('P6-D8: the boot on the file (steps 11d and 11e)', () => {
 		const harness = started();
 		await harness.invoke('store_open', {});
 		await expect(openDesktopStore(harness.invoke)).rejects.toMatchObject({ code: STORE_STALE });
+	});
+
+	it('#3551: stays on IndexedDB only for the refusal of an unregistered store_open, of each Tauri gives', async () => {
+		// Each refusal Tauri gives `store_open`, as `src-tauri/tests/store_open_refusals.rs` pins it (#3551): only a
+		// handler without the command stays on IndexedDB, as before step 11d; an ACL's refusal (which reads the same
+		// whether the handler has the command or not) or a capability's is the notice, since IndexedDB could take writes
+		// a `ready` file never sees.
+		const outcomes: Record<string, unknown> = {};
+		for (const { name, text } of REFUSALS) {
+			outcomes[name] = await openDesktopStore(
+				async () => {
+					throw text;
+				},
+				{ indexedDB: new IDBFactory() }
+			);
+		}
+		expect(outcomes).toEqual({
+			unregistered: { indexedDB: true },
+			'not-in-manifest': { notice: REFUSED_NOTICE },
+			'not-granted': { notice: REFUSED_NOTICE },
+			'release-acl': { notice: REFUSED_NOTICE },
+		});
+		expect(REFUSALS.filter(({ boot }) => boot === 'indexedDB').map(({ text }) => text)).toEqual([
+			MISSING,
+		]);
+	});
+
+	it('#3551: reads that refusal only as the string Tauri rejects with, and any other as the notice', async () => {
+		// Any other refusal with no code of the store's is the notice: the same words for another command, or not as the
+		// string Tauri rejects with.
+		for (const thrown of [
+			'store_open not allowed',
+			'Command store_read not found',
+			'Command store_open not found.',
+			{ code: 'Command store_open not found' },
+			{ code: 'PLUGIN_ERROR', message: 'Command store_open not found' },
+		]) {
+			expect(
+				await openDesktopStore(async () => {
+					throw thrown;
+				})
+			).toEqual({ notice: REFUSED_NOTICE });
+		}
+	});
+
+	it('#3551: shows the notice for an answer unlike the store’s, sending nothing after store_open', async () => {
+		// An answer that is not the store's, with an empty IndexedDB where the boot would otherwise make the file ready
+		// through the fake: the notice too, and nothing but `store_open` is sent.
+		const store = { lease: 'l', state: 'ready', journalLast: 0, sharedWebviewStore: false };
+		for (const answer of [
+			true,
+			{},
+			null,
+			{ lease: 'l' },
+			{ state: 'ready' },
+			{ ...store, state: 'other' },
+			{ ...store, state: 'empty', journalLast: undefined, sharedWebviewStore: true },
+			{ ...store, journalLast: '0' },
+			{ ...store, sharedWebviewStore: undefined },
+		]) {
+			const sent: string[] = [];
+			const invoke = async (command: string) => {
+				sent.push(command);
+				return command === 'store_open' ? answer : null;
+			};
+			expect(
+				await openDesktopStore(invoke, { indexedDB: new IDBFactory() }),
+				JSON.stringify(answer)
+			).toEqual({ notice: REFUSED_NOTICE });
+			expect(sent).toEqual(['store_open']);
+		}
 	});
 });
 

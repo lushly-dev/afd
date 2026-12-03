@@ -102,6 +102,12 @@ export const RELOAD_NOTICE: StoreNotice = {
 	message: 'Its store was set up while this page started. Loam reloads to open it.',
 };
 
+/** The notice when the app refused `store_open` other than as a missing command, or answered it unlike the store (#3551). */
+export const REFUSED_NOTICE: StoreNotice = {
+	heading: UNAVAILABLE_NOTICE.heading,
+	message: 'Update or reinstall Loam.',
+};
+
 export const MOVE_FAILED_NOTICE: StoreNotice = {
 	heading: 'Loam could not set up its store',
 	message: 'Nothing was lost. Restart Loam to try again.',
@@ -149,6 +155,14 @@ function refusal(error: unknown): DesktopStoreError {
 		error instanceof Error ? error.message : String(error)
 	);
 }
+
+/**
+ * Tauri 2.12.7's refusal of a `store_open` the app's handler does not register, which the ACL let through: the only
+ * refusal that leaves the profile on IndexedDB (#3551), and only as a string, as Tauri rejects. A debug build's ACL
+ * refusal of a command the manifest does not name reads the same whether the handler has it or not, and a release
+ * build's the same as a capability's. Pinned by `src-tauri/tests/store_open_refusals.rs`, from `store-open-refusals.json`.
+ */
+export const MISSING = 'Command store_open not found';
 
 /** The page load's link to the host: its `invoke`, its lease and what to do once the lease has ended. */
 export interface StoreLink {
@@ -685,6 +699,12 @@ export interface DesktopStoreOptions {
 	reload?(): void;
 }
 
+/** The boot when `store_open` did not open the store, its answer logged: IndexedDB for `MISSING`, the notice otherwise. */
+function unopened(answer: unknown, missing = false): StayOnIndexedDb | { notice: StoreNotice } {
+	console.warn('store_open:', answer);
+	return missing ? { indexedDB: true } : { notice: REFUSED_NOTICE };
+}
+
 /** Shows `message` as a sticky status notice once stage B has loaded. */
 export function showNotice(kernel: LoamKernel, message: string): void {
 	void kernel.appsReady
@@ -711,21 +731,21 @@ export async function openDesktopStore(
 		const { code } = refusal(error);
 		if (code === STORE_LOCKED) return { notice: LOCKED_NOTICE };
 		if (code === STORE_UNAVAILABLE) return { notice: UNAVAILABLE_NOTICE };
-		// A host without the store's commands (an older app serving a newer `--dist`, 10.3's `cli` mode) answers with
-		// Tauri's own refusal and no code of the store's: its profile is IndexedDB's, as before step 11d.
-		if (!code.startsWith('DESKTOP_') && code !== 'STORAGE_ERROR') {
-			console.warn(
-				`The desktop host answered store_open without the store (${code}): staying on IndexedDB`
-			);
-			return { indexedDB: true };
-		}
+		// A host whose handler lacks `store_open` answers with Tauri's own words for it: its profile is IndexedDB's, as
+		// before step 11d. Any other refusal with no code of the store's (an ACL's or a capability's, #3551) is the
+		// notice: IndexedDB could take writes a `ready` file never sees.
+		if (!code.startsWith('DESKTOP_') && code !== 'STORAGE_ERROR')
+			return unopened(error, error === MISSING);
 		throw refusal(error);
 	}
-	// Not the store's answer: the same host, read the same way.
-	if (typeof opened?.lease !== 'string' || typeof opened.state !== 'string') {
-		console.warn('The desktop host answered store_open without a lease: staying on IndexedDB');
-		return { indexedDB: true };
-	}
+	// Not the store's answer, from a host that has the command.
+	if (
+		typeof opened?.lease !== 'string' ||
+		!['empty', 'moving', 'ready'].includes(opened.state) ||
+		typeof opened.journalLast !== 'number' ||
+		typeof opened.sharedWebviewStore !== 'boolean'
+	)
+		return unopened(opened);
 	let stale = false;
 	let kernel: LoamKernel | undefined;
 	const link: StoreLink = {
