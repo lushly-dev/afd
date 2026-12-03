@@ -149,11 +149,17 @@ describe('package entry points', () => {
 		});
 	});
 
-	it('exports the control registry from ./controls and its factory only from ./controls/commands', () => {
+	it('exports the control registry and binders from ./controls and its factory only from ./controls/commands', () => {
 		expect(controlsEntry.ControlRegistry).toBeTypeOf('function');
+		expect(controlsEntry.bindControl).toBeTypeOf('function');
+		expect(controlsEntry.bindControls).toBeTypeOf('function');
 		expect(controlsEntry).not.toHaveProperty('createControlCommands');
+		expect(controlsEntry).not.toHaveProperty('bindViewState');
 		expect(controlCommandsEntry.createControlCommands).toBeTypeOf('function');
+		expect(root.bindViewState).toBeTypeOf('function');
 		expect(root).not.toHaveProperty('ControlRegistry');
+		expect(root).not.toHaveProperty('bindControl');
+		expect(root).not.toHaveProperty('bindControls');
 		expect(commandsEntry).not.toHaveProperty('createControlCommands');
 	});
 
@@ -161,9 +167,12 @@ describe('package entry points', () => {
 		const inputs = await browserBundleInputs(`${PACKAGE_NAME}/controls`);
 
 		expect(ownModules(inputs)).toEqual([
+			'src/controls/bind.ts',
+			'src/controls/dom.ts',
 			'src/controls/index.ts',
 			'src/controls/registry.ts',
 			'src/controls/values.ts',
+			'src/element-binding.ts',
 		]);
 		expect(inputs.filter((input) => /server\/dist\//.test(input))).toEqual([]);
 		expect(inputs.filter((input) => TRANSPORT.test(input))).toEqual([]);
@@ -182,11 +191,13 @@ describe('package entry points', () => {
 		expect(inputs.filter((input) => TRANSPORT.test(input))).toEqual([]);
 	});
 
-	it('leaves the root entry and ./commands loading what they loaded before', async () => {
+	it('keeps the root entry and ./commands free of Controls modules', async () => {
 		const rootInputs = await browserBundleInputs(PACKAGE_NAME);
 		const commandsInputs = await browserBundleInputs(`${PACKAGE_NAME}/commands`);
 
 		expect(ownModules(rootInputs)).toEqual([
+			'src/bind.ts',
+			'src/element-binding.ts',
 			'src/index.ts',
 			'src/persistence.ts',
 			'src/registry.ts',

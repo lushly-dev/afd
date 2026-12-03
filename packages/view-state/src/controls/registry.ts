@@ -3,8 +3,37 @@
  * with the `rev` the registry issues for it (the specification's section 3).
  */
 
+import type { CommandContext } from '@lushly-dev/afd-server/define';
 import type { ControlHandler, ControlState, ControlValue } from './types.js';
-import { copyValue, holdsValue, normalizeState, sameState } from './values.js';
+import { copyValue, holdsValue, normalizeState, sameState, sameValue } from './values.js';
+
+/** Who changed a control (matches `@lushly-dev/afd-core`'s `Actor`). */
+export type ControlActor = NonNullable<CommandContext['actor']>;
+
+/**
+ * How a control changed:
+ * - `'set'` — written by `control-set`
+ * - `'restore'` — put back by `control-restore`
+ * - `'control'` — changed directly on the control (outside a command), e.g. by a person typing
+ */
+export type ControlChangeSource = 'set' | 'restore' | 'control';
+
+/**
+ * Notice emitted by {@link ControlRegistry.onChange} whenever a non-secret control's value
+ * changes. Never emitted for a secret, and never shares mutable arrays or objects with the
+ * registry.
+ */
+export interface ControlChangeNotice {
+	id: string;
+	value: ControlValue;
+	previous: ControlValue;
+	rev: string;
+	actor?: ControlActor;
+	source: ControlChangeSource;
+}
+
+/** Listener registered with {@link ControlRegistry.onChange}. */
+export type ControlChangeListener = (notice: ControlChangeNotice) => void;
 
 /** Options for {@link ControlRegistry}. */
 export interface ControlRegistryOptions {
@@ -38,6 +67,10 @@ export function thrownMessage(thrown: unknown): string {
 export interface BoundControl {
 	readonly id: string;
 	readonly handler: ControlHandler;
+	/** Internal liveness probe for DOM-bound controls; false unregisters and cleans up. */
+	readonly isConnected?: () => boolean;
+	/** Internal teardown invoked when `isConnected()` reports the element left the document. */
+	readonly onDisconnect?: () => void;
 	/** Unset until the control is first observed. */
 	rev?: string;
 	/** A copy of the last state read. */
@@ -48,6 +81,31 @@ export interface BoundControl {
 	 * returned for it.
 	 */
 	remembered?: { value: ControlValue; written: ControlValue; left: ControlValue; rev: string };
+}
+
+/** Internal options for registering a DOM-bound control. */
+export interface RegisterBoundOptions {
+	isConnected?: () => boolean;
+	onDisconnect?: () => void;
+}
+
+function copyActor(actor: ControlActor): ControlActor {
+	const copy: ControlActor = { kind: actor.kind };
+	if (actor.id !== undefined) copy.id = actor.id;
+	if (actor.label !== undefined) copy.label = actor.label;
+	if (actor.onBehalfOf !== undefined) copy.onBehalfOf = actor.onBehalfOf;
+	return copy;
+}
+
+function copyNotice(notice: ControlChangeNotice): ControlChangeNotice {
+	return {
+		id: notice.id,
+		value: copyValue(notice.value),
+		previous: copyValue(notice.previous),
+		rev: notice.rev,
+		...(notice.actor !== undefined ? { actor: copyActor(notice.actor) } : {}),
+		source: notice.source,
+	};
 }
 
 /** What a registry holds for each control at one moment, to put back after a call is written back. */
@@ -65,8 +123,10 @@ function randomToken(): string {
 /** What the commands reach a registry through; not part of the package's surface. */
 export class ControlStore {
 	private readonly bound = new Map<string, BoundControl>();
+	private readonly listeners = new Set<ControlChangeListener>();
 	private readonly token: () => string;
 	private issued = 0;
+	private commandDepth = 0;
 	screen: ControlScreen = {};
 
 	constructor(options: ControlRegistryOptions) {
@@ -79,10 +139,27 @@ export class ControlStore {
 		return `${this.issued.toString(36)}-${this.token()}`;
 	}
 
-	register(id: string, handler: ControlHandler): BoundControl {
+	private prune(control: BoundControl): boolean {
+		if (control.isConnected === undefined || control.isConnected()) return true;
+		if (this.bound.get(control.id) === control) {
+			this.bound.delete(control.id);
+		}
+		control.onDisconnect?.();
+		return false;
+	}
+
+	register(id: string, handler: ControlHandler, options?: RegisterBoundOptions): BoundControl {
 		if (id === '') throw new Error('A control needs an id that is not empty');
-		if (this.bound.has(id)) throw new Error(`A control is already registered as "${id}"`);
-		const control: BoundControl = { id, handler };
+		const existing = this.bound.get(id);
+		if (existing !== undefined && this.prune(existing)) {
+			throw new Error(`A control is already registered as "${id}"`);
+		}
+		const control: BoundControl = {
+			id,
+			handler,
+			...(options?.isConnected !== undefined ? { isConnected: options.isConnected } : {}),
+			...(options?.onDisconnect !== undefined ? { onDisconnect: options.onDisconnect } : {}),
+		};
 		this.bound.set(id, control);
 		return control;
 	}
@@ -93,12 +170,82 @@ export class ControlStore {
 	}
 
 	get(id: string): BoundControl | undefined {
-		return this.bound.get(id);
+		const control = this.bound.get(id);
+		if (control === undefined) return undefined;
+		return this.prune(control) ? control : undefined;
 	}
 
-	/** The controls, in the order they were registered. */
+	/** The controls, in the order they were registered. Disconnected DOM controls are unbound first. */
 	all(): BoundControl[] {
-		return [...this.bound.values()];
+		const live: BoundControl[] = [];
+		for (const control of [...this.bound.values()]) {
+			if (this.prune(control)) live.push(control);
+		}
+		return live;
+	}
+
+	beginCommand(): void {
+		this.commandDepth += 1;
+	}
+
+	endCommand(): void {
+		this.commandDepth = Math.max(0, this.commandDepth - 1);
+	}
+
+	onChange(listener: ControlChangeListener): () => void {
+		this.listeners.add(listener);
+		return () => {
+			this.listeners.delete(listener);
+		};
+	}
+
+	/** Deliver a copied notice to every listener. Secrets must never be passed here. */
+	emit(notice: ControlChangeNotice): void {
+		for (const listener of [...this.listeners]) {
+			try {
+				listener(copyNotice(notice));
+			} catch (thrown) {
+				console.error('[afd-view-state] control onChange listener failed:', thrown);
+			}
+		}
+	}
+
+	/**
+	 * Observe a control after a direct change outside a command (such as a person typing) and
+	 * emit a change notice when its value changed and neither before nor after is a secret.
+	 * Ignored while `control-set` or `control-restore` is running so cascading writes never
+	 * emit premature or misattributed notices.
+	 */
+	notify(id: string, actor?: ControlActor): void {
+		if (this.commandDepth > 0) return;
+		const control = this.get(id);
+		if (control === undefined) return;
+		this.notifyBound(control, actor);
+	}
+
+	/**
+	 * Identity-checked variant of `notify` for DOM binders: ignores events from an element whose
+	 * binding is no longer the control currently registered under its id.
+	 */
+	notifyControl(control: BoundControl, actor?: ControlActor): void {
+		if (this.commandDepth > 0) return;
+		if (this.get(control.id) !== control) return;
+		this.notifyBound(control, actor);
+	}
+
+	private notifyBound(control: BoundControl, actor?: ControlActor): void {
+		const previous = control.copy;
+		const next = this.observe(control, true);
+		if (next.secret || previous?.secret) return;
+		if (previous === undefined || sameValue(previous.value, next.value)) return;
+		this.emit({
+			id: control.id,
+			value: next.value,
+			previous: previous.value,
+			rev: control.rev as string,
+			...(actor !== undefined ? { actor } : {}),
+			source: 'control',
+		});
 	}
 
 	/**
@@ -228,6 +375,27 @@ export class ControlRegistry {
 	/** Whether a control is registered under `id`. */
 	has(id: string): boolean {
 		return controlStore(this).get(id) !== undefined;
+	}
+
+	/**
+	 * Listen for every value change on non-secret controls, carrying the caller's `actor`,
+	 * the new `rev`, and whether the change came from `control-set`, `control-restore`, or a
+	 * direct change on the control.
+	 *
+	 * @returns A function that removes this listener.
+	 */
+	onChange(listener: ControlChangeListener): () => void {
+		return controlStore(this).onChange(listener);
+	}
+
+	/**
+	 * Report that a control changed outside `control-set` or `control-restore` (for example,
+	 * a person editing a hand-registered control). Observes the control, issues a new `rev`
+	 * when it changed, drops any remembered fill, and notifies `onChange` listeners for
+	 * non-secret value changes.
+	 */
+	notify(id: string, actor: ControlActor = { kind: 'human' }): void {
+		controlStore(this).notify(id, actor);
 	}
 }
 

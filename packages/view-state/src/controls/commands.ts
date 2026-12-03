@@ -30,6 +30,7 @@ import type {
 } from 'zod';
 import {
 	type BoundControl,
+	type ControlActor,
 	ControlReadError,
 	type ControlRegistry,
 	type ControlSnapshot,
@@ -371,6 +372,55 @@ function reportable(store: ControlStore, control: BoundControl): boolean {
 	return store.get(control.id) === control && !(control.copy as ControlState).secret;
 }
 
+/**
+ * Notify `onChange` listeners after a successful `control-set` or `control-restore`: every
+ * reportable written control and every non-written reportable control whose value changed.
+ * Never called for rolled-back calls, and never emits for a secret (before or after).
+ */
+function emitCommandChanges(
+	store: ControlStore,
+	held: ControlSnapshot,
+	written: Written[],
+	source: 'set' | 'restore',
+	actor: ControlActor | undefined
+): void {
+	const writtenControls = new Set<BoundControl>();
+	const heldByControl = new Map<BoundControl, ControlState | undefined>(
+		held.map((entry) => [entry.control, entry.copy])
+	);
+	for (const { control, previous } of written) {
+		writtenControls.add(control);
+		if (!reportable(store, control)) continue;
+		if (heldByControl.get(control)?.secret) continue;
+		const state = control.copy as ControlState;
+		if (sameValue(previous, state.value)) continue;
+		store.emit({
+			id: control.id,
+			value: state.value,
+			previous,
+			rev: control.rev as string,
+			...(actor !== undefined ? { actor } : {}),
+			source,
+		});
+	}
+	for (const control of store.all()) {
+		if (writtenControls.has(control)) continue;
+		const state = control.copy as ControlState;
+		if (state.secret) continue;
+		const prior = heldByControl.get(control);
+		if (prior === undefined || prior.secret) continue;
+		if (sameValue(prior.value, state.value)) continue;
+		store.emit({
+			id: control.id,
+			value: state.value,
+			previous: prior.value,
+			rev: control.rev as string,
+			...(actor !== undefined ? { actor } : {}),
+			source,
+		});
+	}
+}
+
 const utf8 = new TextEncoder();
 
 /** The UTF-8 bytes of a result as JSON, without `metadata`, as the host measures it. */
@@ -656,66 +706,71 @@ export function createControlCommands(
 			// Section 5.3: written in the order sent; an entry an earlier one moved is checked again.
 			const written: Written[] = [];
 			const unchanged: string[] = [];
-			for (const entry of planned) {
-				let { value, control, previous } = entry;
-				if (written.length > 0) {
-					const now = store.get(entry.id);
+			store.beginCommand();
+			try {
+				for (const entry of planned) {
+					let { value, control, previous } = entry;
+					if (written.length > 0) {
+						const now = store.get(entry.id);
+						try {
+							if (now !== undefined) store.observe(now);
+						} catch (thrown) {
+							return readFailureOf(thrown, undo(store, held, written));
+						}
+						if (now === undefined || now !== control || now.rev !== before.get(entry.id)) {
+							// Moved by an earlier write, bound again by one, or gone: what the caller sent is
+							// checked again, as it was sent, against the control now under its id.
+							const checked = checkEntry(entry.id, now, entry.raw, {});
+							const stateRefused = isRefusal(checked) && checked.code !== 'VALIDATION_ERROR';
+							if (stateRefused) return refuse([checked], sent, undo(store, held, written));
+							// Check 7, in its place before the value: if the control now holds another value
+							// than the caller read, or is another control, a write would replace what the
+							// caller never saw, which may be what the person typed. A control that already
+							// holds what was sent is left as it is.
+							const state = (now as BoundControl).copy as ControlState;
+							const unseen = now !== control || !holdsValue(state, previous);
+							const holds = !isRefusal(checked) && holdsValue(state, checked.value);
+							if (unseen && !holds) {
+								return refuse([changedSinceRead(entry.id)], sent, undo(store, held, written));
+							}
+							if (isRefusal(checked)) return refuse([checked], sent, undo(store, held, written));
+							value = checked.value;
+							if (now !== undefined && now !== control) {
+								control = now;
+								previous = copyValue(state.value);
+							}
+						}
+					}
+					if (holdsValue(control.copy as ControlState, value)) {
+						unchanged.push(entry.id);
+						continue;
+					}
 					try {
-						if (now !== undefined) store.observe(now);
+						control.handler.write(copyValue(value));
+					} catch (thrown) {
+						// The write that threw is put back too, when it left the control changed.
+						const toUndo = movedByFailedWrite(control, previous)
+							? [...written, { control, previous }]
+							: written;
+						return writeFailure(entry.id, thrown, undo(store, held, toUndo));
+					}
+					written.push({ control, previous });
+					try {
+						// What the control holds once written, which a restore asks it still holds.
+						const wrote = copyValue(store.observe(control).value);
+						(written[written.length - 1] as Written).wrote = wrote;
 					} catch (thrown) {
 						return readFailureOf(thrown, undo(store, held, written));
 					}
-					if (now === undefined || now !== control || now.rev !== before.get(entry.id)) {
-						// Moved by an earlier write, bound again by one, or gone: what the caller sent is
-						// checked again, as it was sent, against the control now under its id.
-						const checked = checkEntry(entry.id, now, entry.raw, {});
-						const stateRefused = isRefusal(checked) && checked.code !== 'VALIDATION_ERROR';
-						if (stateRefused) return refuse([checked], sent, undo(store, held, written));
-						// Check 7, in its place before the value: if the control now holds another value
-						// than the caller read, or is another control, a write would replace what the
-						// caller never saw, which may be what the person typed. A control that already
-						// holds what was sent is left as it is.
-						const state = (now as BoundControl).copy as ControlState;
-						const unseen = now !== control || !holdsValue(state, previous);
-						const holds = !isRefusal(checked) && holdsValue(state, checked.value);
-						if (unseen && !holds) {
-							return refuse([changedSinceRead(entry.id)], sent, undo(store, held, written));
-						}
-						if (isRefusal(checked)) return refuse([checked], sent, undo(store, held, written));
-						value = checked.value;
-						if (now !== undefined && now !== control) {
-							control = now;
-							previous = copyValue(state.value);
-						}
-					}
 				}
-				if (holdsValue(control.copy as ControlState, value)) {
-					unchanged.push(entry.id);
-					continue;
-				}
+
 				try {
-					control.handler.write(copyValue(value));
-				} catch (thrown) {
-					// The write that threw is put back too, when it left the control changed.
-					const toUndo = movedByFailedWrite(control, previous)
-						? [...written, { control, previous }]
-						: written;
-					return writeFailure(entry.id, thrown, undo(store, held, toUndo));
-				}
-				written.push({ control, previous });
-				try {
-					// What the control holds once written, which a restore asks it still holds.
-					const wrote = copyValue(store.observe(control).value);
-					(written[written.length - 1] as Written).wrote = wrote;
+					store.observeAll();
 				} catch (thrown) {
 					return readFailureOf(thrown, undo(store, held, written));
 				}
-			}
-
-			try {
-				store.observeAll();
-			} catch (thrown) {
-				return readFailureOf(thrown, undo(store, held, written));
+			} finally {
+				store.endCommand();
 			}
 			const changed: ControlChange[] = [];
 			for (const { control, previous, wrote } of written) {
@@ -744,6 +799,7 @@ export function createControlCommands(
 				unchanged,
 				...aftermath(store, before, new Set(written.map(({ control }) => control))),
 			};
+			emitCommandChanges(store, held, written, 'set', context.actor);
 			const reasoning =
 				changed.length === 0
 					? 'Every control sent already held its value'
@@ -781,7 +837,7 @@ export function createControlCommands(
 			},
 		],
 
-		async handler(input) {
+		async handler(input, context: CommandContext) {
 			try {
 				store.observeAll(true);
 			} catch (thrown) {
@@ -794,37 +850,42 @@ export function createControlCommands(
 			const skipped: ControlSkip[] = [];
 			const written: Written[] = [];
 			const seen = new Set<string>();
-			for (const entry of input.controls) {
-				const control = store.get(entry.id);
+			store.beginCommand();
+			try {
+				for (const entry of input.controls) {
+					const control = store.get(entry.id);
+					try {
+						if (control !== undefined && written.length > 0) store.observe(control);
+					} catch (thrown) {
+						return readFailureOf(thrown, undo(store, held, written));
+					}
+					const reason = skipReason(control, entry.rev, seen.has(entry.id));
+					seen.add(entry.id);
+					if (reason !== undefined) {
+						skipped.push({ id: entry.id, reason });
+						continue;
+					}
+					const bound = control as BoundControl;
+					const previous = copyValue((bound.copy as ControlState).value);
+					const { value } = bound.remembered as { value: ControlValue };
+					try {
+						bound.handler.write(copyValue(value));
+					} catch (thrown) {
+						const toUndo = movedByFailedWrite(bound, previous)
+							? [...written, { control: bound, previous }]
+							: written;
+						return writeFailure(bound.id, thrown, undo(store, held, toUndo));
+					}
+					written.push({ control: bound, previous });
+				}
+
 				try {
-					if (control !== undefined && written.length > 0) store.observe(control);
+					store.observeAll();
 				} catch (thrown) {
 					return readFailureOf(thrown, undo(store, held, written));
 				}
-				const reason = skipReason(control, entry.rev, seen.has(entry.id));
-				seen.add(entry.id);
-				if (reason !== undefined) {
-					skipped.push({ id: entry.id, reason });
-					continue;
-				}
-				const bound = control as BoundControl;
-				const previous = copyValue((bound.copy as ControlState).value);
-				const { value } = bound.remembered as { value: ControlValue };
-				try {
-					bound.handler.write(copyValue(value));
-				} catch (thrown) {
-					const toUndo = movedByFailedWrite(bound, previous)
-						? [...written, { control: bound, previous }]
-						: written;
-					return writeFailure(bound.id, thrown, undo(store, held, toUndo));
-				}
-				written.push({ control: bound, previous });
-			}
-
-			try {
-				store.observeAll();
-			} catch (thrown) {
-				return readFailureOf(thrown, undo(store, held, written));
+			} finally {
+				store.endCommand();
 			}
 			store.settle();
 			const restored: ControlRestored[] = [];
@@ -838,20 +899,19 @@ export function createControlCommands(
 					rev: control.rev as string,
 				});
 			}
-			return success(
-				{
-					restored,
-					skipped,
-					...aftermath(store, before, new Set(written.map(({ control }) => control))),
-				},
-				{
-					reasoning:
-						restored.length === 0
-							? 'Nothing was put back'
-							: `Put back ${restored.length} of ${input.controls.length} controls`,
-					confidence: 1,
-				}
-			);
+			const data: ControlRestoreResult = {
+				restored,
+				skipped,
+				...aftermath(store, before, new Set(written.map(({ control }) => control))),
+			};
+			emitCommandChanges(store, held, written, 'restore', context.actor);
+			return success(data, {
+				reasoning:
+					restored.length === 0
+						? 'Nothing was put back'
+						: `Put back ${restored.length} of ${input.controls.length} controls`,
+				confidence: 1,
+			});
 		},
 	});
 

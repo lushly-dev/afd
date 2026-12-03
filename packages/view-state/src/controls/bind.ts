@@ -1,0 +1,1057 @@
+/**
+ * @fileoverview Controls binder (`bindControl` and `bindControls`): connects native HTML form
+ * controls (`input`, `textarea`, `select`) and custom elements with a stated contract to a
+ * {@link ControlRegistry}, using the same element-binding core as `bindViewState`.
+ */
+
+import {
+	assertBindableElement,
+	assertPropertyExists,
+	assertSupportedEvent,
+	assertWritableProperty,
+	type BindableContainer,
+	type BindableElement,
+	createDomEvent,
+	createElementBinding,
+	type ElementBinding,
+	readElementProperty,
+	writeElementProperty,
+} from '../element-binding.js';
+import {
+	createConnectionTracker,
+	type DomElementLike,
+	type DomOptionLike,
+	elementIdOrName,
+	inputTypeOf,
+	isElementDisabled,
+	isElementHidden,
+	isElementReadOnly,
+	isElementRequired,
+	isSecretElement,
+	mutationObserverOf,
+	NON_BINDABLE_INPUT_TYPES,
+	parseFiniteLimit,
+	readDescription,
+	readGroupLabel,
+	readMaxLength,
+	readNativeError,
+	readNativeLabel,
+	readSelectChoices,
+	tagOf,
+} from './dom.js';
+import { type ControlRegistry, controlStore } from './registry.js';
+import type {
+	ControlChoice,
+	ControlFormat,
+	ControlHandler,
+	ControlKind,
+	ControlState,
+	ControlValue,
+} from './types.js';
+
+// ─── Public types ────────────────────────────────────────────────────────────
+
+/** Where a custom element's label is read from. */
+export type ControlLabelSource = 'slot' | { property: string } | { attribute: string };
+
+/** Where a custom element's choices are read from. */
+export type ControlChoicesSource =
+	| { property: string; valueKey?: string; labelKey?: string }
+	| {
+			selector: string;
+			valueProperty?: string;
+			valueAttribute?: string;
+			labelProperty?: string;
+			labelAttribute?: string;
+	  };
+
+/** Data contract describing how to bind a custom element with no per-component code. */
+export interface ControlContract {
+	kind: ControlKind;
+	/** Settable property on the element that holds its state (e.g. `'value'`, `'checked'`). */
+	property: string;
+	/** Event name the element emits when a person changes its state (e.g. `'change'`). */
+	event: string;
+	/** Where the control's label is read from. Falls back to ARIA / `labels` / `label` if omitted. */
+	label?: ControlLabelSource;
+	/** Where a `choice` or `choices` custom element's choices are read from. */
+	choices?: ControlChoicesSource;
+	/** Optional property names for metadata, validation, flags and limits. */
+	descriptionProperty?: string;
+	errorProperty?: string;
+	disabledProperty?: string;
+	readOnlyProperty?: string;
+	requiredProperty?: string;
+	minProperty?: string;
+	maxProperty?: string;
+	maxLengthProperty?: string;
+	/** Optional format for `text` controls. */
+	format?: ControlFormat;
+	/** Mark elements matching this contract as secrets (cannot be unmarked). */
+	secret?: boolean;
+}
+
+/** Options for {@link bindControl}. */
+export interface BindControlOptions {
+	/** Control id in the registry. Defaults to the element's `name`, else its `id`. */
+	id?: string;
+	/** Group name reported by `control-list`. */
+	group?: string;
+	/** Explicit label override. */
+	label?: string;
+	/** Explicit description override. */
+	description?: string;
+	/** Bind for reading only: lists as `readOnly` and refuses writes. */
+	readOnly?: boolean;
+	/** Mark as required. */
+	required?: boolean;
+	/** Mark as a secret. Setting `false` never unmarks a password or secret autocomplete field. */
+	secret?: boolean;
+	/** Required for custom elements; omit for native `input`, `textarea` and `select`. */
+	contract?: ControlContract;
+}
+
+/** Information reported when {@link bindControls} skips an element. */
+export interface SkippedControl {
+	element: BindableElement;
+	id?: string;
+	reason: 'no-id' | 'no-label' | 'duplicate-id';
+}
+
+/** Options for {@link bindControls}. */
+export interface BindControlsOptions {
+	/** Screen name passed to `registry.setScreen`. */
+	screen?: string;
+	/** Saving command name passed to `registry.setScreen`. */
+	command?: string;
+	/** Group name assigned to every control bound by this call (or computed per element). */
+	group?: string | ((element: BindableElement) => string | undefined);
+	/** Optional custom-element contracts keyed by lowercase tag name (e.g. `'my-picker'`). */
+	contracts?: Readonly<Record<string, ControlContract>>;
+	/** Called when a control inside the container cannot be bound (missing id, missing label, duplicate id). */
+	onSkip?: (skipped: SkippedControl) => void;
+}
+
+// ─── Validation & helpers ────────────────────────────────────────────────────
+
+const VALID_KINDS = new Set<string>(['text', 'number', 'boolean', 'choice', 'choices']);
+const VALID_FORMATS = new Set<string>(['email', 'date', 'time', 'color']);
+const TEXT_INPUT_FORMATS: Partial<Record<string, ControlFormat>> = {
+	email: 'email',
+	date: 'date',
+	time: 'time',
+	color: 'color',
+};
+
+function warnDev(message: string): void {
+	if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'production') return;
+	console.warn(`[afd-view-state] ${message}`);
+}
+
+function validateContract(element: DomElementLike, contract: ControlContract): void {
+	if (!VALID_KINDS.has(contract.kind)) {
+		throw new Error(`Invalid control kind "${String(contract.kind)}"`);
+	}
+	if (contract.format !== undefined && !VALID_FORMATS.has(contract.format)) {
+		throw new Error(`Invalid control format "${String(contract.format)}"`);
+	}
+	assertWritableProperty(element, contract.property);
+	assertSupportedEvent(element, contract.event);
+	if (
+		typeof contract.label === 'object' &&
+		contract.label !== null &&
+		'property' in contract.label
+	) {
+		assertPropertyExists(element, contract.label.property);
+	}
+	if (contract.choices && 'property' in contract.choices) {
+		assertPropertyExists(element, contract.choices.property);
+	}
+	const optionalProps = [
+		contract.descriptionProperty,
+		contract.errorProperty,
+		contract.disabledProperty,
+		contract.readOnlyProperty,
+		contract.requiredProperty,
+		contract.minProperty,
+		contract.maxProperty,
+		contract.maxLengthProperty,
+	];
+	for (const prop of optionalProps) {
+		if (prop !== undefined) assertPropertyExists(element, prop);
+	}
+}
+
+/** Dispatch `input` and `change` (plus plain `click` for React-tracked checkboxes/radios). */
+function dispatchNativeChange(element: DomElementLike, checkable = false): void {
+	if (checkable && Object.hasOwn(element, 'checked')) {
+		// React installs an own `checked` value-tracker wrapper and routes checkbox/radio onChange
+		// through `click`. A plain `Event('click')` triggers React without re-toggling `checked`.
+		element.dispatchEvent(createDomEvent('click'));
+	}
+	element.dispatchEvent(createDomEvent('input'));
+	element.dispatchEvent(createDomEvent('change'));
+}
+
+function resolveGroupOption(
+	group: BindControlsOptions['group'],
+	element: BindableElement
+): string | undefined {
+	if (typeof group === 'function') return group(element);
+	return group;
+}
+
+// ─── Native control adapters ─────────────────────────────────────────────────
+
+function createNativeSingleHandler(
+	element: DomElementLike,
+	options: BindControlOptions,
+	binding: ElementBinding
+): ControlHandler {
+	const tag = tagOf(element);
+	const type = tag === 'INPUT' ? inputTypeOf(element) : '';
+
+	if (tag === 'INPUT' && NON_BINDABLE_INPUT_TYPES.has(type)) {
+		throw new Error(`Input of type "${type}" cannot be bound as a control`);
+	}
+	if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+		throw new Error(
+			`Element <${tag.toLowerCase() || 'unknown'}> is not a native control; pass a contract option`
+		);
+	}
+
+	const isCheckbox = tag === 'INPUT' && type === 'checkbox';
+	const isNumber = tag === 'INPUT' && (type === 'number' || type === 'range');
+	const isMultiSelect = tag === 'SELECT' && element.multiple === true;
+	const isSingleSelect = tag === 'SELECT' && !isMultiSelect;
+	const format = tag === 'INPUT' ? TEXT_INPUT_FORMATS[type] : undefined;
+
+	const kind: ControlKind = isCheckbox
+		? 'boolean'
+		: isNumber
+			? 'number'
+			: isMultiSelect
+				? 'choices'
+				: isSingleSelect
+					? 'choice'
+					: 'text';
+
+	const readValue = (): ControlValue => {
+		if (isCheckbox) return Boolean(element.checked);
+		if (isNumber) {
+			const raw = String(element.value ?? '');
+			if (raw === '') return '';
+			const num = typeof element.valueAsNumber === 'number' ? element.valueAsNumber : Number(raw);
+			return Number.isFinite(num) ? num : '';
+		}
+		if (isMultiSelect) {
+			const optionsList = element.options ?? element.querySelectorAll?.('option');
+			const selected: string[] = [];
+			if (optionsList) {
+				for (let i = 0; i < optionsList.length; i++) {
+					const opt = optionsList[i] as DomOptionLike | undefined;
+					if (opt?.selected) selected.push(String(opt.value ?? ''));
+				}
+			}
+			return selected;
+		}
+		return String(element.value ?? '');
+	};
+
+	// Latch secret status so toggling `type="password"` to `type="text"` ("Show password") never
+	// unmarks a secret control for the lifetime of this binding.
+	let everSecret = isSecretElement(element) || options.secret === true;
+
+	return {
+		read(): ControlState {
+			const label = options.label ?? readNativeLabel(element);
+			const description = options.description ?? readDescription(element);
+			const error = readNativeError(element);
+			if (isSecretElement(element)) everSecret = true;
+			const secret = everSecret;
+			const state: ControlState = {
+				kind,
+				label,
+				value: readValue(),
+				...(options.group !== undefined ? { group: options.group } : {}),
+				...(description !== undefined ? { description } : {}),
+				...(format !== undefined ? { format } : {}),
+				...(options.required === true || isElementRequired(element) ? { required: true } : {}),
+				...(isElementDisabled(element) ? { disabled: true } : {}),
+				...(options.readOnly === true || isElementReadOnly(element) ? { readOnly: true } : {}),
+				...(isElementHidden(element) ? { hidden: true } : {}),
+				...(secret ? { secret: true } : {}),
+				...(error !== undefined ? { error } : {}),
+			};
+			if (isNumber) {
+				const min = parseFiniteLimit(element.getAttribute?.('min') ?? element.min);
+				const max = parseFiniteLimit(element.getAttribute?.('max') ?? element.max);
+				if (min !== undefined) state.min = min;
+				if (max !== undefined) state.max = max;
+			}
+			if (kind === 'text') {
+				const maxLength = readMaxLength(element);
+				if (maxLength !== undefined) state.maxLength = maxLength;
+			}
+			if (isSingleSelect || isMultiSelect) {
+				state.choices = readSelectChoices(element);
+			}
+			return state;
+		},
+
+		write(value: ControlValue): void {
+			if (isCheckbox) {
+				const next = Boolean(value);
+				binding.write(
+					() => writeElementProperty(element, 'checked', next),
+					() => dispatchNativeChange(element, true)
+				);
+				return;
+			}
+			if (isMultiSelect) {
+				const chosen = new Set(Array.isArray(value) ? value : []);
+				binding.write(
+					() => {
+						const optionsList = element.options ?? element.querySelectorAll?.('option');
+						if (optionsList) {
+							for (let i = 0; i < optionsList.length; i++) {
+								const opt = optionsList[i] as DomOptionLike | undefined;
+								if (opt) opt.selected = chosen.has(String(opt.value ?? ''));
+							}
+						}
+					},
+					() => dispatchNativeChange(element)
+				);
+				return;
+			}
+			const next = value === '' ? '' : String(value);
+			binding.write(
+				() => writeElementProperty(element, 'value', next),
+				() => dispatchNativeChange(element)
+			);
+		},
+	};
+}
+
+// ─── Native radio / checkbox group adapter ───────────────────────────────────
+
+function createNativeGroupBinding(
+	registry: ControlRegistry,
+	id: string,
+	elements: readonly DomElementLike[],
+	kind: 'choice' | 'choices',
+	options: Omit<BindControlOptions, 'id' | 'contract'>
+): () => void {
+	const store = controlStore(registry);
+	const bindings: ElementBinding[] = [];
+	const liveMembers = () => elements.filter((el) => el.isConnected !== false);
+	const activeMembers = () => {
+		const live = liveMembers();
+		return live.length > 0 ? live : elements;
+	};
+
+	let bound: ReturnType<typeof store.register> | undefined;
+	const notifyChange = () => {
+		if (bound === undefined) return;
+		try {
+			store.notifyControl(bound, { kind: 'human' });
+		} catch {
+			// Ignore broken reads during DOM events; commands still report them.
+		}
+	};
+
+	for (const el of elements) {
+		bindings.push(createElementBinding(el, ['input', 'change'], notifyChange));
+	}
+
+	const writeAll = (apply: () => void): void => {
+		const run = (index: number): void => {
+			const binding = bindings[index];
+			if (!binding) {
+				apply();
+				return;
+			}
+			binding.write(() => run(index + 1));
+		};
+		run(0);
+	};
+
+	let everSecret = options.secret === true || elements.some((el) => isSecretElement(el));
+
+	const handler: ControlHandler = {
+		read(): ControlState {
+			const members = activeMembers();
+			const first = members[0] as DomElementLike;
+			const label =
+				options.label ??
+				(readGroupLabel(members) || (members.length === 1 ? readNativeLabel(first) : ''));
+			const description = options.description ?? readDescription(first);
+			if (members.some((el) => isSecretElement(el))) everSecret = true;
+			const secret = everSecret;
+			const choices: ControlChoice[] = members
+				.filter((el) => !isElementDisabled(el))
+				.map((el) => ({
+					value: String(el.value ?? ''),
+					label: readNativeLabel(el) || String(el.value ?? ''),
+				}));
+			const value: ControlValue =
+				kind === 'choice'
+					? String(members.find((el) => Boolean(el.checked))?.value ?? '')
+					: members.filter((el) => Boolean(el.checked)).map((el) => String(el.value ?? ''));
+			const error = members.map((el) => readNativeError(el)).find((msg) => msg !== undefined);
+			return {
+				kind,
+				label,
+				value,
+				choices,
+				...(options.group !== undefined ? { group: options.group } : {}),
+				...(description !== undefined ? { description } : {}),
+				...(options.required === true || members.some((el) => isElementRequired(el))
+					? { required: true }
+					: {}),
+				...(members.every((el) => isElementDisabled(el)) ? { disabled: true } : {}),
+				...(options.readOnly === true || members.every((el) => isElementReadOnly(el))
+					? { readOnly: true }
+					: {}),
+				...(members.every((el) => isElementHidden(el)) ? { hidden: true } : {}),
+				...(secret ? { secret: true } : {}),
+				...(error !== undefined ? { error } : {}),
+			};
+		},
+
+		write(value: ControlValue): void {
+			const members = activeMembers();
+			writeAll(() => {
+				if (kind === 'choice') {
+					const target = String(value);
+					const matched = members.find((el) => String(el.value ?? '') === target);
+					if (matched) {
+						for (const el of members) {
+							if (el !== matched && el.checked) {
+								writeElementProperty(el, 'checked', false);
+							}
+						}
+						writeElementProperty(matched, 'checked', true);
+						dispatchNativeChange(matched, true);
+					} else {
+						// Restoring to empty: clear whichever radio was checked.
+						for (const el of members) {
+							if (el.checked) {
+								writeElementProperty(el, 'checked', false);
+								dispatchNativeChange(el, true);
+							}
+						}
+					}
+				} else {
+					const wanted = new Set(Array.isArray(value) ? value : []);
+					for (const el of members) {
+						if (isElementDisabled(el)) continue;
+						const shouldCheck = wanted.has(String(el.value ?? ''));
+						if (Boolean(el.checked) !== shouldCheck) {
+							writeElementProperty(el, 'checked', shouldCheck);
+							dispatchNativeChange(el, true);
+						}
+					}
+				}
+			});
+		},
+	};
+
+	const isConnected = createConnectionTracker(() => elements);
+	let disposed = false;
+	const disposeListeners = () => {
+		if (disposed) return;
+		disposed = true;
+		for (const binding of bindings) binding.dispose();
+	};
+
+	try {
+		bound = store.register(id, handler, {
+			isConnected,
+			onDisconnect: disposeListeners,
+		});
+		store.observe(bound);
+	} catch (error) {
+		disposeListeners();
+		if (bound !== undefined) store.unregister(id, bound);
+		throw error;
+	}
+
+	const registered = bound;
+	return () => {
+		disposeListeners();
+		store.unregister(id, registered);
+	};
+}
+
+// ─── Custom element adapter ──────────────────────────────────────────────────
+
+function readContractLabel(element: DomElementLike, contract: ControlContract): string {
+	const { label } = contract;
+	if (label === 'slot') return (element.textContent ?? '').trim();
+	if (label && 'property' in label) {
+		const value = readElementProperty(element, label.property);
+		return typeof value === 'string' ? value.trim() : '';
+	}
+	if (label && 'attribute' in label) {
+		return (element.getAttribute?.(label.attribute) ?? '').trim();
+	}
+	const native = readNativeLabel(element);
+	if (native !== '') return native;
+	const propLabel = readElementProperty(element, 'label');
+	if (typeof propLabel === 'string' && propLabel.trim() !== '') return propLabel.trim();
+	return (element.getAttribute?.('label') ?? '').trim();
+}
+
+function readContractChoices(element: DomElementLike, contract: ControlContract): ControlChoice[] {
+	const source = contract.choices;
+	if (!source) return [];
+	if ('property' in source) {
+		const raw = readElementProperty(element, source.property);
+		if (!Array.isArray(raw)) return [];
+		const valueKey = source.valueKey ?? 'value';
+		const labelKey = source.labelKey ?? 'label';
+		const choices: ControlChoice[] = [];
+		for (const item of raw) {
+			if (typeof item !== 'object' || item === null) continue;
+			const record = item as Record<string, unknown>;
+			if (record.disabled === true) continue;
+			const val = record[valueKey];
+			const lab = record[labelKey];
+			if (typeof val === 'string') {
+				choices.push({ value: val, label: typeof lab === 'string' ? lab : val });
+			}
+		}
+		return choices;
+	}
+	const nodes = element.querySelectorAll?.(source.selector);
+	if (!nodes) return [];
+	const choices: ControlChoice[] = [];
+	for (let i = 0; i < nodes.length; i++) {
+		const item = nodes[i];
+		if (!item || isElementDisabled(item)) continue;
+		const valProp = source.valueProperty ?? 'value';
+		const valAttr = source.valueAttribute ?? 'value';
+		const rawVal = readElementProperty(item, valProp) ?? item.getAttribute?.(valAttr);
+		if (rawVal === undefined || rawVal === null) continue;
+		let label = '';
+		if (source.labelProperty) {
+			const v = readElementProperty(item, source.labelProperty);
+			if (typeof v === 'string') label = v.trim();
+		} else if (source.labelAttribute) {
+			label = (item.getAttribute?.(source.labelAttribute) ?? '').trim();
+		} else {
+			label = (item.textContent ?? '').trim();
+		}
+		choices.push({ value: String(rawVal), label: label || String(rawVal) });
+	}
+	return choices;
+}
+
+function createContractHandler(
+	element: DomElementLike,
+	contract: ControlContract,
+	options: BindControlOptions,
+	binding: ElementBinding
+): ControlHandler {
+	const readBoolProp = (prop: string | undefined, fallback: () => boolean): boolean => {
+		if (prop !== undefined) return Boolean(readElementProperty(element, prop));
+		return fallback();
+	};
+
+	const readTextProp = (prop: string | undefined): string | undefined => {
+		if (prop === undefined) return undefined;
+		const raw = readElementProperty(element, prop);
+		return typeof raw === 'string' && raw !== '' ? raw : undefined;
+	};
+
+	let everSecret = isSecretElement(element) || contract.secret === true || options.secret === true;
+
+	return {
+		read(): ControlState {
+			const raw = readElementProperty(element, contract.property);
+			let value: ControlValue;
+			if (contract.kind === 'boolean') {
+				value = Boolean(raw);
+			} else if (contract.kind === 'number') {
+				if (typeof raw === 'number') value = Number.isFinite(raw) ? raw : '';
+				else if (raw === '' || raw === null || raw === undefined) value = '';
+				else {
+					const parsed = Number(raw);
+					value = Number.isFinite(parsed) ? parsed : '';
+				}
+			} else if (contract.kind === 'choices') {
+				value = Array.isArray(raw) ? raw.map((item) => String(item)) : [];
+			} else {
+				value = raw === null || raw === undefined ? '' : String(raw);
+			}
+
+			const label = options.label ?? readContractLabel(element, contract);
+			const description =
+				options.description ??
+				readTextProp(contract.descriptionProperty) ??
+				readDescription(element);
+			const error = readTextProp(contract.errorProperty) ?? readNativeError(element);
+			if (isSecretElement(element)) everSecret = true;
+			const secret = everSecret;
+
+			const state: ControlState = {
+				kind: contract.kind,
+				label,
+				value,
+				...(options.group !== undefined ? { group: options.group } : {}),
+				...(description !== undefined ? { description } : {}),
+				...(contract.format !== undefined ? { format: contract.format } : {}),
+				...(options.required === true ||
+				readBoolProp(contract.requiredProperty, () => isElementRequired(element))
+					? { required: true }
+					: {}),
+				...(readBoolProp(contract.disabledProperty, () => isElementDisabled(element))
+					? { disabled: true }
+					: {}),
+				...(options.readOnly === true ||
+				readBoolProp(contract.readOnlyProperty, () => isElementReadOnly(element))
+					? { readOnly: true }
+					: {}),
+				...(isElementHidden(element) ? { hidden: true } : {}),
+				...(secret ? { secret: true } : {}),
+				...(error !== undefined ? { error } : {}),
+			};
+			if (contract.kind === 'number') {
+				const min = parseFiniteLimit(
+					contract.minProperty !== undefined
+						? readElementProperty(element, contract.minProperty)
+						: (element.getAttribute?.('min') ?? element.min)
+				);
+				const max = parseFiniteLimit(
+					contract.maxProperty !== undefined
+						? readElementProperty(element, contract.maxProperty)
+						: (element.getAttribute?.('max') ?? element.max)
+				);
+				if (min !== undefined) state.min = min;
+				if (max !== undefined) state.max = max;
+			}
+			if (contract.kind === 'text') {
+				const maxLength =
+					contract.maxLengthProperty !== undefined
+						? parseFiniteLimit(readElementProperty(element, contract.maxLengthProperty))
+						: readMaxLength(element);
+				if (maxLength !== undefined && maxLength >= 0) state.maxLength = maxLength;
+			}
+			if (contract.kind === 'choice' || contract.kind === 'choices') {
+				state.choices = readContractChoices(element, contract);
+			}
+			return state;
+		},
+
+		write(value: ControlValue): void {
+			binding.write(
+				() => writeElementProperty(element, contract.property, value),
+				() => {
+					element.dispatchEvent(createDomEvent(contract.event, { [contract.property]: value }));
+				}
+			);
+		},
+	};
+}
+
+// ─── bindControl ─────────────────────────────────────────────────────────────
+
+/**
+ * Bind a single native form control (`input`, `textarea`, `select`), a group of native radio or
+ * checkbox inputs, or a custom element with a stated {@link ControlContract} to `registry`.
+ *
+ * - Validates custom element contracts at bind time (missing or read-only properties, invalid or
+ *   undeclared events fail immediately, not on first write).
+ * - Dispatches the control's change event after programmatic writes while ignoring its own events
+ *   so application listeners see one flow for both a person and an agent.
+ * - Automatically unbinds if a connected element leaves the document.
+ *
+ * @returns An idempotent cleanup function that removes listeners and unregisters the control.
+ */
+export function bindControl(
+	registry: ControlRegistry,
+	element: BindableElement | readonly BindableElement[],
+	options: BindControlOptions = {}
+): () => void {
+	const store = controlStore(registry);
+
+	// Radio or checkbox group passed as an array.
+	if (Array.isArray(element)) {
+		if (element.length === 0) throw new Error('bindControl requires at least one element');
+		const members = element as readonly DomElementLike[];
+		for (const member of members) assertBindableElement(member);
+		const first = members[0] as DomElementLike;
+		const type = inputTypeOf(first);
+		if (tagOf(first) !== 'INPUT' || (type !== 'radio' && type !== 'checkbox')) {
+			throw new Error('bindControl only accepts an array of radio or checkbox inputs');
+		}
+		for (const member of members) {
+			if (tagOf(member) !== 'INPUT' || inputTypeOf(member) !== type) {
+				throw new Error('Every element in a bound group must be the same input type');
+			}
+		}
+		const id = options.id ?? elementIdOrName(first);
+		if (id === '') throw new Error('A bound control needs an id, or a name/id attribute');
+		const label = options.label ?? readGroupLabel(members);
+		if (label === '') {
+			throw new Error(
+				`Control "${id}" has no label; add a <fieldset><legend>, aria-label or options.label`
+			);
+		}
+		return createNativeGroupBinding(
+			registry,
+			id,
+			members,
+			type === 'radio' ? 'choice' : 'choices',
+			options
+		);
+	}
+
+	const el = element as DomElementLike;
+	assertBindableElement(el);
+
+	const id = options.id ?? elementIdOrName(el);
+	if (id === '') throw new Error('A bound control needs an id, or a name/id attribute');
+
+	const { contract } = options;
+	if (contract !== undefined) {
+		validateContract(el, contract);
+	} else if (tagOf(el) === 'INPUT' && inputTypeOf(el) === 'radio') {
+		const label = options.label ?? (readGroupLabel([el]) || readNativeLabel(el));
+		if (label === '') {
+			throw new Error(
+				`Control "${id}" has no label; add a <label>, <legend>, aria-label or options.label`
+			);
+		}
+		return createNativeGroupBinding(registry, id, [el], 'choice', { ...options, label });
+	}
+
+	let bound: ReturnType<typeof store.register> | undefined;
+	const events = contract !== undefined ? [contract.event] : ['input', 'change'];
+	const binding = createElementBinding(el, events, () => {
+		if (bound === undefined) return;
+		try {
+			store.notifyControl(bound, { kind: 'human' });
+		} catch {
+			// Ignore broken reads during DOM events; commands still report them.
+		}
+	});
+
+	let handler: ControlHandler;
+	try {
+		handler =
+			contract !== undefined
+				? createContractHandler(el, contract, options, binding)
+				: createNativeSingleHandler(el, options, binding);
+	} catch (error) {
+		binding.dispose();
+		throw error;
+	}
+
+	const initialLabel =
+		options.label ??
+		(contract !== undefined ? readContractLabel(el, contract) : readNativeLabel(el));
+	if (initialLabel === '') {
+		binding.dispose();
+		throw new Error(`Control "${id}" has no label; add a <label>, aria-label or options.label`);
+	}
+
+	const isConnected = createConnectionTracker(() => [el]);
+	let disposed = false;
+	const disposeListeners = () => {
+		if (disposed) return;
+		disposed = true;
+		binding.dispose();
+	};
+
+	try {
+		bound = store.register(id, handler, {
+			isConnected,
+			onDisconnect: disposeListeners,
+		});
+		store.observe(bound);
+	} catch (error) {
+		disposeListeners();
+		if (bound !== undefined) store.unregister(id, bound);
+		throw error;
+	}
+
+	const registered = bound;
+	return () => {
+		disposeListeners();
+		store.unregister(id, registered);
+	};
+}
+
+// ─── bindControls ────────────────────────────────────────────────────────────
+
+/**
+ * Bind every bindable native control (`input`, `textarea`, `select`) — and any custom element
+ * matching `options.contracts` — inside `container` to `registry`.
+ *
+ * - Sets `registry.setScreen(...)` when `screen` or `command` is provided.
+ * - Names each control by its `name`, else its `id`.
+ * - Groups radio buttons sharing a `name` into one `choice` control, checkboxes sharing a `name`
+ *   into one `choices` control, and binds a single checkbox as a `boolean`.
+ * - Skips controls with no id, no label, or a duplicate id (warning in development and calling
+ *   `options.onSkip`).
+ * - Watches DOM mutations on `container` when `MutationObserver` is available so controls removed
+ *   from the document are unbound immediately and newly mounted controls inside `container` are
+ *   bound automatically.
+ *
+ * @returns An idempotent cleanup function that unbinds every control bound by this call.
+ */
+export function bindControls(
+	registry: ControlRegistry,
+	container: BindableContainer,
+	options: BindControlsOptions = {}
+): () => void {
+	if (
+		typeof container !== 'object' ||
+		container === null ||
+		typeof container.querySelectorAll !== 'function'
+	) {
+		throw new TypeError('bindControls requires a container with querySelectorAll');
+	}
+	if (options.screen !== undefined || options.command !== undefined) {
+		registry.setScreen({
+			...(options.screen !== undefined ? { name: options.screen } : {}),
+			...(options.command !== undefined ? { command: options.command } : {}),
+		});
+	}
+
+	const contractsByTag = new Map<string, ControlContract>();
+	if (options.contracts) {
+		for (const [tag, contract] of Object.entries(options.contracts)) {
+			contractsByTag.set(tag.toLowerCase(), contract);
+		}
+	}
+
+	const selectorParts = ['input', 'textarea', 'select', ...contractsByTag.keys()];
+	const selector = selectorParts.join(', ');
+
+	const boundElements = new WeakSet<object>();
+	const detachedElements = new WeakSet<object>();
+	const reportedSkips = new WeakMap<object, SkippedControl['reason']>();
+	const activeUnbinds = new Map<
+		string,
+		{ elements: readonly DomElementLike[]; isConnected: () => boolean; unbind: () => void }
+	>();
+
+	const releaseEntry = (id: string, markDetached = false): void => {
+		const entry = activeUnbinds.get(id);
+		if (!entry) return;
+		entry.unbind();
+		for (const el of entry.elements) {
+			boundElements.delete(el);
+			if (markDetached) detachedElements.add(el);
+		}
+		activeUnbinds.delete(id);
+	};
+
+	const recordBound = (
+		id: string,
+		elements: readonly DomElementLike[],
+		unbind: () => void
+	): void => {
+		for (const el of elements) {
+			boundElements.add(el);
+			detachedElements.delete(el);
+			reportedSkips.delete(el);
+		}
+		activeUnbinds.set(id, {
+			elements,
+			isConnected: createConnectionTracker(() => elements),
+			unbind,
+		});
+	};
+
+	const reportSkip = (skipped: SkippedControl): void => {
+		if (reportedSkips.get(skipped.element) === skipped.reason) return;
+		reportedSkips.set(skipped.element, skipped.reason);
+		options.onSkip?.(skipped);
+		const detail =
+			skipped.reason === 'no-id'
+				? 'has neither a name nor an id'
+				: skipped.reason === 'no-label'
+					? `"${skipped.id}" has no label`
+					: `"${skipped.id}" is already bound`;
+		warnDev(`Skipped control in bindControls: ${detail}`);
+	};
+
+	const scan = (tolerateErrors: boolean): void => {
+		const nodes = container.querySelectorAll(selector);
+		const pending: DomElementLike[] = [];
+		for (let i = 0; i < nodes.length; i++) {
+			const el = nodes[i] as DomElementLike | undefined;
+			if (!el || boundElements.has(el)) continue;
+			if (detachedElements.has(el) && el.isConnected === false) continue;
+			const tag = tagOf(el);
+			if (tag === 'INPUT' && NON_BINDABLE_INPUT_TYPES.has(inputTypeOf(el))) continue;
+			pending.push(el);
+		}
+
+		// Group radio inputs and multi-checkbox inputs that share a non-empty `name`.
+		const radiosByName = new Map<string, DomElementLike[]>();
+		const checkboxesByName = new Map<string, DomElementLike[]>();
+		for (const el of pending) {
+			if (tagOf(el) !== 'INPUT') continue;
+			const type = inputTypeOf(el);
+			const name = (typeof el.name === 'string' && el.name) || el.getAttribute?.('name') || '';
+			if (name === '') continue;
+			if (type === 'radio') {
+				const list = radiosByName.get(name) ?? [];
+				list.push(el);
+				radiosByName.set(name, list);
+			} else if (type === 'checkbox') {
+				const list = checkboxesByName.get(name) ?? [];
+				list.push(el);
+				checkboxesByName.set(name, list);
+			}
+		}
+
+		const runBind = (bindFn: () => void): void => {
+			if (!tolerateErrors) {
+				bindFn();
+				return;
+			}
+			try {
+				bindFn();
+			} catch (error) {
+				warnDev(
+					`Skipped control added to bindControls: ${error instanceof Error ? error.message : String(error)}`
+				);
+			}
+		};
+
+		const handled = new Set<DomElementLike>();
+		for (const el of pending) {
+			if (handled.has(el)) continue;
+			const tag = tagOf(el);
+			const lowerTag = tag.toLowerCase();
+			const contract = contractsByTag.get(lowerTag);
+
+			if (!contract && tag === 'INPUT') {
+				const type = inputTypeOf(el);
+				const name = (typeof el.name === 'string' && el.name) || el.getAttribute?.('name') || '';
+				if (type === 'radio' && name !== '') {
+					const groupMembers = radiosByName.get(name) ?? [el];
+					for (const member of groupMembers) handled.add(member);
+					if (registry.has(name)) {
+						reportSkip({ element: el, id: name, reason: 'duplicate-id' });
+						continue;
+					}
+					const groupLabel =
+						readGroupLabel(groupMembers) || (groupMembers.length === 1 ? readNativeLabel(el) : '');
+					if (groupLabel === '') {
+						reportSkip({ element: el, id: name, reason: 'no-label' });
+						continue;
+					}
+					const group = resolveGroupOption(options.group, el);
+					runBind(() => {
+						const unbind = bindControl(registry, groupMembers, {
+							id: name,
+							label: groupLabel,
+							...(group !== undefined ? { group } : {}),
+						});
+						recordBound(name, groupMembers, unbind);
+					});
+					continue;
+				}
+				if (type === 'checkbox' && name !== '') {
+					const groupMembers = checkboxesByName.get(name);
+					if (groupMembers && groupMembers.length > 1) {
+						for (const member of groupMembers) handled.add(member);
+						if (registry.has(name)) {
+							reportSkip({ element: el, id: name, reason: 'duplicate-id' });
+							continue;
+						}
+						const groupLabel = readGroupLabel(groupMembers);
+						if (groupLabel === '') {
+							reportSkip({ element: el, id: name, reason: 'no-label' });
+							continue;
+						}
+						const group = resolveGroupOption(options.group, el);
+						runBind(() => {
+							const unbind = bindControl(registry, groupMembers, {
+								id: name,
+								label: groupLabel,
+								...(group !== undefined ? { group } : {}),
+							});
+							recordBound(name, groupMembers, unbind);
+						});
+						continue;
+					}
+				}
+			}
+
+			handled.add(el);
+			const id = elementIdOrName(el);
+			if (id === '') {
+				reportSkip({ element: el, reason: 'no-id' });
+				continue;
+			}
+			if (registry.has(id)) {
+				reportSkip({ element: el, id, reason: 'duplicate-id' });
+				continue;
+			}
+			const label = contract
+				? readContractLabel(el, contract)
+				: tag === 'INPUT' && inputTypeOf(el) === 'radio'
+					? readGroupLabel([el]) || readNativeLabel(el)
+					: readNativeLabel(el);
+			if (label === '') {
+				reportSkip({ element: el, id, reason: 'no-label' });
+				continue;
+			}
+			const group = resolveGroupOption(options.group, el);
+			runBind(() => {
+				const unbind = bindControl(registry, el, {
+					id,
+					...(group !== undefined ? { group } : {}),
+					...(contract !== undefined ? { contract } : {}),
+				});
+				recordBound(id, [el], unbind);
+			});
+		}
+	};
+
+	const pruneDisconnected = (): void => {
+		for (const [id, entry] of [...activeUnbinds.entries()]) {
+			if (!entry.isConnected()) {
+				releaseEntry(id, true);
+			}
+		}
+	};
+
+	try {
+		scan(false);
+	} catch (error) {
+		for (const id of [...activeUnbinds.keys()]) {
+			releaseEntry(id);
+		}
+		throw error;
+	}
+
+	let observer: { disconnect(): void } | undefined;
+	const ObserverCtor = mutationObserverOf(container);
+	if (ObserverCtor !== undefined) {
+		const instance = new ObserverCtor(() => {
+			pruneDisconnected();
+			scan(true);
+		});
+		instance.observe(container, { childList: true, subtree: true });
+		observer = instance;
+	}
+
+	let disposed = false;
+	return () => {
+		if (disposed) return;
+		disposed = true;
+		observer?.disconnect();
+		for (const id of [...activeUnbinds.keys()]) {
+			releaseEntry(id);
+		}
+	};
+}

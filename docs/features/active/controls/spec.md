@@ -137,8 +137,11 @@ they are not part of the package's surface.
   `retryable: false`, recovery `{ kind: 'stop' }`. If the command had already written, what it
   wrote is written back first, as [5.3](#53-writing) does for a `write` that throws.
 - **What is not a state.** A state is an object whose `kind` is one of the five, whose `label`
-  is text, whose `value` is text, a number, true or false, or a list of text, and whose other
-  fields, where it has them, are of the types in [section 2](#2-types).
+  is text, whose `value` is text, a finite number, true or false, or a list of text, and whose
+  other fields, where it has them, are of the types in [section 2](#2-types) (`min`, `max` and
+  `maxLength` must be finite numbers; non-finite readings such as `NaN` or `Infinity` are
+  refused so JSON output never turns them into `null`, and an empty native number input reads as
+  `""`).
   A list with a gap in it is not a list of text or of choices. A flag it has, other than
   `undefined`, that is neither true nor false is not read as false, which could show a secret.
   A `read` that returns no object fails with `<id> could not be read: its handler read no state`.
@@ -431,12 +434,10 @@ Where this document changes or adds to the proposal, and what it leaves.
   replays these commands reports their results as different. Whether a journal skips them is
   still open (the proposal's section 9); this phase adds nothing to a journal.
 
-**Not this phase's,** and still open where the proposal's section 9 says so: the registry's
-notice of a change and how it tells a restore from a fill, which are phase B's with the
-binder; what a write waits for beyond a handler's return; a `rev` in that notice for a
-person's undo; a control the fill moved without writing it; `pattern`; a mark for "read, and
-not write"; repeated rows; and whether `control-choices` should carry a verb, which this
-phase leaves as it is.
+**Not this phase's,** and still open where the proposal's section 9 says so: what a write waits
+for beyond a handler's return; a control the fill moved without writing it; `pattern`; a mark
+for "read, and not write"; repeated rows; and whether `control-choices` should carry a verb,
+which this phase leaves as it is.
 
 ## 10. Tests and exit
 
@@ -513,4 +514,47 @@ phase leaves as it is.
 - a page that ends at the budget holds every control that fits;
 - a `rev` is never issued twice across ten thousand changes.
 
-Not in this phase: the binder, any DOM, the registry's notice, a component's contract.
+Not in phase A: the binder, any DOM, the registry's notice, a component's contract.
+
+## 11. Phase B: change notices, native and custom binders, and `bindViewState`
+
+Added in [#2488](https://github.com/lushly-dev/afd/issues/2488):
+
+- **Change notices (`ControlRegistry.onChange` and `notify`).** `onChange(listener)` returns an
+  unsubscribe function and delivers a fresh copy of
+  `{ id, value, previous, rev, actor?, source }` for each non-secret value change:
+  - `source: 'set'` — after a successful `control-set`, for each reportable written control and
+    each non-written reportable control whose value changed (`!sameValue(previous, value)`),
+    carrying `context.actor`. Rolled-back calls emit nothing.
+  - `source: 'restore'` — after a successful `control-restore`, carrying `context.actor`. Using
+    `source` rather than `actor` lets a screen clear an agent-fill highlight even when an agent
+    restores its own fill.
+  - `source: 'control'` — when a bound DOM control fires its change event or `registry.notify(id, actor)`
+    is called (defaulting `actor` to `{ kind: 'human' }`). Ignored while `control-set` or
+    `control-restore` is executing (`commandDepth > 0`) so cascading writes never emit premature
+    or misattributed notices. Silent script writes that emit no event still issue a new `rev` on
+    the next observation without emitting `onChange`.
+  - **Secrets never emit notices.** No notice is emitted if the control is a secret before or
+    after the change. For DOM-bound controls, secret status is latched for the lifetime of the
+    binding so toggling `type="password"` to `type="text"` ("Show password") cannot unmark it.
+- **Native and custom binders (`bindControl`, `bindControls`).** Exported from
+  `@lushly-dev/afd-view-state/controls` over a shared element-binding core
+  (`src/element-binding.ts`) with no DOM `lib` required in emitted declarations:
+  - Native `input`, `textarea`, and `select` elements write via native HTML prototype setters
+    (bypassing framework own-property value trackers such as React's) and dispatch bubbling
+    `input`/`change` (plus plain `click` on React-tracked checkboxes/radios) while suppressing
+    their own listeners.
+  - Empty native `number`/`range` inputs read as `""` (reported in `missing` when `required`
+    and restorable to `""`); non-finite numbers are refused as `INTERNAL_ERROR`.
+  - `bindControls` skips `type=hidden`, `file`, `submit`, `reset`, `button`, `image`, unlabeled,
+    nameless, and duplicate controls (reporting each skip once per element via `onSkip` and
+    `console.warn` in dev), rolls back on initial bind failure, unbinds elements that leave the
+    document, and re-binds elements that are later re-attached or newly mounted.
+  - Custom elements take a data `ControlContract` (`kind`, `property`, `event`, optional
+    `label`/`choices`/flag/limit properties). Missing or read-only properties fail at bind time;
+    event names are validated for well-formedness and checked against `events`/`observedEvents`
+    when the element or its constructor declares one.
+- **View-state binder (`bindViewState`, `ViewStateRegistry.notify`).** Exported from
+  `@lushly-dev/afd-view-state` on the same element-binding core, supporting single or multiple
+  settable properties, `get`/`set`/`replace` (with cloned initial defaults), feedback-loop
+  suppression, persistence scheduling via `notify(id)`, and idempotent teardown.
