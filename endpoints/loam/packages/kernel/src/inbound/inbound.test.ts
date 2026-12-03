@@ -11,6 +11,7 @@ import { INTERNAL_COMMANDS } from '../commands.js';
 import { HUMAN_COMMANDS } from '../identity/identity-commands.js';
 import { OWNER_COMMANDS } from '../identity/member-commands.js';
 import { PERSON_SESSION } from '../identity/person-session.js';
+import { AGENT_PUSH_RATE } from '../overlays/push-rate.js';
 import {
 	createScopedWorkspace,
 	DUAL_DEFINITION,
@@ -21,6 +22,7 @@ import {
 	SOLO_MANIFEST,
 	scopedPackages,
 } from '../scope/fixtures.js';
+import { PENDING_LIMIT, PERSON_LIMIT } from '../settings/confirmation-parts.js';
 import { createFixturePorts } from '../testing-probe.js';
 import {
 	createInboundDispatcher,
@@ -28,6 +30,7 @@ import {
 	INBOUND_AGENT,
 	INBOUND_PROTOCOL_VERSION,
 	type InboundDispatcherV1,
+	inboundAgent,
 } from './index.js';
 
 const made: ScopedWorkspace[] = [];
@@ -96,10 +99,12 @@ async function callTool(
 	inbound: InboundDispatcherV1,
 	name: string,
 	args: Record<string, unknown> = {},
-	meta?: Record<string, unknown>
+	meta?: Record<string, unknown>,
+	client?: unknown
 ) {
 	const answer = (await inbound.handle(
-		request('tools/call', { name, arguments: args, ...(meta ? { _meta: meta } : {}) })
+		request('tools/call', { name, arguments: args, ...(meta ? { _meta: meta } : {}) }),
+		client
 	)) as unknown as ToolAnswer;
 	return answer.result;
 }
@@ -263,6 +268,119 @@ describe('the dispatcher (10.8)', () => {
 		const { inbound: acting } = await open({ agentsAct: true });
 		const put = await callTool(acting, 'solo-put', { key: 'k', value: 'v' });
 		expect(put.structuredContent?.error?.code).toBe('CONFIRMATION_PENDING');
+	});
+
+	it('names the actor for a client the host issued, and refuses any other, never as the shared one (#3574)', async () => {
+		expect(inboundAgent(undefined)).toBe('loam-inbound');
+		expect(inboundAgent('claude-code')).toBe('loam-inbound-claude-code');
+		expect(inboundAgent('a'.repeat(48))).toHaveLength(61);
+		const { inbound, journal } = await open({ agentsAct: true });
+		const before = (await journalOf(journal)).length;
+		for (const client of ['', null, 7, 'Claude', '-a', 'a b', 'a'.repeat(49)]) {
+			expect(inboundAgent(client)).toBeUndefined();
+			expect(
+				await inbound.handle(
+					request('tools/call', { name: 'project-create', arguments: { name: 'No' } }),
+					client
+				)
+			).toMatchObject({ id: next, error: { code: -32600 } });
+		}
+		expect((await journalOf(journal)).slice(before)).toEqual([]);
+	});
+
+	it('refuses a name with a `-` at its end or two together, which the host never makes (#3574)', () => {
+		expect(['a-', 'a--b', 'a-b'].map(inboundAgent)).toEqual([
+			undefined,
+			undefined,
+			'loam-inbound-a-b',
+		]);
+	});
+
+	it('runs a named client as itself through the meta-tools too, whatever _meta claims (#3574)', async () => {
+		const { inbound, journal } = await open({ agentsAct: true });
+		const create = (name: string) => ({ command: 'project-create', input: { name } });
+		const claims = { inboundAgent: 'loam-inbound-other', 'dev.loam/inboundAgent': 'x' };
+		for (const [name, args] of [
+			['project-create', { name: 'Plain' }],
+			['afd-call', create('Called')],
+			['afd-batch', { commands: [create('Batched')] }],
+			['afd-pipe', { steps: [create('Piped')] }],
+		] as const)
+			expect((await callTool(inbound, name, args, claims, 'one')).isError, name).toBe(false);
+		const actors = (await journalOf(journal))
+			.filter((each) => each.command === 'project-create')
+			.map((each) => each.actor?.id);
+		expect(actors.slice(-4)).toEqual(Array(4).fill('loam-inbound-one'));
+	});
+
+	it('keeps each client’s confirmations, limit and decline window its own (6.1, #3574)', async () => {
+		const { inbound, kernel } = await open();
+		const ask = async (client: string | undefined, name: string) =>
+			(await callTool(inbound, 'project-create', { name }, undefined, client)).structuredContent
+				?.error;
+		const idOf = (error: { details?: unknown } | undefined) =>
+			(error?.details as { notification: string } | undefined)?.notification as string;
+		const reads = async (client: string | undefined, notification: string) =>
+			(await callTool(inbound, 'confirmation-get', { notification }, undefined, client))
+				.structuredContent?.success;
+		// The same question from two clients is two confirmations, each its raiser's to read and withdraw.
+		const one = idOf(await ask('one', 'Same'));
+		const two = idOf(await ask('two', 'Same'));
+		const shared = idOf(await ask(undefined, 'Same'));
+		expect(new Set([one, two, shared]).size).toBe(3);
+		for (const [client, own] of [
+			['one', one],
+			['two', two],
+			[undefined, shared],
+		] as const)
+			for (const id of [one, two, shared])
+				expect(await reads(client, id), `${client} ${id === own}`).toBe(id === own);
+		const taken = await callTool(
+			inbound,
+			'confirmation-withdraw',
+			{ notification: one },
+			undefined,
+			'two'
+		);
+		expect(taken.structuredContent?.error?.code).toBe('NOTIFICATION_NOT_FOUND');
+		// A decline holds for the client that asked, across its connections, which carry the same name; not for another.
+		expect(
+			(await kernel.call('notification-act', { notification: one, answer: 'decline' })).success
+		).toBe(true);
+		expect((await ask('one', 'Same'))?.code).toBe('CONFIRMATION_DECLINED');
+		expect(idOf(await ask('two', 'Same'))).toBe(two);
+		// Five pending fill one client's limit and no other's.
+		for (let index = 0; index < 4; index++)
+			expect((await ask('two', `Two ${index}`))?.code).toBe('CONFIRMATION_PENDING');
+		expect((await ask('two', 'Two more'))?.code).toBe('RATE_LIMITED');
+		expect((await ask('three', 'Three'))?.code).toBe('CONFIRMATION_PENDING');
+	});
+
+	it('bounds every client’s confirmations together, so a new name adds no room (#3574)', async () => {
+		const { inbound } = await open();
+		const ask = async (client: string, name: string) =>
+			(await callTool(inbound, 'project-create', { name }, undefined, client)).structuredContent
+				?.error?.code;
+		for (let index = 0; index < PERSON_LIMIT; index++)
+			expect(await ask(`c${Math.floor(index / PENDING_LIMIT)}`, `P ${index}`)).toBe(
+				'CONFIRMATION_PENDING'
+			);
+		expect(await ask('fresh', 'One more')).toBe('RATE_LIMITED');
+	});
+
+	it('counts every client’s toasts in one bucket, so a new name adds none (#3574)', async () => {
+		const { kernel } = await open({ agentsAct: true });
+		const toast = async (agent: string) =>
+			(await kernel.agent.call('toast-show', { message: 'Hi' }, { agent })).error?.code;
+		for (let index = 0; index < AGENT_PUSH_RATE; index++)
+			expect(await toast(`loam-inbound-c${index}`)).toBeUndefined();
+		expect(await toast('loam-inbound-fresh')).toBe('RATE_LIMITED');
+		const notice = await kernel.agent.call(
+			'notification-push',
+			{ title: 'Hi' },
+			{ agent: 'loam-inbound-other' }
+		);
+		expect(notice.error?.code).toBe('RATE_LIMITED');
 	});
 
 	it('marks a pipeline with a failed step as an error, as AFD’s router does', async () => {

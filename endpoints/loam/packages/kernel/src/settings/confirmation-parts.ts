@@ -43,7 +43,9 @@ export const ID = /^s?ntf_[a-z0-9]{16}$/;
 /**
  * Who a caller is to its confirmations (R1), each in a namespace of its own (step 6's second round, 5), so an instance
  * named `person` or `agents` is never the shell's or an agent's: `app:<instance>`, the agent interface's `agents:<person>`
- * or `copilot:<person>`, or `person` for a person's own gesture.
+ * or `copilot:<person>`, or `person` for a person's own gesture. A named client of the desktop's inbound endpoint has
+ * one of its own, `agents:<person>:loam-inbound-<client>` (phase 6's 10.8, #3574), from `confirmationOpener`, which
+ * gives the opener here.
  */
 export const bucketOf = (opener: Opener): string | undefined =>
 	opener.kind === 'app'

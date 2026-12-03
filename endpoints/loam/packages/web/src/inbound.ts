@@ -3,10 +3,11 @@
  * only the desktop loads, once stage B has: never in first paint, and never in a browser.
  *
  * The Rust host passes each message its loopback endpoint accepted as a `loam:inbound` DOM event, `{ id, message }` for
- * a request and `{ message }` for a notification. The kernel's inbound dispatcher answers it, and the answer goes back
+ * a request and `{ message }` for a notification, each with `client` when the request's session names one. The kernel's inbound dispatcher answers it, and the answer goes back
  * through the fourth IPC command, `inbound_reply { id, message }`. Once the dispatcher is ready, `inbound_reply
  * { ready: true }` tells the host to stop answering `503`. The message is untrusted data: it reaches the kernel only as
- * a JSON-RPC message the dispatcher parses, and its calls run on the agent interface as `loam-inbound`.
+ * a JSON-RPC message the dispatcher parses, and its calls run on the agent interface as `loam-inbound`,
+ * or as `loam-inbound-<client>`.
  */
 
 import type { KernelParts } from '@lushly-dev/loam-kernel';
@@ -46,9 +47,13 @@ export async function startInbound(
 	const reply = (id: number, message: InboundResponseV1) =>
 		invoke('inbound_reply', { id, message });
 	const listener = (event: Event) => {
-		const detail = (event as CustomEvent<unknown>).detail as { id?: unknown; message?: unknown };
+		const detail = (event as CustomEvent<unknown>).detail as {
+			id?: unknown;
+			message?: unknown;
+			client?: unknown;
+		};
 		if (typeof detail !== 'object' || detail === null) return;
-		const { id, message } = detail;
+		const { id, message, client } = detail;
 		// The host's own id, never the client's: an integer it issued, which it checks again.
 		const issued = Number.isSafeInteger(id) && (id as number) > 0 ? (id as number) : undefined;
 		const requestId = (message as { id?: unknown } | null)?.id;
@@ -58,7 +63,7 @@ export async function startInbound(
 			error: { code, message: words },
 		});
 		void dispatcher
-			.handle(message)
+			.handle(message, client)
 			.catch((error: unknown) => {
 				report(error);
 				// A request is always answered, never left to the host's 60 s.

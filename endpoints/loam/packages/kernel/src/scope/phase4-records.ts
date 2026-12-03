@@ -98,7 +98,8 @@ export type StoredConfirmation = NotificationV1 & {
 	ciface: 'palette' | 'agent' | 'apps' | 'mcp';
 	/**
 	 * Who raised it, as the kernel tells callers apart (the trust review's R1): an app's instance, or the agent
-	 * interface's bucket, one per person (the copilot apart), since an agent's name is the caller's own choice. The key,
+	 * interface's bucket, one per person (the copilot and each named inbound client apart), since an agent's name is the
+	 * caller's own choice. The key,
 	 * the limits and who reads or withdraws it go by it; `source` and `confirmation.caller` only say who asked.
 	 */
 	cbucket: string;
