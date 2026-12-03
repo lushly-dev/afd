@@ -4,6 +4,8 @@
 //! - [`atomic`]: write-through atomic file replacement (`MoveFileExW` with
 //!   `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`) and non-mutating `FlushFileBuffers`
 //!   metadata flush (D240).
+//! - [`delete`]: handle-bound deletion (`SetFileInformationByHandle(FileDispositionInfo)`) so
+//!   cleanup removes the exact verified file or empty directory handle rather than a pathname.
 //! - [`file_id`]: `(volume_serial_number, file_index)` of an open file handle, analogous to POSIX
 //!   `(st_dev, st_ino)` for detecting atomic stream replacements on NTFS.
 //! - [`security`]: a file's or directory's owner and discretionary ACL, read from an open handle
@@ -16,6 +18,8 @@
 
 #[cfg(windows)]
 pub mod atomic;
+#[cfg(windows)]
+pub mod delete;
 #[cfg(windows)]
 pub mod file_id;
 #[cfg(windows)]

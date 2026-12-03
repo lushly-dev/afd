@@ -257,6 +257,8 @@ impl PgConnectConfig {
     }
 
     /// Trust ONLY the root certificates in `ca_file`, never the platform's roots (section 2.1/4.2).
+    /// Pools cache the validated TLS config; changes to `ca_file` or the platform trust store take
+    /// effect only after the pool is rebuilt or the process restarts.
     #[must_use]
     pub fn with_ca_file(mut self, ca_file: impl Into<PathBuf>) -> Self {
         self.ca_file = Some(ca_file.into());
@@ -420,18 +422,19 @@ impl PgConnectConfig {
 }
 
 /// Build a strict TLS 1.2/1.3 `rustls::ClientConfig` on the explicit `aws-lc-rs` provider
-/// enforcing `verify-full` certificate and hostname/IP verification (section 4.2).
+/// enforcing `verify-full` certificate and hostname/IP verification (section 4.2). Pools cache the
+/// resulting config, so `ca_file` or trust-store changes require a pool rebuild or process restart.
 fn build_rustls_config(ca_file: Option<&Path>) -> Result<ClientConfig, StoreError> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|error| StoreError::Invalid(format!("cannot configure TLS versions: {error}")))?;
-    if let Some(path) = ca_file {
+    let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = if let Some(path) = ca_file
+    {
         let mut roots = RootCertStore::empty();
         let iter = CertificateDer::pem_file_iter(path).map_err(|error| {
             StoreError::Invalid(format!("cannot read ca_file {}: {error}", path.display()))
         })?;
-        let mut count = 0usize;
         for cert in iter {
             let der = cert.map_err(|error| {
                 StoreError::Invalid(format!(
@@ -445,32 +448,32 @@ fn build_rustls_config(ca_file: Option<&Path>) -> Result<ClientConfig, StoreErro
                     path.display()
                 ))
             })?;
-            count += 1;
         }
-        if count == 0 {
+        if roots.is_empty() {
             return Err(StoreError::Invalid(format!(
                 "ca_file {} contains no certificates",
                 path.display()
             )));
         }
-        let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
             .build()
             .map_err(|error| {
                 StoreError::Invalid(format!("cannot build TLS certificate verifier: {error}"))
-            })?;
-        Ok(builder
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth())
+            })?
     } else {
-        let verifier = rustls_platform_verifier::Verifier::new(provider).map_err(|error| {
-            StoreError::Invalid(format!("cannot build platform TLS verifier: {error}"))
-        })?;
-        Ok(builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(verifier))
-            .with_no_client_auth())
-    }
+        Arc::new(
+            rustls_platform_verifier::Verifier::new(provider).map_err(|error| {
+                StoreError::Invalid(format!("cannot build platform TLS verifier: {error}"))
+            })?,
+        )
+    };
+    let mut cfg = builder
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    // Disable TLS session resumption so every reconnect on a cached pool config does a full verified handshake.
+    cfg.resumption = rustls::client::Resumption::disabled();
+    Ok(cfg)
 }
 
 /// Per-physical-connection authority verifier invoked once inside [`PgConnectionManager::create`]
@@ -484,8 +487,11 @@ pub type ConnectionAuthorityCheck = Arc<
         + Sync,
 >;
 
-/// Custom `deadpool` manager creating connections via [`connect_raw_client`] and running an
-/// optional per-physical-connection authority fence check before first use.
+/// Custom `deadpool` manager creating connections via [`connect_raw_client`] (preserving TLS
+/// `verify-full`, SCRAM channel binding, Unix socket `SocketAuthGuard`, and exact socket
+/// `peer_ip`) and running an optional per-physical-connection authority fence check before first
+/// use, with zero per-query recycle overhead (`!client.is_closed()`). Caches `rustls_cfg` per pool,
+/// so `ca_file` or trust-store changes take effect only after a pool rebuild or process restart.
 pub struct PgConnectionManager {
     config: PgConnectConfig,
     rustls_cfg: Option<rustls::ClientConfig>,
@@ -1444,55 +1450,40 @@ mod tests {
         assert!(check_server_support(&make(20), (2026, 11, 30)).is_err());
     }
 
+    fn random_test_pw() -> String {
+        let mut buf = [0u8; 8];
+        crate::fill_random(&mut buf).expect("rng");
+        crate::encode_hex(&buf)
+    }
+
     #[test]
     fn credentials_debug_redacts_password() {
-        let creds = PgRoleCredentials::with_password("umbel_runtime", "super-secret-value");
+        let secret = random_test_pw();
+        let creds = PgRoleCredentials::with_password("umbel_runtime", secret.clone());
         let rendered = format!("{creds:?}");
         assert!(rendered.contains("umbel_runtime"));
-        assert!(!rendered.contains("super-secret-value"));
+        assert!(!rendered.contains(&secret));
     }
 
     #[test]
     fn tcp_config_requires_password_and_valid_bounds() {
-        let no_pass = PgConnectConfig::runtime(
-            PgEndpoint::Tcp {
-                host: "127.0.0.1".to_owned(),
-                port: 5432,
-            },
-            "umbel",
-            PgRoleCredentials::peer("umbel_runtime"),
-        );
-        assert!(no_pass.validate().is_err());
-
-        let slash_host = PgConnectConfig::runtime(
-            PgEndpoint::Tcp {
-                host: "/run/postgresql".to_owned(),
-                port: 5432,
-            },
-            "umbel",
-            PgRoleCredentials::with_password("umbel_runtime", "pw"),
-        );
-        assert!(slash_host.validate().is_err());
-
-        let rel_socket = PgConnectConfig::runtime(
-            PgEndpoint::Socket {
-                dir: PathBuf::from("relative/socket"),
-                port: None,
-            },
-            "umbel",
-            PgRoleCredentials::peer("umbel_runtime"),
-        );
-        assert!(rel_socket.validate().is_err());
-
-        let bad_pool = PgConnectConfig::runtime(
-            PgEndpoint::Socket {
-                dir: PathBuf::from("/run/postgresql"),
-                port: None,
-            },
-            "umbel",
-            PgRoleCredentials::peer("umbel_runtime"),
-        )
-        .with_pool_size(0);
-        assert!(bad_pool.validate().is_err());
+        let tcp = |h: &str| PgEndpoint::Tcp {
+            host: h.to_owned(),
+            port: 5432,
+        };
+        let sock = |d: &str| PgEndpoint::Socket {
+            dir: PathBuf::from(d),
+            port: None,
+        };
+        let peer = || PgRoleCredentials::peer("umbel_runtime");
+        let pw = || PgRoleCredentials::with_password("umbel_runtime", random_test_pw());
+        for cfg in [
+            PgConnectConfig::runtime(tcp("127.0.0.1"), "umbel", peer()),
+            PgConnectConfig::runtime(tcp("/run/postgresql"), "umbel", pw()),
+            PgConnectConfig::runtime(sock("relative/socket"), "umbel", peer()),
+            PgConnectConfig::runtime(sock("/run/postgresql"), "umbel", peer()).with_pool_size(0),
+        ] {
+            assert!(cfg.validate().is_err());
+        }
     }
 }

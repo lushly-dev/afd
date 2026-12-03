@@ -63,6 +63,9 @@ pub(super) struct FilesKeyringState {
     pub(super) long_lived_keys: BTreeSet<String>,
     /// Keyed by `"<backend_id>/<schema_name>/<epoch>"`.
     pub(super) epochs: BTreeMap<String, StoredEpochRecord>,
+    /// Active `store-move --state` reservation id blocking `host:*` creation until released.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) move_reservation: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +167,7 @@ impl FilesKeyring {
                     pending_host_rotation: false,
                     long_lived_keys: BTreeSet::new(),
                     epochs: BTreeMap::new(),
+                    move_reservation: None,
                 };
                 save_state(guard.root_dir, &initial)?;
             } else {
@@ -806,6 +810,15 @@ impl KeyringBackend for FilesKeyring {
         umbel_store::blocking::check()?;
         let filename = long_lived_filename(name)?;
         let guard = self.acquire_lock()?;
+        if name.starts_with("host:")
+            && let Some(active_move) = load_state(guard.root_dir)?.move_reservation
+        {
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "keyring is reserved by in-flight store-move --state `{active_move}`; refusing to import host key `{name}`"
+                )),
+            });
+        }
         let dir = open_long_lived_dir(guard.root_dir, true)?
             .ok_or_else(|| StoreError::Corrupt("failed to open long_lived directory".to_owned()))?;
         let (mut state, prev_len) = load_state_with_len(guard.root_dir)?;
@@ -835,6 +848,15 @@ impl KeyringBackend for FilesKeyring {
                 "keyring state.json would exceed the {MAX_STATE_JSON_BYTES}-byte limit ({} bytes)",
                 prospective_bytes.len()
             )));
+        }
+        if name.starts_with("host:")
+            && let Some(active_move) = load_state(guard.root_dir)?.move_reservation
+        {
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "keyring is reserved by in-flight store-move --state `{active_move}`; refusing to create host key `{name}`"
+                )),
+            });
         }
         let mut bytes = Zeroizing::new([0u8; KEY_BYTES]);
         fill_random(&mut *bytes)?;
@@ -871,6 +893,15 @@ impl KeyringBackend for FilesKeyring {
         umbel_store::blocking::check()?;
         let filename = long_lived_filename(name)?;
         let guard = self.acquire_lock()?;
+        if name.starts_with("host:")
+            && let Some(active_move) = load_state(guard.root_dir)?.move_reservation
+        {
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "keyring is reserved by in-flight store-move --state `{active_move}`; refusing to import host key `{name}`"
+                )),
+            });
+        }
         let dir = open_long_lived_dir(guard.root_dir, true)?
             .ok_or_else(|| StoreError::Corrupt("failed to open long_lived directory".to_owned()))?;
         if dir.exists_no_follow(&filename)? {
@@ -899,7 +930,17 @@ impl KeyringBackend for FilesKeyring {
         save_state(guard.root_dir, &state)
     }
 
-    fn import_extended_long_lived(&self, base: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    fn import_extended_long_lived(
+        &self,
+        base: &str,
+        bytes: &[u8],
+        required_move: Option<(&str, &str, Option<&super::StateAuthorityProof>)>,
+    ) -> Result<(), StoreError> {
+        if required_move.is_some() {
+            return Err(StoreError::Invalid(
+                "move-fenced host-key import requires a PostgreSQL keyring".to_owned(),
+            ));
+        }
         extended::import_extended(self, base, bytes)
     }
 
@@ -915,6 +956,52 @@ impl KeyringBackend for FilesKeyring {
         base: &str,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
         extended::load_extended(self, base)
+    }
+
+    fn find_long_lived_with_prefix(&self, prefix: &str) -> Result<Option<String>, StoreError> {
+        extended::find_with_prefix(self, prefix)
+    }
+
+    fn reserve_host_key_move(
+        &self,
+        move_id: &str,
+        _attempt_token: &str,
+        _expected_sealed_token: Option<&str>,
+        _authority: Option<&super::StateAuthorityProof>,
+    ) -> Result<bool, StoreError> {
+        extended::reserve_host_key_move(self, move_id)
+    }
+
+    fn active_host_key_move(&self) -> Result<Option<String>, StoreError> {
+        extended::active_host_key_move(self)
+    }
+
+    fn inspect_move_status_bound(
+        &self,
+        _authority: &super::StateAuthorityProof,
+    ) -> Result<(Option<String>, bool), StoreError> {
+        let active = extended::active_host_key_move(self)?;
+        let has_host = extended::find_with_prefix(self, "host:")?.is_some();
+        Ok((active, has_host))
+    }
+
+    fn release_host_key_move(
+        &self,
+        move_id: &str,
+        require_empty_host_keys: bool,
+        _expected_open_token: &str,
+        _alt_expected_open_token: Option<&str>,
+        _authority: Option<&super::StateAuthorityProof>,
+    ) -> Result<bool, StoreError> {
+        extended::release_host_key_move(self, move_id, require_empty_host_keys)
+    }
+
+    fn release_sealed_host_key_move(
+        &self,
+        proof: &super::VerifiedReceiptReleaseProof,
+    ) -> Result<(), StoreError> {
+        let _ = extended::release_host_key_move(self, &proof.move_id, false)?;
+        Ok(())
     }
 
     fn cleanup_scratch_schema_epochs(

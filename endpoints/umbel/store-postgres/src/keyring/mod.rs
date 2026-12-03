@@ -10,6 +10,7 @@ mod files_ops;
 mod files_verify;
 mod pg_long_lived;
 mod pg_migrate;
+mod pg_move_keys;
 mod pg_state_authority;
 pub mod postgres;
 mod postgres_admin;
@@ -41,9 +42,14 @@ pub(crate) use pg_long_lived::{
     check_prev_state_lookup_retirable_pg_unchecked, retire_prev_state_lookup_pg_unchecked,
 };
 pub use pg_migrate::{KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION, KEYRING_TABLES, migrate_keyring};
-pub use pg_state_authority::{StateAuthorityProof, StatePrimaryIdentity, StateRebindReport};
+pub(crate) use pg_move_keys::abort_host_key_move_admin_bound;
+pub use pg_state_authority::{
+    KeyringCleanupFence, StateAuthorityProof, StatePrimaryIdentity, StateRebindReport,
+    VerifiedReceiptReleaseProof,
+};
 pub(crate) use pg_state_authority::{
-    bind_state_database_admin_pg, canonical_endpoint_with_ip, verify_state_authority_fence_tx,
+    VerifiedTargetMoveState, bind_state_database_admin_pg, canonical_endpoint_with_ip,
+    verify_state_authority_fence_tx,
 };
 pub use postgres::PostgresKeyring;
 pub use postgres_admin::{PgHostRotateError, RootRotatePartialError, RootRotateReport};
@@ -190,6 +196,8 @@ pub struct VerifiedBackupSnapshot {
     /// (`destroying` / `destroyed`) periods because recovery deletes `creating` rows rather than
     /// marking them `destroyed`.
     pub verified_creating_periods: HashSet<(String, u64, String)>,
+    /// Redacted move reservation verification status (`"<state>:<move_id>:<revision>"`, never holding `attempt_token`).
+    pub expected_move_reservation: Option<String>,
 }
 
 /// Storage backend behind [`Keyring`] (`PostgresKeyring` or `FilesKeyring`).
@@ -456,7 +464,12 @@ pub trait KeyringBackend: Send + Sync {
     /// # Errors
     /// [`StoreError::Invalid`] / [`StoreError::Conflict`] / [`StoreError::Corrupt`] /
     /// [`StoreError::Unavailable`] / [`StoreError::Io`].
-    fn import_extended_long_lived(&self, base: &str, bytes: &[u8]) -> Result<(), StoreError>;
+    fn import_extended_long_lived(
+        &self,
+        base: &str,
+        bytes: &[u8],
+        required_move: Option<(&str, &str, Option<&StateAuthorityProof>)>,
+    ) -> Result<(), StoreError>;
 
     /// Atomically load an existing extended long-lived key (assembling `:len` and `:p1..:pk` in
     /// the same transaction/lock) or create a fresh 32-byte key if absent.
@@ -477,6 +490,130 @@ pub trait KeyringBackend: Send + Sync {
         &self,
         base: &str,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError>;
+
+    /// Return the lexicographically first long-lived key name starting with `prefix` (if any).
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] / [`StoreError::Io`] / [`StoreError::Corrupt`].
+    fn find_long_lived_with_prefix(&self, _prefix: &str) -> Result<Option<String>, StoreError> {
+        Err(StoreError::Invalid(
+            "this keyring backend does not support prefix long-lived lookup".to_owned(),
+        ))
+    }
+
+    /// Reserve the keyring for a `store-move --state` identified by `move_id`, blocking normal
+    /// `host:*` key creation until released.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Invalid`] / database or I/O errors.
+    fn reserve_host_key_move(
+        &self,
+        _move_id: &str,
+        _attempt_token: &str,
+        _expected_sealed_token: Option<&str>,
+        _authority: Option<&StateAuthorityProof>,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::Invalid(
+            "this keyring backend does not support state-move reservations".to_owned(),
+        ))
+    }
+
+    /// Return the active `store-move --state` reservation identifier (`None` if absent;
+    /// prefixed `sealed:` or `cleaning:` when sealed/cleaning, never exposing attempt tokens).
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] / [`StoreError::Io`] / [`StoreError::Corrupt`].
+    fn active_host_key_move(&self) -> Result<Option<String>, StoreError> {
+        Ok(None)
+    }
+
+    /// Atomically verify `authority` against `umbel_keyring.state_binding`, inspect active move
+    /// reservation status (token-redacted), and report whether any `host:*` keys exist (Astra #2).
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Unavailable`] / database or I/O errors.
+    fn inspect_move_status_bound(
+        &self,
+        _authority: &StateAuthorityProof,
+    ) -> Result<(Option<String>, bool), StoreError> {
+        let active = self.active_host_key_move()?;
+        let has_host = self.find_long_lived_with_prefix("host:")?.is_some();
+        Ok((active, has_host))
+    }
+
+    /// Seal an open `store-move --state` reservation after verifying every expected `host:*` key
+    /// digest and confirming zero unlisted rows.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Corrupt`] / database errors.
+    fn seal_host_key_move(
+        &self,
+        _move_id: &str,
+        _attempt_token: &str,
+        _expected_keys: &std::collections::BTreeMap<String, String>,
+        _authority: Option<&StateAuthorityProof>,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Release an **open** `store-move --state` reservation (refuses `sealed:`/`cleaning:`).
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Invalid`] / database or I/O errors.
+    fn release_host_key_move(
+        &self,
+        _move_id: &str,
+        _require_empty_host_keys: bool,
+        _expected_open_token: &str,
+        _alt_expected_open_token: Option<&str>,
+        _authority: Option<&StateAuthorityProof>,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::Invalid(
+            "this keyring backend does not support state-move reservations".to_owned(),
+        ))
+    }
+
+    /// Release a `sealed:` / `cleaning:` keyring reservation using a receipt-verified proof.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Invalid`] / database errors.
+    fn release_sealed_host_key_move(
+        &self,
+        proof: &VerifiedReceiptReleaseProof,
+    ) -> Result<(), StoreError> {
+        let _ = self.release_host_key_move(
+            &proof.move_id,
+            false,
+            &proof.receipt_token,
+            None,
+            Some(&proof.authority),
+        )?;
+        Ok(())
+    }
+
+    /// Verify cleanup authorization on the keyring against `proof` (`state_binding` + sealed row).
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Invalid`] / database errors.
+    fn verify_cleanup_authorization(
+        &self,
+        _proof: &VerifiedReceiptReleaseProof,
+        _require_sealed: bool,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// Acquire the shared keyring cleanup fence and transition `sealed:` -> `cleaning:`.
+    ///
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Invalid`] / database errors.
+    fn acquire_cleanup_fence(
+        &self,
+        _proof: &VerifiedReceiptReleaseProof,
+        _require_sealed: bool,
+    ) -> Result<KeyringCleanupFence, StoreError> {
+        Ok(KeyringCleanupFence::noop())
+    }
 
     /// Destroy every epoch key (including `PendingCreate` / `Destroying` entries and any
     /// unpublished temporary key files) for an ephemeral `store-certify` scratch schema
@@ -1122,11 +1259,41 @@ impl Keyring {
         base: &str,
         bytes: &[u8],
     ) -> Result<(), StoreError> {
-        self.backend.import_extended_long_lived(base, bytes)?;
+        self.backend.import_extended_long_lived(base, bytes, None)?;
         self.cache.clear_long_lived();
         let _ = self.cache.force_refresh(self.backend.as_ref());
         self.notify_reaper();
         Ok(())
+    }
+
+    /// Atomically import a `32..=MAX_EXTENDED_LONG_LIVED_BYTES` extended `host:<name>` key bound
+    /// to an open `store-move --state` reservation `(move_id, attempt_token)` and verified
+    /// [`StateAuthorityProof`].
+    pub(crate) fn import_extended_long_lived_for_move_bound(
+        &self,
+        base: &str,
+        bytes: &[u8],
+        move_id: &str,
+        attempt_token: &str,
+        authority: Option<&StateAuthorityProof>,
+    ) -> Result<(), StoreError> {
+        self.backend.import_extended_long_lived(
+            base,
+            bytes,
+            Some((move_id, attempt_token, authority)),
+        )?;
+        self.cache.clear_long_lived();
+        let _ = self.cache.force_refresh(self.backend.as_ref());
+        self.notify_reaper();
+        Ok(())
+    }
+
+    /// Return the lexicographically first long-lived key name starting with `prefix` (if any).
+    ///
+    /// # Errors
+    /// [`StoreError`] from the backend.
+    pub fn find_long_lived_with_prefix(&self, prefix: &str) -> Result<Option<String>, StoreError> {
+        self.backend.find_long_lived_with_prefix(prefix)
     }
 
     /// Atomically get or create a `32..=MAX_EXTENDED_LONG_LIVED_BYTES` (65,536-byte) extended
@@ -1256,150 +1423,6 @@ impl Keyring {
         Err(StoreError::Busy)
     }
 
-    /// Return the PostgreSQL keyring's cluster/database and `naming` row identity (`None` for
-    /// non-PostgreSQL keyrings).
-    ///
-    /// # Errors
-    /// [`StoreError`] on database error.
-    pub(crate) fn ensure_epoch_key_in_allocation_bound(
-        &self,
-        backend_id: &str,
-        schema_name: &str,
-        epoch: u64,
-        allocation: PeriodAllocation,
-        authority: &StateAuthorityProof,
-    ) -> Result<(EpochKey, u64), StoreError> {
-        self.ensure_epoch_key_in_allocation_bound_detailed(
-            backend_id,
-            schema_name,
-            epoch,
-            allocation,
-            authority,
-        )
-        .map(|o| (o.key, o.period_id))
-        .map_err(|e| e.error)
-    }
-
-    pub(crate) fn ensure_epoch_key_in_allocation_bound_detailed(
-        &self,
-        backend_id: &str,
-        schema_name: &str,
-        epoch: u64,
-        allocation: PeriodAllocation,
-        authority: &StateAuthorityProof,
-    ) -> Result<EpochAllocOutcome, EpochAllocError> {
-        let gen_before = self
-            .cache
-            .maybe_refresh(self.backend.as_ref())
-            .map_err(|error| EpochAllocError {
-                commit_unknown: false,
-                allocated: false,
-                intent_recorded: false,
-                metadata_recovered: false,
-                cleanup_failed: false,
-                orphaned_handle: None,
-                cleanup_error: None,
-                error,
-            })?;
-        let outcome = self.backend.ensure_epoch_key_in_allocation_bound_detailed(
-            backend_id,
-            schema_name,
-            epoch,
-            allocation,
-            authority,
-        )?;
-        self.cache.insert_epoch(
-            backend_id,
-            schema_name,
-            epoch,
-            outcome.key.clone(),
-            gen_before,
-        );
-        self.notify_reaper();
-        Ok(outcome)
-    }
-
-    pub(crate) fn mark_epoch_current_bound(
-        &self,
-        backend_id: &str,
-        schema_name: &str,
-        epoch: u64,
-        authority: &StateAuthorityProof,
-    ) -> Result<(), StoreError> {
-        self.backend
-            .mark_epoch_current_bound(backend_id, schema_name, epoch, authority)
-    }
-
-    pub(crate) fn mark_epoch_retired_bound(
-        &self,
-        backend_id: &str,
-        schema_name: &str,
-        epoch: u64,
-        authority: &StateAuthorityProof,
-    ) -> Result<(), StoreError> {
-        self.backend
-            .mark_epoch_retired_bound(backend_id, schema_name, epoch, authority)
-    }
-
-    pub(crate) fn destroy_epoch_key_bound(
-        &self,
-        backend_id: &str,
-        schema_name: &str,
-        epoch: u64,
-        authority: &StateAuthorityProof,
-    ) -> Result<u64, StoreError> {
-        let new_gen =
-            self.backend
-                .destroy_epoch_key_bound(backend_id, schema_name, epoch, authority)?;
-        self.cache.evict_epoch(backend_id, schema_name, epoch);
-        let _ = self.cache.force_refresh(self.backend.as_ref());
-        self.notify_reaper();
-        Ok(new_gen)
-    }
-
-    pub(crate) fn pg_pool(&self) -> Option<&crate::connect::PgPool> {
-        self.backend.pg_pool()
-    }
-
-    pub(crate) fn claim_state_binding(
-        &self,
-        primary: &StatePrimaryIdentity,
-        initial_nonce: &str,
-    ) -> Result<(), StoreError> {
-        self.backend.claim_state_binding(primary, initial_nonce)
-    }
-
-    pub(crate) fn advance_state_authority_fence(
-        &self,
-        primary: &StatePrimaryIdentity,
-        cur_seq: u64,
-        cur_nonce: &str,
-        pending_nonce: &str,
-    ) -> Result<StateAuthorityProof, StoreError> {
-        self.backend
-            .advance_state_authority_fence(primary, cur_seq, cur_nonce, pending_nonce)
-    }
-
-    pub(crate) fn verify_state_authority_fence(
-        &self,
-        primary: &StatePrimaryIdentity,
-        cur_seq: u64,
-        cur_nonce: &str,
-        pending_nonce: Option<&str>,
-    ) -> Result<StateAuthorityProof, StoreError> {
-        self.backend
-            .verify_state_authority_fence(primary, cur_seq, cur_nonce, pending_nonce)
-    }
-
-    /// Return the PostgreSQL keyring's cluster/database and `naming` row identity, or `None` for
-    /// non-PostgreSQL keyrings.
-    ///
-    /// # Errors
-    /// [`StoreError`] from the backend.
-    pub fn pg_naming_key_fingerprint(&self) -> Result<Option<PgKeyringIdentity>, StoreError> {
-        self.backend.pg_naming_key_fingerprint()
-    }
-
     /// Inspect whether long-lived key `name` is currently negative-cached as absent.
     #[must_use]
     pub fn has_cached_absent_long_lived(&self, name: &str) -> bool {
@@ -1456,41 +1479,5 @@ impl Keyring {
     #[must_use]
     pub fn reaper_idle_park_count(&self) -> usize {
         self.reaper_idle_parks.load(Ordering::Acquire)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{MAX_EXTENDED_CHUNKS, is_extended_chunk_name};
-
-    #[test]
-    fn extended_chunk_name_accepts_only_canonical_positive_chunk_indices() {
-        assert_eq!(MAX_EXTENDED_CHUNKS, 2047);
-        assert!(is_extended_chunk_name("account", "account:p1"));
-        assert!(is_extended_chunk_name("account", "account:p2"));
-        assert!(is_extended_chunk_name("account", "account:p127"));
-        assert!(is_extended_chunk_name("account", "account:p2047"));
-        assert!(is_extended_chunk_name("host:cursor", "host:cursor:p1"));
-
-        // Non-canonical, out-of-range, and sibling key names must be rejected.
-        for bad in [
-            "account",
-            "account:p",
-            "account:p0",
-            "account:p01",
-            "account:p2048",
-            "account:p9999",
-            "account:p-1",
-            "account:p+1",
-            "account:p1a",
-            "account:primary",
-            "account:len",
-            "other:p1",
-        ] {
-            assert!(
-                !is_extended_chunk_name("account", bad),
-                "expected `{bad}` to be rejected as an extended chunk of `account`"
-            );
-        }
     }
 }

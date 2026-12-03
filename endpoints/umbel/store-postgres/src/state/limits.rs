@@ -264,6 +264,10 @@ impl PgLimitStore {
                 let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
+                super::assert_active_move_tx(&tx, &ctx_bg).await?;
+                let mut kr_client = None;
+                let kr_tx =
+                    super::acquire_move_authority_fence_tx(&tx, &ctx_bg, &mut kr_client).await?;
                 let epoch = head.current_epoch;
                 let epoch_i64 = i64::try_from(epoch)
                     .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
@@ -316,6 +320,9 @@ impl PgLimitStore {
                 .await
                 .map_err(|e| map_pg_error(&e))?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                if let Some(kr_tx) = kr_tx {
+                    let _ = kr_tx.commit().await;
+                }
                 Ok(())
             })
         })();
@@ -345,6 +352,10 @@ impl PgLimitStore {
                 let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
+                super::assert_active_move_tx(&tx, &ctx_bg).await?;
+                let mut kr_client = None;
+                let kr_tx =
+                    super::acquire_move_authority_fence_tx(&tx, &ctx_bg, &mut kr_client).await?;
                 let epoch = head.current_epoch;
                 let epoch_i64 = i64::try_from(epoch)
                     .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
@@ -398,6 +409,9 @@ impl PgLimitStore {
                 .await
                 .map_err(|e| map_pg_error(&e))?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                if let Some(kr_tx) = kr_tx {
+                    let _ = kr_tx.commit().await;
+                }
                 Ok(())
             })
         })();
@@ -426,6 +440,10 @@ impl PgLimitStore {
                 let mut client = ctx_bg.checkout_client().await?;
                 let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
                 let head = share_state_head(&tx, ctx_bg.schema()).await?;
+                super::assert_active_move_for_replace_tx(&tx, &ctx_bg).await?;
+                let mut kr_client = None;
+                let kr_tx =
+                    super::acquire_move_authority_fence_tx(&tx, &ctx_bg, &mut kr_client).await?;
                 let epoch = head.current_epoch;
                 let epoch_i64 = i64::try_from(epoch)
                     .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
@@ -544,6 +562,9 @@ impl PgLimitStore {
                 }
 
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                if let Some(kr_tx) = kr_tx {
+                    let _ = kr_tx.commit().await;
+                }
                 Ok(())
             })
         })();

@@ -213,6 +213,7 @@ impl CursorStore for PgCursorStore {
             let mut client = ctx_bg.checkout_client().await?;
             let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
+            super::assert_active_move_tx(&tx, &ctx_bg).await?;
             let epoch = head.current_epoch;
             let epoch_i64 = i64::try_from(epoch)
                 .map_err(|_| StoreError::Corrupt("epoch exceeds i64".to_owned()))?;
@@ -292,7 +293,7 @@ impl CursorStore for PgCursorStore {
             .await
             .map_err(|e| map_pg_error(&e))?;
 
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            super::commit_move_fenced_tx(tx, &ctx_bg).await?;
             Ok(())
         });
 

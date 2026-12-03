@@ -897,6 +897,21 @@ impl KeyringBackend for PostgresKeyring {
                 return Ok(plain);
             }
 
+            if name_owned.starts_with("host:")
+                && let Some(active_status) = tx
+                    .query_one("SELECT umbel_keyring.move_status()", &[])
+                    .await
+                    .map_err(|e| super::pg_move_keys::map_move_fn_pg_error(&e))?
+                    .get::<_, Option<String>>(0)
+            {
+                let active_desc = super::pg_move_keys::format_move_status(&active_status)?;
+                return Err(StoreError::Conflict {
+                    current: Some(format!(
+                        "keyring is reserved by in-flight store-move --state `{active_desc}`; refusing to create host key `{name_owned}`"
+                    )),
+                });
+            }
+
             let state_row = tx
                 .query_opt(
                     "SELECT root_key_handle FROM umbel_keyring.state \
@@ -976,9 +991,14 @@ impl KeyringBackend for PostgresKeyring {
         ll::import_long_lived_pg(&self.pool, &self.key_service, name, key)
     }
 
-    fn import_extended_long_lived(&self, base: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    fn import_extended_long_lived(
+        &self,
+        base: &str,
+        bytes: &[u8],
+        required_move: Option<(&str, &str, Option<&super::StateAuthorityProof>)>,
+    ) -> Result<(), StoreError> {
         let _ = self.ensure_root_key()?;
-        ll::import_extended_long_lived_pg(&self.pool, &self.key_service, base, bytes)
+        ll::import_extended_long_lived_pg(&self.pool, &self.key_service, base, bytes, required_move)
     }
 
     fn get_or_create_extended_long_lived(
@@ -994,6 +1014,99 @@ impl KeyringBackend for PostgresKeyring {
         base: &str,
     ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
         ll::load_extended_long_lived_pg(&self.pool, &self.key_service, base)
+    }
+
+    fn find_long_lived_with_prefix(&self, prefix: &str) -> Result<Option<String>, StoreError> {
+        ll::find_long_lived_with_prefix_pg(&self.pool, prefix)
+    }
+
+    fn reserve_host_key_move(
+        &self,
+        move_id: &str,
+        attempt_token: &str,
+        expected_sealed_token: Option<&str>,
+        authority: Option<&super::StateAuthorityProof>,
+    ) -> Result<bool, StoreError> {
+        ll::reserve_host_key_move_pg(
+            &self.pool,
+            move_id,
+            attempt_token,
+            expected_sealed_token,
+            authority,
+        )
+    }
+
+    fn active_host_key_move(&self) -> Result<Option<String>, StoreError> {
+        ll::active_host_key_move_pg(&self.pool)
+    }
+
+    fn inspect_move_status_bound(
+        &self,
+        authority: &super::StateAuthorityProof,
+    ) -> Result<(Option<String>, bool), StoreError> {
+        ll::inspect_move_status_bound_pg(&self.pool, authority)
+    }
+
+    fn seal_host_key_move(
+        &self,
+        move_id: &str,
+        attempt_token: &str,
+        expected_keys: &std::collections::BTreeMap<String, String>,
+        authority: Option<&super::StateAuthorityProof>,
+    ) -> Result<(), StoreError> {
+        super::pg_move_keys::seal_host_key_move_pg(
+            &self.pool,
+            &self.key_service,
+            move_id,
+            attempt_token,
+            expected_keys,
+            authority,
+        )
+    }
+
+    fn release_host_key_move(
+        &self,
+        move_id: &str,
+        empty: bool,
+        expected_open_token: &str,
+        alt_expected_open_token: Option<&str>,
+        authority: Option<&super::StateAuthorityProof>,
+    ) -> Result<bool, StoreError> {
+        ll::release_host_key_move_pg(
+            &self.pool,
+            move_id,
+            empty,
+            expected_open_token,
+            alt_expected_open_token,
+            authority,
+        )
+    }
+
+    fn release_sealed_host_key_move(
+        &self,
+        proof: &super::VerifiedReceiptReleaseProof,
+    ) -> Result<(), StoreError> {
+        super::pg_state_authority::release_sealed_host_key_move_pg(&self.pool, proof)
+    }
+
+    fn verify_cleanup_authorization(
+        &self,
+        proof: &super::VerifiedReceiptReleaseProof,
+        require_sealed: bool,
+    ) -> Result<(), StoreError> {
+        super::pg_state_authority::verify_cleanup_authorization_pg(
+            &self.pool,
+            proof,
+            require_sealed,
+        )
+    }
+
+    fn acquire_cleanup_fence(
+        &self,
+        proof: &super::VerifiedReceiptReleaseProof,
+        require_sealed: bool,
+    ) -> Result<super::KeyringCleanupFence, StoreError> {
+        super::pg_state_authority::acquire_cleanup_fence_pg(&self.pool, proof, require_sealed)
     }
 
     fn pg_naming_key_fingerprint(&self) -> Result<Option<super::PgKeyringIdentity>, StoreError> {

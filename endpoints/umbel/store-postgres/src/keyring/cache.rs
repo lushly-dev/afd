@@ -735,7 +735,12 @@ mod tests {
             Ok(())
         }
 
-        fn import_extended_long_lived(&self, _: &str, _: &[u8]) -> Result<(), StoreError> {
+        fn import_extended_long_lived(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: Option<(&str, &str, Option<&crate::keyring::StateAuthorityProof>)>,
+        ) -> Result<(), StoreError> {
             Ok(())
         }
 
@@ -751,6 +756,35 @@ mod tests {
             _: &str,
         ) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
             Ok(None)
+        }
+
+        fn find_long_lived_with_prefix(&self, _: &str) -> Result<Option<String>, StoreError> {
+            Ok(None)
+        }
+
+        fn reserve_host_key_move(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&crate::keyring::StateAuthorityProof>,
+        ) -> Result<bool, StoreError> {
+            Ok(false)
+        }
+
+        fn active_host_key_move(&self) -> Result<Option<String>, StoreError> {
+            Ok(None)
+        }
+
+        fn release_host_key_move(
+            &self,
+            _: &str,
+            _: bool,
+            _: &str,
+            _: Option<&str>,
+            _: Option<&crate::keyring::StateAuthorityProof>,
+        ) -> Result<bool, StoreError> {
+            Ok(true)
         }
 
         fn record_backup_verified(&self, _: i64) -> Result<(), StoreError> {

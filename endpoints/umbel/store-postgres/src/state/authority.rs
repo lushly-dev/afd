@@ -9,7 +9,10 @@ use umbel_store::StoreError;
 
 use crate::connect::{PgAdminConnection, PgDedicatedConnection};
 use crate::error::{map_pg_error, map_pool_error};
-use crate::keyring::{StateAuthorityProof, StatePrimaryIdentity, StateRebindReport};
+use crate::keyring::{
+    KeyringCleanupFence, StateAuthorityProof, StatePrimaryIdentity, StateRebindReport,
+    VerifiedReceiptReleaseProof, VerifiedTargetMoveState,
+};
 use crate::seal::{PaddingBucket, encode_hex, fill_random};
 use crate::tx::{
     AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
@@ -139,6 +142,24 @@ impl AuthorityPinnedConn {
         &self.ctx
     }
 
+    /// Build [`super::PgStateStores`] bound to `(move_id, attempt_token)` AND pinned to this
+    /// dedicated authority-verified connection so every destination copy, host-key import, and
+    /// verification query runs on the exact same PostgreSQL connection and authority proof that
+    /// will publish `move-receipt:<move_id>`.
+    #[must_use]
+    pub fn state_stores(
+        &self,
+        move_id: &str,
+        attempt_token: &str,
+        projection: Arc<dyn umbel_store::state::Projection>,
+    ) -> super::PgStateStores {
+        let pinned_ctx = self
+            .ctx
+            .with_active_move_attempt(move_id, attempt_token)
+            .with_pinned_connection(self.clone());
+        super::PgStateStores::new(pinned_ctx, projection)
+    }
+
     /// Re-verify inside an already-open transaction `tx` on [`Self::conn`] (holding
     /// `{s}:deployment-instances` SHARED or EXCLUSIVE) that this connection's primary identity and
     /// `authority:fence` STILL match the exact [`StateAuthorityProof`] pinned at construction
@@ -266,6 +287,48 @@ pub(super) async fn verify_authority_fence_on_tx(
             pending_nonce.as_deref(),
         )
     })
+}
+
+async fn read_verified_target_move_state_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    ctx: &PgStateContext,
+) -> Result<VerifiedTargetMoveState, StoreError> {
+    let s = ctx.schema().as_str();
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT instance_id, epoch, binary_version, config_digest, started_at, \
+                        heartbeat_at, wrapped_key, sealed_mirror \
+                 FROM {s}.{DEPLOYMENT_TABLE} \
+                 WHERE pg_catalog.starts_with(instance_id, 'move:') \
+                    OR pg_catalog.starts_with(instance_id, 'move-receipt:')"
+            ),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    let mut state = VerifiedTargetMoveState::default();
+    for row in rows {
+        let inst_id: String = row.get(0);
+        if let Some(move_id) = inst_id.strip_prefix("move:") {
+            let mirror = verify_deployment_marker_row(ctx, &row, &inst_id, "0.0.0-move", None)?;
+            if let Some(tok) = mirror.move_attempt_token {
+                state.open_moves.push((
+                    move_id.to_owned(),
+                    tok,
+                    mirror.pending_move_attempt_token,
+                    mirror.sealed_keyring_token,
+                ));
+            }
+        } else if let Some(move_id) = inst_id.strip_prefix("move-receipt:") {
+            let mirror =
+                verify_deployment_marker_row(ctx, &row, &inst_id, "state-move-receipt", None)?;
+            if let Some(tok) = mirror.move_attempt_token {
+                state.receipts.push((move_id.to_owned(), tok));
+            }
+        }
+    }
+    Ok(state)
 }
 
 pub(super) fn map_heartbeat_authority_err(err: StoreError) -> StoreError {
@@ -978,6 +1041,127 @@ pub(super) async fn commit_state_tx_under_authority_guard<'a>(
     Ok(())
 }
 
+/// Acquire and verify the PostgreSQL keyring authority fence (`umbel_keyring:authority-rebind`
+/// SHARED + `umbel_keyring:root` SHARED under explicit `READ COMMITTED`, matching
+/// `pinned_authority_proof`, and confirming `umbel_keyring.move_check_open`) for an active
+/// `store-move --state` transaction (B2).
+///
+/// For normal serving traffic (`ctx.active_move_attempt().is_none()`), returns `Ok(None)` with
+/// zero round trips. Call BEFORE any non-transactional sequence mutation (`setval`/`nextval`) or
+/// right before `state_tx.commit()`, and hold the returned keyring transaction open until AFTER
+/// `state_tx.commit()` completes.
+pub(crate) async fn acquire_move_authority_fence_tx<'a>(
+    state_tx: &tokio_postgres::Transaction<'_>,
+    ctx: &PgStateContext,
+    kr_client: &'a mut Option<crate::connect::PooledPgClient>,
+) -> Result<Option<tokio_postgres::Transaction<'a>>, StoreError> {
+    let Some((move_id, attempt_token)) = ctx.active_move_attempt() else {
+        return Ok(None);
+    };
+    verify_prod_state_schema(ctx)?;
+    let primary = probe_state_primary_identity_tx(state_tx, ctx, ctx.pinned_peer_ip()).await?;
+    if let Some(expected) = ctx.bound_primary()
+        && *expected != primary
+    {
+        return Err(StoreError::Conflict {
+            current: Some(format!(
+                "@state primary identity changed after pool binding (bound {}:{}, observed {}:{}); refusing move-bound write",
+                expected.system_identifier,
+                expected.timeline_id,
+                primary.system_identifier,
+                primary.timeline_id,
+            )),
+        });
+    }
+    let Some((cur_seq, cur_nonce, pending_nonce)) =
+        read_authority_fence_tx(state_tx, ctx, false).await?
+    else {
+        return Err(StoreError::Invalid(
+            "@state is missing its `authority:fence` marker; run `umbel store init` first"
+                .to_owned(),
+        ));
+    };
+    if let Some(kr_pool) = ctx.keyring().pg_pool() {
+        let client = kr_pool
+            .inner()
+            .get()
+            .await
+            .map_err(|e| map_pool_error(&e))?;
+        let slot = kr_client.insert(client);
+        let kr_tx = begin_read_tx(slot, &TxAccess::Admin, false).await?;
+        let proof = crate::keyring::verify_state_authority_fence_tx(
+            &kr_tx,
+            &primary,
+            cur_seq,
+            &cur_nonce,
+            pending_nonce.as_deref(),
+        )
+        .await?;
+        if let Some(pinned) = ctx.pinned_authority_proof()
+            && *pinned != proof
+        {
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "@state authority fence advanced during move-bound write (pinned seq {}, observed seq {}); refusing commit on superseded connection",
+                    pinned.fence_seq, proof.fence_seq
+                )),
+            });
+        }
+        let is_open: bool = kr_tx
+            .query_one(
+                "SELECT umbel_keyring.move_check_open($1, $2)",
+                &[&move_id, &attempt_token],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .get(0);
+        if !is_open {
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "keyring reservation for state-move `{move_id}` is no longer open for this attempt; refusing move-bound commit"
+                )),
+            });
+        }
+        Ok(Some(kr_tx))
+    } else {
+        let proof = ctx.keyring_call(|| {
+            ctx.keyring().verify_state_authority_fence(
+                &primary,
+                cur_seq,
+                &cur_nonce,
+                pending_nonce.as_deref(),
+            )
+        })?;
+        if let Some(pinned) = ctx.pinned_authority_proof()
+            && *pinned != proof
+        {
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "@state authority fence advanced during move-bound write (pinned seq {}, observed seq {}); refusing commit",
+                    pinned.fence_seq, proof.fence_seq
+                )),
+            });
+        }
+        Ok(None)
+    }
+}
+
+/// Commit a `@state` write transaction, holding the PostgreSQL keyring authority fence
+/// (`umbel_keyring:authority-rebind` SHARED + `umbel_keyring:root` SHARED under `READ COMMITTED`)
+/// across `state_tx.commit()` whenever `ctx` is bound to an active `store-move --state` attempt.
+pub(crate) async fn commit_move_fenced_tx(
+    state_tx: tokio_postgres::Transaction<'_>,
+    ctx: &PgStateContext,
+) -> Result<(), StoreError> {
+    let mut kr_client = None;
+    let kr_tx = acquire_move_authority_fence_tx(&state_tx, ctx, &mut kr_client).await?;
+    state_tx.commit().await.map_err(|e| map_pg_error(&e))?;
+    if let Some(kr_tx) = kr_tx {
+        let _ = kr_tx.commit().await;
+    }
+    Ok(())
+}
+
 /// Admin failover rebind: holds `{s}:deployment-instances` EXCLUSIVE across probing the target's
 /// primary identity and AEAD-authenticated `move:*` / `move-receipt:*` inventory, the keyring
 /// rebind (which serializes against cleanup, lease commits, and active moves under
@@ -1012,6 +1196,7 @@ pub(crate) fn bind_state_database_admin_impl(
         .await
         .map_err(|e| map_pg_error(&e))?;
         let primary = probe_state_primary_identity_tx(&tx, &ctx_bg, peer_ip).await?;
+        let target_move_state = read_verified_target_move_state_tx(&tx, &ctx_bg).await?;
         let existing_seq = read_authority_fence_tx(&tx, &ctx_bg, true)
             .await?
             .map(|(seq, _, _)| seq);
@@ -1022,6 +1207,7 @@ pub(crate) fn bind_state_database_admin_impl(
                 &kr_runtime,
                 &expected_keyring,
                 &primary,
+                &target_move_state,
                 &new_nonce,
                 min_next_seq,
             )
@@ -1057,6 +1243,110 @@ pub(crate) fn bind_state_database_admin_impl(
             preserved_active_move,
         })
     })
+}
+
+/// Build an authenticated [`VerifiedReceiptReleaseProof`] for `move-receipt:<move_id>` matching
+/// `expected_digest` inside ONE SINGLE `@state` transaction on a dedicated connection (`READ
+/// COMMITTED` under `{s}:deployment-instances` SHARED), probing primary identity with that
+/// socket's peer IP, reading `authority:fence`, authenticating `move-receipt:<move_id>`, AND
+/// verifying `umbel_keyring.state_binding` on that exact same connection (Class 2).
+pub(crate) fn build_cleanup_proof(
+    ctx: &PgStateContext,
+    move_id: &str,
+    expected_digest: &str,
+) -> Result<VerifiedReceiptReleaseProof, StoreError> {
+    umbel_store::blocking::check()?;
+    verify_prod_state_schema(ctx)?;
+    let receipt_id = format!("move-receipt:{move_id}");
+    let conn = ctx.pool().connect_dedicated()?;
+    let peer_ip = conn.peer_ip();
+    let s = ctx.schema().as_str().to_owned();
+    let ctx_bg = ctx.clone();
+    let expected = expected_digest.to_owned();
+    let (authority, receipt_token): (StateAuthorityProof, String) =
+        conn.with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+            let (k1, k2) = advisory_lock_key(
+                AdvisoryNamespace::StateOp,
+                &format!("{s}:deployment-instances"),
+            );
+            tx.query_one(
+                "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+                &[&k1, &k2],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            let rcpt_row = tx
+                .query_opt(
+                    &format!(
+                        "SELECT instance_id, epoch, binary_version, config_digest, started_at, \
+                                heartbeat_at, wrapped_key, sealed_mirror \
+                         FROM {s}.{DEPLOYMENT_TABLE} \
+                         WHERE instance_id OPERATOR(pg_catalog.=) $1"
+                    ),
+                    &[&receipt_id],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            let Some(rcpt_row) = rcpt_row else {
+                return Err(StoreError::Conflict {
+                    current: Some(format!(
+                        "target @state does not hold verified move-receipt `{receipt_id}`; refusing to delete local state"
+                    )),
+                });
+            };
+            let mirror = verify_deployment_marker_row(
+                &ctx_bg,
+                &rcpt_row,
+                &receipt_id,
+                "state-move-receipt",
+                None,
+            )?;
+            if mirror.config_digest != expected {
+                return Err(StoreError::Conflict {
+                    current: Some(format!(
+                        "target @state move-receipt `{receipt_id}` digest mismatch; refusing to delete local state"
+                    )),
+                });
+            }
+            let receipt_token = mirror.move_attempt_token.ok_or_else(|| {
+                StoreError::Corrupt(format!(
+                    "move-receipt `{receipt_id}` is missing its sealed attempt token"
+                ))
+            })?;
+            let authority = verify_authority_fence_on_tx(&tx, &ctx_bg, peer_ip).await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok((authority, receipt_token))
+        })?;
+    Ok(VerifiedReceiptReleaseProof::new(
+        move_id.to_owned(),
+        receipt_token,
+        authority,
+    ))
+}
+
+pub(crate) fn verify_cleanup_authorization_impl(
+    ctx: &PgStateContext,
+    move_id: &str,
+    expected_digest: &str,
+    require_sealed: bool,
+) -> Result<(), StoreError> {
+    let proof = build_cleanup_proof(ctx, move_id, expected_digest)?;
+    ctx.keyring_call(|| {
+        ctx.keyring()
+            .verify_cleanup_authorization(&proof, require_sealed)
+    })
+}
+
+pub(crate) fn acquire_cleanup_fence_impl(
+    ctx: &PgStateContext,
+    move_id: &str,
+    expected_digest: &str,
+    require_sealed: bool,
+) -> Result<KeyringCleanupFence, StoreError> {
+    let proof = build_cleanup_proof(ctx, move_id, expected_digest)?;
+    ctx.keyring_call(|| ctx.keyring().acquire_cleanup_fence(&proof, require_sealed))
 }
 
 #[cfg(test)]

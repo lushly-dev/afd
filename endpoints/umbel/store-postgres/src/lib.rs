@@ -109,13 +109,14 @@ pub use keyring::{
     ATTEST_KEY, DEFAULT_GENERATION_CHECK_INTERVAL, DEFAULT_STATE_LOOKUP_RETENTION_MS,
     EpochAllocError, EpochAllocOutcome, EpochEntryMeta, EpochState, ErasureHorizon,
     FilesHostRotateError, FilesKeyring, HOST_KEY_NAMES, KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION,
-    KEYRING_TABLES, Keyring, KeyringBackend, KeyringCache, KeyringKind, KeyringSeparationReport,
-    KeyringVerifyReport, LivePgVerifyContext, MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY,
-    PgHostRotateError, PgKeyringIdentity, PostgresKeyring, RootKeyInfo, RootRotatePartialError,
-    RootRotateReport, STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY, StateAuthorityProof,
-    StatePrimaryIdentity, StateRebindReport, VerifiedBackupSnapshot, check_keyring_separation,
-    cleanup_certify_long_lived_keys, has_certify_long_lived_keys, host_key_name, migrate_keyring,
-    verify_files_keyring_copy, verify_pg_keyring_dump, verify_pg_keyring_pool,
+    KEYRING_TABLES, Keyring, KeyringBackend, KeyringCache, KeyringCleanupFence, KeyringKind,
+    KeyringSeparationReport, KeyringVerifyReport, LivePgVerifyContext,
+    MAX_EXTENDED_LONG_LIVED_BYTES, NAMING_KEY, PgHostRotateError, PgKeyringIdentity,
+    PostgresKeyring, RootKeyInfo, RootRotatePartialError, RootRotateReport, STATE_LOOKUP_KEY,
+    STATE_LOOKUP_PREV_KEY, StateAuthorityProof, StatePrimaryIdentity, StateRebindReport,
+    VerifiedBackupSnapshot, check_keyring_separation, cleanup_certify_long_lived_keys,
+    has_certify_long_lived_keys, host_key_name, migrate_keyring, verify_files_keyring_copy,
+    verify_pg_keyring_dump, verify_pg_keyring_pool,
 };
 #[cfg(feature = "testkit")]
 pub use keyservice::TestKeyService;
@@ -209,8 +210,15 @@ pub use state::{
     HostKeyBootstrapLock, PgCursorStore, PgDeploymentRegistry, PgEventLog, PgKeyStore,
     PgLimitStore, PgNonceStore, PgPersonStore, PgStateContext, PgStateKeyAdmin, PgStateStores,
     PgTaskStore, PgUsageStore, STATE_ACCESS_TABLES, STATE_EPOCH_TABLES, STATE_SHARED_TABLES,
-    StartupKeyLoadFence, StateClockMode, StateHeadRow, all_state_tables, check_state_rls,
-    migrate_state, verify_migrated_keys_in_keyring_map, versions_compatible,
+    StartupKeyLoadFence, StateClockMode, StateHeadRow, StateMoveAbortReport, StateMoveOpLease,
+    StateMoveOwnership, all_state_tables, check_state_rls, migrate_state,
+    recover_staged_unlinks_in_dir, safe_rmdir_if_empty_in_dir, safe_unlink_in_dir,
+    safe_unlink_verified_in_dir, verify_migrated_keys_in_keyring_map, versions_compatible,
+};
+#[cfg(windows)]
+pub use state::{
+    WindowsFrozenSqliteSnapshot, capture_windows_sqlite_snapshot,
+    safe_unlink_verified_windows_sqlite_file,
 };
 pub use tx::{
     AdvisoryNamespace, HeadRow, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,

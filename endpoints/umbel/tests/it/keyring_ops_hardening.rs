@@ -189,8 +189,18 @@ fn store_rekey_blocks_stale_state_authority_scopes_pg_recovery_and_tracks_partia
         fn import_long_lived(&self, name: &str, key: &[u8; 32]) -> Result<(), StoreError> {
             self.0.import_long_lived(name, key)
         }
-        fn import_extended_long_lived(&self, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
-            self.0.import_extended_long_lived(name, bytes)
+        fn import_extended_long_lived(
+            &self,
+            name: &str,
+            bytes: &[u8],
+            required_move: Option<(
+                &str,
+                &str,
+                Option<&umbel_store_postgres::StateAuthorityProof>,
+            )>,
+        ) -> Result<(), StoreError> {
+            self.0
+                .import_extended_long_lived(name, bytes, required_move)
         }
         fn get_or_create_extended_long_lived(
             &self,

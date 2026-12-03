@@ -30,6 +30,15 @@ pub(super) fn import_extended(
     }
     let base_file = long_lived_filename(base)?;
     let guard = kr.acquire_lock()?;
+    if base.starts_with("host:")
+        && let Some(active_move) = load_state(guard.root_dir)?.move_reservation
+    {
+        return Err(StoreError::Conflict {
+            current: Some(format!(
+                "keyring is reserved by in-flight store-move --state `{active_move}`; refusing un-fenced import of host key `{base}`"
+            )),
+        });
+    }
     let dir = open_long_lived_dir(guard.root_dir, true)?
         .ok_or_else(|| StoreError::Corrupt("failed to open long_lived directory".to_owned()))?;
     if dir.exists_no_follow(&base_file)? {
@@ -78,6 +87,15 @@ pub(super) fn get_or_create_extended(
         let first = read_key_in_dir(&dir, &base_file)?;
         return assemble_extended_in_dir(&dir, base, &first);
     }
+    if base.starts_with("host:")
+        && let Some(active_move) = load_state(guard.root_dir)?.move_reservation
+    {
+        return Err(StoreError::Conflict {
+            current: Some(format!(
+                "keyring is reserved by in-flight store-move --state `{active_move}`; refusing to create host key `{base}`"
+            )),
+        });
+    }
     cleanup_unpublished_extended_in_dir(&dir, base)?;
     let mut fresh = Zeroizing::new([0u8; KEY_BYTES]);
     fill_random(&mut *fresh)?;
@@ -100,6 +118,95 @@ pub(super) fn load_extended(
     }
     let first = read_key_in_dir(&dir, &base_file)?;
     assemble_extended_in_dir(&dir, base, &first).map(Some)
+}
+
+pub(super) fn find_with_prefix(
+    kr: &FilesKeyring,
+    prefix: &str,
+) -> Result<Option<String>, StoreError> {
+    umbel_store::blocking::check()?;
+    let hex_prefix = encode_hex(prefix.as_bytes());
+    let guard = kr.acquire_lock()?;
+    let Some(dir) = open_long_lived_dir(guard.root_dir, false)? else {
+        return Ok(None);
+    };
+    find_with_prefix_in_dir(&dir, &hex_prefix)
+}
+
+pub(super) fn reserve_host_key_move(kr: &FilesKeyring, move_id: &str) -> Result<bool, StoreError> {
+    umbel_store::blocking::check()?;
+    if move_id.is_empty() {
+        return Err(StoreError::invalid("move_id must not be empty"));
+    }
+    let guard = kr.acquire_lock()?;
+    let mut state = load_state(guard.root_dir)?;
+    if let Some(existing) = state.move_reservation.as_deref() {
+        if existing == move_id {
+            return Ok(true);
+        }
+        return Err(StoreError::Conflict {
+            current: Some(format!(
+                "keyring is reserved by another in-flight store-move --state `{existing}`"
+            )),
+        });
+    }
+    if let Some(dir) = open_long_lived_dir(guard.root_dir, false)?
+        && let Some(hk) = find_with_prefix_in_dir(&dir, &encode_hex(b"host:"))?
+    {
+        return Err(StoreError::Conflict {
+            current: Some(format!(
+                "keyring already holds host key `{hk}`; target keyring must have no existing host:* keys before running `store-move --state`"
+            )),
+        });
+    }
+    state.move_reservation = Some(move_id.to_owned());
+    save_state(guard.root_dir, &state)?;
+    Ok(false)
+}
+
+pub(super) fn active_host_key_move(kr: &FilesKeyring) -> Result<Option<String>, StoreError> {
+    umbel_store::blocking::check()?;
+    let guard = kr.acquire_lock()?;
+    Ok(load_state(guard.root_dir)?.move_reservation)
+}
+
+pub(super) fn release_host_key_move(
+    kr: &FilesKeyring,
+    move_id: &str,
+    require_empty_host_keys: bool,
+) -> Result<bool, StoreError> {
+    umbel_store::blocking::check()?;
+    let guard = kr.acquire_lock()?;
+    if require_empty_host_keys
+        && let Some(dir) = open_long_lived_dir(guard.root_dir, false)?
+        && find_with_prefix_in_dir(&dir, &encode_hex(b"host:"))?.is_some()
+    {
+        return Ok(false);
+    }
+    let mut state = load_state(guard.root_dir)?;
+    if state.move_reservation.as_deref() == Some(move_id) {
+        state.move_reservation = None;
+        save_state(guard.root_dir, &state)?;
+    }
+    Ok(true)
+}
+
+fn find_with_prefix_in_dir(
+    dir: &DirHandle,
+    hex_prefix: &str,
+) -> Result<Option<String>, StoreError> {
+    let mut names = dir.list_entry_names()?;
+    names.sort();
+    for fname in names {
+        if fname.starts_with(hex_prefix)
+            && let Some(hex_part) = fname.strip_suffix(".key")
+            && let Some(raw) = decode_hex_bytes(hex_part)
+            && let Ok(decoded) = String::from_utf8(raw)
+        {
+            return Ok(Some(decoded));
+        }
+    }
+    Ok(None)
 }
 
 fn assemble_extended_in_dir(
@@ -184,4 +291,40 @@ fn decode_hex_bytes(hex: &str) -> Option<Vec<u8>> {
         out.push((nib(pair[0])? << 4) | nib(pair[1])?);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::keyring::{MAX_EXTENDED_CHUNKS, is_extended_chunk_name};
+
+    #[test]
+    fn extended_chunk_name_accepts_only_canonical_positive_chunk_indices() {
+        assert_eq!(MAX_EXTENDED_CHUNKS, 2047);
+        assert!(is_extended_chunk_name("account", "account:p1"));
+        assert!(is_extended_chunk_name("account", "account:p2"));
+        assert!(is_extended_chunk_name("account", "account:p127"));
+        assert!(is_extended_chunk_name("account", "account:p2047"));
+        assert!(is_extended_chunk_name("host:cursor", "host:cursor:p1"));
+
+        // Non-canonical, out-of-range, and sibling key names must be rejected.
+        for bad in [
+            "account",
+            "account:p",
+            "account:p0",
+            "account:p01",
+            "account:p2048",
+            "account:p9999",
+            "account:p-1",
+            "account:p+1",
+            "account:p1a",
+            "account:primary",
+            "account:len",
+            "other:p1",
+        ] {
+            assert!(
+                !is_extended_chunk_name("account", bad),
+                "expected `{bad}` to be rejected as an extended chunk of `account`"
+            );
+        }
+    }
 }

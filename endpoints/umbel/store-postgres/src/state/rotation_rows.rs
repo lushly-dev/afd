@@ -1,12 +1,14 @@
 //! Per-table row counting and batch rewrapping for `@state` epoch rotation (section 4.7 & 5.3).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use tokio_postgres::Transaction;
 use umbel_store::StoreError;
 
-use crate::connect::PgDedicatedConnection;
+use crate::connect::{PgAdminConnection, PgDedicatedConnection};
 use crate::error::map_pg_error;
+use crate::keyring::abort_host_key_move_admin_bound;
 use crate::mirrors::composite_row_pk;
 use crate::schema::{STATE_SPACE_NAME, SchemaName};
 use crate::seal::{
@@ -14,7 +16,9 @@ use crate::seal::{
     seal_mirror, wrap_data_key,
 };
 
-use crate::tx::{AdvisoryNamespace, TxAccess, advisory_lock_key, begin_read_tx};
+use crate::tx::{
+    AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
+};
 
 use super::PgStateContext;
 use super::mirrors::{
@@ -25,7 +29,10 @@ use super::mirrors::{
 use super::person::pair_bytes;
 use super::person_rows::StoredLoginRecord;
 use super::schema::STATE_EPOCH_TABLES;
-use super::{open_state_identifier, open_state_mirror, open_state_value, pk_hex};
+use super::{
+    lock_state_head, open_state_identifier, open_state_mirror, open_state_value, pk_hex,
+    query_clock_ms_tx,
+};
 
 pub(crate) const STATE_MOVE_DATA_TABLES: [&str; 12] = [
     "event_heads",
@@ -1113,6 +1120,32 @@ impl Drop for StartupKeyLoadFence {
     }
 }
 
+/// Ownership summary for a `store-move --state` `move_id` across `@state` and the keyring.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateMoveOwnership {
+    /// Whether `@state.deployment_instances` currently holds `move:<move_id>`.
+    pub state_reserved_by_us: bool,
+    /// Whether the keyring's `move_reservations` currently holds `move_id` (open, sealed, or cleaning).
+    pub keyring_reserved_by_us: bool,
+    /// Whether the keyring's `move_reservations` is already **sealed** or **cleaning** for `move_id`.
+    pub keyring_sealed_for_us: bool,
+    /// Whether `@state.deployment_instances` already holds `move-receipt:<move_id>`.
+    pub receipt_exists_for_us: bool,
+    /// Whether the keyring already contains any `host:*` long-lived key.
+    pub keyring_has_host_keys: bool,
+}
+
+/// Summary of work performed by [`super::PgStateKeyAdmin::abort_state_move_reservation`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateMoveAbortReport {
+    /// Whether partial `@state` tables and `move:<move_id>` were cleaned up.
+    pub cleared_target: bool,
+    /// Whether the keyring reservation (and any partial `host:*` keys) were cleaned up.
+    pub cleared_keyring: bool,
+    /// Number of partial `host:*` keyring entries deleted (via keyring admin connection).
+    pub removed_host_keys: u64,
+}
+
 pub(crate) fn verify_deployment_marker_row(
     ctx: &PgStateContext,
     row: &tokio_postgres::Row,
@@ -1156,6 +1189,285 @@ pub(crate) fn verify_deployment_marker_row(
         )));
     }
     Ok(mirror)
+}
+
+/// Inspect `move_id` ownership across `@state` and the bound keyring on an authority-verified
+/// dedicated connection (Astra #2), failing closed on any authority mismatch or error.
+pub(crate) fn inspect_state_move_ownership_impl(
+    ctx: &PgStateContext,
+    move_id: &str,
+) -> Result<StateMoveOwnership, StoreError> {
+    umbel_store::blocking::check()?;
+    if move_id.is_empty() {
+        return Err(StoreError::invalid("move_id must not be empty"));
+    }
+    let pinned = super::authority::AuthorityPinnedConn::connect_and_verify(ctx)?;
+    let (res_id, rcpt_id) = (format!("move:{move_id}"), format!("move-receipt:{move_id}"));
+    let s = ctx.schema().as_str().to_owned();
+    let (pinned_bg, ctx_bg) = (pinned.clone(), ctx.clone());
+    let (state_reserved_by_us, receipt_exists_for_us) =
+        pinned.conn().with_client(move |client_mutex| async move {
+            let mut client = client_mutex.lock().await;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+            let (dk1, dk2) = advisory_lock_key(
+                AdvisoryNamespace::StateOp,
+                &format!("{s}:deployment-instances"),
+            );
+            tx.query_one(
+                "SELECT pg_catalog.pg_advisory_xact_lock_shared($1, $2)",
+                &[&dk1, &dk2],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            let _ = pinned_bg.reverify_exact_proof_on_tx(&tx).await?;
+            let sql = format!(
+                "SELECT instance_id, epoch, binary_version, config_digest, started_at, \
+                        heartbeat_at, wrapped_key, sealed_mirror \
+                 FROM {s}.{DEPLOYMENT_TABLE} WHERE instance_id OPERATOR(pg_catalog.=) $1"
+            );
+            let res_row = tx
+                .query_opt(&sql, &[&res_id])
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            if let Some(ref r) = res_row {
+                let m = verify_deployment_marker_row(&ctx_bg, r, &res_id, "0.0.0-move", None)?;
+                let _ = super::rotation_reconcile::parse_move_reservation_token(&res_id, &m)?;
+            }
+            let rcpt_row = tx
+                .query_opt(&sql, &[&rcpt_id])
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            if let Some(ref r) = rcpt_row {
+                verify_deployment_marker_row(&ctx_bg, r, &rcpt_id, "state-move-receipt", None)?;
+            }
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok::<_, StoreError>((res_row.is_some(), rcpt_row.is_some()))
+        })?;
+    let (active_kr, keyring_has_host_keys) =
+        ctx.keyring_call(|| ctx.keyring().inspect_move_status_bound(pinned.proof()))?;
+    let (sealed_id, cleaning_id) = (format!("sealed:{move_id}"), format!("cleaning:{move_id}"));
+    let keyring_sealed_for_us = active_kr.as_deref() == Some(sealed_id.as_str())
+        || active_kr.as_deref() == Some(cleaning_id.as_str());
+    let keyring_reserved_by_us = active_kr.as_deref() == Some(move_id) || keyring_sealed_for_us;
+    Ok(StateMoveOwnership {
+        state_reserved_by_us,
+        keyring_reserved_by_us,
+        keyring_sealed_for_us,
+        receipt_exists_for_us,
+        keyring_has_host_keys,
+    })
+}
+
+pub(crate) fn abort_state_move_reservation_impl(
+    ctx: &PgStateContext,
+    move_id: &str,
+    keyring_admin: Option<Arc<PgAdminConnection>>,
+) -> Result<StateMoveAbortReport, StoreError> {
+    umbel_store::blocking::check()?;
+    if move_id.is_empty() {
+        return Err(StoreError::invalid("move_id must not be empty"));
+    }
+    let _op_lease = super::rotation_reconcile::StateMoveOpLease::acquire(ctx)?;
+    let pinned = super::authority::AuthorityPinnedConn::connect_and_advance(ctx)?;
+    let reservation_id = format!("move:{move_id}");
+    let receipt_id = format!("move-receipt:{move_id}");
+    let move_id_owned = move_id.to_owned();
+    let pinned_bg = pinned.clone();
+    let s = ctx.schema().as_str().to_owned();
+    let ctx_bg = ctx.clone();
+
+    pinned.conn().with_client(move |client_mutex| async move {
+        let mut client = client_mutex.lock().await;
+        let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+        let (k1, k2) = advisory_lock_key(
+            AdvisoryNamespace::StateOp,
+            &format!("{s}:deployment-instances"),
+        );
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
+            &[&k1, &k2],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+        let authority = pinned_bg.reverify_exact_proof_on_tx(&tx).await?;
+
+        let (sk1, sk2) = startup_key_load_lock_key(&s);
+        let got_startup_lock: bool = tx
+            .query_one(
+                "SELECT pg_catalog.pg_try_advisory_xact_lock($1, $2)",
+                &[&sk1, &sk2],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .get(0);
+        if !got_startup_lock {
+            return Err(StoreError::Conflict {
+                current: Some(
+                    "a shared host is currently loading host keys during startup; \
+                     stop all shared hosts before running `store-move-abort --state`"
+                        .to_owned(),
+                ),
+            });
+        }
+
+        let _head = lock_state_head(&tx, ctx_bg.schema()).await?;
+        let select_for_update = format!(
+            "SELECT instance_id, epoch, binary_version, config_digest, started_at, \
+                    heartbeat_at, wrapped_key, sealed_mirror \
+             FROM {s}.{DEPLOYMENT_TABLE} \
+             WHERE instance_id OPERATOR(pg_catalog.=) $1 FOR UPDATE"
+        );
+        if let Some(rcpt_row) = tx
+            .query_opt(&select_for_update, &[&receipt_id])
+            .await
+            .map_err(|e| map_pg_error(&e))?
+        {
+            verify_deployment_marker_row(
+                &ctx_bg,
+                &rcpt_row,
+                &receipt_id,
+                "state-move-receipt",
+                None,
+            )?;
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "@state already holds verified move-receipt `{receipt_id}`; cannot abort after cutover verification — re-run `store-move --state` to finish cleanup"
+                )),
+            });
+        }
+
+        let res_row = tx
+            .query_opt(&select_for_update, &[&reservation_id])
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        let state_move_tokens = if let Some(ref r) = res_row {
+            let res_mirror =
+                verify_deployment_marker_row(&ctx_bg, r, &reservation_id, "0.0.0-move", None)?;
+            Some(super::rotation_reconcile::parse_move_reservation_tokens(
+                &reservation_id,
+                &res_mirror,
+            )?)
+        } else {
+            None
+        };
+        let state_reserved_by_us = state_move_tokens.is_some();
+
+        let active_kr = ctx_bg.keyring_call(|| ctx_bg.keyring().active_host_key_move())?;
+        let sealed_move_id = format!("sealed:{move_id_owned}");
+        let cleaning_move_id = format!("cleaning:{move_id_owned}");
+        let keyring_is_sealed = active_kr.as_deref() == Some(sealed_move_id.as_str())
+            || active_kr.as_deref() == Some(cleaning_move_id.as_str());
+        if keyring_is_sealed {
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "keyring reservation `{}` is sealed/cleaning for cutover; refusing to delete sealed host keys — re-run `store-move --state` to complete cutover",
+                    active_kr.as_deref().unwrap_or(&sealed_move_id)
+                )),
+            });
+        }
+        let keyring_reserved_by_us = active_kr.as_deref() == Some(move_id_owned.as_str());
+
+        if !state_reserved_by_us && !keyring_reserved_by_us {
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            return Ok(StateMoveAbortReport {
+                cleared_target: false,
+                cleared_keyring: false,
+                removed_host_keys: 0,
+            });
+        }
+        if let Some(other) = active_kr.as_deref()
+            && other != move_id_owned
+            && other != sealed_move_id
+            && other != cleaning_move_id
+        {
+            return Err(StoreError::Conflict {
+                current: Some(format!(
+                    "keyring is reserved by another store-move --state `{other}`, not `{move_id_owned}`"
+                )),
+            });
+        }
+
+        let mut cleared_target = false;
+        if state_reserved_by_us {
+            for table in STATE_MOVE_DATA_TABLES {
+                tx.execute(&format!("DELETE FROM {s}.{table}"), &[])
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+            }
+            let db_now = query_clock_ms_tx(&tx).await?;
+            tx.execute(
+                &format!(
+                    "UPDATE {s}.head SET journal_seq = 0, updated_at = $1 \
+                     WHERE id OPERATOR(pg_catalog.=) 1"
+                ),
+                &[&db_now],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            cleared_target = true;
+        }
+
+        let mut cleared_keyring = false;
+        let mut removed_host_keys = 0_u64;
+        if keyring_reserved_by_us {
+            if let Some(admin) = keyring_admin.as_deref() {
+                let Some(expected_keyring) =
+                    ctx_bg.keyring_call(|| ctx_bg.keyring().pg_naming_key_fingerprint())?
+                else {
+                    return Err(StoreError::invalid(
+                        "cannot run admin keyring abort without a verified PostgreSQL keyring identity",
+                    ));
+                };
+                removed_host_keys = ctx_bg.keyring_call(|| {
+                    abort_host_key_move_admin_bound(
+                        admin,
+                        &move_id_owned,
+                        &expected_keyring,
+                        &authority,
+                    )
+                })?;
+            } else if let Some((ref active_tok, ref pending_tok)) = state_move_tokens {
+                let released = ctx_bg.keyring_call(|| {
+                    ctx_bg.keyring().release_host_key_move_if_empty_bound(
+                        &move_id_owned,
+                        active_tok,
+                        pending_tok.as_deref(),
+                        &authority,
+                    )
+                })?;
+                if !released {
+                    return Err(StoreError::Invalid(
+                        "partial host:* keys exist in the PostgreSQL keyring; configure `[keyring] admin_user`, then re-run `store-move-abort --state`"
+                            .to_owned(),
+                    ));
+                }
+            } else {
+                return Err(StoreError::Invalid(
+                    "keyring holds an open state-move reservation without a matching @state reservation; configure `[keyring] admin_user`, then re-run `store-move-abort --state`"
+                        .to_owned(),
+                ));
+            }
+            cleared_keyring = true;
+        }
+
+        if state_reserved_by_us {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {s}.{DEPLOYMENT_TABLE} \
+                     WHERE instance_id OPERATOR(pg_catalog.=) $1"
+                ),
+                &[&reservation_id],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        }
+        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        Ok(StateMoveAbortReport {
+            cleared_target,
+            cleared_keyring,
+            removed_host_keys,
+        })
+    })
 }
 
 pub(crate) fn startup_key_load_lock_key(schema: &str) -> (i32, i32) {

@@ -64,6 +64,10 @@ pub struct LivePgVerifyContext {
     /// Unfinished root handles (`destroyed_at IS NULL`, `root_alloc` `-1` sentinel, or HSM not yet
     /// `KeyState::Destroyed`) in live `pending_key_destructions` that every verified backup must cover.
     pub live_unfinished_roots: HashSet<String>,
+    /// Redacted live `umbel_keyring.move_reservations` verification status
+    /// (`"<state>:<move_id>:<revision>"`, never holding `attempt_token`), `None` when absent or on
+    /// v2 keyrings.
+    pub live_move_reservation: Option<String>,
 }
 
 /// Summary returned by keyring backup verification (never carries key bytes or credentials).
@@ -103,6 +107,9 @@ pub struct KeyringVerifyReport {
     pub verified_pending_periods: HashSet<(String, u64, String)>,
     /// In-flight `creating` period rows `(backend_id, period_id, key_handle)` present in the copy.
     pub verified_creating_periods: HashSet<(String, u64, String)>,
+    /// Redacted move reservation verification status verified in the copy
+    /// (`"<state>:<move_id>:<revision>"`, never holding `attempt_token`).
+    pub verified_move_reservation: Option<String>,
 }
 
 impl KeyringVerifyReport {
@@ -119,6 +126,7 @@ impl KeyringVerifyReport {
             verified_pending_roots: self.verified_pending_roots.clone(),
             verified_pending_periods: self.verified_pending_periods.clone(),
             verified_creating_periods: self.verified_creating_periods.clone(),
+            expected_move_reservation: self.verified_move_reservation.clone(),
         }
     }
 }
@@ -222,6 +230,7 @@ pub fn verify_pg_keyring_pool(
         long_lived,
         epochs,
         pending_destructions,
+        move_reservation,
     ) = copy_pool.runtime().block_on(async move {
         let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
         let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
@@ -237,13 +246,21 @@ pub fn verify_pg_keyring_pool(
                     "keyring copy schema_version table is empty".to_owned(),
                 ));
             }
-            VersionState::Version(v) if v != KEYRING_SCHEMA_VERSION => {
+            VersionState::Version(v) if v != 2 && v != KEYRING_SCHEMA_VERSION => {
                 return Err(StoreError::SchemaMismatch {
                     found: v,
                     supported: KEYRING_SCHEMA_VERSION,
                 });
             }
             VersionState::Version(v) => v,
+        };
+        let move_reservation: Option<String> = if version >= 3 {
+            tx.query_one("SELECT umbel_keyring.move_verification_status()", &[])
+                .await
+                .map_err(|e| crate::keyring::pg_move_keys::map_move_fn_pg_error(&e))?
+                .get(0)
+        } else {
+            None
         };
 
         let sv_rows = tx
@@ -472,6 +489,7 @@ pub fn verify_pg_keyring_pool(
             long_lived,
             epochs,
             pending_destructions,
+            move_reservation,
         ))
     })?;
 
@@ -484,6 +502,7 @@ pub fn verify_pg_keyring_pool(
         &long_lived,
         &epochs,
         &pending_destructions,
+        move_reservation.as_deref(),
         key_service,
         live_naming_key,
         expected_live_epochs,
@@ -516,31 +535,41 @@ pub fn verify_pg_keyring_dump(
         ))
     })?;
     let parsed = parse_pg_keyring_dump(&text)?;
-    let required_sections: &[&str] = if parsed.saw_create_table || parsed.saw_copy {
+    let schema_version = parsed.schema_version.ok_or_else(|| {
+        StoreError::Corrupt("keyring dump is missing umbel_keyring.schema_version row".to_owned())
+    })?;
+    if schema_version != 2 && schema_version != KEYRING_SCHEMA_VERSION {
+        return Err(StoreError::SchemaMismatch {
+            found: schema_version,
+            supported: KEYRING_SCHEMA_VERSION,
+        });
+    }
+    if schema_version == 2 && parsed.saw_tables.contains("move_reservations") {
+        return Err(StoreError::Corrupt(
+            "schema_version 2 keyring dump unexpectedly contains v3 table `umbel_keyring.move_reservations`"
+                .to_owned(),
+        ));
+    }
+    let required_sections: Vec<&str> = if parsed.saw_create_table || parsed.saw_copy {
         KEYRING_TABLES
+            .iter()
+            .copied()
+            .filter(|&t| schema_version >= 3 || t != "move_reservations")
+            .collect()
     } else {
         // Pure `--data-only --inserts` / `--column-inserts` dumps omit SQL statements for
         // legitimately empty tables (e.g. `pending_key_destructions` before the first root
         // rotation). Singleton/core tables are still required here, and `verify_pg_keyring_rows`
-        // enforces every expected live epoch, live/destroyed period, and pending root against
-        // live state.
-        &["schema_version", "state", "long_lived_keys"]
+        // enforces every expected live epoch, live/destroyed period, pending root, and active
+        // move reservation against live state.
+        vec!["schema_version", "state", "long_lived_keys"]
     };
-    for &table in required_sections {
+    for table in required_sections {
         if !parsed.saw_tables.contains(table) {
             return Err(StoreError::Corrupt(format!(
                 "keyring dump is missing table section `umbel_keyring.{table}`"
             )));
         }
-    }
-    let schema_version = parsed.schema_version.ok_or_else(|| {
-        StoreError::Corrupt("keyring dump is missing umbel_keyring.schema_version row".to_owned())
-    })?;
-    if schema_version != KEYRING_SCHEMA_VERSION {
-        return Err(StoreError::SchemaMismatch {
-            found: schema_version,
-            supported: KEYRING_SCHEMA_VERSION,
-        });
     }
     let root_handle_raw = parsed.root_key_handle.ok_or_else(|| {
         StoreError::Corrupt("keyring dump is missing umbel_keyring.state row".to_owned())
@@ -558,6 +587,7 @@ pub fn verify_pg_keyring_dump(
         &parsed.long_lived,
         &parsed.epochs,
         &parsed.pending_destructions,
+        parsed.move_reservation.as_deref(),
         key_service,
         live_naming_key,
         expected_live_epochs,
@@ -575,11 +605,17 @@ fn verify_pg_keyring_rows(
     long_lived: &[DumpLongLivedRow],
     epochs: &[DumpEpochRow],
     pending_destructions: &[DumpPendingDestructionRow],
+    backup_move_reservation: Option<&str>,
     key_service: &dyn KeyService,
     live_naming_key: &[u8; KEY_BYTES],
     expected_live_epochs: &[(String, String, u64)],
     live_ctx: &LivePgVerifyContext,
 ) -> Result<KeyringVerifyReport, StoreError> {
+    if backup_move_reservation != live_ctx.live_move_reservation.as_deref() {
+        return Err(StoreError::Corrupt(
+            "keyring copy move_reservations state does not match live keyring".to_owned(),
+        ));
+    }
     if !root_handle_raw.starts_with(ROOT_KEY_PREFIX) {
         return Err(StoreError::Corrupt(format!(
             "keyring copy root key handle lacks required `{ROOT_KEY_PREFIX}` prefix"
@@ -943,6 +979,7 @@ fn verify_pg_keyring_rows(
         verified_pending_roots,
         verified_pending_periods,
         verified_creating_periods,
+        verified_move_reservation: backup_move_reservation.map(str::to_owned),
     })
 }
 

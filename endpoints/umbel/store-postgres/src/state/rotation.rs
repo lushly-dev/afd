@@ -19,11 +19,12 @@ use crate::tx::{
     AdvisoryNamespace, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
 };
 
-pub(super) use super::rotation_lookups::query_live_instances_tx;
+pub(super) use super::rotation_lookups::{query_live_instances_tx, upsert_move_reservation_tx};
 use super::rotation_lookups::{
     reindex_usage_lookups_on_pinned, retire_prev_state_lookup_impl, update_instance_heartbeat_tx,
     upsert_instance_tx, verify_peers_compatible,
 };
+pub use super::rotation_reconcile::StateMoveOpLease;
 pub use super::rotation_rows::StartupKeyLoadFence;
 use super::rotation_rows::{
     count_state_rows_below_epoch, count_state_rows_on_epoch, rewrap_state_batch,
@@ -274,7 +275,6 @@ impl PgStateKeyAdmin {
 
     /// Pin one dedicated authority-verified `@state` connection advancing and verifying
     /// `authority:fence` against `umbel_keyring.state_binding` (Class 2).
-    ///
     /// # Errors
     /// [`StoreError::Conflict`] / [`StoreError::Invalid`] / database or keyring errors.
     pub fn pin_authority_connection(
@@ -283,9 +283,7 @@ impl PgStateKeyAdmin {
         super::authority::AuthorityPinnedConn::connect_and_advance(&self.ctx)
     }
 
-    /// Verify that this production `@state` context matches the keyring's authoritative
-    /// `umbel_keyring.state_binding` and monotonic writer fence (Astra B1 + B2 + B7).
-    ///
+    /// Verify that this production `@state` context matches `umbel_keyring.state_binding`.
     /// # Errors
     /// [`StoreError::Conflict`] / [`StoreError::Invalid`] if schema or database is not authoritative.
     pub fn verify_authoritative_state_database(&self) -> Result<(), StoreError> {
@@ -349,6 +347,62 @@ impl PgStateKeyAdmin {
         )
     }
 
+    /// Inspect whether `move_id` holds the `@state` reservation, keyring reservation, or a
+    /// verified `move-receipt:<move_id>` on an authority-verified dedicated connection (Astra #2).
+    /// # Errors
+    /// [`StoreError`] on authority mismatch, database, or keyring failure.
+    pub fn inspect_state_move_ownership(
+        &self,
+        move_id: &str,
+    ) -> Result<super::rotation_rows::StateMoveOwnership, StoreError> {
+        super::rotation_rows::inspect_state_move_ownership_impl(&self.ctx, move_id)
+    }
+
+    /// Abort an unverified `store-move --state` (`move_id`), clearing partial `@state` rows and
+    /// releasing the `@state` and keyring reservations (refusing if sealed or receipt committed).
+    /// # Errors
+    /// [`StoreError::Conflict`] if already verified/sealed or owned by another move.
+    pub fn abort_state_move_reservation(
+        &self,
+        move_id: &str,
+        keyring_admin: Option<std::sync::Arc<PgAdminConnection>>,
+    ) -> Result<super::rotation_rows::StateMoveAbortReport, StoreError> {
+        super::rotation_rows::abort_state_move_reservation_impl(&self.ctx, move_id, keyring_admin)
+    }
+
+    /// Acquire the exclusive destination-side op lease serializing `store-move` and `move-abort`.
+    /// # Errors
+    /// [`StoreError::Conflict`] if another migration/abort holds the target.
+    pub fn acquire_state_move_op_lease(&self) -> Result<StateMoveOpLease, StoreError> {
+        StateMoveOpLease::acquire(&self.ctx)
+    }
+
+    /// Persist an insert-once `move-receipt:<move_id>` row on `pinned`, sealing the keyring's
+    /// host-key inventory before committing the receipt on that same dedicated connection.
+    /// # Errors
+    /// [`StoreError::Conflict`] / [`StoreError::Corrupt`] / [`StoreError`] on failure.
+    pub fn record_state_move_receipt(
+        &self,
+        pinned: &super::authority::AuthorityPinnedConn,
+        move_id: &str,
+        attempt_token: &str,
+        receipt_digest: &str,
+        migrated_keys: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), StoreError> {
+        if pinned.ctx().schema() != self.ctx.schema() {
+            return Err(StoreError::invalid(
+                "AuthorityPinnedConn schema does not match PgStateKeyAdmin schema",
+            ));
+        }
+        super::rotation_reconcile::record_state_move_receipt_impl(
+            pinned,
+            move_id,
+            attempt_token,
+            receipt_digest,
+            migrated_keys,
+        )
+    }
+
     /// Verify every durable `move-receipt:*` and `host-keys:sealed` anchor row's host keys in
     /// the keyring.
     /// # Errors
@@ -357,46 +411,27 @@ impl PgStateKeyAdmin {
         super::rotation_reconcile::verify_all_move_receipt_keys_impl(&self.ctx)
     }
 
-    /// Return whether `@state.deployment_instances` holds an authenticated `move-receipt:<move_id>`
-    /// row (read-only cutover verification).
-    ///
+    /// Verify that `@state` holds a valid, mirror-authenticated `move-receipt:<move_id>` matching
+    /// `receipt_digest` before authorizing local file deletion on cleanup-phase resumption.
+    /// # Errors
+    /// [`StoreError::Corrupt`] on tampered mirror, or database/keyring errors.
+    pub fn verify_state_move_receipt(
+        &self,
+        move_id: &str,
+        receipt_digest: &str,
+    ) -> Result<bool, StoreError> {
+        super::rotation_reconcile::verify_state_move_receipt_impl(
+            &self.ctx,
+            move_id,
+            receipt_digest,
+        )
+    }
+
+    /// Return whether `@state.deployment_instances` holds an authenticated `move-receipt:<move_id>`.
     /// # Errors
     /// [`StoreError::Corrupt`] on a tampered receipt mirror, or database/keyring failure.
     pub fn has_verified_move_receipt(&self, move_id: &str) -> Result<bool, StoreError> {
-        umbel_store::blocking::check()?;
-        if move_id.is_empty() {
-            return Err(StoreError::invalid("move_id must not be empty"));
-        }
-        let receipt_id = format!("move-receipt:{move_id}");
-        let s = self.ctx.schema().as_str().to_owned();
-        let ctx_bg = self.ctx.clone();
-        self.ctx.pool().runtime().block_on(async move {
-            let mut client = ctx_bg.checkout_client().await?;
-            let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-            let row = tx
-                .query_opt(
-                    &format!(
-                        "SELECT instance_id, epoch, binary_version, config_digest, started_at, \
-                                heartbeat_at, wrapped_key, sealed_mirror \
-                         FROM {s}.{DEPLOYMENT_TABLE} \
-                         WHERE instance_id OPERATOR(pg_catalog.=) $1"
-                    ),
-                    &[&receipt_id],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-            if let Some(ref r) = row {
-                super::rotation_rows::verify_deployment_marker_row(
-                    &ctx_bg,
-                    r,
-                    &receipt_id,
-                    "state-move-receipt",
-                    None,
-                )?;
-            }
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(row.is_some())
-        })
+        super::rotation_reconcile::has_verified_move_receipt_impl(&self.ctx, move_id)
     }
 
     /// Reindex all retained `usage_events` rows to the current `state_lookup` key on a pinned

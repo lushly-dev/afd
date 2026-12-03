@@ -10,9 +10,11 @@ pub mod authority;
 pub mod cursors;
 pub mod events;
 mod events_rows;
+mod fs_cleanup;
 pub mod keys;
 pub mod limits;
 pub mod mirrors;
+mod move_reserve;
 pub mod nonces;
 pub mod person;
 mod person_rows;
@@ -42,6 +44,7 @@ use crate::seal::{
 };
 
 pub use authority::AuthorityPinnedConn;
+pub(crate) use authority::{acquire_move_authority_fence_tx, commit_move_fenced_tx};
 pub use cursors::PgCursorStore;
 pub use events::{EventConsistencyReport, PgEventLog};
 pub use keys::PgKeyStore;
@@ -50,9 +53,11 @@ pub use nonces::PgNonceStore;
 pub use person::PgPersonStore;
 pub use rotation::{
     DEFAULT_INSTANCE_LIVE_TTL_MS, DeploymentInstance, PgDeploymentRegistry, PgStateKeyAdmin,
-    StartupKeyLoadFence, versions_compatible,
+    StartupKeyLoadFence, StateMoveOpLease, versions_compatible,
 };
 pub use rotation_reconcile::{HostKeyBootstrapLock, verify_migrated_keys_in_keyring_map};
+pub(crate) use rotation_reconcile::{assert_active_move_for_replace_tx, assert_active_move_tx};
+pub use rotation_rows::{StateMoveAbortReport, StateMoveOwnership};
 pub use schema::{
     STATE_ACCESS_TABLES, STATE_EPOCH_TABLES, STATE_SHARED_TABLES, all_state_tables,
     check_state_rls, migrate_state,
@@ -123,6 +128,7 @@ pub struct PgStateContext {
     rotate_hours: u64,
     clock_mode: StateClockMode,
     key_namespace: Option<String>,
+    active_move: Option<(String, String)>,
     pinned: Option<Box<AuthorityPinnedConn>>,
     bound_primary: Option<Arc<std::sync::OnceLock<crate::keyring::StatePrimaryIdentity>>>,
 }
@@ -156,6 +162,7 @@ impl PgStateContext {
             rotate_hours,
             clock_mode: StateClockMode::Database,
             key_namespace: None,
+            active_move: None,
             pinned: None,
             bound_primary: None,
         }
@@ -255,6 +262,46 @@ impl PgStateContext {
     pub fn with_pinned_connection(mut self, pinned: AuthorityPinnedConn) -> Self {
         self.pinned = Some(Box::new(pinned));
         self
+    }
+
+    /// Return the pinned [`crate::keyring::StateAuthorityProof`] if this context was bound via
+    /// [`Self::with_pinned_connection`].
+    pub(crate) fn pinned_authority_proof(&self) -> Option<&crate::keyring::StateAuthorityProof> {
+        self.pinned.as_deref().map(AuthorityPinnedConn::proof)
+    }
+
+    /// Return the dedicated socket peer IP of the pinned [`AuthorityPinnedConn`], if bound.
+    pub(crate) fn pinned_peer_ip(&self) -> Option<std::net::IpAddr> {
+        self.pinned.as_deref().and_then(|p| p.conn().peer_ip())
+    }
+
+    /// Bind this context to an active `store-move --state` reservation `move_id` AND its
+    /// random 128-bit attempt token returned by `reserve_for_state_move`, fencing out delayed
+    /// pooled transactions from any earlier dropped or aborted attempt (Astra B1 + B3 + B4).
+    #[must_use]
+    pub fn with_active_move_attempt(
+        &self,
+        move_id: impl Into<String>,
+        attempt_token: impl Into<String>,
+    ) -> Self {
+        let mut cloned = self.clone();
+        cloned.active_move = Some((move_id.into(), attempt_token.into()));
+        cloned
+    }
+
+    /// Optional active `store-move --state` reservation id fencing pooled import writes.
+    #[must_use]
+    pub fn active_move_id(&self) -> Option<&str> {
+        self.active_move.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    /// Optional `(move_id, attempt_token)` pair fencing pooled import writes against a superseded
+    /// or aborted `store-move --state` attempt.
+    #[must_use]
+    pub fn active_move_attempt(&self) -> Option<(&str, &str)> {
+        self.active_move
+            .as_ref()
+            .map(|(id, tok)| (id.as_str(), tok.as_str()))
     }
 
     /// Check out a runtime client for this context: reuses the pinned [`AuthorityPinnedConn`]
@@ -555,7 +602,7 @@ impl PgStateStores {
     pub fn new(ctx: PgStateContext, projection: Arc<dyn Projection>) -> Self {
         let keys = match ctx.key_namespace() {
             Some(ns) => Arc::new(PgKeyStore::with_namespace(Arc::clone(ctx.keyring()), ns)),
-            None => Arc::new(PgKeyStore::new(Arc::clone(ctx.keyring()))),
+            None => Arc::new(PgKeyStore::with_state_context(ctx.clone())),
         };
         Self {
             nonces: Arc::new(PgNonceStore::new(ctx.clone())),
@@ -873,3 +920,13 @@ pub(crate) fn validate_space_id(space: &str) -> StateResult<()> {
         )))
     }
 }
+
+#[cfg(windows)]
+pub use fs_cleanup::{
+    WindowsFrozenSqliteSnapshot, capture_windows_sqlite_snapshot,
+    safe_unlink_verified_windows_sqlite_file,
+};
+pub use fs_cleanup::{
+    recover_staged_unlinks_in_dir, safe_rmdir_if_empty_in_dir, safe_unlink_in_dir,
+    safe_unlink_verified_in_dir,
+};

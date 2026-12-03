@@ -592,16 +592,19 @@ impl Workspace {
             return Ok(());
         }
         let state_dir = self.layout.state_dir();
-        if let Ok(meta) = fs::symlink_metadata(&state_dir)
-            && !meta.file_type().is_dir()
-        {
-            return Err(WorkspaceError::unwritable(
-                &state_dir,
-                std::io::Error::new(
-                    ErrorKind::AlreadyExists,
-                    "state path exists and is not a directory",
-                ),
-            ));
+        match fs::symlink_metadata(&state_dir) {
+            Ok(meta) if !meta.file_type().is_dir() => {
+                return Err(WorkspaceError::unwritable(
+                    &state_dir,
+                    std::io::Error::new(
+                        ErrorKind::AlreadyExists,
+                        "state path exists and is not a directory",
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(WorkspaceError::unwritable(&state_dir, error)),
         }
         // Never recreate deleted local keys or cursor directories while `store-move --state` is in
         // progress (`state/state-move.json`) or after cutover completed (`state/state-moved.json`);

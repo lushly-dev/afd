@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use umbel_store::StoreError;
 use umbel_store_postgres::{
-    ATTEST_KEY, KeyService, KeyringBackend, NAMING_KEY, PostgresKeyring, STATE_LOOKUP_KEY,
-    TestClock, TestKeyService, TxMode, begin_write_tx, migrate_keyring, verify_pg_keyring_pool,
+    ATTEST_KEY, AdvisoryNamespace, KeyService, KeyringBackend, NAMING_KEY, PostgresKeyring,
+    STATE_LOOKUP_KEY, TestClock, TestKeyService, TxMode, advisory_lock_key, begin_write_tx,
+    migrate_keyring, verify_pg_keyring_pool,
 };
 use umbel_testkit_pg::PgCluster;
 
@@ -235,6 +236,34 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
         run_superuser_sql(&copy_cluster, &sql);
     };
 
+    // 0. Before `umbel_keyring.state` is bootstrapped on `copy_cluster`, `move_reserve` must
+    //    fail closed instead of silently falling back to revision 1.
+    let pre_bootstrap_pool = copy_pool.inner().clone();
+    let pre_bootstrap_err = copy_pool
+        .runtime()
+        .block_on(async move {
+            let mut client = pre_bootstrap_pool.get().await.expect("copy client");
+            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+            let res = tx
+                .query_one(
+                    "SELECT umbel_keyring.move_reserve('mv-preboot', 'tok-preboot', NULL, 100)",
+                    &[],
+                )
+                .await;
+            Ok::<_, StoreError>(res.err().map(|e| {
+                e.as_db_error()
+                    .map(|d| d.message().to_owned())
+                    .unwrap_or_else(|| e.to_string())
+            }))
+        })
+        .expect("pre-bootstrap reserve check");
+    assert!(
+        pre_bootstrap_err
+            .as_deref()
+            .is_some_and(|m| m.contains("umbel_keyring.state row is missing")),
+        "move_reserve must refuse to mutate before keyring bootstrap, got: {pre_bootstrap_err:?}"
+    );
+
     copy_tables_from_live();
     let expected = vec![("main".to_owned(), schema.as_str().to_owned(), 1)];
     let ctx = live_kr.live_verify_context().expect("live ctx");
@@ -329,4 +358,212 @@ fn pr2_review_pg_verify_context_and_conditional_record_guards_root_alloc_creatin
     );
     verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx2)
         .expect("restored pool with valid state_binding row verifies cleanly");
+
+    // 6. Schema v3 `move_reservations` state + revision verification:
+    //    (a) Open-to-open attempt-token rotation clears `last_verified_at`, advances `revision`,
+    //        and rejects both the pre-rotation snapshot and the pre-rotation restored copy pool.
+    //    (b) A concurrent `record_backup_verified_if_current` ALREADY waiting on `"umbel_keyring:root"`
+    //        while `move_seal` holds the exclusive lock MUST observe the committed seal in a fresh
+    //        `READ COMMITTED` snapshot and return `Conflict` without re-stamping `last_verified_at`.
+    run_superuser_sql(
+        &live_cluster,
+        "SET LOCAL umbel.mode = 'admin'; \
+         SELECT umbel_keyring.move_reserve('mv-verify', 'tok-v1', NULL, 1760000001000);",
+    );
+    copy_tables_from_live();
+    let rev1 = live_kr.root_key_info().expect("root info rev1").generation;
+    run_superuser_sql(
+        &copy_cluster,
+        &format!(
+            "SET LOCAL umbel.mode = 'admin'; \
+             DELETE FROM umbel_keyring.move_reservations; \
+             INSERT INTO umbel_keyring.move_reservations (id, move_id, created_at, revision) \
+             VALUES (1, 'open:mv-verify:tok-v1', 1760000001000, {rev1});"
+        ),
+    );
+    let expected_open_v1 = format!("open:mv-verify:{rev1}");
+    let ctx_open_v1 = live_kr.live_verify_context().expect("live ctx open v1");
+    assert_eq!(
+        ctx_open_v1.live_move_reservation.as_deref(),
+        Some(expected_open_v1.as_str())
+    );
+    let rep_open_v1 =
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_open_v1)
+            .expect("matching open v1 reservation verifies");
+    assert_eq!(
+        rep_open_v1.verified_move_reservation.as_deref(),
+        Some(expected_open_v1.as_str())
+    );
+    live_kr
+        .record_backup_verified_if_current(1_760_000_001_100, &rep_open_v1.snapshot())
+        .expect("stamp while open v1");
+
+    // 6a. Rotate open attempt token (`tok-v1` -> `tok-v2`): same `open:mv-verify` state, new revision.
+    run_superuser_sql(
+        &live_cluster,
+        "SET LOCAL umbel.mode = 'admin'; \
+         SELECT umbel_keyring.move_reserve('mv-verify', 'tok-v2', 'tok-v1', 1760000001150);",
+    );
+    assert_eq!(
+        live_kr
+            .root_key_info()
+            .expect("root info after rotate")
+            .last_verified_at_ms,
+        None,
+        "open attempt-token rotation must clear last_verified_at"
+    );
+    let err_rotated_commit = live_kr
+        .record_backup_verified_if_current(1_760_000_001_160, &rep_open_v1.snapshot())
+        .expect_err("pre-rotation open snapshot must conflict after attempt-token rotation");
+    assert!(matches!(err_rotated_commit, StoreError::Conflict { .. }));
+    let ctx_open_v2 = live_kr.live_verify_context().expect("live ctx open v2");
+    assert_ne!(
+        ctx_open_v2.live_move_reservation, ctx_open_v1.live_move_reservation,
+        "attempt-token rotation must advance redacted move verification status"
+    );
+    let err_rotated_pool =
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_open_v2)
+            .expect_err("pre-rotation open copy pool must fail verification after token rotation");
+    assert!(matches!(err_rotated_pool, StoreError::Corrupt(_)));
+
+    // 6b. Refresh copy to `tok-v2` and verify concurrent `move_seal` vs waiting verifier.
+    copy_tables_from_live();
+    let rev2 = live_kr.root_key_info().expect("root info rev2").generation;
+    run_superuser_sql(
+        &copy_cluster,
+        &format!(
+            "SET LOCAL umbel.mode = 'admin'; \
+             DELETE FROM umbel_keyring.move_reservations; \
+             INSERT INTO umbel_keyring.move_reservations (id, move_id, created_at, revision) \
+             VALUES (1, 'open:mv-verify:tok-v2', 1760000001000, {rev2});"
+        ),
+    );
+    let rep_open_v2 =
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_open_v2)
+            .expect("refreshed open v2 reservation verifies");
+    let snap_open_v2 = rep_open_v2.snapshot();
+    live_kr
+        .record_backup_verified_if_current(1_760_000_001_180, &snap_open_v2)
+        .expect("stamp while open v2");
+
+    // Hold an uncommitted `move_seal` transaction (holding exclusive `"umbel_keyring:root"` lock),
+    // spawn a verifier thread, wait deterministically via `pg_locks` until the verifier is blocked
+    // on that advisory lock, then commit `move_seal`.
+    let (root_k1, root_k2) = advisory_lock_key(AdvisoryNamespace::Migration, "umbel_keyring:root");
+    let root_k1_oid = u32::from_be_bytes(root_k1.to_be_bytes());
+    let root_k2_oid = u32::from_be_bytes(root_k2.to_be_bytes());
+    let verifier_pool = live_pool.clone();
+    let verifier_ks = ks.clone();
+    let verifier_clock = clock.clone();
+    let verifier_snap = snap_open_v2.clone();
+    let seal_pool = live_pool.inner().clone();
+    let poll_pool = live_pool.inner().clone();
+    let (verifier_err, waiter_observed) = live_pool
+        .runtime()
+        .block_on(async move {
+            let mut seal_client = seal_pool.get().await.expect("seal client");
+            let seal_tx = begin_write_tx(&mut seal_client, TxMode::Admin)
+                .await
+                .expect("begin seal tx");
+            seal_tx
+                .query_one("SELECT umbel_keyring.move_seal('mv-verify', 'tok-v2')", &[])
+                .await
+                .expect("execute uncommitted move_seal");
+
+            let handle = std::thread::spawn(move || {
+                let kr =
+                    PostgresKeyring::new(verifier_pool, verifier_ks).with_clock(verifier_clock);
+                kr.record_backup_verified_if_current(1_760_000_001_200, &verifier_snap)
+            });
+
+            // Wait until PostgreSQL reports the verifier waiting (NOT granted) on `(root_k1, root_k2)`.
+            let mut saw_waiter = false;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                let poll_client = poll_pool.get().await.expect("poll client");
+                let waiting: bool = poll_client
+                    .query_one(
+                        "SELECT EXISTS ( \
+                             SELECT 1 FROM pg_catalog.pg_locks \
+                             WHERE locktype OPERATOR(pg_catalog.=) 'advisory' \
+                               AND classid OPERATOR(pg_catalog.=) $1 \
+                               AND objid OPERATOR(pg_catalog.=) $2 \
+                               AND NOT granted \
+                         )",
+                        &[&root_k1_oid, &root_k2_oid],
+                    )
+                    .await
+                    .expect("query pg_locks")
+                    .get(0);
+                if waiting {
+                    saw_waiter = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+
+            seal_tx.commit().await.expect("commit move_seal");
+            let res = handle.join().expect("join verifier thread");
+            Ok::<_, StoreError>((res, saw_waiter))
+        })
+        .expect("concurrent seal race harness");
+    assert!(
+        waiter_observed,
+        "verifier thread must be observed waiting on umbel_keyring:root before move_seal commits"
+    );
+    match verifier_err {
+        Err(StoreError::Conflict { current }) => {
+            let msg = current.unwrap_or_default();
+            assert!(
+                msg.contains("move reservation"),
+                "waiting verifier must reject via fresh-snapshot move reservation check, got: {msg}"
+            );
+        }
+        other => panic!(
+            "waiting verifier must fail with Conflict after concurrent move_seal, got: {other:?}"
+        ),
+    }
+    assert_eq!(
+        live_kr
+            .root_key_info()
+            .expect("root info after concurrent seal")
+            .last_verified_at_ms,
+        None,
+        "concurrent move_seal must clear last_verified_at and waiting verifier must not re-stamp it"
+    );
+    let ctx_sealed = live_kr.live_verify_context().expect("live ctx sealed");
+    assert!(
+        ctx_sealed
+            .live_move_reservation
+            .as_deref()
+            .is_some_and(|s| s.starts_with("sealed:mv-verify:")),
+        "expected sealed:mv-verify:<rev>, got {:?}",
+        ctx_sealed.live_move_reservation
+    );
+    let err_stale_pool =
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_sealed)
+            .expect_err("open copy pool must fail verification against sealed live keyring");
+    assert!(matches!(err_stale_pool, StoreError::Corrupt(_)));
+
+    // 7. Release live move reservation and downgrade copy to legacy v2 schema (no move_reservations
+    //    table/functions): v2 restored pool MUST still verify cleanly against live v3 when idle.
+    run_superuser_sql(
+        &live_cluster,
+        "SET LOCAL umbel.mode = 'admin'; \
+         SELECT umbel_keyring.move_release_sealed('mv-verify', 'tok-v2');",
+    );
+    run_superuser_sql(
+        &copy_cluster,
+        "DROP FUNCTION umbel_keyring.move_verification_status(); \
+         DROP FUNCTION umbel_keyring.move_status(); \
+         DROP TABLE umbel_keyring.move_reservations; \
+         UPDATE umbel_keyring.schema_version SET version = 2 WHERE id = 1;",
+    );
+    let ctx_idle = live_kr.live_verify_context().expect("live ctx idle");
+    assert_eq!(ctx_idle.live_move_reservation, None);
+    let rep_v2_pool =
+        verify_pg_keyring_pool(&copy_pool, ks.as_ref(), &naming, &expected, &ctx_idle)
+            .expect("restored legacy v2 pool must verify cleanly against idle v3 live keyring");
+    assert_eq!(rep_v2_pool.schema_version, 2);
+    assert_eq!(rep_v2_pool.verified_move_reservation, None);
 }

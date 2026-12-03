@@ -31,6 +31,7 @@ mod logging;
 pub(crate) mod meaning;
 mod metrics;
 mod middleware;
+mod moves;
 mod person;
 #[cfg(feature = "auth")]
 mod shared;

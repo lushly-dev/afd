@@ -514,8 +514,8 @@ where
             {
                 return writers.failure(
                     error_codes::INVALID_INPUT,
-                    "store-init, store-certify, store-rebind, and store-rekey cannot run inside a batch because they manage storage outside a sealed host",
-                    "Run `umbel store init`, `umbel store certify`, `umbel store rebind --state`, or `umbel call store-rekey ...` as a standalone CLI command.",
+                    "store-init, store-certify, store-move, store-move-abort, store-rebind, and store-rekey cannot run inside a batch because they manage storage outside a sealed host",
+                    "Run `umbel store init`, `umbel store certify`, `umbel store move --state --to <backend>`, `umbel store move-abort --state`, `umbel store rebind --state`, or `umbel call store-rekey ...` as a standalone CLI command.",
                 );
             }
             let doctor_only = !request.commands.is_empty()
@@ -614,11 +614,12 @@ where
     .await
 }
 
-/// Translate `umbel store rebind --state` flags into `key=value` pairs (`state=true`).
+/// Translate `umbel store move --state --to <backend>` (and `store move-abort --state`,
+/// `store rebind --state`) flags into `key=value` pairs (`state=true`, `to=<backend>`).
 fn rewrite_store_move_flags(words: Vec<String>) -> Vec<String> {
     if !matches!(
         words.as_slice(),
-        [d, a, ..] if d == "store" && a == "rebind"
+        [d, a, ..] if d == "store" && (a == "move" || a == "move-abort" || a == "rebind")
     ) {
         return words;
     }
@@ -630,9 +631,17 @@ fn rewrite_store_move_flags(words: Vec<String>) -> Vec<String> {
     if let Some(a) = iter.next() {
         out.push(a);
     }
-    for word in iter {
+    while let Some(word) = iter.next() {
         if word == "--state" {
             out.push("state=true".to_owned());
+        } else if word == "--to" {
+            if let Some(val) = iter.next() {
+                out.push(format!("to={val}"));
+            } else {
+                out.push(word);
+            }
+        } else if let Some(val) = word.strip_prefix("--to=") {
+            out.push(format!("to={val}"));
         } else {
             out.push(word);
         }
@@ -647,7 +656,12 @@ fn rewrite_store_move_flags(words: Vec<String>) -> Vec<String> {
 fn is_direct_store_cli_command(command: &str) -> bool {
     matches!(
         command,
-        "store-init" | "store-certify" | "store-rebind" | "store-rekey"
+        "store-init"
+            | "store-certify"
+            | "store-move"
+            | "store-move-abort"
+            | "store-rebind"
+            | "store-rekey"
     )
 }
 
@@ -737,7 +751,7 @@ where
     }
     crate::authority::seal_cli(&mut ctx);
     let registry = afd::CommandRegistry::new();
-    if let Err(err_result) = crate::journal_policy::attach_direct_cli_journaling(
+    let expected_abort_move_id = match crate::journal_policy::attach_direct_cli_journaling(
         &registry,
         &ws,
         command,
@@ -747,11 +761,16 @@ where
     )
     .await
     {
-        return Some(writers.exit_for(&err_result));
-    }
+        Ok(move_id) => move_id,
+        Err(err_result) => return Some(writers.exit_for(&err_result)),
+    };
     let builtin = match command {
         "store-init" => crate::commands::store_init(Arc::clone(&ws)),
         "store-certify" => crate::commands::store_certify(Arc::clone(&ws)),
+        "store-move" => crate::commands::store_move(Arc::clone(&ws)),
+        "store-move-abort" => {
+            crate::commands::store_move_abort_expected(Arc::clone(&ws), expected_abort_move_id)
+        }
         "store-rebind" => crate::commands::store_rebind(Arc::clone(&ws)),
         "store-rekey" => {
             let stores = Arc::new(crate::store::Stores::new_with_read_only(

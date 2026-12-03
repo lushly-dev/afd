@@ -175,10 +175,14 @@ pub async fn begin_read_tx<'a>(
     access: &TxAccess,
     repeatable_read: bool,
 ) -> Result<Transaction<'a>, StoreError> {
-    let mut builder = client.build_transaction().read_only(true);
-    if repeatable_read {
-        builder = builder.isolation_level(IsolationLevel::RepeatableRead);
-    }
+    let builder = client
+        .build_transaction()
+        .read_only(true)
+        .isolation_level(if repeatable_read {
+            IsolationLevel::RepeatableRead
+        } else {
+            IsolationLevel::ReadCommitted
+        });
     let tx = builder.start().await.map_err(|e| map_pg_error(&e))?;
     let mode = access.mode().as_str();
     let reader = match access {
