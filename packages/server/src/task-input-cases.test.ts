@@ -261,6 +261,22 @@ function singleQuestion(detailed: Record<string, unknown>): [string, TaskInputRe
 	return entries[0] as [string, TaskInputRequest];
 }
 
+/** A 1.0 store: the in-memory store's behavior without `keepsInput`. */
+function oneZeroStore(): TaskStore {
+	const inner = new InMemoryTaskStore();
+	return {
+		create: (record, call) => inner.create(record, call),
+		get: (id, owner) => inner.get(id, owner),
+		update: (id, owner, change) => inner.update(id, owner, change),
+		expire: (now) => inner.expire(now),
+	};
+}
+
+/** A host's own store that says it keeps a task's input. */
+function keepingStore(): TaskStore {
+	return { ...oneZeroStore(), keepsInput: true };
+}
+
 function actorHeaderContext(req: IncomingMessage): Partial<CommandContext> {
 	const raw = req.headers['x-actor'];
 	const id = typeof raw === 'string' && raw.length > 0 ? raw : 'alice';
@@ -340,8 +356,9 @@ class FakeRelay implements HumanRelay {
 	pendingList?: (call: RelayCall) => Promise<PendingListOutcome | undefined>;
 }
 
+// `allowInput` is left unset: the shared cases run on a default server, whose in-memory store keeps
+// a task's input, so asking a person is on by default (tasks 1.1). A case with its own store sets it.
 const fastTaskOptions = {
-	allowInput: true,
 	ttlMs: 60_000,
 	pollIntervalMs: 10,
 	checkIntervalMs: 5,
@@ -901,6 +918,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			const workingGate = deferred<void>();
 			const answeredSeen = deferred<void>();
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				create: (r, c) => baseStore.create(r, c),
 				get: (id, owner) => baseStore.get(id, owner),
 				expire: (now) => baseStore.expire(now),
@@ -1022,6 +1041,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			let creates = 0;
 			const baseStore = new InMemoryTaskStore();
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				async create(r, c) {
 					creates += 1;
 					return baseStore.create(r, c);
@@ -1078,6 +1099,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			let creates = 0;
 			const baseStore = new InMemoryTaskStore();
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				async create(r, c) {
 					creates += 1;
 					return baseStore.create(r, c);
@@ -1474,6 +1497,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			let storedInput: unknown;
 			const baseStore = new InMemoryTaskStore();
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				async create(r, c) {
 					storedInput = c.input;
 					return baseStore.create(r, c);
@@ -1562,6 +1587,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			const scopeIds: string[] = [];
 			const baseStore = new InMemoryTaskStore();
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				async create(record, call) {
 					// Malicious/buggy store mutates call.input in place during create
 					(call.input as Record<string, unknown>).id = 'tampered';
@@ -1729,6 +1756,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			let sawInputRequired = false;
 			const baseStore = new InMemoryTaskStore();
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				create: (r, c) => baseStore.create(r, c),
 				get: (id, owner) => baseStore.get(id, owner),
 				expire: (now) => baseStore.expire(now),
@@ -1796,6 +1825,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			let sawInputRequired = false;
 			const baseStore = new InMemoryTaskStore();
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				create: (r, c) => baseStore.create(r, c),
 				get: (id, owner) => baseStore.get(id, owner),
 				expire: (now) => baseStore.expire(now),
@@ -2014,6 +2045,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			let sawInputRequired = false;
 			const baseStore = new InMemoryTaskStore();
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				create: (r, c) => baseStore.create(r, c),
 				get: (id, owner) => baseStore.get(id, owner),
 				expire: (now) => baseStore.expire(now),
@@ -2279,6 +2312,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			let creates = 0;
 			const baseStore = new InMemoryTaskStore();
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				async create(r, c) {
 					creates += 1;
 					return baseStore.create(r, c);
@@ -2388,7 +2423,6 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 					short: makeCreds('alice', ['all'], { nowMs: NOW_MS, ttlSec: 10 }),
 				}),
 				taskOptions: {
-					allowInput: true,
 					ttlMs: 3_600_000,
 					maxRunMs: 3_600_000,
 					pollIntervalMs: 10,
@@ -2445,7 +2479,6 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 					fresh: makeCreds('alice', ['all'], { nowMs: NOW_MS, ttlSec: 3600 }),
 				}),
 				taskOptions: {
-					allowInput: true,
 					ttlMs: 3_600_000,
 					maxRunMs: 3_600_000,
 					pollIntervalMs: 10,
@@ -2500,6 +2533,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			const questionsAsked: string[] = [];
 			const workingMessages: string[] = [];
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				create: (r, c) => baseStore.create(r, c),
 				get: (id, owner) => baseStore.get(id, owner),
 				expire: (now) => baseStore.expire(now),
@@ -2690,6 +2725,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 			const beforeHandlerStart = deferred<void>();
 			const releaseHandlerStart = deferred<void>();
 			const store: TaskStore = {
+				// A host store that keeps every field says so (tasks 1.1).
+				keepsInput: true,
 				create: (r, c) => baseStore.create(r, c),
 				get: (id, owner) => baseStore.get(id, owner),
 				expire: (now) => baseStore.expire(now),
@@ -2768,6 +2805,8 @@ const caseRunners = new Map<string, () => Promise<Record<string, unknown>>>([
 				const beforeStart = deferred<void>();
 				const releaseStart = deferred<void>();
 				const storeA: TaskStore = {
+					// A host store that keeps every field says so (tasks 1.1).
+					keepsInput: true,
 					create: (r, c) => sharedBase.create(r, c),
 					get: (id, owner) => sharedBase.get(id, owner),
 					expire: (now) => sharedBase.expire(now),
@@ -2990,9 +3029,24 @@ describe('TaskOptions.allowInput registration, contract advertisement & edge cas
 			version: '1.0.0',
 			commands,
 			createContext: () => ({ actor: { kind: 'human', id: 'alice' } }),
-			taskOptions: { callersIdentifiedByHook: true },
+			taskOptions: { allowInput: false, callersIdentifiedByHook: true },
 			...extra,
 		});
+
+		// Unset, the option follows the store: the default in-memory store keeps a task's input, so
+		// the server asks; a 1.0 store that does not say so refuses gated task commands.
+		const unset = { taskOptions: { callersIdentifiedByHook: true } };
+		createMcpHandler(baseOpts([confirmCmd], unset)).dispose();
+		createMcpHandler(baseOpts([confirmCmd], { ...unset, taskStore: keepingStore() })).dispose();
+		expect(() =>
+			createMcpHandler(baseOpts([confirmCmd], { ...unset, taskStore: oneZeroStore() }))
+		).toThrow(/confirmPrompt.*keepsInput/);
+		createMcpHandler(
+			baseOpts([confirmCmd], {
+				taskStore: oneZeroStore(),
+				taskOptions: { allowInput: true, callersIdentifiedByHook: true },
+			})
+		).dispose();
 
 		expect(() => createMcpHandler(baseOpts([confirmCmd]))).toThrow(/confirmPrompt/);
 		expect(() => createMcpHandler(baseOpts([approvalCmd]))).toThrow(/approval/);
@@ -3029,7 +3083,7 @@ describe('TaskOptions.allowInput registration, contract advertisement & edge cas
 		h.dispose();
 	});
 
-	it('omits tasks from _meta["dev.afd/contract"] when allowInput is true and advertises it when false', async () => {
+	it('advertises tasks at 1.1 when the server asks a person and at 1.0 when it does not', async () => {
 		const plainCmd = defineCommand({
 			name: 'job-plain',
 			description: 'Plain task',
@@ -3038,34 +3092,126 @@ describe('TaskOptions.allowInput registration, contract advertisement & edge cas
 			input: z.object({}),
 			handler: async () => success({}),
 		});
-		const hOff = createMcpHandler({
-			name: 'srv-off',
-			version: '1.0.0',
-			commands: [plainCmd],
-			createContext: actorHeaderContext,
-			taskOptions: { allowInput: false, callersIdentifiedByHook: true },
-		});
-		const hOn = createMcpHandler({
-			name: 'srv-on',
-			version: '1.0.0',
-			commands: [plainCmd],
-			createContext: actorHeaderContext,
-			taskOptions: { allowInput: true, callersIdentifiedByHook: true },
-		});
-		const { url: urlOff } = await listenHandler(hOff);
-		const { url: urlOn } = await listenHandler(hOn);
+		const tasksVersion = async (extra: Partial<McpHandlerOptions>) => {
+			const handler = createMcpHandler({
+				name: 'srv',
+				version: '1.0.0',
+				commands: [plainCmd],
+				createContext: actorHeaderContext,
+				taskOptions: { callersIdentifiedByHook: true },
+				...extra,
+			});
+			const { url } = await listenHandler(handler);
+			const discover = await rpc(url, 'server/discover', {}, { tasks: true });
+			const contract = (
+				(discover.body.result as Record<string, unknown>)?._meta as Record<string, unknown>
+			)?.['dev.afd/contract'] as { profiles?: Record<string, { version: string }> };
+			return contract?.profiles?.tasks?.version;
+		};
+		const off = { allowInput: false, callersIdentifiedByHook: true };
+		const on = { allowInput: true, callersIdentifiedByHook: true };
 
-		const discOff = await rpc(urlOff, 'server/discover', {}, { tasks: true });
-		const discOn = await rpc(urlOn, 'server/discover', {}, { tasks: true });
-		const contractOff = (
-			(discOff.body.result as Record<string, unknown>)?._meta as Record<string, unknown>
-		)?.['dev.afd/contract'] as { profiles?: Record<string, string> };
-		const contractOn = (
-			(discOn.body.result as Record<string, unknown>)?._meta as Record<string, unknown>
-		)?.['dev.afd/contract'] as { profiles?: Record<string, string> };
+		expect(await tasksVersion({})).toBe('1.1');
+		expect(await tasksVersion({ taskStore: keepingStore() })).toBe('1.1');
+		expect(await tasksVersion({ taskStore: oneZeroStore() })).toBe('1.0');
+		expect(await tasksVersion({ taskOptions: off })).toBe('1.0');
+		expect(await tasksVersion({ taskStore: oneZeroStore(), taskOptions: on })).toBe('1.1');
 
-		expect(contractOff?.profiles?.tasks).toBeDefined();
-		expect(contractOn?.profiles?.tasks).toBeUndefined();
+		// A subclass's own persistence may keep only 1.0's fields, so it does not inherit the claim;
+		// one that keeps them all declares it.
+		class Mirrors extends InMemoryTaskStore {}
+		class MirrorsEverything extends InMemoryTaskStore {
+			override readonly keepsInput = true;
+		}
+		expect(new Mirrors().keepsInput).toBe(false);
+		expect(await tasksVersion({ taskStore: new Mirrors() })).toBe('1.0');
+		expect(await tasksVersion({ taskStore: new MirrorsEverything() })).toBe('1.1');
+	});
+
+	it('reads the store’s keepsInput once, so registration and the runtime agree', async () => {
+		let reads = 0;
+		const inner = oneZeroStore();
+		const store: TaskStore = {
+			...inner,
+			// A getter that would answer differently after the first read.
+			get keepsInput() {
+				reads += 1;
+				return reads === 1;
+			},
+		};
+		let runs = 0;
+		const cmd = defineCommand({
+			name: 'item-delete',
+			description: 'Delete an item',
+			expose: { mcp: true },
+			task: 'required',
+			confirmPrompt: 'Delete this item?',
+			input: z.object({ id: z.string() }),
+			async handler() {
+				runs += 1;
+				return success({ ok: true });
+			},
+		});
+		const handler = createMcpHandler({
+			name: 'srv',
+			version: '1.0.0',
+			commands: [cmd],
+			toolStrategy: 'individual',
+			confirmations: 'require-human',
+			createContext: actorHeaderContext,
+			taskStore: store,
+			taskOptions: fastTaskOptions,
+		});
+		const { url } = await listenHandler(handler);
+		const created = await rpc(
+			url,
+			'tools/call',
+			{ name: 'item-delete', arguments: { id: 'a1' } },
+			formAndTasks()
+		);
+		const taskId = String((created.body.result as Record<string, unknown>).taskId);
+		const [key] = singleQuestion(await waitForInputRequired(url, taskId));
+		expect(key.startsWith('confirm-')).toBe(true);
+		expect(runs).toBe(0);
+		expect(reads).toBe(1);
+	});
+
+	it('sends a 1.0 store no input changes when the option is unset', async () => {
+		const kinds: string[] = [];
+		const inner = oneZeroStore();
+		const store: TaskStore = {
+			...inner,
+			update: (id, owner, change) => {
+				kinds.push(change.kind);
+				return inner.update(id, owner, change);
+			},
+		};
+		const job = defineCommand({
+			name: 'job-plain',
+			description: 'Plain task',
+			expose: { mcp: true },
+			task: 'optional',
+			input: z.object({}),
+			handler: async () => success({ ok: true }),
+		});
+		const handler = createMcpHandler({
+			name: 'srv',
+			version: '1.0.0',
+			commands: [job],
+			createContext: actorHeaderContext,
+			taskStore: store,
+			taskOptions: { callersIdentifiedByHook: true },
+		});
+		const { url } = await listenHandler(handler);
+		const created = await rpc(
+			url,
+			'tools/call',
+			{ name: 'job-plain', arguments: {} },
+			{ tasks: true }
+		);
+		await waitForTerminal(url, String((created.body.result as { taskId: string }).taskId));
+		expect(kinds).toContain('completed');
+		expect(kinds).not.toContain('handler-started');
 	});
 
 	it('enforces atomic store transitions in applyTaskChange / InMemoryTaskStore', async () => {
@@ -3265,6 +3411,8 @@ describe('TaskOptions.allowInput registration, contract advertisement & edge cas
 		let sawInputRequired = false;
 		const baseStore = new InMemoryTaskStore();
 		const store: TaskStore = {
+			// A host store that keeps every field says so (tasks 1.1).
+			keepsInput: true,
 			create: (r, c) => baseStore.create(r, c),
 			get: (id, owner) => baseStore.get(id, owner),
 			expire: (now) => baseStore.expire(now),

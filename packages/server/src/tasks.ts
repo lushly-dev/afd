@@ -405,6 +405,17 @@ export interface TaskCall {
  * - `expire(now)` removes every record with `isTaskExpired(record, now)` and returns the count.
  */
 export interface TaskStore {
+	/**
+	 * Whether this store keeps what asking a person in a task needs (`spec/tasks.md`, tasks 1.1):
+	 * every {@link TaskRecord} field, `inputSnapshot`, `pendingInput`, `answeredInput`,
+	 * `handlerStarted` and `approvalRefusal` included, where every process reads them, and every
+	 * {@link TaskChange} applied as {@link applyTaskChange} does. When `taskOptions.allowInput` is
+	 * unset, the server asks only when this is `true`; otherwise the store is a 1.0 store, never
+	 * receives the input changes, and gated task commands are refused at registration. The server
+	 * reads it once, when it is built. {@link InMemoryTaskStore} sets it for itself, not for a
+	 * subclass, which declares it when its own persistence keeps every field.
+	 */
+	readonly keepsInput?: boolean;
 	create(record: TaskRecord, call: TaskCall): Promise<void>;
 	get(id: string, owner: string): Promise<TaskRecord | undefined>;
 	/**
@@ -462,6 +473,12 @@ function cloneRecord(record: TaskRecord): TaskRecord {
  * {@link TaskStoreError} (`'owner-limit'` or `'total-limit'`).
  */
 export class InMemoryTaskStore implements TaskStore {
+	/**
+	 * `true` for this class itself, which keeps every record field, a task's input included, so its
+	 * server asks a person by default. `false` for a subclass, whose own persistence may keep only
+	 * 1.0's fields; a subclass that keeps them all declares `override readonly keepsInput = true`.
+	 */
+	readonly keepsInput: boolean;
 	private readonly records = new Map<string, TaskRecord>();
 	private readonly maxPerOwner: number;
 	private readonly maxTotal: number;
@@ -477,6 +494,7 @@ export class InMemoryTaskStore implements TaskStore {
 		}
 		this.maxPerOwner = maxPerOwner;
 		this.maxTotal = maxTotal;
+		this.keepsInput = new.target === InMemoryTaskStore;
 	}
 
 	async create(record: TaskRecord, _call?: TaskCall): Promise<void> {
@@ -614,10 +632,12 @@ export interface TaskOptions {
 	 */
 	callersIdentifiedByHook?: boolean;
 	/**
-	 * Pending `tasks` profile 1.1 (#2507): allow gated commands (`confirmPrompt`, `approval`,
-	 * `confirmationMode: 'host-verified'`) to run as MCP tasks and ask a person through
-	 * `input_required` and `tasks/update`. Off by default until all languages implement 1.1; a
-	 * server that turns this on leaves `tasks` out of `_meta["dev.afd/contract"]` until 1.1 lands.
+	 * `tasks` profile 1.1 (#2507): let gated commands (`confirmPrompt`, `approval`,
+	 * `confirmationMode: 'host-verified'`) run as MCP tasks and ask a person through
+	 * `input_required` and `tasks/update`. Unset, it is on when the task store keeps a task's input
+	 * ({@link TaskStore.keepsInput}, which {@link InMemoryTaskStore} sets), so the default server
+	 * asks and a custom 1.0 store keeps 1.0 behavior. `true` with a store that does not say so
+	 * vouches that it does. The server advertises `tasks` at 1.1 when this is on and 1.0 when off.
 	 */
 	allowInput?: boolean;
 }
@@ -643,8 +663,24 @@ function positiveInt(value: number | undefined, fallback: number, name: string):
 	return value;
 }
 
-/** Validate and normalize `TaskOptions`. */
-export function resolveTaskOptions(options: TaskOptions = {}): ResolvedTaskOptions {
+/**
+ * Whether a server with these options and this store asks a person in a task (`spec/tasks.md`,
+ * tasks 1.1): `allowInput` when set, otherwise whether the store keeps a task's input. No store
+ * means the server's default {@link InMemoryTaskStore}, which does.
+ */
+export function taskInputAllowed(
+	options: Pick<TaskOptions, 'allowInput'> | undefined,
+	store: Pick<TaskStore, 'keepsInput'> | undefined
+): boolean {
+	if (options?.allowInput !== undefined) return options.allowInput === true;
+	return store === undefined || store.keepsInput === true;
+}
+
+/** Validate and normalize `TaskOptions` for `store` (`undefined`: the default in-memory store). */
+export function resolveTaskOptions(
+	options: TaskOptions = {},
+	store?: Pick<TaskStore, 'keepsInput'>
+): ResolvedTaskOptions {
 	const ttlMs = positiveInt(options.ttlMs, DEFAULT_TASK_TTL_MS, 'ttlMs');
 	const maxRunMs = positiveInt(options.maxRunMs, DEFAULT_TASK_MAX_RUN_MS, 'maxRunMs');
 	const pollIntervalMs = positiveInt(
@@ -679,7 +715,7 @@ export function resolveTaskOptions(options: TaskOptions = {}): ResolvedTaskOptio
 		maxRunning,
 		tokenExpiryGraceMs,
 		callersIdentifiedByHook: options.callersIdentifiedByHook === true,
-		allowInput: options.allowInput === true,
+		allowInput: taskInputAllowed(options, store),
 	};
 }
 
@@ -764,7 +800,9 @@ export function assertValidTaskCommands(
 		if (cmd.confirmationMode !== undefined) conflicts.push('confirmationMode');
 		if (conflicts.length > 0) {
 			throw new Error(
-				`command "${cmd.name}": task: "${task}" cannot be combined with ${conflicts.join(', ')}`
+				`command "${cmd.name}": task: "${task}" cannot be combined with ${conflicts.join(', ')} ` +
+					'unless the server asks a person in a task: its task store must keep a task’s input ' +
+					'(TaskStore.keepsInput), or taskOptions.allowInput must be true (spec/tasks.md)'
 			);
 		}
 	}

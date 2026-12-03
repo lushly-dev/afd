@@ -228,6 +228,7 @@ from afd.server.tasks import (
     TaskOptions,
     TaskStore,
     assert_valid_task_commands,
+    task_input_allowed,
 )
 from afd.server.tasks_input_gate import check_execution_admission, listed_approval_commands
 from afd.server.tasks_runtime import (
@@ -371,9 +372,13 @@ class MCPServer:
             ttl_ms=resources_ttl_ms,
             dev_mode=config.dev_mode,
         )
+        # Read once: registration and the task runtime must agree on whether this server asks a
+        # person in a task, even when a host's store answers `keeps_input` through a property.
+        # Unset, it follows the task store (spec/tasks.md, tasks 1.1).
+        allow_task_input = task_input_allowed(config.task_options, config.task_store)
         self._registry = create_command_registry(
             call_grant=config.call_grant,
-            allow_task_input=bool(config.task_options and config.task_options.allow_input),
+            allow_task_input=allow_task_input,
         )
         self._commands: dict[str, Callable[..., Any]] = {}
         self._metadata: dict[str, CommandMetadata] = {}
@@ -407,7 +412,7 @@ class MCPServer:
         self._idempotency = lane.build_idempotency_step(
             config, self._default_timeout_ms, auth_layer=self._auth_layer is not None
         )
-        self._task_runtime = TaskRuntime.for_server(self, config)
+        self._task_runtime = TaskRuntime.for_server(self, config, allow_input=allow_task_input)
 
     def _listed_approval_commands(self) -> frozenset[str]:
         return listed_approval_commands(self._middleware)
@@ -678,7 +683,7 @@ class MCPServer:
                 confirm_prompt=func.confirm_prompt,
                 approval=func.approval,
                 confirmation_mode=normalized_confirmation_mode,
-                allow_input=self._task_runtime.options.allow_input,
+                allow_input=self._task_runtime.allow_input,
                 listed_approval_commands=self._listed_approval_commands(),
             )
             normalized_output_budget = validate_output_budget_declaration(
@@ -712,7 +717,7 @@ class MCPServer:
                 confirm_prompt=definition.confirm_prompt,
                 approval=definition.approval,
                 confirmation_mode=definition.confirmation_mode,
-                allow_input=self._task_runtime.options.allow_input,
+                allow_input=self._task_runtime.allow_input,
                 listed_approval_commands=self._listed_approval_commands(),
             )
             definition.output_budget = validate_output_budget_declaration(
@@ -808,7 +813,7 @@ class MCPServer:
             command.scopes = validate_command_scopes(command.name, command.scopes)
         assert_valid_task_commands(
             commands,
-            allow_input=self._task_runtime.options.allow_input,
+            allow_input=self._task_runtime.allow_input,
             listed_approval_commands=self._listed_approval_commands(),
         )
         self._check_first_class_tools()

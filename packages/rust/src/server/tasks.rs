@@ -197,7 +197,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 pub enum TaskState {
     /// The command is running.
     Working,
-    /// The task is waiting for a person's answer via `tasks/update` (pending `tasks` profile 1.1;
+    /// The task is waiting for a person's answer via `tasks/update` (`tasks` profile 1.1; see
     /// [`TaskOptions::with_allow_input`]).
     InputRequired,
     /// The command finished with a `CallToolResult`, `isError` included.
@@ -336,9 +336,9 @@ pub struct TaskAnsweredInput {
 
 /// One task as a [`TaskStore`] keeps it. It holds no token and no credentials: only the owner's
 /// principal binding, the command's name, the status, the result or error once finished, and
-/// (when [`TaskOptions::with_allow_input`] is enabled) the validated input snapshot and active
-/// question/answer state needed for `input_required` across processes. Times are milliseconds
-/// since the Unix epoch, from the server's clock.
+/// (when the server asks a person in a task; [`TaskOptions::with_allow_input`]) the validated
+/// input snapshot and active question/answer state needed for `input_required` across
+/// processes. Times are milliseconds since the Unix epoch, from the server's clock.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -367,10 +367,10 @@ pub struct TaskRecord {
     #[serde(default)]
     pub cancel_requested: bool,
     /// Whether the runner atomically passed `HandlerStarted` before invoking the handler (`None`
-    /// when `allow_input` is off).
+    /// when the server does not ask a person in a task).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handler_started: Option<bool>,
-    /// Immutable validated input snapshot for gated tasks (`allow_input`), used by `tasks/get`
+    /// Immutable validated input snapshot for gated tasks (when the server asks), used by `tasks/get`
     /// and `tasks/update` input-specific scope checks on any process. Never sent on the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_snapshot: Option<Value>,
@@ -842,21 +842,37 @@ impl fmt::Debug for TaskCall<'_> {
 ///   and returns how many it removed. The server also treats an expired record as gone, so a
 ///   store may purge lazily.
 /// - **No credentials or tokens in the store.** The record holds no token or credentials; a store
-///   must not add them. When [`TaskOptions::with_allow_input`] is `false` (default), the record
-///   holds no command input either.
-/// - **Requirements when [`TaskOptions::with_allow_input`] is `true`.** A store serving
-///   `allow_input` tasks must persist `handler_started`, `input_snapshot` (the validated input of
+///   must not add them. While the server does not ask a person in a task (see
+///   [`Self::keeps_input`]), the record holds no command input either.
+/// - **Keeping a task's input ([`Self::keeps_input`]; `tasks` profile 1.1).** A store whose
+///   `keeps_input` returns `true`, or that a host uses with [`TaskOptions::with_allow_input`]
+///   set to `true`, must persist `handler_started`, `input_snapshot` (the validated input of
 ///   gated task commands, deleted with the task on expiry), `pending_input` (including server-
-///   private `private_state`, never sent on the wire), `answered_input`, and `approval_refusal`,
-///   must apply every [`TaskChange`] variant as [`TaskRecord::apply`] does, and should override
-///   [`Self::apply_update`] so `InputAnswered` and `HandlerStarted` vs `CancelRequested` are
-///   atomic. A host whose store cannot keep a task's input snapshot or persist those fields must
-///   leave `allow_input` off (`spec/tasks.md`, "Asking a person in a task").
+///   private `private_state`, never sent on the wire), `answered_input`, and `approval_refusal`
+///   where every process sharing the store reads them, must apply every [`TaskChange`] variant
+///   as [`TaskRecord::apply`] does, and must override [`Self::apply_update`] so `InputAnswered`
+///   and `HandlerStarted` vs `CancelRequested` are atomic. A store that cannot do all of this
+///   leaves `keeps_input` at its default, `false` (`spec/tasks.md`, "Asking a person in a task").
 ///
 /// The server creates a task with [`Self::create_for`], which gives the store the call too; its
 /// default is [`Self::create`], so a store that keeps only the record implements `create` alone.
 #[async_trait]
 pub trait TaskStore: Send + Sync {
+    /// Whether this store keeps what asking a person in a task needs (`spec/tasks.md`, "Asking a
+    /// person in a task"; `tasks` profile 1.1): every [`TaskRecord`] field, `handler_started`,
+    /// `input_snapshot`, `pending_input`, `answered_input` and `approval_refusal` included, where
+    /// every process sharing the store reads them, with every [`TaskChange`] applied as
+    /// [`TaskRecord::apply`] does and [`Self::apply_update`] overridden to apply a change
+    /// atomically (see the trait's requirements).
+    ///
+    /// When [`TaskOptions::with_allow_input`] was not called, the server asks a person in a task
+    /// only when this is `true`. The default, `false`, makes the store a 1.0 store: it never
+    /// receives [`TaskChange::HandlerStarted`] or the input changes, and a server using it
+    /// refuses gated task commands, as `tasks` 1.0 does. [`InMemoryTaskStore`] returns `true`.
+    fn keeps_input(&self) -> bool {
+        false
+    }
+
     /// Record a new task, durably, before returning.
     async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError>;
 
@@ -937,6 +953,10 @@ pub trait TaskStore: Send + Sync {
 /// hold the same store.
 #[async_trait]
 impl<T: TaskStore + ?Sized> TaskStore for std::sync::Arc<T> {
+    fn keeps_input(&self) -> bool {
+        (**self).keeps_input()
+    }
+
     async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
         (**self).create(record).await
     }
@@ -1053,6 +1073,11 @@ impl fmt::Debug for InMemoryTaskStore {
 
 #[async_trait]
 impl TaskStore for InMemoryTaskStore {
+    /// Keeps every record field, a task's input included, so its server asks a person by default.
+    fn keeps_input(&self) -> bool {
+        true
+    }
+
     async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
         let mut records = self.records();
         let now = record.created_at;
@@ -1185,7 +1210,9 @@ pub struct TaskOptions {
     max_running: usize,
     token_expiry_grace_ms: Option<u64>,
     callers_identified_by_hook: bool,
-    allow_input: bool,
+    /// `None` (the store decides, [`TaskStore::keeps_input`]) until
+    /// [`TaskOptions::with_allow_input`] sets it.
+    allow_input: Option<bool>,
 }
 
 impl Default for TaskOptions {
@@ -1199,7 +1226,7 @@ impl Default for TaskOptions {
             max_running: DEFAULT_MAX_RUNNING_TASKS,
             token_expiry_grace_ms: None,
             callers_identified_by_hook: false,
-            allow_input: false,
+            allow_input: None,
         }
     }
 }
@@ -1288,23 +1315,39 @@ impl TaskOptions {
         self.callers_identified_by_hook
     }
 
-    /// Pending `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"; #2507):
-    /// allow gated commands (`confirm_prompt`, an approval policy, or
-    /// `CommandConfirmationMode::HostVerified`) to run as MCP tasks and ask a person through
-    /// `input_required` and `tasks/update`. Off by default until all languages implement 1.1; a
-    /// server that turns this on leaves `tasks` out of `_meta["dev.afd/contract"]` until 1.1
-    /// lands.
+    /// `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"; #2507): whether gated
+    /// commands (`confirm_prompt`, an approval policy, or
+    /// `CommandConfirmationMode::HostVerified`) run as MCP tasks and ask a person through
+    /// `input_required` and `tasks/update`.
     ///
-    /// Also call [`CommandRegistry::set_allow_task_input`](crate::CommandRegistry::set_allow_task_input)
-    /// before registering gated task commands on the registry.
+    /// Unset (the default), the server asks when its task store keeps a task's input
+    /// ([`TaskStore::keeps_input`], which [`InMemoryTaskStore`] returns `true`), so a server with
+    /// the default store asks and one with a custom 1.0 store keeps 1.0 behaviour. `true` with a
+    /// store that does not say so vouches that it keeps what the trait's requirements list;
+    /// `false` turns asking off whatever the store. The server advertises `tasks` in
+    /// `_meta["dev.afd/contract"]` at 1.1 when it asks and at 1.0 when it does not, and refuses to
+    /// serve a gated task command when it does not.
     pub fn with_allow_input(mut self, allow: bool) -> Self {
-        self.allow_input = allow;
+        self.allow_input = Some(allow);
         self
     }
 
-    /// Whether [`Self::with_allow_input`] is enabled.
+    /// Whether [`Self::with_allow_input`] was called with `true`. An unset option reads `false`
+    /// here even though the server may still ask: [`Self::allows_input_with`] gives the value
+    /// a server with a given store uses, and [`Self::allow_input_setting`] the setting itself.
     pub fn allow_input(&self) -> bool {
+        self.allow_input == Some(true)
+    }
+
+    /// The value [`Self::with_allow_input`] set, or `None` when it was not called.
+    pub fn allow_input_setting(&self) -> Option<bool> {
         self.allow_input
+    }
+
+    /// Whether a server with these options and `store` asks a person in a task: the value of
+    /// [`Self::with_allow_input`] when it was called, otherwise [`TaskStore::keeps_input`].
+    pub fn allows_input_with(&self, store: &dyn TaskStore) -> bool {
+        self.allow_input.unwrap_or_else(|| store.keeps_input())
     }
 
     /// Post-completion retention in milliseconds, before any cap at the token's expiry.

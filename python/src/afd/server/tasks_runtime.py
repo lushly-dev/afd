@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
@@ -83,6 +84,7 @@ from afd.server.tasks import (
     is_task_id,
     is_terminal_task_status,
     new_task_id,
+    resolve_task_options,
     task_owner_matches,
     task_tool_result,
     task_ttl_for,
@@ -194,7 +196,10 @@ class TaskRuntime:
         self._execute_command = execute_command
         self._validate_input = validate_input
         self.store: TaskStore = store if store is not None else InMemoryTaskStore()
-        self.options: TaskOptions = options if options is not None else TaskOptions()
+        # ``allow_input`` resolved once, here, where the options meet the store: unset, it is on
+        # when the store keeps a task's input (spec/tasks.md, tasks 1.1). A 1.0 store then never
+        # receives TaskHandlerStartedChange or the input changes.
+        self.options: TaskOptions = resolve_task_options(options, self.store)
         self._clock: Clock = clock if clock is not None else system_clock
         self._actor = actor
         self._has_context_hook = has_context_hook
@@ -212,6 +217,12 @@ class TaskRuntime:
         self._on_error = on_error
         self._running: dict[str, RunningTask] = {}
 
+    @property
+    def allow_input(self) -> bool:
+        """Whether this server asks a person in a task: ``options.allow_input`` as resolved for
+        the store (``spec/tasks.md``, ``tasks`` 1.1)."""
+        return self.options.allow_input is True
+
     def _make_input_runner(self) -> TaskInputRunner:
         gate = self._get_human_relay_gate() if self._get_human_relay_gate is not None else None
         return TaskInputRunner(
@@ -228,8 +239,19 @@ class TaskRuntime:
         )
 
     @classmethod
-    def for_server(cls, server: Any, config: Any) -> TaskRuntime:
-        """Build a :class:`TaskRuntime` wired to ``server`` and its ``config``."""
+    def for_server(
+        cls, server: Any, config: Any, *, allow_input: bool | None = None
+    ) -> TaskRuntime:
+        """Build a :class:`TaskRuntime` wired to ``server`` and its ``config``.
+
+        ``allow_input`` is the server's effective value, resolved once where it is built, so the
+        runtime never reads the store's ``keeps_input`` a second time. ``None`` resolves it here.
+        """
+        options = config.task_options
+        if allow_input is not None:
+            options = dataclasses.replace(
+                options if options is not None else TaskOptions(), allow_input=allow_input
+            )
         return cls(
             get_exposed_commands=lambda: server.list_exposed_commands(
                 interface="mcp", include_bootstrap=False, context_filtered=False
@@ -237,7 +259,7 @@ class TaskRuntime:
             execute_command=server._execute_command,
             validate_input=server._check_input,
             store=config.task_store,
-            options=config.task_options,
+            options=options,
             clock=config.clock,
             actor=config.actor,
             has_context_hook=config.context_hook is not None,

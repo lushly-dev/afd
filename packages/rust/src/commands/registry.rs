@@ -118,9 +118,11 @@ pub struct CommandRegistry {
     /// The idempotency step ([`CommandRegistry::set_idempotency`]).
     pub(super) idempotency: RwLock<Option<Arc<crate::idempotency::step::IdempotencyStep>>>,
     limits: RwLock<ExecutionLimits>,
-    /// Pending `tasks` profile 1.1 (#2507): when `true`, registration accepts commands combining
-    /// `task: Optional | Required` with `confirm_prompt`, an approval policy, or `confirmation_mode`.
-    allow_task_input: std::sync::atomic::AtomicBool,
+    /// `tasks` profile 1.1 (#2507): when `true` ([`CommandRegistry::set_allow_task_input`] with
+    /// `false`), registration refuses commands combining `task: Optional | Required` with
+    /// `confirm_prompt`, an approval policy, or `confirmation_mode`. Stored inverted so the
+    /// derived default, `false`, accepts them.
+    refuse_task_input: std::sync::atomic::AtomicBool,
 }
 
 /// A host's grant check for app-to-app calls ([`CommandRegistry::set_call_grant`]): whether the
@@ -296,20 +298,29 @@ impl CommandRegistry {
         read_lock(&self.limits).max_validation_issues
     }
 
-    /// Pending `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"; #2507):
-    /// allow registering commands that combine `task: Optional | Required` with `confirm_prompt`,
-    /// an approval policy other than `NotRequired`, or `confirmation_mode`. Off by default.
+    /// `tasks` profile 1.1 (`spec/tasks.md`, "Asking a person in a task"; #2507): whether
+    /// registration accepts commands that combine `task: Optional | Required` with
+    /// `confirm_prompt`, an approval policy other than `NotRequired`, or `confirmation_mode`.
+    /// On by default; `false` refuses them at registration, as `tasks` 1.0 does.
     ///
-    /// An `McpServer` still refuses to serve gated task commands unless
-    /// `TaskOptions::with_allow_input(true)` is also set.
+    /// The registry does not know the server's task store, so the `McpServer` serving it makes
+    /// the authoritative check when it is built: it refuses a gated task command unless it asks
+    /// a person in a task, which it does when its store keeps a task's input
+    /// (`TaskStore::keeps_input`, true for the default in-memory store) or
+    /// `TaskOptions::with_allow_input(true)` is set. In-process callers (`DirectClient`, the CLI,
+    /// a registry with no server) always run such a command inline and never as a task, as for
+    /// any gated command: the registry does not enforce `confirm_prompt` there, and the host is
+    /// responsible for asking its person (`spec/confirmations.md`).
     pub fn set_allow_task_input(&self, allow: bool) {
-        self.allow_task_input
-            .store(allow, std::sync::atomic::Ordering::SeqCst);
+        self.refuse_task_input
+            .store(!allow, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Whether registration accepts gated task commands (see [`Self::set_allow_task_input`]).
+    /// Whether registration accepts gated task commands (see [`Self::set_allow_task_input`]);
+    /// `true` unless it was set to `false`.
     pub fn allow_task_input(&self) -> bool {
-        self.allow_task_input
+        !self
+            .refuse_task_input
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -329,9 +340,12 @@ impl CommandRegistry {
     /// Returns an error if the name is not `domain-action` kebab-case, a
     /// command with the same name already exists, an extra `_meta` key of
     /// [`CommandDefinition::with_tool_meta`] breaks the key rule, a scope of
-    /// [`CommandDefinition::with_scopes`] is not a scope token, or the command may run as a task
+    /// [`CommandDefinition::with_scopes`] is not a scope token, or, after
+    /// [`Self::set_allow_task_input`] with `false`, the command may run as a task
     /// ([`CommandDefinition::with_task`]) beside `confirm_prompt`, an approval policy other than
-    /// `not-required`, or a `confirmation_mode`.
+    /// `not-required`, or a `confirmation_mode`. By default such a command is accepted here, and
+    /// an `McpServer` serving the registry refuses it when it is built unless the server asks a
+    /// person in a task (`TaskStore::keeps_input` or `TaskOptions::with_allow_input(true)`).
     pub fn register(&self, command: CommandDefinition) -> Result<(), RegistryError> {
         validate_command_name(&command.name)?;
         validate_tool_meta(&command)?;
@@ -754,29 +768,20 @@ fn validate_scopes(command: &CommandDefinition) -> Result<(), RegistryError> {
     Ok(())
 }
 
-/// The registration check of the settings that make a call ask a person: `confirm_prompt`, an
-/// approval policy other than `not-required`, and `confirmation_mode`.
-///
-/// Unless `allow_task_input` is set (pending `tasks` profile 1.1; #2507), a command that may run
-/// as a task (`task: optional` or `required`) is refused beside any of the three, naming the
-/// command and the setting (`spec/tasks.md`: a 1.0 task never asks a person, so no 1.0 AFD task is
-/// ever `input_required`).
-pub(crate) fn validate_person_gates(
-    command: &CommandDefinition,
-    allow_task_input: bool,
-) -> Result<(), RegistryError> {
-    if allow_task_input {
-        return Ok(());
-    }
-    let task = command.task_support();
-    if !task.allows_task() {
-        return Ok(());
+/// The setting that makes a call to `command` ask a person when it may also run as a task
+/// (`task: optional` or `required`): `confirm_prompt`, an approval policy other than
+/// `not-required`, or `confirmation_mode`, named for an error message. `None` when the command
+/// is never a task or asks no one.
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+pub(crate) fn person_gate(command: &CommandDefinition) -> Option<&'static str> {
+    if !command.task_support().allows_task() {
+        return None;
     }
     let asks_approval = !matches!(
         command.approval,
         None | Some(crate::ApprovalPolicy::NotRequired)
     );
-    let gate = if command.confirm_prompt.is_some() {
+    if command.confirm_prompt.is_some() {
         Some("confirm_prompt")
     } else if asks_approval {
         Some("an approval policy other than not-required")
@@ -784,11 +789,27 @@ pub(crate) fn validate_person_gates(
         Some("confirmation_mode")
     } else {
         None
-    };
-    match gate {
+    }
+}
+
+/// The registration check of the settings that make a call ask a person.
+///
+/// When [`CommandRegistry::set_allow_task_input`] turned gated task commands off, a command that
+/// may run as a task is refused beside any of them, naming the command and the setting
+/// (`spec/tasks.md`: a 1.0 task never asks a person). Otherwise (the default) it is accepted,
+/// and an `McpServer` that does not ask a person in a task refuses it when it is built.
+fn validate_person_gates(
+    command: &CommandDefinition,
+    allow_task_input: bool,
+) -> Result<(), RegistryError> {
+    if allow_task_input {
+        return Ok(());
+    }
+    match person_gate(command) {
         Some(gate) => Err(RegistryError::InvalidDefinition(format!(
-            "Command '{}': task \"{task}\" cannot be combined with {gate}: a task never asks a person (spec/tasks.md)",
-            command.name
+            "Command '{}': task \"{}\" cannot be combined with {gate}: this registry refuses tasks that ask a person (CommandRegistry::set_allow_task_input(false); spec/tasks.md)",
+            command.name,
+            command.task_support(),
         ))),
         None => Ok(()),
     }

@@ -626,6 +626,11 @@
 			"note": "not planned for C++",
 			"evidence": ["docs/features/complete/mcp-tasks/mcp-tasks.proposal.md"]
 		},
+		"mcp.tasks.input": {
+			"status": "na",
+			"note": "not planned for C++: C++ serves no tasks",
+			"evidence": ["docs/features/complete/mcp-tasks/mcp-tasks.proposal.md"]
+		},
 		"mcp.auth.cli-client": {
 			"status": "na",
 			"note": "no C++ CLI",

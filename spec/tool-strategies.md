@@ -349,7 +349,10 @@ same `_meta["dev.afd/contract"]` member on `InitializeResult`.
   `afd-help`'s `contractVersion`.
 - **`profiles`** MUST be a JSON object mapping each advertised profile `id` from
   [`spec/registry.json`](./registry.json) to `{ "version": "<profile version>" }`. When no profile
-  is active on the server, `profiles` MUST be `{}`.
+  is active on the server, `profiles` MUST be `{}`. `<profile version>` is the registry's version of
+  the profile, or an earlier minor version of it where rule 2's table below names one: the version
+  this server instance follows in full (a minor version adds and breaks nothing,
+  [registry](./registry.md#the-profiles)).
 - **Key order**: servers MUST emit the keys of `profiles` in ascending Unicode code-point order so
   that `server/discover` and `initialize` answers are byte-stable across languages and restarts.
 
@@ -368,7 +371,7 @@ same `_meta["dev.afd/contract"]` member on `InitializeResult`.
 | Profile | Advertised when |
 | --- | --- |
 | `authorization` | A bearer token verifier is configured |
-| `tasks` | The server serves the MCP Tasks extension, unless its host turned on [asking a person in a task](./tasks.md#asking-a-person-in-a-task) while the registry holds `tasks` at 1.0: such a server is outside the released profile and MUST NOT advertise `tasks` |
+| `tasks` | The server serves the MCP Tasks extension. Its version is 1.1 when the server [asks a person in a task](./tasks.md#asking-a-person-in-a-task) and 1.0 when it does not |
 | `resources-and-skills` | A resource provider or skill catalog is configured |
 | `contexts` | Contexts are configured |
 | `journal` | A journal middleware or recorder is configured |

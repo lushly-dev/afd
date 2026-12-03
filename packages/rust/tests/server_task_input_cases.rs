@@ -167,8 +167,7 @@ fn fast_options(hook: bool) -> TaskOptions {
         .with_max_run_ms(TTL_MS)
         .with_ttl_ms(TTL_MS)
         .with_poll_interval_ms(50)
-        .with_check_interval_ms(2)
-        .with_allow_input(true);
+        .with_check_interval_ms(2);
     if hook {
         opts.with_callers_identified_by_hook()
     } else {
@@ -467,6 +466,11 @@ impl ObservingStore {
 
 #[async_trait]
 impl TaskStore for ObservingStore {
+    /// Wraps the in-memory store, keeping every field, so it says it keeps a task's input.
+    fn keeps_input(&self) -> bool {
+        true
+    }
+
     async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
         self.created_count.fetch_add(1, Ordering::SeqCst);
         self.inner.create(record).await
@@ -1754,6 +1758,11 @@ async fn case_store_edits_copy_of_input() -> Value {
 
     #[async_trait]
     impl TaskStore for MutatingStore {
+        /// Wraps the in-memory store, so it keeps a task's input.
+        fn keeps_input(&self) -> bool {
+            true
+        }
+
         async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
             self.inner.create(record).await
         }
@@ -2828,8 +2837,7 @@ async fn case_unanswered_question() -> Value {
                 .with_max_run_ms(10_000)
                 .with_ttl_ms(600_000)
                 .with_poll_interval_ms(50)
-                .with_check_interval_ms(2)
-                .with_allow_input(true),
+                .with_check_interval_ms(2),
         );
 
     let long_creds = creds_for("alice", &[], 600);
@@ -2984,6 +2992,11 @@ async fn case_relay_pending() -> Value {
     }
     #[async_trait]
     impl TaskStore for TrackStore {
+        /// Wraps the in-memory store, so it keeps a task's input.
+        fn keeps_input(&self) -> bool {
+            true
+        }
+
         async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
             self.inner.create(record).await
         }

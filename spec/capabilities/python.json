@@ -640,6 +640,15 @@
 				"python/tests/test_tasks.py"
 			]
 		},
+		"mcp.tasks.input": {
+			"status": "yes",
+			"note": "([#2507](https://github.com/lushly-dev/afd/issues/2507)): `TaskOptions.allow_input` (unset: on when the task store's `keeps_input` is true, as `InMemoryTaskStore`'s is), `input_required` and `tasks/update`, `McpClient` answers through `on_elicitation`; all 27 `spec/task-cases.json` cases",
+			"evidence": [
+				"python/tests/test_task_input_cases.py",
+				"python/tests/test_task_input_review_regressions.py",
+				"python/tests/test_tasks_client.py"
+			]
+		},
 		"mcp.auth.cli-client": {
 			"status": "yes",
 			"note": "([#2491](https://github.com/lushly-dev/afd/issues/2491)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json`",

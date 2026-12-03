@@ -2,9 +2,9 @@
 
 Profile: `tasks`. This page belongs to the `tasks` profile of the
 [contract registry](./registry.md): an implementation that does not claim the profile need not
-implement it. A server claims it when it serves the MCP Tasks extension, except a server whose host
-turned on the pending part [asking a person in a task](#asking-a-person-in-a-task) early, which does
-not claim it until the registry moves to 1.1.
+implement it. A server claims it when it serves the MCP Tasks extension: at 1.1 when it asks a
+person in a task ([asking a person in a task](#asking-a-person-in-a-task)), and at 1.0 when it does
+not.
 
 A command's `task` says whether an MCP `tools/call` to it may run as a task under the Tasks
 extension (`io.modelcontextprotocol/tasks`,
@@ -17,12 +17,12 @@ extension (`io.modelcontextprotocol/tasks`,
 | `required` | A task | JSON-RPC `-32021` (missing required client capability), naming the extension |
 
 **What may be a task.** A command that declares `confirmPrompt`, an `approval` other than
-`not-required`, or `confirmationMode` may be a task on a server that implements
-[asking a person in a task](#asking-a-person-in-a-task) (profile 1.1, pending;
+`not-required`, or `confirmationMode` may be a task on a server that
+[asks a person in a task](#asking-a-person-in-a-task) (profile 1.1;
 [#2507](https://github.com/lushly-dev/afd/issues/2507), decided 2026-11-26, revisiting the
-2026-11-07 rule that a task never asks a person). A server that does not implement it refuses
-`optional` and `required` on such a command at registration, as profile 1.0 does, so none of its
-tasks is ever `input_required`. Only a `tools/call` that routes to one command
+2026-11-07 rule that a task never asks a person). A server that does not ask refuses
+`optional` and `required` on such a command at registration or when it is built, as profile 1.0
+does, so none of its tasks is ever `input_required`. Only a `tools/call` that routes to one command
 (its own tool, a hybrid first-class tool, a grouped tool or `afd-call`) can become a task.
 `afd-batch` and `afd-pipe` never do: an `optional` step runs inline, and a step naming a `required`
 command fails the whole request with `INVALID_BATCH_REQUEST` or `INVALID_PIPELINE_REQUEST` before
@@ -184,17 +184,21 @@ process reaches the task through the store.
 
 ## Asking a person in a task
 
-Profile 1.1, pending ([#2507](https://github.com/lushly-dev/afd/issues/2507)). The registry keeps
-the profile at 1.0 until TypeScript, Python and Rust implement this section
-([proposal](../docs/features/proposed/mcp-client-features/task-input-required.proposal.md)). A
+Profile 1.1 ([#2507](https://github.com/lushly-dev/afd/issues/2507);
+[proposal](../docs/features/proposed/mcp-client-features/task-input-required.proposal.md)). A
 server takes it up whole or not at all: one that does not refuses a gated task command at
-registration (above), and one that does follows every rule here. Until the registry moves to 1.1,
-an implementation offers it only behind an option a host turns on, off by default. A server with the
-option on is outside the released profile, so it leaves `tasks` out of its
-[contract advertisement](./tool-strategies.md#contract-advertisement) (`_meta["dev.afd/contract"]`)
-rather than claim a 1.0 it does not follow. At 1.1 this section is part of what claiming the profile
-requires; whether a server with the option off may still claim 1.0 then is decided with that
-change.
+registration or when it is built (above), and one that does follows every rule here. A server that asks advertises
+`tasks` at 1.1 in its [contract advertisement](./tool-strategies.md#contract-advertisement)
+(`_meta["dev.afd/contract"]`); one that does not ask follows 1.0 exactly and advertises `tasks` at
+1.0, since a minor version adds and breaks nothing.
+
+An implementation lets its host choose, with an option. Left unset, the server asks when its task
+store keeps a task's input: the store says so itself, and an implementation's own in-memory store
+does (not a subclass of it, whose own persistence may keep only 1.0's fields). The server reads that
+once, when it is built. A store that does not say so is a 1.0 store: it never receives the changes
+below, and its server refuses gated task commands at registration or when it is built, as 1.0
+does. A host that sets the option decides either way; one that turns it on with such a store
+vouches that the store keeps what this section needs (below).
 
 A task whose command is gated asks the gates' questions in the task, through the extension's
 `input_required` status, rather than on the call that creates it. The gates are a `confirmPrompt`

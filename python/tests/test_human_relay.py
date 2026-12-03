@@ -47,6 +47,7 @@ from afd.server import (  # noqa: E402
     RelayPendingDecision,
     RelayPrompt,
     ScopeMissing,
+    TaskOptions,
     allows_url_elicitation,
     create_approval_middleware,
     create_server,
@@ -357,8 +358,8 @@ def test_metadata_validation_and_surface() -> None:
             )
         )
 
-    # Refused at registration on default server (allow_input=False) alongside task="optional" | "required",
-    # allowed with task="never".
+    # Refused at registration on a server that does not ask a person in a task (allow_input=False)
+    # alongside task="optional" | "required", allowed with task="never".
     for bad_task in ("optional", "required"):
 
         @define_command(
@@ -371,7 +372,9 @@ def test_metadata_validation_and_surface() -> None:
             return success({})
 
         with pytest.raises(ValueError, match="confirmation_mode"):
-            create_server("hv-no-input").register(conflict)
+            create_server("hv-no-input", task_options=TaskOptions(allow_input=False)).register(
+                conflict
+            )
 
     @define_command("task-never", "Allowed", task="never", confirmation_mode="host-verified")
     async def task_never(input: Any) -> Any:

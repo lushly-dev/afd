@@ -1,5 +1,5 @@
 """Task ``input_required`` gate driver (``spec/tasks.md``, "Asking a person in a task",
-pending ``tasks`` profile 1.1; #2507): host-verified relay pre-check and runner loop,
+``tasks`` profile 1.1; #2507): host-verified relay pre-check and runner loop,
 confirmation elicitation loop, approval step runner, and atomic ``handler-started`` barrier.
 """
 

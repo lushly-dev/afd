@@ -48,7 +48,7 @@ export const TS_SUPPORTED_PROFILES: Readonly<Record<string, string>> = /*#__PURE
 	'output-budgets': '1.0',
 	'resources-and-skills': '1.0',
 	streaming: '1.0',
-	tasks: '1.0',
+	tasks: '1.1',
 });
 
 /** Ascending Unicode code-point comparator (matches canonical JSON key order). */

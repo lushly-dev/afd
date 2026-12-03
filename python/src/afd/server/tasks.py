@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -116,7 +117,8 @@ class TaskRecord:
     """One task as a :class:`TaskStore` keeps it.
 
     Holds no token or credentials: only the owner's principal binding, the command name, the
-    status, timestamps, the result or error once finished, and (when ``allow_input`` is enabled)
+    status, timestamps, the result or error once finished, and (when the server asks a person in a
+    task: ``allow_input`` on, or unset with a store whose ``keeps_input`` is ``True``)
     the validated input snapshot and active question/answer state needed for ``input_required``
     across processes. Times are epoch milliseconds from the server's clock.
     """
@@ -472,6 +474,19 @@ class TaskStore(Protocol):
     apply a check of its own to that caller, such as whether it may still read the task's space,
     and returns ``None`` to refuse, which the server answers as an unknown task
     (``spec/tasks.md``). Without it the server calls ``get``.
+
+    A store may also set an optional ``keeps_input: bool`` attribute: whether it keeps what
+    asking a person in a task needs (``spec/tasks.md``, ``tasks`` 1.1), meaning every
+    :class:`TaskRecord` field (``input_snapshot``, ``pending_input``, ``answered_input``,
+    ``handler_started`` and ``approval_refusal`` included) where every process reads them, with
+    every :class:`TaskChange` applied as :func:`apply_task_change` does.
+    When ``task_options.allow_input`` is unset, the server asks only when it is ``True``;
+    otherwise the store is a 1.0 store, never receives :class:`TaskHandlerStartedChange` or the
+    input changes, and gated task commands are refused at registration or when the server is
+    built. The server reads it once, when it is built. :class:`InMemoryTaskStore` sets it for
+    itself, not for a subclass, which declares ``keeps_input = True`` in its own body when its
+    own persistence keeps every field. It is not a Protocol member, so a 1.0 store without it
+    still satisfies ``isinstance(store, TaskStore)``.
     """
 
     async def create(self, record: TaskRecord, call: TaskCall) -> None: ...
@@ -527,6 +542,20 @@ class InMemoryTaskStore:
     limit). Only when all tasks blocking capacity are still ``working`` is creation refused with
     :class:`TaskStoreError` (``"owner-limit"`` or ``"total-limit"``).
     """
+
+    keeps_input: bool = True
+    """``True`` for this class itself, which keeps every record field, a task's input included,
+    so its server asks a person by default (``spec/tasks.md``, ``tasks`` 1.1). ``False`` for a
+    subclass, whose own persistence may keep only 1.0's fields, unless the subclass (or a class
+    between it and this one) declares ``keeps_input`` in its own body."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # The claim is this class's own: a subclass that does not declare it is a 1.0 store.
+        if "keeps_input" not in cls.__dict__:
+            declaring = next(c for c in cls.__mro__[1:] if "keeps_input" in c.__dict__)
+            if declaring is InMemoryTaskStore:
+                cls.keeps_input = False
 
     def __init__(
         self,
@@ -647,7 +676,14 @@ class TaskOptions:
     token_expiry_grace_ms: int | None = None
     callers_identified_by_hook: bool = False
     max_run_ms: int = field(default=DEFAULT_TASK_MAX_RUN_MS, kw_only=True)
-    allow_input: bool = field(default=False, kw_only=True)
+    allow_input: bool | None = field(default=None, kw_only=True)
+    """``tasks`` profile 1.1 (#2507): let gated commands (``confirm_prompt``, ``approval``,
+    ``confirmation_mode="host-verified"``) run as MCP tasks and ask a person through
+    ``input_required`` and ``tasks/update``. ``None`` (unset) means on when the task store keeps
+    a task's input (its ``keeps_input`` is ``True``, as :class:`InMemoryTaskStore`'s is), so the
+    default server asks and a custom 1.0 store keeps 1.0 behavior. ``True`` with a store that
+    does not say so vouches that it does. The server advertises ``tasks`` at 1.1 when this is on
+    and at 1.0 when it is off. :func:`resolve_task_options` gives the effective value."""
 
     def __post_init__(self) -> None:
         _positive_int(self.ttl_ms, "task_options.ttl_ms")
@@ -664,8 +700,33 @@ class TaskOptions:
             raise ValueError("task_options.token_expiry_grace_ms must be a non-negative integer")
         if not isinstance(self.callers_identified_by_hook, bool):
             raise ValueError("task_options.callers_identified_by_hook must be a boolean")
-        if not isinstance(self.allow_input, bool):
-            raise ValueError("task_options.allow_input must be a boolean")
+        if self.allow_input is not None and not isinstance(self.allow_input, bool):
+            raise ValueError("task_options.allow_input must be a boolean or None")
+
+
+def task_input_allowed(options: TaskOptions | None, store: Any) -> bool:
+    """Whether a server with ``options`` and ``store`` asks a person in a task.
+
+    ``options.allow_input`` when set, otherwise whether ``store`` keeps a task's input
+    (``keeps_input`` is ``True``; ``spec/tasks.md``, ``tasks`` 1.1). ``store=None`` means the
+    server's default :class:`InMemoryTaskStore`, which does.
+    """
+    if options is not None and options.allow_input is not None:
+        return options.allow_input is True
+    return store is None or getattr(store, "keeps_input", False) is True
+
+
+def resolve_task_options(options: TaskOptions | None, store: Any) -> TaskOptions:
+    """``options`` (or the defaults) with ``allow_input`` resolved for ``store``.
+
+    ``store=None`` means the server's default :class:`InMemoryTaskStore`. The result's
+    ``allow_input`` is always a ``bool``: :func:`task_input_allowed`.
+    """
+    resolved = options if options is not None else TaskOptions()
+    allowed = task_input_allowed(resolved, store)
+    if resolved.allow_input is allowed:
+        return resolved
+    return dataclasses.replace(resolved, allow_input=allowed)
 
 
 def _cap_ttl_at_token_expiry(
