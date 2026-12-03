@@ -190,10 +190,14 @@ describe('P6-H9: the production profile on TLS files (section 9)', () => {
 		const insecureSmtpFile = join(root, 'insecure-smtp-url');
 		await writeFile(insecureSmtpFile, 'smtp://mail.example.test:587', { mode: 0o600 });
 		const insecureServerToml = join(root, 'insecure.server.toml');
-		await writeFile(
-			insecureServerToml,
-			(await readFile(serverToml, 'utf8')).replace(smtpUrlFile, insecureSmtpFile)
+		// The TOML holds the path as written by JSON.stringify, backslashes escaped on Windows
+		const secureToml = await readFile(serverToml, 'utf8');
+		const insecureToml = secureToml.replace(
+			JSON.stringify(smtpUrlFile),
+			JSON.stringify(insecureSmtpFile)
 		);
+		expect(insecureToml).not.toBe(secureToml);
+		await writeFile(insecureServerToml, insecureToml);
 		const insecureCheck = await runLoamHost([
 			'check',
 			'--server',
@@ -332,8 +336,15 @@ describe('P6-H9: the production profile on TLS files (section 9)', () => {
 			expect.objectContaining({ method: 'GET', route: '/loam/*', status: 200 })
 		);
 
-		// 9. Graceful shutdown on `SIGTERM` exits cleanly (code 0, no signal death, no SIGKILL fallback).
+		// 9. Graceful shutdown on `SIGTERM` exits cleanly on Linux and macOS (code 0, no signal death, no
+		// SIGKILL fallback). On Windows `kill` ends the process without running its handlers, and the
+		// hosted server targets Linux, macOS and its image (phases/6-hosts/spec.md), so only the end is
+		// checked there. A Windows target would need a stop that is not a signal, tested here.
 		const exit = await started.stop('SIGTERM');
-		expect(exit).toEqual({ code: 0, signal: null, forced: false });
+		expect(exit).toEqual(
+			process.platform === 'win32'
+				? { code: null, signal: 'SIGTERM', forced: false }
+				: { code: 0, signal: null, forced: false }
+		);
 	});
 });
