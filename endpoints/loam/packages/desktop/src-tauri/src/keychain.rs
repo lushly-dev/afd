@@ -739,8 +739,14 @@ mod tests {
             Ok(()) => {}
             #[cfg(all(unix, not(target_os = "macos")))]
             Err(KeychainError::Unavailable) => {
-                // Headless Linux runners have no unlocked Secret Service daemon; the fake-helper
-                // test below exercises `secret-tool`'s stdin/argv/clear contract on every Linux run.
+                // A machine with no unlocked Secret Service daemon skips; the fake-helper test below
+                // exercises `secret-tool`'s stdin/argv/clear contract on every Linux run. CI's Linux
+                // desktop job unlocks a gnome-keyring and sets `LOAM_REQUIRE_SECRET_SERVICE`, so there
+                // the skip is a failure (#3576).
+                assert!(
+                    std::env::var_os("LOAM_REQUIRE_SECRET_SERVICE").is_none(),
+                    "LOAM_REQUIRE_SECRET_SERVICE is set but no unlocked Secret Service took the write"
+                );
                 eprintln!("skipping live Secret Service round-trip: no unlocked Secret Service");
                 return;
             }

@@ -1139,3 +1139,100 @@ async fn p5_s9_6_singleton_models_config_swap_preserves_active_cancelable_stream
     let _ = hold_tx.send(());
     server.await.unwrap();
 }
+
+/// #3576: what `on_page_load` runs when a page load starts (`page_load_started`, wired in `lib.rs`) silences the
+/// leaving page's stream at once, before its cancel runs, and then cancels it: the slot is freed and the provider's
+/// connection is closed.
+#[tokio::test]
+async fn p5_a3_a_page_load_start_silences_and_then_cancels_the_pages_streams() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (late_tx, late_rx) = tokio::sync::oneshot::channel::<()>();
+    let (late_sent_tx, late_sent_rx) = tokio::sync::oneshot::channel::<()>();
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = vec![0u8; 65536];
+        let _ = socket.read(&mut buffer).await;
+        let _ = socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n12\r\ndata: {\"ok\":true}\n\r\n",
+            )
+            .await;
+        let _ = socket.flush().await;
+        // A chunk written after the page load started, while the stream is still open: it must reach no page.
+        let _ = late_rx.await;
+        let _ = socket.write_all(b"14\r\ndata: {\"late\":true}\n\r\n").await;
+        let _ = socket.flush().await;
+        let _ = late_sent_tx.send(());
+        let mut rest = [0u8; 16];
+        loop {
+            match socket.read(&mut rest).await {
+                Ok(0) | Err(_) => {
+                    let _ = closed_tx.send(());
+                    return;
+                }
+                Ok(_) => {}
+            }
+        }
+    });
+
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = events.clone();
+    let emit: Emit = Arc::new(move |event| seen.lock().unwrap().push(event));
+    let models = Arc::new(Models::new(Ok(vec![Provider {
+        id: "local".into(),
+        kind: Kind::OpenaiCompatible,
+        model: "m".into(),
+        endpoint: Some(format!("http://127.0.0.1:{port}/v1")),
+        key: None,
+    }])));
+    assert_eq!(models.send("local", openai(), 77, emit).await, Ok(77));
+    // The first chunk, not only the status event: no event of the first chunk is still on its way.
+    let chunked = || {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event.get("chunk").is_some())
+    };
+    for _ in 0..200 {
+        if chunked() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(chunked(), "the stream answered before the page load");
+    assert!(models.streams.lock().await.contains_key(&77));
+
+    // The page load starts. Its cancel is not run yet, so only the silence protects the next page.
+    let cancel = page_load_started(models.clone());
+    events.lock().unwrap().clear();
+    late_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), late_sent_rx)
+        .await
+        .expect("the provider wrote its late chunk")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        events.lock().unwrap().is_empty(),
+        "an event of the page that left: {:?}",
+        events.lock().unwrap()
+    );
+    assert!(
+        models.streams.lock().await.contains_key(&77),
+        "nothing is cancelled until the future runs"
+    );
+
+    cancel.await;
+    assert!(models.streams.lock().await.is_empty());
+    tokio::time::timeout(Duration::from_secs(5), closed_rx)
+        .await
+        .expect("cancelling closed the provider's connection")
+        .unwrap();
+    assert!(events.lock().unwrap().is_empty());
+}

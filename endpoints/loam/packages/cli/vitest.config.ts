@@ -3,6 +3,8 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
 	test: {
 		include: ['src/**/*.test.ts'],
+		// The live checks write to this machine's keychain: `test:live` runs them (vitest.live.config.ts).
+		exclude: ['src/**/*.live.test.ts'],
 		environment: 'node',
 		testTimeout: 30000,
 		coverage: {

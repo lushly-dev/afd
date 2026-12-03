@@ -198,7 +198,11 @@ beforeAll(async () => {
 		},
 	});
 	await desktop.browser.setTimeout({ script: 120_000 });
-	// Every `loam:model` event the page hears, from the start.
+	await listen();
+}, 240_000);
+
+/** Every `loam:model` event the page hears, from now on: once at the start, and again after a reload. */
+async function listen(): Promise<void> {
 	await desktop.browser.execute(() => {
 		const held = window as unknown as { loamModelEvents: unknown[] };
 		held.loamModelEvents = [];
@@ -206,7 +210,7 @@ beforeAll(async () => {
 			held.loamModelEvents.push((event as CustomEvent).detail)
 		);
 	});
-}, 240_000);
+}
 
 afterAll(async () => {
 	await desktop?.close();
@@ -370,6 +374,42 @@ describe('P5-A3: the model transport on the desktop', () => {
 		expect(request.closed).toBe(true);
 	});
 
+	it("P5-A3: a reload ends the page's open stream, through on_page_load (#3576)", async () => {
+		const sent = await send('local', BODY('hang until the page reloads'));
+		expect(sent.ok, sent.value).toBe(true);
+		const request = await (async () => {
+			for (let tries = 0; tries < 100; tries += 1) {
+				const found = received.find((held) =>
+					JSON.stringify(held.body).includes('hang until the page reloads')
+				);
+				if (found) return found;
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			}
+			throw new Error('the provider was never asked');
+		})();
+		expect(request.closed).toBe(false);
+		// No `model_cancel`: only the page load's `Started` branch can end it. The old page is marked, so the wait
+		// below cannot pass on it before the navigation commits.
+		await desktop.browser.execute(() => {
+			(window as unknown as { loamLeaving?: true }).loamLeaving = true;
+			location.reload();
+		});
+		const leaving = () =>
+			desktop.browser
+				.execute(() => (window as unknown as { loamLeaving?: true }).loamLeaving === true)
+				.catch(() => true);
+		const left = Date.now() + 30_000;
+		while ((await leaving()) && Date.now() < left)
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		if (await leaving()) throw new Error('the reload never committed: the old page is still there');
+		await desktop.ready();
+		await listen();
+		const until = Date.now() + 10_000;
+		while (!request.closed && Date.now() < until)
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(request.closed).toBe(true);
+	});
+
 	it('P5-A3: a turn through the production copilot reaches the provider through the Rust host and settles', async () => {
 		const listed = await desktop.call('copilot-provider-list');
 		expect(listed.data).toMatchObject({
@@ -401,7 +441,7 @@ describe('P5-A3: the model transport on the desktop', () => {
 			expect((received.at(-1) as Received).headers.authorization).toBe(`Bearer ${KEYCHAIN_KEY}`);
 			return;
 		}
-		// Elsewhere the suite's runner holds no keychain to write (the Linux job has no Secret Service): the keychain
+		// Elsewhere the suite's runner holds no keychain to write (the Linux job's desktop suite runs with no keyring of its own; #3576's step checks a real Secret Service): the keychain
 		// path is still taken, and an entry that is not there is refused before anything is sent.
 		const before = received.length;
 		expect(await send('nokey', BODY('Hello'))).toEqual({ ok: false, value: 'COPILOT_KEY_MISSING' });

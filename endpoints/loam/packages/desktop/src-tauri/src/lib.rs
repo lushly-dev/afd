@@ -889,8 +889,7 @@ pub fn run() {
                         window.state::<Arc<store::StoreHandle>>().page_started();
                         setup_state.note_main_load_started();
                         let models = window.state::<Arc<Models>>().inner().clone();
-                        models.leave_page();
-                        tauri::async_runtime::spawn(async move { models.cancel_all().await });
+                        tauri::async_runtime::spawn(models::page_load_started(models));
                         // Not ready until the new page says so, and every waiting request answered `503` (10.8).
                         if let Some(endpoint) = window.state::<InboundState>().get() {
                             endpoint.page_started();
