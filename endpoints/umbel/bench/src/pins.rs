@@ -63,6 +63,37 @@ pub struct FilePin {
     pub size: u64,
     /// Its SHA-256, 64 lowercase hexadecimal digits.
     pub sha256: String,
+    /// The file this one is made from, when the authors publish it in another form: an archive
+    /// to extract it from, or a Parquet file to convert. `url` is then the source's URL.
+    #[serde(default)]
+    pub from: Option<SourcePin>,
+}
+
+/// The published file a pinned file is made from, by the README's line for it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePin {
+    /// The published file's name.
+    pub name: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Its SHA-256, 64 lowercase hexadecimal digits.
+    pub sha256: String,
+    /// How the pinned file is made from it, in words; the README gives the command.
+    pub how: String,
+}
+
+impl FilePin {
+    /// What to do when the file is missing or its bytes are not the pinned ones.
+    pub fn fetch_hint(&self) -> String {
+        match &self.from {
+            None => format!("Download it again from {}, the pinned revision", self.url),
+            Some(from) => format!(
+                "Download {} again from {} and make {} from it with the README's line ({})",
+                from.name, self.url, self.name, from.how
+            ),
+        }
+    }
 }
 
 /// A dataset file that passed both checks.
@@ -112,7 +143,11 @@ impl Pins {
                 return Err(invalid(format!("dataset `{}` pins no file", dataset.id)));
             }
             for file in &dataset.files {
-                if !is_sha256_hex(&file.sha256) {
+                let source_ok = file
+                    .from
+                    .as_ref()
+                    .is_none_or(|from| is_sha256_hex(&from.sha256));
+                if !is_sha256_hex(&file.sha256) || !source_ok {
                     return Err(invalid(format!(
                         "file `{}` of `{}` has a sha256 that is not 64 lowercase hex digits",
                         file.name, dataset.id
@@ -144,7 +179,18 @@ impl Pins {
 }
 
 impl DatasetPin {
-    /// The dataset's only file. Every dataset pinned so far has one.
+    /// The digest the dataset's splits and reports name: a one-file dataset's SHA-256, or, for
+    /// several files, the SHA-256 of their `sha256sum` lines (`<sha256>  <name>` and a newline
+    /// each) in the order `datasets.toml` lists them.
+    pub fn digest(&self) -> String {
+        dataset_digest(
+            self.files
+                .iter()
+                .map(|file| (file.name.as_str(), file.sha256.as_str())),
+        )
+    }
+
+    /// The dataset's only file.
     pub fn single_file(&self) -> Result<&FilePin, BenchError> {
         match self.files.as_slice() {
             [file] => Ok(file),
@@ -153,6 +199,22 @@ impl DatasetPin {
                 self.id,
                 self.files.len()
             ))),
+        }
+    }
+}
+
+/// The digest of a dataset made of `files`, each `(name, sha256)`: a lone file's SHA-256, or the
+/// SHA-256 of their `sha256sum` lines in order.
+pub fn dataset_digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let files: Vec<(&str, &str)> = files.into_iter().collect();
+    match files.as_slice() {
+        [(_, sha256)] => (*sha256).to_owned(),
+        _ => {
+            let mut hasher = Sha256::new();
+            for (name, sha256) in files {
+                hasher.update(format!("{sha256}  {name}\n").as_bytes());
+            }
+            crate::hex(&hasher.finalize())
         }
     }
 }
@@ -312,9 +374,8 @@ fn check_size(path: &Path, pin: &FilePin) -> Result<(), BenchError> {
                 pin.size
             ),
             format!(
-                "Download it again from {}, the pinned revision; if its SHA-256 is the pinned one, \
-                 correct `size` in datasets.toml",
-                pin.url
+                "{}; if its SHA-256 is the pinned one, correct `size` in datasets.toml",
+                pin.fetch_hint()
             ),
         ));
     }
@@ -337,7 +398,7 @@ fn check_digest(
                 pin.sha256,
                 pin.size
             ),
-            format!("Download it again from {}, the pinned revision", pin.url),
+            pin.fetch_hint(),
         ));
     }
     Ok(VerifiedFile { path, sha256, size })

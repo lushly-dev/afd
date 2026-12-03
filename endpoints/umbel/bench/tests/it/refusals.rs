@@ -17,6 +17,7 @@ fn pin_for(name: &str, bytes: &[u8]) -> FilePin {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect(),
+        from: None,
     }
 }
 
@@ -277,6 +278,108 @@ fn the_pins_parse_and_name_their_datasets() {
     let unknown = pins.dataset("invented").unwrap_err();
     assert_eq!(unknown.code, "DATASET_UNKNOWN");
     assert!(unknown.suggestion.contains("longmemeval-s"), "{unknown}");
+
+    // PAWS-Wiki: the authors' dev and test files, each made from a pinned Parquet file.
+    let paws = pins.dataset("paws-wiki").unwrap();
+    assert_eq!(paws.units, 16_000);
+    assert_eq!(
+        paws.licence,
+        "Any purpose, acknowledgement of Google appreciated"
+    );
+    let names: Vec<&str> = paws.files.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["dev.tsv", "test.tsv"]);
+    assert_eq!(
+        paws.single_file().unwrap_err().code,
+        "PINS_INVALID",
+        "two files"
+    );
+    for file in &paws.files {
+        let from = file.from.as_ref().unwrap();
+        assert!(from.name.ends_with(".parquet"), "{}", from.name);
+        assert!(
+            file.url.ends_with(&format!("/{}", from.name)),
+            "{}",
+            file.url
+        );
+        assert!(file.url.contains("/resolve/161ece95"), "a fixed revision");
+    }
+    // TaPaCo English: en.txt from the Zenodo record's archive.
+    let tapaco = pins.dataset("tapaco-en").unwrap();
+    assert_eq!(tapaco.units, 62_045);
+    assert_eq!(tapaco.licence, "CC BY 2.0");
+    let file = tapaco.single_file().unwrap();
+    assert_eq!(file.from.as_ref().unwrap().name, "tapaco_v1.0.zip");
+    assert!(file.url.starts_with("https://zenodo.org/records/3707949/"));
+}
+
+/// A one-file dataset's digest is its file's SHA-256; a dataset of several files is named by the
+/// SHA-256 of their `sha256sum` lines, so `sha256sum dev.tsv test.tsv | sha256sum` gives it.
+#[test]
+fn a_dataset_of_several_files_is_named_by_its_sha256sum_lines() {
+    use umbel_bench::pins::dataset_digest;
+    let pins = Pins::builtin().unwrap();
+    let longmemeval = pins.dataset("longmemeval-s").unwrap();
+    assert_eq!(
+        longmemeval.digest(),
+        longmemeval.single_file().unwrap().sha256
+    );
+    let paws = pins.dataset("paws-wiki").unwrap();
+    let lines: String = paws
+        .files
+        .iter()
+        .map(|file| format!("{}  {}\n", file.sha256, file.name))
+        .collect();
+    let expected: String = Sha256::digest(lines.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(paws.digest(), expected);
+    assert_eq!(
+        paws.digest(),
+        "9d3a946898f707ed2a023c92319a448a7aed3794b01fa2bb4b2ce59474b6ba3d"
+    );
+    assert_ne!(
+        dataset_digest([("a", "1"), ("b", "2")]),
+        dataset_digest([("b", "2"), ("a", "1")]),
+        "the order is part of the digest"
+    );
+}
+
+#[test]
+fn data_given_a_different_number_of_times_than_the_pinned_files_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = write(dir.path(), "dev.tsv", b"invented");
+    let one = one.to_str().unwrap();
+    let (success, body) = run_cli(&["dataset-verify", "--dataset", "paws-wiki", "--data", one]);
+    assert!(!success);
+    assert_eq!(body["error"]["code"], "DATASET_FILES_MISMATCH");
+    assert!(
+        body["error"]["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("dev.tsv, test.tsv"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_derived_file_that_differs_from_its_pin_says_how_to_make_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = write(dir.path(), "en.txt", b"1\t1\tinvented\t\t\n");
+    let (success, body) = run_cli(&[
+        "dataset-verify",
+        "--dataset",
+        "tapaco-en",
+        "--data",
+        data.to_str().unwrap(),
+    ]);
+    assert!(!success);
+    assert_eq!(body["error"]["code"], "DATASET_SIZE_MISMATCH");
+    let suggestion = body["error"]["suggestion"].as_str().unwrap();
+    assert!(
+        suggestion.contains("tapaco_v1.0.zip") && suggestion.contains("README"),
+        "{suggestion}"
+    );
 }
 
 #[test]
@@ -288,6 +391,9 @@ fn pins_that_are_not_well_formed_are_refused() {
     assert_eq!(Pins::parse(&upper).unwrap_err().code, "PINS_INVALID");
     let twice = format!("{good}\n{}", &good[good.find("[[dataset]]").unwrap()..]);
     assert_eq!(Pins::parse(&twice).unwrap_err().code, "PINS_INVALID");
+    // A source's digest is held to the same form.
+    let short_source = good.replace("sha256 = \"7760d829", "sha256 = \"7760");
+    assert_eq!(Pins::parse(&short_source).unwrap_err().code, "PINS_INVALID");
 }
 
 // The invented paths are absolute on Unix only.

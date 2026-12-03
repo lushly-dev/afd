@@ -3,8 +3,12 @@
 //! - [`pins`]: the public datasets in `datasets.toml`, each pinned by size and SHA-256, and the
 //!   checks that refuse a file whose digest differs from its pin or that lies inside a git
 //!   checkout.
-//! - [`longmemeval`]: the loader for LongMemEval's `longmemeval_s`.
-//! - [`split`]: the dev and held-out split, cut once by hash and committed under `splits/`.
+//! - [`longmemeval`], [`paws`] and [`tapaco`]: the loaders for LongMemEval's `longmemeval_s`,
+//!   PAWS-Wiki and TaPaCo English, and [`dataset`], which loads any pinned dataset.
+//! - [`split`]: the dev and held-out split, cut once (by hash, or by the authors' files) and
+//!   committed under `splits/`.
+//! - [`pairs`], [`ideas`] and [`ideas_run`]: how sentence pairs become `ideas-capture` and
+//!   `ideas-match` calls, one workspace per split side, and their report.
 //! - [`mapping`]: how a question becomes `memory-capture` and `memory-recall` calls, and how hits
 //!   become ranked sessions.
 //! - [`driver`]: a throwaway Umbel instance per question, reached over MCP stdio.
@@ -14,15 +18,21 @@
 //! The benchmark is a client of Umbel's served commands. It links no `umbel` crate, and a test
 //! reads `cargo metadata` to hold that.
 
+pub mod dataset;
 pub mod driver;
 pub mod error;
 pub mod heldout;
+pub mod ideas;
+pub mod ideas_run;
 pub mod longmemeval;
 pub mod mapping;
+pub mod pairs;
+pub mod paws;
 pub mod pins;
 pub mod run;
 pub mod score;
 pub mod split;
+pub mod tapaco;
 
 pub use error::BenchError;
 

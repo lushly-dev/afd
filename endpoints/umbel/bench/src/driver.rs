@@ -2,11 +2,11 @@
 //!
 //! It runs a built `umbel-first-party` (the `--umbel` path) as a child process:
 //!
-//! 1. `init` in a fresh temporary directory the driver makes itself, then enables `memory` in
-//!    that workspace's `umbel.toml` ([`enable_memory`]);
+//! 1. `init` in a fresh temporary directory the driver makes itself, then enables `memory`
+//!    ([`enable_memory`]) or `ideas` ([`enable_ideas`]) in that workspace's `umbel.toml`;
 //! 2. `serve --stdio` on that workspace, spoken to as MCP 2026-07-28, one JSON-RPC line each way;
-//! 3. `memory-status` before the first write, refusing a store that holds anything
-//!    ([`check_empty`]).
+//! 3. before the first write, `memory-status` ([`check_empty`]) or `ideas-find`'s totals
+//!    ([`check_no_ideas`]), refusing a store that holds anything.
 //!
 //! Every child runs with `UMBEL_WORKSPACE` and every other inherited `UMBEL_*` variable removed
 //! ([`child_command`]), so nothing in the caller's environment can point it at a real workspace.
@@ -58,6 +58,21 @@ pub fn child_command(
 /// `memory_write` grant allowed there. Refuses a file that already configures plugins, which a
 /// fresh `init` never does.
 pub fn enable_memory(config: &str) -> Result<String, BenchError> {
+    enable(
+        config,
+        r#"enabled = ["memory"]
+
+[memory]
+source = "compiled:memory"
+
+[memory.grants.memory_write]
+allow = ["main"]
+"#,
+    )
+}
+
+/// `config` with `plugins` as its `[plugins]` table, refusing a file that already has one.
+fn enable(config: &str, plugins: &str) -> Result<String, BenchError> {
     let mut table: toml::Table = toml::from_str(config).map_err(|error| {
         BenchError::new(
             "WORKSPACE_UNEXPECTED",
@@ -72,20 +87,60 @@ pub fn enable_memory(config: &str) -> Result<String, BenchError> {
             "Check that --umbel names a built umbel-first-party, whose init enables no plugin",
         ));
     }
-    let plugins: toml::Table = toml::from_str(
-        r#"enabled = ["memory"]
-
-[memory]
-source = "compiled:memory"
-
-[memory.grants.memory_write]
-allow = ["main"]
-"#,
-    )
-    .map_err(|error| BenchError::new("WORKSPACE_UNEXPECTED", error.to_string(), "Report this"))?;
+    let plugins: toml::Table = toml::from_str(plugins).map_err(|error| {
+        BenchError::new("WORKSPACE_UNEXPECTED", error.to_string(), "Report this")
+    })?;
     table.insert("plugins".to_owned(), toml::Value::Table(plugins));
     toml::to_string(&table)
         .map_err(|error| BenchError::new("WORKSPACE_UNEXPECTED", error.to_string(), "Report this"))
+}
+
+/// `umbel.toml` as `init` wrote it, with the `ideas` plugin enabled for the space `main` and its
+/// `records_write` grant allowed there. Refuses a file that already configures plugins.
+pub fn enable_ideas(config: &str) -> Result<String, BenchError> {
+    enable(
+        config,
+        r#"enabled = ["ideas"]
+
+[ideas]
+source = "compiled:ideas"
+
+[ideas.grants.records_write]
+allow = ["main"]
+"#,
+    )
+}
+
+/// The plugin a run enables in its throwaway workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plugin {
+    /// `memory`, for `memory-recall`.
+    Memory,
+    /// `ideas`, for `ideas-match`.
+    Ideas,
+}
+
+/// Refuses an ideas store that is not empty, from two `ideas-find` results with `total`: the live
+/// ideas and the declined ones.
+pub fn check_no_ideas(live: &Value, declined: &Value) -> Result<(), BenchError> {
+    let total = |result: &Value| result.pointer("/data/total").and_then(Value::as_u64);
+    match (total(live), total(declined)) {
+        (Some(0), Some(0)) => Ok(()),
+        (Some(live), Some(declined)) => Err(BenchError::new(
+            "STORE_NOT_EMPTY",
+            format!(
+                "the fresh workspace's ideas store is not empty: {live} live and {declined} \
+                 declined ideas"
+            ),
+            "The benchmark writes only to a store it made empty; check that --umbel names a \
+             built umbel-first-party and that nothing else writes to the temporary directory",
+        )),
+        _ => Err(BenchError::new(
+            "STORE_NOT_EMPTY",
+            "ideas-find did not report a total, so the store could not be seen empty",
+            "Check that --umbel names a built umbel-first-party with the ideas plugin",
+        )),
+    }
 }
 
 /// Refuses a store that is not empty, from a `memory-status` result: one already provisioned, or
@@ -249,7 +304,7 @@ impl Drop for Server {
     }
 }
 
-/// A fresh workspace with `memory` enabled, its server running, and its store seen empty.
+/// A fresh workspace with one plugin enabled, its server running, and its store seen empty.
 pub struct Instance {
     server: Server,
     // Dropped after the server, so the directory goes once nothing has it open.
@@ -257,8 +312,9 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// Makes the workspace, starts its server and checks its store is empty.
-    pub fn create(binary: &Path) -> Result<Self, BenchError> {
+    /// Makes the workspace with `plugin` enabled, starts its server and checks its store is
+    /// empty.
+    pub fn create(binary: &Path, plugin: Plugin) -> Result<Self, BenchError> {
         let dir = tempfile::Builder::new()
             .prefix("umbel-bench-")
             .tempdir()
@@ -291,19 +347,42 @@ impl Instance {
         let config_path = workspace.join("umbel.toml");
         let config = std::fs::read_to_string(&config_path)
             .map_err(|error| umbel_failed("init wrote no umbel.toml", error))?;
-        std::fs::write(&config_path, enable_memory(&config)?)
+        let enabled = match plugin {
+            Plugin::Memory => enable_memory(&config)?,
+            Plugin::Ideas => enable_ideas(&config)?,
+        };
+        std::fs::write(&config_path, enabled)
             .map_err(|error| umbel_failed("umbel.toml could not be written", error))?;
-        let mut server = Server::start(binary, &workspace)?;
-        let status = server.call("memory-status", &json!({}), None)?;
-        if status.get("success") != Some(&Value::Bool(true)) {
-            return Err(command_failed("memory-status", &status));
+        let server = Server::start(binary, &workspace)?;
+        let mut instance = Self { server, _dir: dir };
+        match plugin {
+            Plugin::Memory => check_empty(&instance.data("memory-status", &json!({}), None)?)?,
+            Plugin::Ideas => {
+                let live = instance.data("ideas-find", &json!({ "limit": 1 }), None)?;
+                let declined = instance.data(
+                    "ideas-find",
+                    &json!({ "limit": 1, "state": "declined" }),
+                    None,
+                )?;
+                check_no_ideas(&live, &declined)?;
+            }
         }
-        check_empty(&status)?;
-        Ok(Self { server, _dir: dir })
+        Ok(instance)
     }
 
-    /// Runs `command` and returns its data, or an error naming its code.
-    fn data(
+    /// Runs `command` and returns its result, `success: false` included; a broken exchange is
+    /// an error.
+    pub fn call(
+        &mut self,
+        command: &str,
+        input: &Value,
+        budget: Option<u64>,
+    ) -> Result<Value, BenchError> {
+        self.server.call(command, input, budget)
+    }
+
+    /// Runs `command` and returns its result, or an error naming its code.
+    pub fn data(
         &mut self,
         command: &str,
         input: &Value,
@@ -317,7 +396,8 @@ impl Instance {
     }
 }
 
-fn command_failed(command: &str, result: &Value) -> BenchError {
+/// The refusal for a command that answered `success: false`.
+pub fn command_failed(command: &str, result: &Value) -> BenchError {
     let code = result
         .pointer("/error/code")
         .and_then(Value::as_str)
@@ -344,7 +424,7 @@ pub struct QuestionOutcome {
 /// Captures `question`'s haystack into a fresh instance, recalls with its words and ranks its
 /// evidence sessions. The instance is gone when this returns.
 pub fn run_question(binary: &Path, question: &Question) -> Result<QuestionOutcome, BenchError> {
-    let mut instance = Instance::create(binary)?;
+    let mut instance = Instance::create(binary, Plugin::Memory)?;
     let mut counts = HostCounts::default();
     let mut records = RecordSessions::default();
     for (position, ((session, date), turns)) in question

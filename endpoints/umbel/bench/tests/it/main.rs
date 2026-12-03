@@ -4,9 +4,11 @@
 
 mod end_to_end;
 mod held_out_record;
+mod ideas_mapping;
 mod loader;
 mod mapping;
 mod no_store;
+mod pair_loaders;
 mod readme;
 mod refusals;
 mod run_checks;
