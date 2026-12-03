@@ -7,8 +7,8 @@ use sha2::{Digest, Sha256};
 use umbel_bench::longmemeval::split_group;
 use umbel_bench::pins::Pins;
 use umbel_bench::split::{
-    self, LONGMEMEVAL_S_V1, PAWS_WIKI_V1, SPLITS, SplitFile, SplitSpec, TAPACO_EN_V1, Unit,
-    assignment_key,
+    self, LONGMEMEVAL_S_V1, PAWS_WIKI_V1, SPLITS, SplitFile, SplitSpec, TAPACO_EN_V1, TAPACO_EN_V2,
+    Unit, Within, assignment_key,
 };
 
 /// The SHA-256 of `splits/longmemeval-s.v1.json`. A split is never edited: a changed split is a
@@ -22,9 +22,14 @@ const LONGMEMEVAL_S_V1_SHA256: &str =
 const PAWS_WIKI_V1_SHA256: &str =
     "9c6ad0c1967b5758c56409aa0a0be9046fb30567014d7f5aca8550c2aaae197b";
 
-/// The SHA-256 of `splits/tapaco-en.v1.json`: TaPaCo's sets in halves, by set.
+/// The SHA-256 of `splits/tapaco-en.v1.json`: TaPaCo's sets in halves, by set. Superseded by
+/// v2 and kept for the record.
 const TAPACO_EN_V1_SHA256: &str =
     "5efab01e88ffe5394cbb56fc161aebe57ca8e91fbbb0b96af33febb303fa1eeb";
+
+/// The SHA-256 of `splits/tapaco-en.v2.json`: 8,000 sets a side, cut inside v1.
+const TAPACO_EN_V2_SHA256: &str =
+    "a89fbe5df2377267f4edda2c933b3fedd1cce8559b8a7f9aa38834cc861de7bf";
 
 fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -43,6 +48,7 @@ fn the_committed_split_file_has_its_recorded_sha256() {
         (LONGMEMEVAL_S_V1, LONGMEMEVAL_S_V1_SHA256),
         (PAWS_WIKI_V1, PAWS_WIKI_V1_SHA256),
         (TAPACO_EN_V1, TAPACO_EN_V1_SHA256),
+        (TAPACO_EN_V2, TAPACO_EN_V2_SHA256),
     ] {
         let on_disk = std::fs::read(crate_dir().join(spec.path)).unwrap();
         assert_eq!(sha256_hex(&on_disk), sha256, "{}", spec.path);
@@ -52,14 +58,14 @@ fn the_committed_split_file_has_its_recorded_sha256() {
             "the binary carries the file on disk"
         );
     }
-    assert_eq!(SPLITS.len(), 3, "every split has its SHA-256 here");
+    assert_eq!(SPLITS.len(), 4, "every split has its SHA-256 here");
 }
 
 #[test]
 fn dev_and_held_out_are_disjoint_and_cover_the_pinned_dataset() {
     let pins = Pins::builtin().unwrap();
     for spec in SPLITS {
-        let split = SplitFile::parse(spec.committed).unwrap();
+        let split = split::committed(spec).unwrap();
         let pin = pins.dataset(spec.dataset).unwrap();
         assert_eq!(split.dataset, spec.dataset);
         assert_eq!(split.version, spec.version);
@@ -75,12 +81,19 @@ fn dev_and_held_out_are_disjoint_and_cover_the_pinned_dataset() {
             "held-out repeats an id"
         );
         assert!(dev.is_disjoint(&held_out), "an id is on both sides");
+        // A split cut inside an earlier version leaves the rest out, and says how many.
         assert_eq!(
-            dev.len() + held_out.len(),
+            dev.len() + held_out.len() + split.method.left_out.unwrap_or(0),
             pin.units,
-            "together they hold every unit"
+            "together they hold every unit, or every unit but those left out"
         );
         assert_eq!(dev.len(), spec.dev);
+        assert_eq!(
+            split.method.left_out.is_some(),
+            spec.within.is_some(),
+            "{}",
+            spec.path
+        );
     }
     let v1 = SplitFile::parse(LONGMEMEVAL_S_V1.committed).unwrap();
     assert_eq!((v1.dev.len(), v1.held_out.len()), (100, 400));
@@ -88,6 +101,32 @@ fn dev_and_held_out_are_disjoint_and_cover_the_pinned_dataset() {
     assert_eq!((paws.dev.len(), paws.held_out.len()), (8000, 8000));
     let tapaco = SplitFile::parse(TAPACO_EN_V1.committed).unwrap();
     assert_eq!((tapaco.dev.len(), tapaco.held_out.len()), (31_022, 31_023));
+    let tapaco = SplitFile::parse(TAPACO_EN_V2.committed).unwrap();
+    assert_eq!((tapaco.dev.len(), tapaco.held_out.len()), (8000, 8000));
+    assert_eq!(tapaco.method.left_out, Some(62_045 - 16_000));
+}
+
+/// TaPaCo's v2 is cut inside v1: every v2 dev set is a v1 dev set and every v2 held-out set a v1
+/// held-out set, so no set changes sides between the versions, and v1's guarantee that no
+/// sentence lies on both sides carries to v2. TaPaCo is the dataset of the split.
+#[test]
+fn the_tapaco_v2_split_is_cut_inside_v1() {
+    assert_eq!(split::current("tapaco-en").unwrap(), &TAPACO_EN_V2);
+    let v1 = SplitFile::parse(TAPACO_EN_V1.committed).unwrap();
+    let v2 = split::committed(&TAPACO_EN_V2).unwrap();
+    assert_eq!(v2.dataset_sha256, v1.dataset_sha256);
+    assert_eq!(v2.method.within.as_deref(), Some(TAPACO_EN_V1.path));
+    for (side, earlier) in [(&v2.dev, &v1.dev), (&v2.held_out, &v1.held_out)] {
+        let earlier: HashSet<&str> = earlier.iter().map(String::as_str).collect();
+        assert!(side.iter().all(|id| earlier.contains(id.as_str())));
+    }
+    assert!(
+        v2.method
+            .key
+            .starts_with("sha256(\"umbel-bench:tapaco-en:v2:\" + group)"),
+        "{}",
+        v2.method.key
+    );
 }
 
 /// PAWS-Wiki's sides are the authors' files: every dev id names dev.tsv and every held-out id
@@ -221,6 +260,7 @@ const INVENTED: SplitSpec = SplitSpec {
     group_rule: "a question's group is its id without the suffix `_abs`, so an abstention \
                  question and its base question share one key",
     by_files: None,
+    within: None,
     path: "splits/invented.v1.json",
     committed: "",
 };
@@ -506,4 +546,194 @@ fn the_group_is_the_id_without_the_abstention_suffix() {
     assert_eq!(split_group("0a1b2c3d"), "0a1b2c3d");
     assert_eq!(split_group("_abs"), "_abs");
     assert_eq!(split_group("x_abs_abs"), "x_abs");
+}
+
+/// An earlier split of `units` (dev `earlier_dev`) committed under a leaked spec, and a later
+/// spec cut inside it.
+fn nested(
+    units: &[Unit],
+    earlier_dev: usize,
+    dev: usize,
+    held_out: usize,
+) -> (SplitFile, SplitSpec) {
+    let earlier_spec = SplitSpec {
+        dev: earlier_dev,
+        ..INVENTED
+    };
+    let earlier = split::cut(&earlier_spec, DIGEST, units).unwrap();
+    let text: &'static str = Box::leak(earlier.to_json().unwrap().into_boxed_str());
+    let earlier_spec: &'static SplitSpec = Box::leak(Box::new(SplitSpec {
+        committed: text,
+        ..earlier_spec
+    }));
+    let later = SplitSpec {
+        version: 2,
+        dev,
+        path: "splits/invented.v2.json",
+        within: Some(Within {
+            earlier: earlier_spec,
+            held_out,
+        }),
+        ..INVENTED
+    };
+    (earlier, later)
+}
+
+#[test]
+fn a_split_cut_inside_an_earlier_version_keeps_each_unit_on_its_side() {
+    let units = units_with_pairs();
+    // The earlier split puts 13 of the 64 units on dev and 51 on held-out. The later takes 4 of
+    // those 13 (alpha 1, beta 2, gamma 1) and 21 of those 51 (alpha 8, beta 10, gamma 3), so
+    // beta's shares are whole pairs, and leaves the other 39 out.
+    let (earlier, later) = nested(&units, 13, 4, 21);
+    let split = split::cut(&later, DIGEST, &units).unwrap();
+    assert_eq!((split.dev.len(), split.held_out.len()), (4, 21));
+    assert_eq!(split.method.left_out, Some(39));
+    assert_eq!(split.method.within.as_deref(), Some(INVENTED.path));
+    split.check_within(&earlier, INVENTED.path).unwrap();
+    assert_no_pair_split(&split);
+    let ids: Vec<&str> = units.iter().map(|unit| unit.id.as_str()).collect();
+    split.check_covers(DIGEST, &ids).unwrap();
+    assert_eq!(
+        SplitFile::parse(&split.to_json().unwrap()).unwrap(),
+        split,
+        "leftOut and within read back"
+    );
+
+    // The later version draws its own keys: on the earlier dev side, beta gives the pair whose
+    // version-2 key is smallest.
+    assert!(split.method.key.contains(":v2:"), "{}", split.method.key);
+    let mut beta: Vec<(String, &String)> = earlier
+        .dev
+        .iter()
+        .filter(|id| id.starts_with("beta") && !id.ends_with("_abs"))
+        .map(|id| (assignment_key("invented", 2, id), id))
+        .collect();
+    beta.sort();
+    assert!(split.dev.contains(beta[0].1), "{beta:?}");
+    assert!(split.dev.contains(&format!("{}_abs", beta[0].1)));
+}
+
+#[test]
+fn a_split_whose_sides_cover_the_dataset_writes_no_left_out() {
+    let units = invented_units();
+    let split = split::cut(&INVENTED, DIGEST, &units).unwrap();
+    let text = split.to_json().unwrap();
+    assert!(
+        !text.contains("leftOut") && !text.contains("within"),
+        "{text}"
+    );
+}
+
+#[test]
+fn check_within_refuses_a_unit_that_changed_sides() {
+    let units = invented_units();
+    let (earlier, later) = nested(&units, 10, 4, 20);
+    let mut split = split::cut(&later, DIGEST, &units).unwrap();
+    split.check_within(&earlier, INVENTED.path).unwrap();
+    // A held-out unit of the earlier version moved to dev.
+    let moved = earlier
+        .held_out
+        .iter()
+        .find(|id| !split.held_out.contains(id))
+        .unwrap()
+        .clone();
+    split.dev[0] = moved;
+    let error = split.check_within(&earlier, INVENTED.path).unwrap_err();
+    assert_eq!(error.code, "SPLIT_NOT_WITHIN");
+    assert!(
+        error
+            .message
+            .contains("1 dev and 0 held-out ids are not on the same side of"),
+        "{}",
+        error.message
+    );
+
+    // It names the version it was cut inside, as plain text.
+    let fresh = split::cut(&later, DIGEST, &units).unwrap();
+    let error = fresh
+        .check_within(&earlier, "splits/other.v1.json")
+        .unwrap_err();
+    assert_eq!(error.code, "SPLIT_NOT_WITHIN");
+    assert!(
+        error.message.contains(&format!(
+            "names {} as the version it was cut inside, not splits/other.v1.json",
+            INVENTED.path
+        )) && !error.message.contains("Some("),
+        "{}",
+        error.message
+    );
+
+    // It was cut from the same bytes as the earlier version.
+    let other_bytes = SplitFile {
+        dataset_sha256: "1".repeat(64),
+        ..fresh
+    };
+    let error = other_bytes
+        .check_within(&earlier, INVENTED.path)
+        .unwrap_err();
+    assert_eq!(error.code, "SPLIT_NOT_WITHIN");
+    assert!(error.message.contains("SHA-256"), "{}", error.message);
+}
+
+#[test]
+fn check_covers_holds_a_split_to_its_left_out_count() {
+    let units = invented_units();
+    let (_, later) = nested(&units, 10, 4, 20);
+    let mut split = split::cut(&later, DIGEST, &units).unwrap();
+    let ids: Vec<&str> = units.iter().map(|unit| unit.id.as_str()).collect();
+    split.check_covers(DIGEST, &ids).unwrap();
+    split.method.left_out = Some(24);
+    assert_eq!(
+        split.check_covers(DIGEST, &ids).unwrap_err().code,
+        "SPLIT_COVERAGE",
+        "one unit more is missing than the split says"
+    );
+}
+
+#[test]
+fn a_nested_cut_refuses_more_than_the_earlier_side_holds() {
+    let units = invented_units();
+    // The earlier dev side holds 10 units.
+    let (_, later) = nested(&units, 10, 11, 20);
+    assert_eq!(
+        split::cut(&later, DIGEST, &units).unwrap_err().code,
+        "SPLIT_UNITS_INVALID"
+    );
+    // An earlier version cut from other bytes is refused.
+    let (_, later) = nested(&units, 10, 4, 20);
+    let other = "1111111111111111111111111111111111111111111111111111111111111111";
+    assert_eq!(
+        split::cut(&later, other, &units).unwrap_err().code,
+        "SPLIT_DIGEST_MISMATCH"
+    );
+}
+
+#[test]
+fn a_committed_split_must_name_the_version_its_spec_cuts_inside() {
+    let units = invented_units();
+    let (_, later) = nested(&units, 10, 4, 20);
+    let text: &'static str = Box::leak(
+        split::cut(&later, DIGEST, &units)
+            .unwrap()
+            .to_json()
+            .unwrap()
+            .into_boxed_str(),
+    );
+    split::committed(&SplitSpec {
+        committed: text,
+        ..later
+    })
+    .unwrap();
+    // The same file under a spec that cuts inside nothing is refused.
+    assert_eq!(
+        split::committed(&SplitSpec {
+            committed: text,
+            within: None,
+            ..later
+        })
+        .unwrap_err()
+        .code,
+        "SPLIT_INVALID"
+    );
 }

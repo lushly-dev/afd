@@ -159,6 +159,7 @@ fn tapaco_sets_that_share_a_sentence_share_a_group_and_a_side() {
         stratify_by: "none",
         group_rule: "",
         by_files: None,
+        within: None,
         path: "splits/invented.v1.json",
         committed: "",
     };
@@ -200,6 +201,7 @@ const PAWS_INVENTED: SplitSpec = SplitSpec {
     stratify_by: "none",
     group_rule: "",
     by_files: Some(["dev.tsv", "test.tsv"]),
+    within: None,
     path: "splits/invented.v1.json",
     committed: "",
 };
