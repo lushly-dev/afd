@@ -5,6 +5,8 @@
 Built on `@lushly-dev/fast-element`, an independent fork of Microsoft's open-source FAST Element. FAST-AF is not affiliated with or endorsed by Microsoft.
 
 This package is the home for reusable platform components built on FAST-AF and Violet semantics.
+[AUTHORING.md](https://github.com/lushly-dev/afd/blob/main/foundations/fast-af/packages/violet-elements/AUTHORING.md) has the FAST traps, the data grid's lessons, the rules for
+choosing tokens and the status of the story performance baselines.
 
 ## Scope
 

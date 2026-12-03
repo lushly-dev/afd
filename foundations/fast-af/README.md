@@ -57,7 +57,7 @@ The fast-element build rewrites its API reports when the public API changes, as 
 
 Every component has its stories in `src/`, and they run on [Specimen](../specimen/README.md), not Storybook. `pnpm test:stories` typechecks them, runs each one with its accessibility check at Storybook's timing and again once it has settled (`test.settledAccessibility` in `specimen.config.json`), applies the story contract, and builds the review page within its budgets. [`specimen.yml`](../../.github/workflows/specimen.yml) runs the same check.
 
-Upstream's Storybook configuration and Fastbot stayed upstream. `specimen.config.json` and `specimen/preview.ts` hold what its preview gave every story, and `specimen contract` does what Fastbot's story rules did, on evidence from a run. So a story named `Disabled` has to render the component disabled.
+Upstream's Storybook configuration and Fastbot stayed upstream, and with Fastbot its story profiling: [the story performance baselines](./packages/violet-elements/AUTHORING.md#story-performance-baselines) say what that leaves. `specimen.config.json` and `specimen/preview.ts` hold what its preview gave every story, and `specimen contract` does what Fastbot's story rules did, on evidence from a run. So a story named `Disabled` has to render the component disabled.
 
 To open the review page, build it and serve the output, from the repository root:
 
