@@ -459,12 +459,38 @@ project, or a project's own. Where the file already has hooks for one of these e
 entries to that event's list. `Stop` is `async`, so capture never runs in a turn's path, and the
 timeouts give a session's end room to capture its last windows.
 
+**Merging into a settings file, and naming the workspace.** `--merge` reads the settings file you
+name and prints it with these hooks merged in; `--workspace` writes the workspace into each hook's
+command, so the hook finds it without `UMBEL_WORKSPACE`:
+
+```sh
+umbel-hook print-settings claude-code --workspace ~/umbel-ws --merge ~/.claude/settings.json
+```
+
+It reads only that file and still writes nothing: you review what it prints and save it over the
+file yourself. Every key and hook the file has is kept, in its order, and each hook above is added
+to its event's list only where no hook there already runs the same `command`, so running it again on
+what it printed prints the same text. The output is written afresh, indented with two spaces, so the
+first merge can change the file's formatting but no value: whitespace, how a number or an escaped
+character is spelt (`1e2` becomes `100.0`), and a key given twice, which is kept once with its last
+value. The one exception is a number past what a 64-bit integer or a double holds, which is
+rounded. A file that is not a JSON object, or whose `hooks` is not an object of lists, is refused
+with `settings-invalid`, and one it cannot read with `settings-unreadable`; both exit 1, print
+nothing and say what to do instead. A hook with another `--workspace`, or none, is another command,
+so remove the old entries when you change the workspace.
+
+The workspace must be an absolute path, since the harness runs a hook in a directory of its own
+choosing. Claude Code runs each command through a shell, so a path holding anything other than
+letters, digits and `/ . _ - + , : @ % =` (a space, for one) is single-quoted in the command, with a
+`'` in it written `'\''`: `--workspace '/home/ada/My Umbel'`. Each hook event takes the same
+`--workspace <dir>`, which takes precedence over `UMBEL_WORKSPACE`.
+
 **Where the hook looks.** It reads its environment, which it inherits from the harness, so set these
 where the harness starts (a shell profile, for one):
 
 | Variable | What it is | When unset |
 | --- | --- | --- |
-| `UMBEL_WORKSPACE` | The workspace, passed to the child as `--workspace` | The child looks for the nearest `umbel.toml` upward from the directory the harness runs the hook in, which is usually none |
+| `UMBEL_WORKSPACE` | The workspace, passed to the child as `--workspace`, unless the event has its own `--workspace` | The child looks for the nearest `umbel.toml` upward from the directory the harness runs the hook in, which is usually none |
 | `UMBEL_BIN` | The Umbel binary to run | `umbel-first-party`, found on `PATH` |
 | `UMBEL_TASK` | A task for the session-start bundle | No task: the bundle leaves out knowledge |
 | `XDG_STATE_HOME` | The hook's state is kept in `umbel-hook` under it | `~/.local/state` |

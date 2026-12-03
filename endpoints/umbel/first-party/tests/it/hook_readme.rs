@@ -2,8 +2,9 @@
 //! workspace is what its `init --plugins` commands print and write (#3700); the
 //! settings it shows are what `umbel-hook print-settings claude-code` prints; its workspace, with
 //! and without `context`, takes the synthetic session through every hook those settings name, as
-//! the section says it does; and every `umbel-first-party` and `umbel-hook` command in its `sh`
-//! blocks parses through the binaries' own argument parsers. The only transcript is the committed
+//! the section says it does; its `print-settings --merge` keeps an invented settings file's own
+//! hook; and every `umbel-first-party` and `umbel-hook` command in its `sh` blocks parses through
+//! the binaries' own argument parsers. The only transcript is the committed
 //! fixture, and every other text is invented.
 use std::ffi::OsString;
 use std::path::Path;
@@ -514,7 +515,13 @@ fn every_readme_command_parses_as_written() {
     }
 
     let hook = commands("umbel-hook", empty.path());
-    assert!(hook.len() >= 4, "{hook:?}");
+    assert!(hook.len() >= 5, "{hook:?}");
+    // The settings file the section's merge names, invented, with a hook of its own.
+    let settings = empty.path().join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let existing =
+        r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-done"}]}]}}"#;
+    std::fs::write(&settings, existing).unwrap();
     let environment = umbel_hook::Environment {
         bin: empty.path().join("no-such-binary").into_os_string(),
         workspace: None,
@@ -532,6 +539,58 @@ fn every_readme_command_parses_as_written() {
             words.join(" ")
         );
     }
+    // The merge keeps the file's hook, adds the section's with the instance's workspace, and
+    // leaves the file as it was.
+    let merge = hook
+        .iter()
+        .find(|words| words.iter().any(|w| w == "--merge"))
+        .expect("the section merges into a settings file");
+    let args: Vec<OsString> = merge.iter().map(OsString::from).collect();
+    let mut out = Vec::new();
+    let code = umbel_hook::run(
+        &args,
+        &environment,
+        &mut &b""[..],
+        &mut out,
+        &mut Vec::new(),
+    );
+    assert_eq!(code, 0);
+    let merged: Value = serde_json::from_slice(&out).unwrap();
+    // The added entry is what print-settings prints for the instance's workspace, quoted as it
+    // quotes it.
+    let workspace = empty.path().join("umbel-ws");
+    let args: Vec<OsString> = vec![
+        "print-settings".into(),
+        "claude-code".into(),
+        "--workspace".into(),
+        workspace.clone().into_os_string(),
+    ];
+    let mut out = Vec::new();
+    let code = umbel_hook::run(
+        &args,
+        &environment,
+        &mut &b""[..],
+        &mut out,
+        &mut Vec::new(),
+    );
+    assert_eq!(code, 0);
+    let fragment: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        merged["hooks"]["Stop"],
+        json!([
+            {"hooks": [{"type": "command", "command": "notify-done"}]},
+            fragment["hooks"]["Stop"][0],
+        ])
+    );
+    let command = fragment["hooks"]["Stop"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(
+        command.starts_with("umbel-hook claude-code stop --workspace ")
+            && command.contains(&*workspace.to_string_lossy()),
+        "{command}"
+    );
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), existing);
 
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let installs = readme::commands(section(), "cargo", empty.path(), &[]);
