@@ -29,6 +29,13 @@ class ServiceUnavailable(Exception):
     """GitHub could not be asked: `gh` is missing or not signed in, or nothing answered."""
 
 
+class NoAnswer(ServiceUnavailable):
+    """No HTTP answer came back: a dropped connection, a slow page, or anything else `gh`
+    fails with before GitHub answers, `gh` not being signed in included (that one is asked
+    twice for nothing, which costs one request). Worth one more try, where `gh` missing or a
+    5xx twice is not."""
+
+
 class SourceUnreadable(Exception):
     """GitHub answered, and not with something this collection can use."""
 
@@ -81,7 +88,7 @@ def call(endpoint: str, query: str | None = None) -> Answer:
     except FileNotFoundError as exc:
         raise ServiceUnavailable("gh is not installed or not on PATH") from exc
     except subprocess.TimeoutExpired as exc:
-        raise ServiceUnavailable(f"gh api {endpoint} did not answer in {TIMEOUT:.0f}s") from exc
+        raise NoAnswer(f"gh api {endpoint} did not answer in {TIMEOUT:.0f}s") from exc
     stdout = done.stdout.decode("utf-8", errors="replace")
     stderr = done.stderr.decode("utf-8", errors="replace").strip()
     try:
@@ -93,7 +100,7 @@ def call(endpoint: str, query: str | None = None) -> Answer:
     if done.returncode == 0 or (query is not None and answered and found is None):
         return Answer(200, body, message=stderr if done.returncode else "", text=stdout)
     if found is None:  # no HTTP answer: not signed in, no network
-        raise ServiceUnavailable(stderr.splitlines()[-1] if stderr else "gh api failed")
+        raise NoAnswer(stderr.splitlines()[-1] if stderr else "gh api failed")
     return Answer(int(found.group(1)), body, stderr)
 
 
@@ -114,7 +121,15 @@ class GitHub:
             raise Stop("requests")
         doing("reading GitHub's API for", self.repo)
         self.used += 1
-        return call(endpoint) if query is None else call(endpoint, query)
+        try:
+            return call(endpoint) if query is None else call(endpoint, query)
+        except NoAnswer:
+            # Every request here only reads, so asking again is safe. One dropped connection or
+            # slow page otherwise ends the whole source (#3948); a second miss still does.
+            if self.used >= self.limit:
+                raise
+            self.used += 1
+            return call(endpoint) if query is None else call(endpoint, query)
 
     def check_allowance(self, resource: str = "core") -> None:
         """Raise Stop('allowance') when the account has half its hourly allowance or less of

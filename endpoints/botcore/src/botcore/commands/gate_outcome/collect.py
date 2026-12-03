@@ -4,8 +4,9 @@ and reverts on its default branch (main.py), into the record.
 The `main` source is read first: git, then a few GraphQL requests. Then the `ci` source, in
 four steps, in order, each going on where the record already holds what GitHub would say:
 
-1. The run lists for the window, every event. GitHub answers one query with at most 1,000
-   runs, so a span whose count is over that is split in two until each part fits.
+1. The run lists for the window, every event. A span whose count is over one page is split
+   in two until one page holds each part (only a span of one second is read page by page, up
+   to the 1,000 runs GitHub gives one query), so a page that fails loses only its own part.
 2. The earlier attempts of a run that has more than one.
 3. The jobs and steps of each attempt: those that did not pass first, then the others,
    newest first. An attempt that ended `action_required` or `skipped` ran no step, and its
@@ -199,6 +200,27 @@ def gaps(
     return cut
 
 
+def _drop_covered(lists: dict) -> None:
+    """Drop each span not settled that spans listed as late or later cover whole. Collections
+    an hour apart split a busy day at different moments, so their parts overlap without one
+    holding another, and each would otherwise stay in the state for good (#3948). What the
+    spans cover together is unchanged, and a settled span is never dropped, so nothing is
+    listed again for it."""
+    held = spans({"lists": lists})
+    for begun, ended, entry in held:
+        if entry.get("settled") is True:
+            continue
+        at = parse_time(entry.get("at"))
+        later = [
+            (b, e) for b, e, other in held
+            if other is not entry and at is not None
+            and (other_at := parse_time(other.get("at"))) is not None and other_at >= at
+        ]  # fmt: skip
+        if later and not gaps(begun, ended, later):
+            lists.pop(_span_key(begun, ended), None)
+            held = [item for item in held if item[2] is not entry]
+
+
 @dataclass
 class Rebuild:
     """A rebuild under way: what was read before `since`, of runs created from `start` on,
@@ -226,20 +248,29 @@ def listed_spans(record: Record, now: datetime, rebuild: Rebuild | None) -> list
 
 
 def _list_span(gh: GitHub, start: datetime, end: datetime, out: list) -> None:
-    """List the runs created in [start, end), newest part first, appending each part that was
-    listed whole to `out` as (start, end, runs). A part of more than CAP runs is split."""
+    """List the runs created in [start, end), newest part first, appending each part read to
+    `out` as (start, end, runs, whole). A part of more than one page of runs is split until one
+    page holds it, so a part one page holds is listed whole by that page: when a later page
+    does not answer, the parts already listed are kept and the next collection starts after
+    them, not from the first page again (#3948). The page that found its part too big keeps its
+    runs as a part not listed whole, which its halves then list. Only a part of one second is
+    read page by page, as GitHub gives no smaller one."""
     created = f"{_iso(start)}..{_iso(end - timedelta(seconds=1))}"
     first = gh.get("actions/runs", per_page=PAGE, page=1, created=created)
     total = first.get("total_count")
     if type(total) is not int:
         raise github.SourceUnreadable("the run list has no total_count")
-    if total > CAP and end - start > timedelta(seconds=1):
+    if total > PAGE and end - start > timedelta(seconds=1):
+        # keep the runs this page gave, though the span is not listed whole by it
+        out.append((start, end, _runs(first), False))
         middle = start + timedelta(seconds=int((end - start).total_seconds()) // 2)
         _list_span(gh, middle, end, out)
         _list_span(gh, start, middle, out)
         return
     runs = {run["id"]: run for run in _runs(first)}
     out.append((start, end, list(runs.values()), False))
+    # Only a one-second part reaches here with more than one page. A page of it that fails
+    # twice still stops the source, and the next collection starts that part again.
     for page in range(2, min(-(-total // PAGE), CAP // PAGE) + 1):
         more = _runs(gh.get("actions/runs", per_page=PAGE, page=page, created=created))
         runs.update((run["id"], run) for run in more)
@@ -502,6 +533,7 @@ class Collection:
                         }
                         self.listed_now += 1
                 if out:
+                    _drop_covered(lists)
                     save_state(self.folder, self.state)
 
     def _keep_runs(self, runs: list[dict]) -> None:

@@ -855,6 +855,217 @@ def test_runs_kept_from_a_list_cut_short_are_partly_read_not_absent(bench: Bench
     assert data["totals"]["runs"] == 100  # noqa: PLR2004
 
 
+def _list_query(endpoint: str) -> dict:
+    return parse_qs(urlsplit(endpoint).query)
+
+
+def _spread(bench: Bench, runs: int = 300) -> datetime:
+    """`runs` runs spread evenly over one whole day, two days ago: a busy day."""
+    busy = day(2, hour=0)
+    for n in range(runs):
+        bench.github.add(created=busy + timedelta(seconds=(86400 // runs) * n))
+    return busy
+
+
+def _no_answer(bench: Bench, endpoint: str) -> github.Answer:
+    bench.github.calls.append(endpoint)
+    raise github.NoAnswer(f"gh api {endpoint} did not answer in 60s")
+
+
+def test_a_list_page_that_drops_once_is_asked_again_and_the_source_is_read(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    busy = _spread(bench)
+    dropped: list[str] = []
+
+    def drop_a_page_of_the_busy_day_once(endpoint: str) -> github.Answer:
+        if "/actions/runs?" in endpoint and busy.date().isoformat() in endpoint and not dropped:
+            dropped.append(endpoint)
+            return _no_answer(bench, endpoint)
+        return bench.github.call(endpoint)
+
+    monkeypatch.setattr(github, "call", drop_a_page_of_the_busy_day_once)
+    data = ok(collect_cmd(since_days=7))
+    assert dropped, "the fake dropped a page"
+    assert ci(data)["status"] == "read" and ci(data)["found"] == 300  # noqa: PLR2004
+    assert bench.github.calls.count(dropped[0]) == 2  # noqa: PLR2004 - once more, no more
+
+
+def test_a_page_that_never_answers_is_asked_twice_and_the_source_stops(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    busy = _spread(bench)
+
+    def the_busy_day_never_answers(endpoint: str) -> github.Answer:
+        if "/actions/runs?" in endpoint and busy.date().isoformat() in endpoint:
+            return _no_answer(bench, endpoint)
+        return bench.github.call(endpoint)
+
+    monkeypatch.setattr(github, "call", the_busy_day_never_answers)
+    data = ok(collect_cmd(since_days=7))
+    assert ci(data)["status"] == "partly"
+    asked = [e for e in bench.github.asked("lists") if busy.date().isoformat() in e]
+    assert len(asked) == 2 and asked[0] == asked[1]  # noqa: PLR2004 - one retry, then it stops
+
+
+def test_the_retry_is_held_to_the_request_limit(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bench.github.add(created=day(1))
+    yesterday = day(1).date().isoformat()
+    monkeypatch.setattr(
+        github, "call",
+        lambda e: _no_answer(bench, e) if yesterday in e else bench.github.call(e),
+    )  # fmt: skip
+    # the allowance, today's list, then yesterday's: the limit leaves no room to ask it again
+    data = ok(collect_cmd(since_days=2, requests=3))
+    assert data["requests_used"] == 3  # noqa: PLR2004
+    assert len([e for e in bench.github.asked("lists") if yesterday in e]) == 1
+
+
+def test_gh_with_no_http_answer_is_no_answer_and_an_http_failure_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def run(stderr: bytes = b"", timeout: bool = False):  # noqa: ANN202
+        def fake(args, **_kwargs):  # noqa: ANN001, ANN003, ANN202
+            if timeout:
+                raise subprocess.TimeoutExpired(args, github.TIMEOUT)
+            return subprocess.CompletedProcess(args, 1, b"", stderr)
+
+        return fake
+
+    monkeypatch.setattr(subprocess, "run", run(timeout=True))
+    with pytest.raises(github.NoAnswer):
+        github.call("repos/o/n/actions/runs")
+    monkeypatch.setattr(subprocess, "run", run(b"read tcp: connection reset by peer"))
+    with pytest.raises(github.NoAnswer):
+        github.call("repos/o/n/actions/runs")
+    monkeypatch.setattr(subprocess, "run", run(b"gh: Server Error (HTTP 502)"))
+    assert github.call("repos/o/n/actions/runs").status == 502  # noqa: PLR2004
+    monkeypatch.setattr(
+        subprocess, "run", lambda *_a, **_k: (_ for _ in ()).throw(FileNotFoundError())
+    )
+    with pytest.raises(github.ServiceUnavailable) as raised:
+        github.call("repos/o/n/actions/runs")
+    assert not isinstance(raised.value, github.NoAnswer), "a missing gh is not asked again"
+
+
+def test_a_slow_second_page_never_holds_back_the_list(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On a busy repository GitHub's later pages of the run list often fail to answer while page
+    # one does (#3948): a collection that needs page two of a span never lists that span.
+    _spread(bench)
+
+    def page_two_never_answers(endpoint: str) -> github.Answer:
+        if "/actions/runs?" in endpoint and _list_query(endpoint)["page"][0] != "1":
+            return _no_answer(bench, endpoint)
+        return bench.github.call(endpoint)
+
+    monkeypatch.setattr(github, "call", page_two_never_answers)
+    data = ok(collect_cmd(since_days=7))
+    assert ci(data)["status"] == "read" and ci(data)["found"] == 300  # noqa: PLR2004
+    assert all(_list_query(e)["page"] == ["1"] for e in bench.github.asked("lists"))
+
+
+def test_a_second_with_more_runs_than_a_page_is_read_page_by_page(bench: Bench) -> None:
+    for _ in range(150):
+        bench.github.add(created=day(2))
+    data = ok(collect_cmd(since_days=7))
+    assert ci(data)["status"] == "read" and ci(data)["found"] == 150  # noqa: PLR2004
+    second = iso(day(2))
+    pages = [
+        _list_query(e)["page"][0] for e in bench.github.asked("lists")
+        if _list_query(e)["created"][0] == f"{second}..{second}"
+    ]  # fmt: skip
+    assert pages == ["1", "2"]
+
+
+def test_pages_read_before_a_page_fails_are_not_asked_for_again(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    busy = _spread(bench)  # 300 runs: the day, its halves, and quarters of 75 that one page holds
+    answered: list[str] = []
+    failing = {"on": True}
+
+    def the_busy_days_fifth_list_never_answers(endpoint: str) -> github.Answer:
+        if "/actions/runs?" in endpoint:
+            seen = [e for e in answered if busy.date().isoformat() in e]
+            if failing["on"] and busy.date().isoformat() in endpoint and len(seen) >= 4:  # noqa: PLR2004
+                return _no_answer(bench, endpoint)
+            answered.append(endpoint)
+        return bench.github.call(endpoint)
+
+    monkeypatch.setattr(github, "call", the_busy_days_fifth_list_never_answers)
+    assert ci(ok(collect_cmd(since_days=7)))["status"] == "partly"
+    state = json.loads((bench.folder() / record.STATE_FILE).read_text(encoding="utf-8"))
+    kept = sum(e["runs"] for k, e in state["lists"].items() if busy.date().isoformat() in k)
+    assert kept == 150, "the two quarters listed before the failure are kept"  # noqa: PLR2004
+    read_before = set(answered)
+    failing["on"] = False
+    bench.github.calls.clear()
+    data = ok(collect_cmd(since_days=7))
+    assert ci(data)["status"] == "read" and ci(data)["found"] == 300  # noqa: PLR2004
+    again = read_before & set(bench.github.asked("lists"))
+    assert not again, f"pages read before the failure were asked for again: {sorted(again)}"
+    # of the busy day, only the half not listed: its first page, then its two quarters
+    busy_lists = [e for e in bench.github.asked("lists") if busy.date().isoformat() in e]
+    assert len(busy_lists) == 3  # noqa: PLR2004
+
+
+def test_spans_that_later_ones_cover_are_dropped_unless_settled() -> None:
+    def key(start: int, end: int) -> str:
+        at = day(2, hour=0)
+        return (
+            f"{collect._iso(at + timedelta(hours=start))}/{collect._iso(at + timedelta(hours=end))}"
+        )
+
+    lists = {
+        key(0, 12): {
+            "at": "2026-01-01T00:00:00.000Z",
+            "settled": False,
+        },  # covered by later: dropped
+        key(12, 24): {"at": "2026-01-01T00:00:00.000Z", "settled": True},  # settled: kept
+        key(0, 5): {"at": "2026-01-01T01:00:00.000Z", "settled": False},
+        key(5, 12): {"at": "2026-01-01T01:00:00.000Z", "settled": False},
+        key(12, 18): {"at": "2026-01-01T01:00:00.000Z", "settled": False},  # only its own: kept
+        key(18, 24): {"at": "2026-01-01T01:00:00.000Z", "settled": False},  # with 12-18, covers
+        # the settled 12-24 whole and later: it is kept all the same, or that time is listed
+        # again once these two are an hour old
+        key(4, 6): {
+            "at": "2026-01-01T00:30:00.000Z",
+            "settled": False,
+        },  # covered by later: dropped
+    }
+    collect._drop_covered(lists)
+    assert set(lists) == {key(12, 24), key(0, 5), key(5, 12), key(12, 18), key(18, 24)}
+
+
+def test_a_later_collection_leaves_no_span_it_covers_in_the_state(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Today's runs, listed to now by one collection and again by one 90 minutes later: the
+    # second splits today at other moments, and the first's parts are not left behind
+    today = NOW.replace(hour=0)
+    for n in range(300):
+        bench.github.add(created=today + timedelta(seconds=144 * n))  # 00:00 to 12:00
+    clock = {"at": NOW}
+    ticks = itertools.count()
+    monkeypatch.setattr(record, "now", lambda: clock["at"] + timedelta(milliseconds=next(ticks)))
+    ok(collect_cmd(since_days=1))
+    state_file = bench.folder() / record.STATE_FILE
+    first = set(json.loads(state_file.read_text(encoding="utf-8"))["lists"])
+    clock["at"] = NOW + timedelta(minutes=90)
+    ok(collect_cmd(since_days=1))
+    lists = json.loads(state_file.read_text(encoding="utf-8"))["lists"]
+    left = {
+        k for k, e in lists.items()
+        if k in first and record.parse_time(e["at"]) < NOW + timedelta(minutes=90)  # type: ignore[operator]
+    }  # fmt: skip
+    assert not left, f"spans the later collection covers were left in the state: {sorted(left)}"
+    assert sum(e["runs"] for e in lists.values()) == 300  # noqa: PLR2004
+
+
 def test_a_run_still_going_is_in_no_count_and_is_named(bench: Bench) -> None:
     going = bench.github.add(status="in_progress", conclusion=None)
     bench.github.add()
