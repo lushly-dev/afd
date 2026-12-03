@@ -37,7 +37,10 @@ fn serve(runtime: &tokio::runtime::Runtime, data: &Path, port: u16) -> (u16, wat
                 return;
             };
             let message = &detail["message"];
-            let reply = json!({ "jsonrpc": "2.0", "id": message["id"], "result": { "method": message["method"] } });
+            let mut reply = json!({ "jsonrpc": "2.0", "id": message["id"], "result": { "method": message["method"] } });
+            if let Some(client) = detail.get("client") {
+                reply["result"]["client"] = client.clone();
+            }
             let endpoint = held.lock().unwrap().clone().unwrap();
             handle.spawn(async move { endpoint.reply(id, &reply) });
         })
@@ -154,6 +157,29 @@ fn p6_d7_the_bridge_round_trips_re_reads_after_a_restart_and_answers_when_the_ap
     let (code, stderr) = bridge.finish();
     assert_ne!(code, 0);
     assert!(stderr.contains("DESKTOP_INBOUND_UNAVAILABLE"));
+}
+
+#[test]
+fn p6_d7_the_bridge_keeps_its_clients_session_across_a_restart_until_the_next_initialize() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let (port, stop) = serve(&runtime, data.path(), 0);
+    let mut bridge = Bridge::start(data.path());
+    let client = |answer: Value| answer["result"]["client"].clone();
+    assert_eq!(client(bridge.answer_to(request(1, "ping"))), Value::Null);
+    let mut initialize = request(2, "initialize");
+    initialize["params"] = json!({ "clientInfo": { "name": "Claude Code" } });
+    bridge.answer_to(initialize);
+    assert_eq!(client(bridge.answer_to(request(3, "ping"))), "claude-code");
+    // The app restarts with a new token: the same client still.
+    let _ = stop.send(true);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let (_, _stop) = serve(&runtime, data.path(), port);
+    assert_eq!(client(bridge.answer_to(request(4, "ping"))), "claude-code");
+    // A client that names nothing begins no session, and takes none from the last.
+    bridge.answer_to(request(5, "initialize"));
+    assert_eq!(client(bridge.answer_to(request(6, "ping"))), Value::Null);
+    assert_eq!(bridge.finish().0, 0);
 }
 
 #[test]

@@ -6,8 +6,8 @@
  * `initialize`, `ping`, `tools/list` and `tools/call`, and answers anything else, `server/discover` included, with
  * JSON-RPC's method-not-found, so AFD's client falls back to `initialize`. **The tools are proxies:** a direct registry
  * built with `interface: 'mcp'` and `createDirectToolSurface()`, whose entries carry the kernel's names, schemas and
- * metadata, and whose handlers call the kernel's agent interface as the agent `loam-inbound` with the scope from
- * `_meta` (phase 2's 9.2). The tools, the meta-tools and their descriptions are what an AFD MCP server lists, and every
+ * metadata, and whose handlers call the kernel's agent interface as the agent `loam-inbound`, or as
+ * `loam-inbound-<client>` for a client whose session names it (#3574), with the scope from `_meta` (phase 2's 9.2). The tools, the meta-tools and their descriptions are what an AFD MCP server lists, and every
  * call takes the kernel's own path: its queue, phase 3's rules, the autonomy gate and confirmations (phase 5's 6.1,
  * phase 4's 7.2), and the journal.
  *
@@ -27,13 +27,28 @@ import {
 import { SCOPE_FIELD } from '../scope/field.js';
 import type { CallOptions, LoamKernel, ScopeV1 } from '../types.js';
 
-/** The actor every inbound client runs as (10.8): one agent, which the journal records. */
+/** The actor an inbound client with no session runs as (10.8), and the start of every named client's. */
 export const INBOUND_AGENT = 'loam-inbound';
+
+/** A client's name as the Rust host issues it in `Mcp-Session-Id` (10.8), short enough for an agent's 64 characters. */
+const INBOUND_CLIENT = /^(?=.{1,48}$)[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/**
+ * The actor for `client`, the name the host took from its session: `loam-inbound-<client>`, so its confirmations and
+ * decline windows are its own; with none, the shared `loam-inbound`. Undefined for a name the host never issues, which
+ * is refused rather than read as the shared actor.
+ */
+export function inboundAgent(client: unknown): string | undefined {
+	if (client === undefined) return INBOUND_AGENT;
+	return typeof client === 'string' && INBOUND_CLIENT.test(client)
+		? `${INBOUND_AGENT}-${client}`
+		: undefined;
+}
 
 /**
  * The shell commands the desktop serves inbound (D138): section 7's `HOSTED_MCP_COMMANDS`, the documents commands but
  * `document-open`, since the records are in this webview, and, from phase 5's step 3, `confirmation-get` and
- * `confirmation-withdraw` for the confirmations `loam-inbound` raised. `loam-host`'s unit holds that it contains the
+ * `confirmation-withdraw` for the confirmations the calling client raised. `loam-host`'s unit holds that it contains the
  * hosted list.
  */
 export const DESKTOP_MCP_COMMANDS = Object.freeze([
@@ -130,8 +145,11 @@ export type InboundResponseV1 =
 	  };
 
 export interface InboundDispatcherV1 {
-	/** The answer to one message, or `undefined` for a notification, which has none. */
-	handle(message: unknown): Promise<InboundResponseV1 | undefined>;
+	/**
+	 * The answer to one message, or `undefined` for a notification, which has none. `client` is the name the host took
+	 * from the request's session, never from the message.
+	 */
+	handle(message: unknown, client?: unknown): Promise<InboundResponseV1 | undefined>;
 	/** The served commands' names, in the registry's order, for tests and the record. */
 	served(): string[];
 }
@@ -170,16 +188,21 @@ function errorResponse(
 	return { jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } };
 }
 
+/**
+ * What one call carries to its proxy: its scope, and its actor, which no declared field holds, so no `_meta` sets it.
+ */
+type ProxyContext = { scope?: ScopeV1; inboundAgent?: string };
+
 /** A proxy of `command`: its name, schema and metadata, served over MCP, its handler the kernel's agent interface. */
 function proxy(command: ZodCommandDefinition, source: InboundSourceV1): ZodCommandDefinition {
 	return {
 		...command,
 		expose: { ...command.expose, mcp: true },
-		handler: async (input: unknown, context: { scope?: ScopeV1 }) => {
-			// Desktop loopback clients run as `loam-inbound` acting `onBehalfOf` the signed-in desktop person
+		handler: async (input: unknown, context: ProxyContext) => {
+			// Desktop loopback clients run as `loam-inbound` or `loam-inbound-<client>` acting `onBehalfOf` the signed-in desktop person
 			// (never a scoped `agt_*` agent member); `HUMAN_COMMANDS` (`run-share`, `run-stop`) stay unreachable.
 			const options: CallOptions = {
-				agent: INBOUND_AGENT,
+				agent: context.inboundAgent ?? INBOUND_AGENT,
 				// No scope in `_meta` is the workspace, as on the hosted server, never what the person has open.
 				scope: context.scope ?? 'workspace',
 			};
@@ -217,7 +240,11 @@ export function createInboundDispatcher(
 		return built;
 	}
 
-	async function callTool(id: JsonRpcId, params: unknown): Promise<InboundResponseV1> {
+	async function callTool(
+		id: JsonRpcId,
+		params: unknown,
+		agent: string
+	): Promise<InboundResponseV1> {
 		if (!isRecord(params) || typeof params.name !== 'string') {
 			return errorResponse(id, -32602, 'tools/call needs params.name, a string');
 		}
@@ -233,11 +260,8 @@ export function createInboundDispatcher(
 		const scope = meta?.[SCOPE_FIELD.meta];
 		let result: CommandResult;
 		try {
-			result = await registry().registry.execute(
-				params.name,
-				args,
-				scope === undefined ? {} : { scope }
-			);
+			const context = { inboundAgent: agent, ...(scope === undefined ? {} : { scope }) };
+			result = await registry().registry.execute(params.name, args, context);
 		} catch (cause) {
 			result = failure({
 				code: 'COMMAND_FAILED',
@@ -255,7 +279,7 @@ export function createInboundDispatcher(
 
 	return {
 		served: () => [...registry().names],
-		async handle(message) {
+		async handle(message, client) {
 			if (!isRecord(message) || typeof message.method !== 'string') {
 				const id = isRecord(message) ? message.id : undefined;
 				return id === undefined
@@ -272,8 +296,11 @@ export function createInboundDispatcher(
 			if (typeof id !== 'string' && typeof id !== 'number') {
 				return errorResponse(null, -32600, 'A request id is a string or a number');
 			}
+			const agent = inboundAgent(client);
+			if (agent === undefined)
+				return errorResponse(id, -32600, 'Not a session Loam issued; send initialize again');
 			try {
-				return await answer(id, message.method, message.params);
+				return await answer(id, message.method, message.params, agent);
 			} catch (cause) {
 				// Never a request left unanswered: the client would wait out the host's 60 s.
 				return errorResponse(id, -32603, 'Loam could not answer', {
@@ -288,7 +315,8 @@ export function createInboundDispatcher(
 	async function answer(
 		id: string | number,
 		method: string,
-		params: unknown
+		params: unknown,
+		agent: string
 	): Promise<InboundResponseV1> {
 		switch (method) {
 			case 'initialize':
@@ -306,7 +334,7 @@ export function createInboundDispatcher(
 			case 'tools/list':
 				return { jsonrpc: '2.0', id, result: { tools: registry().registry.listTools() } };
 			case 'tools/call':
-				return callTool(id, params);
+				return callTool(id, params, agent);
 			default:
 				return errorResponse(id, -32601, `Method not found: ${method.slice(0, 64)}`);
 		}

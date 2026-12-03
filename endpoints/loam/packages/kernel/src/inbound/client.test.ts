@@ -1,7 +1,7 @@
 /**
  * P6-D7's CLI half, below the desktop (phase 6 specification, 10.8): AFD's own client, the one `afd call` makes for a
  * `/mcp` URL, connects to the dispatcher over HTTP as the Rust host serves it (one JSON answer per `POST`, `202` for a
- * notification, `405` for `GET` and `DELETE`, no session), falls back from `server/discover` to `initialize`, and runs
+ * notification, `405` for `GET` and `DELETE`, the session `initialize` answers with), falls back from `server/discover` to `initialize`, and runs
  * `project-list` with the header `--print-connection` prints. The desktop suite runs the same against the app.
  */
 
@@ -22,7 +22,7 @@ afterEach(async () => {
 });
 
 /** The Rust endpoint's shape over the dispatcher, with the methods a client sees. */
-async function serve(): Promise<{ url: string; methods: string[] }> {
+async function serve(): Promise<{ url: string; methods: string[]; sessions: unknown[] }> {
 	const workspace = await createScopedWorkspace({ agentsAct: true });
 	await workspace.kernel.appsReady;
 	const inbound = createInboundDispatcher({
@@ -30,6 +30,7 @@ async function serve(): Promise<{ url: string; methods: string[] }> {
 		commands: () => workspace.inboundCommands(),
 	});
 	const methods: string[] = [];
+	const sessions: unknown[] = [];
 	const server = createServer(async (request, response) => {
 		if (request.headers.authorization !== `Bearer ${TOKEN}`) {
 			response.writeHead(401).end();
@@ -43,24 +44,30 @@ async function serve(): Promise<{ url: string; methods: string[] }> {
 		for await (const chunk of request) chunks.push(chunk as Buffer);
 		const message = JSON.parse(Buffer.concat(chunks).toString('utf8'));
 		methods.push(message.method);
-		const answer = await inbound.handle(message);
+		const session = request.headers['mcp-session-id'];
+		if (message.method === 'tools/call') sessions.push(session);
+		const answer = await inbound.handle(message, session);
 		if (answer === undefined) {
 			response.writeHead(202).end();
 			return;
 		}
 		response
-			.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+			.writeHead(200, {
+				'Content-Type': 'application/json',
+				'Cache-Control': 'no-store',
+				...(message.method === 'initialize' ? { 'Mcp-Session-Id': 'afd-client' } : {}),
+			})
 			.end(JSON.stringify(answer));
 	});
 	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 	open.push({ workspace, server });
 	const { port } = server.address() as AddressInfo;
-	return { url: `http://127.0.0.1:${port}/mcp`, methods };
+	return { url: `http://127.0.0.1:${port}/mcp`, methods, sessions };
 }
 
 describe('P6-D7: AFD’s client on the inbound endpoint', () => {
 	it('connects with the printed header, falls back to initialize, and runs project-list', async () => {
-		const { url, methods } = await serve();
+		const { url, methods, sessions } = await serve();
 		const client = createClient({
 			url,
 			transport: 'streamable-http',
@@ -77,6 +84,8 @@ describe('P6-D7: AFD’s client on the inbound endpoint', () => {
 			expect(JSON.stringify(listed.data)).toContain('atlas');
 			expect(methods).toContain('initialize');
 			expect(methods).toContain('tools/call');
+			// The client sends the session back, so its calls run as one named client (#3574).
+			expect(sessions).toEqual(['afd-client']);
 		} finally {
 			await client.disconnect();
 		}

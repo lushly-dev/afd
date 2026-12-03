@@ -175,14 +175,16 @@ export async function tool(
 	connection: Connection,
 	name: string,
 	args: Record<string, unknown> = {},
-	meta?: Record<string, unknown>
+	meta?: Record<string, unknown>,
+	session?: string
 ): Promise<{
 	isError: boolean;
 	result: { success: boolean; data?: unknown; error?: { code?: string; details?: unknown } };
 }> {
 	const answer = await call(
 		connection,
-		rpc('tools/call', { name, arguments: args, ...(meta ? { _meta: meta } : {}) })
+		rpc('tools/call', { name, arguments: args, ...(meta ? { _meta: meta } : {}) }),
+		session === undefined ? {} : { 'Mcp-Session-Id': session }
 	);
 	if (answer.status !== 200) throw new Error(`tools/call ${name}: HTTP ${answer.status}`);
 	const { result } = JSON.parse(answer.body) as {

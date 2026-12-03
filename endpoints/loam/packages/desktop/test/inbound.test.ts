@@ -99,27 +99,75 @@ describe('P6-D6: inbound MCP', () => {
 		expect((await desktop.call('project-get', { project: 'asked-first' })).success).toBe(true);
 	});
 
-	it('P6-D6: project-create runs as loam-inbound, journaled and seen by the shell; with access it is HUMAN_REQUIRED', async () => {
+	it('P6-D6: a client is its name: its session keeps its confirmations its own, and one never issued is 404', async () => {
+		const begin = async (name: string) =>
+			(
+				await call(
+					connection,
+					rpc('initialize', {
+						protocolVersion: '2025-06-18',
+						capabilities: {},
+						clientInfo: { name, version: '1' },
+					})
+				)
+			).headers['mcp-session-id'] as string;
+		const one = await begin('Client One');
+		const two = await begin('client-two');
+		expect([one, two]).toEqual(['client-one', 'client-two']);
+		const ask = async (session: string) => {
+			const answer = await tool(
+				connection,
+				'project-create',
+				{ name: 'Two ask' },
+				undefined,
+				session
+			);
+			expect(answer.result.error?.code).toBe('CONFIRMATION_PENDING');
+			return (answer.result.error?.details as { notification: string } | undefined)?.notification;
+		};
+		const asked = await ask(one);
+		expect(await ask(two)).not.toBe(asked);
+		const read = async (session?: string) =>
+			(await tool(connection, 'confirmation-get', { notification: asked }, undefined, session))
+				.result.success;
+		expect([await read(one), await read(two), await read()]).toEqual([true, false, false]);
+		// Connecting again is the same client.
+		expect(await read(await begin('Client One'))).toBe(true);
+		expect((await call(connection, rpc('ping'), { 'Mcp-Session-Id': 'Not One' })).status).toBe(404);
+	});
+
+	it('P6-D6: project-create runs as loam-inbound or the named client, journaled and seen by the shell; with access it is HUMAN_REQUIRED', async () => {
 		expect((await desktop.call('autonomy-set', { level: 'workspace', mode: 'act' })).success).toBe(
 			true
 		);
 		const created = await tool(connection, 'project-create', { name: 'Inbound' });
 		expect(created.result.success).toBe(true);
 		expect((await desktop.call('project-get', { project: 'inbound' })).success).toBe(true);
+		for (const client of ['client-one', 'client-two'])
+			expect(
+				(await tool(connection, 'project-create', { name: `By ${client}` }, undefined, client))
+					.result.success
+			).toBe(true);
 		const stored = JSON.parse(await storedText(desktop.browser)) as Array<{
 			name?: string;
 			rows?: Array<{ command?: string; actor?: { kind?: string; id?: string }; input?: unknown }>;
 		}>;
 		const entries = stored.flatMap((each) => each.rows ?? []);
-		expect(
-			entries.some(
-				(entry) =>
-					entry.command === 'project-create' &&
-					entry.actor?.kind === 'agent' &&
-					entry.actor?.id === 'loam-inbound' &&
-					JSON.stringify(entry.input).includes('Inbound')
-			)
-		).toBe(true);
+		for (const [actor, name] of [
+			['loam-inbound', 'Inbound'],
+			['loam-inbound-client-one', 'By client-one'],
+			['loam-inbound-client-two', 'By client-two'],
+		] as const)
+			expect(
+				entries.some(
+					(entry) =>
+						entry.command === 'project-create' &&
+						entry.actor?.kind === 'agent' &&
+						entry.actor?.id === actor &&
+						JSON.stringify(entry.input).includes(name)
+				),
+				actor
+			).toBe(true);
 		const restricted = await tool(connection, 'project-create', {
 			name: 'Vault',
 			access: { mode: 'restricted', members: ['mock-user-someone@example.com'] },

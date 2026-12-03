@@ -83,7 +83,7 @@ export function createConfirmationReadCommands(
 		const opener = deps.openerOf(context);
 		const person = helpers.personOf(context);
 		// By bucket (R1): the raising app's instance, or any agent of the same person on the agent interface, which share
-		// one, or the copilot for its own, or an MCP connected agent's own `mcp:<person>:<agentId>` bucket (10.1.8).
+		// one, or a named inbound client's own (phase 6's 10.8), or the copilot for its own, or an MCP connected agent's own `mcp:<person>:<agentId>` bucket (10.1.8).
 		const caller = bucketOf(opener);
 		if (person !== undefined) helpers.readOrder(context);
 		const row =

@@ -608,6 +608,18 @@ export async function createLateParts(
 		}
 		return openerOf(context, isHumanGesture);
 	};
+	/**
+	 * A caller to its confirmations (phase 5's 6.1): as {@link callOpener}, but a named client of the desktop's inbound
+	 * endpoint (phase 6's 10.8, #3574) has a bucket of its own, so its five pending, its decline windows and its reads are
+	 * not another client's. The name is the client's own word, so the push rate keeps the bucket every agent name shares,
+	 * and `PERSON_LIMIT` bounds every client's confirmations together.
+	 */
+	const confirmationOpener = (context: CommandContext) => {
+		const opener = callOpener(context);
+		return opener.kind === 'agent' && opener.owner.id.startsWith('agent:loam-inbound-')
+			? { ...opener, bucket: opener.bucket + opener.owner.id.slice('agent'.length) }
+			: opener;
+	};
 	// The push rate (phase 4 specification, 6.1, 10.2): the agents' toasts and every source's notices, one object.
 	const pushRate = createPushRate();
 	/**
@@ -693,7 +705,7 @@ export async function createLateParts(
 		},
 		kit: { ...DOCUMENT_KIT, archivedRefusal, personKey },
 		answer: (row, answer, context) => confirmations.answer(row, answer, context),
-		bucketOf: (context) => bucketOf(callOpener(context)),
+		bucketOf: (context) => bucketOf(confirmationOpener(context)),
 		...(deps.recordOrder ? { recordOrder: deps.recordOrder } : {}),
 	});
 	/** Whether an app is active, or owns the active tab (6.1). */
@@ -711,7 +723,7 @@ export async function createLateParts(
 			workspace: () => deps.scope.workspace.id,
 			provider,
 			overlays: deps.overlays,
-			openerOf: callOpener,
+			openerOf: confirmationOpener,
 			idPrefix: deps.gated ? 'sntf' : 'ntf',
 			gated: deps.gated === true,
 			isMutation: deps.isMutation,

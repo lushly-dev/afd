@@ -75,6 +75,39 @@ describe('startInbound (10.8)', () => {
 		expect(errors).toEqual([]);
 	});
 
+	it('runs a call as the client the host names beside the message, and refuses a name it never issues (#3574)', async () => {
+		const workspace = await createScopedWorkspace();
+		made.push(workspace);
+		await workspace.kernel.appsReady;
+		const { target, calls } = frame();
+		const stop = await startInbound(target, workspace, () => {});
+		const send = async (id: number, client: unknown) => {
+			target.dispatchEvent(
+				new CustomEvent(INBOUND_EVENT, {
+					detail: {
+						id,
+						...(client === undefined ? {} : { client }),
+						message: {
+							jsonrpc: '2.0',
+							id,
+							method: 'tools/call',
+							params: { name: 'project-create', arguments: { name: 'Same' } },
+						},
+					},
+				})
+			);
+			await until(() => calls.some((call) => call.args.id === id));
+			return JSON.stringify(calls.find((call) => call.args.id === id)?.args.message);
+		};
+		const asked = [await send(1, 'one'), await send(2, 'two'), await send(3, undefined)].map(
+			(answer) => /ntf_[a-z0-9]{16}/.exec(answer)?.[0]
+		);
+		expect(asked).not.toContain(undefined);
+		expect(new Set(asked).size).toBe(3);
+		expect(await send(4, 'Not One')).toContain('-32600');
+		stop();
+	});
+
 	it('asks again while the host refuses its ready, and says nothing after a failed stage B', async () => {
 		const workspace = await createScopedWorkspace();
 		made.push(workspace);
