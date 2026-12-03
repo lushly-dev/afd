@@ -831,7 +831,7 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 		name.endsWith('.json')
 	);
 	// Keep in step with NOT_SURFACES's superseded versions in endpoints/umbel/src/versions.rs.
-	const superseded = new Set(['person-decision.v1.json']);
+	const superseded = new Set(['person-decision.v1.json', 'task-record.v1.json']);
 	for (const surface of generated) {
 		const [, stem, version] = surface.match(/^([a-z][a-z-]*)-(\d+)$/) ?? [];
 		assert.ok(stem, surface);

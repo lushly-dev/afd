@@ -15,7 +15,7 @@ pub const DEFAULT_TASK_RETENTION_MS: i64 = 3_600_000;
 /// Canonical error code stored when a working task's lease expires without renewal.
 pub const TASK_LOST_CODE: &str = "TASK_LOST";
 
-/// Task lifecycle state (`task-record.v1.json`).
+/// Task lifecycle state (`task-record.v2.json`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
@@ -74,7 +74,57 @@ pub struct TaskLease {
     pub until_ms: i64,
 }
 
-/// One durable task record (`schemas/task-record.v1.json`, `tasks3`).
+/// The question a task asks a person while it is `input_required` (AFD's `tasks` profile 1.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskQuestion {
+    /// The question's key: the gate's name, a hyphen and at least 128 random bits.
+    pub key: String,
+    /// When the question expires on the host's clock (epoch ms): an answer at or after it is
+    /// refused.
+    pub expires_ms: i64,
+    /// Whether an answer consumed it ([`TaskUpdate::InputAnswered`]), so a second cannot.
+    pub answered: bool,
+    /// The question as the host keeps it (its input request and its server-private state),
+    /// opaque to the store.
+    pub body: Value,
+}
+
+/// The first answer recorded for a task's question, waiting for its runner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskAnswer {
+    /// The key of the question it answers.
+    pub key: String,
+    /// When it was recorded (epoch ms).
+    pub at_ms: i64,
+    /// The validated response, opaque to the store.
+    pub response: Value,
+}
+
+/// What asking a person in a task keeps on a record (AFD's `tasks` profile 1.1; D231,
+/// `task-record.v2`). A task created without asking keeps [`TaskInput::default`]: nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskInput {
+    /// `None` for a task whose host does not ask; `Some(false)` until its runner passes the
+    /// handler barrier ([`TaskUpdate::HandlerStarted`]), then `Some(true)`.
+    pub handler_started: Option<bool>,
+    /// A gated task's validated input (D231), which the checks on who may poll, answer or read a
+    /// stored approval refusal read; `None` for every other task. Unchanged once created, it
+    /// goes with the row (its retention's end, a purge, or an eviction to make room), as AFD's
+    /// own record keeps it.
+    pub snapshot: Option<Value>,
+    /// The question outstanding (or just answered) while the task is `input_required`.
+    pub question: Option<TaskQuestion>,
+    /// The first answer to [`Self::question`], waiting for the runner.
+    pub answer: Option<TaskAnswer>,
+    /// Whether the stored result is an approval step's refusal, shown only to a reader who
+    /// passes the checks on the snapshot.
+    pub approval_refusal: bool,
+}
+
+/// One durable task record (`schemas/task-record.v2.json`, `tasks4`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRecord {
@@ -97,7 +147,8 @@ pub struct TaskRecord {
     pub mutation: bool,
     /// Lifecycle status.
     pub status: TaskStatus,
-    /// Phase name only, never content.
+    /// A phase name, or AFD's message naming the gate and the command while it asks; never
+    /// content.
     pub status_message: Option<String>,
     /// Creation timestamp (epoch ms).
     pub created_ms: i64,
@@ -109,14 +160,217 @@ pub struct TaskRecord {
     pub expires_ms: i64,
     /// Suggested poll interval (ms).
     pub poll_interval_ms: u64,
-    /// Durable cancellation request flag set while working before the runner stops.
+    /// Durable cancellation request flag set while unfinished before the runner stops.
     pub cancel_requested: bool,
-    /// Runner lease while working (`None` once terminal).
+    /// Runner lease while unfinished (`None` once terminal).
     pub lease: Option<TaskLease>,
     /// Sanitized terminal `CallToolResult` JSON when `status == Completed` (including `TASK_LOST`).
     pub result: Option<Value>,
     /// JSON-RPC error object when `status == Failed`.
     pub error: Option<Value>,
+    /// What asking a person in the task keeps ([`TaskInput`]); nothing for a task whose host
+    /// does not ask.
+    #[serde(default)]
+    pub input: TaskInput,
+}
+
+impl TaskRecord {
+    /// Apply `change` as every backend must, mirroring AFD's `TaskRecord::apply` (`tasks` profile
+    /// 1.1): a finished task is unchanged; a question is asked, answered once (by its key, before
+    /// it expires, while no cancel was requested) and withdrawn; the handler barrier is passed
+    /// once and never after a cancel was requested; a cancel withdraws a question; and a task
+    /// that ends clears its question, its answer and its lease, and keeps its input snapshot
+    /// until the row goes. A terminal change's `ttl_ms` only narrows the retention.
+    /// [`TaskUpdate::Completed`] keeps `unstarted_result` when the task asked and its handler
+    /// never started, else `mutation_result` when the command changes state, and ends the task
+    /// as cancelled instead when a cancel came before its handler started. A message that names
+    /// a command is kept only when it names this task's.
+    ///
+    /// `now_ms` is the store's clock, read once the backend holds the write lock: an answer is
+    /// refused at or after its question's deadline by that clock too, however early AFD stamped
+    /// it, so a lock wait never carries a late answer in.
+    ///
+    /// Returns whether the change applied: `false` for a finished task and for a refused change
+    /// (an answer to another or an expired key, a second answer, the barrier after a cancel, a
+    /// question or a return to working after a cancel). A [`TaskUpdate::Progress`] whose
+    /// message the host does not keep applies and changes nothing.
+    pub fn apply(&mut self, change: &TaskUpdate, now_ms: i64) -> bool {
+        if self.status.is_terminal() {
+            return false;
+        }
+        let asked = self.input.question.is_some() || self.status == TaskStatus::InputRequired;
+        match change {
+            TaskUpdate::Progress {
+                message,
+                names,
+                updated_ms,
+            } => {
+                if let Some(message) = self.own_message(message.as_ref(), names.as_deref()) {
+                    self.status_message = Some(message);
+                    self.updated_ms = *updated_ms;
+                }
+            }
+            TaskUpdate::InputRequested {
+                question,
+                status_message,
+                names,
+                updated_ms,
+            } => {
+                if self.cancel_requested {
+                    return false;
+                }
+                self.status = TaskStatus::InputRequired;
+                self.status_message = self.own_message(status_message.as_ref(), names.as_deref());
+                self.updated_ms = *updated_ms;
+                self.input.question = Some(TaskQuestion {
+                    answered: false,
+                    ..question.clone()
+                });
+                self.input.answer = None;
+            }
+            TaskUpdate::InputAnswered { answer } => {
+                let Some(question) = self.input.question.as_mut() else {
+                    return false;
+                };
+                if self.cancel_requested
+                    || question.answered
+                    || self.input.answer.is_some()
+                    || question.key != answer.key
+                    || answer.at_ms >= question.expires_ms
+                    || now_ms >= question.expires_ms
+                {
+                    return false;
+                }
+                question.answered = true;
+                self.input.answer = Some(answer.clone());
+            }
+            TaskUpdate::Working { updated_ms } => {
+                if self.cancel_requested {
+                    return false;
+                }
+                self.resume(*updated_ms);
+            }
+            TaskUpdate::HandlerStarted { updated_ms } => {
+                if self.cancel_requested || self.input.handler_started == Some(true) {
+                    return false;
+                }
+                self.input.handler_started = Some(true);
+                self.resume(*updated_ms);
+            }
+            TaskUpdate::CancelRequested => {
+                self.cancel_requested = true;
+                if self.status == TaskStatus::InputRequired {
+                    self.status = TaskStatus::Working;
+                    self.status_message = None;
+                    self.input.question = None;
+                    self.input.answer = None;
+                }
+            }
+            TaskUpdate::Completed {
+                result,
+                mutation_result,
+                unstarted_result,
+                approval_refusal,
+                updated_ms,
+                ttl_ms,
+            } => {
+                if self.cancel_requested && self.input.handler_started == Some(false) {
+                    self.finish(
+                        TaskStatus::Cancelled,
+                        None,
+                        None,
+                        *updated_ms,
+                        *ttl_ms,
+                        asked,
+                    );
+                    return true;
+                }
+                self.input.approval_refusal = *approval_refusal;
+                let kept = if self.input.handler_started == Some(false) {
+                    unstarted_result
+                } else if self.mutation {
+                    mutation_result
+                } else {
+                    result
+                };
+                let kept = Some(kept.clone());
+                self.finish(
+                    TaskStatus::Completed,
+                    kept,
+                    None,
+                    *updated_ms,
+                    *ttl_ms,
+                    asked,
+                );
+            }
+            TaskUpdate::Failed {
+                error,
+                updated_ms,
+                ttl_ms,
+            } => {
+                let error = Some(error.clone());
+                self.finish(TaskStatus::Failed, None, error, *updated_ms, *ttl_ms, asked);
+            }
+            TaskUpdate::Cancelled { updated_ms, ttl_ms } => {
+                self.finish(
+                    TaskStatus::Cancelled,
+                    None,
+                    None,
+                    *updated_ms,
+                    *ttl_ms,
+                    asked,
+                );
+            }
+        }
+        true
+    }
+
+    /// `message` as this task keeps it: a message that `names` a command only when it names this
+    /// task's.
+    fn own_message(&self, message: Option<&String>, names: Option<&str>) -> Option<String> {
+        let message = message?;
+        names
+            .is_none_or(|named| named == self.command)
+            .then(|| message.clone())
+    }
+
+    /// Back to `working`, with no message, question or answer.
+    fn resume(&mut self, updated_ms: i64) {
+        self.status = TaskStatus::Working;
+        self.status_message = None;
+        self.input.question = None;
+        self.input.answer = None;
+        self.updated_ms = updated_ms;
+    }
+
+    /// End the task as `status`, its retention narrowed to `ttl_ms` when given.
+    fn finish(
+        &mut self,
+        status: TaskStatus,
+        result: Option<Value>,
+        error: Option<Value>,
+        updated_ms: i64,
+        ttl_ms: Option<u64>,
+        asked: bool,
+    ) {
+        self.status = status;
+        self.result = result;
+        self.error = error;
+        if asked {
+            self.status_message = None;
+        }
+        self.input.question = None;
+        self.input.answer = None;
+        self.updated_ms = updated_ms;
+        self.lease = None;
+        if let Some(ttl_ms) = ttl_ms {
+            let narrowed = ttl_ms.clamp(1, i64::MAX as u64).min(self.ttl_ms);
+            self.ttl_ms = narrowed;
+            self.expires_ms = self
+                .created_ms
+                .saturating_add(i64::try_from(narrowed).unwrap_or(i64::MAX));
+        }
+    }
 }
 
 /// Canonical `TASK_LOST` `CallToolResult` JSON stored when a working task's lease runs out: AFD's
@@ -150,29 +404,71 @@ pub fn task_lost_result(mutation: bool) -> Value {
     })
 }
 
-/// Update applied to an existing working task by [`TaskStore::update`], mirroring AFD's
-/// `TaskChange` without coupling `umbel-store` to `afd`.
+/// Update applied to an existing unfinished task by [`TaskStore::update`], mirroring AFD's
+/// `TaskChange` without coupling `umbel-store` to `afd`; [`TaskRecord::apply`] says what each
+/// does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskUpdate {
     /// Update the task's phase name (`statusMessage`) and `updated_ms`.
     Progress {
-        /// Validated phase name, or `None` for a message the host does not keep (not a phase
-        /// name): the row is left as it is, and the write still purges.
+        /// Validated phase name or waiting message, or `None` for a message the host does not
+        /// keep: the row is left as it is, and the write still purges.
         message: Option<String>,
+        /// The command `message` names, if it names one: the message is kept only when that is
+        /// the task's own command.
+        names: Option<String>,
         /// Timestamp (epoch ms).
         updated_ms: i64,
     },
-    /// Durably mark `cancel_requested = true` while keeping `status == Working`.
+    /// Ask a person: `input_required`, with `question` outstanding and `status_message`.
+    /// Refused once a cancel was requested.
+    InputRequested {
+        /// The question (its `answered` is ignored: a new question is unanswered).
+        question: TaskQuestion,
+        /// AFD's message naming the gate and the command, when the host keeps it.
+        status_message: Option<String>,
+        /// The command `status_message` names: the message is kept only when that is the task's
+        /// own command.
+        names: Option<String>,
+        /// Timestamp (epoch ms).
+        updated_ms: i64,
+    },
+    /// The first answer to the outstanding question, recorded atomically: refused when no
+    /// question is outstanding, it was answered, its key differs, it expired by `answer.at_ms`
+    /// or by the store's clock under the write lock, or a cancel was requested.
+    InputAnswered {
+        /// The answer.
+        answer: TaskAnswer,
+    },
+    /// Back to `working` after the runner took an answer. Refused once a cancel was requested.
+    Working {
+        /// Timestamp (epoch ms).
+        updated_ms: i64,
+    },
+    /// The barrier the runner passes before it starts the command's handler, once, atomically
+    /// against [`TaskUpdate::CancelRequested`]: refused once a cancel was requested.
+    HandlerStarted {
+        /// Timestamp (epoch ms).
+        updated_ms: i64,
+    },
+    /// Durably mark `cancel_requested = true`, withdrawing any outstanding question (an
+    /// `input_required` task is `working` again).
     CancelRequested,
     /// Transition to `Completed` with a sanitized `CallToolResult` payload, clearing the lease.
-    /// The store keeps `mutation_result` when the task's command changes state and `result`
-    /// otherwise, chosen inside the write that finishes the task (a notice's suggestion and
-    /// retryability depend on it).
+    /// The store keeps `unstarted_result` when the task asked and its handler never started
+    /// (`handler_started == Some(false)`), else `mutation_result` when the task's command
+    /// changes state and `result` otherwise, chosen inside the write that finishes the task (a
+    /// notice's suggestion and retryability depend on it).
     Completed {
         /// Sanitized `CallToolResult` JSON object, for a command that changes nothing.
         result: Value,
         /// The same result as kept for a command that changes state.
         mutation_result: Value,
+        /// The same result as kept when the handler never started: it says the command did not
+        /// run.
+        unstarted_result: Value,
+        /// Whether the result is an approval step's refusal ([`TaskInput::approval_refusal`]).
+        approval_refusal: bool,
         /// Timestamp (epoch ms).
         updated_ms: i64,
         /// Optional tightened retention TTL from `created_ms` (ms).
@@ -239,17 +535,58 @@ pub type TaskAccessCheck<'a> = &'a dyn Fn(&str, &[String]) -> bool;
 /// Host-state durable task store trait (phase 6 section 3.1, 5.3).
 ///
 /// Every lookup finds a row by its id **and** its owner digest, so another owner's task answers
-/// exactly as an unknown id does. A finished task is never changed again; a working task whose
-/// lease ran out is finished, once and atomically, as `TASK_LOST` ([`task_lost_result`]) by
-/// whichever call reads it first, with its retention tightened to at most
-/// `elapsed + DEFAULT_TASK_RETENTION_MS` and never past its initial `ttl_ms`. Every write purges
-/// the rows whose retention has ended.
+/// exactly as an unknown id does. A finished task is never changed again; an unfinished task
+/// (`working` or `input_required`) whose lease ran out is finished, once and atomically, as
+/// `TASK_LOST` ([`task_lost_result`]) by whichever call reads it first, with its retention
+/// tightened to at most `elapsed + DEFAULT_TASK_RETENTION_MS` and never past its initial
+/// `ttl_ms`, and its question and answer cleared. Every write purges the rows
+/// whose retention has ended.
+///
+/// A backend that returns `true` from [`TaskStore::keeps_input`] keeps every field of
+/// [`TaskRecord::input`] where every process sharing it reads them, and applies each
+/// [`TaskUpdate`] as [`TaskRecord::apply`] does, atomically: two answers to one question record
+/// one, an answer is refused once the store's clock under the write lock passes its deadline,
+/// and [`TaskUpdate::HandlerStarted`] and [`TaskUpdate::CancelRequested`] are ordered, so the
+/// handler never starts after a cancel was recorded (AFD's `tasks` profile 1.1, which the host's
+/// adapter then claims for it).
+///
+/// A backend that keeps the default `false` (a `tasks` 1.0 store, as `PgTaskStore` is) holds
+/// [`TaskInput::default`] on every record, refuses a new task that carries input, refuses
+/// [`TaskUpdate::InputRequested`], [`TaskUpdate::InputAnswered`], [`TaskUpdate::Working`] and
+/// [`TaskUpdate::HandlerStarted`] (a host on it never sends them), keeps a
+/// [`TaskUpdate::Progress`] message that names a command only when it names the task's own, and
+/// keeps `result` or `mutation_result` of a [`TaskUpdate::Completed`]: no record of its says the
+/// handler had not started, and AFD marks no approval refusal for a host that does not ask.
 pub trait TaskStore: Send + Sync {
-    /// Durably create `record` (status `Working`, its lease set), committed before it returns.
+    /// Whether this backend keeps a gated task's input with the duties above, so the host may
+    /// ask a person in a task and advertise AFD's `tasks` 1.1.
+    ///
+    /// The default is `false`: a backend written before those duties existed, or one that does
+    /// not take them on, stays a `tasks` 1.0 store, and the host advertises 1.0 and refuses to
+    /// register a gated command for tasks. A backend opts in by returning `true` once it keeps
+    /// input as described.
+    ///
+    /// This method alone leaves a 1.0 backend's behaviour unchanged, but the trait's types
+    /// changed with it (D231): [`TaskRecord`] gained `input`; [`TaskUpdate`] gained four
+    /// variants, `Progress` and `InputRequested` a `names` field, and `Completed`
+    /// `unstarted_result` and `approval_refusal`. A backend written against the earlier types
+    /// needs a source change, the one the paragraph above describes. `STORE_TRAITS_VERSION`
+    /// stays 4: Umbel adds to the traits under the current number while that version's work is
+    /// open (the records host specification's A3; phase 6's step order) and bumps it when a
+    /// specification says so. Whether the suite version that adds the input cases bumps it is
+    /// the owner's decision (STATUS.md's phase 5 follow-ups).
+    fn keeps_input(&self) -> bool {
+        false
+    }
+
+    /// Durably create `record` (status `Working`, its lease set, no question, answer or refusal
+    /// yet; its `input.handler_started` and `input.snapshot` kept as given), committed before
+    /// it returns.
     /// First purges rows whose retention ended by `record.created_ms`; then, once the write lock
     /// is held, reads `clock` and, at either limit, finishes expired-lease working tasks as
     /// `TASK_LOST` (so dead processes hold no slots, #3011) and evicts the oldest finished task:
-    /// the owner's own for the owner's limit, the largest holder's for the total.
+    /// the owner's own for the owner's limit, the largest holder's for the total. An evicted
+    /// row goes as a purged row does, its input with it.
     ///
     /// # Errors
     /// [`super::StateError::Conflict`] when the id is already in use (a broken random source);
@@ -292,13 +629,14 @@ pub trait TaskStore: Send + Sync {
         access_allowed: Option<TaskAccessCheck<'_>>,
     ) -> StateResult<Option<TaskRecord>>;
 
-    /// Apply `change` to working task `id` owned by `owner_digest`, then purge what has gone by
-    /// `clock` (embedded SQLite reads `clock` once the store is open before taking the write lock;
-    /// PostgreSQL samples its clock inside the write transaction).
+    /// Apply `change` to the unfinished task `id` owned by `owner_digest`, atomically, as
+    /// [`TaskRecord::apply`] does with `clock` read once the write lock is held, then purge what
+    /// has gone by `clock` (embedded SQLite reads it for the purge once the store is open, before
+    /// taking the write lock; PostgreSQL samples its clock inside the write transaction).
     ///
-    /// Returns whether a working task was found. A terminal task is never modified.
-    /// [`TaskUpdate::CancelRequested`] sets `cancel_requested = true` while keeping
-    /// `status == Working`. A terminal change's `ttl_ms` only ever narrows the task's retention.
+    /// Returns whether the change applied: `false` for an unknown id, another owner's task, a
+    /// finished task or a change [`TaskRecord::apply`] refuses. A terminal task is never
+    /// modified. A terminal change's `ttl_ms` only ever narrows the task's retention.
     ///
     /// # Errors
     /// [`super::StateError`].
@@ -310,8 +648,8 @@ pub trait TaskStore: Send + Sync {
         clock: TaskClock<'_>,
     ) -> StateResult<bool>;
 
-    /// Renew `process`'s lease on working task `id` to `now_ms + renewal.lease_ms`, when the lease
-    /// is still live at `now_ms` and less than `renewal.below_ms` of it is left.
+    /// Renew `process`'s lease on unfinished task `id` to `now_ms + renewal.lease_ms`, when the
+    /// lease is still live at `now_ms` and less than `renewal.below_ms` of it is left.
     ///
     /// Returns `Ok(true)` if the lease was renewed, `Ok(false)` otherwise (not working, another
     /// process's, already expired, or not yet due).

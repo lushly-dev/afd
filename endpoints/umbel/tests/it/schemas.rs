@@ -31,7 +31,7 @@ use umbel::plugins::{Manifest, PackManifest};
 use umbel::provenance::Envelope;
 use umbel::workspace::ConfigFile;
 
-const STEMS: [&str; 60] = [
+const STEMS: [&str; 61] = [
     "workspace-config.v1",
     "workspace-config.v2",
     "workspace-config.v3",
@@ -76,6 +76,7 @@ const STEMS: [&str; 60] = [
     "cursor.v1",
     "locator.v2",
     "task-record.v1",
+    "task-record.v2",
     "usage-event.v1",
     "person-decision.v1",
     "protected-resource.v1",

@@ -1,0 +1,69 @@
+{
+	"version": 2,
+	"id": "b25ufh5invebyjrq7lct3mojdq",
+	"owner": {
+		"effectivePrincipal": "human:corp/U019488227",
+		"actor": {
+			"kind": "agent",
+			"id": "corp/f53f191f9311af35",
+			"onBehalfOf": "corp/U019488227"
+		},
+		"issuer": "corp-as",
+		"clientId": "f53f191f9311af35"
+	},
+	"command": "records-delete",
+	"space": "main",
+	"status": "input_required",
+	"statusMessage": "Waiting for confirmation of 'records-delete'",
+	"createdAt": "2026-11-09T10:00:00.000Z",
+	"lastUpdatedAt": "2026-11-09T10:00:01.000Z",
+	"ttlMs": 3600000,
+	"pollIntervalMs": 1000,
+	"cancelRequested": false,
+	"lease": {
+		"process": "host-a:4127:7f3a",
+		"until": "2026-11-09T10:00:13.000Z"
+	},
+	"result": null,
+	"error": null,
+	"handlerStarted": false,
+	"inputSnapshot": {
+		"space": "main",
+		"ids": ["r-1", "r-2"]
+	},
+	"question": {
+		"key": "confirm-Xq3c7Jd9Lm2Pz8Rt5Vw1YQ",
+		"request": {
+			"method": "elicitation/create",
+			"params": {
+				"mode": "form",
+				"message": "Delete 2 records?",
+				"requestedSchema": {
+					"type": "object",
+					"properties": {
+						"confirm": {
+							"type": "boolean"
+						}
+					},
+					"required": ["confirm"]
+				}
+			}
+		},
+		"privateState": {
+			"gate": "confirm"
+		},
+		"expiresAt": "2026-11-09T10:10:01.000Z",
+		"answered": true
+	},
+	"answer": {
+		"key": "confirm-Xq3c7Jd9Lm2Pz8Rt5Vw1YQ",
+		"response": {
+			"action": "accept",
+			"content": {
+				"confirm": true
+			}
+		},
+		"at": "2026-11-09T10:00:05.000Z"
+	},
+	"approvalRefusal": false
+}

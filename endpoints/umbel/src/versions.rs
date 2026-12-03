@@ -69,8 +69,11 @@ pub const MEMORY_VERSIONS: &[u32] = &[1, 2];
 pub const CURSOR_VERSIONS: &[u32] = &[0, 1];
 /// Every locator version (`schemas/locator.v1.json`, `locator.v2.json`, phase 5 section 9.3).
 pub const LOCATOR_VERSIONS: &[u32] = &[1, 2];
-/// The task record, version 1 (`schemas/task-record.v1.json`, phase 5 section 12.2).
-pub const TASK_VERSION: u32 = 1;
+/// The task record, version 2 (`schemas/task-record.v2.json`, phase 5 section 12.2, D231):
+/// version 1 with what asking a person in a task keeps, a gated task's validated input among it.
+/// The task store moves version 1's rows into version 2 at open (`tasks4`) and serves version 2
+/// alone.
+pub const TASK_VERSION: u32 = 2;
 /// The usage event, version 1 (`schemas/usage-event.v1.json`, phase 5 section 12.1).
 pub const USAGE_VERSION: u32 = 1;
 /// The person decision, version 2 (`schemas/person-decision.v2.json`, the Ideas host-review
@@ -150,6 +153,10 @@ pub const NOT_SURFACES: &[(&str, &str)] = &[
     (
         "person-decision.v1.json",
         "superseded by version 2; the person store migrates its rows at open and serves version 2 alone",
+    ),
+    (
+        "task-record.v1.json",
+        "superseded by version 2; the task store moves its rows at open and serves version 2 alone",
     ),
     (
         "eval-queries.v1.json",

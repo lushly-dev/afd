@@ -2,16 +2,33 @@
 //! `state/shared/tasks.sqlite3`, AFD's [`TaskStore`] for every process behind one URL, so a task
 //! one process starts is polled and cancelled through any of them, by its owner only.
 //!
-//! **What a row holds** (`task-record.v1`, checked against the schema before it is written): the
+//! **What a row holds** (`task-record.v2`, checked against the schema before it is written): the
 //! id, the owner as section 12.2 names it (`effectivePrincipal`, `actor`, the issuer alias and the
 //! client id) beside a keyed digest of AFD's principal binding that every lookup compares, the
-//! command, the call's space, the status, a phase name, the times, the lease, and the result or
-//! error. Never a token, credentials, the input or content: a task command is never a read
-//! (manifest version 5), a result labelled `dev.umbel/trust: "content"` is replaced by a failure
-//! before it is written, a result whose code is a notice's is replaced by the host's own notice,
-//! and AFD caps every result at [`MAX_RESULT_BYTES`]. The results are not encrypted at rest:
-//! they are counts and ids the owner may read, sealed already where they name positions, in a
-//! 0600 file of a 0700 directory that only the operator reads, and section 12.2 asks for none.
+//! command, the call's space, the status, a phase name (or AFD's message naming the gate and the
+//! command while it asks), the times, the lease, and the result or error. Never a token,
+//! credentials or content: a task command is never a read (manifest version 5), a result labelled
+//! `dev.umbel/trust: "content"` is replaced by a failure before it is written, a result whose code
+//! is a notice's is replaced by the host's own notice, and AFD caps every result at
+//! [`MAX_RESULT_BYTES`]. The results are not encrypted at rest: they are counts and ids the owner
+//! may read, sealed already where they name positions, in a 0600 file of a 0700 directory that
+//! only the operator reads, and section 12.2 asks for none.
+//!
+//! **Asking a person in a task** (AFD's `tasks` profile 1.1; D231). A backend that says it keeps
+//! what AFD's [`TaskStore::keeps_input`] contract asks for (`umbel_store`'s trait method of the
+//! same name, which the embedded store answers `true` and this adapter forwards) lets every
+//! process behind the URL serve a gated task command (`confirmPrompt`, an approval,
+//! `confirmationMode: "host-verified"`) as a task that asks through `input_required` and
+//! `tasks/update`: whether the handler started, the question (its input request and its
+//! server-private state, never sent on the wire), the first answer, whether the result is an
+//! approval refusal and, for a gated task only, a copy of its validated input, which AFD's checks
+//! on who may poll, answer or read a stored refusal read. Every other task keeps no input, as
+//! before. The input is never changed and goes with the row (its TTL, a purge or an eviction,
+//! with `secure_delete`), as AFD's own record keeps it. Each change is applied by the embedded
+//! store in one transaction that holds the write lock before it reads the row
+//! ([`TaskStore::apply_update`]), so two answers record one, an answer is late by the store's
+//! clock under the lock, and the handler never starts after a recorded cancel, on whichever
+//! process. A failure before the handler started says the command did not run.
 //!
 //! **Owner checked.** `get`, `update` and `heartbeat` find a row only by its id **and** the
 //! HMAC-SHA256 of the caller's principal binding under `state/keys/limits.key`
@@ -47,10 +64,11 @@
 //! that notice included, with any later token that binds to the same principal, as the owner
 //! check below finds it, until its TTL ends (`spec/tasks.md`, #2506, which superseded step 8's
 //! grace). Every write purges what has gone, with `secure_delete` on, and then truncates the
-//! write-ahead log, so a purged result is left in neither file. The old `content_until_ms` column
-//! (unused since D228) is omitted from `tasks3`.
+//! write-ahead log, so a purged result or input is left in neither file. The old
+//! `content_until_ms` column (unused since D228) is omitted.
 //!
-//! **Leases.** A working task is leased to the process that runs it for [`LEASE_MS`]. Only AFD's
+//! **Leases.** An unfinished task (`working` or `input_required`) is leased to the process that
+//! runs it for [`LEASE_MS`]. Only AFD's
 //! runner renews it, through [`TaskStore::heartbeat`] at every check; a `tasks/*` read never
 //! does. When any process, the running one included, reads a working task whose lease has run
 //! out, its runner died or hung: the task completes, once and atomically, with `TASK_LOST`, and
@@ -60,7 +78,7 @@
 //!
 //! The store's times are the host's clock (AFD's task clock), so the tests drive TTLs, token
 //! expiry and leases on one injected clock. The file is WAL, mode 0600 in a 0700
-//! `state/shared/`, schema `user_version` 3 (`tasks3`); it is opened on first use. A lock wait
+//! `state/shared/`, schema `user_version` 4 (`tasks4`); it is opened on first use. A lock wait
 //! past `store.lock_timeout_ms`, like any other failure, is AFD's [`TaskStoreError::Unavailable`]
 //! (which has no timeout of its own): a create fails closed with AFD's `INTERNAL_ERROR` ("nothing
 //! ran", retryable), and a read with JSON-RPC's internal error.
@@ -69,17 +87,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use afd::server::{
-    TaskCall, TaskChange, TaskOwner, TaskRecord, TaskState, TaskStore, TaskStoreError,
+    TaskAnsweredInput, TaskCall, TaskChange, TaskOwner, TaskPendingInput, TaskRecord, TaskState,
+    TaskStore, TaskStoreError,
 };
-use afd::{Clock, CommandContext, CommandError};
+use afd::{Clock, CommandContext};
 use serde_json::{Map, Value, json};
 use umbel_store::state::{
-    StateError, TaskCreateOutcome, TaskLease, TaskLimits, TaskRecord as StoredTask, TaskRenewal,
-    TaskStatus, TaskUpdate,
+    StateError, TaskAnswer, TaskCreateOutcome, TaskInput, TaskLease, TaskLimits, TaskQuestion,
+    TaskRecord as StoredTask, TaskRenewal, TaskStatus, TaskStore as Backend, TaskUpdate,
 };
 use umbel_store_embedded::state::SqliteTasks as EmbeddedTasks;
 
-use crate::middleware::TRUST_KEY;
 use crate::principal::Principal;
 use crate::provenance::effective_principal;
 use crate::workspace::WorkspaceError;
@@ -106,10 +124,8 @@ pub(crate) const MAX_TASKS: i64 = afd::server::tasks::DEFAULT_MAX_TASKS as i64;
 pub(crate) const MAX_RESULT_BYTES: usize = afd::server::tasks::DEFAULT_MAX_TASK_RESULT_BYTES;
 /// A task whose process died (section 10.5).
 pub(crate) const TASK_LOST: &str = "TASK_LOST";
-/// The longest phase name a task's `statusMessage` holds (`task-record.v1`).
-const MAX_PHASE_CHARS: usize = 64;
 
-/// What a call's owner is, as `task-record.v1` names it.
+/// What a call's owner is, as `task-record.v2` names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OwnerFields {
     effective_principal: String,
@@ -156,235 +172,6 @@ impl OwnerFields {
     }
 }
 
-/// Whether `message` is a phase name (`task-record.v1`'s `statusMessage`): anything else, a count
-/// or a document's title, is never kept.
-pub(crate) fn is_phase(message: &str) -> bool {
-    let mut bytes = message.bytes();
-    matches!(bytes.next(), Some(b'a'..=b'z'))
-        && message.len() <= MAX_PHASE_CHARS
-        && bytes.all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-}
-
-/// Whether a `CallToolResult` carries content (`dev.umbel/trust: "content"`, in the command
-/// result's metadata or the result's `_meta`).
-fn carries_content(result: &Map<String, Value>) -> bool {
-    // Any trust label: `content` from a compiled plugin or a pipeline over one, and `external`,
-    // which the host writes over a mounted plugin's results (and a mounted plugin's pipeline's).
-    let labelled = |value: Option<&Value>| value.and_then(|meta| meta.get(TRUST_KEY)).is_some();
-    labelled(
-        result
-            .get("structuredContent")
-            .and_then(|structured| structured.get("metadata")),
-    ) || labelled(result.get("_meta"))
-}
-
-/// The error code of a completed task's `CommandResult`, when it failed.
-fn error_code(result: &Map<String, Value>) -> Option<&str> {
-    result
-        .get("structuredContent")?
-        .get("error")?
-        .get("code")?
-        .as_str()
-}
-
-/// `TASK_LOST`: the process running the task ended (or stalled past its lease) before it
-/// finished. Retryable unless the command changes state, which it may have done, in part.
-pub(crate) fn task_lost(mutation: bool) -> CommandError {
-    let suggestion = if mutation {
-        "The command may have made part of its change before its process stopped: check its effect, then start it again if it is still needed."
-    } else {
-        "Start the task again."
-    };
-    CommandError::new(
-        TASK_LOST,
-        "The task stopped: the process running it ended before it finished",
-    )
-    .with_suggestion(suggestion)
-    .with_retryable(!mutation)
-}
-
-/// `TASK_TOKEN_EXPIRED` as the store keeps it: the host's own words, whatever the result named
-/// it carried. Retryable unless the command changes state.
-fn token_expired(mutation: bool) -> CommandError {
-    let suggestion = if mutation {
-        "The command may have made part of its change before it stopped: check its effect, then start it again with a new access token if it is still needed."
-    } else {
-        "Obtain a new access token and start the task again."
-    };
-    CommandError::new(
-        afd::error_codes::TASK_TOKEN_EXPIRED,
-        "The task stopped because the access token that started it expired",
-    )
-    .with_suggestion(suggestion)
-    .with_retryable(!mutation)
-}
-
-/// A completed result whose code is a notice's (`TASK_TOKEN_EXPIRED` or `TASK_LOST`), replaced by
-/// the host's own canonical notice, so nothing else the result held (a message, details, data)
-/// is kept; any other result as it is.
-fn canonical(result: Map<String, Value>, mutation: bool) -> Map<String, Value> {
-    let notice = match error_code(&result) {
-        Some(afd::error_codes::TASK_TOKEN_EXPIRED) => token_expired(mutation),
-        Some(TASK_LOST) => task_lost(mutation),
-        _ => return result,
-    };
-    afd::server::failure_result(notice).unwrap_or_default()
-}
-
-/// The failure that replaces a result a task may not keep: it carried content, or it was larger
-/// than [`MAX_RESULT_BYTES`]. The command ran either way.
-fn not_kept(why: &str) -> CommandError {
-    CommandError::new(
-        afd::error_codes::INTERNAL_ERROR,
-        format!("The command ran, but its result {why}, which a task does not keep"),
-    )
-    .with_suggestion(
-        "The command ran: check its effect before running it again, and call it without a task to receive its result.",
-    )
-    .with_retryable(false)
-}
-
-/// The fixed codes of Umbel's host and its task commands that a task keeps as they came, beside
-/// AFD's catalog ([`afd::ERROR_CODE_CATALOG`]). Any other code, which a command could have built
-/// from its input, is kept as `COMMAND_EXECUTION_ERROR` (#3010).
-const UMBEL_CODES: &[&str] = &[
-    TASK_LOST,
-    crate::plugins::TASK_SPACE_UNREADABLE,
-    "TASK_STOPPED",
-    "SPACE_NOT_FOUND",
-    "SPACE_NOT_READABLE",
-    "ACCESS_INVALID",
-    "PLUGIN_GRANT_DENIED",
-    "STORE_BUSY",
-    "STORE_CONFLICT",
-    "STORE_CORRUPT",
-    "STORE_IO",
-    "STORE_PROVENANCE_REQUIRED",
-    "STORE_WRITE_NOT_ALLOWED",
-    "COLLECTION_FAILED",
-    "COLLECTION_NOT_FOUND",
-    "CONTENT_FLAGGED",
-    "FRONTMATTER_INVALID",
-    "FRONTMATTER_SCHEMA",
-    "KNOWLEDGE_FAILED",
-    "KNOWLEDGE_INDEX_INVALID",
-    "KNOWLEDGE_PACK_INVALID",
-    "KNOWLEDGE_TOO_LARGE",
-    "OKF_VERSION_UNKNOWN",
-    "SOURCES_PACK_INVALID",
-    "SOURCE_CONFLICT",
-    "SOURCE_FAILED",
-    "SOURCE_INVALID",
-    "SOURCE_LIMIT",
-    "SOURCE_PATH_INVALID",
-    "SOURCE_TOO_LARGE",
-    "SOURCE_UNREADABLE",
-];
-
-/// `code` as a task keeps it: itself when AFD's catalog or [`UMBEL_CODES`] has it.
-fn kept_code(code: &str) -> &'static str {
-    afd::ERROR_CODE_CATALOG
-        .iter()
-        .map(|entry| entry.code)
-        .chain(UMBEL_CODES.iter().copied())
-        .find(|kept| *kept == code)
-        .unwrap_or(afd::error_codes::COMMAND_EXECUTION_ERROR)
-}
-
-/// The `error` of a failed result: `isError`, `success: false`, or any `error` at all, whatever
-/// the flags say (an embedder may return a failure without an `error`, or an `error` beside
-/// `success: true`). `None` for a success.
-fn failed_error(result: &Map<String, Value>) -> Option<&Map<String, Value>> {
-    static EMPTY: std::sync::OnceLock<Map<String, Value>> = std::sync::OnceLock::new();
-    let structured = result.get("structuredContent");
-    let error = structured.and_then(|s| s.get("error"));
-    let failed = result.get("isError") == Some(&Value::Bool(true))
-        || structured.and_then(|s| s.get("success")) == Some(&Value::Bool(false))
-        || error.is_some_and(|error| !error.is_null());
-    if !failed {
-        return None;
-    }
-    Some(
-        structured
-            .and_then(|s| s.get("error"))
-            .and_then(Value::as_object)
-            .unwrap_or_else(|| EMPTY.get_or_init(Map::new)),
-    )
-}
-
-/// A failure as a task keeps it (#3010): never the command's own words, which may repeat the
-/// call's input (`sources-sync`'s `COLLECTION_NOT_FOUND` names the collection asked for), and no
-/// fact a command could have supplied. The host's notices are rebuilt in the host's words with
-/// their own recovery advice, from what the store knows itself (the command's `mutation` and
-/// [`MAX_RESULT_BYTES`]): AFD's oversized result (it says the command ran), AFD's `TIMEOUT` (as
-/// though the work had started: only the runner knows it had not) and Umbel's
-/// `TASK_SPACE_UNREADABLE`. Any other failure keeps its code ([`kept_code`]) and whether it is
-/// retryable, with no details, and a suggestion that never invites a mutation to run again
-/// unchecked. (`TASK_TOKEN_EXPIRED` and `TASK_LOST` are rebuilt by [`canonical`] before this.)
-fn failure_as_kept(error: &Map<String, Value>, mutation: bool) -> CommandError {
-    let code = error
-        .get("code")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    // AFD's oversized result, by its shape: both sizes, as whole numbers. Only the host's own
-    // limit is kept, never a size the result supplied.
-    let sized = error
-        .get("details")
-        .and_then(Value::as_object)
-        .is_some_and(|details| {
-            ["limitBytes", "actualBytes"]
-                .iter()
-                .all(|key| details.get(*key).and_then(Value::as_u64).is_some())
-        });
-    if code == afd::error_codes::INTERNAL_ERROR && sized {
-        return not_kept("is larger than a task keeps").with_details(
-            std::collections::HashMap::from([("limitBytes".to_owned(), json!(MAX_RESULT_BYTES))]),
-        );
-    }
-    if code == afd::error_codes::TIMEOUT {
-        let suggestion = if mutation {
-            "The command may have made part of its change before it stopped: check its effect, then start it again if it is still needed."
-        } else {
-            "Start the task again, or ask the operator for a longer run budget."
-        };
-        return CommandError::new(
-            afd::error_codes::TIMEOUT,
-            "The task stopped because its execution run budget elapsed",
-        )
-        .with_suggestion(suggestion)
-        .with_retryable(!mutation);
-    }
-    if code == crate::plugins::TASK_SPACE_UNREADABLE {
-        return crate::plugins::space_unreadable();
-    }
-    let code = kept_code(code);
-    let retryable = error
-        .get("retryable")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let suggestion = if mutation {
-        "The command may have made part of its change: check its effect, then call it without a task to see the failure in full before running it again."
-    } else {
-        "Call the command without a task to see the failure in full, then correct the call."
-    };
-    CommandError::new(
-        code,
-        format!(
-            "The command failed with {code}. A task keeps only the code and whether it is retryable, since the command's own words may repeat the call's input"
-        ),
-    )
-    .with_suggestion(suggestion)
-    .with_retryable(retryable)
-}
-
-/// The JSON-RPC error a `failed` task holds: only the internal error (`task-record.v1`).
-fn internal_error_object() -> Map<String, Value> {
-    let mut error = Map::new();
-    error.insert("code".into(), json!(-32603));
-    error.insert("message".into(), json!("Internal error"));
-    error
-}
-
 fn unavailable(error: &dyn std::fmt::Display) -> TaskStoreError {
     TaskStoreError::Unavailable(format!("{STORE}: {error}"))
 }
@@ -410,14 +197,20 @@ fn process_id() -> Option<String> {
 }
 
 /// The task store (section 10.2), one per process: its process id is the lease holder's. The
-/// rows are the embedded backend's [`EmbeddedTasks`], the one implementation of
-/// `tasks.sqlite3` (phase 6 specification, section 3.1; #3284); what a row may hold, who owns
-/// it and which space it is in are decided here.
+/// rows are a backend's: in a single deployment the embedded [`EmbeddedTasks`], the one
+/// implementation of `tasks.sqlite3` (phase 6 specification, section 3.1; #3284), and in a
+/// shared one PostgreSQL's `@state` ([`SqliteTasks::from_store`]). What a row may hold, who
+/// owns it and which space it is in are decided here; whether the server asks a person in a
+/// task is the backend's [`Backend::keeps_input`], which this adapter forwards.
 #[derive(Clone)]
 pub(crate) struct SqliteTasks(Arc<Inner>);
 
 struct Inner {
-    store: Arc<dyn umbel_store::state::TaskStore>,
+    /// The backend: the embedded store, PostgreSQL's `@state` in a shared deployment
+    /// ([`SqliteTasks::from_store`]), or in tests one that keeps no input. Its
+    /// [`Backend::keeps_input`] decides the `tasks` profile the server advertises.
+    store: Arc<dyn Backend>,
+    /// The embedded store itself, when it is the backend, for tests that read rows directly.
     #[cfg(test)]
     embedded: Option<Arc<EmbeddedTasks>>,
     /// `tasks.sqlite3`, which tests open on a connection of their own.
@@ -443,14 +236,14 @@ impl std::fmt::Debug for SqliteTasks {
     }
 }
 
-fn state_of(status: TaskStatus) -> Result<TaskState, TaskStoreError> {
-    Ok(match status {
+fn state_of(status: TaskStatus) -> TaskState {
+    match status {
         TaskStatus::Working => TaskState::Working,
+        TaskStatus::InputRequired => TaskState::InputRequired,
         TaskStatus::Completed => TaskState::Completed,
         TaskStatus::Failed => TaskState::Failed,
         TaskStatus::Cancelled => TaskState::Cancelled,
-        _ => return Err(unavailable(&"a task's status is not one this host reads")),
-    })
+    }
 }
 
 fn object_of(value: Option<Value>) -> Option<Map<String, Value>> {
@@ -470,13 +263,42 @@ fn afd_record(row: StoredTask, owner: &TaskOwner) -> Result<TaskRecord, TaskStor
         row.ttl_ms.max(1),
         row.poll_interval_ms.max(1),
     );
-    record.status = state_of(row.status)?;
+    record.status = state_of(row.status);
     record.status_message = row.status_message;
     record.last_updated_at = row.updated_ms;
     record.cancel_requested = row.cancel_requested;
     record.result = object_of(row.result);
     record.error = object_of(row.error);
+    let input = row.input;
+    record.handler_started = input.handler_started;
+    record.input_snapshot = input.snapshot;
+    record.approval_refusal = input.approval_refusal;
+    record.pending_input = input.question.map(pending_of).transpose()?;
+    record.answered_input = input.answer.map(answered_of).transpose()?;
     Ok(record)
+}
+
+/// AFD's question from the store's: its body holds the input request and the private state.
+fn pending_of(question: TaskQuestion) -> Result<TaskPendingInput, TaskStoreError> {
+    let body = question.body;
+    serde_json::from_value(json!({
+        "key": question.key,
+        "request": body.get("request").cloned().unwrap_or(Value::Null),
+        "privateState": body.get("privateState").cloned().unwrap_or(Value::Null),
+        "expiresAt": question.expires_ms,
+        "answered": question.answered,
+    }))
+    .map_err(|_| unavailable(&"a task's question is not one this host reads"))
+}
+
+/// AFD's answer from the store's.
+fn answered_of(answer: TaskAnswer) -> Result<TaskAnsweredInput, TaskStoreError> {
+    serde_json::from_value(json!({
+        "key": answer.key,
+        "response": answer.response,
+        "at": answer.at_ms,
+    }))
+    .map_err(|_| unavailable(&"a task's answer is not one this host reads"))
 }
 
 impl SqliteTasks {
@@ -500,7 +322,7 @@ impl SqliteTasks {
         })?;
         let embedded = Arc::new(EmbeddedTasks::new(path, lock_timeout_ms));
         Ok(Self(Arc::new(Inner {
-            store: Arc::clone(&embedded) as Arc<dyn umbel_store::state::TaskStore>,
+            store: Arc::clone(&embedded) as Arc<dyn Backend>,
             #[cfg(test)]
             embedded: Some(embedded),
             #[cfg(test)]
@@ -515,7 +337,10 @@ impl SqliteTasks {
     }
 
     /// Wrap an arbitrary [`umbel_store::state::TaskStore`] (e.g. PostgreSQL `@state` in `shared`
-    /// deployments) behind the same host owner/space/reader enforcement.
+    /// deployments) behind the same host owner/space/reader enforcement. The server built on it
+    /// asks a person in a task only when `store` says it keeps input ([`Backend::keeps_input`]):
+    /// a `tasks` 1.0 backend, as PostgreSQL's is, leaves it at 1.0 and gated task commands
+    /// refused.
     #[cfg_attr(not(feature = "store-postgres"), allow(dead_code))]
     pub(crate) fn from_store(
         store: Arc<dyn umbel_store::state::TaskStore>,
@@ -583,35 +408,9 @@ impl Inner {
     }
 }
 
-/// What a `Completed` change stores: a success as it came, a failure in the host's words
-/// ([`failure_as_kept`]), and in place of a result labelled content (or `external`), or one larger
-/// than [`MAX_RESULT_BYTES`] as it would be stored, a failure that says the command ran.
-fn kept_result(result: Map<String, Value>, mutation: bool) -> Map<String, Value> {
-    let notice = matches!(
-        error_code(&result),
-        Some(afd::error_codes::TASK_TOKEN_EXPIRED | TASK_LOST)
-    );
-    let result = canonical(result, mutation);
-    let kept = if notice {
-        result
-    } else if let Some(error) = failed_error(&result) {
-        afd::server::failure_result(failure_as_kept(error, mutation)).unwrap_or_default()
-    } else if carries_content(&result) {
-        afd::server::failure_result(not_kept("is labelled as content")).unwrap_or_default()
-    } else {
-        result
-    };
-    let size = serde_json::to_vec(&kept).map_or(usize::MAX, |bytes| bytes.len());
-    if size > MAX_RESULT_BYTES {
-        return afd::server::failure_result(not_kept("is larger than a task keeps"))
-            .unwrap_or_default();
-    }
-    kept
-}
-
 #[async_trait::async_trait]
 impl TaskStore for SqliteTasks {
-    /// A record without its call cannot say who owns it in `task-record.v1`'s terms: refused.
+    /// A record without its call cannot say who owns it in `task-record.v2`'s terms: refused.
     async fn create(&self, _record: TaskRecord) -> Result<(), TaskStoreError> {
         Err(unavailable(&"a task is recorded only with its call"))
     }
@@ -683,9 +482,10 @@ impl TaskStore for SqliteTasks {
         let mutation = call.command.is_mutation();
         let expires_ms = record.expires_at();
         let owner_key = self.0.owner_key(&record.owner);
-        // The record as `task-record.v1` gives it, checked before anything is written: a call
-        // whose owner, command or space the schema refuses gets no task.
-        let v1 = json!({
+        // The record as `task-record.v2` gives it, checked before anything is written: a call
+        // whose owner, command or space the schema refuses gets no task. AFD sets the input
+        // snapshot for a gated task command alone (D231), and only when it asks.
+        let v2 = json!({
             "version": crate::versions::TASK_VERSION,
             "id": record.id,
             "owner": owner.to_json(),
@@ -704,10 +504,15 @@ impl TaskStore for SqliteTasks {
             },
             "result": null,
             "error": null,
+            "handlerStarted": record.handler_started,
+            "inputSnapshot": record.input_snapshot,
+            "question": null,
+            "answer": null,
+            "approvalRefusal": false,
         });
-        if !record_schema().is_some_and(|schema| schema.is_valid(&v1)) {
+        if !record_schema().is_some_and(|schema| schema.is_valid(&v2)) {
             return Err(unavailable(
-                &"the task's record is not a valid task-record.v1",
+                &"the task's record is not a valid task-record.v2",
             ));
         }
         let stored = StoredTask {
@@ -732,6 +537,11 @@ impl TaskStore for SqliteTasks {
             }),
             result: None,
             error: None,
+            input: TaskInput {
+                handler_started: record.handler_started,
+                snapshot: record.input_snapshot.clone(),
+                ..TaskInput::default()
+            },
         };
         let limits = TaskLimits {
             max_per_owner: MAX_TASKS_PER_OWNER as u64,
@@ -839,42 +649,28 @@ impl TaskStore for SqliteTasks {
         owner: &TaskOwner,
         change: TaskChange,
     ) -> Result<(), TaskStoreError> {
+        self.apply_update(id, owner, change).await.map(drop)
+    }
+
+    /// `change`, applied by the store in one transaction that holds the write lock before it
+    /// reads the row, as AFD's `TaskRecord::apply` would: whether it applied. What the record
+    /// keeps of it is decided here (a phase name or AFD's waiting message, never content; a
+    /// result in the host's words).
+    async fn apply_update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<Option<bool>, TaskStoreError> {
         let owner_key = self.0.owner_key(owner);
         let id = id.to_owned();
         // Built on the blocking pool: a completed result (up to 1 MiB) is checked twice there.
         self.blocking(move |inner| {
-            let change = match change {
-                // A phase name only, never content (`task-record.v1`): anything else is dropped, and
-                // the write still purges.
-                TaskChange::Progress { message, at } => TaskUpdate::Progress {
-                    message: is_phase(&message).then_some(message),
-                    updated_ms: at,
-                },
-                TaskChange::CancelRequested => TaskUpdate::CancelRequested,
-                // What the result becomes depends on the row's `mutation`: the store keeps the one
-                // that matches it, in the write that finishes the task.
-                TaskChange::Completed { result, at, ttl_ms } => TaskUpdate::Completed {
-                    result: Value::Object(kept_result(result.clone(), false)),
-                    mutation_result: Value::Object(kept_result(result, true)),
-                    updated_ms: at,
-                    ttl_ms,
-                },
-                // A failure keeps no detail: JSON-RPC's internal error.
-                TaskChange::Failed { at, ttl_ms, .. } => TaskUpdate::Failed {
-                    error: Value::Object(internal_error_object()),
-                    updated_ms: at,
-                    ttl_ms,
-                },
-                TaskChange::Cancelled { at, ttl_ms } => TaskUpdate::Cancelled {
-                    updated_ms: at,
-                    ttl_ms,
-                },
-                _ => return Ok(()),
-            };
+            let change = stored_change(change)?;
             inner
                 .store
                 .update(&id, &owner_key, &change, &|| inner.now())
-                .map(drop)
+                .map(Some)
                 .map_err(state_error)
         })
         .await
@@ -883,6 +679,14 @@ impl TaskStore for SqliteTasks {
     async fn expire(&self, now: i64) -> Result<u64, TaskStoreError> {
         self.blocking(move |inner| inner.store.purge_expired(now).map_err(state_error))
             .await
+    }
+
+    /// The backend's answer: one that keeps what asking a person in a task needs, where every
+    /// process behind the URL reads it, and applies each change atomically
+    /// ([`Self::apply_update`]), is a `tasks` 1.1 store (D231); any other is 1.0, so AFD
+    /// advertises 1.0 and refuses a gated command for tasks.
+    fn keeps_input(&self) -> bool {
+        self.0.store.keeps_input()
     }
 
     /// The runner of `id` is alive: renew the lease this process holds on it, about once a second.
@@ -911,13 +715,98 @@ impl TaskStore for SqliteTasks {
     }
 }
 
-/// `task-record.v1`, compiled once.
+/// AFD's `change` as the store applies it.
+fn stored_change(change: TaskChange) -> Result<TaskUpdate, TaskStoreError> {
+    Ok(match change {
+        // A phase name only, never content (`task-record.v2`): anything else is dropped, and the
+        // write still purges. AFD's own message for a relay's wait is kept too.
+        TaskChange::Progress { message, at } => {
+            let (message, names) = kept_message(&message, DECIDING);
+            TaskUpdate::Progress {
+                message,
+                names,
+                updated_ms: at,
+            }
+        }
+        TaskChange::InputRequested {
+            key,
+            request,
+            private_state,
+            expires_at,
+            status_message,
+            at,
+        } => {
+            // Only AFD's wording for asking, never a phase name or a relay's wait.
+            let (status_message, names) = waiting_for(&status_message, ASKING)
+                .map_or((None, None), |command| {
+                    (Some(status_message.clone()), Some(command.to_owned()))
+                });
+            TaskUpdate::InputRequested {
+                question: TaskQuestion {
+                    key,
+                    expires_ms: expires_at,
+                    answered: false,
+                    body: json!({ "request": request, "privateState": private_state }),
+                },
+                status_message,
+                names,
+                updated_ms: at,
+            }
+        }
+        TaskChange::InputAnswered { key, response, at } => TaskUpdate::InputAnswered {
+            answer: TaskAnswer {
+                key,
+                at_ms: at,
+                response: serde_json::to_value(response)
+                    .map_err(|_| unavailable(&"an answer the store cannot keep"))?,
+            },
+        },
+        TaskChange::Working { at } => TaskUpdate::Working { updated_ms: at },
+        TaskChange::HandlerStarted { at } => TaskUpdate::HandlerStarted { updated_ms: at },
+        TaskChange::CancelRequested => TaskUpdate::CancelRequested,
+        // What the result becomes depends on the row's `mutation` and on whether its handler
+        // started: the store keeps the one that matches, in the write that finishes the task. A
+        // gate's refusal (the handler never started) says the command did not run and keeps its
+        // fixed reason ([`unstarted_result`]). An approval refusal is kept in the host's words
+        // like any failure, its token and summary dropped, and marked so AFD shows it only to a
+        // reader who passes the checks on the input.
+        TaskChange::Completed { result, at, ttl_ms } => TaskUpdate::Completed {
+            result: Value::Object(kept_result(result.clone(), false)),
+            mutation_result: Value::Object(kept_result(result.clone(), true)),
+            unstarted_result: Value::Object(unstarted_result(result)),
+            approval_refusal: false,
+            updated_ms: at,
+            ttl_ms,
+        },
+        TaskChange::CompletedApprovalRefusal { result, at, ttl_ms } => TaskUpdate::Completed {
+            result: Value::Object(kept_result(result.clone(), false)),
+            mutation_result: Value::Object(kept_result(result.clone(), true)),
+            unstarted_result: Value::Object(unstarted_result(result)),
+            approval_refusal: true,
+            updated_ms: at,
+            ttl_ms,
+        },
+        // A failure keeps no detail: JSON-RPC's internal error.
+        TaskChange::Failed { at, ttl_ms, .. } => TaskUpdate::Failed {
+            error: Value::Object(internal_error_object()),
+            updated_ms: at,
+            ttl_ms,
+        },
+        TaskChange::Cancelled { at, ttl_ms } => TaskUpdate::Cancelled {
+            updated_ms: at,
+            ttl_ms,
+        },
+        _ => return Err(unavailable(&"a task change this host does not read")),
+    })
+}
+
+/// `task-record.v2`, compiled once.
 fn record_schema() -> Option<&'static jsonschema::Validator> {
     static SCHEMA: std::sync::OnceLock<Option<jsonschema::Validator>> = std::sync::OnceLock::new();
     SCHEMA
         .get_or_init(|| {
             let schema: Value =
-                serde_json::from_str(include_str!("../../schemas/task-record.v1.json")).ok()?;
+                serde_json::from_str(include_str!("../../schemas/task-record.v2.json")).ok()?;
             jsonschema::validator_for(&schema).ok()
         })
         .as_ref()
@@ -1166,263 +1055,12 @@ pub(crate) fn serve(
 }
 
 #[cfg(all(test, feature = "store-postgres"))]
-mod shared_clock_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-
-    #[test]
-    fn shared_db_clock_requires_initial_sample() {
-        let shared_fn: crate::backends::state::SharedClockFn =
-            Arc::new(|| Err(umbel_store::StoreError::Unavailable { retryable: true }));
-        let err = match SharedDbClock::new(shared_fn) {
-            Ok(_) => panic!("initial DB clock failure must fail closed"),
-            Err(err) => err,
-        };
-        assert_eq!(err.code(), crate::store::codes::STORE_UNAVAILABLE);
-    }
-
-    #[test]
-    fn shared_db_clock_extrapolates_post_io_caches_failure_and_clamps_monotonic() {
-        let db_time = Arc::new(AtomicI64::new(1_700_000_000_000));
-        let fail = Arc::new(AtomicBool::new(false));
-        let calls = Arc::new(AtomicUsize::new(0));
-        let delay_ms = Arc::new(AtomicI64::new(0));
-        let dt = Arc::clone(&db_time);
-        let fl = Arc::clone(&fail);
-        let cl = Arc::clone(&calls);
-        let dm = Arc::clone(&delay_ms);
-        let shared_fn: crate::backends::state::SharedClockFn = Arc::new(move || {
-            cl.fetch_add(1, Ordering::SeqCst);
-            let d = dm.load(Ordering::SeqCst);
-            if d > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(
-                    u64::try_from(d).unwrap_or(0),
-                ));
-            }
-            if fl.load(Ordering::SeqCst) {
-                Err(umbel_store::StoreError::Io("transient".to_owned()))
-            } else {
-                Ok(dt.load(Ordering::SeqCst))
-            }
-        });
-        let clock = SharedDbClock::new(shared_fn).expect("initial sample succeeds");
-        let t1 = clock.now();
-        assert!(
-            (t1 - 1_700_000_000_000).abs() < 5_000,
-            "SharedDbClock must follow DB clock ({t1})"
-        );
-        // If a subsequent DB reading is slightly behind the extrapolated reading, clamp monotonic.
-        std::thread::sleep(std::time::Duration::from_millis(35));
-        let t_refresh = clock.now();
-        assert!(
-            t_refresh >= t1,
-            "refreshed reading ({t_refresh}) must never go backwards below {t1}"
-        );
-        // Simulate a slow failing refresh (40 ms I/O): extrapolated time must include the post-I/O
-        // wait AND cache the failure so an immediate second call does not re-hit the DB.
-        fail.store(true, Ordering::SeqCst);
-        delay_ms.store(40, Ordering::SeqCst);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let calls_before = calls.load(Ordering::SeqCst);
-        let t_fail = clock.now();
-        assert!(
-            t_fail >= t_refresh + 60,
-            "post-I/O extrapolation must account for both sleep and 40ms failed I/O ({t_fail} vs {t_refresh})"
-        );
-        let calls_after_first = calls.load(Ordering::SeqCst);
-        assert_eq!(calls_after_first, calls_before + 1);
-        let t_cached = clock.now();
-        assert!(t_cached >= t_fail);
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            calls_after_first,
-            "failed refresh must be cached during backoff window"
-        );
-    }
-
-    #[test]
-    fn shared_db_clock_coalesces_concurrent_refreshes() {
-        struct ReleaseOnDrop(Arc<AtomicBool>);
-        impl Drop for ReleaseOnDrop {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
-            }
-        }
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
-        let release = Arc::new(AtomicBool::new(false));
-        let _release_guard = ReleaseOnDrop(Arc::clone(&release));
-        let cl = Arc::clone(&calls);
-        let rel = Arc::clone(&release);
-        let shared_fn: crate::backends::state::SharedClockFn = Arc::new(move || {
-            let n = cl.fetch_add(1, Ordering::SeqCst);
-            if n == 1 {
-                let _ = entered_tx.send(());
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                while !rel.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            }
-            Ok(1_700_000_000_000 + i64::try_from(n).unwrap_or(0) * 100)
-        });
-        let clock = Arc::new(SharedDbClock::new(shared_fn).expect("initial sample"));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        std::thread::sleep(std::time::Duration::from_millis(35));
-
-        let c1 = Arc::clone(&clock);
-        let t1 = std::thread::spawn(move || c1.now());
-        entered_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("t1 must enter refresh #2 promptly");
-        // While t1 is blocked inside refresh #2, a concurrent caller MUST return promptly by
-        // extrapolating without starting a duplicate DB query.
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<i64>();
-        let c2 = Arc::clone(&clock);
-        let t2 = std::thread::spawn(move || {
-            let _ = done_tx.send(c2.now());
-        });
-        let t2_now = done_rx
-            .recv_timeout(std::time::Duration::from_millis(500))
-            .expect("concurrent caller must not block waiting on in-flight refresh");
-        assert!(t2_now >= 1_700_000_000_000);
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            2,
-            "concurrent caller must coalesce instead of starting a duplicate refresh"
-        );
-        release.store(true, Ordering::SeqCst);
-        let t1_now = t1.join().expect("t1 join");
-        t2.join().expect("t2 join");
-        assert!(t1_now >= 1_700_000_000_000);
-    }
-
-    #[tokio::test]
-    async fn serve_with_shared_clock_keeps_production_tool_context_on_host_clock() {
-        use afd::server::rmcp::ServiceExt as _;
-        use std::collections::{BTreeMap, HashSet};
-
-        struct ProbeClock(Arc<AtomicI64>);
-        #[async_trait::async_trait]
-        impl afd::CommandHandler for ProbeClock {
-            async fn execute(
-                &self,
-                _input: Value,
-                ctx: afd::CommandContext,
-            ) -> afd::CommandResult<Value> {
-                self.0.store(ctx.clock().now(), Ordering::SeqCst);
-                afd::success(json!({ "ok": true }))
-            }
-        }
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let ws = Arc::new(
-            crate::Workspace::init(dir.path(), Some("clock-test")).expect("init workspace"),
-        );
-        let observed_clock = Arc::new(AtomicI64::new(0));
-        let registry = Arc::new(afd::CommandRegistry::new());
-        let mut def = afd::CommandDefinition::new(
-            "probe-clock",
-            "record context clock",
-            Vec::new(),
-            ProbeClock(Arc::clone(&observed_clock)),
-        );
-        def.expose.mcp = true;
-        registry.register(def).expect("register probe-clock");
-        let empty_gate = BTreeMap::new();
-        let empty_set = HashSet::new();
-        let policy = Arc::new(crate::auth::scopes::ScopePolicy::new(
-            Arc::clone(&ws),
-            &registry,
-            &empty_gate,
-            &empty_set,
-            &empty_set,
-            &empty_set,
-        ));
-        // Mock PostgreSQL clock far in the future (+10 years) while `clock` is `None` (production).
-        let future_db_ms = 2_000_000_000_000i64;
-        let shared_fn: crate::backends::state::SharedClockFn = Arc::new(move || Ok(future_db_ms));
-        let server = serve(
-            afd::server::McpServer::new(Arc::clone(&registry), "test", "0.1.0"),
-            &ws,
-            &policy,
-            None,
-            None,
-            Some(shared_fn),
-        )
-        .expect("serve with shared_clock");
-
-        // Call an inline tool over MCP duplex to verify `context.clock()` stays on the host clock.
-        let (client_io, server_io) = tokio::io::duplex(16_384);
-        let srv_handle = tokio::spawn(async move {
-            if let Ok(running) = server.serve(server_io).await {
-                let _ = running.waiting().await;
-            }
-        });
-        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
-        let (r_half, mut w_half) = tokio::io::split(client_io);
-        let mut reader = tokio::io::BufReader::new(r_half);
-        async fn send(w: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>, msg: Value) {
-            let mut s = serde_json::to_string(&msg).unwrap();
-            s.push('\n');
-            w.write_all(s.as_bytes()).await.unwrap();
-            w.flush().await.unwrap();
-        }
-        send(
-            &mut w_half,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2026-07-28",
-                    "capabilities": {},
-                    "clientInfo": { "name": "test", "version": "1.0" }
-                }
-            }),
-        )
-        .await;
-        let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        assert!(line.contains("\"result\""), "initialize failed: {line}");
-        send(
-            &mut w_half,
-            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-        )
-        .await;
-        send(
-            &mut w_half,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": { "name": "probe-clock", "arguments": {} }
-            }),
-        )
-        .await;
-        line.clear();
-        reader.read_line(&mut line).await.unwrap();
-        assert!(
-            line.contains("\"ok\":true"),
-            "probe-clock tools/call failed: {line}"
-        );
-        drop(w_half);
-        drop(reader);
-        let _ = srv_handle.await;
-
-        let tool_now = observed_clock.load(Ordering::SeqCst);
-        let host_now = afd::SYSTEM_CLOCK.now();
-        assert!(
-            (tool_now - host_now).abs() < 60_000,
-            "production tool call context.clock() ({tool_now}) MUST stay on host clock ({host_now}), NOT shared DB clock ({future_db_ms})"
-        );
-    }
-}
+mod shared_clock_tests;
 
 #[cfg(test)]
 impl SqliteTasks {
-    /// The row `id` as `task-record.v1` gives it, whoever owns it.
-    pub(crate) fn record_v1(&self, id: &str) -> Option<Value> {
+    /// The row `id` as `task-record.v2` gives it, whoever owns it.
+    pub(crate) fn record_v2(&self, id: &str) -> Option<Value> {
         use crate::person::iso;
         let embedded = self.0.embedded.as_ref()?;
         let row = umbel_store::blocking::in_blocking(|| embedded.read_any_owner(id))
@@ -1448,10 +1086,32 @@ impl SqliteTasks {
             "lease": lease,
             "result": row.result,
             "error": row.error,
+            "handlerStarted": row.input.handler_started,
+            "inputSnapshot": row.input.snapshot,
+            "question": row.input.question.map(|question| json!({
+                "key": question.key,
+                "request": question.body.get("request"),
+                "privateState": question.body.get("privateState"),
+                "expiresAt": iso(question.expires_ms),
+                "answered": question.answered,
+            })),
+            "answer": row.input.answer.map(|answer| json!({
+                "key": answer.key,
+                "response": answer.response,
+                "at": iso(answer.at_ms),
+            })),
+            "approvalRefusal": row.input.approval_refusal,
         }))
     }
 }
 
+mod kept;
+#[cfg(test)]
+use kept::task_lost;
+use kept::{
+    ASKING, DECIDING, internal_error_object, kept_message, kept_result, unstarted_result,
+    waiting_for,
+};
 mod space;
 #[cfg(test)]
 use space::TASK_SPACES_UNSUPPORTED;

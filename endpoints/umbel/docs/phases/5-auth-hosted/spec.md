@@ -503,7 +503,7 @@ their parent.
 | Provenance envelope version 3 | `provenance-envelope.v3.json` | 2 (D71) | 2.4 |
 | Event version 3, memory record version 2, proposal record version 3 | `event.v3.json`, `memory-record.v2.json`, `proposal.v3.json` | 2, 1, 2 | 2.4, 7.3 |
 | Cursor version 1, locator version 2 | `cursor.v1.json`, `locator.v2.json` | 0, 1 | 9.3 |
-| Task record version 1 | `task-record.v1.json` | new | 12.2 |
+| Task record version 1, version 2 since D231 | `task-record.v1.json`, `task-record.v2.json` | new; 1 | 12.2 |
 | Usage event version 1 | `usage-event.v1.json` | new | 12.1 |
 | Person decision version 1 | `person-decision.v1.json` | new | 7.2 |
 | Protected-resource metadata | `protected-resource.v1.json` | new; RFC 9728's fields | 3.3 |
@@ -512,7 +512,7 @@ their parent.
 - `principal: [0, 1]`, `config: [1, 2, 3, 4, 5]` and `manifest: [1, 2, 3, 4, 5]`;
 - `envelope: [0, 1, 2, 3]`, `event: [0, 1, 2, 3]` and `proposal: [1, 2, 3]`;
 - `cursor: [0, 1]` and `locator: [1, 2]`;
-- `task: 1`, `usage: 1` and `person: 1`.
+- `task: 1` (2 since D231), `usage: 1` and `person: 1`.
 
 The plugin protocol stays **1** (D40 as annotated by D54), and WIT world 1.0.0 is unchanged.
 
@@ -1529,7 +1529,8 @@ under its own lock, mode 0600.
 gives `-32021` without it. The first are `sources-sync`, `knowledge-index` and `knowledge-refresh`, whose results
 are counts and ids, never content.
 
-**The task record** (`task-record.v1.json`):
+**The task record** (`task-record.v2.json`; version 1 until D231, whose
+[amendments](#amendments-from-d231-asking-a-person-in-a-task) add asking a person):
 - `id`: 128 random bits, base32;
 - `owner`: `{ effectivePrincipal, actor, issuer, clientId }`;
 - `command`, `space`, `status`, `createdAt`, `lastUpdatedAt`;
@@ -1537,7 +1538,10 @@ are counts and ids, never content.
   token's `exp` ([Amendments from #2506](#amendments-from-2506)); `pollIntervalMs`;
 - `statusMessage`: a phase name only;
 - `lease`: `{ process, until }`;
-- `result` or `error`.
+- `result` or `error`;
+- what asking a person keeps (D231): `handlerStarted`, `question` and its first `answer` while the task is
+  `input_required`, `approvalRefusal`, and `inputSnapshot`, a gated task command's validated input, which no other
+  task keeps.
 
 **Rules:**
 - **Durable first.** The record exists before `CreateTaskResult`.
@@ -1560,7 +1564,8 @@ are counts and ids, never content.
 - **Purge.** Results are purged at TTL with `secure_delete`.
 
 **Guarantees kept:**
-- Digest, confirm, approval and CLI-only commands are never tasks.
+- A plugin's digest, confirm, approval and CLI-only commands are never tasks (manifest version 5). An embedder's
+  confirm or approval command may be one since D231, and asks through `input_required`.
 - A forget never leaves memory text in a task.
 - The curator is never reached.
 
@@ -3222,6 +3227,69 @@ and rewrite nothing ([#3415](https://github.com/lushly-dev/afd/issues/3415)).
    so they cannot be told from the events before it.
 5. **For #1931** (one v1 of each pre-release shape): collapsing event versions erases the marker this rule reads. Its
    migrator must apply the rule as it migrates, writing an old plugin event's `["space"]` as its writer's.
+
+## Amendments from D231: asking a person in a task
+
+Made on `lush/umbel-tasks-keeps-input`, after AFD made `tasks` 1.1 the default (#3961) and under the owner's
+decision [D231](../../decisions.md) (#2507). Umbel's embedded task store now keeps what AFD's
+`TaskStore::keeps_input` contract asks for, so in a single deployment every hosted process serves a gated task
+command as a task that asks, and every surface advertises `tasks` at 1.1 in `_meta["dev.afd/contract"]`. A
+shared deployment (phase 6 step 9) serves its HTTP surfaces' tasks from PostgreSQL's `@state`, whose
+`PgTaskStore` keeps no input: there those surfaces advertise `tasks` 1.0 and AFD refuses a gated task command,
+since AFD reads `keeps_input` from the store each server is built with. A stdio connection's own in-memory
+store (AFD's `InMemoryTaskStore`) keeps input, so stdio stays at 1.1. `store-rebind --state` is CLI-only and
+changes which PostgreSQL primary the keyring trusts, never a running server's task store.
+
+1. **The store.** `umbel_store`'s `TaskStore` gains `keeps_input`, `false` by default: a backend that
+   leaves it there is a `tasks` 1.0 store, so Umbel advertises 1.0 and AFD refuses a gated task command on
+   it. The method alone changes no 1.0 backend's behaviour, but the trait's types changed with it:
+   `TaskRecord` gains `input`, `TaskUpdate` gains `InputRequested`, `InputAnswered`, `Working` and
+   `HandlerStarted`, `Progress` and `InputRequested` carry the command their message names, and
+   `Completed` carries `unstarted_result` and `approval_refusal`. A backend built on the earlier types
+   needs a source change: `PgTaskStore` (from main's PostgreSQL state stores) stays 1.0, keeps no input,
+   refuses the four new changes and a new task that carries input, and keeps a message only when it
+   names the task's command. `STORE_TRAITS_VERSION` stays 4, as Umbel adds to the traits under the
+   current number while that version's work is open (the records host specification's A3); whether the
+   suite version that adds the input cases bumps it is the owner's decision. The embedded store returns
+   `true`, and the host's `SqliteTasks` (`src/shared/tasks.rs`) forwards its backend's answer. The embedded store moves to
+   `user_version` 4 and table `tasks4`, which adds `handler_started`, `input_snapshot`, `question` (the
+   input request and its server-private state, never sent on the wire), `answer` and `approval_refusal`.
+   A version 3 store's `tasks3` rows are copied into `tasks4` as tasks that keep no input, in the open's
+   transaction; `tasks3`, `tasks2` and `tasks` stay as empty views, so an older process holding a connection
+   finds no task and one opening afresh fails closed, as for versions 1 and 2. `store-move --state`'s export
+   reads `tasks4` with every column, under only those views, and a version 3 file not yet moved as tasks
+   that keep no input.
+2. **Every change atomic.** Each update reads the row and writes it in one `BEGIN IMMEDIATE` transaction,
+   which holds the write lock before the read, and decides the change with `umbel_store`'s
+   `TaskRecord::apply`, which mirrors AFD's: two answers to one question record one, an answer counts only
+   under the outstanding key and before the question expires, by the time AFD stamped it and by the store's
+   clock read once the lock is held (so a lock wait never carries a late answer in), and the handler
+   barrier and a cancel are ordered, so the handler never starts after a recorded cancel on any host.
+3. **What a row keeps** (`task-record.v2`). A gated task command's validated input, and no other task's
+   input. It never changes once the task is made and goes with the row at its TTL, a purge or an eviction
+   to make room, with `secure_delete` and the write-ahead log truncated after each, as D231 says and as
+   AFD's own record keeps it. A finished task holds no question or answer. The status message is a phase
+   name, or AFD's waiting message in the wording of the change that sets it (`Waiting for confirmation of`
+   or `Waiting for approval of` on a question, `Waiting for decision on` on progress, then a command's
+   name in quotes), kept only when the name is the task's own command; any other message is dropped. A
+   failure is kept in the host's words, as every failure is since #3010; one before the handler started
+   (a gate's refusal, a stored approval refusal among them) says the command did not run, with advice to
+   match, and keeps its code, whether it is retryable and a fixed `details.reason` (`unanswered`,
+   `declined` and AFD's other fixed values), never the summary or the command names the gate gave.
+4. **Which commands ask.** Manifest version 5 still refuses `task` beside a confirmation, an approval or
+   `authority_prompt` on a plugin's command, so only an embedder's command asks. A hosted mode holds
+   `mcp.approvals` at `enforce`, so an approval's task is refused at once with a stored `APPROVAL_REQUIRED`
+   refusal rather than asked; a `confirmPrompt` and a host-verified command ask.
+5. **Tests.** `store-embedded/tests/it/state_tasks.rs` covers the fields across two handles, concurrent
+   answers and the barrier against a cancel from two handles, an answer held up by another connection's
+   write lock past its deadline, a lost lease while asking, the input purged and evicted from the database
+   and its log, and the move from version 3. `src/shared/tasks/tests.rs` covers the store through AFD's
+   trait, a backend that keeps `keeps_input` at its default (advertised 1.0, a gated command refused), a
+   gate's refusal and the waiting messages. `tests/it/tasks/input.rs` runs two hosts sharing one store
+   file, in one OS process: 1.1 advertised, a confirmation asked on one host and answered with
+   `tasks/update` on the other, a question that outlives a lease while its runner renews it, a decline,
+   an unanswered question, and a stored refusal and a question
+   refused to a caller who may run the command in another space but not on the task's input.
 
 ## Follow-ups
 

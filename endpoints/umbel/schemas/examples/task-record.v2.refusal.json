@@ -1,0 +1,53 @@
+{
+	"version": 2,
+	"id": "b25ufh5invebyjrq7lct3mojdq",
+	"owner": {
+		"effectivePrincipal": "human:corp/U019488227",
+		"actor": {
+			"kind": "agent",
+			"id": "corp/f53f191f9311af35",
+			"onBehalfOf": "corp/U019488227"
+		},
+		"issuer": "corp-as",
+		"clientId": "f53f191f9311af35"
+	},
+	"command": "records-delete",
+	"space": "main",
+	"status": "completed",
+	"statusMessage": null,
+	"createdAt": "2026-11-09T10:00:00.000Z",
+	"lastUpdatedAt": "2026-11-09T10:01:12.000Z",
+	"ttlMs": 3600000,
+	"pollIntervalMs": 1000,
+	"cancelRequested": false,
+	"lease": null,
+	"result": {
+		"resultType": "complete",
+		"content": [
+			{
+				"type": "text",
+				"text": "{\"success\":false,\"error\":{\"code\":\"APPROVAL_REQUIRED\",\"message\":\"The command did not run: it needs an approval first\",\"suggestion\":\"Call the command without a task to see the approval it needs, then call it again once the approval is recorded.\",\"retryable\":false,\"recovery\":{\"kind\":\"external\"}}}"
+			}
+		],
+		"isError": true,
+		"structuredContent": {
+			"success": false,
+			"error": {
+				"code": "APPROVAL_REQUIRED",
+				"message": "The command did not run: it needs an approval first",
+				"suggestion": "Call the command without a task to see the approval it needs, then call it again once the approval is recorded.",
+				"retryable": false,
+				"recovery": { "kind": "external" }
+			}
+		}
+	},
+	"error": null,
+	"handlerStarted": false,
+	"inputSnapshot": {
+		"space": "main",
+		"ids": ["r-1", "r-2"]
+	},
+	"question": null,
+	"answer": null,
+	"approvalRefusal": true
+}

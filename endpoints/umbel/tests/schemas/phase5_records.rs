@@ -601,6 +601,96 @@ fn a_task_record_holds_no_token_input_or_content() {
     );
 }
 
+// ── Task record, version 2 (section 12.2; D231) ────────────────────────────────────────────────
+
+#[test]
+fn a_task_record_keeps_a_gated_task_s_input_and_a_question_only_while_it_asks() {
+    let validator = validator("task-record.v2");
+    let working = example("task-record.v2", "");
+    let asking = example("task-record.v2", "input-required");
+    let done = example("task-record.v2", "completed");
+    let failed = example("task-record.v2", "failed");
+    let refusal = example("task-record.v2", "refusal");
+    assert_each_key_required(&validator, "task-record.v2", &working);
+    assert_each_key_required(&validator, "task-record.v2", &asking);
+    // A server that does not ask leaves every field of asking null; one that asks marks each
+    // task's handler, and keeps a snapshot for a gated command's alone.
+    let silent = working.clone();
+    assert_eq!(silent["handlerStarted"], Value::Null);
+    let ungated = edited(&working, |v| v["handlerStarted"] = json!(true));
+    assert_accepts(&validator, "an ungated task", &ungated);
+    // An unanswered question, and the gated task still working with its snapshot.
+    let unanswered = edited(&asking, |v| {
+        v["question"]["answered"] = json!(false);
+        v["answer"] = Value::Null;
+    });
+    assert_accepts(&validator, "unanswered", &unanswered);
+    let gated = edited(&working, |v| {
+        v["handlerStarted"] = json!(false);
+        v["inputSnapshot"] = asking["inputSnapshot"].clone();
+    });
+    assert_accepts(&validator, "a gated task at work", &gated);
+    // Its input stays until the row goes, however it ended.
+    for (label, finished) in [("completed", &done), ("failed", &failed)] {
+        let kept = edited(finished, |v| {
+            v["handlerStarted"] = json!(true);
+            v["inputSnapshot"] = asking["inputSnapshot"].clone();
+        });
+        assert_accepts(&validator, label, &kept);
+    }
+    for (label, message) in [
+        ("approval", "Waiting for approval of 'records-delete'"),
+        ("decision", "Waiting for decision on 'records-delete'"),
+    ] {
+        assert_accepts(
+            &validator,
+            label,
+            &with(&asking, "/statusMessage", json!(message)),
+        );
+    }
+    assert_refuses(
+        &validator,
+        "task-record.v2",
+        &[
+            with(&working, "/version", json!(1)),
+            with(&working, "/input", json!({})),
+            with(&working, "/token", json!("x")),
+            // A waiting message names a gate and a command, never input.
+            with(
+                &asking,
+                "/statusMessage",
+                json!("Waiting for confirmation of 'delete r-1 and r-2'"),
+            ),
+            with(
+                &asking,
+                "/statusMessage",
+                json!("Waiting for confirmation of 'records-delete' (r-1)"),
+            ),
+            // Only `input_required` holds a question, and it always does.
+            with(&working, "/question", asking["question"].clone()),
+            with(&asking, "/question", Value::Null),
+            with(&asking, "/handlerStarted", Value::Null),
+            with(&asking, "/lease", Value::Null),
+            with(&done, "/answer", asking["answer"].clone()),
+            // A question's key names its gate; its answer is an elicitation result.
+            with(&asking, "/question/key", json!("confirm-short")),
+            with(
+                &asking,
+                "/question/key",
+                json!("ask-Xq3c7Jd9Lm2Pz8Rt5Vw1YQ"),
+            ),
+            with(&asking, "/answer/response/action", json!("maybe")),
+            with(&asking, "/question/expiresAt", json!("tomorrow")),
+            // A task that never asks keeps nothing of asking.
+            with(&silent, "/inputSnapshot", json!({})),
+            with(&silent, "/approvalRefusal", json!(true)),
+            with(&failed, "/approvalRefusal", json!(true)),
+            with(&working, "/approvalRefusal", json!(true)),
+            with(&refusal, "/status", json!("failed")),
+        ],
+    );
+}
+
 // ── Usage event, version 1 (section 12.1) ──────────────────────────────────────────────────────
 
 #[test]

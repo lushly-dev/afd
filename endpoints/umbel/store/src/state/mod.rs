@@ -42,9 +42,9 @@ pub use person::{
     PersonDecisionFor, PersonStore, RenderPage, RenderedPage, SeenPage, VerifiedLogin,
 };
 pub use tasks::{
-    DEFAULT_TASK_RETENTION_MS, TASK_LOST_CODE, TaskAccessCheck, TaskClock, TaskCreateOutcome,
-    TaskLease, TaskLimits, TaskRecord, TaskRenewal, TaskStatus, TaskStore, TaskUpdate,
-    task_lost_result,
+    DEFAULT_TASK_RETENTION_MS, TASK_LOST_CODE, TaskAccessCheck, TaskAnswer, TaskClock,
+    TaskCreateOutcome, TaskInput, TaskLease, TaskLimits, TaskQuestion, TaskRecord, TaskRenewal,
+    TaskStatus, TaskStore, TaskUpdate, task_lost_result,
 };
 pub use usage::{DAY_MS, PURGE_BATCH, Readable, UsageCreation, UsagePage, UsageQuery, UsageStore};
 

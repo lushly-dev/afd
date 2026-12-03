@@ -115,6 +115,7 @@ fn sample_task(id: &str, owner: &str, now_ms: i64, lease_ms: i64) -> TaskRecord 
         }),
         result: None,
         error: None,
+        input: umbel_store::state::TaskInput::default(),
     }
 }
 
@@ -745,7 +746,9 @@ fn state_lookup_key_rotation_falls_back_to_prev_and_retires() {
             "owner-v1",
             &umbel_store::state::TaskUpdate::Completed {
                 result: completed_payload.clone(),
-                mutation_result: completed_payload,
+                mutation_result: completed_payload.clone(),
+                unstarted_result: completed_payload,
+                approval_refusal: false,
                 updated_ms: 1_500,
                 ttl_ms: None,
             },
@@ -1433,4 +1436,103 @@ fn usage_append_verifies_sealed_record_on_duplicate_and_conflict_paths() {
         .usage
         .append(std::slice::from_ref(&u3), 0, now_ms, 0)
         .expect("ON CONFLICT DO NOTHING path must accept authentic racing row");
+}
+
+/// `PgTaskStore` is a `tasks` 1.0 store: it says it keeps no input, refuses a new task that
+/// carries some, refuses the changes only asking sends, and keeps a message naming a command only
+/// when it names the task's own.
+#[test]
+fn pg_task_store_is_a_tasks_1_0_store_that_keeps_no_input() {
+    use umbel_store::state::{TaskAnswer, TaskInput, TaskQuestion, TaskUpdate};
+    let (_content_cluster, _keyring_cluster, _c_admin, _k_admin, _pg_kr, _ctx, stores) =
+        setup_state_env(StateClockMode::Caller);
+    let tasks = &stores.tasks;
+    assert!(!tasks.keeps_input());
+    let limits = TaskLimits {
+        max_per_owner: 10,
+        max_total: 100,
+    };
+    let mut asking = sample_task("task-asking-0000000000000", "owner-in", 1_000, 30_000);
+    asking.input = TaskInput {
+        handler_started: Some(false),
+        snapshot: Some(json!({ "space": "main" })),
+        ..TaskInput::default()
+    };
+    assert!(matches!(
+        tasks.create(&asking, limits, &|| 1_000),
+        Err(StateError::Invalid(_))
+    ));
+    let id = "task-plain-00000000000000";
+    assert_eq!(
+        tasks
+            .create(&sample_task(id, "owner-in", 1_000, 30_000), limits, &|| {
+                1_000
+            })
+            .expect("create plain task"),
+        TaskCreateOutcome::Created
+    );
+    let before = tasks.get(id, "owner-in", &|| 1_100, None).unwrap().unwrap();
+    for change in [
+        TaskUpdate::InputRequested {
+            question: TaskQuestion {
+                key: "k-1".into(),
+                expires_ms: 20_000,
+                answered: false,
+                body: json!({ "request": { "method": "elicitation/create" } }),
+            },
+            status_message: Some("Waiting for confirmation of 'sources-sync'".into()),
+            names: Some("sources-sync".into()),
+            updated_ms: 1_100,
+        },
+        TaskUpdate::InputAnswered {
+            answer: TaskAnswer {
+                key: "k-1".into(),
+                at_ms: 1_100,
+                response: json!({ "action": "accept" }),
+            },
+        },
+        TaskUpdate::Working { updated_ms: 1_100 },
+        TaskUpdate::HandlerStarted { updated_ms: 1_100 },
+    ] {
+        assert!(!tasks.update(id, "owner-in", &change, &|| 1_100).unwrap());
+    }
+    // A refused change writes nothing.
+    assert_eq!(
+        tasks.get(id, "owner-in", &|| 1_100, None).unwrap().unwrap(),
+        before
+    );
+    let progress = |message: &str, names: &str| TaskUpdate::Progress {
+        message: Some(message.to_owned()),
+        names: Some(names.to_owned()),
+        updated_ms: 1_200,
+    };
+    assert!(
+        tasks
+            .update(
+                id,
+                "owner-in",
+                &progress("Waiting for decision on 'other-run'", "other-run"),
+                &|| 1_200,
+            )
+            .unwrap()
+    );
+    let row = tasks.get(id, "owner-in", &|| 1_200, None).unwrap().unwrap();
+    assert_eq!(row.status_message, None);
+    assert_eq!(row.input, TaskInput::default());
+    assert!(
+        tasks
+            .update(
+                id,
+                "owner-in",
+                &progress("Waiting for decision on 'sources-sync'", "sources-sync"),
+                &|| 1_200,
+            )
+            .unwrap()
+    );
+    let row = tasks.get(id, "owner-in", &|| 1_200, None).unwrap().unwrap();
+    assert_eq!(
+        row.status_message.as_deref(),
+        Some("Waiting for decision on 'sources-sync'")
+    );
+    assert_eq!(row.status, TaskStatus::Working);
 }

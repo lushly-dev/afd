@@ -1,0 +1,538 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://afd.dev/umbel/schemas/task-record.v2.json",
+	"title": "Umbel task record, version 2",
+	"description": "One MCP task running one command, in state/shared/tasks.sqlite3 (phase 5 section 12.2, D127, D231; step 0e's amendments). It exists before CreateTaskResult is sent, and every tasks/* call compares its caller with owner, a mismatch answering as an unknown id. It holds no token or credentials, and no content: only commands whose results are counts and ids may be tasks (manifest version 5), and a result carrying dev.umbel/trust content fails the task. Version 2 is version 1 with what asking a person in a task keeps (AFD's tasks profile 1.1, D231): handlerStarted, the question and its first answer, approvalRefusal, and, for a gated task command alone (confirmPrompt, an approval, confirmationMode host-verified), inputSnapshot, a copy of its validated input, which AFD's checks on who may poll, answer or read a stored approval refusal read. Every other task holds no input. A task of a host that does not ask has handlerStarted null and holds none of them. status follows AFD's task states: working holds a lease and no outcome; input_required holds a lease, a question and no outcome; completed holds the command's CallToolResult, a failed CommandResult included (isError, as TASK_LOST, TASK_TOKEN_EXPIRED and TASK_SPACE_UNREADABLE are), a command's failure kept as its code, retryable and numeric or boolean details in the host's words (#3010); failed holds only the JSON-RPC internal error; cancelled holds neither. A finished task holds no question or answer; inputSnapshot never changes once the task is made and goes with the row. ttlMs is AFD's, past the starting token's exp: the token bounds the run, not the result, which its owner reads with any later token of the same principal until the TTL ends (#2506, D228); a row, its input included, is purged at the TTL with secure_delete.",
+	"type": "object",
+	"required": [
+		"version",
+		"id",
+		"owner",
+		"command",
+		"space",
+		"status",
+		"statusMessage",
+		"createdAt",
+		"lastUpdatedAt",
+		"ttlMs",
+		"pollIntervalMs",
+		"cancelRequested",
+		"lease",
+		"result",
+		"error",
+		"handlerStarted",
+		"inputSnapshot",
+		"question",
+		"answer",
+		"approvalRefusal"
+	],
+	"additionalProperties": false,
+	"properties": {
+		"version": {
+			"const": 2
+		},
+		"id": {
+			"description": "128 bits from the OS random source, unpadded lowercase RFC 4648 base32: 26 characters.",
+			"type": "string",
+			"pattern": "^[a-z2-7]{26}$"
+		},
+		"owner": {
+			"description": "Who started it: the effective principal and the actor, and with credentials the issuer alias and the client id; both null for a caller with no token (stdio).",
+			"type": "object",
+			"required": ["effectivePrincipal", "actor", "issuer", "clientId"],
+			"additionalProperties": false,
+			"properties": {
+				"effectivePrincipal": {
+					"type": "string",
+					"pattern": "^(human|agent|service|script):[^\\u0000-\\u001f\\u007f-\\u009f]{1,128}$"
+				},
+				"actor": {
+					"$ref": "#/$defs/actor"
+				},
+				"issuer": {
+					"oneOf": [
+						{
+							"type": "null"
+						},
+						{
+							"type": "string",
+							"pattern": "^[a-z][a-z0-9-]{0,62}$"
+						}
+					]
+				},
+				"clientId": {
+					"oneOf": [
+						{
+							"type": "null"
+						},
+						{
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 255,
+							"pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+						}
+					]
+				}
+			},
+			"oneOf": [
+				{
+					"properties": {
+						"issuer": {
+							"type": "null"
+						},
+						"clientId": {
+							"type": "null"
+						}
+					}
+				},
+				{
+					"properties": {
+						"issuer": {
+							"type": "string"
+						},
+						"clientId": {
+							"type": "string"
+						}
+					}
+				}
+			]
+		},
+		"command": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)+$"
+		},
+		"space": {
+			"description": "A task belongs to one space.",
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9-]{0,62}$"
+		},
+		"status": {
+			"enum": ["working", "input_required", "completed", "failed", "cancelled"]
+		},
+		"statusMessage": {
+			"description": "A phase name, or AFD's message naming the gate and the task's own command while the task asks or a relay waits; never content.",
+			"oneOf": [
+				{
+					"type": "null"
+				},
+				{
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,63}$"
+				},
+				{
+					"type": "string",
+					"maxLength": 160,
+					"pattern": "^Waiting for (confirmation of|approval of|decision on) '[a-z][a-z0-9]*(-[a-z][a-z0-9]*)+'$"
+				}
+			]
+		},
+		"createdAt": {
+			"type": "string",
+			"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+		},
+		"lastUpdatedAt": {
+			"type": "string",
+			"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+		},
+		"ttlMs": {
+			"description": "AFD's: the run budget and an hour while the task runs (7200000 by default), narrowed when it finishes to at most an hour after that, and never bounded by the starting token's exp: the token bounds the run, not the result (#2506, D228).",
+			"type": "integer",
+			"minimum": 1
+		},
+		"pollIntervalMs": {
+			"description": "Default 1000.",
+			"type": "integer",
+			"minimum": 1
+		},
+		"cancelRequested": {
+			"description": "Whether tasks/cancel asked to stop it; a runner checks it between batches.",
+			"type": "boolean"
+		},
+		"lease": {
+			"description": "The process running it and how long its lease lasts, while it is working or asks; one not renewed for 10 seconds means TASK_LOST.",
+			"oneOf": [
+				{
+					"type": "null"
+				},
+				{
+					"type": "object",
+					"required": ["process", "until"],
+					"additionalProperties": false,
+					"properties": {
+						"process": {
+							"type": "string",
+							"pattern": "^[A-Za-z0-9._:-]{1,128}$"
+						},
+						"until": {
+							"type": "string",
+							"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+						}
+					}
+				}
+			]
+		},
+		"result": {
+			"description": "A completed task's CallToolResult. A failure before the handler started (handlerStarted false: a gate's refusal, a stored approval refusal among them) says the command did not run and keeps only its code, whether it is retryable and a fixed details.reason.",
+			"oneOf": [
+				{
+					"type": "null"
+				},
+				{
+					"$ref": "#/$defs/callToolResult"
+				}
+			]
+		},
+		"error": {
+			"description": "A failed task's JSON-RPC error: only the internal error.",
+			"oneOf": [
+				{
+					"type": "null"
+				},
+				{
+					"type": "object",
+					"required": ["code", "message"],
+					"additionalProperties": false,
+					"properties": {
+						"code": {
+							"const": -32603
+						},
+						"message": {
+							"const": "Internal error"
+						}
+					}
+				}
+			]
+		},
+		"handlerStarted": {
+			"description": "Whether the runner passed the handler barrier: false until it did, null for a task whose host does not ask.",
+			"oneOf": [
+				{
+					"type": "null"
+				},
+				{
+					"type": "boolean"
+				}
+			]
+		},
+		"inputSnapshot": {
+			"description": "A gated task command's validated input (D231), null for every other task. Unchanged once the task is made, it goes with the row; never sent on the wire."
+		},
+		"question": {
+			"description": "The question outstanding (or just answered) while input_required. Only request goes on the wire, under inputRequests[key]; privateState stays here.",
+			"oneOf": [
+				{
+					"type": "null"
+				},
+				{
+					"type": "object",
+					"required": ["key", "request", "privateState", "expiresAt", "answered"],
+					"additionalProperties": false,
+					"properties": {
+						"key": {
+							"description": "The gate's name, a hyphen and at least 128 random bits, unpadded base64url.",
+							"type": "string",
+							"pattern": "^(confirm|approval|relay)-[A-Za-z0-9_-]{22,}$"
+						},
+						"request": {
+							"description": "The elicitation/create request asked.",
+							"type": "object"
+						},
+						"privateState": {
+							"oneOf": [
+								{
+									"type": "null"
+								},
+								{
+									"type": "object"
+								}
+							]
+						},
+						"expiresAt": {
+							"type": "string",
+							"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+						},
+						"answered": {
+							"type": "boolean"
+						}
+					}
+				}
+			]
+		},
+		"answer": {
+			"description": "The first answer recorded for the question, waiting for the runner. Never sent on the wire.",
+			"oneOf": [
+				{
+					"type": "null"
+				},
+				{
+					"type": "object",
+					"required": ["key", "response", "at"],
+					"additionalProperties": false,
+					"properties": {
+						"key": {
+							"type": "string",
+							"pattern": "^(confirm|approval|relay)-[A-Za-z0-9_-]{22,}$"
+						},
+						"response": {
+							"type": "object",
+							"required": ["action"],
+							"additionalProperties": false,
+							"properties": {
+								"action": {
+									"enum": ["accept", "decline", "cancel"]
+								},
+								"content": {
+									"type": "object"
+								}
+							}
+						},
+						"at": {
+							"type": "string",
+							"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+						}
+					}
+				}
+			]
+		},
+		"approvalRefusal": {
+			"description": "Whether the result is an approval step's refusal, shown only to a reader who passes the checks on inputSnapshot.",
+			"type": "boolean"
+		}
+	},
+	"allOf": [
+		{
+			"if": {
+				"properties": {
+					"status": {
+						"enum": ["working", "input_required"]
+					}
+				},
+				"required": ["status"]
+			},
+			"then": {
+				"properties": {
+					"lease": {
+						"type": "object"
+					},
+					"result": {
+						"type": "null"
+					},
+					"error": {
+						"type": "null"
+					}
+				}
+			},
+			"else": {
+				"properties": {
+					"lease": {
+						"type": "null"
+					}
+				}
+			}
+		},
+		{
+			"if": {
+				"properties": {
+					"status": {
+						"const": "completed"
+					}
+				},
+				"required": ["status"]
+			},
+			"then": {
+				"properties": {
+					"result": {
+						"type": "object"
+					},
+					"error": {
+						"type": "null"
+					}
+				}
+			}
+		},
+		{
+			"if": {
+				"properties": {
+					"status": {
+						"const": "failed"
+					}
+				},
+				"required": ["status"]
+			},
+			"then": {
+				"properties": {
+					"result": {
+						"type": "null"
+					},
+					"error": {
+						"type": "object"
+					}
+				}
+			}
+		},
+		{
+			"if": {
+				"properties": {
+					"status": {
+						"const": "cancelled"
+					}
+				},
+				"required": ["status"]
+			},
+			"then": {
+				"properties": {
+					"result": {
+						"type": "null"
+					},
+					"error": {
+						"type": "null"
+					}
+				}
+			}
+		},
+		{
+			"if": {
+				"properties": {
+					"status": {
+						"const": "input_required"
+					}
+				},
+				"required": ["status"]
+			},
+			"then": {
+				"properties": {
+					"question": {
+						"type": "object"
+					},
+					"handlerStarted": {
+						"type": "boolean"
+					}
+				}
+			},
+			"else": {
+				"properties": {
+					"question": {
+						"type": "null"
+					},
+					"answer": {
+						"type": "null"
+					}
+				}
+			}
+		},
+		{
+			"if": {
+				"properties": {
+					"handlerStarted": {
+						"type": "null"
+					}
+				},
+				"required": ["handlerStarted"]
+			},
+			"then": {
+				"properties": {
+					"inputSnapshot": {
+						"type": "null"
+					},
+					"question": {
+						"type": "null"
+					},
+					"answer": {
+						"type": "null"
+					},
+					"approvalRefusal": {
+						"const": false
+					}
+				}
+			}
+		},
+		{
+			"if": {
+				"properties": {
+					"approvalRefusal": {
+						"const": true
+					}
+				},
+				"required": ["approvalRefusal"]
+			},
+			"then": {
+				"properties": {
+					"status": {
+						"const": "completed"
+					}
+				}
+			}
+		}
+	],
+	"$defs": {
+		"actor": {
+			"description": "AFD's Actor; it follows AFD's contract version.",
+			"type": "object",
+			"required": ["kind"],
+			"additionalProperties": false,
+			"properties": {
+				"kind": {
+					"enum": ["human", "agent", "service", "script", "test"]
+				},
+				"id": {
+					"type": "string"
+				},
+				"label": {
+					"type": "string"
+				},
+				"onBehalfOf": {
+					"type": "string"
+				}
+			}
+		},
+		"callToolResult": {
+			"description": "The CallToolResult an inline call would return. Never content: dev.umbel/trust content in its metadata fails the task.",
+			"type": "object",
+			"required": ["content"],
+			"additionalProperties": false,
+			"properties": {
+				"resultType": {
+					"const": "complete"
+				},
+				"content": {
+					"type": "array",
+					"items": {
+						"type": "object"
+					}
+				},
+				"structuredContent": {
+					"type": "object",
+					"not": {
+						"properties": {
+							"metadata": {
+								"type": "object",
+								"properties": {
+									"dev.umbel/trust": {
+										"const": "content"
+									}
+								},
+								"required": ["dev.umbel/trust"]
+							}
+						},
+						"required": ["metadata"]
+					}
+				},
+				"isError": {
+					"type": "boolean"
+				},
+				"_meta": {
+					"type": "object",
+					"not": {
+						"type": "object",
+						"properties": {
+							"dev.umbel/trust": {
+								"const": "content"
+							}
+						},
+						"required": ["dev.umbel/trust"]
+					}
+				}
+			}
+		}
+	}
+}

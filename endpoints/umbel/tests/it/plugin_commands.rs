@@ -154,7 +154,6 @@ async fn workspace_show_lists_the_plugins_and_the_versions() {
         "memoryKeys",
         "capture",
         "bundle",
-        "task",
         "usage",
         "archive",
         "move",
@@ -162,6 +161,8 @@ async fn workspace_show_lists_the_plugins_and_the_versions() {
     ] {
         assert_eq!(shown["versions"][shape], 1, "{shape}");
     }
+    // D231: a task record keeps what asking a person in a task needs (version 2).
+    assert_eq!(shown["versions"]["task"], 2);
     // The Ideas host-review specification, section 3: person decision version 2.
     assert_eq!(shown["versions"]["person"], 2);
     assert_eq!(shown["versions"]["protocol"], 1);
