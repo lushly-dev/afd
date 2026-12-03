@@ -1208,6 +1208,40 @@ blockquote {
 	font-size: var(--t-code);
 }
 
+/* Each implementation's live version, stamped at deploy (scripts/stamp-site-versions.mjs). */
+.install-versions {
+	margin-top: var(--space-7);
+	padding-top: var(--space-3);
+	border-top: var(--rule-thin) solid color-mix(in srgb, var(--color-text) 25%, transparent);
+}
+
+.install-versions-label {
+	color: var(--muted);
+	font: var(--t-label) var(--mono);
+}
+
+.install-versions dl {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: var(--space-3) var(--space-5);
+	margin: var(--space-3) 0 0;
+}
+
+.install-versions dt {
+	font-size: var(--t-small);
+	font-weight: var(--weight-medium);
+}
+
+.install-versions dd {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--t-small);
+}
+
+.install-versions dd .mono {
+	color: var(--color-text);
+}
+
 .start-links {
 	margin-top: var(--space-5);
 }
@@ -1297,6 +1331,10 @@ blockquote {
 
 	.install-col + .install-col {
 		margin-top: var(--space-7);
+	}
+
+	.install-versions dl {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 
 	.recovery-layout {

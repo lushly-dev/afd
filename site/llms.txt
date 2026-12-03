@@ -28,6 +28,14 @@ The same repository holds the rest of the AFD family: Violet, FAST-AF, Specimen,
 - Rust: `cargo add afd`
 - C++: CMake `FetchContent` from `https://github.com/lushly-dev/afd.git` with `SOURCE_SUBDIR packages/cpp`, then link `afd::afd`. Use the published `GIT_TAG cpp-v0.3.0`.
 
+<!-- stamped:versions:start -->
+Current releases, read from each registry when afd.dev was last deployed:
+- TypeScript: `@lushly-dev/afd-core` 3.0.0 on npm (its release group of nine `@lushly-dev/*` packages shares one version)
+- Python: `afd` 0.14.0 on PyPI
+- Rust: `afd` 0.3.0 on crates.io
+- C++: git tag `cpp-v0.3.0`
+<!-- stamped:versions:end -->
+
 ## Minimal command (TypeScript)
 
 ```ts
@@ -72,7 +80,7 @@ Full walkthrough: [5-minute quickstart](https://github.com/lushly-dev/afd#quicks
 The repo ships agent skills (SKILL.md format, read by Claude Code, Codex and others): afd, afd-typescript, afd-python, afd-rust, afd-cpp, afd-auth, afd-directclient. Add one to a project with:
 
 ```bash
-npx degit "lushly-dev/afd/.claude/skills/afd#@lushly-dev/afd-core@2.5.0" .claude/skills/afd
+npx degit "lushly-dev/afd/.claude/skills/afd#@lushly-dev/afd-core@3.0.0" .claude/skills/afd
 ```
 
 The `#` part pins the skill to a release tag; use the newest `@lushly-dev/afd-core@<version>` tag. Without it, degit copies whatever `main` holds.

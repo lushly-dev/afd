@@ -39,6 +39,7 @@ export const testFiles = [
 	'scripts/health-history.test.mjs',
 	'scripts/measures-producers.test.mjs',
 	'scripts/check-versions.test.mjs',
+	'scripts/stamp-site-versions.test.mjs',
 	'scripts/repository-contract.test.mjs',
 	'scripts/check-boundaries.test.mjs',
 	'scripts/check-kernel-domains.test.mjs',
