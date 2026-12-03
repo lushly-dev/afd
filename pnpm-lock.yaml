@@ -1339,6 +1339,9 @@ importers:
         specifier: workspace:^
         version: link:../../integrations/specimen-afd
     devDependencies:
+      '@lushly-dev/afd-testing':
+        specifier: workspace:^
+        version: link:../../packages/testing
       '@lushly-dev/specimen-cli':
         specifier: workspace:^
         version: link:../specimen-cli

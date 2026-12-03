@@ -340,6 +340,7 @@ export const WORKFLOW_GRAPH = {
 			'afdCore',
 			'afdServer',
 			'afdTesting',
+			'rust',
 			'pnpmLock',
 			'cargoConfig',
 			'playwrightAction',
@@ -351,6 +352,13 @@ export const WORKFLOW_GRAPH = {
 			'tests/consumers/specimen/**',
 			'tests/consumers/pnpm.mjs',
 			'scripts/release/exec-tool.mjs',
+			// The Patterns scenarios run Specimen's server and Umbel's components plugin together (#3896).
+			// The job's own gate leaves out Umbel's docs.
+			'endpoints/specimen-server/**',
+			'endpoints/umbel/**',
+			'docs/features/complete/patterns/scenarios/**',
+			'scripts/umbel-components.mjs',
+			'scripts/cargo-target.mjs',
 		],
 	},
 	'umbel-release-build.yml': {

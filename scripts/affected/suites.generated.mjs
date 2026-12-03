@@ -190,6 +190,43 @@ export const SUITES = [
 			{
 				"gate": "hosts",
 				"run": "pnpm -F @lushly-dev/specimen build:host && pnpm -F @lushly-dev/specimen stage:host"
+			},
+			{
+				"gate": "patterns",
+				"run": "pnpm -F \"@lushly-dev/specimen-server...\" build",
+				"origin": {
+					"job": "Patterns scenarios (Specimen and Umbel)",
+					"leg": "Patterns scenarios (Specimen and Umbel)",
+					"step": "pnpm -F \"@lushly-dev/specimen-server...\" build"
+				}
+			},
+			{
+				"gate": "patterns",
+				"run": "pnpm -F @lushly-dev/specimen build:host",
+				"origin": {
+					"job": "Patterns scenarios (Specimen and Umbel)",
+					"leg": "Patterns scenarios (Specimen and Umbel)",
+					"step": "Native host release build"
+				}
+			},
+			{
+				"gate": "patterns",
+				"cwd": "endpoints/umbel",
+				"run": "cargo build --locked -p umbel-first-party --bin umbel-first-party",
+				"origin": {
+					"job": "Patterns scenarios (Specimen and Umbel)",
+					"leg": "Patterns scenarios (Specimen and Umbel)",
+					"step": "Build umbel-first-party"
+				}
+			},
+			{
+				"gate": "patterns",
+				"run": "pnpm -F @lushly-dev/specimen-server test:scenarios",
+				"origin": {
+					"job": "Patterns scenarios (Specimen and Umbel)",
+					"leg": "Patterns scenarios (Specimen and Umbel)",
+					"step": "The ten Patterns scenarios"
+				}
 			}
 		]
 	},

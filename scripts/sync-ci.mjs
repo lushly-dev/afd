@@ -115,6 +115,7 @@ const SUITE_CONFIG = [
 			requireGate(wf, 'stories');
 			requireGate(wf, 'host');
 			requireGate(wf, 'hosts');
+			requireGate(wf, 'patterns');
 			requireStepRun(wf, 'browser-and-consumers', 'test:browser');
 			requireStepRun(wf, 'stories', 'test:stories');
 			requireStepRun(wf, 'host-packages', 'build:host');
@@ -128,6 +129,18 @@ const SUITE_CONFIG = [
 					gate: 'hosts',
 					run: 'pnpm -F @lushly-dev/specimen build:host && pnpm -F @lushly-dev/specimen stage:host',
 				},
+				...[
+					(step) => step.run.includes('specimen-server..." build'),
+					(step) => step.run.includes('build:host'),
+					(step) => step.run.startsWith('cargo build'),
+					(step) => step.run.includes('test:scenarios'),
+				].map((find) => {
+					const step = findStep(wf, 'patterns', find);
+					return local(step, {
+						gate: 'patterns',
+						...(step.workingDirectory ? { cwd: step.workingDirectory } : {}),
+					});
+				}),
 			];
 		},
 	},

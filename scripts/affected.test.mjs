@@ -1228,6 +1228,33 @@ test('stepExecution launches Windows bash steps directly via resolved non-WSL ba
 	);
 });
 
+test("specimen.yml's patterns gate opens for what the scenarios' two servers are built from", () => {
+	const repoRoot = dirname(import.meta.dirname);
+	const suite = SUITES.find((entry) => entry.workflow === 'specimen.yml');
+	const trigger = readSuiteTrigger(repoRoot, suite);
+	const opens = (file) => {
+		const scope = resolveScope({ root: repoRoot, files: [file], git: () => '' });
+		return (
+			workflowTrigger(scope, trigger).run &&
+			planSuites(scope, { root: repoRoot, suites: [suite] }).some(
+				(entry) => entry.step.gate === 'patterns' && entry.step.run.includes('test:scenarios')
+			)
+		);
+	};
+	for (const file of [
+		'endpoints/umbel/plugins/components/src/copies.rs',
+		'endpoints/umbel/scan/src/lib.rs',
+		'endpoints/umbel/sdk/src/lib.rs',
+		'endpoints/umbel/Cargo.lock',
+		'packages/rust/src/lib.rs',
+		'packages/server/src/server.ts',
+		'foundations/specimen/src/pattern-save.ts',
+		'docs/features/complete/patterns/scenarios/01-find-by-need.scenario.yaml',
+	])
+		assert.equal(opens(file), true, file);
+	assert.equal(opens('endpoints/umbel/docs/STATUS.md'), false);
+});
+
 test('loam-plugins.yml violet gate opens on transitive workspace dependency changes and declares specimen tools', () => {
 	const repoRoot = dirname(import.meta.dirname);
 	const suite = SUITES.find((entry) => entry.workflow === 'loam-plugins.yml');
