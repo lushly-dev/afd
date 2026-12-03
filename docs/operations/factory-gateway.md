@@ -8,26 +8,46 @@ topic tells a caller how to use it. What is built and what is not is in the
 
 ## What runs where
 
-| | |
-|---|---|
-| Host | The always-on Mac (macOS), reached over the tailnet at the address in its `listen` file. Callers find it in `FACTORY_GATEWAY_URL` ([Where callers keep the address](#where-callers-keep-the-address)) |
-| GitHub App | `lushly-factory-gateway`, installed on `lushly-dev` and limited to `lushly-dev/afd` and `lushly-dev/lushly`. Its writes appear as `lushly-factory-gateway[bot]` |
-| Service | The launch daemon `dev.lushly.factory-gateway`, which runs `factory-gateway-admin serve` and is set to start at boot ([Restart and boot](#restart-and-boot)) |
-| Account | `_factorygw` (user and group 450): hidden, no login shell, no home |
-| Code | `/Library/FactoryGateway/app`, a link to the release that runs, in `/Library/FactoryGateway/releases`. Each release is named for its commit and the time it was built, and holds the source (`src`), its own Python (`python`), the environment (`venv`) and `REVISION`, the commit of `main` it was built from. All of it is owned by root so the service cannot change what it runs. `app.last-good` links to the last release that answered after an install, and `.install.lock` is held while one runs |
-| State | `/Library/FactoryGateway/data`, the service's alone: `state.json`, the journal, `tokens.json`, uploads and one bare mirror per repository |
-| Configuration | `/Library/FactoryGateway/etc/gateway.json` (root's, readable by the service); `app.pem`, the App's private key (the service's, mode 0600; the gateway refuses to start if anyone else can read it); and `listen`, the address and port the daemon binds (root's, writable by root alone) |
-| Log | `/Library/FactoryGateway/log/gateway.log`, readable by the service only: `sudo tail` it |
+The gateway runs on one host. It has run on the always-on Mac (macOS, launchd) since G0, and can
+run on the Linux lane host (Ubuntu 24.04, systemd) with the same guarantees;
+[Move the gateway to the Linux host](#move-the-gateway-to-the-linux-host) is how it moves. Every
+procedure below gives both.
+
+| | macOS | Linux |
+|---|---|---|
+| Host | The always-on Mac, reached over the tailnet at the address in its `listen` file | The Linux lane host, the same way |
+| GitHub App | `lushly-factory-gateway`, installed on `lushly-dev` and limited to `lushly-dev/afd` and `lushly-dev/lushly`. Its writes appear as `lushly-factory-gateway[bot]` | The same App |
+| Service | The launch daemon `dev.lushly.factory-gateway`, which runs `factory-gateway-admin serve` and is set to start at boot | The systemd unit `factory-gateway.service`, the same command, enabled at boot and run with systemd's sandboxing ([Restart and boot](#restart-and-boot)) |
+| Account | `_factorygw` (user and group 450): hidden, no login shell, no home | `factorygw`, a system user and group (`useradd --system`): shell `/usr/sbin/nologin`, home `/nonexistent`, no other member |
+| Code | `/Library/FactoryGateway/app`, a link to the release that runs, in `/Library/FactoryGateway/releases` | `/opt/factory-gateway/app`, a link into `/opt/factory-gateway/releases` |
+| State | `/Library/FactoryGateway/data`, the service's alone | `/var/lib/factory-gateway`, the service's alone (0700), the only path the unit may write |
+| Configuration | `/Library/FactoryGateway/etc`: `gateway.json`, `app.pem`, `listen` | `/etc/factory-gateway`: the same three files, with the same owners and modes |
+| Log | `/Library/FactoryGateway/log/gateway.log`, readable by the service only: `sudo tail` it | The journal: `journalctl -u factory-gateway`, readable by root and the `adm` and `systemd-journal` groups. The gateway logs no tokens or keys |
+
+On both, each release is named for its commit and the time it was built, and holds the source
+(`src`), its own Python (`python`), the environment (`venv`) and `REVISION`, the commit of
+`main` it was built from. All of it is owned by root so the service cannot change what it runs.
+`app.last-good` links to the last release that answered after an install, and `.install.lock`
+is held while one runs. The state is `state.json`, the journal, `tokens.json`, uploads and one
+bare mirror per repository; its paths are relative, so the directory moves whole between hosts.
+`gateway.json` is root's, readable by the service; `app.pem`, the App's private key, is the
+service's at mode 0600 (the gateway refuses to start if anyone else can read it); `listen`, the
+address and port the service binds, is root's and writable by root alone.
 
 The files beside this page are what is installed:
-[`install.sh`](factory-gateway/install.sh),
-[`reconfigure.sh`](factory-gateway/reconfigure.sh),
-[the launch daemon](factory-gateway/dev.lushly.factory-gateway.plist) and
-[an example configuration](factory-gateway/gateway.example.json).
 
-Run the commands on this page from the root of an AFD checkout on the gateway host. The two scripts run
+| | macOS | Linux |
+|---|---|---|
+| Install or update | [`install.sh`](factory-gateway/install.sh) | [`install-linux.sh`](factory-gateway/install-linux.sh) |
+| Change the configuration | [`reconfigure.sh`](factory-gateway/reconfigure.sh) | [`reconfigure-linux.sh`](factory-gateway/reconfigure-linux.sh) |
+| The service | [the launch daemon](factory-gateway/dev.lushly.factory-gateway.plist) | [the unit](factory-gateway/factory-gateway.service) |
+| Take another host's data | | [`import-data-linux.sh`](factory-gateway/import-data-linux.sh) |
+
+Both use [the example configuration](factory-gateway/gateway.example.json).
+
+Run the commands on this page from the root of an AFD checkout on the gateway host. The scripts run
 as root and trust the account that stages them: root runs the staged `uv` and installs the
-staged launch daemon. So each procedure takes the scripts from `origin/main`, never from a
+staged service definition. So each procedure takes the scripts from `origin/main`, never from a
 branch, and installs straight after staging.
 
 ## Check it
@@ -54,12 +74,20 @@ printf 'Authorization: Bearer %s\n' "$(cat ~/.config/factory-gateway/owner.token
 The header goes in on standard input so the token is never an argument another process can
 read.
 
-On the gateway host itself:
+On the gateway host itself, macOS:
 
 ```bash
 cat /Library/FactoryGateway/app/REVISION                    # the commit it runs
 launchctl print system/dev.lushly.factory-gateway | grep -E 'state|pid|last exit'
 sudo tail -30 /Library/FactoryGateway/log/gateway.log
+```
+
+Linux:
+
+```bash
+cat /opt/factory-gateway/app/REVISION                       # the commit it runs
+systemctl status factory-gateway --no-pager                 # state, pid, last exit
+journalctl -u factory-gateway -n 30 --no-pager
 ```
 
 At startup the gateway fetches each repository's `main` into its mirror. It logs
@@ -73,7 +101,8 @@ to run without it. This repository does not name the address. Read it once on th
 where `etc/listen` holds `<address> <port>`:
 
 ```bash
-sudo cat /Library/FactoryGateway/etc/listen   # <address> <port>
+sudo cat /Library/FactoryGateway/etc/listen   # macOS: <address> <port>
+sudo cat /etc/factory-gateway/listen          # Linux
 ```
 
 The URL is `http://<address>:<port>`, with an IPv6 address in brackets
@@ -82,12 +111,22 @@ brackets as a pattern and stops.
 
 Then keep it on each calling machine, outside any checkout:
 
-- **macOS or Linux:** an `export FACTORY_GATEWAY_URL='http://<address>:<port>'` line in
+- **macOS or Linux shells:** an `export FACTORY_GATEWAY_URL='http://<address>:<port>'` line in
   `~/.zshenv` (for bash, in both `~/.bashrc` and `~/.profile`). zsh reads `~/.zshenv` for every
-  shell, login or not, so an agent's `zsh -c` commands see it too. An app started from the Dock
-  or Finder inherits launchd's environment, not a shell's; run
-  `launchctl setenv FACTORY_GATEWAY_URL '<url>'` after each login for such an app, or start it
-  from a terminal.
+  shell, login or not, so an agent's `zsh -c` commands see it too.
+- **macOS apps:** an app started from the Dock or Finder inherits launchd's environment, not a
+  shell's; run `launchctl setenv FACTORY_GATEWAY_URL '<url>'` after each login for such an app,
+  or start it from a terminal.
+- **Linux services:** a systemd unit starts no shell, so give it the URL in a file its
+  `[Service]` section names, which holds `FACTORY_GATEWAY_URL=http://<address>:<port>` (no
+  `export`, no quotes). systemd does not expand `~`, and in a system unit `%h` is root's home
+  whatever `User=` says, so the line takes an absolute path: the lane's unit on the Linux lane
+  host, which is the owner's and not in this repository, carries
+  `EnvironmentFile=/home/<owner>/.config/factory-gateway/lane.env`. After changing the file,
+  restart the service, the lane with `sudo systemctl restart afd-lane` when it is idle. A user
+  service (`systemctl --user`) and an app the desktop session starts read
+  `~/.config/environment.d/*.conf` in the same form, from the next login (or
+  `systemctl --user set-environment FACTORY_GATEWAY_URL=<url>` for the running session).
 - **Windows:** a user environment variable, set once from PowerShell with
   `[Environment]::SetEnvironmentVariable('FACTORY_GATEWAY_URL', 'http://<address>:<port>', 'User')`.
   Programs started after that see it.
@@ -126,11 +165,19 @@ for the lane (G4) closes that. The gateway keeps a digest of each token, never t
 
 The owner's token was written at install to `~/.config/factory-gateway/owner.token` on the gateway
 host, mode 0600. Issue any other token there, straight into a file only its user can read, so it
-is never printed:
+is never printed. The commands below name the service account, the release's tools and the data
+by three variables; set them for the host first:
 
 ```bash
-sudo -u _factorygw /Library/FactoryGateway/app/venv/bin/factory-gateway-admin token issue \
-  --data /Library/FactoryGateway/data --route lane --kind service --actor "lane@$(hostname -s)" \
+# macOS
+SVC=_factorygw GW=/Library/FactoryGateway/app/venv/bin DATA=/Library/FactoryGateway/data
+# Linux
+SVC=factorygw GW=/opt/factory-gateway/app/venv/bin DATA=/var/lib/factory-gateway
+```
+
+```bash
+sudo -u $SVC $GW/factory-gateway-admin token issue \
+  --data $DATA --route lane --kind service --actor "lane@$(hostname -s)" \
   --label "the lane on $(hostname -s)" |
   (umask 077; python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")' \
     > ~/.config/factory-gateway/lane.token)
@@ -148,14 +195,13 @@ When `lane-start` launches the detached `botcore_factory.lane_main` process from
 `drainPendingHost` for the foreman's `lane-host-set`.
 
 ```bash
-sudo -u _factorygw /Library/FactoryGateway/app/venv/bin/factory-gateway-admin token list \
-  --data /Library/FactoryGateway/data
-sudo -u _factorygw /Library/FactoryGateway/app/venv/bin/factory-gateway-admin token revoke \
-  --data /Library/FactoryGateway/data <token id>
+sudo -u $SVC $GW/factory-gateway-admin token list --data $DATA
+sudo -u $SVC $GW/factory-gateway-admin token revoke --data $DATA <token id>
 ```
 
 A revoked token is refused from the gateway's next call; no restart is needed for a new or a
-revoked token.
+revoked token. To rotate one, issue its replacement into a new file as above, move that file
+over the caller's, then revoke the old token by the id `token list` shows for its label.
 
 ## Enable MCP on a machine
 
@@ -293,7 +339,7 @@ in them. [The example](factory-gateway/gateway.example.json) shows the fields in
 | `laneStaleMinutes` | Minutes after its last `lane-heartbeat` that a repository's lane reads as not running in `gateway-status`; 5 when left out |
 | `cache.graphqlSeconds` | Seconds callers share one read of a repository's issues or pull requests (behind `claim-list`, `gateway-audit` and `gateway-wait`); 15 when left out, 0 to read GitHub every time. A write through the gateway clears it at once |
 
-To change it, copy the installed file, edit the copy and install it:
+To change it, copy the installed file, edit the copy and install it. On macOS:
 
 ```bash
 CONFIG=$(mktemp -d)
@@ -304,10 +350,23 @@ sudo cat /Library/FactoryGateway/etc/gateway.json > "$CONFIG/gateway.json"
 sudo bash "$CONFIG/reconfigure.sh" "$CONFIG"
 ```
 
+On Linux, the same with the Linux script and path:
+
+```bash
+CONFIG=$(mktemp -d)
+git fetch origin main
+git show origin/main:docs/operations/factory-gateway/reconfigure-linux.sh > "$CONFIG/reconfigure-linux.sh"
+sudo cat /etc/factory-gateway/gateway.json > "$CONFIG/gateway.json"
+# edit "$CONFIG/gateway.json"
+sudo bash "$CONFIG/reconfigure-linux.sh" "$CONFIG"
+```
+
 The script refuses a file the gateway would not load, naming what is wrong, before anything
-changes. Otherwise it keeps the replaced file as `gateway.json.prev` beside the new one,
-restarts the daemon and prints its state, the end of its log and each mirror's `main`. To go
-back, install `gateway.json.prev` the same way.
+changes, and refuses to restart a service whose installed definition (the plist, or the unit)
+no longer binds what `etc/listen` says. Otherwise it keeps the replaced file as
+`gateway.json.prev` beside the new one, restarts the service and prints its state, the end of
+its log (the journal, on Linux) and each mirror's `main`. To go back, install
+`gateway.json.prev` the same way.
 
 ## Update the code
 
@@ -320,10 +379,17 @@ FILES=origin/main:docs/operations/factory-gateway
 git fetch origin main
 git archive -o "$STAGE/src.tar" origin/main python endpoints/botcore
 git rev-parse --short origin/main > "$STAGE/src.rev"
+cp "$(command -v uv)" "$STAGE/uv"
+# macOS
 git show $FILES/install.sh > "$STAGE/install.sh"
 git show $FILES/dev.lushly.factory-gateway.plist > "$STAGE/dev.lushly.factory-gateway.plist"
-cp "$(command -v uv)" "$STAGE/uv"
+# Linux
+git show $FILES/install-linux.sh > "$STAGE/install-linux.sh"
+git show $FILES/factory-gateway.service > "$STAGE/factory-gateway.service"
 ```
+
+On Linux, `uv` must be on `PATH` for `command -v` (a non-interactive shell may need
+`bash -lc`); the staged copy is what root runs.
 
 Then install it as root. The new code is built beside the running one, which keeps serving. The
 daemon is down only for its restart, in which callers see `GATEWAY_UNAVAILABLE` and retry: seconds
@@ -331,7 +397,8 @@ when its mirrors are current, minutes on a first start, which fetches each repos
 before it listens.
 
 ```bash
-sudo bash "$STAGE/install.sh" "$STAGE"
+sudo bash "$STAGE/install.sh" "$STAGE"         # macOS
+sudo bash "$STAGE/install-linux.sh" "$STAGE"   # Linux
 ```
 
 The script installs what is staged and keeps the rest: with no key file passed and no
@@ -351,6 +418,18 @@ release and ends with the old code still running; a first install has by then cr
 account and the directories. One install runs at a time: a run that finds `.install.lock` held
 ends, and one killed with `kill -9` leaves it for you to remove.
 
+On Linux the staged unit is checked the same way: it carries the placeholders as ExecStart's
+`--address` and `--port` values, it must run as `factorygw`, and `systemd-analyze verify` must
+accept it (checked with the new release's path in place of `app`). `setfacl -b` clears an
+access control list there. The account check refuses a `factorygw` that has a login shell or a
+home directory, is in other groups or has a password that is not locked, is not a system
+account, shares its user or group ID, or has other members in its group. With no key file
+passed, the installed `app.pem` must already be `factorygw`'s at mode 600 or 400, as the gateway
+needs, or the run ends before the stop. An `owner.token` that this
+gateway's tokens do not open (one copied from the Mac, say) is kept as `owner.token.prev` and
+a new one issued. The build compiles the release's bytecode, since the sandboxed service
+cannot write in it.
+
 Only then does it stop the daemon, switch `app` to the new release, install what was staged
 and start the daemon again. The switch counts once the daemon's address answers HTTP. The script
 waits up to 15 minutes while launchd shows the daemon running, and ends sooner once launchd shows
@@ -359,6 +438,11 @@ again). It then keeps the new release, the last one that answered before it and 
 pointed at, and removes the rest. A run that fails before the switch removes its own release.
 One that fails after it leaves its release, which a later run that succeeds removes once `app`
 no longer points at it.
+
+On Linux, `systemctl enable` sets it to start at boot. The start counts only when the refusal
+(HTTP 401) comes from a socket the service's own process holds (`ss`), so another listener on
+the port cannot pass for it, and the wait ends sooner once systemd shows the service not
+active for 10 seconds, restarted, or running under another process.
 
 If the daemon does not answer or does not start, the script prints its state, the end of its
 log and the command that goes back, and ends as a failure. Going back is a switch to the release
@@ -373,20 +457,31 @@ sudo launchctl kickstart -k system/dev.lushly.factory-gateway 2>/dev/null ||
   sudo launchctl bootstrap system /Library/LaunchDaemons/dev.lushly.factory-gateway.plist
 ```
 
+On Linux:
+
+```bash
+ls /opt/factory-gateway/releases
+GOOD=/opt/factory-gateway/releases/<the release>
+sudo ln -sfn "$GOOD" /opt/factory-gateway/app && sudo ln -sfn "$GOOD" /opt/factory-gateway/app.last-good
+sudo systemctl daemon-reload && sudo systemctl restart factory-gateway
+```
+
 Files the failed run installed stay installed. `etc/gateway.json.prev` and the launch daemon's
 `.prev` are the ones the last good release ran with, since a run after a failed one does not
 replace them (`reconfigure.sh` also writes `gateway.json.prev`, with the file it
 replaced): [Change the configuration](#change-the-configuration) puts the configuration
 back. For the launch daemon, `bootout` the service, copy the `.prev` over the plist and
-`bootstrap` it. A replaced key has no copy. The first update from an install before releases
+`bootstrap` it. On Linux the unit's copy is
+`/etc/systemd/system/factory-gateway.service.prev`: copy it over the unit, then `daemon-reload`
+and `restart`. A replaced key has no copy. The first update from an install before releases
 moves the old `app` aside as `app.legacy` and removes it once the new release answers; until
 then, going back is
 `sudo rm /Library/FactoryGateway/app && sudo mv /Library/FactoryGateway/app.legacy /Library/FactoryGateway/app`,
 then the same start.
 
-The launch daemon in the repository names no address. The host's is in
-`/Library/FactoryGateway/etc/listen`; if it changes, edit that file as root and run an update
-that stages the launch daemon. An edited copy of the installed plist is replaced by the next
+The launch daemon and the unit in the repository name no address. The host's is in
+`etc/listen`; if it changes, edit that file as root and run an update that stages the launch
+daemon (or the unit). An edited copy of the installed plist is replaced by the next
 update that stages it, and `reconfigure.sh` refuses to restart one that no longer binds what
 `etc/listen` says.
 
@@ -408,7 +503,7 @@ echo "address '$ADDRESS', port '$PORT'"
 It prints what it read and writes nothing when either is empty.
 
 `reconfigure.sh` needs a release from after `etc/listen`, so this update comes before the next
-configuration change.
+configuration change. A Linux install has had `etc/listen` from its first run.
 
 ## Install from nothing
 
@@ -430,9 +525,9 @@ configuration change.
    `"$STAGE/gateway.json"` and fill in the owner, his commit addresses and the App's two IDs.
    `git log --format=%ae | sort -u` in each repository lists every author's address: keep only
    the owner's own.
-5. **The address.** The launch daemon binds one address, the host's on the tailnet
+5. **The address.** The service binds one address, the host's on the tailnet
    (`tailscale ip -4`, or the Tailscale app), and a port (8787 unless something else holds it).
-   Write them as root, in one line, to a file only root can write:
+   Write them as root, in one line, to a file only root can write. On macOS:
 
    ```bash
    sudo mkdir -p /Library/FactoryGateway/etc
@@ -441,17 +536,27 @@ configuration change.
    sudo chmod -N /Library/FactoryGateway/etc/listen
    ```
 
-   The install refuses to go on without it. The staged plist carries placeholders, never the
-   address.
+   On Linux:
+
+   ```bash
+   sudo install -d -m 0755 /etc/factory-gateway
+   printf '%s 8787\n' "$(tailscale ip -4)" | sudo tee /etc/factory-gateway/listen >/dev/null
+   sudo chmod 0644 /etc/factory-gateway/listen
+   sudo setfacl -b /etc/factory-gateway/listen
+   ```
+
+   The install refuses to go on without it. The staged plist and unit carry placeholders, never
+   the address.
 6. **Install** once, from the same staging directory, with the key file as the second argument:
 
    ```bash
-   sudo bash "$STAGE/install.sh" "$STAGE" ~/Downloads/<the key>.pem
+   sudo bash "$STAGE/install.sh" "$STAGE" ~/Downloads/<the key>.pem         # macOS
+   sudo bash "$STAGE/install-linux.sh" "$STAGE" ~/Downloads/<the key>.pem   # Linux
    ```
 
    The script creates the account, builds the code, checks the configuration, the key and
-   the launch daemon, has the owner's account write the owner's token, then installs them
-   and starts the daemon. Its first start fetches each repository's history before it
+   the service definition, has the owner's account write the owner's token, then installs them
+   and starts the service. Its first start fetches each repository's history before it
    answers. It refuses
    to go on if another account holds the service's ID or sits in its group. Delete the
    downloaded key afterwards.
@@ -459,21 +564,142 @@ configuration change.
 ## Replace the App's key
 
 Generate a second key under Credentials, then Key pairs (an App may hold several). Stage as in
-[Update the code](#update-the-code), run `install.sh` with the new file as its second argument,
+[Update the code](#update-the-code), run `install.sh` (`install-linux.sh` on Linux) with the new
+file as its second argument,
 and confirm `gateway-status` answers with a fresh `ages.appKey`. Then
 delete the old key on the same page and the downloaded file. Do the same at once if the key may
 have left the host: the old key works until GitHub deletes it.
 
+## Move the gateway to the Linux host
+
+The owner's step: it moves the gateway's data and needs the App's key on the new host. Claims
+cannot be lost on the way: GitHub holds them and the gateway rebuilds them from its claim
+comments on every read ([scenario 10](../features/active/factory-gateway/scenarios/10-restart-without-losing-a-claim.scenario.yaml)).
+The data directory carries the rest (`state.json` with uploads, review records, lanes and
+verifications; the journal; `tokens.json`; the mirrors, with the commits of uploads not yet
+pushed), so callers keep their tokens and the journal continues where it stopped. Callers see
+`GATEWAY_UNAVAILABLE` from the Mac's stop to the Linux start, a few minutes. Pick a time when
+the lane is idle and no session is pushing.
+
+`<linux host>` and `<mac>` below are the two machines' SSH names on the tailnet; run each block
+on the machine its heading names, from an AFD checkout where it stages.
+
+**Before the cut-over (the Mac keeps serving)**
+
+1. **Linux host: the address.** With Tailscale up, write `/etc/factory-gateway/listen` as in
+   [Install from nothing](#install-from-nothing), step 5 (Linux).
+2. **Mac: the configuration**, which holds no secret, to the Linux host:
+
+   ```bash
+   sudo cat /Library/FactoryGateway/etc/gateway.json | ssh <linux host> 'umask 077; cat > ~/gateway.json'
+   ```
+
+3. **The key.** Generate a second key for the App (Credentials, then Key pairs) and put the
+   download on the Linux host only, so no key the running gateway uses leaves the Mac; the Mac's
+   key is deleted at the end. Moving the Mac's key instead also works, over SSH and never
+   printed: `sudo cat /Library/FactoryGateway/etc/app.pem | ssh <linux host> 'umask 077; cat > ~/app.pem'`;
+   then replace it afterwards ([Replace the App's key](#replace-the-apps-key)), since it has
+   left its host.
+4. **Linux host: install.** Stage as in [Update the code](#update-the-code) (the Linux lines),
+   with the configuration, then install with the key:
+
+   ```bash
+   cp ~/gateway.json "$STAGE/gateway.json"
+   sudo bash "$STAGE/install-linux.sh" "$STAGE" ~/<the key>.pem
+   ```
+
+   It starts a second gateway with empty data, which fetches the mirrors from GitHub and
+   answers. [Check it](#check-it) on the Linux host with the owner's token it wrote and
+   `FACTORY_GATEWAY_URL` set to the Linux address: `gateway-status` as
+   `lushly-factory-gateway[bot]` proves the key, the App, the unit and the address. No caller
+   knows that address or holds a token for it yet. Delete the downloaded key, then keep the new
+   gateway off until the cut-over, at boot too: `sudo systemctl disable --now factory-gateway`.
+5. **Mac: what to compare.** With the owner's token and the Mac's address, save
+   `factory-gateway call claim-list '{"repo":"lushly-dev/afd"}'` and the same for
+   `lushly-dev/lushly`.
+
+**The cut-over**
+
+6. **Mac: stop the gateway for good.** `bootout` stops it until the next boot; moving the plist
+   out of `/Library/LaunchDaemons` keeps a restart of the Mac from starting a second gateway:
+
+   ```bash
+   sudo launchctl bootout system/dev.lushly.factory-gateway
+   sudo mv /Library/LaunchDaemons/dev.lushly.factory-gateway.plist /Library/FactoryGateway/dev.lushly.factory-gateway.plist.off
+   ```
+
+7. **Mac: the data, to the Linux host**, without macOS's extended attributes:
+
+   ```bash
+   sudo tar --no-mac-metadata --no-xattrs -C /Library/FactoryGateway/data -cf - . |
+     ssh <linux host> 'umask 077; cat > ~/factory-gateway-data.tar'
+   ```
+
+8. **Linux host: take the data**, with the script from `main` (step 4's staging directory may
+   be gone by now):
+
+   ```bash
+   IMPORT=$(mktemp -d)
+   git fetch origin
+   git show origin/main:docs/operations/factory-gateway/import-data-linux.sh > "$IMPORT/import-data-linux.sh"
+   sudo bash "$IMPORT/import-data-linux.sh" ~/factory-gateway-data.tar
+   ```
+
+   It refuses an archive with a member outside the directory, any link or a device, or whose
+   `tokens.json` is not a store of tokens the gateway reads, before anything changes. Each
+   mirror is made again in a new bare repository from the archive's objects, refs and `HEAD`
+   alone, so none of the Mac's git configuration (`core.ignorecase` among it), hooks or
+   alternates comes with it. Then it stops the service, keeps this host's data as
+   `/var/lib/factory-gateway.before-import-<time>`, moves the new data into place owned by
+   `factorygw`, and enables and starts the service. The owner's token on this host is issued
+   again when the imported tokens do not open it; the one it replaces is kept as
+   `owner.token.before-import-<time>`.
+9. **Linux host: check it**, then run step 5's `claim-list` calls against the Linux address:
+   they list the same claims. `gateway-audit` shows the Mac's writes before the move.
+10. **Repoint the callers.** Every place in
+    [Where callers keep the address](#where-callers-keep-the-address) that names the Mac's
+    address gets the Linux one: shell profiles, `launchctl setenv` and Windows user variables on
+    each machine, the file the lane's unit names in `EnvironmentFile=` on the Linux host (then
+    `sudo systemctl restart afd-lane` while it is idle), Lushly's merge lane's `gateway.url`
+    dial, GUI apps' environments and the owner's private operations repository. Tokens do not
+    change. Run `factory-gateway mcp --check` on each machine.
+11. **Afterwards.** Once the Linux gateway has served for a few days, delete the Mac's key on
+    the App's page (or replace the moved key, step 3), remove
+    `~/factory-gateway-data.tar` and `~/gateway.json` on the Linux host and
+    `/var/lib/factory-gateway.before-import-*`, and remove the Mac's install
+    ([Remove it](#remove-it), macOS; keep `~/.config/factory-gateway` if that Mac still calls
+    the gateway).
+
+**Going back.** Before step 10, nothing but the minutes on Linux is lost: `sudo systemctl
+disable --now factory-gateway` on the Linux host, so that a restart of it does not start a
+second gateway, then on the Mac move the plist back to `/Library/LaunchDaemons` and
+`sudo launchctl bootstrap system` it. After step 10, bring the Linux data back the same way
+first, so the writes made there are kept: disable and stop the Linux service,
+`sudo tar -C /var/lib/factory-gateway -cf - . | ssh <mac> 'umask 077; cat > ~/factory-gateway-data.tar'`,
+then on the Mac move `/Library/FactoryGateway/data` aside, unpack the archive into a new
+`data`, `sudo chown -R _factorygw:_factorygw` it and `chmod 700` it, start the daemon and
+repoint the callers back.
+
 ## Restart and boot
 
 ```bash
-sudo launchctl kickstart -k system/dev.lushly.factory-gateway
+sudo launchctl kickstart -k system/dev.lushly.factory-gateway   # macOS
+sudo systemctl restart factory-gateway                          # Linux
 ```
 
 The daemon is set to start at boot, and launchd starts it again after any exit, at most once
 every 30 seconds. It binds the tailnet address, which exists only once Tailscale is up: started
 before that, it exits and launchd tries again. If Tailscale on the host starts only when someone
-logs in, the gateway answers only after that. After a restart of the host, run
+logs in, the gateway answers only after that.
+
+On Linux the unit is enabled for `multi-user.target`, starts after `tailscaled.service` and
+`network-online.target`, and has `Restart=always` with `RestartSec=30` and no start limit, so it
+comes back after any exit, 30 seconds later, without end; `tailscaled` starts at boot without a
+login. `sudo systemctl stop factory-gateway` stops it until the next start or boot; `disable`
+as well keeps it off at boot. The unit runs sandboxed: it may write only
+`/var/lib/factory-gateway`, sees no home directory, a private `/tmp` and no devices, cannot gain
+privileges or capabilities, and makes only the system calls `@system-service` names
+(`systemd-analyze security factory-gateway` scores it). After a restart of the host, run
 [Check it](#check-it) from another machine; the [status](../features/active/factory-gateway/STATUS.md)
 says whether a restart has been tried yet.
 
@@ -545,7 +771,7 @@ merge queue remains the only writer to `main`.
 
 | What you see | Likely cause | What to do |
 |---|---|---|
-| `GATEWAY_UNAVAILABLE`, or the connection is refused | The daemon is down, or Tailscale is, on either machine | `launchctl print` and the log on the gateway host; the Tailscale app on both |
+| `GATEWAY_UNAVAILABLE`, or the connection is refused | The daemon is down, or Tailscale is, on either machine | `launchctl print` and the log on the gateway host (`systemctl status factory-gateway` and `journalctl -u factory-gateway` on Linux); the Tailscale app, or `tailscale status`, on both |
 | `UNAUTHORIZED` (HTTP 401) | No token, or one that was revoked or never issued here | Check the token file; issue a new token |
 | `FORBIDDEN`: "This token opens /cell, not /lane" | A token used on another route | Use the token's own route, or issue one for the route |
 | `GITHUB_UNAVAILABLE` | GitHub did not answer, or one of the App's rate limits is spent | Retry when the answer says `retryable`; an `issue-create` or `issue-comment` without a `dedupe_key` says not to, because GitHub may have made it, so look for it first. `gateway-status` shows both GitHub's REST (`rateLimit`) and GraphQL (`rateLimit.graphql`) budgets and when each resets |
@@ -554,7 +780,9 @@ merge queue remains the only writer to `main`.
 | A lane in `gateway-status` carries `otherHosts` | Another host's recent report for the same repository also says running: two lanes may both be merging | Stop the lane that should not run, on the host `host` or `otherHosts` names |
 | `VALIDATION_MISSING` from `pr-merge` | No passed `verification-record` for that exact head: none was made, the last one failed, or the branch was pushed again after its validation | Validate the head and record it, then merge. A record counts at once; the gateway keeps its own for a week, then reads the check run from GitHub |
 | `MERGE_METHOD_NOT_ALLOWED` | `mergeMethods` names a method the repository does not allow | [Merges and credit](#merges-and-credit) |
-| The daemon exits at once, again and again | A configuration it refuses, a key others can read, or the tailnet address is not up | The log names it |
+| The daemon exits at once, again and again | A configuration it refuses, a key others can read, or the tailnet address is not up | The log names it. On Linux, an exit status of 218 to 245 is systemd refusing a sandbox setting before the gateway ran: `systemctl status` names it |
+| `install-linux.sh`, `reconfigure-linux.sh` or `import-data-linux.sh` says "systemd would change factory-gateway.service with drop-ins" | A `factory-gateway.service.d` (from `systemctl edit`, say) can set another command, address or account than the unit the scripts check | Move what it sets into the tracked unit, through a pull request when it should hold for every host, then remove the drop-in and `sudo systemctl daemon-reload` |
+| `install-linux.sh` refuses an existing `factorygw`: other groups, a password that is not locked, a home directory | The account was made by hand, or changed since | `sudo gpasswd -d factorygw <group>`, `sudo passwd -l factorygw` or `sudo usermod -d /nonexistent factorygw`, as the message names; or remove the account and let the install make it |
 | An upload is `BUNDLE_INVALID` | The bundle needs commits the gateway's mirror lacks | The caller fetches `main` and bundles again (`git bundle create head.bundle origin/main..<branch>`), or bundles the whole branch |
 
 A mirror holds a copy of GitHub and the commits of uploads not yet pushed. With the daemon
@@ -567,6 +795,8 @@ the gateway (`gateway-audit` on the `owner` and `foreman` routes), not from the 
 
 ## Remove it
 
+On macOS:
+
 ```bash
 sudo launchctl bootout system/dev.lushly.factory-gateway
 sudo rm /Library/LaunchDaemons/dev.lushly.factory-gateway.plist
@@ -574,6 +804,20 @@ sudo rm -rf /Library/FactoryGateway          # the journal, state and tokens go 
 sudo dscl . -delete /Users/_factorygw
 sudo dscl . -delete /Groups/_factorygw
 rm -rf ~/.config/factory-gateway             # the owner's token and any issued beside it
+```
+
+On Linux:
+
+```bash
+sudo systemctl disable --now factory-gateway
+sudo rm -f /etc/systemd/system/factory-gateway.service /etc/systemd/system/factory-gateway.service.prev
+sudo systemctl daemon-reload
+sudo rm -rf /opt/factory-gateway /var/lib/factory-gateway /etc/factory-gateway
+# An import's copies, and an interrupted one's staging: both hold tokens and mirrors.
+sudo rm -rf /var/lib/factory-gateway.before-import-* /var/lib/factory-gateway.import.*
+sudo userdel factorygw
+! getent group factorygw >/dev/null || sudo groupdel factorygw
+rm -f ~/.config/factory-gateway/owner.token  # keep the lane's tokens if it still runs here
 ```
 
 Then delete the App's key under Credentials, then Key pairs, and uninstall the App if nothing

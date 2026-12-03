@@ -1,15 +1,18 @@
-"""The address and port the gateway's launch daemon binds, read from the host.
+"""The address and port the gateway's service binds, read from the host.
 
-The launch daemon tracked in the repository names no address: its ``--address`` and ``--port``
-values are placeholders. Each host keeps its own in one file only root can write
-(``/Library/FactoryGateway/etc/listen``), holding one line, ``<address> <port>``. ``install.sh``
-renders the plist launchd loads from the tracked one and that file. ``reconfigure.sh`` checks
-that the installed plist still binds what the file says. Both run this module with the
-release's Python, as root, before anything changes::
+The service definitions tracked in the repository name no address: the launch daemon's (macOS)
+and the systemd unit's (Linux) ``--address`` and ``--port`` values are placeholders. Each host
+keeps its own in one file only root can write (``/Library/FactoryGateway/etc/listen`` on macOS,
+``/etc/factory-gateway/listen`` on Linux), holding one line, ``<address> <port>``. The install
+scripts render the definition the service manager loads from the tracked one and that file. The
+reconfigure scripts check that the installed definition still binds what the file says. They run
+this module with the release's Python, as root, before anything changes::
 
     python -I -m botcore_factory.gateway.listen render --listen F --template T --out O
     python -I -m botcore_factory.gateway.listen check --listen F --plist P
     python -I -m botcore_factory.gateway.listen url --plist P
+
+and, for a systemd unit, ``render --format systemd`` and ``--unit U`` in place of ``--plist P``.
 
 The address must pass ``check_bind_address``, the rule ``serve`` applies without
 ``--allow-any-address``, so a file the daemon would refuse is refused before it stops.
@@ -22,8 +25,10 @@ import errno
 import ipaddress
 import os
 import plistlib
+import shlex
 import stat
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from xml.parsers.expat import ExpatError
@@ -216,9 +221,8 @@ def _bound(plist: bytes, name: str) -> tuple[str, str]:
     return args[_value_index(args, ADDRESS_FLAG, name)], args[_value_index(args, PORT_FLAG, name)]
 
 
-def owner_url(plist: bytes, name: str = "the launch daemon") -> str:
-    """The owner route's URL on the address and port the plist binds, IPv6 in brackets."""
-    address, port = _bound(plist, name)
+def _url(bound: tuple[str, str], name: str) -> str:
+    address, port = bound
     try:
         parsed = Listen(str(ipaddress.ip_address(address)), int(port))
     except ValueError:
@@ -227,9 +231,12 @@ def owner_url(plist: bytes, name: str = "the launch daemon") -> str:
     return f"http://{host}:{parsed.port}/owner/call"
 
 
-def check(installed: bytes, listen: Listen, name: str = "the installed launch daemon") -> None:
-    """Refuse an installed plist that binds other than what the listen file says."""
-    named = _bound(installed, name)
+def owner_url(plist: bytes, name: str = "the launch daemon") -> str:
+    """The owner route's URL on the address and port the plist binds, IPv6 in brackets."""
+    return _url(_bound(plist, name), name)
+
+
+def _check_bound(named: tuple[str, str], listen: Listen, name: str) -> None:
     want = (listen.address, str(listen.port))
     if named != want:
         raise ListenError(
@@ -238,9 +245,126 @@ def check(installed: bytes, listen: Listen, name: str = "the installed launch da
         )
 
 
+def check(installed: bytes, listen: Listen, name: str = "the installed launch daemon") -> None:
+    """Refuse an installed plist that binds other than what the listen file says."""
+    _check_bound(_bound(installed, name), listen, name)
+
+
+# --- the systemd unit (Linux)
+
+#: The unit section that holds the service's command line and account.
+SERVICE_SECTION = "Service"
+
+
+def service_settings(unit: bytes, name: str = "the unit") -> dict[str, list[str]]:
+    """The ``[Service]`` section's settings: each key's values in the order they are set.
+
+    As much of systemd's unit syntax as the tracked unit uses: ``#`` and ``;`` comments,
+    ``[Section]`` headers, ``Key=value`` lines and a trailing backslash that continues a line
+    (not an escaped one, nor one followed by whitespace, and never past a blank line).
+    A key set twice keeps both values, so a second ``ExecStart`` or ``User`` is seen.
+    """
+    try:
+        text = unit.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ListenError(f"{name} is not UTF-8") from None
+    settings: dict[str, list[str]] = {}
+    section: str | None = None
+    found = False
+    pending = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line and pending:
+            # systemd ends the continued line here and reads what follows as a line of its own,
+            # so the rest of the command would not reach the service.
+            raise ListenError(f"{name} has a blank line inside a continued line")
+        if not line or line.startswith(("#", ";")):
+            continue
+        # An odd run of backslashes at the very end continues the line; an even one ends in an
+        # escaped backslash, and whitespace after it ends the line, as systemd reads it.
+        if (len(raw) - len(raw.rstrip("\\"))) % 2:
+            pending += line[:-1].rstrip() + " "
+            continue
+        line, pending = pending + line, ""
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+            found = found or section == SERVICE_SECTION
+            continue
+        key, equals, value = line.partition("=")
+        if not equals or not key.strip():
+            raise ListenError(f"{name} has a line that is not Key=value: {line!r}")
+        if section == SERVICE_SECTION:
+            settings.setdefault(key.strip(), []).append(value.strip())
+    if pending:
+        raise ListenError(f"{name} ends inside a continued line")
+    if not found:
+        raise ListenError(f"{name} has no [{SERVICE_SECTION}] section")
+    return settings
+
+
+def _exec_start(unit: bytes, name: str) -> list[str]:
+    values = service_settings(unit, name).get("ExecStart", [])
+    if len(values) != 1:
+        raise ListenError(
+            f"{name} must set ExecStart once in [{SERVICE_SECTION}]; it sets it {len(values)} times"
+        )
+    try:
+        args = shlex.split(values[0])
+    except ValueError:
+        raise ListenError(f"{name}'s ExecStart does not parse") from None
+    if not args:
+        raise ListenError(f"{name}'s ExecStart is empty")
+    return args
+
+
+def _unit_bound(unit: bytes, name: str) -> tuple[str, str]:
+    args = _exec_start(unit, name)
+    return args[_value_index(args, ADDRESS_FLAG, name)], args[_value_index(args, PORT_FLAG, name)]
+
+
+def render_unit(template: bytes, listen: Listen, name: str = "the staged unit") -> bytes:
+    """The unit with its two placeholders replaced by the host's address and port.
+
+    Each placeholder must be ExecStart's value for its flag and appear nowhere else, so the
+    replacement changes nothing but the two values; a template that already names an address
+    or port is refused.
+    """
+    args = _exec_start(template, name)
+    text = template.decode("utf-8")
+    for flag, placeholder, value in (
+        (ADDRESS_FLAG, ADDRESS_PLACEHOLDER, listen.address),
+        (PORT_FLAG, PORT_PLACEHOLDER, str(listen.port)),
+    ):
+        index = _value_index(args, flag, name)
+        if args[index] != placeholder:
+            raise ListenError(
+                f"{name} names {flag} {args[index]!r}; the tracked unit carries "
+                f"{placeholder!r} and the host's value comes from the listen file"
+            )
+        if text.count(placeholder) != 1:
+            raise ListenError(
+                f"{name} names {placeholder!r} {text.count(placeholder)} times; only "
+                f"ExecStart's {flag} may"
+            )
+        text = text.replace(placeholder, value)
+    rendered = text.encode("utf-8")
+    _check_bound(_unit_bound(rendered, name), listen, name)
+    return rendered
+
+
+def unit_owner_url(unit: bytes, name: str = "the unit") -> str:
+    """The owner route's URL on the address and port the unit binds, IPv6 in brackets."""
+    return _url(_unit_bound(unit, name), name)
+
+
+def check_unit(installed: bytes, listen: Listen, name: str = "the installed unit") -> None:
+    """Refuse an installed unit that binds other than what the listen file says."""
+    _check_bound(_unit_bound(installed, name), listen, name)
+
+
 @click.group("listen")
 def main() -> None:
-    """Render or check the launch daemon against the host's listen file."""
+    """Render or check the launch daemon or systemd unit against the host's listen file."""
 
 
 _listen_option = click.option(
@@ -255,36 +379,72 @@ def _read_bytes(path: Path) -> bytes:
         raise click.ClickException(f"{path} cannot be read: {exc.strerror}") from None
 
 
+_FORMATS: dict[str, Callable[[bytes, Listen], bytes]] = {
+    "plist": render,
+    "systemd": render_unit,
+}
+
+
 @main.command("render")
 @_listen_option
 @click.option("--template", required=True, type=click.Path(path_type=Path))
 @click.option("--out", required=True, type=click.Path(path_type=Path))
-def render_command(listen_file: Path, template: Path, out: Path) -> None:
-    """Write the plist launchd will load: the template with the listen file's values."""
+@click.option(
+    "--format",
+    "kind",
+    type=click.Choice(list(_FORMATS)),
+    default="plist",
+    show_default=True,
+    help="A launch daemon (macOS) or a systemd unit (Linux)",
+)
+def render_command(listen_file: Path, template: Path, out: Path, kind: str) -> None:
+    """Write the definition the service manager will load: the template with the listen
+    file's values."""
     try:
-        data = render(_read_bytes(template), read_listen(listen_file, REQUIRED_OWNER))
+        data = _FORMATS[kind](_read_bytes(template), read_listen(listen_file, REQUIRED_OWNER))
     except ListenError as exc:
         raise click.ClickException(str(exc)) from None
     out.write_bytes(data)
 
 
+_plist_option = click.option(
+    "--plist", "plist_file", default=None, type=click.Path(path_type=Path), help="macOS"
+)
+_unit_option = click.option(
+    "--unit", "unit_file", default=None, type=click.Path(path_type=Path), help="Linux"
+)
+
+
+def _definition(plist_file: Path | None, unit_file: Path | None) -> tuple[bytes, bool]:
+    """The installed definition's bytes, and whether it is a systemd unit."""
+    if unit_file is not None and plist_file is None:
+        return _read_bytes(unit_file), True
+    if plist_file is not None and unit_file is None:
+        return _read_bytes(plist_file), False
+    raise click.UsageError("Pass --plist (a launch daemon) or --unit (a systemd unit), not both")
+
+
 @main.command("check")
 @_listen_option
-@click.option("--plist", "plist_file", required=True, type=click.Path(path_type=Path))
-def check_command(listen_file: Path, plist_file: Path) -> None:
-    """Exit non-zero if the installed plist binds other than the listen file says."""
+@_plist_option
+@_unit_option
+def check_command(listen_file: Path, plist_file: Path | None, unit_file: Path | None) -> None:
+    """Exit non-zero if the installed definition binds other than the listen file says."""
+    data, is_unit = _definition(plist_file, unit_file)
     try:
-        check(_read_bytes(plist_file), read_listen(listen_file, REQUIRED_OWNER))
+        (check_unit if is_unit else check)(data, read_listen(listen_file, REQUIRED_OWNER))
     except ListenError as exc:
         raise click.ClickException(str(exc)) from None
 
 
 @main.command("url")
-@click.option("--plist", "plist_file", required=True, type=click.Path(path_type=Path))
-def url_command(plist_file: Path) -> None:
-    """Print the owner route's URL on what the plist binds, which confirms the start."""
+@_plist_option
+@_unit_option
+def url_command(plist_file: Path | None, unit_file: Path | None) -> None:
+    """Print the owner route's URL on what the definition binds, which confirms the start."""
+    data, is_unit = _definition(plist_file, unit_file)
     try:
-        click.echo(owner_url(_read_bytes(plist_file)))
+        click.echo(unit_owner_url(data) if is_unit else owner_url(data))
     except ListenError as exc:
         raise click.ClickException(str(exc)) from None
 

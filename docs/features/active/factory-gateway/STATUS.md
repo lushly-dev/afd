@@ -294,6 +294,10 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
   - G4: [#3472](https://github.com/lushly-dev/afd/issues/3472).
 
+  - Operations: the gateway installable and operable on Linux, so it can move from the always-on
+    Mac to the Linux lane host, [#3892](https://github.com/lushly-dev/afd/issues/3892) (in review
+    in #3898; the cut-over is the owner's).
+
 - **Not done:** every milestone below. Superseded on 2026-11-30: each milestone's row below
   gives its state.
 
@@ -1051,6 +1055,57 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   `Docs/operations/factory-gateway/process.json` marks G0 landed. G0 has now landed in both
   repositories.
 
+- 2026-12-02: [#3892](https://github.com/lushly-dev/afd/issues/3892), the gateway on Linux
+  (Ubuntu 24.04, systemd), in #3898, written on the Linux lane host. Added beside the macOS
+  files, which are unchanged: `install-linux.sh`, `reconfigure-linux.sh`, the unit
+  `factory-gateway.service` (`/opt/factory-gateway`, `/var/lib/factory-gateway`,
+  `/etc/factory-gateway`, the journal; account `factorygw`; `Restart=always`, `ProtectSystem=strict`
+  and the rest of systemd's sandbox, exposure 2.9 by `systemd-analyze security`) and
+  `import-data-linux.sh`, the receiving half of the runbook's new "Move the gateway to the Linux
+  host". `listen.py` renders and checks a systemd unit (`render --format systemd`, `--unit`).
+  The Python service needed no platform change: its paths are relative to `--data`, the key
+  check is by uid and mode, and Linux ACLs were already read through `getxattr`. Verified with
+  `pytest tests/test_gateway_linux.py tests/test_gateway_listen.py` (the scripts run as copies
+  under a temporary root with root's tools stubbed, the import end to end) and a rootless
+  rehearsal on the Linux lane host: `install-linux.sh` built a release, rendered and verified
+  the unit, issued the owner's token and started the gateway under the user's systemd on a
+  loopback port, where `gateway-status` on the owner route answered (`GITHUB_REFUSED` for the
+  throwaway App, as expected); an update kept the installed files and the release before; a
+  refused configuration left the running release; a start that could not bind was caught after
+  12 seconds and the printed rollback brought the last good release back; `reconfigure-linux.sh`
+  installed a configuration and restarted. The migration was rehearsed from a stand-in Mac
+  gateway (fake GitHub, a claim on an issue, three tokens, a journal day, a mirror with macOS's
+  git settings, an AppleDouble file): after `import-data-linux.sh`, the stand-in's tokens opened
+  the Linux gateway, `claim-list` listed the same four claims, a second holder got
+  `ALREADY_CLAIMED`, the journal continued, the mirror kept its `main` without the macOS
+  settings, and the AppleDouble file was left out; archives with a member or link outside the
+  directory were refused before the service stopped. Not run: anything as root (the account,
+  `/opt`, `/etc`, the system unit and its namespace and capability sandbox, which a user
+  manager cannot apply), the Mac-side `tar` and the cut-over itself, all the owner's.
+  Review (GPT-6.2 Astra and Claude Opus 5.5, then a focused pass on the fixes) changed the
+  scripts:
+  - The import rebuilds each mirror in a new bare repository from the archive's objects and
+    refs, so no git configuration, hook or alternate from the other host comes with it.
+  - It refuses a token store the gateway would not read, takes the install lock, and keeps the
+    replaced owner token as `owner.token.before-import`.
+  - The install checks `app.pem`'s owner and mode and the existing account (home, other groups,
+    a locked password) before it stops anything, verifies the owner's token against the store
+    before keeping it, and counts a start only when the service's own process answers 401 on
+    the port.
+  - All three scripts refuse a unit that systemd would run differently from the checked file:
+    drop-ins, or a change not yet loaded.
+  - The unit parser follows systemd on blank lines and escaped backslashes.
+
+  The rehearsal was repeated on the fixed scripts:
+  - An update installed and answered.
+  - A key with mode 640 was refused before the lock.
+  - A foreign listener answering 401 on the port did not count as a start: it was caught in
+    17 seconds, and `app.last-good` stayed on the release that had answered.
+  - A foreign owner token was reissued, and the old one kept.
+  - A drop-in that replaced `ExecStart` was refused by all three scripts.
+  - Importing an archive whose mirrors carried a hook and `core.fsmonitor` left neither, and
+    the hook never ran.
+
 ## Follow-ups not yet issues
 
 | Raised | By | Follow-up |
@@ -1059,3 +1114,4 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | 2026-11-14 | Proposal session | botcore's host changes ([What botcore needs](factory-gateway.proposal.md#what-botcore-needs)) overlap the factory's Phase 1 host changes; whichever starts first does them once for both. Superseded: taken 2026-11-14 by the gateway's G1 session on the gateway host: the gateway's host changes are done once, for both |
 | 2026-11-18 | Commit-credit session | `lushly-dev/afd` now allows squash merges only, at the owner's direction: a merge commit or rebase merge carried branch commits, co-author lines included, onto `main` unchanged ([#1523](https://github.com/lushly-dev/afd/pull/1523)). A gateway that serves AFD needs `"mergeMethods": {"lushly-dev/afd": "squash"}`. Its default merge commit is now refused with `MERGE_METHOD_NOT_ALLOWED`. Its squashes already give their own commit message ([#1520](https://github.com/lushly-dev/afd/pull/1520)). Superseded: the merge queue rebases since 2026-11-22 ([#1809](https://github.com/lushly-dev/afd/issues/1809)), and the gateway's `mergeMethods` for AFD is `rebase` since 2026-11-23 |
 | 2026-11-21 | Gateway session, from the runbook's review | ~~The install script removes the running code before it builds the new, so a failed build leaves the gateway down: build beside it and switch~~ (done 2026-11-24, session log). Its update form ran as root on the gateway host on 2026-11-24; its first-install form and a real key passed in have not run as root in its present shape (the first install ran only against a scratch root). ~~`reconfigure.sh`'s state line can still end its run after the restart~~ (fixed 2026-11-24). ~~Separately, `gateway-status` does not report the key's age the proposal promises: [#1833](https://github.com/lushly-dev/afd/issues/1833)~~ (merged in [#2303](https://github.com/lushly-dev/afd/pull/2303) on 2026-11-23: `ages { appKey, token }` on every route, plus `rateLimit.graphql` when GitHub supplies the GraphQL budget; the gateway host serves them since its update to `3fe08c00` on 2026-11-23) |
+| 2026-12-02 | Linux gateway session ([#3892](https://github.com/lushly-dev/afd/issues/3892)) | Owner steps: the runbook's "Move the gateway to the Linux host", steps 1–4, install as root on the Linux lane host and check `gateway-status` while the Mac keeps serving (#3898), which is the first run of the account, `/opt`, `/etc` and the system unit with its full sandbox; then the cut-over by the runbook's "Move the gateway to the Linux host", whose Mac-side `tar --no-mac-metadata --no-xattrs` has not run. Record both here |
