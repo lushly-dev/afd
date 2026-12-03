@@ -326,6 +326,75 @@ void append_utf8(std::string& out, char32_t cp) {
     }
 }
 
+std::string join_block_scalar(const std::vector<std::string_view>& content_lines, bool folded,
+                              BlockChomp chomp) {
+    // Split trailing empty lines for chomping.
+    std::size_t content_end = content_lines.size();
+    while (content_end > 0U && content_lines[content_end - 1U].empty()) {
+        --content_end;
+    }
+    const std::size_t trailing_blanks = content_lines.size() - content_end;
+
+    std::string result;
+    if (content_end == 0U) {
+        if (chomp == BlockChomp::keep) {
+            result.append(trailing_blanks, '\n');
+        }
+        return result;
+    }
+
+    if (!folded) {
+        for (std::size_t i = 0; i < content_end; ++i) {
+            if (i > 0U) {
+                result.push_back('\n');
+            }
+            result.append(content_lines[i]);
+        }
+    } else {
+        const auto is_more_indented = [](std::string_view ln) noexcept {
+            return !ln.empty() && is_space_or_tab(ln.front());
+        };
+        std::size_t i = 0;
+        while (i < content_end) {
+            if (content_lines[i].empty()) {
+                // Leading empty lines before first text or after text.
+                result.push_back('\n');
+                ++i;
+                continue;
+            }
+            result.append(content_lines[i]);
+            const bool cur_more = is_more_indented(content_lines[i]);
+            ++i;
+            if (i >= content_end) {
+                break;
+            }
+            std::size_t blanks = 0;
+            while (i < content_end && content_lines[i].empty()) {
+                ++blanks;
+                ++i;
+            }
+            if (i >= content_end) {
+                break;
+            }
+            const bool next_more = is_more_indented(content_lines[i]);
+            if (cur_more || next_more) {
+                result.append(blanks + 1U, '\n');
+            } else if (blanks == 0U) {
+                result.push_back(' ');
+            } else {
+                result.append(blanks, '\n');
+            }
+        }
+    }
+
+    if (chomp == BlockChomp::clip) {
+        result.push_back('\n');
+    } else if (chomp == BlockChomp::keep) {
+        result.append(trailing_blanks + 1U, '\n');
+    }
+    return result;
+}
+
 bool is_blank_or_comment(std::string_view line) noexcept {
     std::size_t i = 0;
     while (i < line.size() && is_space_or_tab(line[i])) {
@@ -355,6 +424,12 @@ bool is_colon_separator(std::string_view text, std::size_t pos) noexcept {
     return pos + 1U == text.size() || is_space_or_tab(text[pos + 1U]);
 }
 
+bool is_flow_value_colon(std::string_view line, std::size_t col) noexcept {
+    return col < line.size() && line[col] == ':' &&
+           (col + 1U == line.size() || is_space_or_tab(line[col + 1U]) ||
+            is_flow_closer(line[col + 1U]) || line[col + 1U] == '[' || line[col + 1U] == '{');
+}
+
 /// Finds an unquoted `: ` (or `:` at end of text / before comment) in a single block line.
 std::optional<std::size_t> find_block_mapping_colon(std::string_view line, std::size_t start) {
     for (std::size_t i = start; i < line.size(); ++i) {
@@ -365,6 +440,20 @@ std::optional<std::size_t> find_block_mapping_colon(std::string_view line, std::
         if (c == ':' && is_colon_separator(line, i)) {
             return i;
         }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> implicit_key_length_error(std::string_view line, std::size_t start,
+                                                     std::size_t colon) {
+    std::size_t characters = 0;
+    for (std::size_t i = start; i < colon; ++i) {
+        if ((static_cast<unsigned char>(line[i]) & 0xC0U) != 0x80U) { // not a continuation byte
+            ++characters;
+        }
+    }
+    if (characters > 1024U) {
+        return std::string("a mapping key without '?' is over 1024 characters");
     }
     return std::nullopt;
 }
@@ -389,6 +478,7 @@ Expected<IndentedLine> indented_line(std::string_view line, std::size_t parent_i
 std::optional<std::string> continuation_indent_error(const std::vector<std::string_view>& lines,
                                                      const std::vector<bool>& quoted_lines,
                                                      std::size_t first_line, std::size_t last_line,
+                                                     std::optional<std::size_t> closer_col,
                                                      std::size_t parent_indent) {
     for (std::size_t i = first_line + 1U; i <= last_line && i < lines.size(); ++i) {
         const std::string_view ln = lines[i];
@@ -402,7 +492,10 @@ std::optional<std::string> continuation_indent_error(const std::vector<std::stri
         const bool empty = ln.find_first_not_of(" \t") == std::string_view::npos;
         const bool exempt =
             quoted ? (empty && (sp == ln.size() || sp > parent_indent)) : is_blank_or_comment(ln);
-        if (!exempt && sp <= parent_indent) {
+        // The line that closes the collection may sit at its block's own indentation.
+        const bool closes =
+            i == last_line && closer_col && ln.find_first_not_of(" \t") == *closer_col;
+        if (!exempt && sp <= parent_indent && !(closes && sp == parent_indent)) {
             return std::string("a continuation line is not indented past its node");
         }
     }

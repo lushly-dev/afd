@@ -271,6 +271,151 @@ TEST_CASE("frontmatter refuses a tab that indents, and a non-string explicit flo
     }
 }
 
+TEST_CASE("frontmatter reads the YAML 1.2 forms of #3644") {
+    const auto read = [](const std::string& yaml) {
+        return parse_skill_frontmatter("---\n" + yaml + "\n---\n");
+    };
+    const std::pair<std::string, Json> accepted[] = {
+        // An explicit key in a flow sequence is a single-pair mapping.
+        {"a: [? x]", Json{{"a", Json::array({Json{{"x", nullptr}}})}}},
+        {"a: [? x: y, z]", Json{{"a", Json::array({Json{{"x", "y"}}, "z"})}}},
+        {"a: [? x\n : y]", Json{{"a", Json::array({Json{{"x", "y"}}})}}},
+        {"a: [? 'x\n y':z]", Json{{"a", Json::array({Json{{"x y", "z"}}})}}},
+        // In flow context `?` and `:` are indicators only before whitespace or a flow indicator.
+        {"{? ?k}", Json{{"?k", nullptr}}},
+        {"{? :k}", Json{{":k", nullptr}}},
+        {"{?\t?: }", Json{{"?", nullptr}}},
+        {"{a\n:b}", Json{{"a :b", nullptr}}},
+        {"a: [x\n :y]", Json{{"a", Json::array({"x :y"})}}},
+        {"{a:[b]}", Json{{"a", Json::array({"b"})}}},
+        // A plain scalar's continuation may start with `- `.
+        {"a: x\n - y\n  - z", Json{{"a", "x - y - z"}}},
+        {"a:\n- x\n - y\n- z", Json{{"a", Json::array({"x - y", "z"})}}},
+        {"a: x\n -", Json{{"a", "x -"}}},
+        // The line that closes a flow collection may sit at its block's indentation, on its key's
+        // line (as before) or on its own.
+        {"a: [\n]", Json{{"a", Json::array()}}},
+        {"a:\n  {x: y\n}", Json{{"a", Json{{"x", "y"}}}}},
+        // An explicit key's value may be a compact collection.
+        {"? a\n: - c\n  - d", Json{{"a", Json::array({"c", "d"})}}},
+        {"? a\n: b: c\n  d: e", Json{{"a", Json{{"b", "c"}, {"d", "e"}}}}},
+        {"? a\n: 'b': c", Json{{"a", Json{{"b", "c"}}}}},
+        {"? a\n:\n- x", Json{{"a", Json::array({"x"})}}},
+        {"? \"k\n z\"\n: v", Json{{"k z", "v"}}},
+        // A `...` line ends the document.
+        {"a: x\n...", Json{{"a", "x"}}},
+        {"a: |+\n x\n\n... # end\n\n# c", Json{{"a", "x\n\n"}}},
+        {"{a: x\n}\n...", Json{{"a", "x"}}},
+        {"a: x\n ...", Json{{"a", "x ..."}}},
+        {"...: 1", Json{{"...", 1}}},
+        // A `---` with whitespace after it may start the document.
+        {"--- \na: b", Json{{"a", "b"}}},
+        {"# c\n\n---\t# i\na: b", Json{{"a", "b"}}},
+        {"--- {a:\n b}", Json{{"a", "b"}}},
+        // A byte order mark may start the YAML or come between its comments and its document.
+        {"\xEF\xBB\xBF"
+         "a: b\nc: d",
+         Json{{"a", "b"}, {"c", "d"}}},
+        {"\xEF\xBB\xBF{a: b}", Json{{"a", "b"}}},
+        {"# c\n\xEF\xBB\xBF"
+         "a: b",
+         Json{{"a", "b"}}},
+        // A tab may precede a flow mapping that is the whole document.
+        {"\t{a: b}", Json{{"a", "b"}}},
+    };
+    for (const auto& [yaml, expected] : accepted) {
+        const auto parsed = read(yaml);
+        REQUIRE_MESSAGE(parsed.has_value(), yaml, ": ", parsed.error());
+        CHECK_MESSAGE(*parsed == expected, yaml);
+    }
+    const std::string refused[] = {
+        // Continuation lines of a value on its key's line are indented past its block.
+        "a: [\ny]",
+        "a: {\nx: 2}",
+        "a: [[\n]]",
+        "a:\n  b: [\n ]",
+        "a:\n - [\n]",
+        "a: [\n\tx]",
+        "a: \"x\ny\"",
+        "a: 'x\n'",
+        "a: 'x\n\t\n y'",
+        "a:\n  h: 'i\n j'",
+        "a:\n- 'x\ny'",
+        // A key without `?` is on one line.
+        "\"k\n z\": v",
+        "a:\n- \"k\n   z\": v",
+        "a:\n  'k\n   z': v",
+        // A compact sequence's indentation is spaces, and so is a `:`'s compact mapping's.
+        "a:\n-\t-",
+        "a:\n-\t- x",
+        "? a\n:\t- x",
+        "? a\n:\tb: c",
+        // A document marker ends the document wherever its line is, and only one is read.
+        "a: x\n...\nb: y",
+        "a: x\n... b",
+        "a: 'x\n...'",
+        "{a: x\n...\n}",
+        "a: x\n--- y: 1",
+        "{a: 'x\n--- y'}",
+        "{\n\n--- x}",
+        "--- a: x",
+        "--- x",
+        "--- \n--- \na: b",
+        "--- \n\xEF\xBB\xBF"
+        "a: b",
+        "--- \n# c\n\xEF\xBB\xBF"
+        "a: b",
+        "a: b\n--- ",
+        "a: b\n...\n--- # c",
+        "...",
+        // A lone `?` starts no flow scalar, and `|` and `>` start no plain one.
+        "a: [?]",
+        "a: [? ]",
+        "a: [? , x]",
+        "a: [? 1]",
+        "a: [? [x]]",
+        "a: [? x}",
+        "{? ?}",
+        "|a: x",
+        ">a: x",
+        "a: [|]",
+    };
+    for (const auto& yaml : refused) {
+        CHECK_MESSAGE(!read(yaml).has_value(), yaml);
+    }
+    // An implicit key is at most 1,024 characters, not bytes, up to its `:`. An explicit key and a
+    // flow mapping's have no limit.
+    const std::string a(1020U, 'a');
+    std::string e;
+    for (int i = 0; i < 1024; ++i) {
+        e += "\xC3\xA9";
+    }
+    for (const auto& yaml : {a + "aaaa: x", e + ": x", "'" + a + "aa': x", "b: [" + a + "aaaa: x]",
+                             "? " + a + a + "\n: x", "{" + a + a + ": x}"}) {
+        CHECK_MESSAGE(read(yaml).has_value(), yaml);
+    }
+    for (const auto& yaml : {a + "aaaaa: x", a + "aaaa : x", e + "a: x", "'" + a + "aaa': x",
+                             "b:\n- " + a + "aaaaa: x", "b: [" + a + "aaaaa: x]"}) {
+        CHECK_MESSAGE(!read(yaml).has_value(), yaml);
+    }
+    // Many lines that start with a byte order mark take time in step with their number.
+    std::string marks = std::string(100000U, '\n') + "a: b\n";
+    for (int i = 0; i < 100000; ++i) {
+        marks += "\xEF\xBB\xBF\n";
+    }
+    CHECK_FALSE(read(marks).has_value());
+    // A leading marker keeps the line numbers.
+    const auto repeated = read("--- \na: 1\na: 2");
+    REQUIRE_FALSE(repeated.has_value());
+    CHECK(repeated.error() == "duplicate key 'a' in skill frontmatter (line 4)");
+    // A flow sequence's explicit pair is a level of nesting, as its implicit one is.
+    const auto nested = [&](std::size_t levels) {
+        return read("a: " + std::string(levels, '[') + "? x" + std::string(levels, ']'));
+    };
+    CHECK(nested(62U).has_value());
+    CHECK_FALSE(nested(63U).has_value());
+}
+
 TEST_CASE("frontmatter names the SKILL.md line of a repeated key") {
     const auto error = [](const std::string& doc) {
         const auto parsed = parse_skill_frontmatter(doc);

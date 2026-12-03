@@ -20,19 +20,23 @@ namespace {
 
 // Character and line helpers and the scalar resolver, in frontmatter_scalar.cpp.
 using frontmatter_scalar::append_utf8;
+using frontmatter_scalar::BlockChomp;
 using frontmatter_scalar::continuation_indent_error;
 using frontmatter_scalar::find_block_mapping_colon;
 using frontmatter_scalar::forbidden_indicator_error;
 using frontmatter_scalar::hex_value;
+using frontmatter_scalar::implicit_key_length_error;
 using frontmatter_scalar::indented_line;
 using frontmatter_scalar::is_blank_or_comment;
 using frontmatter_scalar::is_colon_separator;
 using frontmatter_scalar::is_digit;
 using frontmatter_scalar::is_explicit_key;
 using frontmatter_scalar::is_flow_closer;
+using frontmatter_scalar::is_flow_value_colon;
 using frontmatter_scalar::is_octal_digit;
 using frontmatter_scalar::is_sequence_dash;
 using frontmatter_scalar::is_space_or_tab;
+using frontmatter_scalar::join_block_scalar;
 using frontmatter_scalar::on_line;
 using frontmatter_scalar::resolve_plain_scalar;
 using frontmatter_scalar::rtrim_spaces;
@@ -50,38 +54,33 @@ public:
         if (eof()) {
             return unexpected(std::string("SKILL.md frontmatter must be a YAML mapping"));
         }
-        const auto indent = line_indent(lines_[line_idx_]);
+        const std::string_view first = lines_[line_idx_];
+        std::size_t col = first.find_first_not_of(" \t");
+        if (first[col] == '{') { // in no block, so tabs may precede it
+            auto value = parse_flow_value(col, 1U);
+            if (!value) {
+                return value;
+            }
+            value = end_node(std::move(*value), col);
+            if (!value) {
+                return value;
+            }
+            skip_blank_and_comments();
+            if (!eof()) {
+                return unexpected(
+                    std::string("unexpected trailing content in SKILL.md frontmatter"));
+            }
+            return value;
+        }
+        const auto indent = line_indent(first);
         if (!indent) {
             return unexpected(indent.error());
         }
-        const std::string_view first = lines_[line_idx_];
-        if (*indent < first.size()) {
-            if (auto err = forbidden_indicator_error(first[*indent])) {
-                return unexpected(std::move(*err));
-            }
-            if (first[*indent] == '{') {
-                std::size_t col = *indent;
-                auto value = parse_flow_value(col, 1U);
-                if (!value) {
-                    return unexpected(value.error());
-                }
-                if (auto err = expect_line_end(col)) {
-                    return unexpected(std::move(*err));
-                }
-                ++line_idx_;
-                skip_blank_and_comments();
-                if (!eof()) {
-                    return unexpected(
-                        std::string("unexpected trailing content in SKILL.md frontmatter"));
-                }
-                if (!value->is_object()) {
-                    return unexpected(std::string("SKILL.md frontmatter must be a YAML mapping"));
-                }
-                return value;
-            }
-            if (first[*indent] == '[' || is_sequence_dash(first, *indent)) {
-                return unexpected(std::string("SKILL.md frontmatter must be a YAML mapping"));
-            }
+        if (auto err = forbidden_indicator_error(first[*indent])) {
+            return unexpected(std::move(*err));
+        }
+        if (first[*indent] == '[' || is_sequence_dash(first, *indent)) {
+            return unexpected(std::string("SKILL.md frontmatter must be a YAML mapping"));
         }
         auto mapping = parse_block_mapping(*indent, 1U);
         if (!mapping) {
@@ -428,9 +427,20 @@ private:
             Expected<Json> elem = Json();
             if (c == '[' || c == '{') {
                 elem = parse_flow_value(col, depth + 1U);
+            } else if (is_explicit_key(lines_[line_idx_], col)) { // `[? role: editor]`
+                if (depth + 1U > max_frontmatter_depth) {
+                    return unexpected(
+                        std::string("skill frontmatter exceeds maximum nesting depth of 64"));
+                }
+                Json pair_obj = Json::object();
+                if (auto err = parse_flow_entry(pair_obj, col, ']', depth + 1U)) {
+                    return unexpected(std::move(*err));
+                }
+                elem = std::move(pair_obj);
             } else {
                 const bool quoted_elem = (c == '\'' || c == '"');
                 const std::size_t elem_line = line_idx_;
+                const std::size_t elem_col = col;
                 Expected<Json> item = Json();
                 if (c == '\'') {
                     auto s = parse_single_quoted(col);
@@ -447,12 +457,12 @@ private:
                 skip_flow_ws(col);
                 if (!eof() && lines_[line_idx_][col] == ':') {
                     const std::string_view cur_line = lines_[line_idx_];
-                    const bool valid_sep = quoted_elem || col + 1U == cur_line.size() ||
-                                           is_space_or_tab(cur_line[col + 1U]) ||
-                                           cur_line[col + 1U] == ',' || cur_line[col + 1U] == ']' ||
-                                           cur_line[col + 1U] == '}';
+                    const bool valid_sep = quoted_elem || is_flow_value_colon(cur_line, col);
                     if (!valid_sep || line_idx_ != elem_line) { // an implicit key is on one line
                         return unexpected(std::string("invalid ':' separator in flow sequence"));
+                    }
+                    if (auto err = implicit_key_length_error(cur_line, elem_col, col)) {
+                        return unexpected(std::move(*err));
                     }
                     if (depth + 1U > max_frontmatter_depth) {
                         return unexpected(
@@ -524,8 +534,7 @@ private:
             if (eof()) {
                 return unexpected(std::string("unterminated flow mapping"));
             }
-            std::size_t key_line = line_idx_;
-            char c = lines_[line_idx_][col];
+            const char c = lines_[line_idx_][col];
             if (c == '}') {
                 ++col;
                 return obj;
@@ -533,99 +542,9 @@ private:
             if (c == ',' || c == ']') {
                 return unexpected(std::string("unexpected delimiter in flow mapping"));
             }
-            if (auto err = forbidden_indicator_error(c)) {
+            if (auto err = parse_flow_entry(obj, col, '}', depth)) {
                 return unexpected(std::move(*err));
             }
-            if (c == '?' && is_explicit_key(lines_[line_idx_], col)) {
-                // An explicit key (`{? key: value}`) is the key after the `?` and its separation.
-                ++col;
-                skip_flow_ws(col);
-                if (eof()) {
-                    return unexpected(std::string("unterminated flow mapping"));
-                }
-                c = lines_[line_idx_][col];
-                key_line = line_idx_;
-                const std::string_view key_text = lines_[line_idx_];
-                const bool dash_alone =
-                    c == '-' &&
-                    (col + 1U == key_text.size() || is_space_or_tab(key_text[col + 1U]) ||
-                     key_text.find_first_of(",[]{}", col + 1U) == col + 1U);
-                if (dash_alone || c == '?' || c == ',' || c == '}' || c == ']' || c == ':') {
-                    return unexpected(std::string("an explicit flow mapping key must be a string"));
-                }
-                if (auto err = forbidden_indicator_error(c)) {
-                    return unexpected(std::move(*err));
-                }
-            }
-            if (c == '[' || c == '{') {
-                return unexpected(
-                    std::string("non-string mapping key is not allowed in skill frontmatter"));
-            }
-            std::string key_str;
-            bool quoted_key = false;
-            if (c == '\'') {
-                auto k = parse_single_quoted(col);
-                if (!k) {
-                    return unexpected(k.error());
-                }
-                key_str = std::move(*k);
-                quoted_key = true;
-            } else if (c == '"') {
-                auto k = parse_double_quoted(col);
-                if (!k) {
-                    return unexpected(k.error());
-                }
-                key_str = std::move(*k);
-                quoted_key = true;
-            } else {
-                auto k = parse_flow_plain(col, true);
-                if (!k) {
-                    return unexpected(k.error());
-                }
-                if (!k->is_string()) {
-                    return unexpected(
-                        std::string("mapping key must be a string in skill frontmatter"));
-                }
-                key_str = k->get<std::string>();
-            }
-            if (obj.contains(key_str)) {
-                return unexpected("duplicate key '" + key_str + "' in skill frontmatter" +
-                                  on_line(key_line));
-            }
-            skip_flow_ws(col);
-            if (eof()) {
-                return unexpected(std::string("unterminated flow mapping"));
-            }
-            Json value = Json(nullptr);
-            const char after_key = lines_[line_idx_][col];
-            if (after_key == ':') {
-                // In YAML 1.2 flow mappings, adjacent `:` without space is allowed after quoted
-                // keys (JSON compatibility), or followed by space/flow indicator/EOL.
-                const std::string_view cur_line = lines_[line_idx_];
-                const bool valid_sep = quoted_key || col + 1U == cur_line.size() ||
-                                       is_space_or_tab(cur_line[col + 1U]) ||
-                                       cur_line[col + 1U] == ',' || cur_line[col + 1U] == '}' ||
-                                       cur_line[col + 1U] == ']';
-                if (!valid_sep) {
-                    return unexpected(std::string("invalid ':' separator in flow mapping"));
-                }
-                ++col;
-                skip_flow_ws(col);
-                if (eof()) {
-                    return unexpected(std::string("unterminated flow mapping"));
-                }
-                const char next_ch = lines_[line_idx_][col];
-                if (next_ch != ',' && next_ch != '}') {
-                    auto parsed_val = parse_flow_value(col, depth + 1U);
-                    if (!parsed_val) {
-                        return unexpected(parsed_val.error());
-                    }
-                    value = std::move(*parsed_val);
-                }
-            } else if (after_key != ',' && after_key != '}') {
-                return unexpected(std::string("expected ':' after key in flow mapping"));
-            }
-            obj[std::move(key_str)] = std::move(value);
             skip_flow_ws(col);
             if (eof()) {
                 return unexpected(std::string("unterminated flow mapping"));
@@ -643,22 +562,88 @@ private:
         }
     }
 
+    /// One entry (`key`, `key: value`, `? key: value`) of the flow mapping `obj`, which is also
+    /// what a flow sequence's `[? key: value]` holds. It ends before a `,` or `closer`.
+    std::optional<std::string> parse_flow_entry(Json& obj, std::size_t& col, char closer,
+                                                std::size_t depth) {
+        const auto unterminated = [] { return std::string("unterminated flow collection"); };
+        if (is_explicit_key(lines_[line_idx_], col)) {
+            // An explicit key is the key after the `?` and its separation.
+            ++col;
+            skip_flow_ws(col);
+            if (eof()) {
+                return unterminated();
+            }
+            if (is_flow_closer(lines_[line_idx_][col])) {
+                return std::string("an explicit flow mapping key must be a string");
+            }
+        }
+        const std::size_t key_line = line_idx_;
+        const char c = lines_[line_idx_][col];
+        if (auto err = forbidden_indicator_error(c)) {
+            return err;
+        }
+        if (c == '[' || c == '{') {
+            return std::string("non-string mapping key is not allowed in skill frontmatter");
+        }
+        const bool quoted_key = c == '\'' || c == '"';
+        auto key = quoted_key ? parse_flow_value(col, depth) : parse_flow_plain(col, true);
+        if (!key) {
+            return key.error();
+        }
+        if (!key->is_string()) {
+            return std::string("mapping key must be a string in skill frontmatter");
+        }
+        std::string key_str = key->get<std::string>();
+        if (obj.contains(key_str)) {
+            return "duplicate key '" + key_str + "' in skill frontmatter" + on_line(key_line);
+        }
+        skip_flow_ws(col);
+        if (eof()) {
+            return unterminated();
+        }
+        Json value = Json(nullptr);
+        const char after_key = lines_[line_idx_][col];
+        if (after_key == ':') {
+            // After a quoted key the value may be adjacent to the `:` (JSON compatibility).
+            if (!quoted_key && !is_flow_value_colon(lines_[line_idx_], col)) {
+                return std::string("invalid ':' separator in flow mapping");
+            }
+            ++col;
+            skip_flow_ws(col);
+            if (eof()) {
+                return unterminated();
+            }
+            const char next_ch = lines_[line_idx_][col];
+            if (next_ch != ',' && next_ch != closer) {
+                auto parsed_val = parse_flow_value(col, depth + 1U);
+                if (!parsed_val) {
+                    return parsed_val.error();
+                }
+                value = std::move(*parsed_val);
+            }
+        } else if (after_key != ',' && after_key != closer) {
+            return std::string("expected ':' after key in flow mapping");
+        }
+        obj[std::move(key_str)] = std::move(value);
+        return std::nullopt;
+    }
+
     Expected<Json> parse_flow_plain(std::size_t& col, bool as_mapping_key) {
-        // No flow scalar starts with `#`, or with `?` or a lone `-` (`[-]`, `[- x]`, `{x: ? y}`).
+        // No flow scalar starts with `#`, or with a lone `?` or `-` (`[-]`, `[- x]`, `{x: ? y}`).
         if (!eof()) {
             const std::string_view start = lines_[line_idx_];
             if (col < start.size() && start[col] == '#') {
                 return unexpected(std::string("a comment needs whitespace before it"));
             }
-            if (col < start.size() && start[col] == '?' &&
-                (col + 1U == start.size() || is_space_or_tab(start[col + 1U]))) {
-                return unexpected(std::string("a '?' cannot start a flow scalar"));
+            if (col < start.size() && (start[col] == '|' || start[col] == '>')) {
+                return unexpected(std::string("a plain YAML scalar cannot start with '|' or '>'"));
             }
-            if (col < start.size() && start[col] == '-' &&
+            if (col < start.size() && (start[col] == '?' || start[col] == '-') &&
                 (col + 1U == start.size() || is_space_or_tab(start[col + 1U]) ||
                  is_flow_closer(start[col + 1U]) || start[col + 1U] == '[' ||
                  start[col + 1U] == '{')) {
-                return unexpected(std::string("a lone '-' cannot start a flow scalar"));
+                return unexpected(std::string("a lone '?' or '-' cannot start a flow scalar"));
             }
         }
         std::string raw;
@@ -673,17 +658,11 @@ private:
                 if (c == '#' && (col == 0U || is_space_or_tab(line[col - 1U]))) {
                     break;
                 }
-                if (c == ':') {
-                    const bool followed_by_delim =
-                        col + 1U == line.size() || is_space_or_tab(line[col + 1U]) ||
-                        line[col + 1U] == ',' || line[col + 1U] == ']' || line[col + 1U] == '}' ||
-                        line[col + 1U] == '[' || line[col + 1U] == '{';
-                    if (followed_by_delim) {
-                        if (as_mapping_key) {
-                            break;
-                        }
-                        return unexpected(std::string("unexpected ':' in flow plain scalar"));
+                if (c == ':' && is_flow_value_colon(line, col)) {
+                    if (as_mapping_key) {
+                        break;
                     }
+                    return unexpected(std::string("unexpected ':' in flow plain scalar"));
                 }
                 ++col;
             }
@@ -721,8 +700,8 @@ private:
                     continue;
                 }
                 const char nc = next[next_col];
-                if (nc == ',' || nc == ']' || nc == '}' || nc == '#' || nc == ':' || nc == '[' ||
-                    nc == '{') {
+                if (nc == ',' || nc == ']' || nc == '}' || nc == '#' || nc == '[' || nc == '{' ||
+                    is_flow_value_colon(next, next_col)) {
                     col = next_col;
                     break;
                 }
@@ -748,8 +727,7 @@ private:
         const std::string_view header_line = lines_[line_idx_];
         const bool folded = (header_line[col] == '>');
         ++col;
-        enum class Chomp { clip, strip, keep };
-        Chomp chomp = Chomp::clip;
+        BlockChomp chomp = BlockChomp::clip;
         bool saw_chomp = false;
         std::size_t explicit_indent = 0;
         while (col < header_line.size()) {
@@ -759,7 +737,7 @@ private:
                     return unexpected(std::string("duplicate chomping indicator in block scalar"));
                 }
                 saw_chomp = true;
-                chomp = (c == '-') ? Chomp::strip : Chomp::keep;
+                chomp = (c == '-') ? BlockChomp::strip : BlockChomp::keep;
                 ++col;
             } else if (c >= '1' && c <= '9') {
                 if (explicit_indent != 0U) {
@@ -836,74 +814,7 @@ private:
             ++line_idx_;
         }
 
-        // Split trailing empty lines for chomping.
-        std::size_t content_end = content_lines.size();
-        while (content_end > 0U && content_lines[content_end - 1U].empty()) {
-            --content_end;
-        }
-        const std::size_t trailing_blanks = content_lines.size() - content_end;
-
-        std::string result;
-        if (content_end == 0U) {
-            if (chomp == Chomp::keep) {
-                result.append(trailing_blanks, '\n');
-            }
-            return Json(std::move(result));
-        }
-
-        if (!folded) {
-            for (std::size_t i = 0; i < content_end; ++i) {
-                if (i > 0U) {
-                    result.push_back('\n');
-                }
-                result.append(content_lines[i]);
-            }
-        } else {
-            const auto is_more_indented = [](std::string_view ln) noexcept {
-                return !ln.empty() && is_space_or_tab(ln.front());
-            };
-            std::size_t i = 0;
-            while (i < content_end) {
-                if (content_lines[i].empty()) {
-                    // Leading empty lines before first text or after text.
-                    result.push_back('\n');
-                    ++i;
-                    continue;
-                }
-                if (i > 0U) {
-                    // Already emitted separator before this line if needed.
-                }
-                result.append(content_lines[i]);
-                const bool cur_more = is_more_indented(content_lines[i]);
-                ++i;
-                if (i >= content_end) {
-                    break;
-                }
-                std::size_t blanks = 0;
-                while (i < content_end && content_lines[i].empty()) {
-                    ++blanks;
-                    ++i;
-                }
-                if (i >= content_end) {
-                    break;
-                }
-                const bool next_more = is_more_indented(content_lines[i]);
-                if (cur_more || next_more) {
-                    result.append(blanks + 1U, '\n');
-                } else if (blanks == 0U) {
-                    result.push_back(' ');
-                } else {
-                    result.append(blanks, '\n');
-                }
-            }
-        }
-
-        if (chomp == Chomp::clip) {
-            result.push_back('\n');
-        } else if (chomp == Chomp::keep) {
-            result.append(trailing_blanks + 1U, '\n');
-        }
-        return Json(std::move(result));
+        return Json(join_block_scalar(content_lines, folded, chomp));
     }
 
     // --- Block plain scalar (may continue on more-indented lines) -----------------------------
@@ -947,7 +858,7 @@ private:
             if (scan >= lines_.size() || is_blank_or_comment(lines_[scan])) {
                 break;
             }
-            // Tabs may follow a continuation's spaces; a `- ` after them is text, not an entry.
+            // Tabs may follow a continuation's spaces; a `- ` on it is text, not an entry.
             const auto indented = indented_line(
                 lines_[scan], min_continuation_indent > 0U ? min_continuation_indent - 1U : 0U);
             if (!indented) {
@@ -957,9 +868,7 @@ private:
                 break;
             }
             const std::string_view cont = lines_[scan];
-            const bool tab_separated = indented->content != indented->indent;
-            if ((!tab_separated && is_sequence_dash(cont, indented->content)) ||
-                find_block_mapping_colon(cont, indented->content)) {
+            if (find_block_mapping_colon(cont, indented->content)) {
                 break;
             }
             const std::string_view cont_tail = cont.substr(indented->content);
@@ -990,6 +899,52 @@ private:
     }
 
     // --- Block mapping / sequence / node ------------------------------------------------------
+
+    /// The flow collection at `col`, in the block indented `parent_indent`, to its line's end.
+    Expected<Json> parse_flow_node(std::size_t col, std::size_t parent_indent, std::size_t depth) {
+        const std::size_t first_line = line_idx_;
+        auto val = parse_flow_value(col, depth);
+        if (!val) {
+            return val;
+        }
+        if (auto err = continuation_indent_error(lines_, quoted_lines_, first_line, line_idx_,
+                                                 col - 1U, parent_indent)) {
+            return unexpected(std::move(*err));
+        }
+        return end_node(std::move(*val), col);
+    }
+
+    /// The quoted scalar at `col`, which moves past it, in the block indented `parent_indent`.
+    Expected<std::string> parse_quoted_node(std::size_t& col, std::size_t parent_indent) {
+        const std::size_t first_line = line_idx_;
+        auto quoted =
+            lines_[line_idx_][col] == '"' ? parse_double_quoted(col) : parse_single_quoted(col);
+        if (!quoted) {
+            return quoted;
+        }
+        if (auto err = continuation_indent_error(lines_, quoted_lines_, first_line, line_idx_,
+                                                 std::nullopt, parent_indent)) {
+            return unexpected(std::move(*err));
+        }
+        return quoted;
+    }
+
+    Expected<Json> end_node(Json value, std::size_t col) {
+        if (auto err = expect_line_end(col)) {
+            return unexpected(std::move(*err));
+        }
+        ++line_idx_;
+        return value;
+    }
+
+    /// Whether the `:` of a block mapping entry follows `col`, the end of a quoted scalar.
+    [[nodiscard]] bool at_key_colon(std::size_t col) const {
+        const std::string_view line = lines_[line_idx_];
+        while (col < line.size() && is_space_or_tab(line[col])) {
+            ++col;
+        }
+        return is_colon_separator(line, col);
+    }
 
     Expected<Json> parse_inline_value(std::size_t parent_indent, std::size_t col,
                                       std::size_t depth) {
@@ -1026,37 +981,14 @@ private:
             return parse_block_scalar(parent_indent, col);
         }
         if (c == '[' || c == '{') {
-            auto val = parse_flow_value(col, depth);
-            if (!val) {
-                return unexpected(val.error());
-            }
-            if (auto err = expect_line_end(col)) {
-                return unexpected(std::move(*err));
-            }
-            ++line_idx_;
-            return val;
+            return parse_flow_node(col, parent_indent, depth);
         }
-        if (c == '\'') {
-            auto s = parse_single_quoted(col);
-            if (!s) {
-                return unexpected(s.error());
+        if (c == '"' || c == '\'') {
+            auto quoted = parse_quoted_node(col, parent_indent);
+            if (!quoted) {
+                return unexpected(quoted.error());
             }
-            if (auto err = expect_line_end(col)) {
-                return unexpected(std::move(*err));
-            }
-            ++line_idx_;
-            return Json(std::move(*s));
-        }
-        if (c == '"') {
-            auto s = parse_double_quoted(col);
-            if (!s) {
-                return unexpected(s.error());
-            }
-            if (auto err = expect_line_end(col)) {
-                return unexpected(std::move(*err));
-            }
-            ++line_idx_;
-            return Json(std::move(*s));
+            return end_node(Json(std::move(*quoted)), col);
         }
         return parse_block_plain(parent_indent + 1U, col);
     }
@@ -1079,22 +1011,8 @@ private:
             }
             return parse_block_sequence(indent, depth);
         }
-        const std::size_t first_line = line_idx_;
         if (line[col] == '[' || line[col] == '{') {
-            std::size_t end = col;
-            auto val = parse_flow_value(end, depth);
-            if (!val) {
-                return unexpected(val.error());
-            }
-            if (auto err = continuation_indent_error(lines_, quoted_lines_, first_line, line_idx_,
-                                                     parent_indent)) {
-                return unexpected(std::move(*err));
-            }
-            if (auto err = expect_line_end(end)) {
-                return unexpected(std::move(*err));
-            }
-            ++line_idx_;
-            return val;
+            return parse_flow_node(col, parent_indent, depth);
         }
         if (line[col] == '|' || line[col] == '>') {
             // Its indentation counts from the node it belongs to, not from the header's own line.
@@ -1104,33 +1022,18 @@ private:
             // Could be a quoted mapping key (`"k": v`) or a standalone quoted scalar.
             const std::size_t saved_line = line_idx_;
             std::size_t end = col;
-            auto quoted = (line[col] == '"') ? parse_double_quoted(end) : parse_single_quoted(end);
+            auto quoted = parse_quoted_node(end, parent_indent);
             if (!quoted) {
                 return unexpected(quoted.error());
             }
-            if (auto err = continuation_indent_error(lines_, quoted_lines_, first_line, line_idx_,
-                                                     parent_indent)) {
-                return unexpected(std::move(*err));
-            }
-            if (!eof()) {
-                const std::string_view cur = lines_[line_idx_];
-                std::size_t probe = end;
-                while (probe < cur.size() && is_space_or_tab(cur[probe])) {
-                    ++probe;
+            if (at_key_colon(end)) {
+                if (tab_separated) {
+                    return tab_before_block();
                 }
-                if (is_colon_separator(cur, probe)) {
-                    if (tab_separated) {
-                        return tab_before_block();
-                    }
-                    line_idx_ = saved_line;
-                    return parse_block_mapping(indent, depth);
-                }
+                line_idx_ = saved_line;
+                return parse_block_mapping(indent, depth);
             }
-            if (auto err = expect_line_end(end)) {
-                return unexpected(std::move(*err));
-            }
-            ++line_idx_;
-            return Json(std::move(*quoted));
+            return end_node(Json(std::move(*quoted)), end);
         }
         if (is_explicit_key(line, col) || find_block_mapping_colon(line, col)) {
             if (tab_separated) {
@@ -1174,6 +1077,8 @@ private:
         return arr;
     }
 
+    /// What follows the indicator at `seq_indent`: a sequence entry's `-`, or the `:` of an
+    /// explicit key's value, which may also be a compact collection (`: - x`, `: k: v`).
     Expected<Json> parse_sequence_item(std::size_t seq_indent, std::size_t depth) {
         const std::string_view line = lines_[line_idx_];
         std::size_t col = seq_indent + 1U;
@@ -1199,8 +1104,20 @@ private:
         if (auto err = forbidden_indicator_error(c)) {
             return unexpected(std::move(*err));
         }
+        // A compact collection's indentation is spaces (Y79Y). The references differ on `-<TAB>k:
+        // v`, which stays accepted.
+        const bool tab = line.substr(seq_indent, col - seq_indent).find('\t') != line.npos;
+        const auto compact_mapping = [&]() -> Expected<Json> {
+            if (tab && line[seq_indent] == ':') {
+                return unexpected(std::string("tabs are not allowed for indentation in YAML"));
+            }
+            return parse_compact_mapping(col, depth + 1U);
+        };
         if (is_sequence_dash(line, col)) {
             // Compact nested sequence: `- - item`
+            if (tab) {
+                return unexpected(std::string("tabs are not allowed for indentation in YAML"));
+            }
             if (depth + 1U > max_frontmatter_depth) {
                 return unexpected(
                     std::string("skill frontmatter exceeds maximum nesting depth of 64"));
@@ -1241,45 +1158,23 @@ private:
             return parse_block_scalar(seq_indent, col);
         }
         if (c == '[' || c == '{') {
-            auto val = parse_flow_value(col, depth + 1U);
-            if (!val) {
-                return unexpected(val.error());
-            }
-            if (auto err = expect_line_end(col)) {
-                return unexpected(std::move(*err));
-            }
-            ++line_idx_;
-            return val;
+            return parse_flow_node(col, seq_indent, depth + 1U);
         }
         if (c == '"' || c == '\'') {
             const std::size_t saved_line = line_idx_;
             std::size_t end_col = col;
-            auto quoted = (c == '"') ? parse_double_quoted(end_col) : parse_single_quoted(end_col);
+            auto quoted = parse_quoted_node(end_col, seq_indent);
             if (!quoted) {
                 return unexpected(quoted.error());
             }
-            if (!eof()) {
-                const std::string_view cur = lines_[line_idx_];
-                std::size_t probe = end_col;
-                while (probe < cur.size() && is_space_or_tab(cur[probe])) {
-                    ++probe;
-                }
-                if (is_colon_separator(cur, probe)) {
-                    line_idx_ = saved_line;
-                    return parse_compact_mapping(col, depth + 1U);
-                }
+            if (at_key_colon(end_col)) {
+                line_idx_ = saved_line;
+                return compact_mapping();
             }
-            if (auto err = expect_line_end(end_col)) {
-                return unexpected(std::move(*err));
-            }
-            ++line_idx_;
-            return Json(std::move(*quoted));
+            return end_node(Json(std::move(*quoted)), end_col);
         }
-        if (is_explicit_key(line, col)) {
-            return parse_compact_mapping(col, depth + 1U);
-        }
-        if (find_block_mapping_colon(line, col)) {
-            return parse_compact_mapping(col, depth + 1U);
+        if (is_explicit_key(line, col) || find_block_mapping_colon(line, col)) {
+            return compact_mapping();
         }
         return parse_block_plain(seq_indent + 1U, col);
     }
@@ -1333,15 +1228,15 @@ private:
                                                    std::size_t key_col, std::size_t depth) {
         const std::string_view line = lines_[line_idx_];
         const std::size_t key_line = line_idx_;
-        if (key_col == 0U && line == "...") {
-            return std::string("unexpected YAML document end marker in skill frontmatter");
-        }
         const char first = line[key_col];
         if (auto err = forbidden_indicator_error(first)) {
             return err;
         }
         if (first == '[' || first == '{') {
             return std::string("non-string mapping key is not allowed in skill frontmatter");
+        }
+        if (first == '|' || first == '>') {
+            return std::string("a plain YAML scalar cannot start with '|' or '>'");
         }
         if (is_explicit_key(line, key_col)) {
             // Explicit YAML block mapping key (`? <key>` followed optionally by `: <value>`).
@@ -1378,7 +1273,12 @@ private:
                 }
                 if (*val_indent == map_indent &&
                     is_colon_separator(lines_[line_idx_], map_indent)) {
-                    auto parsed_val = parse_inline_value(map_indent, map_indent + 1U, depth + 1U);
+                    // On its own line the value may be a sequence at the mapping's indentation.
+                    const bool own_line =
+                        is_blank_or_comment(lines_[line_idx_].substr(map_indent + 1U));
+                    auto parsed_val =
+                        own_line ? parse_inline_value(map_indent, map_indent + 1U, depth + 1U)
+                                 : parse_sequence_item(map_indent, depth);
                     if (!parsed_val) {
                         return parsed_val.error();
                     }
@@ -1397,14 +1297,13 @@ private:
             if (!quoted) {
                 return quoted.error();
             }
-            if (eof()) {
-                return std::string("expected ':' after mapping key");
+            if (line_idx_ != key_line) {
+                return std::string("a mapping key without '?' must be on one line");
             }
-            const std::string_view cur = lines_[line_idx_];
-            while (col < cur.size() && is_space_or_tab(cur[col])) {
+            while (col < line.size() && is_space_or_tab(line[col])) {
                 ++col;
             }
-            if (!is_colon_separator(cur, col)) {
+            if (!is_colon_separator(line, col)) {
                 return std::string("expected ':' after mapping key");
             }
             key_str = std::move(*quoted);
@@ -1432,6 +1331,9 @@ private:
             after_colon = *colon + 1U;
         }
 
+        if (auto err = implicit_key_length_error(line, key_col, after_colon - 1U)) {
+            return err;
+        }
         if (obj.contains(key_str)) {
             return "duplicate key '" + key_str + "' in skill frontmatter" + on_line(key_line);
         }
@@ -1467,6 +1369,9 @@ Expected<Json> parse_skill_frontmatter(std::string_view content) {
     // Split frontmatter lines strictly on `\n` (allowing `\r\n` only, refusing bare `\r`).
     std::vector<std::string_view> lines;
     bool found_closing = false;
+    bool document_started = false; // at a `--- ` line or the first content
+    bool content_seen = false;     // after the document's first content
+    bool document_ended = false;   // after a `...` line
     while (pos <= content.size()) {
         const std::size_t nl = content.find('\n', pos);
         const bool has_nl = (nl != std::string_view::npos);
@@ -1482,7 +1387,39 @@ Expected<Json> parse_skill_frontmatter(std::string_view content) {
             found_closing = true;
             break;
         }
-        lines.push_back(line);
+        // A byte order mark may start the YAML, or a line before or after its document.
+        // One between a `--- ` line and the first content is inside the document, so refused.
+        if (line.starts_with("\xEF\xBB\xBF")) {
+            if (!document_started || document_ended) {
+                line.remove_prefix(3U);
+            } else if (!content_seen) {
+                return unexpected(
+                    std::string("a byte order mark is not allowed inside a YAML document"));
+            }
+        }
+        // Only a line's start can hold a document marker, wherever the line is.
+        if (line.starts_with("---") && (line.size() == 3U || is_space_or_tab(line[3U]))) {
+            // One may start the document, with a comment or a flow mapping after it.
+            const std::string_view rest = line.substr(3U);
+            if (document_started || document_ended ||
+                (!is_blank_or_comment(rest) && trim_spaces(rest).front() != '{')) {
+                return unexpected(std::string("SKILL.md frontmatter must be one YAML document"));
+            }
+            document_started = true;
+            line = rest;
+        }
+        if (line.starts_with("...") && (line.size() == 3U || is_space_or_tab(line[3U]))) {
+            if (!is_blank_or_comment(line.substr(3U))) {
+                return unexpected(std::string("unexpected content after YAML document end marker"));
+            }
+            document_ended = true;
+        } else if (!document_ended) {
+            content_seen = content_seen || !is_blank_or_comment(line);
+            document_started = document_started || content_seen;
+            lines.push_back(line);
+        } else if (!is_blank_or_comment(line)) {
+            return unexpected(std::string("SKILL.md frontmatter must be one YAML document"));
+        }
         if (!has_nl) {
             break;
         }
